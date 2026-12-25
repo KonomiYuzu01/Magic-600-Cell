@@ -1,0 +1,933 @@
+//! Flow 3 (K2's package P6), headless and through the C interfaces: a tool that the solver wrote goes from its source text
+//! to a committed twist, and its origin goes with it. What a run gives becomes the preview inside the command that started
+//! it, names its source and is committed by the solver only; the run itself changes nothing that the session holds. The
+//! digests of the words that it gave stand beside the journal, so that they stay the script's. The host keeps how a document
+//! came and refuses a program that says something else. A cancelled run and a failed one leave the last valid result and
+//! the puzzle, and a change between the run's start and its end voids it in words. The runs are the runtime's own process,
+//! and the session is the product's own; every key is synthetic and every frame a fake core's, so none of this is Windows,
+//! input or GPU evidence.
+
+mod driver;
+
+use std::cell::Cell;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use c600_digest::{sha256, sha256_hex};
+use c600_kernel::json::{self, Value};
+use c600_module::{resolve, Files, Identity, Manifest};
+use c600_run::provenance;
+use c600_shell_editor::{M6E_E_REFUSED, M6E_OK};
+use c600_shell_host::turns::Puzzle;
+use c600_shell_host::*;
+use driver::*;
+
+/// The solver's own tool of the wiring benchmark (B6): it proposes a word.
+const TRY: &str = "edition \"6cs-1\";\nmodule mine requires [];\n\n\
+    export command tryword() -> record { base: Text, id: Text } effects [preview] {\n    \
+    let r = propose(word[1, 3], target(\"operation.preview\"));\n    \
+    return record { base = receipt_base(r), id = receipt_id(r) };\n}\n";
+const TRY_ROW: &str = "tool.mine.tryword";
+/// A tool that only returns a word.
+const SHOWN: &str = "edition \"6cs-1\";\nmodule theirs requires [];\n\n\
+    export command shown() -> Word effects [] {\n    return word[1, 3];\n}\n";
+/// A long pure run with no host call: only a cancel ends it in this test's time.
+const SPIN: &str = "edition \"6cs-1\";\nmodule slow requires [];\n\n\
+    fn spin(n: Nat, top: Nat) -> Nat effects [] {\n    return match exact_less(n, top) {\n        \
+    true => exact_add(spin(exact_add(n, 1), top), spin(exact_add(n, 1), top));\n        _ => 0;\n    };\n}\n\n\
+    export command forever() -> Nat effects [] {\n    return spin(0, 64);\n}\n";
+const SPIN_ROW: &str = "tool.slow.forever";
+/// A tool that reads the session's journal, which the frame thread answers: it waits for the next pump.
+const PAGED: &str = "edition \"6cs-1\";\nmodule paged requires [];\n\n\
+    export command last() -> record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, \
+    solved: Bool }>, next: Text } effects [snapshot] {\n    \
+    return read_snapshot<record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, \
+    solved: Bool }>, next: Text }>(\"journal\", record { cursor = \"\", from = \"\", limit = 8 });\n}\n";
+const PAGED_ROW: &str = "tool.paged.last";
+/// A module of the research tier.
+const RESEARCH: &str = include_str!("../../../../rust/c600-library/src/research_slp.6cs");
+/// Far below the timeouts of 60 s that end a start or a run too, and far above what a stop takes on a busy machine.
+const SOON: Duration = Duration::from_secs(20);
+
+/// Tells the host the document, installs the active program and registers its rows, as the panel does; the document's
+/// digest and the program.
+fn install(host: &Host, editor: &Editor, source: &str) -> (String, Value) {
+    let (document, program) = editor.program(source);
+    host.text(&document);
+    give(host, &program);
+    (document, program)
+}
+
+/// Gives the open session `program` with its rows.
+fn give(host: &Host, program: &Value) {
+    assert_eq!(host.set_program(program), M6H_OK, "{}", host.error());
+    for entry in program.get("entries").and_then(Value::as_array).expect("the entries") {
+        let entry = entry.as_str().unwrap();
+        let _ = host.register(field(program, "module"), entry, entry, "");
+    }
+}
+
+/// The invocation's job of a row that runs.
+fn start(host: &Host, row: &str) -> u64 {
+    let (receipt, job) = host.invoke(row);
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    job
+}
+
+/// Invokes `row` and presents frames until its run goes on: a run that was stopped ends before the next one starts.
+fn begin(host: &Host, row: &str) {
+    let job = Value::Int(start(host, row) as i64);
+    let deadline = Instant::now() + SOON;
+    while host.programs().0.get("job") != Some(&job) {
+        host.present();
+        assert!(Instant::now() < deadline, "{row}: no run starts");
+    }
+}
+
+/// `program` with `key` as `value`, or without it.
+fn with(program: &Value, key: &str, value: Option<Value>) -> Value {
+    let mut fields = program.as_object().expect("a program").clone();
+    fields.remove(key);
+    fields.extend(value.map(|value| (key.to_owned(), value)));
+    Value::Object(fields)
+}
+
+fn text(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
+fn texts(texts: &[&str]) -> Value {
+    Value::Array(texts.iter().map(|one| text(one)).collect())
+}
+
+/// A program as an editor's library would hand it over that checked nothing.
+fn unchecked(source: &str, module: &str, entries: &[&str], author: &str) -> Value {
+    let manifest = Manifest {
+        module: module.to_owned(),
+        edition: "6cs-1".to_owned(),
+        source: sha256(source.as_bytes()),
+        dependencies: Vec::new(),
+        capabilities: Vec::new(),
+        boundary: None,
+        principle: None,
+        supports: vec![Identity::full()],
+    }
+    .bytes();
+    let files = Files::new().with("src/root.6cs", source.as_bytes());
+    let lock = resolve(&manifest, &files).expect("the lock").bytes();
+    let utf8 = |bytes: Vec<u8>| Value::String(String::from_utf8(bytes).unwrap());
+    json::object([
+        ("module", text(module)),
+        ("entries", texts(entries)),
+        ("author", text(author)),
+        ("closure", text(&"0".repeat(64))),
+        ("file", text("src/root.6cs")),
+        ("manifest", utf8(manifest)),
+        ("lock", utf8(lock)),
+        ("text", text(source)),
+    ])
+}
+
+/// The host refuses `program` with `reason`.
+fn refused(host: &Host, program: &Value, reason: &str) {
+    assert_eq!(host.set_program(program), M6H_E_HOST, "{reason}");
+    assert!(host.error().contains(reason), "{reason}: {}", host.error());
+}
+
+/// The open session has no row `row`.
+fn unknown(host: &Host, row: &str) {
+    let mut job = 0;
+    // SAFETY: a live handle, readable bytes, no arguments and a writable ID.
+    let code = unsafe { m6h_invoke(host.host, row.as_ptr(), row.len(), std::ptr::null(), 0, &mut job) };
+    assert_eq!((code, host.error()), (M6H_E_HOST, format!("KN5:input.unknown_row: no row `{row}`")));
+}
+
+/// A copy of `program` that nobody else runs, so that its file can go only when no process of it runs.
+fn copied(program: &Path, name: &str) -> String {
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p6-{name}-{}.exe", std::process::id()));
+    std::fs::copy(program, &place).expect("the copy");
+    place.to_str().expect("a UTF-8 path").to_owned()
+}
+
+/// Waits until a process of the program at `path` runs, as Windows lists them; elsewhere it only waits a while.
+fn started(path: &str) {
+    let name = Path::new(path).file_name().and_then(|name| name.to_str()).expect("the program's name");
+    let deadline = Instant::now() + SOON;
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        if !cfg!(windows) {
+            return;
+        }
+        let filter = format!("IMAGENAME eq {name}");
+        let list =
+            Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &filter]).output().expect("the processes");
+        if String::from_utf8_lossy(&list.stdout).contains(name) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no process of {name} runs");
+    }
+}
+
+/// Whether no process of the program at `path` runs within `wait`: Windows keeps a running program's file.
+fn gone(path: &str, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while std::fs::remove_file(path).is_err() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// A program of Windows that reads its input and never answers a runtime's greeting.
+fn silent() -> Option<std::path::PathBuf> {
+    std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("sort.exe"))
+}
+
+/// One tool's way to the puzzle in the open session: the run writes nothing but its word's digest beside the journal, its
+/// word is the preview that names the tool, and the solver's commit is the session's one change, whose journal entry keeps
+/// the word's block.
+fn to_the_commit(host: &Host, program: &Value, document: &str) {
+    // The words that runs handed out stand in a file of their own, by their digests, which decides nothing.
+    let kept = || host.files().into_iter().filter(|(name, _)| name != "handed").collect::<Vec<_>>();
+    let (head, written) = (host.digest(), kept());
+    assert!(written.iter().any(|(_, bytes)| !bytes.is_empty()), "the journal is there: {written:?}");
+    let job = start(host, TRY_ROW);
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), run.get("job")), ("completed", Some(&Value::Int(job as i64))), "{run:?}");
+
+    // The result names the version that ran, its class and the word's block, which holds the same names.
+    let named = ["module", "author", "closure", "source"].map(|key| (field(&result, key), field(program, key)));
+    assert!(named.iter().all(|(result, program)| result == program), "{named:?}");
+    assert_eq!((field(&result, "author"), field(&result, "profile")), ("own", "solving"));
+    assert_eq!((field(&result, "source"), field(&result, "document")), (&*sha256_hex(TRY.as_bytes()), document));
+    assert_eq!((result.get("word"), field(&result, "state")), (Some(&word(&[1, 3])), "preview"), "{result:?}");
+    let block = provenance::read(field(&result, "block").as_bytes()).expect("the word's block");
+    let origin = (provenance::field::author(&block), provenance::field::producer(&block));
+    assert_eq!(origin, ("own", "program"), "{result:?}");
+    // The preview itself names the tool (OV-5's label).
+    let label = result.get("label").expect("a label");
+    let producer = label.get("program").expect("the producing program");
+    assert_eq!((field(label, "author"), field(producer, "entry")), ("own", "tryword"), "{label:?}");
+    assert_eq!(field(producer, "module"), field(program, "source"), "{label:?}");
+
+    // The run changed nothing: no file of the session, no record, no step in a history, no revision.
+    assert!(kept() == written, "a run changes no file of the session");
+    let block = result.get("block").expect("the word's block");
+    let journaled = host.journaled(block).len();
+    let receipt = host.receipt();
+    assert_eq!((field(&receipt, "row"), field(&receipt, "status")), (TRY_ROW, "completed"), "{receipt:?}");
+    assert_eq!(receipt.get("before"), receipt.get("after"), "{receipt:?}");
+    let history = receipt.get("history").expect("the histories");
+    assert_eq!(field(history, "changed"), "none");
+    for side in ["mechanical", "workspace"] {
+        let side = history.get(side).unwrap();
+        assert_eq!(side.get("before"), side.get("after"));
+    }
+
+    // Without a frame no key commits it, and without the solver's key no frame does.
+    assert_eq!(host.press(COMMIT_KEY).press, M6H_PRESS_NONE);
+    host.present();
+    assert_eq!((host.digest(), field(&host.programs().1, "state")), (head.clone(), "preview"));
+
+    // The solver commits the preview: one commit, of the tool's word, and the origin stays.
+    assert_eq!(host.commit(), M6H_PRESS_OTHER, "the commit changed the head");
+    let done = host.programs().1;
+    assert_eq!((field(&done, "state"), done.get("preview")), ("committed", result.get("preview")), "{done:?}");
+    assert_eq!((done.get("block"), field(&done, "author")), (result.get("block"), "own"));
+    assert!(field(&done, "commit").starts_with('e'), "{done:?}");
+    assert_eq!(host.journaled(block).len(), journaled + 1, "the commit keeps the word's block");
+    let after = host.digest();
+    assert_ne!(after, head);
+    // Nothing is left to preview or to commit: neither key of the code field finds anything.
+    host.focus(M6H_FOCUS_EDITOR);
+    assert_eq!([COMMIT_KEY, EDITOR_COMMIT_KEY].map(|key| host.press(key).press), [M6H_PRESS_NONE; 2]);
+    host.focus(M6H_FOCUS_PUZZLE);
+    assert_eq!((host.commit(), host.digest()), (M6H_PRESS_NONE, after), "one press, one commit");
+}
+
+/// The whole way in a new session, in the same session reopened and in another one after a switch: every session of the
+/// product has the reader that admits the word, and none keeps a program of the one before.
+#[test]
+fn an_own_tool_goes_from_source_to_a_committed_twist_with_its_origin() {
+    let (host, editor) = (Host::open("own"), Editor::new());
+    let (document, program) = install(&host, &editor, TRY);
+    let mut sessions = vec![host.session()];
+    to_the_commit(&host, &program, &document);
+    let next: [&dyn Fn(); 2] = [&|| host.reopen(), &|| host.switch("own-next", Puzzle::JumbleOff)];
+    for next in next {
+        next();
+        // By its token the panel knows that the session is another, whose rows and programs it must give again.
+        assert!(!sessions.contains(&host.session()), "{sessions:?}");
+        sessions.push(host.session());
+        assert_eq!(host.programs(), (Value::Null, Value::Null));
+        unknown(&host, TRY_ROW);
+        give(&host, &program);
+        to_the_commit(&host, &program, &document);
+    }
+    let control = host.close();
+    assert_eq!(control.get("other_changes"), Some(&Value::Int(1)), "{}", control.canonical());
+}
+
+/// The preview of a script's word, and the note beside the journal after its commit, name the open script and the source
+/// that ran. The document's name is that of its file, never the file's path, and a text that no open script holds has none.
+#[test]
+fn a_scripts_word_names_its_document_and_its_source() {
+    let (host, editor) = (Host::open("document"), Editor::new());
+    let folder = fresh("document-scripts");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    std::fs::write(Path::new(&folder).join("mine.6cs"), TRY.replace('\n', "\r\n")).expect("the script's file");
+    let source = sha256_hex(TRY.as_bytes());
+    let named = |document: Value| {
+        let parts = [("kind", text("script")), ("document", document), ("source", text(&source))];
+        Value::Object(parts.map(|(key, value)| (key.to_owned(), value)).into_iter().collect())
+    };
+    let notes = |origin: &Value| {
+        let written = format!("\"origin\":{}", origin.canonical()).into_bytes();
+        let files = host.files();
+        files.iter().filter(|(_, bytes)| bytes.windows(written.len()).any(|window| window == written)).count()
+    };
+    // No open script holds the text yet.
+    let (_, program) = install(&host, &editor, TRY);
+    start(&host, TRY_ROW);
+    host.ran();
+    assert_eq!(host.preview().get("origin"), Some(&named(Value::Null)));
+
+    host.open_script(&folder, "mine.6cs");
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    start(&host, TRY_ROW);
+    host.ran();
+    let origin = named(text("mine.6cs"));
+    assert_eq!(host.preview().get("origin"), Some(&origin));
+    assert_eq!(notes(&origin), 0, "nothing is written before the solver's commit");
+    assert_eq!(host.commit(), M6H_PRESS_OTHER);
+    assert_eq!(notes(&origin), 1, "the note beside the journal");
+    host.reopen();
+    assert_eq!(notes(&origin), 1);
+}
+
+/// Every word that a run hands out stays the script's when the solver types it, also when no preview was made of it: the
+/// word of an imported tool, which is only shown, and the words inside a value. The preview and the journal have the run's
+/// block, and the origin names the source. That holds in the session opened again, and a word that no run gave is the
+/// solver's own. A run that is void hands out nothing.
+#[test]
+fn a_runs_word_typed_again_stays_the_scripts() {
+    const SEVERAL: &str = "edition \"6cs-1\";\nmodule several requires [];\n\n\
+        export command given() -> record { more: List<Word>, one: Word } effects [] {\n    \
+        return record { more = list<Word>(word[7], word[9, 11]), one = word[5, 3] };\n}\n";
+    let editor = Editor::new();
+    // Types and commits the word: the source that its preview names, and how many commits name an author since.
+    let typed = |host: &Host, letters: &[i64]| {
+        let recipe = json::object([("kind", text("word")), ("moves", word(letters))]);
+        let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
+        let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
+        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+        host.computed();
+        let shown = host.preview();
+        let origin = shown.get("origin").unwrap();
+        let authors = |author: &str| {
+            let journal = String::from_utf8_lossy(&host.journal()).into_owned();
+            journal.matches(&format!(r#""block":"{{\"author\":\"{author}\","#)).count()
+        };
+        let before = ["own", "imported"].map(authors);
+        assert_eq!(host.commit(), M6H_PRESS_OTHER, "{letters:?}");
+        let after = ["own", "imported"].map(authors);
+        host.press(UNDO_KEY);
+        let named = [after[0] - before[0], after[1] - before[1]];
+        (field(origin, "kind").to_owned(), origin.get("source").cloned(), named)
+    };
+    let program = |source: &str, author: &str| {
+        assert_eq!(editor.set_author(author), M6E_OK);
+        editor.program(source)
+    };
+    for author in ["own", "imported"] {
+        let host = Host::open(&format!("typed-again-{author}"));
+        let route = if author == "own" { "typed" } else { author };
+        let theirs = |source: &str| {
+            let origin = Some(text(&sha256_hex(source.as_bytes())));
+            ("script".to_owned(), origin, ["own", "imported"].map(|class| usize::from(class == author)))
+        };
+        let own = ("typed".to_owned(), None, [0, 0]);
+        let run = |source: &str, row: &str| {
+            let (document, program) = program(source, author);
+            host.came(&document, route, "");
+            give(&host, &program);
+            start(&host, row);
+            host.ran()
+        };
+        assert_eq!(typed(&host, &[5, 3]), own, "{author}: before any run");
+        let (_, result) = run(SHOWN, "tool.theirs.shown");
+        assert_eq!(field(&result, "state"), if author == "own" { "preview" } else { "value" }, "{result:?}");
+        assert_eq!(typed(&host, &[1, 3]), theirs(SHOWN), "{author}");
+        // The result of a word that no preview was made of has no block.
+        let commits =
+            result.get("block").filter(|block| **block != Value::Null).map(|block| host.journaled(block).len());
+        assert_eq!(commits, (author == "own").then_some(1), "{author}: the typed word's commit has the run's block");
+
+        let (_, result) = run(SEVERAL, "tool.several.given");
+        assert_eq!((field(&result, "state"), result.get("word")), ("value", Some(&Value::Null)), "{result:?}");
+        for letters in [&[5, 3][..], &[7], &[9, 11]] {
+            assert_eq!(typed(&host, letters), theirs(SEVERAL), "{author}: {letters:?}");
+        }
+        assert_eq!(typed(&host, &[9, 11, 9]), own, "{author}: a longer word is another word");
+
+        // A result that nobody was shown.
+        let (document, spin) = program(&SHOWN.replace("theirs", "late").replace("1, 3", "13, 15"), author);
+        host.came(&document, route, "");
+        give(&host, &spin);
+        start(&host, "tool.late.shown");
+        host.changed();
+        assert_eq!(field(&host.ran().0, "status"), "void");
+        assert_eq!(typed(&host, &[13, 15]), own, "{author}: a void run");
+
+        host.reopen();
+        assert_eq!(typed(&host, &[1, 3]), theirs(SHOWN), "{author}: after a restart");
+        assert_eq!(typed(&host, &[9, 11]), theirs(SEVERAL), "{author}: after a restart");
+        assert_eq!(typed(&host, &[13, 15]), own, "{author}: after a restart");
+    }
+}
+
+/// Two tools whose names differ give the same word from the same state. The journal keeps each commit's own tool, in the
+/// order of the commits, also when the session is opened again.
+#[test]
+fn the_journal_keeps_which_tool_gave_an_equal_word() {
+    let (host, editor) = (Host::open("origins"), Editor::new());
+    let head = host.digest();
+    let mut results = Vec::new();
+    for name in ["mine", "next"] {
+        install(&host, &editor, &TRY.replace("mine", name));
+        start(&host, &format!("tool.{name}.tryword"));
+        let result = host.ran().1;
+        assert_eq!(host.commit(), M6H_PRESS_OTHER, "{result:?}");
+        results.push((host.digest(), result));
+        host.press(UNDO_KEY);
+        assert_eq!(host.digest(), head);
+    }
+    let [(one, first), (two, second)] = &results[..] else { panic!("two commits") };
+    assert_eq!((one, first.get("word")), (two, second.get("word")), "the same word from the same state");
+    let journaled = || [first, second].map(|result| host.journaled(result.get("block").expect("the word's block")));
+    let places = journaled();
+    assert!(matches!(&places, [one, two] if one.len() == 1 && two.len() == 1 && one < two), "{places:?}");
+    host.reopen();
+    assert_eq!(journaled(), places);
+}
+
+/// The host keeps how the document came, by the route that brought it, and takes class and entries from there: a program
+/// that says something else is refused, and the class stays through typing, another version and another session until the
+/// document is emptied.
+#[test]
+fn the_host_owns_the_class_of_a_document() {
+    let (host, editor) = (Host::open("imported"), Editor::new());
+    let (own_document, own) = editor.program(TRY);
+    let (shown_document, shown) = editor.program(SHOWN);
+    let (next_document, next) = editor.program(&TRY.replace("mine", "next"));
+    // Another person's version of the tool.
+    let theirs = format!("{SHOWN}\n");
+    let (their_document, as_own) = editor.program(&theirs);
+    assert_eq!(editor.set_author("imported"), M6E_OK);
+    let (_, imported) = editor.program(&theirs);
+    let class = |named: &str, kept: &str| format!("names the author class `{named}`, and its text is `{kept}`");
+
+    // Typed: a program that names another class, or none, is refused.
+    host.text(&shown_document);
+    refused(&host, &with(&shown, "author", Some(text("imported"))), &class("imported", "own"));
+    refused(&host, &with(&shown, "author", None), &class("unknown", "own"));
+    // A program of another text, of other entries or of another version is refused too.
+    refused(&host, &own, "the program's text is not the text in the editor");
+    for entries in [&[][..], &["shown", "shown"], &["other"]] {
+        let program = with(&shown, "entries", Some(texts(entries)));
+        refused(&host, &program, "the program's entries are not what `theirs` exports");
+    }
+    let other = with(&shown, "closure", Some(text(&"0".repeat(64))));
+    refused(&host, &other, "EV1:input.module_not_checked: the program's text is not the version");
+    give(&host, &shown);
+
+    // The bytes that the solver typed stay theirs when somebody sends them. Another text that was imported is not the
+    // solver's, whatever is typed after it, and the active version stays.
+    host.came(&shown_document, "imported", "");
+    give(&host, &shown);
+    host.came(&their_document, "imported", "");
+    refused(&host, &as_own, &class("own", "imported"));
+    host.text(&own_document);
+    refused(&host, &own, &class("own", "imported"));
+    let proposer = with(&own, "author", Some(text("imported")));
+    refused(&host, &proposer, "a tool of class `imported` prepares no preview in a solving session");
+    host.text(&their_document);
+    assert_eq!(host.set_program(&imported), M6H_OK, "{}", host.error());
+    assert_eq!(host.answer().get("previous"), shown.get("closure"), "{}", host.answer().canonical());
+
+    // In the same session reopened and in another one the text is still imported.
+    let others: [&dyn Fn(); 2] = [&|| host.reopen(), &|| host.switch("imported-next", Puzzle::JumbleOff)];
+    for other in others {
+        other();
+        refused(&host, &as_own, &class("own", "imported"));
+        give(&host, &imported);
+    }
+
+    // Its word is shown, with the host's reason, and never becomes a preview.
+    let head = host.digest();
+    start(&host, "tool.theirs.shown");
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "value"), "{run:?} {result:?}");
+    assert_eq!((result.get("word"), result.get("preview")), (Some(&word(&[1, 3])), Some(&Value::Null)));
+    assert_eq!(field(&result, "code"), "LG3:capability.not_granted");
+    assert!(field(&result, "detail").contains("`imported`"), "{result:?}");
+    assert_eq!((host.commit(), host.digest()), (M6H_PRESS_NONE, head));
+
+    // An emptied document is the solver's again; the texts of before that an undo brings back are not.
+    host.text(&sha256_hex(b""));
+    host.text(&next_document);
+    give(&host, &next);
+    for (document, program) in [(&their_document, &as_own), (&own_document, &own)] {
+        host.text(&sha256_hex(b""));
+        host.text(document);
+        refused(&host, program, &class("own", "imported"));
+    }
+    // A route that the host does not know is no author's.
+    host.text(&sha256_hex(b""));
+    host.came(&next_document, "pasted", "");
+    refused(&host, &next, &class("own", "unknown"));
+    refused(&host, &with(&next, "author", None), "author `unknown` is never approved");
+}
+
+/// A text that the session gives with one of its scripts was not typed there. It has the class that it had in this run of
+/// the program; one that nobody told the host of counts as imported, as from a file, and so does what is typed into it. The
+/// class starts anew with each script that is opened, and the host answers it, for the check in the editor. `record.rs` has
+/// the class after a restart.
+#[test]
+fn an_opened_script_has_the_class_that_its_text_had() {
+    let (host, editor) = (Host::open("opened"), Editor::new());
+    let ((own_document, own), (shown_document, shown)) = (editor.program(TRY), editor.program(SHOWN));
+    let (typed_document, typed) = editor.program(&SHOWN.replace("word[1, 3]", "word[1]"));
+    let empty = sha256_hex(b"");
+    let told = |document: &str, route: &str| {
+        host.came(document, route, "");
+        field(&host.answer(), "author").to_owned()
+    };
+
+    // A script from a file, and a change of it.
+    assert_eq!(told(&shown_document, "opened"), "imported");
+    refused(&host, &shown, "names the author class `own`, and its text is `imported`");
+    assert_eq!(told(&typed_document, "typed"), "imported");
+    refused(&host, &typed, "names the author class `own`, and its text is `imported`");
+
+    // A new script is empty, and what the solver types into it is theirs, also when its tab comes back.
+    assert_eq!(told(&empty, "opened"), "own");
+    assert_eq!(told(&own_document, "typed"), "own");
+    give(&host, &own);
+    for (document, class) in [(&typed_document, "imported"), (&own_document, "own"), (&shown_document, "imported")] {
+        assert_eq!(told(document, "opened"), class);
+    }
+    assert_eq!(told(&own_document, "opened"), "own");
+    give(&host, &own);
+
+    // A text whose digest has not come yet is nobody's own, and a run of the text before it is void.
+    start(&host, TRY_ROW);
+    assert_eq!(told("", "opened"), "imported");
+    let (run, _) = host.ran();
+    assert_eq!((field(&run, "status"), field(&run, "detail")), ("void", &*void("document")), "{run:?}");
+    assert_eq!(told(&own_document, "typed"), "imported");
+
+    // The bytes that the solver wrote here stay theirs when another person sends them back. A text that came first from
+    // that person is not the solver's, and a fork keeps its lineage.
+    assert_eq!(told(&empty, "opened"), "own");
+    assert_eq!(told(&own_document, "imported"), "own");
+    assert_eq!(told(&own_document, "opened"), "own");
+    assert_eq!(told(&shown_document, "imported"), "imported");
+    assert_eq!(told(&own_document, "typed"), "imported");
+    assert_eq!(told(&own_document, "opened"), "own");
+    assert_eq!(told(&empty, "typed"), "own");
+    host.came(&sha256_hex(b"fork"), "forked", "[\"mine\",\"std\"]");
+    for route in ["forked", "opened"] {
+        let answer = host.answer();
+        let lineage = answer.get("lineage").expect("a lineage").canonical();
+        assert_eq!((field(&answer, "author"), &*lineage), ("forked_built_in", "[\"mine\",\"std\"]"), "{route}");
+        assert_eq!(told(&own_document, "opened"), "own");
+        host.came(&sha256_hex(b"fork"), "opened", "");
+    }
+}
+
+/// The check of another person's proposing tool already refuses it, with the same reason as the host.
+#[test]
+fn a_tool_of_another_author_is_refused_with_the_hosts_reason() {
+    let (host, editor) = (Host::open("authors"), Editor::new());
+    let (document, own) = editor.program(TRY);
+    let imported = "a tool of class `imported` prepares no preview in a solving session";
+    let unknown = "author `unknown` is never approved";
+    for (author, reason) in [("imported", imported), ("unknown", unknown)] {
+        editor.set_author(author);
+        let (code, error) = editor.check();
+        assert_eq!(code, M6E_E_REFUSED, "{error}");
+        assert_eq!(field(&parse(&error), "code"), "LG3:capability.not_granted");
+        assert!(error.contains(reason), "{error}");
+        host.came(&document, author, "");
+        refused(&host, &with(&own, "author", Some(text(author))), reason);
+    }
+}
+
+/// A fork is judged by the lineage that came with it, in the editor and in the host alike: a shipped parent of the base
+/// tier is admitted, no parent reads unknown and a research parent is refused.
+#[test]
+fn a_fork_is_admitted_by_its_lineage_in_the_editor_and_in_the_host() {
+    let (host, editor) = (Host::open("forks"), Editor::new());
+    let research = "never a fork of the research-tier module `research_search`";
+    for (lineage, reason) in [
+        ("[]", "a forked built-in tool with an unrecorded parent reads unknown"),
+        ("[\"research_search\"]", research),
+        ("[\"theirs\",\"research_search\"]", research),
+    ] {
+        // A text keeps the lineage that it first came with, so each has its own.
+        let source = format!("{TRY}{}", "\n".repeat(lineage.len()));
+        let document = field(&editor.set_text(&source), "digest").to_owned();
+        editor.set_fork("forked_built_in", lineage);
+        let (code, error) = editor.check();
+        assert!(code == M6E_E_REFUSED && error.contains(reason), "{lineage}: {error}");
+        host.text(&sha256_hex(b""));
+        host.came(&document, "forked", lineage);
+        refused(&host, &unchecked(&source, "mine", &["tryword"], "forked_built_in"), reason);
+    }
+    editor.set_fork("forked_built_in", "[\"words\"]");
+    let (document, fork) = editor.program(TRY);
+    host.text(&sha256_hex(b""));
+    host.came(&document, "forked", "[\"words\"]");
+    give(&host, &fork);
+    start(&host, TRY_ROW);
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "preview"), "{run:?} {result:?}");
+    assert_eq!(field(result.get("label").unwrap(), "author"), "forked_built_in");
+    // A text forked from a second tool has no lineage that the policy reads.
+    host.came(&document, "forked", "[\"recipes\"]");
+    refused(&host, &fork, "names the author class `forked_built_in`, and its text is `unknown`");
+}
+
+/// A tool's row keeps nothing, whatever its program returns, and so a later version may return something else.
+#[test]
+fn a_tools_row_keeps_nothing_whatever_it_returns() {
+    let (host, editor) = (Host::open("kinds"), Editor::new());
+    let kind = |row: &str| {
+        let palette = host.palette();
+        let entries = palette.get("entries").and_then(Value::as_array).unwrap();
+        field(entries.iter().find(|entry| field(entry, "row") == row).expect("the row"), "kind").to_owned()
+    };
+    install(&host, &editor, TRY);
+    let count = SHOWN.replace("theirs", "count").replace("Word", "Nat").replace("word[1, 3]", "42");
+    install(&host, &editor, &count);
+    assert_eq!([TRY_ROW, "tool.count.shown"].map(kind), ["query", "query"]);
+    start(&host, "tool.count.shown");
+    let (run, result) = host.ran();
+    let shown = (field(&run, "status"), field(&result, "output"), field(&result, "state"));
+    assert_eq!(shown, ("completed", "{\"int\":\"42\"}\n", "value"), "{run:?} {result:?}");
+    assert_eq!((result.get("word"), result.get("code")), (Some(&Value::Null), Some(&Value::Null)));
+
+    let (_, words) = install(&host, &editor, &SHOWN.replace("theirs", "count"));
+    start(&host, "tool.count.shown");
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "preview"), "{run:?} {result:?}");
+    assert_eq!(result.get("closure"), words.get("closure"));
+}
+
+/// The research tier gives a solving session nothing, not even through the solver's own document: a shipped research
+/// module's functions are outside the base tier, and changed bytes under its name are not that module (OV-5, BND.64). The
+/// host says the same when a library hands the text over unchecked, and a shipped name of the base tier fares no better.
+#[test]
+fn an_own_tool_gets_no_research_output_in_a_solving_session() {
+    let (host, editor) = (Host::open("research"), Editor::new());
+    let shipped = RESEARCH.replace("\r\n", "\n");
+    let taken = SHOWN.replace("theirs", "words");
+    let not_its_bytes = "takes a shipped module's name but is not its shipped bytes (OV-5, BND.21, BND.64)";
+    for (source, module, reason) in [
+        (shipped.clone(), "research_slp", "is outside the admitted base tier (OV-5, BND.64, BND.67)"),
+        (format!("{shipped}\n"), "research_slp", not_its_bytes),
+        (taken, "words", not_its_bytes),
+    ] {
+        let document = field(&editor.set_text(&source), "digest").to_owned();
+        let (code, error) = editor.check();
+        assert_eq!(code, M6E_E_REFUSED, "{error}");
+        assert_eq!(field(&parse(&error), "code"), "LG3:capability.not_granted", "{error}");
+        assert!(error.contains(reason), "{error}");
+        let exports = editor.diagnose();
+        let entries: Vec<&str> =
+            exports.get("exports").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+        host.text(&document);
+        refused(&host, &unchecked(&source, module, &entries, "own"), reason);
+        unknown(&host, &format!("tool.{module}.{}", entries[0]));
+    }
+}
+
+/// A preview that the solver is shown stays: a later run says that it is open and gives its word as a value. One that no
+/// frame has shown yet makes room.
+#[test]
+fn a_shown_preview_is_not_replaced_by_a_run() {
+    let (host, editor) = (Host::open("shown"), Editor::new());
+    let other = TRY.replace("mine", "second").replace("word[1, 3]", "word[5]");
+    install(&host, &editor, TRY);
+    install(&host, &editor, &other);
+    start(&host, TRY_ROW);
+    let first = host.ran().1;
+    start(&host, "tool.second.tryword");
+    let second = host.ran().1;
+    assert_eq!((field(&first, "state"), field(&second, "state")), ("preview", "preview"), "{second:?}");
+    assert_ne!(first.get("preview"), second.get("preview"));
+    host.present();
+    let shown = second.get("preview").and_then(Value::as_i64).unwrap();
+    start(&host, TRY_ROW);
+    let (run, third) = host.ran();
+    assert_eq!((field(&run, "status"), field(&third, "state")), ("completed", "value"), "{run:?} {third:?}");
+    assert_eq!(field(&third, "detail"), format!("preview {shown} is open"));
+    // The solver commits the one they see.
+    assert_eq!(host.commit(), M6H_PRESS_OTHER);
+    assert_eq!(field(&host.programs().1, "detail"), void("state"));
+}
+
+#[test]
+fn a_cancelled_run_leaves_the_last_result_and_the_puzzle() {
+    let (host, editor) = (Host::open("cancelled"), Editor::new());
+    install(&host, &editor, SPIN);
+    install(&host, &editor, TRY);
+    let solved = host.digest();
+    start(&host, TRY_ROW);
+    let before = host.ran().1;
+    assert_eq!(field(&before, "state"), "preview", "{before:?}");
+
+    // Cancelled at its first frame, long before its budget ends it.
+    let job = start(&host, SPIN_ROW);
+    host.present();
+    assert_eq!(field(&host.programs().0, "status"), "running");
+    assert!(host.cancel(job), "{}", host.answer().canonical());
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), run.get("job")), ("cancelled", Some(&Value::Int(job as i64))), "{run:?}");
+    assert_eq!((&result, host.digest()), (&before, solved.clone()), "the last valid result and the puzzle stay");
+
+    // Left alone, the run ends at its step budget. The frame thread goes on while it runs, and a failed run leaves the
+    // last result and the puzzle too.
+    begin(&host, SPIN_ROW);
+    let mut frames = 0;
+    while field(&host.programs().0, "status") == "running" {
+        host.present();
+        frames += 1;
+    }
+    assert!(frames > 10, "{frames} frames");
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "KN7:budget.steps"), "{run:?}");
+    assert_eq!((&result, host.digest()), (&before, solved));
+
+    // So does a run that no runtime can start.
+    let program = editor.program(TRY).1;
+    assert_eq!(host.set_program_at(&program, ""), M6H_OK, "{}", host.error());
+    start(&host, SPIN_ROW);
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&run, "detail")), ("failed", "no runtime is loaded"), "{run:?}");
+    assert_eq!(result, before);
+    // The preview still commits.
+    assert_eq!(host.commit(), M6H_PRESS_OTHER);
+    assert_eq!(field(&host.programs().1, "state"), "committed");
+}
+
+/// The reason of a run or a result that a change of `what` voided.
+fn void(what: &str) -> String {
+    format!("the {what} changed after the run started, so its result is void")
+}
+
+/// A run counts only for what it started on: a change that it meets voids it, whether the layer or the host sees it
+/// first, also when it is taken back before the run's end is read.
+#[test]
+fn a_change_while_a_run_goes_on_voids_it_in_words() {
+    let (host, editor) = (Host::open("stale"), Editor::new());
+    install(&host, &editor, PAGED);
+    let (document, _) = install(&host, &editor, TRY);
+    let protect = |row: &str, args: &str| {
+        let (receipt, _) = host.invoke_with(row, args);
+        assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
+    };
+    let taken_back = || {
+        host.changed();
+        host.text(&document);
+    };
+    // Each call sets the other value, so that each is a change.
+    let turn = Cell::new(false);
+    let other = |one: &'static str, two: &'static str| if turn.replace(!turn.get()) { one } else { two };
+    let changes: [(&str, &dyn Fn()); 5] = [
+        // Typed and taken back: the digest is the old one again when the run's end is read.
+        ("document", &taken_back),
+        ("document", &|| host.text(&sha256_hex(SHOWN.as_bytes()))),
+        ("state", &|| assert_eq!(host.press("KeyJ").press, M6H_PRESS_COMMITTED)),
+        ("protection", &|| {
+            protect("protection.orbit.set", other("{\"confirm\":true,\"orbits\":[1]}", "{\"orbits\":[1,2]}"))
+        }),
+        ("protection", &|| {
+            let policy = other("{\"confirm\":true,\"policy\":\"net\"}", "{\"confirm\":true,\"policy\":\"strict\"}");
+            protect("protection.policy.set", policy);
+        }),
+    ];
+    for (what, change) in changes {
+        for row in [TRY_ROW, PAGED_ROW] {
+            host.text(&document);
+            let last = host.programs().1;
+            start(&host, row);
+            host.present();
+            // The end of the first tool waits here, unread; the other one waits for an answer that only a pump gives.
+            std::thread::sleep(Duration::from_millis(1500));
+            change();
+            let (run, result) = host.ran();
+            assert_eq!((field(&run, "status"), field(&run, "detail")), ("void", &*void(what)), "{row}: {run:?}");
+            assert_eq!(result.get("job"), last.get("job"), "{what}: the last result is as it was");
+            assert_eq!(host.commit(), M6H_PRESS_NONE, "{what}: no preview");
+        }
+    }
+    // The next run stands on the new state of things.
+    host.text(&document);
+    start(&host, PAGED_ROW);
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "value"), "{run:?} {result:?}");
+}
+
+/// After the run's end a value is void as soon as something under it changes, and a preview when the session's side of it
+/// does: the text may change on, since the preview names the version that ran.
+#[test]
+fn a_change_after_a_run_voids_its_result_in_words() {
+    let (host, editor) = (Host::open("later"), Editor::new());
+    install(&host, &editor, PAGED);
+    let (document, _) = install(&host, &editor, TRY);
+    let found = |state: &str, why: Option<&str>| {
+        let result = host.programs().1;
+        let detail = result.get("detail").and_then(Value::as_str).map(str::to_owned);
+        assert_eq!((field(&result, "state"), detail), (state, why.map(void)), "{result:?}");
+    };
+    let run = |row: &str| {
+        start(&host, row);
+        let run = host.ran().0;
+        assert_eq!(field(&run, "status"), "completed", "{run:?}");
+    };
+    run(PAGED_ROW);
+    found("value", None);
+    host.changed();
+    found("void", Some("document"));
+    host.text(&document);
+
+    run(TRY_ROW);
+    host.changed();
+    found("preview", None);
+    host.text(&document);
+    assert_eq!(host.press("KeyJ").press, M6H_PRESS_COMMITTED);
+    found("void", Some("state"));
+    for (row, args) in [
+        ("protection.orbit.set", "{\"orbits\":[1]}"),
+        ("protection.policy.set", "{\"confirm\":true,\"policy\":\"strict\"}"),
+    ] {
+        run(TRY_ROW);
+        found("preview", None);
+        host.present();
+        host.invoke_with(row, args);
+        found("void", Some("protection"));
+        let head = host.digest();
+        assert_eq!((host.commit(), host.digest()), (M6H_PRESS_NONE, head), "{row}");
+        // The solver sees the void preview until they end it.
+        let id = host.programs().1.get("preview").expect("the preview").canonical();
+        let (receipt, _) = host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{id}}}"));
+        assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
+    }
+}
+
+/// The host's end stops and joins a run in every phase, so nothing of it is left when the library may be unloaded: while
+/// its child starts and never answers, in a computation with no call, and while it waits for an answer of the frame thread.
+#[test]
+fn the_hosts_end_leaves_no_process_of_a_run() {
+    let editor = Editor::new();
+    let cases = [
+        ("starting", silent(), TRY, TRY_ROW),
+        ("computing", Some(RUNTIME.into()), SPIN, SPIN_ROW),
+        ("asking", Some(RUNTIME.into()), PAGED, PAGED_ROW),
+    ];
+    for (name, program, source, row) in cases {
+        let Some(program) = program else { continue };
+        let path = copied(&program, name);
+        let host = Host::open(name);
+        let (document, active) = editor.program(source);
+        host.text(&document);
+        assert_eq!(host.set_program_at(&active, &path), M6H_OK, "{}", host.error());
+        let entry = row.rsplit('.').next().unwrap();
+        assert_eq!(host.register(field(&active, "module"), entry, entry, ""), M6H_OK, "{}", host.error());
+        start(&host, row);
+        // The first pump starts the run; no later one answers it.
+        host.present();
+        started(&path);
+        assert_eq!(field(&host.programs().0, "status"), "running", "{name}");
+        let one = Instant::now();
+        drop(host);
+        assert!(one.elapsed() < SOON, "{name}: {:?}", one.elapsed());
+        // Sooner than a stop that nobody waits for would end it (`CANCEL_GRACE`).
+        assert!(gone(&path, Duration::from_millis(400)), "{name}: a process is left");
+    }
+}
+
+/// A run whose child never answers its start is cancelled as any other, and a session that ends while a run goes on is
+/// left at once: the run ends by itself, beside the frames.
+#[test]
+fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
+    let (host, editor) = (Host::open("switching"), Editor::new());
+    if let Some(program) = silent() {
+        let path = copied(&program, "silent");
+        let (document, program) = editor.program(TRY);
+        host.text(&document);
+        assert_eq!(host.set_program_at(&program, &path), M6H_OK, "{}", host.error());
+        assert_eq!(host.register("mine", "tryword", "Try", ""), M6H_OK, "{}", host.error());
+        let job = start(&host, TRY_ROW);
+        host.present();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(host.cancel(job), "{}", host.answer().canonical());
+        let one = Instant::now();
+        let run = host.ran().0;
+        assert_eq!(field(&run, "status"), "cancelled", "{run:?}");
+        while !gone(&path, Duration::ZERO) {
+            host.present();
+            assert!(one.elapsed() < SOON, "the silent child is left");
+        }
+    }
+    let path = copied(Path::new(RUNTIME), "switched");
+    let (document, program) = editor.program(SPIN);
+    host.text(&document);
+    assert_eq!(host.set_program_at(&program, &path), M6H_OK, "{}", host.error());
+    assert_eq!(host.register("slow", "forever", "Spin", ""), M6H_OK, "{}", host.error());
+    begin(&host, SPIN_ROW);
+    started(&path);
+    host.retire();
+    let one = Instant::now();
+    while !gone(&path, Duration::ZERO) {
+        // SAFETY: a live handle.
+        assert_eq!(unsafe { m6h_pump(host.host) }, M6H_OK, "{}", host.error());
+        assert!(one.elapsed() < SOON, "the run of the closed session is left");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.switch("switched-next", Puzzle::JumbleOff);
+}
+
+/// A runtime named while a run waits serves the next run, never the one that started on another: the first ends on its
+/// own, and none is kept for a session that names a different one.
+#[test]
+fn a_run_ends_on_the_runtime_that_it_started_on() {
+    let (host, editor) = (Host::open("runtimes"), Editor::new());
+    let (first, second) = (copied(Path::new(RUNTIME), "first"), copied(Path::new(RUNTIME), "second"));
+    let (document, program) = editor.program(PAGED);
+    host.text(&document);
+    assert_eq!(host.set_program_at(&program, &first), M6H_OK, "{}", host.error());
+    assert_eq!(host.register("paged", "last", "Last", ""), M6H_OK, "{}", host.error());
+    start(&host, PAGED_ROW);
+    host.present();
+    // The run waits for its journal page now, in the first runtime.
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(host.set_program_at(&program, &second), M6H_OK, "{}", host.error());
+    let run = host.ran().0;
+    assert_eq!(field(&run, "status"), "completed", "{run:?}");
+    let ended = Instant::now();
+    while !gone(&first, Duration::ZERO) {
+        host.present();
+        assert!(ended.elapsed() < SOON, "the first runtime is kept");
+    }
+    start(&host, PAGED_ROW);
+    let (run, result) = host.ran();
+    assert_eq!(field(&run, "status"), "completed", "{run:?}");
+    assert!(field(&result, "output").contains("\"start\""), "{result:?}");
+    assert!(!cfg!(windows) || !gone(&second, Duration::ZERO), "the second runtime serves the next run");
+}

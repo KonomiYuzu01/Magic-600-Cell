@@ -95,8 +95,9 @@ public sealed unsafe partial class HostLibrary
     public int BindDocumentOn(IntPtr host, string expect) => Named(host, "m6h_bind_document_on", expect);
 
     /// <summary>Says that the active version of the user module <paramref name="module"/> is the closure
-    /// <paramref name="digest"/> (64 lowercase hexadecimal digits), or none when it is empty. The versions are the open
-    /// session's, so another session needs them again.</summary>
+    /// <paramref name="digest"/> (64 lowercase hexadecimal digits), or none when it is empty, for a module whose rows this
+    /// process runs itself. <see cref="SetProgram"/> says it for a program that the host runs, so nothing here calls
+    /// it.</summary>
     public int ActiveModule(IntPtr host, string module, string digest)
     {
         var m = Encoding.UTF8.GetBytes(module);

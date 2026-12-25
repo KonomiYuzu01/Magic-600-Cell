@@ -38,7 +38,7 @@ const TOOL: &str = "tool.propose";
 /// The pinned I_a menu's set and order digests.
 const SET: &str = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
 const ORDER: &str = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
-const MANUAL: &str = r#"{"author":"own","producer":{"kind":"manual"}}"#;
+const MANUAL: &str = "{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n";
 /// The longest word that these tests leave to the layer.
 const SHORT: usize = 4;
 /// The letters of the words that the worker computes, where the length does not matter.

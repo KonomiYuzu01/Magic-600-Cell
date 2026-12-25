@@ -121,6 +121,16 @@ fn parts(record: &RecordValue) -> Option<&[Value]> {
     record.payload.get("parts")?.as_array()
 }
 
+/// The letters that the solver entered as the part `item`, which names no record.
+fn entered(item: &Value) -> Option<Vec<i64>> {
+    item.get("letters")?.as_array()?.iter().map(Value::as_i64).collect()
+}
+
+/// Whether the phase in `value` has a part that the solver entered.
+pub(super) fn has_letters(value: &RecordValue) -> bool {
+    parts(value).is_some_and(|items| items.iter().any(|item| entered(item).is_some()))
+}
+
 fn phase_value(row: &str, name: &str, parts: Vec<Value>) -> RecordValue {
     let payload = json::object([("parts", Value::Array(parts))]);
     // Bind the reserved writer and phase to the literal content. A replay needs no menu or text parser.
@@ -320,13 +330,79 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The turns of the phase in `value`, with the blocks of the kept words in it ([`Self::kept_blocks`]) and whether
-    /// the phase is one part.
+    /// the phase is one word. With `admit`, a word that was handed out and that the solver entered counts as a kept one; a
+    /// replay does not know those words.
     pub(super) fn phase_word(&self, value: &RecordValue, admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
         let items = parts(value).ok_or_else(|| invalid("invalid phase"))?;
         let mut reads = Vec::new();
         let letters = self.read_phase(items, admit.then_some(&mut reads))?;
-        let blocks = self.kept_blocks(items.iter().filter_map(|item| item.get("record")?.as_str()));
+        if let Some(whole) = self.entered_again(items).filter(|_| admit) {
+            return Ok((letters, vec![whole.block.clone()], true));
+        }
+        let blocks = match admit {
+            true => self.phase_blocks(items).0,
+            false => self.kept_blocks(items.iter().filter_map(|item| item.get("record")?.as_str())),
+        };
         Ok((letters, blocks, items.len() == 1))
+    }
+
+    /// Who made the word that `items` spell together, when the solver entered all of them and the word was handed out
+    /// ([`Self::handed_out`]).
+    fn entered_again(&self, items: &[Value]) -> Option<&notes::Maker> {
+        let letters: Vec<Vec<i64>> = items.iter().map(entered).collect::<Option<_>>()?;
+        self.handed_out(&letters.concat())
+    }
+
+    /// The blocks of the words in the phase `items`, each once and in order, with whether one of them is of letters that the
+    /// solver entered after the word was handed out. One turn among others is the solver's turn, whoever named it before:
+    /// the draft does not say whether it was typed or pressed.
+    fn phase_blocks(&self, items: &[Value]) -> (Vec<String>, bool) {
+        let (mut blocks, mut again): (Vec<String>, bool) = (Vec::new(), false);
+        let whole = self.entered_again(items).filter(|_| items.len() > 1);
+        let mut add = |block: &String| {
+            if !blocks.contains(block) {
+                blocks.push(block.clone());
+            }
+        };
+        for item in items {
+            if let Some(name) = item.get("record").and_then(Value::as_str) {
+                self.kept_blocks([name].into_iter()).iter().for_each(&mut add);
+            } else if let Some(letters) = entered(item).filter(|letters| letters.len() > 1) {
+                if let Some(maker) = self.handed_out(&letters) {
+                    again = true;
+                    add(&maker.block);
+                }
+            }
+        }
+        if let Some(maker) = whole {
+            again = true;
+            add(&maker.block);
+        }
+        (blocks, again)
+    }
+
+    /// The origin and the block of the draft when the solver entered words into it that were handed out
+    /// ([`Self::handed_out`]): of the one word that the whole draft is, or of a word made of all the draft's words. No
+    /// record says so, and the solver may enter them whoever made them, so nothing is refused here. `None` for another
+    /// draft, of which its records say enough.
+    pub(super) fn typed_again(&self) -> Option<(Option<notes::Origin>, String)> {
+        let phases = PHASES.map(|(_, name)| self.record(name).and_then(parts).unwrap_or_default());
+        if let Some(maker) = self.entered_again(&phases.concat()) {
+            return Some((self.maker_origin(maker), maker.block.clone()));
+        }
+        let (mut blocks, mut again): (Vec<String>, bool) = (Vec::new(), false);
+        for items in phases {
+            let (found, entered) = self.phase_blocks(items);
+            again |= entered;
+            for block in found {
+                if !blocks.contains(&block) {
+                    blocks.push(block);
+                }
+            }
+        }
+        let block = self.joined(&blocks).filter(|_| again)?;
+        let made = notes::Maker { block, document: None };
+        Some((self.maker_origin(&made), made.block))
     }
 
     /// Validate one recipe for the whole draft. A replacement checks its own

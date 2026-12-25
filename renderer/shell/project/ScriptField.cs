@@ -31,6 +31,17 @@ internal sealed class ScriptField
     // A change that the session refused: the script as the field showed it, the text and why. Copied: the solver has it elsewhere too.
     private sealed record Refusal(HeldDocument Of, string Name, string Text, string Why, bool Copied);
 
+    /// <summary>What the solver has to know of a script by its author class (BND.18 to BND.21), or null when it is theirs or a fork
+    /// of a built-in tool: why its runs prepare no preview, and the one way to make its text the solver's own.</summary>
+    public static string? Whose(string? author) => author switch
+    {
+        "own" or "forked_built_in" => null,
+        "imported" => "This script is imported: it came from a file that this program did not write, or another program changed it. "
+            + "Its runs show their results and prepare no preview. To make it yours, copy its text into a new script.",
+        _ => "Nobody can say now where this script came from, so it does not run. "
+            + "Open it again later, or copy its text into a new script to make it yours.",
+    };
+
     private readonly SessionServices _services;
     private CodeText? _code;
     // The script that the field shows, at that text of it, or null, and why the field takes no change, or null.

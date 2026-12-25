@@ -15,6 +15,8 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
 const SECRET: [u8; 32] = [7; 32];
+/// A block that the test reader accepts, in the canonical form that a word's commit keeps.
+const BLOCK: &str = "{}\n";
 /// A language-defined workspace row: its job's record write is an undoable action of its own (LP2's reading 18).
 const NOTE_ROW: &str = "tool.note";
 /// A stored workspace row whose undo class is `none`: no undo reaches its job's record write, which takes the earlier
@@ -163,7 +165,7 @@ impl Session {
         let receipt = self.shell.invoke(&mut self.layer, row, args);
         let Ok(Receipt { status: Status::Running(job), .. }) = receipt else { return answer(receipt) };
         self.layer.take_program_job().expect("the job the press started");
-        let value = RecordValue { payload: letters(&[letter]), provenance: "run".into() };
+        let value = RecordValue { payload: letters(&[letter]), provenance: BLOCK.into() };
         let output =
             JobOutput { value: Value::Null, views: Vec::new(), records: [(NAMES[name].to_owned(), value)].into() };
         answer(self.layer.finish_program_job_with(job, Ok(output)).ok_or_else(|| Error::new("none", "no receipt")))
@@ -177,7 +179,7 @@ impl Session {
             Op::Write(name, value) => {
                 let args = json::object([
                     ("payload", letters(value)),
-                    ("provenance", text("block")),
+                    ("provenance", text(BLOCK)),
                     ("record", text(NAMES[*name])),
                 ]);
                 answer(self.shell.invoke(&mut self.layer, RECORD_ROW, args))

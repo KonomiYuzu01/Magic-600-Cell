@@ -1854,7 +1854,10 @@ run or not applicable is no pass (PHS.63).
   - Workspace undo (`UndoClass::Workspace`): `session.undo` and `session.redo` reverse a record write as a workspace
     inverse, which answers `committed` with the state and the head unchanged and the workspace revision advanced
     (KN5.20, LI.26). The journal keeps the record's value after each write, undo and redo (`Transaction::record`, an
-    18th key that only these transactions carry, so a journal without it reads unchanged).
+    18th key that only these transactions carry, so a journal without it reads unchanged). A row has more such keys: a
+    word's commit keeps the word's own provenance block in `block` (`Transaction::block`, K2's package P6), the exact
+    text that the host's reader checked, and the blocks of its parts in `blocks`. A commit without `block` reads
+    `unknown`, never `own` (BND.21).
   - Stage 5: `CommandLayer::present(id, &PresentedFrame)` replaces `present(id)`, and `Shell::present` takes the frame
     too. A frame report carries its stamp (device epoch, surface, surface generation, sequence), the preview it shows
     and the chain that drew it (`FrameChain::BuiltIn` or `UserStage`). Reports are read in stamp order, and one that is
@@ -3999,6 +4002,11 @@ uses this workspace's crates through their public interfaces and changes none of
   Each frame the panel takes the host's program jobs, runs them through the editor library and reports their ends.
   While the code field has the focus, the router has the text focus, so the field keeps typing and a commit row's key
   (DT-M1 C4). `build_product.py` builds `editor/c600_shell_editor.dll`.
+- K2's package P6 replaced this route, and the last three points and the tests below are LP4-3's state. The host runs the
+  activated program itself (`renderer/bridge/host/src/programs.rs`: `m6h_set_program`, `m6h_program_text`,
+  `m6h_program_result`), and the editor library runs nothing. The program prepares the preview: a word that it proposes
+  or returns becomes the pending preview inside the command that ran it, with its provenance block, and the solver
+  commits it with Ctrl+Enter, or Ctrl+Shift+Enter while the code field has the focus. The panel makes no draft of it.
 - LX-4's editor library (`renderer/bridge/lx4`) is re-pointed onto `c600-editor`: its syntax, completion and
   diagnostics stages run `parse`, `complete` and `diagnose` (the W modules are the context's dependencies), and its
   dependents stage keeps `c600_lx4::front_end`. The `lx4_*` interface (version 2), its texts and its endpoints are

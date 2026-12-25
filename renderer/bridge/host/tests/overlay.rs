@@ -1847,7 +1847,7 @@ fn a_change_comes_from_a_run_of_the_open_session() {
         assert_eq!(["one", "two"].map(|name| std::fs::read(run.folder.join(name).join(JOURNAL)).ok()), journals);
         assert_eq!(run.file(), None);
     };
-    refused(&density("compact"), "does not run your programs yet");
+    refused(&density("compact"), "is asked for by the run's number");
     let number = run.ran(&answer).unwrap();
     let request = named_run(number, &string("solve"));
     run.ok(run.ask(&request).0);

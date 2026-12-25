@@ -647,7 +647,8 @@ fn a_phase_that_gives_no_word_is_not_saved() {
 }
 
 /// `reserved_write`'s rule for a saved phase: the macro's letters, its block and its pin are the phase's as the journal
-/// holds it at that point.
+/// holds it at that point. A macro without a pin is one of letters alone. Its block may be the one of a word that was handed
+/// out, which the journal does not hold, so any block of the form counts, and it never says less than the solver's own.
 #[test]
 fn a_forged_macro_of_a_phase_does_not_reopen() {
     let mut f = fixture();
@@ -673,15 +674,25 @@ fn a_forged_macro_of_a_phase_does_not_reopen() {
         ("other letters", macro_of(|m| m.letters = vec![4])),
         ("another phase", macro_of(|m| m.source = stored_source("solving/draft/prepare", &"0".repeat(64)))),
         ("another digest", macro_of(|m| m.source = stored_source(CORE, &"0".repeat(64)))),
-        ("no source", macro_of(|m| m.source = Value::Null)),
         ("the word's block hidden", block(manual(&[]))),
         ("the old text", block(MACRO_PROVENANCE.into())),
         ("the tool's block alone", block(tool)),
     ];
-    for (what, forge) in cases {
-        let mut bad = store.clone();
-        forge(bad.log.last_mut().unwrap().record.as_mut().unwrap().value.as_mut().unwrap());
-        assert_eq!(open(bad).recovery().map(|e| e.code), Some(code::UNADMITTED_JOURNAL_ACTION), "{what}");
+    let reopened = |forges: &[&Forge]| {
+        let mut forged = store.clone();
+        for forge in forges {
+            forge(forged.log.last_mut().unwrap().record.as_mut().unwrap().value.as_mut().unwrap());
+        }
+        open(forged).recovery().map(|e| e.code)
+    };
+    for (what, forge) in &cases {
+        assert_eq!(reopened(&[forge]), Some(code::UNADMITTED_JOURNAL_ACTION), "{what}");
+    }
+    let inline = macro_of(|m| m.source = Value::Null);
+    assert_eq!(reopened(&[&inline]), None, "letters alone, with the makers named");
+    for text in ["", "{}", "own"] {
+        let refused = reopened(&[&inline, &block(text.to_owned())]);
+        assert_eq!(refused, Some(code::UNADMITTED_JOURNAL_ACTION), "letters alone, and `{text}` for a block");
     }
 }
 

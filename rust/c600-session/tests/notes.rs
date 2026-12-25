@@ -13,7 +13,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::command_store::SessionDisk;
 use c600_session::disk::{Disk, Fault, FsDisk, MemDisk};
-use c600_session::{journal, JournalStore, NOTES};
+use c600_session::{journal, JournalStore, HANDED, NOTES};
 
 const ACTION: &str = "command_action";
 
@@ -216,12 +216,12 @@ fn what_stands_behind_the_bound_of_the_file_is_not_recorded() {
     }
 }
 
-/// A disk whose notes are too large to be read whole.
+/// A disk whose files beside the journal are too large to be read whole.
 struct Grown(MemDisk);
 
 impl Disk for Grown {
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
-        assert_ne!(name, NOTES, "the whole file is read");
+        assert!(![NOTES, HANDED].contains(&name), "the whole file is read");
         self.0.read(name)
     }
     fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -250,8 +250,24 @@ fn no_opening_reads_the_whole_file() {
     let session = Session::new(2);
     let disk = session.disk.clone();
     drop(session);
-    let opening = SessionDisk::lock_disk(Box::new(Grown(disk))).unwrap().prepare();
-    assert_eq!(JournalStore::open(Box::new(opening)).unwrap().notes().len(), 2);
+    let opened = |disk: &MemDisk| {
+        let opening = SessionDisk::lock_disk(Box::new(Grown(disk.clone()))).unwrap().prepare();
+        JournalStore::open(Box::new(opening)).unwrap()
+    };
+    let mut store = opened(&disk);
+    assert_eq!((store.notes().len(), store.handed_out(99)), (2, Vec::new()), "no run handed out a word");
+    assert!(!store.hand_out(b"first\n", false), "an opening that the host has not accepted writes nothing");
+    drop(store);
+    let writes = |lines: &[(&[u8], bool)]| {
+        let mut store = JournalStore::open(Box::new(disk.clone())).unwrap();
+        assert!(lines.iter().all(|&(line, anew)| store.hand_out(line, anew)));
+    };
+    writes(&[(b"first\n", false), (b"second\n", false)]);
+    let mut store = opened(&disk);
+    assert_eq!((store.handed_out(8), store.handed_out(99)), (b"first\nse".to_vec(), b"first\nsecond\n".to_vec()));
+    drop(store);
+    writes(&[(b"third\n", true)]);
+    assert_eq!(opened(&disk).handed_out(99), b"third\n", "written anew");
 }
 
 /// A power cut takes the notes that the system had not written yet, and may cut the last one. The journal keeps every
@@ -332,6 +348,12 @@ fn held_notes_are_the_file_that_the_disk_would_have_got() {
     assert_eq!(session.noted(), (vec![1, 2], 0));
     session.act(3);
     assert_eq!(file(&disk).unwrap(), lines(&disk).concat());
+    // No run of a program works in a session that is still being made, so no word is kept as handed out there.
+    let disk = MemDisk::new();
+    let mut store = JournalStore::create(Box::new(disk.clone())).unwrap();
+    store.hold_notes();
+    assert!(!store.hand_out(b"line\n", false));
+    assert_eq!(disk.clone().read(HANDED).unwrap(), None);
 }
 
 /// The note of an action that the journal does not hold is refused, and nothing is written.

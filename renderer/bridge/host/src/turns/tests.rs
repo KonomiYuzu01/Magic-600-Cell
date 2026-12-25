@@ -3,9 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use c600_command::filter::{CountPair, FilterComposition, FilterKind, FILTER_PREVIEW_ROW};
 use c600_command::{
-    Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
+    Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
     RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
 };
 use c600_kernel::json::{self, Value};
@@ -53,7 +55,7 @@ fn seen(step: &Step) -> (&str, Source, Outcome, bool) {
 fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
     let (mut turns, folder) = open("layout");
     let row = "theme.select";
-    let layer = turns.layer.as_mut().expect("the layer");
+    let layer = turns.layer.as_deref_mut().expect("the layer");
     layer.set_provenance(Box::new(Reader));
     layer.serve_row(row, Overlay { module: "tools/design".into(), entry: "theme".into() }).expect("a served row");
     turns.invoke(row, json::object([("family", text("dawn"))])).expect("the row is sent");
@@ -62,7 +64,7 @@ fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
     let record = RecordValue { payload: text("dawn"), provenance: "block".into() };
     let records = [("design/theme".to_owned(), record)].into_iter().collect();
     let output = JobOutput { value: Value::Null, views: Vec::new(), records };
-    turns.layer.as_mut().expect("the layer").finish_program_job_with(job, Ok(output)).expect("a receipt");
+    turns.layer.as_deref_mut().expect("the layer").finish_program_job_with(job, Ok(output)).expect("a receipt");
     turns.reconcile(None);
     let steps = turns.take_steps();
     assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Job, Outcome::Committed, false)]);
@@ -88,7 +90,7 @@ fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
 fn two_jobs_that_end_together_keep_their_own_changes() {
     for (name, rows) in [("first", ["theme.select", "camera.rotate"]), ("last", ["camera.rotate", "theme.select"])] {
         let (mut turns, folder) = open(name);
-        let layer = turns.layer.as_mut().expect("the layer");
+        let layer = turns.layer.as_deref_mut().expect("the layer");
         layer.set_provenance(Box::new(Reader));
         for row in rows {
             layer.serve_row(row, Overlay { module: "tools/design".into(), entry: "run".into() }).expect("a served row");
@@ -124,7 +126,7 @@ fn two_jobs_that_end_together_keep_their_own_changes() {
 fn a_playback_s_commands_each_get_a_step() {
     let (mut turns, folder) = open("playback");
     let row = "camera.rotate";
-    let layer = turns.layer.as_mut().expect("the layer");
+    let layer = turns.layer.as_deref_mut().expect("the layer");
     layer.serve_row(row, Overlay { module: "tools/view".into(), entry: "rotate".into() }).expect("a served row");
     layer.set_recorder(Box::new(MemoryRecorder::new())).expect("a recorder");
     let run = |turns: &mut Turns| {
@@ -153,6 +155,44 @@ fn a_playback_s_commands_each_get_a_step() {
     assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [child, child, playback]);
     assert_ne!(steps[0].command, steps[1].command);
     assert!(steps[..2].iter().all(|step| step.result.as_ref().is_some_and(|result| result.value == text("done"))));
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A filter that the solver typed is counted by the host itself: no other taker gets its job, and the count goes back by
+/// the request that the layer captured. A count that a newer filter retired changes nothing.
+#[test]
+fn a_typed_filter_is_counted_and_reported_by_its_own_request() {
+    let (mut turns, folder) = open("filter");
+    let entry = Overlay { module: "c600/view".into(), entry: "filter_preview".into() };
+    turns.layer.as_deref_mut().expect("the layer").serve_row(FILTER_PREVIEW_ROW, entry).expect("a served row");
+    let preview = |turns: &mut Turns, text: &str, generation| {
+        let layer = turns.layer.as_deref_mut().expect("the layer");
+        let (kind, whole) = (FilterKind::Query, FilterComposition::Replace);
+        let typed = layer.prepare_filter(text, None, kind, whole, generation).expect("a filter");
+        let args = json::object([("predicate", typed.to_json()), ("revision", layer.revision().to_json())]);
+        let sent = turns.invoke(FILTER_PREVIEW_ROW, args).expect("the row is sent");
+        let Status::Running(job) = sent.status else { panic!("{:?}", sent.status) };
+        job
+    };
+    let older = preview(&mut turns, "O30", 1);
+    assert!(turns.take_job().is_none(), "the count is the host's own work");
+    let job = preview(&mut turns, "O30 & cell(C3)", 2);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while turns.live_jobs().iter().any(|row| row.job == job) {
+        assert!(turns.take_job().is_none(), "the count is the host's own work");
+        turns.run_jobs().expect("the jobs go on");
+        assert!(Instant::now() < deadline, "the count did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let layer = turns.layer.as_deref().expect("the layer");
+    let counts = layer.filter_preview(job).expect("the preview is kept").counts();
+    assert_eq!(counts.matched, CountPair { pieces: 24, slots: 48 });
+    assert!(layer.filter_preview(older).is_none(), "the older filter was retired");
+    let steps = turns.take_steps();
+    let last = steps.last().expect("the count's step");
+    let value = last.result.as_ref().map(|typed| typed.value.clone());
+    assert_eq!((last.outcome, value), (Outcome::NoEffect, Some(counts.to_json())));
     drop(turns);
     let _ = std::fs::remove_dir_all(folder);
 }

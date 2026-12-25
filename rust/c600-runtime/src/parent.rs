@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use c600_run::interp::{self, Host};
@@ -208,7 +209,10 @@ impl CancelInput {
 /// One running child and its threads.
 struct Process {
     child: Arc<Mutex<Child>>,
-    _job: c600_platform::ChildJob,
+    /// The child's job; `None` once the drop ended it.
+    job: Option<c600_platform::ChildJob>,
+    /// The threads of the child's streams; the drop joins them.
+    streams: Vec<JoinHandle<()>>,
     id: u32,
     input: SyncSender<Vec<u8>>,
     /// The run in progress as [`Canceller`]s read it, with their way to the child's input.
@@ -264,12 +268,27 @@ impl Interned {
     }
 }
 
-fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
-    std::thread::Builder::new().name(name.into()).spawn(f).is_ok()
+fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    let body = move || {
+        f();
+        #[cfg(test)]
+        {
+            // A thread that is slow to end, so that only a join finds it over.
+            std::thread::sleep(Duration::from_millis(50));
+            STREAMS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+    #[cfg(test)]
+    STREAMS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    std::thread::Builder::new().name(name.into()).spawn(body).ok()
 }
 
+/// The stream threads that run, for a test of their end.
+#[cfg(test)]
+static STREAMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Process {
-    fn spawn(config: &Config) -> Result<Process, Fault> {
+    fn spawn(config: &Config, halter: &Halter) -> Result<Process, Fault> {
         let mut command = Command::new(&config.program);
         // A child starts on first use and after every fault; no console window opens for it (RPI.52).
         c600_platform::no_console_window(&mut command);
@@ -308,7 +327,8 @@ impl Process {
         let (done, stderr_done) = mpsc::channel();
         let mut process = Process {
             child: Arc::new(Mutex::new(child)),
-            _job: job,
+            job: Some(job),
+            streams: Vec::new(),
             id,
             cancel_input: Arc::new(Mutex::new(CancelInput::new(input.clone()))),
             input,
@@ -357,8 +377,14 @@ impl Process {
             }
             let _ = done.send(());
         });
-        if !(writer && reader && keeper) {
+        let started = [writer, reader, keeper];
+        let complete = started.iter().all(Option::is_some);
+        process.streams = started.into_iter().flatten().collect();
+        if !complete {
             return Err(process.end(failure(FaultKind::Spawn, "no thread for the runtime's streams")));
+        }
+        if !halter.takes(&process.child) {
+            return Err(process.end(halted()));
         }
 
         let hello = match process.events.recv_timeout(config.start_timeout) {
@@ -382,6 +408,8 @@ impl Process {
         };
         match hello {
             Ok(()) => Ok(process),
+            // The child that a halt killed ends its output before it announced itself.
+            Err(_) if halter.halted() => Err(process.end(halted())),
             Err(f) => Err(process.end(f)),
         }
     }
@@ -404,11 +432,22 @@ impl Process {
 }
 
 impl Drop for Process {
+    /// Kills and reaps the child, ends its job and joins the threads of its streams: none of the library's code runs
+    /// for this child afterwards. The threads end with the child: its pipes close, and no channel of theirs has another
+    /// end left.
     fn drop(&mut self) {
         lock(&self.cancel_input).input = None;
-        let mut child = lock(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        {
+            let mut child = lock(&self.child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.job = None;
+        self.input = mpsc::sync_channel(0).0;
+        self.events = mpsc::channel().1;
+        for thread in self.streams.drain(..) {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -434,6 +473,49 @@ impl Killer {
         let mut child = lock(&self.0);
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+fn halted() -> Failure {
+    failure(FaultKind::Spawn, "the runtime was halted")
+}
+
+/// Ends a [`Runtime`] for good from anywhere: its child is killed, also one that has not announced itself yet, and no
+/// other child starts. The run in progress ends as [`FaultKind::Lost`], and a start as [`FaultKind::Spawn`]. Unlike a
+/// [`Killer`] it is there before the first child, so a start can be ended.
+#[derive(Clone, Default)]
+pub struct Halter(Arc<Mutex<Halted>>);
+
+#[derive(Default)]
+struct Halted {
+    halted: bool,
+    child: Option<Arc<Mutex<Child>>>,
+}
+
+impl Halter {
+    /// Kills the child, if any, and waits until it has exited; no child starts any more.
+    pub fn halt(&self) {
+        let child = {
+            let mut held = lock(&self.0);
+            held.halted = true;
+            held.child.take()
+        };
+        if let Some(child) = child {
+            Killer(child).kill();
+        }
+    }
+
+    pub fn halted(&self) -> bool {
+        lock(&self.0).halted
+    }
+
+    /// Holds a new child, unless the runtime was halted.
+    fn takes(&self, child: &Arc<Mutex<Child>>) -> bool {
+        let mut held = lock(&self.0);
+        if !held.halted {
+            held.child = Some(Arc::clone(child));
+        }
+        !held.halted
     }
 }
 
@@ -556,11 +638,20 @@ pub struct Runtime {
     spawns: u64,
     next_run: u64,
     repeats: u64,
+    halter: Halter,
+    /// Whether a run starts the child that it needs; see [`Runtime::start_only_by_hand`].
+    starts: bool,
 }
 
 impl Runtime {
     pub fn new(config: Config) -> Runtime {
-        Runtime { config, process: None, spawns: 0, next_run: 0, repeats: 0 }
+        Runtime { config, process: None, spawns: 0, next_run: 0, repeats: 0, halter: Halter::default(), starts: true }
+    }
+
+    /// From now on [`Runtime::run`] starts no child: only [`Runtime::start`] does, whose caller can check the binary
+    /// first. A run without a live child ends as a [`FaultKind::Lost`] fault.
+    pub fn start_only_by_hand(&mut self) {
+        self.starts = false;
     }
 
     /// The configuration; a change applies from the next child on.
@@ -574,8 +665,12 @@ impl Runtime {
             return Ok(());
         }
         self.process = None;
+        if self.halter.halted() {
+            let (kind, detail) = halted();
+            return Err(Fault { kind, detail, exit: None, stderr: String::new() });
+        }
         self.spawns += 1;
-        self.process = Some(Process::spawn(&self.config)?);
+        self.process = Some(Process::spawn(&self.config, &self.halter)?);
         Ok(())
     }
 
@@ -587,6 +682,11 @@ impl Runtime {
     /// A handle that kills the current child.
     pub fn killer(&self) -> Option<Killer> {
         self.process.as_ref().map(|p| Killer(Arc::clone(&p.child)))
+    }
+
+    /// A handle that ends this runtime for good, also while a child starts.
+    pub fn halter(&self) -> Halter {
+        self.halter.clone()
     }
 
     /// A handle that interrupts the current child's run in progress.
@@ -628,8 +728,13 @@ impl Runtime {
             Err(refused) => return Ok(Ended::Refused(refused)),
         };
         self.next_run = run;
-        self.start()?;
-        let mut process = self.process.take().expect("a started child");
+        if self.starts {
+            self.start()?;
+        }
+        let Some(mut process) = self.process.take() else {
+            let detail = "no runtime child was started for the run".to_owned();
+            return Err(Fault { kind: FaultKind::Lost, detail, exit: None, stderr: String::new() });
+        };
         let mut record = Record::default();
         let result = serve(&mut process, run, frame, host, &mut record, started, deadline);
         lock(&process.cancel_input).end();
@@ -732,6 +837,20 @@ mod cancel_tests {
 
     fn sent(c: &Canceller) -> u64 {
         lock(&c.input).sent
+    }
+
+    /// The threads of a child's streams are over once its handle is dropped: none of the library's code runs for it. The
+    /// stand-in child reads its input and says nothing.
+    #[test]
+    fn a_dropped_child_leaves_no_thread() {
+        let halter = Halter::default();
+        let mut config = Config::new("sort");
+        config.start_timeout = Duration::from_millis(50);
+        let fault = Process::spawn(&config, &halter).err().expect("no hello");
+        assert_eq!(fault.kind, FaultKind::Spawn, "{fault}");
+        let child = lock(&halter.0).child.take().expect("the child was held");
+        assert!(matches!(lock(&child).try_wait(), Ok(Some(_))), "the process has exited");
+        assert_eq!(STREAMS.load(Ordering::SeqCst), 0, "and so have its three threads");
     }
 
     /// The run a `cancel` frame names.

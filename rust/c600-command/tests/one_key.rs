@@ -18,6 +18,10 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot};
 
 const SECRET: [u8; 32] = [7; 32];
+/// A block that the test reader accepts, in the canonical form that a word's commit keeps.
+const BLOCK: &str = "{}\n";
+/// A block that the test reader does not admit.
+const FOREIGN: &str = "{\"foreign\":true}\n";
 /// A tool's workspace row, whose completion writes records.
 const SAVE: &str = "tool.save";
 /// A stored workspace row whose undo class is `none`, which an entry serves here (`recording.play` played this part
@@ -69,7 +73,7 @@ fn epochless(revision: &Revision) -> Revision {
 }
 
 /// The host's provenance reader as the tests stand it in: at a preview's admission it refuses a record's word whose
-/// block is `foreign` (KN5.26), a word the solver did not keep; it accepts every other block.
+/// block is [`FOREIGN`] (KN5.26), a word the solver did not keep; it accepts every other block.
 struct Reader;
 
 impl Provenance for Reader {
@@ -78,10 +82,10 @@ impl Provenance for Reader {
     }
 
     fn admit(&self, block: &[u8]) -> Result<(), Error> {
-        match block {
-            b"foreign" => Err(Error::new(code::NOT_GRANTED, "the test reader refuses the word in this session")),
-            _ => Ok(()),
+        if block == FOREIGN.as_bytes() {
+            return Err(Error::new(code::NOT_GRANTED, "the test reader refuses the word in this session"));
         }
+        Ok(())
     }
 }
 
@@ -123,7 +127,7 @@ fn reached(moves: &[i64]) -> String {
 impl Fixture {
     /// Keeps `moves` in record `name` with an admitted block, as the solver's own macro.
     fn keep(&mut self, name: &str, moves: &[i64]) {
-        self.write(name, letters(moves), "block");
+        self.write(name, letters(moves), BLOCK);
     }
 
     fn write(&mut self, name: &str, payload: Value, block: &str) {
@@ -215,7 +219,7 @@ fn state_after(moves: &[i64]) -> Snapshot {
 
 /// A job's output that writes `moves` into record `name` with an admitted block.
 fn rewrite(name: &str, moves: &[i64]) -> JobOutput {
-    let record = RecordValue { payload: letters(moves), provenance: "block".to_owned() };
+    let record = RecordValue { payload: letters(moves), provenance: BLOCK.to_owned() };
     JobOutput { value: Value::Null, views: Vec::new(), records: [(name.to_owned(), record)].into() }
 }
 
@@ -351,8 +355,8 @@ fn the_token_binds_the_press_and_the_revisions() {
 fn the_draft_is_a_kept_record_only() {
     let mut f = fixture(&[]);
     f.keep("own", &[1]);
-    f.write("note", text("not a word"), "block");
-    f.write("theirs", letters(&[2]), "foreign");
+    f.write("note", text("not a word"), BLOCK);
+    f.write("theirs", letters(&[2]), FOREIGN);
     let (order, digest) = (f.last_order(), f.digest());
 
     let inline = json::object([("recipe", word(&[1]))]);
@@ -380,7 +384,7 @@ fn the_draft_is_a_kept_record_only() {
 
     let mut research = bare(&[], Profile::Research);
     research.layer.set_provenance(Box::new(Reader));
-    research.write("theirs", letters(&[1]), "foreign");
+    research.write("theirs", letters(&[1]), FOREIGN);
     assert!(committed(&research.one_key("theirs")));
     assert_eq!(research.digest(), reached(&[1]));
 }
