@@ -11,6 +11,7 @@ use c600_digest::sha256_hex;
 use c600_display::pick::PickBinding;
 use c600_display::plan::{InstanceId, MapId, ObjectId, PlanId, Primitive, RevisionRef, SourceLink, ViewId};
 use c600_display::produce::{fixture_context, revision as full_revision, GeometryInput};
+use c600_display::source::admissions;
 use c600_display::validate::{validate as validate_display, Context, LimitProfile, Shown};
 use c600_kernel::json::{self, Value as JsonValue};
 use c600_kernel::Kernel;
@@ -2040,4 +2041,49 @@ fn v1c_02_reversed_first_row_field_order_keeps_canonical_table_and_inspection_or
     let rebuilt = reconstruct_from_publication(pub_v.publication(), &ctx).unwrap();
     assert_eq!(rebuilt.layout().table_rows(), pub_v.layout().table_rows());
     assert_eq!(rebuilt.inspections(), pub_v.inspections());
+}
+
+/// Rule 8: from the making of its origin to its installation, a publication admits its source once, and its
+/// reconstruction once more, although 4,096 entries of the source map name it.
+#[test]
+fn a_publication_and_its_reconstruction_admit_the_source_once_each() {
+    let rows =
+        (0..4096).map(|i| Value::record(["piece", "x", "y"].map(|column| (column, Value::int(i))).to_vec())).collect();
+    let none = Vec::new;
+    let record = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        none(),
+        vec![],
+        none(),
+        rows,
+        none(),
+    );
+    let resolved = resolve_ok(&record);
+    let fitted = fit(&resolved, Viewport::new(800, 600, 40).unwrap()).unwrap();
+    let (ctx, base) = display_env();
+
+    let before = admissions();
+    let origin = SourceOrigin::from_source(&fixture_bytes("capmap.6cs"), "capmap", "draw").unwrap();
+    let view =
+        build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
+    assert_eq!(view.publication().maps[0].entries.len(), 4096);
+    assert_eq!(admissions() - before, 1, "making the publication");
+
+    let before = admissions();
+    reconstruct_from_publication(view.publication(), &ctx).unwrap();
+    assert_eq!(admissions() - before, 1, "its reconstruction");
+
+    for (start, end) in [(3, 2), (0, 5), (2, 3)] {
+        let refused = SourceOrigin::from_pinned_bytes("a\u{e9}b".into(), start, end).unwrap_err();
+        assert_eq!((refused.kind, refused.field.as_deref()), (RefusalKind::InvalidSource, Some("source")));
+    }
 }

@@ -104,11 +104,7 @@ impl SourceOrigin {
                 (span, SourceAttribution::DeclarationFallback)
             }
         };
-        let link = SourceLink::Range { digest: digest.clone(), start: span.start as u64, end: span.end as u64 };
-        let origin =
-            SourceOrigin { link, sources: BTreeMap::from([(digest, Arc::new(source_bytes.to_vec()))]), attribution };
-        origin.validate()?;
-        Ok(origin)
+        SourceOrigin::pinned(digest, source_bytes.to_vec(), span.start as u64, span.end as u64, attribution)
     }
 
     pub fn from_source(source_bytes: &[u8], module: &str, entry: &str) -> Result<SourceOrigin, ViewRefusal> {
@@ -136,17 +132,26 @@ impl SourceOrigin {
     }
 
     pub fn from_pinned_bytes(bytes: Vec<u8>, start: u64, end: u64) -> Result<SourceOrigin, ViewRefusal> {
-        let digest = sha256_hex(&bytes);
-        let origin = SourceOrigin {
-            link: SourceLink::Range { digest: digest.clone(), start, end },
-            sources: BTreeMap::from([(digest, Arc::new(bytes))]),
-            attribution: SourceAttribution::PinnedRange,
-        };
-        origin.validate()?;
-        Ok(origin)
+        SourceOrigin::pinned(sha256_hex(&bytes), bytes, start, end, SourceAttribution::PinnedRange)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ViewRefusal> {
+    /// The range `start..end` of `bytes`, whose digest is `digest`.
+    fn pinned(
+        digest: String,
+        bytes: Vec<u8>,
+        start: u64,
+        end: u64,
+        attribution: SourceAttribution,
+    ) -> Result<SourceOrigin, ViewRefusal> {
+        source::convert(&bytes, start, end).map_err(|e| {
+            ViewRefusal::new(RefusalKind::InvalidSource, format!("invalid source link: {e}")).in_field("source")
+        })?;
+        let link = SourceLink::Range { digest: digest.clone(), start, end };
+        Ok(SourceOrigin { link, sources: BTreeMap::from([(digest, Arc::new(bytes))]), attribution })
+    }
+
+    /// The form of the link. The bytes that a range names are admitted with their publication, once (Rule 8).
+    fn validate(&self) -> Result<(), ViewRefusal> {
         match &self.link {
             SourceLink::Missing { digest, reason } => {
                 if !is_sha256_hex(digest) {
@@ -189,9 +194,7 @@ impl SourceOrigin {
                     return Err(ViewRefusal::new(RefusalKind::InvalidSource, "source digest must be 64 lowercase hex")
                         .in_field("source"));
                 }
-                source::admit(&self.link, &self.sources).map_err(|e| {
-                    ViewRefusal::new(RefusalKind::InvalidSource, format!("invalid source link: {e}")).in_field("source")
-                })
+                Ok(())
             }
         }
     }
@@ -491,7 +494,6 @@ fn assemble_publication(
         }
     }
     validate_extra_dependencies(&inputs.extra_dependencies)?;
-    origin.validate()?;
     preflight_publication_budget(base, resolved, fitted, origin, inputs, ctx)?;
 
     let (mut instances, mut map_entries, mut layout_ids, mut layout_coords) =
