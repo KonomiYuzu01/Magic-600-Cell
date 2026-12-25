@@ -355,6 +355,7 @@ fn policy_cases(store: &mut RunStore) -> Vec<Case> {
     let research = store.keep(&made(Own, Research, false, &[]));
     let built_in_research = store.keep(&made(BuiltIn, Research, false, &[]));
     let authoring = store.keep(&made(Own, ToolAuthoring, false, &[]));
+    let built_in_authoring = store.keep(&made(BuiltIn, ToolAuthoring, true, &[]));
     let deep = |store: &mut RunStore, part: [u8; 32]| {
         let inner = store.keep(&typed_with(&[part]));
         typed_with(&[inner])
@@ -475,6 +476,27 @@ fn policy_cases(store: &mut RunStore) -> Vec<Case> {
             REFUSED,
             "BND.60, point 1",
         ),
+        case(
+            "a built-in tool's word from a tool-authoring run",
+            made(BuiltIn, ToolAuthoring, true, &[]),
+            Ok(()),
+            REFUSED,
+            "BND.60",
+        ),
+        case(
+            "a typed word that took in a built-in tool's from a tool-authoring run",
+            typed_with(&[built_in_authoring]),
+            Ok(()),
+            REFUSED,
+            "BND.60, BND.85",
+        ),
+        case(
+            "a built-in tool's word two parts deep in a tool-authoring run's",
+            deep(store, built_in_authoring),
+            Ok(()),
+            REFUSED,
+            "BND.60, BND.85",
+        ),
         case("a typed word that took in a tool-authoring run's", typed_with(&[authoring]), REFUSED, REFUSED, "BND.60, BND.85"),
         case(
             "an own tool's word that took in a tool-authoring run's",
@@ -520,6 +542,9 @@ fn the_reader_answers_policy_table_version_1_case_by_case() {
         "a pick from a fork's list",
         "a pick from a built-in tool's list that is not fixed",
         "a pick from a list marked fixed whose producer is not kept",
+        "a built-in tool's word from a tool-authoring run",
+        "a typed word that took in a built-in tool's from a tool-authoring run",
+        "a built-in tool's word two parts deep in a tool-authoring run's",
     ];
     assert_eq!(changed, expected);
 }
@@ -550,4 +575,51 @@ fn a_picked_words_preview_names_the_lists_producer() {
         let author = source.as_ref().and_then(|source| source.get("author")).and_then(Json::as_str);
         assert_eq!(author, Some("own"), "{record}: {source:?}");
     }
+}
+/// Point 3 of the boundary for a mixed word (K2 P3): a hand-entered word, a conversion's draft or a tool's word that took
+/// in other tools' words names every one of them with its author, however deep, each once; and the program that made the
+/// word itself stays the label's own.
+#[test]
+fn a_mixed_words_preview_names_every_tool_that_had_a_part_in_it() {
+    use Author::{BuiltIn, ForkedBuiltIn, Own};
+    let mut store = RunStore::default();
+    let block = |author: Author, parts: &[[u8; 32]]| made(author, Profile::Solving, true, parts);
+    let own = store.keep(&block(Own, &[]));
+    let fork = store.keep(&block(ForkedBuiltIn, &[]));
+    let nested = store.keep(&typed_with(&[own, fork]));
+    let list = provenance::list_identity(&tool_of(Own, Profile::Solving));
+    let picked = picked_from(&mut store, list, false, &[own, fork]);
+    let mut f = fixture();
+    f.reader.keep_run(&store);
+    let converted = f.reader.assemble("draft", None, &[text(&block(Own, &[])), text(&typed_with(&[]))]).unwrap();
+    for (record, word, author, program, tools) in [
+        ("own", text(&typed_with(&[own])), "own", None, &["own"][..]),
+        ("fork", text(&typed_with(&[fork])), "own", None, &["forked_built_in"]),
+        ("nested", text(&typed_with(&[nested, own])), "own", None, &["forked_built_in", "own"]),
+        ("converted", converted, "own", None, &["own"]),
+        ("composed", text(&block(BuiltIn, &[nested])), "built_in", Some(BuiltIn), &["built_in", "forked_built_in", "own"]),
+        ("picked", text(&picked), "own", Some(Own), &["forked_built_in", "own"]),
+        ("alone", text(&block(Own, &[])), "own", Some(Own), &[]),
+    ] {
+        assert!(completed(&f.write(record, &WORD, &word)), "{record}");
+        f.preview_with(record_draft(record));
+        let source = f.layer.preview().expect("the preview").source.clone();
+        let source = source.unwrap_or_else(|| panic!("{record}: the preview names no source"));
+        assert_eq!(source.get("author").and_then(Json::as_str), Some(author), "{record}: {source:?}");
+        let named = |author: Author| {
+            let module = sha256_hex(format!("a module of {}\n", author.name()).as_bytes());
+            json::object([("entry", Json::String("search".into())), ("module", Json::String(module))])
+        };
+        assert_eq!(source.get("program"), Some(&program.map_or(Json::Null, named)), "{record}: {source:?}");
+        let listed = source.get("tools").and_then(Json::as_array).unwrap_or_default();
+        let classes: Vec<&str> = listed.iter().filter_map(|tool| tool.get("author")?.as_str()).collect();
+        assert_eq!(classes, tools, "{record}: {source:?}");
+        for author in [BuiltIn, ForkedBuiltIn, Own] {
+            let found = listed.iter().find(|tool| tool.get("author").and_then(Json::as_str) == Some(author.name()));
+            assert!(found.is_none_or(|tool| tool.get("program") == Some(&named(author))), "{record}: {source:?}");
+        }
+    }
+    assert!(completed(&f.write("typed", &WORD, &text(&typed_with(&[])))));
+    f.preview_with(record_draft("typed"));
+    assert_eq!(f.layer.preview().expect("the preview").source, None, "a word no tool had a part in");
 }

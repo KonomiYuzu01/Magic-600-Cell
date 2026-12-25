@@ -144,8 +144,9 @@ impl<S: Store> CommandLayer<S> {
     /// first ([`CommandLayer::kernel_outcome`], KN5.23) and reconciled at most once; an unknown outcome stops its
     /// playback without a retry; a state still `running` with no live job stops with `KN5:resource_limit.engine_lost`
     /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows, and `job.stop`
-    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its
-    /// error and not installed, and that error is then what these rows are refused with (K2 P3).
+    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read, or that does not
+    /// take a recovered state, is refused with its error and not installed, and that error is then what these rows are
+    /// refused with (K2 P3): the next recorder recovers what this one left.
     pub fn set_recorder(&mut self, mut recorder: Box<dyn Recorder>) -> Result<(), Error> {
         let held = match recorder.load() {
             Ok(held) => held,
@@ -162,8 +163,16 @@ impl<S: Store> CommandLayer<S> {
         self.rec.unsettled = false;
         self.rec.plays.clear();
         self.rec.awaiting.clear();
-        self.recover_playbacks();
-        Ok(())
+        let recovered = self.recover_playbacks();
+        if let Err(error) = &recovered {
+            self.rec.recorder = None;
+            self.rec.recordings.clear();
+            self.rec.playbacks.clear();
+            self.rec.unsettled = false;
+            self.rec.absent = Some(error.clone());
+            self.generation += 1;
+        }
+        recovered
     }
 
     /// Installs the host's reader of user modules' active versions (EV1.7, EV4.14). Without one, an overlay step
@@ -515,7 +524,8 @@ impl<S: Store> CommandLayer<S> {
         self.rec.plays.clear();
         self.rec.awaiting.clear();
         let _ = self.resync();
-        self.recover_playbacks();
+        // A state that is not written now stays as it was, and the next `recording.play` recovers it.
+        let _ = self.recover_playbacks();
     }
 
     // ----- the rows -----
@@ -1115,12 +1125,23 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Recovers every playback state: its pending child is looked up and reconciled, and a state still `running` with
-    /// no live job stops with `KN5:resource_limit.engine_lost` (draft), in one write per state.
-    fn recover_playbacks(&mut self) {
+    /// no live job stops with `KN5:resource_limit.engine_lost` (draft), in one write per state. The answer is the first
+    /// write that did not land.
+    fn recover_playbacks(&mut self) -> Result<(), Error> {
         let names: Vec<String> = self.rec.playbacks.keys().cloned().collect();
+        let mut recovered = Ok(());
         for name in names {
-            let _ = self.recover_playback(&name);
+            let written = match self.recover_playback(&name) {
+                None | Some(Fate::Durable) => Ok(()),
+                Some(Fate::RolledBack(error)) => Err(error),
+                Some(Fate::Unknown) => {
+                    let detail = format!("the recorder cannot say whether the playback of `{name}` stopped");
+                    Err(Error::new(code::COMMIT_FATE, detail))
+                }
+            };
+            recovered = recovered.and(written);
         }
+        recovered
     }
 
     /// Recovers playback `name`'s state in one write: its pending child looked up and reconciled, and a state still

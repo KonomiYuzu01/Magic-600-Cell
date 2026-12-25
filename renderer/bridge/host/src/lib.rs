@@ -886,9 +886,10 @@ impl ShellHost {
     /// Ends the open session so that another can take its place (K2 P2): routes every posted key, cancels every live job
     /// (each command gets its receipt), ends the view run and drops the session with its previews, its tokens and its
     /// folder's lock. The view keeps the last picture until [`ShellHost::start_session`]. No session open answers
-    /// [`M6H_E_SESSION`].
+    /// [`M6H_E_SESSION`], and so does one with unsaved documents, which stays open (K2 P3).
     pub fn retire_session(&mut self) -> Result<(), Failure> {
         self.turns()?;
+        lifecycle::nothing_unsaved(self)?;
         Refusal::optional(lifecycle::closing(&mut self.lifecycle)).map_err(refused)?;
         self.finish_retirement();
         self.sync_preview()
@@ -3076,7 +3077,8 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
 /// twists changed the session or for a session fixture, else against the journal. A command whose job is still live gets
 /// a cancelled receipt. `shown_revision` is the engine
 /// revision of the newest frame the shell saw presented (0 for none). `*out_pass` gets 1 when the control passed and
-/// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`].
+/// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`]. So does this call when unsaved
+/// documents would go with the session, which then stays open (K2 P3).
 ///
 /// # Safety
 ///
@@ -3103,6 +3105,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
                 out_pass.write(u32::from(pass));
                 return Ok(());
             }
+            lifecycle::nothing_unsaved(shell)?;
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();

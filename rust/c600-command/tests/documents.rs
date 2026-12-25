@@ -492,6 +492,7 @@ impl Documents for Slow {
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.go.recv().expect("the test's word");
         if self.ending.swap(true, Ordering::SeqCst) {
+            self.fake.calls().asked.push("cancelled".to_owned());
             return Err(Error::new(code::BY_USER, "the job was cancelled"));
         }
         if let Some(writes) = &self.writes {
@@ -610,6 +611,94 @@ fn a_stop_that_comes_after_a_document_job_began_to_write_does_not_cancel_it() {
     let receipt = settled(&mut f, &export);
     let (kind, answer) = f.answer(&receipt);
     assert_eq!((kind, answer.get("asked")), (CompletionKind::File, Some(&text("export"))));
+}
+
+/// K2 P3, P3-05 and P3-06: a session or an epoch that ends takes the worker's own word for its document job. An export
+/// that has not begun to write is cancelled at once and writes nothing, one that wrote is answered as completed though
+/// no `run_jobs` saw its end, and one that still writes has an unknown outcome.
+#[test]
+fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
+    for restart in [true, false] {
+        for writing in 0..3 {
+            let mut f = fixture(&[], true);
+            let ((word, go), (writes, begun)) = (channel(), channel());
+            let ending = Arc::new(AtomicBool::new(false));
+            let slow = Slow { fake: f.fake.clone(), go, writes: Some(writes), ending: ending.clone() };
+            f.layer.set_document_worker(Box::new(slow), ending);
+            let export = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+            assert!(matches!(export.status, Status::Running(_)), "{:?}", export.status);
+            f.layer.run_jobs();
+            let did = |f: &Fixture, what: &str| f.fake.asked().iter().any(|asked| asked == what);
+            let until = |f: &Fixture, what: &[&str]| {
+                let end = Instant::now() + Duration::from_secs(30);
+                while !what.iter().any(|what| did(f, what)) {
+                    assert!(Instant::now() < end, "the job does not end");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            if writing > 0 {
+                word.send(()).unwrap();
+                begun.recv().unwrap();
+            }
+            if writing == 1 {
+                word.send(()).unwrap();
+                until(&f, &["export"]);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let started = Instant::now();
+            match restart {
+                true => f.layer.restart(Secret::fixed([7; 32])),
+                false => f.layer.end_document_jobs(),
+            }
+            assert!(started.elapsed() < Duration::from_secs(1), "the end waited for the thread");
+            assert!(f.layer.live_jobs().is_empty());
+            let ended = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
+            match writing {
+                0 => {
+                    word.send(()).unwrap();
+                    let _ = word.send(());
+                    until(&f, &["export", "cancelled"]);
+                    assert!(!did(&f, "export"), "an ended epoch's export wrote (restart: {restart})");
+                    assert_eq!(ended.status, Status::Cancelled(CancelReason::ByUser), "restart: {restart}");
+                }
+                1 => {
+                    let (kind, answer) = f.answer(&ended);
+                    assert_eq!((kind, answer.get("asked")), (CompletionKind::File, Some(&text("export"))));
+                }
+                _ => {
+                    assert_eq!(ended.status, Status::UnknownOutcome);
+                    word.send(()).unwrap();
+                    until(&f, &["export"]);
+                }
+            }
+        }
+    }
+}
+
+/// K2 P3, P3-07: a layer that goes does not wait for a document job's thread.
+#[test]
+fn a_layer_goes_without_waiting_for_its_document_job() {
+    for writing in [false, true] {
+        let mut f = fixture(&[], true);
+        let ((word, go), (writes, begun)) = (channel(), channel());
+        let ending = Arc::new(AtomicBool::new(false));
+        let slow = Slow { fake: f.fake.clone(), go, writes: Some(writes), ending: ending.clone() };
+        f.layer.set_document_worker(Box::new(slow), ending);
+        f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+        f.layer.run_jobs();
+        if writing {
+            word.send(()).unwrap();
+            begun.recv().unwrap();
+        }
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = (word.send(()), word.send(()));
+        });
+        let started = Instant::now();
+        drop(f);
+        assert!(started.elapsed() < Duration::from_secs(1), "the layer waited for the thread (writing: {writing})");
+        later.join().unwrap();
+    }
 }
 
 /// A recorder whose recordings do not read.

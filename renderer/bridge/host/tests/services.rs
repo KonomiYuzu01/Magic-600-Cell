@@ -453,7 +453,7 @@ fn a_service_that_does_not_open_refuses_with_its_reason_and_the_session_opens() 
     let run = Run::open("absent");
     let saves = run.session.join(SAVES);
     run.reopen(|| {
-        std::fs::remove_dir_all(&saves).expect("the saves are gone");
+        assert!(!saves.exists(), "nothing was saved yet, so nothing was made");
         std::fs::write(&saves, b"no folder").expect("a file in their place");
     });
     let disk = "KN4:resource_limit.disk_full";
@@ -483,6 +483,134 @@ fn a_service_that_does_not_open_refuses_with_its_reason_and_the_session_opens() 
     run.reopen(|| std::fs::remove_file(&saves).expect("the file is gone"));
     assert_eq!(run.absent(), []);
     run.done("file.document.save", args([("document", "session")]));
+}
+
+/// K2 P3, P3-01: a session that `m6h_open_session` opened goes over no unsaved document either, by its close or for
+/// another session. It stays open and in play, and ends once the document is closed with the solver's word or saved.
+#[test]
+fn a_session_of_a_run_ends_over_no_unsaved_document() {
+    let run = Run::open("unsaved");
+    let docs = run.docs();
+    let why = "KN5:input.confirmation_required: this session has unsaved documents (1): save or close them first";
+    let draft = |run: &Run| {
+        run.done("file.document.new", args([("kind", "script")]));
+        let id = word(&field(&run.documents(), "documents").as_array().expect("a list")[0], "document");
+        run.edit(&id, "// only here\n");
+        id
+    };
+    let id = draft(&run);
+    for _ in 0..2 {
+        let host = run.host;
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let retired = unsafe { &mut *host }.retire_session();
+        assert_eq!(retired, Err((M6H_E_SESSION, why.to_owned())), "the session made way for another");
+        let mut pass = 9;
+        // SAFETY: a live handle and a writable flag.
+        assert_eq!(unsafe { m6h_close_session(run.host, 0, &mut pass) }, M6H_E_SESSION, "the session closed");
+        assert_eq!((run.error().as_str(), pass), (why, 0));
+        let kept = run.document(&id);
+        assert_eq!((field(&kept, "contents"), field(&kept, "dirty")), (string("// only here\n"), Value::Bool(true)));
+        assert_eq!(run.absent(), []);
+        run.press();
+    }
+    run.done("file.document.close", json::object([("discard", Value::Bool(true)), ("document", string(&id))]));
+    run.reopen(|| ());
+    run.docs();
+    let id = draft(&run);
+    let destination = format!("{docs}/a.6cs");
+    run.done("file.document.save_as", args([("destination", &destination), ("document", &id)]));
+    // SAFETY: a live handle and a writable flag.
+    run.ok(unsafe { m6h_close_session(run.host, 0, &mut 0) });
+    assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the saved file"), b"// only here\n");
+}
+
+/// An export whose file is there when its session ends is answered as completed, with its answer, though no pump saw its
+/// thread end; one that had not begun to write is cancelled with its session and writes nothing.
+#[test]
+fn a_session_that_ends_answers_its_export_as_the_export_ended() {
+    let run = Run::open("ending");
+    let folder = run.docs();
+    let export = |name: &str| {
+        let destination = format!("{folder}/{name}");
+        let args = args([("history", "session"), ("format", "c600log"), ("destination", &destination)]);
+        let (command, job) = run.send("file.log.export", args);
+        assert_ne!(job, 0, "the export is a job");
+        command
+    };
+    let done = export("done.c600log");
+    let file = run.docs.join("done.c600log");
+    // Runs the job without a look at its end.
+    run.pump();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !file.is_file() {
+        assert!(Instant::now() < end, "the export does not write");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    run.reopen(|| ());
+    let receipt = run.ended(&done);
+    assert_eq!(field(&receipt, "outcome"), string("no_effect"), "{}", receipt.canonical());
+    assert_eq!(word(&run.result(&receipt), "sha256").len(), 64);
+
+    assert_eq!(run.docs(), folder);
+    let waits = export("waits.c600log");
+    run.reopen(|| ());
+    let receipt = run.ended(&waits);
+    assert_eq!(field(&receipt, "outcome"), string("cancelled"), "{}", receipt.canonical());
+    assert_eq!(word(&receipt, "code"), "m6h:cancelled.session_closed");
+    assert!(!run.docs.join("waits.c600log").exists());
+}
+
+/// The session's saves are a plain folder in the session's own: a link in their place opens no documents, another folder
+/// that takes their place in an open session gets nothing, and what lies behind the link stays as it was.
+#[test]
+fn the_saves_are_a_folder_of_the_session_and_no_other() {
+    let run = Run::open("saves");
+    let (saves, outside) = (run.session.join(SAVES), run.root.join("outside"));
+    std::fs::create_dir(&outside).expect("a folder outside the session");
+    std::fs::write(outside.join("session.c600log"), b"another's").expect("a file in it");
+    let save = || args([("document", "session")]);
+    let kept = || {
+        assert_eq!(std::fs::read(outside.join("session.c600log")).expect("the file"), b"another's");
+        assert_eq!(std::fs::read_dir(&outside).expect("the folder").count(), 1);
+    };
+    lead(&saves, &outside);
+    assert!(saves.join("session.c600log").is_file(), "the link leads outside");
+    let (code, message) = run.refused("file.document.save", save());
+    assert_eq!(code, "KN4:resource_limit.disk_full", "{message}");
+    kept();
+    run.reopen(|| ());
+    assert_eq!(run.absent(), [("documents".to_owned(), "KN4:resource_limit.disk_full".to_owned())]);
+    let (_, message) = run.refused("file.document.save", save());
+    assert!(message.starts_with("the session's saves do not open"), "{message}");
+    kept();
+
+    run.reopen(|| std::fs::remove_dir(&saves).or_else(|_| std::fs::remove_file(&saves)).expect("the link is gone"));
+    run.done("file.document.save", save());
+    // Windows keeps the open folder in its place; elsewhere another one that takes it gets nothing.
+    let moved = std::fs::rename(&saves, run.root.join("moved"));
+    assert_eq!(moved.is_ok(), cfg!(unix), "{moved:?}");
+    if moved.is_ok() {
+        std::fs::create_dir(&saves).expect("another folder in their place");
+        let (code, message) = run.refused("file.document.save", save());
+        assert_eq!(code, "KN4:resource_limit.disk_full", "{message}");
+        assert_eq!(std::fs::read_dir(&saves).expect("the folder").count(), 0);
+    } else {
+        run.done("file.document.save", save());
+    }
+}
+
+/// Makes `link` lead to the folder `target`: a junction on Windows, which needs no right, and a symbolic link elsewhere.
+fn lead(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("a link");
+    #[cfg(not(unix))]
+    {
+        // `mklink` reads a `/` in a path as a switch.
+        let plain = [link, target].map(|path| path.components().collect::<PathBuf>());
+        let made = std::process::Command::new("cmd").args(["/D", "/C", "mklink", "/J"]).args(plain).output();
+        assert!(made.expect("cmd runs").status.success(), "a junction");
+    }
 }
 
 /// A checkpoint that is there and does not read is not a free name: the import it stands before is refused and changes
@@ -554,4 +682,120 @@ fn a_cancelled_export_writes_nothing_and_the_earlier_file_stands() {
         break;
     }
     assert!(in_time, "no cancel of 50 was in time");
+}
+
+/// The solver's word picked from the list of the solver's own tool, whose block it has as its part, and its `c600-pick`
+/// record (FP.38), both kept in `run` as a host keeps them.
+fn picked(run: &mut c600_run::boundary::Store) -> [u8; 32] {
+    use c600_run::provenance::{self, digest_ref, Author, Json, Producer, Profile};
+    let producer = Producer {
+        contract: c600_tools::tool::contract(),
+        checker: Some(c600_tools::tool::checker()),
+        author: Author::Own,
+        module: c600_digest::sha256(b"the solver's own module\n"),
+        entry: "search".to_owned(),
+        profile: Profile::Solving,
+    };
+    let made = run.keep(&provenance::canonical(&provenance::program(&producer, true, &[])));
+    let content = |bytes: &[u8]| digest_ref("content", &c600_digest::sha256(bytes));
+    let named = |name: &str| ("format", Json::text(name));
+    let payload = Json::object([
+        ("list", digest_ref("content", &provenance::list_identity(&producer))),
+        ("fixed", Json::Bool(false)),
+        ("options", content(b"[[1,2]]\n")),
+        ("chosen", content(b"[1,2]\n")),
+        ("target", Json::text("t")),
+    ]);
+    let record = Json::object([
+        named("c600-pick"),
+        ("version", Json::Int(1)),
+        ("identity", Json::Null),
+        ("provenance", Json::Null),
+        ("payload", payload),
+    ]);
+    let content_of = digest_ref("content", &run.keep_pick(&provenance::canonical(&record)));
+    let reference = Json::object([named("c600-pick"), ("version", Json::Int(1)), ("content", content_of)]);
+    let pick = Json::object([("record", reference), ("chosen", content(b"[1,2]\n"))]);
+    run.keep(&with(&[made], Some(pick)))
+}
+
+/// A hand-entered word's block with `parts` and `pick`.
+fn with(parts: &[[u8; 32]], pick: Option<c600_run::provenance::Json>) -> Vec<u8> {
+    use c600_run::provenance::{self, digest_ref, Json};
+    let Json::Object(mut fields) = provenance::manual(&c600_tools::tool::contract()) else { panic!("an object") };
+    fields.insert("parts".to_owned(), Json::List(parts.iter().map(|part| digest_ref("content", part)).collect()));
+    fields.extend(pick.map(|pick| ("pick".to_owned(), pick)));
+    provenance::canonical(&Json::Object(fields))
+}
+
+/// A picked word, and one that took a picked word in, names its tool while the host has the pick's record. The journal
+/// keeps the producer's block and has no place for that record, so in a session opened again by a reader that keeps
+/// nothing the word is refused and the solver is told to run the tool and pick again: it is never read as typed by hand.
+#[test]
+fn a_picked_word_of_a_reopened_session_is_picked_again_and_never_read_as_typed() {
+    use c600_command::{CommandLayer, Secret, Shell, Status, Table};
+    use c600_session::{disk::FsDisk, JournalStore};
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p3-picks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kernel = Arc::new(c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model"));
+    let secret = Secret::fixed([7; 32]);
+    let mut run = c600_run::boundary::Store::default();
+    let direct = picked(&mut run);
+    let nested = run.keep(&with(&[direct], None));
+    let deeper = run.keep(&with(&[nested], None));
+    let words = [("direct", direct), ("nested", nested), ("deeper", deeper)];
+    let preview = |layer: &mut CommandLayer<JournalStore>, shell: &mut Shell, record: &str| {
+        let receipt = shell.invoke(layer, "operation.preview", draft(record)).expect("the preview is sent");
+        layer.run_jobs();
+        match receipt.status {
+            Status::Running(_) => Ok(layer.preview().expect("the preview").source.clone()),
+            Status::Refused(error) => Err(error),
+            status => panic!("{status:?}"),
+        }
+    };
+    for keeps in [true, false] {
+        let disk = FsDisk::new(&folder).expect("the folder");
+        let store = JournalStore::create(Box::new(disk)).expect("a journal");
+        let (solved, none) = (kernel.solved(), c600_kernel::ProtectedSet::none());
+        let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret.clone(), store, "picks", solved, none);
+        let reader = c600_tools::workspace::install(&mut layer);
+        let mut shell = Shell::new(secret.clone(), "first");
+        // A reader that has the run only after the writes keeps none of its part blocks in the journal either.
+        if keeps {
+            reader.keep_run(&run);
+        }
+        for (record, block) in words {
+            let args = json::object([
+                ("payload", Value::Array(vec![int(1), int(2)])),
+                ("provenance", string(std::str::from_utf8(&run.blocks[&block]).expect("a block is text"))),
+                ("record", string(record)),
+            ]);
+            let receipt = shell.invoke(&mut layer, "workspace.set", args).expect("the write is sent");
+            assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+        }
+        reader.keep_run(&run);
+        let before = words.map(|(record, _)| preview(&mut layer, &mut shell, record).expect("it is admitted"));
+        for source in &before {
+            let source = source.as_ref().expect("its source");
+            let tools = source.get("tools").and_then(Value::as_array).unwrap_or(std::slice::from_ref(source));
+            assert_eq!(tools.iter().map(|tool| word(tool, "author")).collect::<Vec<_>>(), ["own"]);
+        }
+        drop(layer);
+
+        let store = JournalStore::open(Box::new(FsDisk::new(&folder).expect("the folder"))).expect("the journal");
+        let mut layer = CommandLayer::open(kernel.clone(), Table::h08(), secret.clone(), store).expect("it reopens");
+        c600_tools::workspace::install(&mut layer);
+        let mut shell = Shell::new(secret.clone(), "second");
+        let after = words.map(|(record, _)| preview(&mut layer, &mut shell, record));
+        for ((record, _), after) in words.iter().zip(after) {
+            let refused = after.expect_err("a word was admitted with no record of its pick");
+            // Without its part blocks, a word that took the picked one in has no origin at all.
+            if keeps || *record == "direct" {
+                assert_eq!(refused.code, "PS1:capability.provenance_incompatible", "{record}");
+                assert!(refused.detail.ends_with("; run its tool and pick again"), "{record}: {}", refused.detail);
+            }
+        }
+        drop(layer);
+        std::fs::remove_dir_all(&folder).expect("the folder is gone");
+    }
 }
