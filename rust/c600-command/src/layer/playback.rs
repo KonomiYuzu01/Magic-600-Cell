@@ -33,8 +33,8 @@ use c600_kernel::json::{self, Value};
 
 use super::{refused, steps_json, CommandLayer, Invocation, Key, Played, ProgramJob};
 use crate::forms;
-use crate::jumble::JUMBLE_TWIST_ROW;
-use crate::layer::{Caller, PreviewState, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
+use crate::jumble::{JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+use crate::layer::{Caller, PreviewState, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, PREVIEW};
 use crate::receipt::{
     code, digest, ActionHint, CancelReason, Completion, CompletionKind, Error, Receipt, ResultRef, Status,
 };
@@ -75,6 +75,8 @@ pub(super) struct Child {
 #[derive(Default)]
 pub(super) struct Rec {
     recorder: Option<Box<dyn Recorder>>,
+    /// Why the host's recorder did not read, while there is none.
+    absent: Option<Error>,
     versions: Option<Box<dyn ModuleVersions>>,
     capture: Option<Capture>,
     recordings: BTreeMap<String, Recording>,
@@ -130,7 +132,8 @@ fn stored_arguments(row: &Row, args: &Value) -> Value {
     let Some(fields) = args.as_object() else { return args.clone() };
     let kept = fields.iter().filter(|(name, _)| {
         let ty = row.arguments.get(*name).map(String::as_str).unwrap_or_default();
-        *name != "confirm" && ty != "UserActionToken" && ty != "PreviewId"
+        let shown = ty == "PreviewId" || (row.id == JUMBLE_WORD_ROW && *name == PREVIEW);
+        *name != "confirm" && ty != "UserActionToken" && !shown
     });
     Value::Object(kept.map(|(name, value)| (name.clone(), value.clone())).collect())
 }
@@ -142,18 +145,35 @@ impl<S: Store> CommandLayer<S> {
     /// first ([`CommandLayer::kernel_outcome`], KN5.23) and reconciled at most once; an unknown outcome stops its
     /// playback without a retry; a state still `running` with no live job stops with `KN5:resource_limit.engine_lost`
     /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows, and `job.stop`
-    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its error and not
-    /// installed.
+    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read, or that does not
+    /// take a recovered state, is refused with its error and not installed, and that error is then what these rows are
+    /// refused with (K2 P3): the next recorder recovers what this one left.
     pub fn set_recorder(&mut self, mut recorder: Box<dyn Recorder>) -> Result<(), Error> {
-        let held = recorder.load()?;
+        let held = match recorder.load() {
+            Ok(held) => held,
+            Err(error) => {
+                self.rec.absent = Some(error.clone());
+                self.generation += 1;
+                return Err(error);
+            }
+        };
         self.rec.recordings = held.recordings;
         self.rec.playbacks = held.playbacks;
         self.rec.recorder = Some(recorder);
+        self.rec.absent = None;
         self.rec.unsettled = false;
         self.rec.plays.clear();
         self.rec.awaiting.clear();
-        self.recover_playbacks();
-        Ok(())
+        let recovered = self.recover_playbacks();
+        if let Err(error) = &recovered {
+            self.rec.recorder = None;
+            self.rec.recordings.clear();
+            self.rec.playbacks.clear();
+            self.rec.unsettled = false;
+            self.rec.absent = Some(error.clone());
+            self.generation += 1;
+        }
+        recovered
     }
 
     /// Installs the host's reader of user modules' active versions (EV1.7, EV4.14). Without one, an overlay step
@@ -175,6 +195,20 @@ impl<S: Store> CommandLayer<S> {
     /// The playback state of the recording named `name` (PS1.44), as last written.
     pub fn playback(&self, name: &str) -> Option<&PlaybackState> {
         self.rec.playbacks.get(name)
+    }
+
+    /// Whether `recording.play` plays the recording named `name` now (K2 P3), from where its playback stands or else from
+    /// its first step, or why not: the same checks in the same order. The recorder is neither read again nor written.
+    pub fn playable(&self, name: &str) -> Result<(), Error> {
+        self.availability(recording::RECORDING_PLAY_ROW)?;
+        if self.rec.unsettled {
+            return Err(Error::new(code::COMMIT_FATE, "the recorder has not said what an earlier write left"));
+        }
+        let recording = self.recorded(name)?;
+        self.same_identity(recording)?;
+        let state = self.recovered(name).or_else(|| self.rec.playbacks.get(name).cloned());
+        let start = |from| self.play_start(recording, state.as_ref(), from);
+        start(None).or_else(|_| start(Some(0))).map(|_| ())
     }
 
     /// The newest commands unattended playback steps dispatched in this layer's life, at most [`PLAYED`] of them, oldest
@@ -209,10 +243,16 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The draft for the fresh whole-word preview of the word step that playback `name` waits at (EV4.18): the stored
-    /// word's recipe, never the recorded preview. In a solving session the word's provenance block, when it has one,
-    /// must pass the host's reader as a record's word does (KN5.26, BND.84), or the draft is refused with its error.
-    pub fn step_draft(&self, name: &str) -> Result<Value, Error> {
+    /// word's recipe, or a menu word's letters, never the recorded preview. In a solving session the word's provenance
+    /// block, when it has one, must pass the host's reader as a record's word does (KN5.26, BND.84), or the draft is
+    /// refused with its error. The word is remembered as one that the solver did not enter (`src/layer/notes.rs`).
+    pub fn step_draft(&mut self, name: &str) -> Result<Value, Error> {
         let (_, _, step) = self.waiting_step(name)?;
+        if let Some(letters) = step.arguments.get("letters").filter(|_| step.row == JUMBLE_WORD_ROW) {
+            let draft = json::object([("letters", letters.clone())]);
+            self.propose(&draft);
+            return Ok(draft);
+        }
         let recipe = step.word.as_ref().and_then(|word| word.get("recipe")).cloned();
         let Some(recipe) = recipe.filter(|_| step.row == "operation.execute") else {
             let detail = format!("the step at the cursor is `{}`, which takes no word preview", step.row);
@@ -222,7 +262,9 @@ impl<S: Store> CommandLayer<S> {
             let unread = || Error::new(code::NOT_GRANTED, "a recorded word's block needs the host's provenance reader");
             self.provenance.as_ref().ok_or_else(unread)?.admit_kept(block.as_bytes(), &self.blocks)?;
         }
-        Ok(json::object([("recipe", recipe)]))
+        let draft = json::object([("recipe", recipe)]);
+        self.propose(&draft);
+        Ok(draft)
     }
 
     /// EV4.20's step action, the layer's half: checks `invocation`, which the shell prepared with its own command ID
@@ -232,7 +274,8 @@ impl<S: Store> CommandLayer<S> {
     /// recorded arguments (`EV4:input.recording_state`); a changed model identity or module
     /// (`EV4:input.recording_identity_mismatch`); a word step whose presented preview is not the stored word's
     /// (`EV4:stale.recording_step`). An undo or redo whose hint does not target the action EV4.18's map gives stops
-    /// the playback with `EV4:stale.recording_step`, undoing nothing.
+    /// the playback with `EV4:stale.recording_step`, undoing nothing. A target picked at another head is refused with
+    /// `KN5:stale.revision_changed`: the solver picks again (P4-03; draft).
     pub fn begin_step(&mut self, name: &str, invocation: &Invocation) -> Result<(), Error> {
         self.resync()?;
         let (recording, state, step) = self.waiting_step(name)?;
@@ -260,6 +303,14 @@ impl<S: Store> CommandLayer<S> {
                 return Err(error);
             }
         }
+        if step.row == super::solving::TARGET_ROW {
+            let picked = step.depends.first();
+            let at = |key: &str| picked.and_then(|revision| revision.get(key)).and_then(Value::as_str);
+            if at("head") != Some(&*self.revision.head) || at("digest") != Some(&*self.revision.digest) {
+                let detail = "the target was picked at another state; pick it again";
+                return Err(Error::new(code::REVISION_CHANGED, detail));
+            }
+        }
         if hinted(&step.row) {
             let hint = invocation.args.get("hint").and_then(ActionHint::from_json).map(|hint| hint.target);
             let Some(target) = step.hint_target() else {
@@ -272,10 +323,19 @@ impl<S: Store> CommandLayer<S> {
         }
         if step.row == "operation.execute" {
             let preview = nat(invocation.args.get("preview"));
-            let shown = self.slot.as_ref().filter(|p| Some(p.id) == preview);
+            let shown = self.preview().filter(|p| Some(p.id) == preview);
             let word = step.word.as_ref().and_then(|word| word.get("recipe"));
             if !shown.is_some_and(|p| Some(&Value::Array(steps_json(&p.recipe, false))) == word) {
                 let detail = "the presented preview is not a fresh preview of the stored word";
+                return Err(Error::new(code::STALE_RECORDING_STEP, detail));
+            }
+        }
+        if step.row == JUMBLE_WORD_ROW {
+            let preview = nat(invocation.args.get(PREVIEW));
+            let shown = self.word_preview().filter(|p| Some(p.id) == preview);
+            let letters = step.arguments.get("letters").and_then(Value::as_array);
+            if !shown.is_some_and(|p| Some(&p.letters[..]) == letters.map(|letters| &letters[..])) {
+                let detail = "the presented preview is not a fresh preview of the stored letters";
                 return Err(Error::new(code::STALE_RECORDING_STEP, detail));
             }
         }
@@ -292,6 +352,10 @@ impl<S: Store> CommandLayer<S> {
         let key = (Caller::Shell.scope(), invocation.command.clone());
         self.rec.children.insert(key.clone(), Child { unattended: false, module: step.module.clone() });
         self.rec.awaiting.insert(key);
+        // A recorded preview proposes its draft as the draft of a word step does ([`CommandLayer::step_draft`]).
+        if let Some(draft) = given.get("draft").filter(|_| step.row == "operation.preview") {
+            self.propose(draft);
+        }
         Ok(())
     }
 
@@ -301,7 +365,8 @@ impl<S: Store> CommandLayer<S> {
     /// `recording.convert` the provenance reader.
     pub(super) fn recording_gates(&self, row: &Row) -> Result<(), Error> {
         if self.rec.recorder.is_none() {
-            return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's recorder", row.id)));
+            let unbuilt = || Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's recorder", row.id));
+            return Err(self.rec.absent.clone().unwrap_or_else(unbuilt));
         }
         if row.id == recording::RECORDING_CONVERT_ROW && self.provenance.is_none() {
             return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's provenance reader", row.id)));
@@ -332,7 +397,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Reads an invocation of the shell's channel into a step before it is dispatched (EV4.10, EV4.11, PS1.30); `None`
-    /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row.
+    /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
+    /// selection is no step of the work either: it changes no record, and the step that adds the macro names it.
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -340,7 +406,8 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
     ) -> Option<RecordedStep> {
         self.rec.capture.as_ref()?;
-        if !matches!(caller, Caller::Shell) || recording_row(&invocation.row) {
+        let unrecorded = recording_row(&invocation.row) || invocation.row == super::library::MACRO_SELECT_ROW;
+        if !matches!(caller, Caller::Shell) || unrecorded {
             return None;
         }
         let row = self.table.row(&invocation.row)?;
@@ -355,15 +422,12 @@ impl<S: Store> CommandLayer<S> {
         let word = match row.id.as_str() {
             "operation.execute" => {
                 let preview = nat(invocation.args.get("preview"));
-                self.slot.as_ref().filter(|p| Some(p.id) == preview).map(|p| {
-                    let block = p.resolved.as_ref().and_then(|resolved| {
-                        let read = resolved.reads.first()?;
-                        self.records.get(&read.record)?.value.as_ref().map(|value| text_value(&value.provenance))
-                    });
+                self.preview().filter(|p| Some(p.id) == preview).map(|p| {
+                    let block = p.resolved.as_ref().and_then(|resolved| self.word_block(resolved));
                     json::object([
                         ("recipe", Value::Array(steps_json(&p.recipe, false))),
                         ("source", p.resolved.as_ref().map_or(Value::Null, |resolved| resolved.source.clone())),
-                        ("provenance", block.unwrap_or(Value::Null)),
+                        ("provenance", block.map_or(Value::Null, Value::String)),
                     ])
                 })
             }
@@ -429,6 +493,7 @@ impl<S: Store> CommandLayer<S> {
     /// Runs every live playback job until it waits for a child or ends, or until [`PLAYED`] children were dispatched: the
     /// next call goes on from there. The number that moved.
     pub(super) fn run_plays(&mut self) -> usize {
+        self.keep_document_job();
         if self.rec.advancing {
             return 0;
         }
@@ -503,7 +568,8 @@ impl<S: Store> CommandLayer<S> {
         self.rec.plays.clear();
         self.rec.awaiting.clear();
         let _ = self.resync();
-        self.recover_playbacks();
+        // A state that is not written now stays as it was, and the next `recording.play` recovers it.
+        let _ = self.recover_playbacks();
     }
 
     // ----- the rows -----
@@ -624,9 +690,7 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::RECORDING_STATE, "`from` must name a step of the recording (0 <= from < steps)");
         }
         let name = text(args, "recording").to_owned();
-        let Some(recording) = self.rec.recordings.get(&name).cloned() else {
-            return refused(code::NAMED_OBJECT_INVALID, format!("no recording named `{name}`"));
-        };
+        let recording = self.recorded(&name)?.clone();
         self.same_identity(&recording)?;
         // EV4.22: the state is read after its pending child is reconciled. This write comes before the table can
         // refuse (see above).
@@ -635,22 +699,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let digest = recording.digest();
         let state = self.rec.playbacks.get(&name).filter(|state| state.recording == digest).cloned();
-        let live = state.as_ref().is_some_and(|state| state.pending.is_some())
-            || self.rec.plays.values().any(|play| play.name == name);
-        let start = play_from(state.as_ref(), live, recording.steps.len() as u64, nat(args.get("from")))?;
-        let at = match start {
-            Start::New(at) | Start::Same(at) => at as usize,
-        };
-        for step in &recording.steps[at..] {
-            if let Some(row) = self.table.row(&step.row) {
-                if let Err(error) = self.module_identity(step, row) {
-                    if error.code == code::RECORDING_IDENTITY_MISMATCH {
-                        return Err(error);
-                    }
-                }
-            }
-        }
-        self.program_free()?;
+        let start = self.play_start(&recording, state.as_ref(), nat(args.get("from")))?;
         let mut next = match (start, state) {
             (Start::Same(at), Some(mut same)) => {
                 same.step = at;
@@ -773,10 +822,15 @@ impl<S: Store> CommandLayer<S> {
         Ok((None, answer))
     }
 
-    /// Ends job `id` when it still waits, as the solver's cancel of a preview does (`operation.preview.cancel`).
+    /// Ends job `id` when it still waits, as the solver's cancel of a preview does (`operation.preview.cancel`). A
+    /// document job that already writes has ended for a stop.
     fn stop_waiting(&mut self, id: u64) -> bool {
         let Some(position) = self.jobs.iter().position(|job| job.id == id) else { return false };
+        if !self.stop_document_job(id) {
+            return false;
+        }
         let job = self.jobs.remove(position).expect("the position is in range");
+        self.keep_document_job();
         if job.previews() {
             self.history.insert(id, PreviewState::Cancelled);
             self.last_seen = None;
@@ -991,6 +1045,38 @@ impl<S: Store> CommandLayer<S> {
         Ok((recording, state, step))
     }
 
+    fn recorded(&self, name: &str) -> Result<&Recording, Error> {
+        let missing = || Error::new(code::NAMED_OBJECT_INVALID, format!("no recording named `{name}`"));
+        self.rec.recordings.get(name).ok_or_else(missing)
+    }
+
+    /// Where a playback of `recording` starts by EV4.22's table, from its recovered `state`, unless that is another
+    /// recording's, and the explicit start `from`; refused also when a step from there on names a module version that is
+    /// not the active one, and while the program lane is full.
+    fn play_start(
+        &self,
+        recording: &Recording,
+        state: Option<&PlaybackState>,
+        from: Option<u64>,
+    ) -> Result<Start, Error> {
+        let state = state.filter(|state| state.recording == recording.digest());
+        let live = state.is_some_and(|state| state.pending.is_some())
+            || self.rec.plays.values().any(|play| play.name == recording.name);
+        let start = play_from(state, live, recording.steps.len() as u64, from)?;
+        let (Start::New(at) | Start::Same(at)) = start;
+        for step in &recording.steps[at as usize..] {
+            if let Some(row) = self.table.row(&step.row) {
+                if let Err(error) = self.module_identity(step, row) {
+                    if error.code == code::RECORDING_IDENTITY_MISMATCH {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        self.program_free()?;
+        Ok(start)
+    }
+
     /// EV4.14: the model identity the recording was made under.
     fn same_identity(&self, recording: &Recording) -> Result<(), Error> {
         if recording.identity != identity_json(&self.kernel.identity()) {
@@ -1098,25 +1184,44 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Recovers every playback state: its pending child is looked up and reconciled, and a state still `running` with
-    /// no live job stops with `KN5:resource_limit.engine_lost` (draft), in one write per state.
-    fn recover_playbacks(&mut self) {
+    /// no live job stops with `KN5:resource_limit.engine_lost` (draft), in one write per state. The answer is the first
+    /// write that did not land.
+    fn recover_playbacks(&mut self) -> Result<(), Error> {
         let names: Vec<String> = self.rec.playbacks.keys().cloned().collect();
+        let mut recovered = Ok(());
         for name in names {
-            let _ = self.recover_playback(&name);
+            let written = match self.recover_playback(&name) {
+                None | Some(Fate::Durable) => Ok(()),
+                Some(Fate::RolledBack(error)) => Err(error),
+                Some(Fate::Unknown) => {
+                    let detail = format!("the recorder cannot say whether the playback of `{name}` stopped");
+                    Err(Error::new(code::COMMIT_FATE, detail))
+                }
+            };
+            recovered = recovered.and(written);
         }
+        recovered
     }
 
-    /// Recovers playback `name`'s state in one write: its pending child looked up and reconciled, and a state still
-    /// `running` with no live job and no child pending stopped with `KN5:resource_limit.engine_lost` (draft). The
-    /// write's fate, or `None` when nothing changes.
+    /// Recovers playback `name`'s state in one write ([`CommandLayer::recovered`]). The write's fate, or `None` when
+    /// nothing changes.
     fn recover_playback(&mut self, name: &str) -> Option<Fate> {
-        let live = self.rec.plays.values().any(|play| play.name == name);
+        let next = self.recovered(name)?;
         let current = self.rec.playbacks.get(name).cloned()?;
+        Some(self.write_reconciled(name, &current, next))
+    }
+
+    /// Playback `name`'s state once it is recovered: its pending child looked up and reconciled, and a state still
+    /// `running` with no live job and no child pending stopped with `KN5:resource_limit.engine_lost` (draft); `None` when
+    /// nothing changes.
+    fn recovered(&self, name: &str) -> Option<PlaybackState> {
+        let live = self.rec.plays.values().any(|play| play.name == name);
+        let current = self.rec.playbacks.get(name)?;
         let mut next = self.reconciled(name).unwrap_or_else(|| current.clone());
         if next.status == PlayStatus::Running && !live && next.pending.is_none() {
             next.status = PlayStatus::Stopped(Stop::Code(code::ENGINE_LOST.to_owned()));
         }
-        (next != current).then(|| self.write_reconciled(name, &current, next))
+        (next != *current).then_some(next)
     }
 
     /// Writes playback `name`'s state to the recorder and keeps it. A rolled-back write leaves the state as the
@@ -1174,8 +1279,4 @@ impl<S: Store> CommandLayer<S> {
     fn workspace_completion(&self, result: Option<ResultRef>) -> Status {
         Status::Completed(Completion { kind: CompletionKind::Workspace, revision: self.revision.clone(), result })
     }
-}
-
-fn text_value(text: &str) -> Value {
-    Value::String(text.to_owned())
 }

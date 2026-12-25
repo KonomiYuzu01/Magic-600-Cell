@@ -12,7 +12,9 @@
 //! (BND.4, chapter 07 section 8). No function here takes a word from anywhere else.
 //!
 //! The command layer's view rows, `view.open` and `view.close`, reach the same view model through [`ModelViews`], the
-//! host's `c600_command::Views` (EV3.2, RPI.81 to RPI.83; LP2's pull request 271).
+//! host's `c600_command::Views` (EV3.2, RPI.81 to RPI.83; LP2's pull request 271). [`SessionViews`] is the whole of it
+//! for one session of the product: the model at the session's revision, the source it serves and what the renderer draws
+//! (K2 P3).
 //!
 //! The draft choices of this module are listed under the crate documentation's drafts.
 
@@ -23,7 +25,7 @@ use c600_command::{
     code as layer_code, CommandLayer, Error as CommandError, FrameChain, FrameStamp, PresentedFrame, Preview,
     PreviewState, Revision as Head, Shell, ShownPreview, Store, ViewSourceRef, Views,
 };
-use c600_digest::sha256_hex;
+use c600_digest::{sha256, sha256_hex};
 use c600_display::array::Array;
 use c600_display::canonical;
 use c600_display::pick::{FrameStamp as DisplayStamp, PreviewShown};
@@ -36,14 +38,14 @@ use c600_display::produce::{full_set, retained, GeometryInput};
 use c600_display::stage::{Composition, Layer};
 use c600_display::validate::{BoundArray, EngineBundle};
 use c600_ir::Expr;
-use c600_kernel::json::Value;
+use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, Snapshot};
 use c600_run::boundary::{Answer, Shown};
 use c600_syntax::{lower, parse, Span};
 use c600_view as view;
 
 use crate::expand::literal_digest;
-use crate::tool::{BoundaryClass, Manifest, Tool};
+use crate::tool::{self, BoundaryClass, Manifest, Tool};
 
 /// The node of the tool's entry.
 pub const ENTRY_NODE: NodeId = NodeId(1);
@@ -668,4 +670,128 @@ fn refusal(error: view::Error) -> CommandError {
         other => format!("{other:?}"),
     };
     CommandError::new(error.code, detail)
+}
+
+// ----- one session's views
+
+/// How many further views a session opens at once (draft, not measured: a further view holds no renderer resources yet).
+pub const FURTHER_VIEWS: u64 = 8;
+/// The bytes a further view's run may publish (draft, not measured).
+const VIEW_OUTPUT: u64 = 1 << 20;
+/// A further view's declared workload: one unit of each amount that [`FURTHER_VIEWS`] bounds.
+const FURTHER: view::Workload =
+    view::Workload { vertex_evals: 1, stage_ops: 0, fragment_ops: 0, cpu_bytes: 1, gpu_bytes: 1, pixels: 0 };
+
+/// The draft limits of a session's views: [`FURTHER_VIEWS`] of them, and records and bytes far above what the tool's
+/// proposals hold.
+fn limits() -> Result<view::LimitProfile, String> {
+    let ceiling = |field: view::Field| match field {
+        view::Field::Overdraw => 1,
+        view::Field::ViewVertexEvals | view::Field::AdapterCpuBytes | view::Field::AdapterGpuBytes => FURTHER_VIEWS,
+        _ => VIEW_OUTPUT,
+    };
+    let entries: Vec<(&str, u64, &str)> =
+        view::Field::ALL.iter().map(|field| (field.name(), ceiling(*field), field.unit())).collect();
+    view::LimitProfile::from_entries("session-views-draft-1", &entries).map_err(|error| format!("{error:?}"))
+}
+
+/// The view model's bundle of the layer's revision. The model holds no array: each part's digest names its kind and the
+/// revision that made it.
+fn bundle(head: &Head) -> Result<view::BundleCandidate, String> {
+    let revision = model_revision(head)?;
+    let mode = if head.mode == "jumble_off" { view::Mode::JumbleOff } else { view::Mode::JumbleOn };
+    let named = head.to_json().canonical();
+    let part = |&kind: &view::PartKind| {
+        let digest = sha256(format!("{kind:?} of {named}").as_bytes());
+        view::BundlePart { kind, revision, digest }
+    };
+    Ok(view::BundleCandidate { revision, mode, parts: mode.required().iter().map(part).collect() })
+}
+
+/// The views of one session (K2 P3): Global and Local, which the renderer draws, and the further views the solver opened,
+/// on a view model at the session's revision. The built-in source is the tool of [`tool::MODULE`]; no other is served
+/// yet. Dropping it retires them all.
+pub struct SessionViews(ModelViews);
+
+impl SessionViews {
+    /// Installs the view rows' host on `layer`, at its revision.
+    pub fn install<S: Store>(layer: &mut CommandLayer<S>) -> Result<SessionViews, String> {
+        let none = view::Workload::default();
+        let first = bundle(layer.revision())?;
+        let model = view::ViewModel::new(view::Profile::Solving, limits()?, &first, none, none)
+            .map_err(|error| format!("{error:?}"))?;
+        let output = view::OutputAllowance::new(VIEW_OUTPUT, 16);
+        let built_in = declared(&tool::manifest(), BoundaryClass::Checking, FURTHER, output)?;
+        let declare = move |source: &ViewSourceRef| match source {
+            ViewSourceRef::BuiltIn { name } if name == tool::MODULE => Ok(built_in),
+            _ => Err(CommandError::new(layer_code::ARGUMENT_FORM, "source")),
+        };
+        let views = ModelViews::new(Arc::new(Mutex::new(model)), declare);
+        layer.set_views(Box::new(views.clone()));
+        Ok(SessionViews(views))
+    }
+
+    /// Brings the views to the layer's revision and ends what that starts: a further view of the built-in tool shows
+    /// nothing until a proposal is handed to it, and a closed view held no renderer resources, so it is retired at once.
+    pub fn follow<S: Store>(&mut self, layer: &CommandLayer<S>) -> Result<(), String> {
+        let revision = model_revision(layer.revision())?;
+        let retiring = self.0.take_retiring();
+        let mut model = self.0.view_model();
+        if *model.adopted() != revision {
+            model.adopt(&bundle(layer.revision())?).map_err(|error| format!("{error:?}"))?;
+        }
+        model.pump(|_| view::RunOutcome::Published(view::Content::default()));
+        for token in retiring {
+            model.complete_retirement(token);
+        }
+        Ok(())
+    }
+
+    /// The open views in the order they opened: `{"view", "source", "drawn", "status"}`. `source` is null for Global and
+    /// Local; `drawn` is whether the renderer draws the view now: what the caller says of Global and Local, and false for
+    /// a further view, which the renderer has no surface for yet.
+    pub fn json(&self, global: bool, local: bool) -> Value {
+        let model = self.0.view_model();
+        let row = |id: &view::ViewId| {
+            let drawn = (*id == view::ViewId::global() && global) || (*id == view::ViewId::local() && local);
+            let source = match model.source(id) {
+                Some(view::ViewSource::BuiltIn { name }) => Value::String(name.clone()),
+                Some(view::ViewSource::Overlay { row, .. }) => Value::String(row.clone()),
+                None => Value::Null,
+            };
+            let status = match model.status(id) {
+                Some(view::ViewStatus::Current { .. }) => "current",
+                Some(view::ViewStatus::Loading { .. }) => "loading",
+                Some(view::ViewStatus::Error { .. }) => "error",
+                Some(view::ViewStatus::Stale { .. }) => "stale",
+                Some(view::ViewStatus::Busy { .. }) => "busy",
+                Some(view::ViewStatus::Empty { .. }) | None => "empty",
+            };
+            json::object([
+                ("view", Value::String(id.as_str().to_owned())),
+                ("source", source),
+                ("drawn", Value::Bool(drawn)),
+                ("status", Value::String(status.to_owned())),
+            ])
+        };
+        Value::Array(model.views().iter().map(row).collect())
+    }
+}
+
+/// The view rows' host when the views did not open: each row is refused with `reason`.
+struct NoViews(CommandError);
+
+impl Views for NoViews {
+    fn open(&mut self, _command: &str, _name: &str, _source: &ViewSourceRef) -> Result<(), CommandError> {
+        Err(self.0.clone())
+    }
+
+    fn close(&mut self, _command: &str, _name: &str) -> Result<(), CommandError> {
+        Err(self.0.clone())
+    }
+}
+
+/// Has `layer` refuse its view rows with `reason`, for a host whose views did not open (K2 P3).
+pub fn refuse<S: Store>(layer: &mut CommandLayer<S>, reason: CommandError) {
+    layer.set_views(Box::new(NoViews(reason)));
 }

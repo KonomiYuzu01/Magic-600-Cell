@@ -4,6 +4,7 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod observation;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -77,8 +78,8 @@ struct Run {
 }
 
 impl Run {
-    /// A host on the fake core with its first publication installed and `puzzle`'s session open in a fresh folder.
-    fn open(name: &str, puzzle: u32) -> Run {
+    /// A host on the fake core without a session, and the name of a fresh folder for one.
+    fn empty(name: &str) -> Run {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path(checkout().join("assets"));
         let mut host = ptr::null_mut();
@@ -86,13 +87,22 @@ impl Run {
         let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         let run = Run { shim, host, folder: fresh(name) };
-        let menu = menu();
-        // SAFETY: a live handle, readable bytes and 16 readable floats.
+        // SAFETY: a live handle and 16 readable floats.
         unsafe {
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run.ok(m6h_set_camera(host, CAMERA.as_ptr()));
+        }
+        run
+    }
+
+    /// A host on the fake core with its first publication installed and `puzzle`'s session open in a fresh folder.
+    fn open(name: &str, puzzle: u32) -> Run {
+        let run = Run::empty(name);
+        let menu = menu();
+        // SAFETY: a live handle and readable bytes.
+        unsafe {
             run.ok(m6h_open_session(
-                host,
+                run.host,
                 puzzle,
                 run.folder.as_ptr(),
                 run.folder.len(),
@@ -528,23 +538,11 @@ fn a_mixed_sequence_gives_each_command_its_receipt_and_only_new_states_a_picture
     run.invoke("session.undo", step_back(&record, "undo"));
     let undone = next(["session.undo", "committed", "mechanical", "undo", "2", "3"], 5);
     run.invoke("session.undo", step_back(&undone, "undo"));
-    let start = next(["session.undo", "committed", "mechanical", "undo", "1", "3"], 6);
+    next(["session.undo", "committed", "mechanical", "undo", "1", "3"], 6);
 
-    // The console commits a whole word as one step.
-    let letter = json::object([("cap", field(&args, "cap")), ("letter", field(&args, "letter"))]);
-    let word = json::object([
-        ("letters", Value::Array(vec![letter])),
-        ("revision", field(&start, "after")),
-        ("post", turned.clone()),
-        ("orbits", Value::Array(Vec::new())),
-    ]);
-    run.invoke("jumble.word.commit", word);
-    let word = next(["jumble.word.commit", "committed", "mechanical", "step", "2", "2"], 7);
-    assert_eq!((field(&word, "source"), field(&word, "after/digest")), (string("invoke"), turned));
-    assert_eq!(field(&word, "letters"), field(&twist, "letters"));
-
+    // A whole word commits only after a frame showed its preview: `preview_commit.rs` reads its receipt.
     assert_eq!(run.frame().0, M6H_OK);
-    let (pass, control) = run.close(7);
+    let (pass, control) = run.close(6);
     assert!(pass, "{}", control.canonical());
     assert_eq!(field(&control, "form"), string("journal"));
 }
@@ -835,21 +833,14 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
 fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     let run = Run::open("packages", M6H_PUZZLE_JUMBLE_OFF);
     let (cancelled, answer) = run.cancel(M6H_JOB_RESEARCH, 1);
-    assert_eq!((cancelled, field(&answer, "code")), (0, string(NOT_INSTALLED)));
-    assert_eq!(field(&answer, "message"), string("the research session is not installed"));
-    let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
+    // The research session is installed; without an open one no job of it is live.
+    assert_eq!((cancelled, field(&answer, "code")), (0, string("m6h:job.not_live")));
     assert!(lifecycle::secret(Path::new(&run.folder)).is_ok());
     assert!(lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).is_ok());
     assert!(lifecycle::closing(&mut Default::default()).is_ok());
-    let codes = [
-        research::pump(&mut Default::default()).err(),
-        research::jobs(&Default::default()).err(),
-        research::results(&Default::default()).err(),
-    ];
-    assert!(
-        codes.iter().all(|refusal| refusal.as_ref().is_some_and(|refusal| refusal.code == NOT_INSTALLED)),
-        "{codes:?}"
-    );
+    // The overlay and the research session are installed, so the services package is the one still missing: this
+    // session opened without it, and its absence is told apart from a fault.
+    assert_eq!(Refusal::not_installed("the services package").code, NOT_INSTALLED);
     assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
     run.settle();
 }

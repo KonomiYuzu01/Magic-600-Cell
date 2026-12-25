@@ -66,10 +66,20 @@ def appended(name, command, state, moves, arguments=None, **fields):
     return change
 
 
+# The canonical form of ej_words.json, as c600-k2-fixtures pins it.
+EJ_MANIFEST_SHA256 = "0dcea4208b8b6a4f3ba97c12b35caf0eac1ed3e84f67cb3de07670f3da5ecf4e"
+
+
 class Files(unittest.TestCase):
     def test_the_files_pass_their_own_check(self):
         self.assertEqual(check.check_all(TASKS, SCRIPTS, TABLE), [])
         self.assertEqual(check.check_leaks(TASKS, SCRIPTS), [])
+
+    def test_the_start_words_are_the_pinned_ones(self):
+        """The generator pins them too, but its own tests do not run for a pull request that changes this file alone."""
+        words = json.loads((FOLDER / "ej_words.json").read_text(encoding="utf-8"))
+        canonical = json.dumps(words, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), EJ_MANIFEST_SHA256)
 
     def test_every_task_has_exactly_one_script(self):
         self.assertEqual([task["id"] for task in TASKS["tasks"]], [f"M{n}" for n in range(1, 12)])
@@ -184,8 +194,8 @@ class Checker(unittest.TestCase):
 
         def value(name, value):
             return lambda script: script["operands"][name].update(value=value)
-        self.refuses("B8", second_cap, "B8 other: the brief of M8 does not say 'cap 86'")
-        self.refuses("B8", value("cap", 86), "does not say 'cap 86'")
+        self.refuses("B8", second_cap, "B8 other: the brief of M8 does not say 'cap C87'")
+        self.refuses("B8", value("cap", 86), "does not say 'cap C87'")
         self.refuses("B3", value("orbit", 32), "does not say 'orbit 32'")
         self.refuses("B5", value("filter.layer", 3), "does not say 'third layer'")
         self.refuses("B9", value("group", "15/macro:certificates/R02.json#"), "does not say 'claim R02'")
@@ -621,15 +631,15 @@ class Checker(unittest.TestCase):
         self.assertEqual(broken("B5", lambda script: put(script, "4a", "4a2", "2b", expect={"state": "q1", "moves": ["T", None]})), [])
 
     def test_a_note_cites_the_test_that_shows_it(self):
-        # filter_apply.rs runs structure.layer a second time; no saved filter is in it.
+        # filter_apply.rs runs structure.layer a second time: B5 cites it for that and for nothing else.
         rust = (ROOT / "rust" / "c600-command" / "tests" / "filter_apply.rs").read_text(encoding="utf-8")
-        self.assertNotIn("filter.save", rust)
+        self.assertGreaterEqual(rust.count("structure.layer"), 2)
         citing = [row["command"] for row in BY_ID["B5"]["steps"] if "filter_apply.rs" in row.get("note", "")]
         self.assertEqual(citing, ["structure.layer"])
 
     def test_k2_14_m10_fixed_neutral_log_names_and_distinct_checks(self):
         self.assertEqual({BY_ID["B10"]["operands"][n]["value"] for n in ("good", "damaged")},
-                         {"log-1.c600log", "log-2.c600log"})
+                         {"files/log-1.c600log", "files/log-2.c600log"})
 
         def collapsed(script):
             del script["operands"]["damaged"]
@@ -644,7 +654,9 @@ class Checker(unittest.TestCase):
 
         for good_name, damaged_name in (("ValidLog.c600log", "DamagedLog.c600log"),
                                         ("log_a.c600log", "log_b.c600log"),
-                                        ("log-1.c600log", "log-1.c600log"),
+                                        ("files/log-1.c600log", "files/log-1.c600log"),
+                                        # The program refuses a name without its folder.
+                                        ("log-1.c600log", "log-2.c600log"),
                                         (None, None)):
             def renamed(script, g=good_name, d=damaged_name):
                 script["operands"]["good"] = {"type": "FileRef", "given_by": "fixture", "value": g} | ({"until": "P10"} if g is None else {})

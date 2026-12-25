@@ -12,7 +12,7 @@ internal static partial class Program
         Check(local.Follow(null, false) == null && local.Words(hint) == null, "Local draws a cap with no state bound");
         Equal(local.Follow(null, true), (int?)LocalCap.Default, "the cap Local draws before any naming");
         Equal(LocalCap.Default, 0, "the default is the lowest cap id");
-        Equal(local.Words(hint), "Local shows cap 0 by default; no cap is named. " + hint, "the default's readout");
+        Equal(local.Words(hint), "Local shows cap C1 by default; no cap is named. " + hint, "the default's readout");
         Check(local.Named == null && local.Last == null, "the default counts as named");
         Equal(local.Follow(150, true), (int?)150, "the named cap");
         Check(local.Words(hint) == null, "the named cap's Local says it is a default");
@@ -20,7 +20,7 @@ internal static partial class Program
         Equal(local.Follow(150, true), (int?)150, "the named cap after an undo");
         // Un-named, Local keeps the cap named last and says that no cap is named now.
         Equal(local.Follow(null, true), (int?)150, "the cap Local draws after an un-naming");
-        Equal(local.Words(hint), "Local shows cap 150, the cap named last; no cap is named now. " + hint, "the kept cap's readout");
+        Equal(local.Words(hint), "Local shows cap C151, the cap named last; no cap is named now. " + hint, "the kept cap's readout");
         Equal(local.Follow(7, true), (int?)7, "another named cap");
         Equal(local.Follow(null, false), (int?)null, "Local with the state unbound");
         Check(local.Words(hint) == null, "words with nothing drawn");

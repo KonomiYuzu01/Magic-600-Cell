@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, digest, draft_args, identity_json, CommandLayer, HeadlessFrames, Kind, MemoryRecorder, MemoryStore, Overlay,
-    PlayStatus, Receipt, Recorded, RecordedStep, Recording, Secret, Shell, Status, Table, POLICY_ROW, RECORD_ROW,
-    WORKSHEET_COMPARE_ROW, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
+    code, draft_args, identity_json, CommandLayer, Error, HeadlessFrames, JobOutput, Kind, MemoryRecorder, MemoryStore,
+    Overlay, PlayStatus, Provenance, Receipt, RecordValue, Recorded, RecordedStep, Recording, Secret, Shell, Status,
+    Table, POLICY_ROW, RECORD_ROW, WORKSHEET_COMPARE_ROW, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -123,12 +123,25 @@ struct Fixture {
     frames: HeadlessFrames,
 }
 
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 /// A session at the solved state that protects nothing, on H-08's table, with `served` served.
 fn fixture(served: &[&str]) -> Fixture {
     let k = kernel();
     let (start, protected) = (k.solved(), k.protected_set(&[]).unwrap());
     let mut layer =
         CommandLayer::new(k, Table::h08(), Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    layer.set_provenance(Box::new(Reader));
     for id in served {
         layer.serve_row(id, overlay(id)).unwrap();
     }
@@ -151,14 +164,20 @@ impl Fixture {
         self.shell.invoke(&mut self.layer, row, args).unwrap()
     }
 
-    /// A predicate a `structure.layer` job prepared that wrote no record, as the `FilterRef` that names it.
+    /// A canonical predicate a `structure.layer` job prepared, as the `FilterRef` that names it.
     fn predicate(&mut self) -> Value {
         let receipt = self.invoke(LAYER, json::object([("cell", Value::Int(1)), ("layer", Value::Int(2))]));
         let Status::Running(job) = receipt.status else { panic!("{:?}", receipt.status) };
         assert_eq!(self.layer.take_program_job().map(|taken| taken.job), Some(job));
-        let done = self.layer.finish_program_job(job, Ok(Value::Null)).unwrap();
+        let payload = json::object([
+            ("cell", json::object([("int", text("1"))])),
+            ("layer", json::object([("int", text("2"))])),
+        ]);
+        let mut out = JobOutput::of(Value::Null);
+        out.records.insert(LAYER.to_owned(), RecordValue { payload, provenance: "block".to_owned() });
+        let done = self.layer.finish_program_job_with(job, Ok(out.clone())).unwrap();
         assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
-        json::object([("digest", Value::String(digest(&Value::Null))), ("job", Value::Int(job as i64))])
+        json::object([("digest", Value::String(out.digest())), ("job", Value::Int(job as i64))])
     }
 
     /// The rows of the program jobs waiting, in order, taken.
@@ -371,6 +390,54 @@ fn an_overlay_rows_forms_come_before_a_stale_revision() {
     assert_eq!(f.take_all(), [("tool.forms".to_owned(), args(599, &current, "draft"))]);
 }
 
+/// The types of the rows that change the customisations are closed (K2's C2): a reference has exactly its three fields, a
+/// density is one of the product's words, and a list of key edits has a bounded length and only known fields.
+#[test]
+fn the_customisations_arguments_have_closed_forms() {
+    let mut f = fixture(&[]);
+    let digest = "a".repeat(64);
+    let good = [
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0}}"#)),
+        ("CheckedBindingsRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0}}"#)),
+        ("KeymapRevisionRef", format!(r#"{{"digest": "{digest}", "revision": 0}}"#)),
+        ("DensityPresetId", r#""compact""#.to_owned()),
+        ("ThemeFamilyId", r#""dawn""#.to_owned()),
+        ("ThemeSeedKnobs", r#"{"chroma": 1000000}"#.to_owned()),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "global", "target": "filter.open"}]"#.to_owned()),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "global"}]"#.to_owned()),
+    ];
+    let edits = format!("[{}]", [r#"{"chord": "F8", "context": "global"}"#; 65].join(", "));
+    let bad = [
+        ("LayoutRef", r#""wide""#.to_owned()),
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": 1}}"#)),
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": -1, "revision": 0}}"#)),
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0, "confirm": true}}"#)),
+        ("CheckedBindingsRef", r#"{"digest": "a", "id": 1, "revision": 0}"#.to_owned()),
+        ("KeymapRevisionRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0}}"#)),
+        ("DensityPresetId", r#""tiny""#.to_owned()),
+        ("ThemeFamilyId", r#""Dawn light""#.to_owned()),
+        ("ThemeSeedKnobs", "{}".to_owned()),
+        ("ThemeSeedKnobs", r#"{"chroma": "1"}"#.to_owned()),
+        ("BindingEdits", "[]".to_owned()),
+        ("BindingEdits", edits),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "anywhere"}]"#.to_owned()),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "global", "args": {}}]"#.to_owned()),
+    ];
+    let cases = good.iter().map(|case| (case, true)).chain(bad.iter().map(|case| (case, false)));
+    for (n, ((ty, value), formed)) in cases.enumerate() {
+        let row = format!("tool.form{n}");
+        f.layer.register_overlay(&row, Kind::Query, &[("value", *ty)], overlay("forms")).unwrap();
+        let receipt = f.invoke(&row, json::object([("value", parse(value))]));
+        match formed {
+            true => assert!(running(&receipt), "{ty} {value}: {:?}", receipt.status),
+            false => assert_eq!(refusal(&receipt), code::ARGUMENT_FORM, "{ty} {value}"),
+        }
+        if let Some(job) = f.layer.take_program_job() {
+            f.layer.finish_program_job(job.job, Ok(Value::Null)).unwrap();
+        }
+    }
+}
+
 /// None of these layer rows takes an optional argument, so every argument their arms read was given. (`recording.play`,
 /// the layer's own since LP4-9, takes `from: Nat?`, which its arm reads as optional: `an_optional_argument_may_be_left_out`.)
 #[test]
@@ -380,4 +447,77 @@ fn the_layers_own_rows_take_no_optional_argument() {
         let row = table.row(id).unwrap_or_else(|| panic!("{id}"));
         assert!(row.arguments.values().all(|ty| !ty.ends_with('?')), "{id}: {:?}", row.arguments);
     }
+}
+
+#[test]
+fn filter_argument_forms_are_closed() {
+    let mut f = fixture(&[
+        "filter.edit",
+        "filter.preset",
+        "filter.load",
+        "filter.save",
+        "filter.preview",
+        "filter.apply",
+    ]);
+    let sha = "a".repeat(64);
+    let good_orbit = json::object([("id", Value::Int(30)), ("kind", text("orbit"))]);
+
+    // `PresetId` is closed to the recognized preset IDs.
+    for bad in [text("forged-preset"), text("ORBIT"), text(""), Value::Int(1), Value::Null] {
+        let args = json::object([("object", good_orbit.clone()), ("preset", bad.clone())]);
+        assert_eq!(refusal(&f.invoke("filter.preset", args)), code::ARGUMENT_FORM, "preset {bad:?}");
+    }
+
+    // `CanonicalObjectRef` is closed to `{kind, id, model?}` with valid kind and integer id.
+    for bad in [
+        text("O30"),
+        json::object([("id", Value::Int(30))]),
+        json::object([("kind", text("orbit"))]),
+        json::object([("id", text("30")), ("kind", text("orbit"))]),
+        json::object([("id", Value::Int(30)), ("kind", text("bogus"))]),
+        json::object([("extra", Value::Null), ("id", Value::Int(30)), ("kind", text("orbit"))]),
+        json::object([("id", Value::Int(30)), ("kind", text("orbit")), ("model", text(""))]),
+    ] {
+        let args = json::object([("object", bad.clone()), ("preset", text("orbit"))]);
+        assert_eq!(refusal(&f.invoke("filter.preset", args)), code::ARGUMENT_FORM, "object {bad:?}");
+    }
+
+    // `SavedFilterRef` is closed to exact `{name: nonempty, version: Nat >= 1, digest: 64 lowercase hex}`.
+    for bad in [
+        json::object([("digest", text("not-a-sha256")), ("name", text("Edges")), ("version", Value::Int(1))]),
+        json::object([("digest", text(&"A".repeat(64))), ("name", text("Edges")), ("version", Value::Int(1))]),
+        json::object([("digest", text(&sha)), ("name", text("")), ("version", Value::Int(1))]),
+        json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(0))]),
+        json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(-1))]),
+        json::object([("digest", text(&sha)), ("name", text("Edges"))]),
+        json::object([("digest", text(&sha)), ("extra", Value::Null), ("name", text("Edges")), ("version", Value::Int(1))]),
+        text("Edges"),
+    ] {
+        let args = json::object([("filter", bad.clone())]);
+        assert_eq!(refusal(&f.invoke("filter.load", args)), code::ARGUMENT_FORM, "saved {bad:?}");
+    }
+
+    // `filter.edit` and `filter.save` close `FilterRef` and reject any undeclared `replace` argument (P5-01).
+    for bad in [text("raw expression"), json::object([("job", Value::Int(1))]), json::object([("digest", text(&sha)), ("job", Value::Int(-1))])] {
+        let args = json::object([("predicate", bad.clone())]);
+        assert_eq!(refusal(&f.invoke("filter.edit", args)), code::ARGUMENT_FORM, "edit {bad:?}");
+    }
+    for replace_val in [Value::Bool(false), Value::Bool(true), text("yes")] {
+        let bad_replace = json::object([
+            ("name", text("Edges")),
+            ("predicate", json::object([("digest", text(&sha)), ("job", Value::Int(1))])),
+            ("replace", replace_val.clone()),
+        ]);
+        assert_eq!(refusal(&f.invoke("filter.save", bad_replace)), code::ARGUMENT_FORM, "replace {replace_val:?}");
+    }
+
+    // Valid forms that fail semantic lookup take no job and refuse with NAMED_OBJECT_INVALID.
+    let valid_missing = json::object([("filter", json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(1))]))]);
+    assert_eq!(refusal(&f.invoke("filter.load", valid_missing)), code::NAMED_OBJECT_INVALID);
+    let non_orbit_preset = json::object([
+        ("object", json::object([("id", Value::Int(0)), ("kind", text("cell"))])),
+        ("preset", text("orbit")),
+    ]);
+    assert_eq!(refusal(&f.invoke("filter.preset", non_orbit_preset)), code::NAMED_OBJECT_INVALID);
+    assert!(f.take_all().is_empty());
 }

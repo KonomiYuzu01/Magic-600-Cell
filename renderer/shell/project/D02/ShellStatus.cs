@@ -22,11 +22,13 @@ internal static class ShellStatus
         public bool Empty { get; } = !Bytes.Any(b => b != 0);
     }
 
-    private static readonly HashSet<int>[] Marks = { new(), new(), new(), new() };
+    // K2 P2: the marks and the watched positions of the solve that is open.
+    private static readonly SolveMarks Solve = new(4);
+    private static HashSet<int>[] Marks => Solve.Marks;
+    private static HashSet<uint> Positions => Solve.Positions;
     // D02-06: the one protection source. The pieces the palette's protection row marked, as the status drawing reads
     // them at the adopted revision; the repair preview's commit check reads the same set.
     internal static IEnumerable<int> ProtectedPieces => Marks.SelectMany(set => set);
-    private static readonly HashSet<uint> Positions = new();
     private static HashSet<int> conflicts = new();
     private static readonly byte[] EmptyBytes = new byte[Pieces];
     private static ChromeFrame? chrome;
@@ -40,7 +42,7 @@ internal static class ShellStatus
     private static byte[]? moving;
     private static StatusPatterns.PreviewFeed repair;
     private static bool collect, sampleOn, dirty;
-    private static ulong? positionsAt;
+
     private static int commandCode;
     private static string command = "";
 
@@ -50,13 +52,9 @@ internal static class ShellStatus
         chrome = frame;
         D03.StatusDraft.Reset();
         collect = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("M600_D02_SCRIPT"));
-        foreach (var pieces in Marks) pieces.Clear();
-        Positions.Clear();
-        conflicts.Clear();
-        positionsAt = null;
+        Switched(null, null);
         fixture = activeFixture = null;
         prepared = sent = drawn = null;
-        (preparedHeld, sentHeld, heldKey, heldPositions) = (null, null, null, null);
         sentTokens = drawnTokens = null;
         lastFrame = default;
         moving = null;
@@ -64,7 +62,21 @@ internal static class ShellStatus
         library = null;
         command = "";
         sampleOn = false;
+    }
+
+    /// <summary>K2 P2: another solve is open, with its own marks (<see cref="SolveMarks.Open"/>). Nothing that was read or
+    /// encoded of the earlier one's is used again.</summary>
+    internal static void Switched(string? folder, string? practiceOf)
+    {
+        Solve.Open(folder, practiceOf);
+        (preparedHeld, sentHeld, heldKey, heldPositions) = (null, null, null, null);
+        stamp++;
         dirty = true;
+        if (conflicts.Count > 0)
+        {
+            conflicts = new();
+            ShellTint.RefreshFocus();
+        }
     }
 
     public static bool Handles(string row) => row is Protect or Sample;
@@ -83,9 +95,7 @@ internal static class ShellStatus
         }
         else if (argument == "clear")
         {
-            foreach (var pieces in Marks) pieces.Clear();
-            Positions.Clear();
-            positionsAt = null;
+            Solve.Clear();
         }
         else
         {
@@ -123,7 +133,7 @@ internal static class ShellStatus
                 pieces.UnionWith(PieceIds(mask));
                 if (StatusPatterns.KindOf(entry.Code) == ProtectionKinds.Position)
                 {
-                    if (Positions.Count == 0) positionsAt = picked.Revision;
+                    if (Positions.Count == 0) Solve.PositionsAt = picked.Revision;
                     Positions.Add(id);
                 }
             }
@@ -154,7 +164,7 @@ internal static class ShellStatus
         var sample = sampleOn && fixture is { } f && f.State == ShellJumble.Bound ? f : null;
         if (!dirty && prepared?.Revision == revision && moving == preview && repair == repairPreview && activeFixture == sample) return;
 
-        if (Positions.Count != 0 && positionsAt != revision)
+        if (Positions.Count != 0 && Solve.PositionsAt != revision)
         {
             var mask = new byte[Pieces];
             // LF1: the position marks the pending send already resolved on this revision's head are reused.
@@ -163,7 +173,7 @@ internal static class ShellStatus
             else if (bridge.StatusTargets(handle, revision, StatusPatterns.MarkCode(ProtectionKinds.Position), Positions.ToArray(), mask) != HostLibrary.Ok) return;
             Marks[StatusPatterns.MarkCode(ProtectionKinds.Position) - 1].Clear();
             Marks[StatusPatterns.MarkCode(ProtectionKinds.Position) - 1].UnionWith(PieceIds(mask));
-            positionsAt = revision;
+            Solve.PositionsAt = revision;
         }
 
         var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample, fromSample);

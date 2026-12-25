@@ -105,10 +105,10 @@ impl Host for Engine {
     }
 }
 
-/// Runs `m.save`, approved under `author`, on a scratch store: the boundary records the word with the run's block
+/// Runs `m.save`, approved under `author` and `profile`, on a scratch store: the boundary records the word with the run's block
 /// (BND.22). Returns the approval, the block and the run's store, which also holds the block of the run's input.
-fn saved(author: Author) -> (Approval, Vec<u8>, Store) {
-    let (closure, saver) = approved("save", author, Profile::ToolAuthoring);
+fn saved(author: Author, profile: Profile) -> (Approval, Vec<u8>, Store) {
+    let (closure, saver) = approved("save", author, profile);
     let ready = load(&closure, &saver).unwrap_or_else(|r| panic!("{r:?}"));
     let mut run = Store::default();
     let ran = ready.run(
@@ -141,9 +141,10 @@ fn fixed(f: &Fixture, disk: &dyn Fn() -> Box<dyn Disk>) -> String {
 /// draft insertion, composition, file round trips, imported 0.4 macros and KN5.9's preview with a protection conflict);
 /// KN0.8 and KN5.26.
 fn durable_leg(disk: &dyn Fn() -> Box<dyn Disk>, power_loss: &dyn Fn()) {
-    // An approved own tool stores the word, and so does the same entry approved as a built-in tool (BND.22).
-    let (saver, block, _) = saved(Author::Own);
-    let (_, built, run) = saved(Author::BuiltIn);
+    // An approved own tool stores the word, and so does the same entry approved as a built-in tool in a solving run,
+    // since an authoring run's word gets no preview whoever wrote the tool (BND.22, BND.60).
+    let (saver, block, _) = saved(Author::Own, Profile::ToolAuthoring);
+    let (_, built, run) = saved(Author::BuiltIn, Profile::Solving);
 
     // The solver persists both through `workspace.set` on the command layer over M6's journal, and the host's reader
     // reads each block first (PS1.16). A program cannot deliver the row itself (KN5.15, ONE.77).
@@ -183,12 +184,12 @@ fn durable_leg(disk: &dyn Fn() -> Box<dyn Disk>, power_loss: &dyn Fn()) {
     assert_eq!(again.digest, saver.closure);
     assert!(load(&again, &saver).is_ok());
 
-    // The layer's own preview of the record is refused at admission with the reader's refusal, and nothing changes
-    // (KN5.26, BND.84) ...
+    // The layer's own preview of the record is refused at admission with the reader's refusal, here of the part that no
+    // host kept, and nothing changes (KN5.26, BND.21, BND.85) ...
     let unchanged = fixed(&f, disk);
     let refusal = f.reader.admit(stored.provenance.as_bytes()).expect_err("an own tool's word");
     assert_eq!(refusal.code, layer_code::NOT_GRANTED);
-    assert!(refusal.detail.ends_with("(BND.84)"), "{}", refusal.detail);
+    assert!(refusal.detail.ends_with("(BND.21, BND.85)"), "{}", refusal.detail);
     assert_eq!(f.ask(record_draft("saved")).status, Status::Refused(refusal));
     assert_eq!((fixed(&f, disk), f.layer.run_jobs()), (unchanged.clone(), 0));
 

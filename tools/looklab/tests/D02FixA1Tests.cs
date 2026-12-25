@@ -57,10 +57,11 @@ internal static partial class Program
             Equal(root.GetProperty("revision").GetProperty("state").GetInt32(), 300, "the word commit's revision");
             Equal(root.GetProperty("post").GetString(), "after", "the word commit's final pose digest");
             Equal(root.GetProperty("orbits").GetRawText(), "[4,9]", "the word commit's protected orbits");
-            Equal(string.Join(",", root.EnumerateObject().Select(field => field.Name)), "letters,revision,post,orbits", "the word commit's fields");
+            Equal(root.GetProperty("preview").GetInt32(), 7, "the word commit's preview");
+            Equal(string.Join(",", root.EnumerateObject().Select(field => field.Name)), "letters,revision,post,orbits,preview", "the word commit's fields");
         }
         bool threw = false;
-        try { WordCommit.Args(new[] { new Letter(150, 1) }, Array.Empty<string>(), "null", "after", Array.Empty<int>()); }
+        try { WordCommit.Args(new[] { new Letter(150, 1) }, Array.Empty<string>(), "null", "after", Array.Empty<int>(), 7); }
         catch (ArgumentException) { threw = true; }
         Check(threw, "a word commit was assembled without one menu letter per letter");
         var unbound = new RepairStage(ledger, () => true);
@@ -87,10 +88,10 @@ internal static partial class Program
         RepairListModel list = RepairListModel.From(record, 300)!;
         RepairRow row = list.Rows[0];
         string Word(IEnumerable<(int Cap, int Item)> letters) => string.Join(" ", letters.Select(l => new Letter(l.Cap, l.Item)));
-        Equal(Word(row.Witness(150)), "150·1 91·50 150·1", "row 1's witness");
+        Equal(Word(row.Witness(150)), "C151·1 C92·50 C151·1", "row 1's witness");
         var stage = new RepairStage(new BoundaryLedger(), () => true);
         Check(stage.Stage(list, row, RepairSteps.From(record), UserEvent.Key("1"), Origin.Solver) is { Length: 3 }
-            && string.Join(" ", stage.Word.Letters) == "150·1 91·50 150·1" && stage.Records.Single() is { X: 1, D: 91, Y: 50, Z: 1 },
+            && string.Join(" ", stage.Word.Letters) == "C151·1 C92·50 C151·1" && stage.Records.Single() is { X: 1, D: 91, Y: 50, Z: 1 },
             "the matching record did not stage the picked tuple");
         foreach (var (name, letters) in new[] { ("short", "[[150, 1]]"), ("mismatched", "[[150, 1], [91, 49], [150, 1]]") })
         {
@@ -100,7 +101,7 @@ internal static partial class Program
             var steps = RepairSteps.From(node.ToJsonString());
             var refused = new RepairStage(new BoundaryLedger(), () => true);
             Check(refused.Stage(list, row, steps, UserEvent.Key("1"), Origin.Solver) == null && refused.Word.Letters.Count == 0
-                && refused.Records.Count == 0 && refused.Refusal is { } why && why.Contains("not the picked 150·1 91·50 150·1", StringComparison.Ordinal)
+                && refused.Records.Count == 0 && refused.Refusal is { } why && why.Contains("not the picked C151·1 C92·50 C151·1", StringComparison.Ordinal)
                 && refused.Bar == why, "a " + name + " step record was staged; the bar reads " + refused.Bar);
             Check(steps.Moving(row, 1).Kind == NumeralKind.Pending && steps.MovingWords(row, 1).StartsWith("moving set not shown: ", StringComparison.Ordinal),
                 "a " + name + " step record lent its moving sets");
@@ -223,7 +224,7 @@ internal static partial class Program
         var swapped = JsonNode.Parse(Read("data/samples/jumble/wj-ia-300/cap-91.json"))!;
         swapped["repair_list"]!["completed"] = JsonNode.Parse(record)!["repair_list"]!["completed"]!.DeepClone();
         RepairListModel inner = RepairListModel.Answering(swapped.ToJsonString(), 300, "completed", A1Request(91))!;
-        Check(inner.Error is { } refusal && refusal.Contains("cap 150", StringComparison.Ordinal) && inner.Digit(1, context) == null,
+        Check(inner.Error is { } refusal && refusal.Contains("cap C151", StringComparison.Ordinal) && inner.Digit(1, context) == null,
             "naming cap 91 showed cap 150's list: " + inner.Error);
         // A row that does not lower N is refused, with or without a request.
         var flat = JsonNode.Parse(record)!;

@@ -8,7 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 use c600_command::{CommandLayer, HeadlessFrames, Kind, MemoryStore, Overlay, Receipt, Secret, Shell, Status, Table};
 use c600_input::{
-    default_specs, BindingSpec, Context, Entry, KeyEvent, KeyMap, Layout, ListFocus, Routed, Router, RoutingClass, Slot,
+    default_specs, Arg, BindingSpec, Context, Entry, KeyEvent, KeyMap, Layout, ListFocus, Routed, Router, RoutingClass,
+    Slot,
 };
 use c600_jumble::rotation;
 use c600_jumble::twist::Menu;
@@ -29,6 +30,9 @@ pub const CAPS: [u32; 4] = [0, 7, 123, 599];
 /// The language-defined tool row the tests bind to a key, and its chord.
 pub const TOOL: &str = "tools.count";
 pub const TOOL_KEY: &str = "Ctrl+Shift+KeyT";
+/// The tests' own preview key. The default map has one in the editor alone (ADR-D03.32), and the router routes the
+/// global map.
+pub const PREVIEW_KEY: &str = "Ctrl+Shift+KeyP";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -132,9 +136,11 @@ pub fn list(n: usize, selected: usize) -> ListFocus {
     }
 }
 
-/// The default specs with the tool row bound to [`TOOL_KEY`].
+/// The default specs with the tool row bound to [`TOOL_KEY`] and the preview to [`PREVIEW_KEY`].
 pub fn specs_with_tool() -> Vec<BindingSpec> {
     let mut specs = default_specs();
+    let draft = vec![("draft", Arg::Draft)];
+    specs.push(BindingSpec::new(&[PREVIEW_KEY], RoutingClass::Global, "operation.preview", draft));
     specs.push(BindingSpec::new(&[TOOL_KEY], RoutingClass::Global, TOOL, vec![]));
     specs
 }
@@ -221,7 +227,7 @@ impl Fixture {
     /// Previews `letters` through the key route and presents it.
     pub fn preview(&mut self, letters: &[i64]) -> u64 {
         self.shell.draft = Some(c600_command::word_draft(&word(letters)));
-        let routed = self.tap("Ctrl+Enter");
+        let routed = self.tap(PREVIEW_KEY);
         let receipt = routed.receipt().expect("the preview reached the layer").clone();
         self.build_and_present(&receipt)
     }
@@ -229,7 +235,7 @@ impl Fixture {
     /// Commits `letters` through the key route.
     pub fn commit(&mut self, letters: &[i64]) -> Receipt {
         self.preview(letters);
-        let routed = self.tap("Ctrl+Shift+Enter");
+        let routed = self.tap("Ctrl+Enter");
         let receipt = routed.receipt().expect("the commit reached the layer").clone();
         assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
         receipt

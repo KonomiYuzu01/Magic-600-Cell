@@ -1,11 +1,11 @@
 {
   "format": "magic600-d02-script/1",
   "name": "repair",
-  "note": "At cap 150, open the Repair list with no row focused. Focus row 2 and check its second step's count before picking it. Cancel the preview and focus row 10 step 2, whose moving set is unavailable.",
+  "note": "At cap C151, open the Repair list with no row focused. Focus row 2 and check its second step's count before picking it. Cancel the preview and focus row 10 step 2, whose moving set is unavailable.",
   "steps": [
     {"wait_ms": 2000},
     {"chord": "F1"},
-    {"text": "> jumble.cap.name 150"},
+    {"text": "> jumble.cap.name C151"},
     {"chord": "Enter"},
     {"wait_ms": 1500},
     {"open": "repair_list"},

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use c600_jumble::faces::{self, Side};
 use c600_jumble::observe;
 use c600_jumble::q5::Mat4;
-use c600_jumble::state::State;
+use c600_jumble::state::{Cancel, Halt, State};
 use c600_jumble::Context as Engine;
 
 use super::approximate64;
@@ -56,7 +56,9 @@ struct Face {
 }
 
 /// The relative tolerance: two faces touch only when every separating-axis overlap exceeds it times their size.
-const TOLERANCE: f64 = 1e-7;
+pub const TOLERANCE: f64 = 1e-7;
+/// The seam faces placed between two questions of the [`Cancel`].
+const CHECKED: usize = 256;
 
 fn float4(m: &Mat4) -> Result<F4, String> {
     let mut out = [[0.0; 4]; 4];
@@ -219,7 +221,13 @@ fn place(
 
 /// The domain contact graph of a state (ADR-D02.21).
 pub fn contact_graph(engine: &Engine, state: &State) -> Result<ContactGraph, String> {
-    let seams = observe::seam_cells(engine, state)?;
+    Ok(contact_graph_until(engine, state, Cancel::NEVER)?)
+}
+
+/// [`contact_graph`], which `cancel` ends between two items: the seam cells' own, blocks of faces, and the upper faces of
+/// a hyperplane.
+pub fn contact_graph_until(engine: &Engine, state: &State, cancel: Cancel) -> Result<ContactGraph, Halt> {
+    let seams = observe::seam_cells_until(engine, state, cancel)?;
     let geometry = faces::geometry(engine)?;
     let vertices: Vec<Vec<[f64; 4]>> = engine
         .regions
@@ -256,7 +264,10 @@ pub fn contact_graph(engine: &Engine, state: &State) -> Result<ContactGraph, Str
     let mut transports = HashMap::new();
     // Per hyperplane: the faces held on the upper side and those held on the lower side.
     let mut by_plane: BTreeMap<u32, (Vec<Face>, Vec<Face>)> = BTreeMap::new();
-    for cell in &seams.cells {
+    for (i, cell) in seams.cells.iter().enumerate() {
+        if i % CHECKED == 0 {
+            cancel.check()?;
+        }
         let face = place(
             engine,
             geometry,
@@ -281,6 +292,7 @@ pub fn contact_graph(engine: &Engine, state: &State) -> Result<ContactGraph, Str
         let on_grip = seams.on_grip[plane as usize];
         let mut found: Vec<(u32, u32)> = Vec::new();
         for a in upper {
+            cancel.check()?;
             for b in lower {
                 if a.domain == b.domain {
                     continue;
@@ -310,4 +322,46 @@ pub fn contact_graph(engine: &Engine, state: &State) -> Result<ContactGraph, Str
         planes: by_plane.len() as u64,
         tests,
     })
+}
+
+/// ADR-D02.21's deterministic first contact-class assignment (empty memory): DSatur over the off-lattice domains and
+/// their mutual contacts. Lattice is neutral (0); off-lattice domains take the lowest class in `1..=6` left by
+/// neighbours, or `7` (overflow). Bounds are checked before allocating.
+pub fn contact_classes(domains: usize, lattice: Option<usize>, edges: &[Contact]) -> Result<Vec<u8>, String> {
+    if lattice.is_some_and(|l| l >= domains) {
+        return Err(format!("lattice domain {} outside 0..{domains}", lattice.unwrap()));
+    }
+    for e in edges {
+        let (a, b) = (e.a as usize, e.b as usize);
+        if a >= domains || b >= domains || a == b {
+            return Err(format!("contact edge ({a}, {b}) outside 0..{domains}"));
+        }
+    }
+    let mut adj = vec![Vec::new(); domains];
+    for e in edges {
+        let (a, b) = (e.a as usize, e.b as usize);
+        if lattice != Some(a) && lattice != Some(b) && !adj[a].contains(&b) {
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+    let mut classes = vec![0u8; domains];
+    let mut todo: Vec<usize> = (0..domains).filter(|&d| lattice != Some(d)).collect();
+    while !todo.is_empty() {
+        let mask = |d: usize, hi: u8| {
+            adj[d]
+                .iter()
+                .fold(0u8, |m, &x| if (1..=hi).contains(&classes[x]) { m | (1 << (classes[x] - 1)) } else { m })
+        };
+        let best = (0..todo.len())
+            .min_by_key(|&i| {
+                let d = todo[i];
+                (std::cmp::Reverse(mask(d, 7).count_ones()), std::cmp::Reverse(adj[d].len()), d)
+            })
+            .unwrap();
+        let d = todo.swap_remove(best);
+        let taken = mask(d, 6);
+        classes[d] = (1u8..=6).find(|&c| taken & (1 << (c - 1)) == 0).unwrap_or(7);
+    }
+    Ok(classes)
 }

@@ -38,23 +38,28 @@
 //! frame's 16 MiB draft bound; the frame's other fields, a record write's kept part blocks among them, still are. A
 //! journal written before record objects holds its values inline, and those still read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
-    identity_from_json, identity_json, Error, Fate, Genesis, History, Profile, Recorded, Reopen, Store, Transaction,
+    identity_from_json, identity_json, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
+    Transaction,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::SLOTS;
 
 use crate::disk::Disk;
+use crate::fresh::Fresh;
 use crate::journal::MAX_PAYLOAD;
 use crate::persist::codec::charge;
 use crate::store::{self as journal, Fate as Written};
 use crate::types::code;
+
+mod notes;
+pub use notes::NOTES;
 
 /// The record format (a draft).
 pub const FORMAT: &str = "c600-command-journal-draft-1";
@@ -81,6 +86,7 @@ pub(crate) struct Inner {
     unsettled: bool,
     /// The objects this store has written or synced, which a frame may cite without syncing them again.
     synced: BTreeSet<String>,
+    notes: notes::End,
 }
 
 /// What the journal holds, in order.
@@ -89,6 +95,8 @@ struct Held {
     genesis: Option<Genesis>,
     epochs: Vec<u64>,
     transactions: Vec<Transaction>,
+    /// The SHA-256 of each transaction's journal record, which binds its note ([`notes`]).
+    digests: Vec<String>,
     /// Where the history stops early: a damaged frame or a record that does not read (KN5.23).
     damaged: Option<Error>,
     /// The recordings and playback states of the workspace records outside the action order, the last of each.
@@ -115,7 +123,7 @@ enum Record {
     },
 }
 
-fn io(e: std::io::Error) -> Error {
+pub(crate) fn io(e: std::io::Error) -> Error {
     Error::new(code::DISK_FULL, format!("the session storage failed: {e}"))
 }
 
@@ -332,6 +340,7 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
             Some(Record::Action(transaction)) => match read_action(store, transaction)? {
                 Some(transaction) => {
                     held.transactions.push(transaction);
+                    held.digests.push(sha256_hex(&payload));
                     true
                 }
                 None => false,
@@ -387,7 +396,20 @@ impl JournalStore {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "the disk already holds a journal"));
         }
         opened.settle().map_err(io)?;
-        let inner = Inner { journal: opened.store, held: Held::default(), unsettled: false, synced: BTreeSet::new() };
+        let (held, synced, notes) = (Held::default(), BTreeSet::new(), notes::End::Whole);
+        let inner = Inner { journal: opened.store, held, unsettled: false, synced, notes };
+        Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
+    }
+
+    /// The store for the new session in a folder that is being made: its journal is made here, so there is nothing to
+    /// read, settle or cut. A journal that is there already is refused and stays as it is. The notes are held in memory:
+    /// the maker puts them into the folder, or leaves them out ([`JournalStore::held_notes`]).
+    pub fn fresh(fresh: &Fresh) -> Result<JournalStore, Error> {
+        fresh.journal().map_err(io)?;
+        let disk = SessionDisk::lock_disk(fresh.disk())?;
+        let journal = journal::Store::fresh(Box::new(disk));
+        let (held, synced, notes) = (Held::default(), BTreeSet::new(), notes::End::Held(Vec::new()));
+        let inner = Inner { journal, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -399,7 +421,8 @@ impl JournalStore {
         let opened = journal::Store::open(disk).map_err(open_io)?;
         let mut store = opened.store;
         let held = load(&mut store, opened.records, opened.damaged)?;
-        let inner = Inner { journal: store, held, unsettled: false, synced: BTreeSet::new() };
+        let (synced, notes) = (BTreeSet::new(), notes::End::Open);
+        let inner = Inner { journal: store, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -446,10 +469,7 @@ impl JournalStore {
         drop(bytes);
         let start = inner.held.transactions.len();
         for step in steps {
-            let result = match action_record(step) {
-                Ok((record, objects)) => inner.append(&record, &objects),
-                Err(error) => Fate::RolledBack(error),
-            };
+            let result = inner.act(step);
             if result != Fate::Durable {
                 if inner.held.transactions.len() == start && matches!(result, Fate::RolledBack(_)) {
                     return result;
@@ -464,7 +484,6 @@ impl JournalStore {
                 }
                 return Fate::RolledBack(Error::new(code::DISK_FULL, "the opening undo was rolled back"));
             }
-            inner.held.transactions.push(step.clone());
         }
         Fate::Durable
     }
@@ -486,6 +505,20 @@ impl Inner {
             self.held = held;
             self.unsettled = false;
         }
+    }
+
+    /// Appends one action, and holds it once it is durable.
+    fn act(&mut self, action: &Transaction) -> Fate {
+        let (record, objects) = match action_record(action) {
+            Ok(written) => written,
+            Err(error) => return Fate::RolledBack(error),
+        };
+        let fate = self.append(&record, &objects);
+        if fate == Fate::Durable {
+            self.held.transactions.push(action.clone());
+            self.held.digests.push(sha256_hex(record.canonical().as_bytes()));
+        }
+        fate
     }
 
     /// Makes each object the record cites durable, then appends the record as one frame and syncs it. The frame is the
@@ -583,15 +616,7 @@ impl Store for JournalStore {
         if inner.held.genesis.is_none() {
             return Fate::RolledBack(Error::new(code::UNKNOWN_SESSION, "the journal holds no session"));
         }
-        let (record, objects) = match action_record(transaction) {
-            Ok(written) => written,
-            Err(error) => return Fate::RolledBack(error),
-        };
-        let fate = inner.append(&record, &objects);
-        if fate == Fate::Durable {
-            inner.held.transactions.push(transaction.clone());
-        }
-        fate
+        inner.act(transaction)
     }
 
     /// Whether the journal holds the action, read again first when an append's fate was unknown; `None` while that
@@ -626,6 +651,14 @@ impl Store for JournalStore {
             inner.held.epochs.push(epoch);
         }
         fate
+    }
+
+    fn note(&mut self, note: &Note) -> bool {
+        self.inner().note(note)
+    }
+
+    fn notes(&mut self) -> BTreeMap<u64, Note> {
+        self.inner().notes()
     }
 }
 
@@ -675,6 +708,9 @@ impl Disk for ReadOnlyFsDisk {
             Err(e) => Err(e),
         }
     }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        crate::disk::file_start(&name.split('/').fold(self.root.clone(), |path, part| path.join(part)), limit)
+    }
     fn append(&mut self, _name: &str, _bytes: &[u8]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only session disk"))
     }
@@ -689,6 +725,21 @@ impl Disk for ReadOnlyFsDisk {
     }
 }
 
+/// Refuses a folder whose entries are not a session's.
+fn entries(folder: &Path) -> Result<(), Error> {
+    for (name, dir) in [("objects", true), (journal::JOURNAL, false), (crate::disk::LOCK, false)] {
+        let ty = match folder.join(name).symlink_metadata() {
+            // `Disk::lock` decides.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && name == crate::disk::LOCK => continue,
+            found => found.map_err(|e| open_io(io::Error::new(e.kind(), format!("`{name}`: {e}"))))?.file_type(),
+        };
+        if !(if dir { ty.is_dir() } else { ty.is_file() }) {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
+        }
+    }
+    Ok(())
+}
+
 /// A single lock shared by the active store and its lifecycle owner. A suspended solve
 /// retains the lock, but no layer, job, permission, preview or secret.
 #[derive(Clone)]
@@ -700,38 +751,48 @@ impl SessionDisk {
         Ok(Self(Arc::new(Mutex::new(disk))))
     }
 
-    /// FsDisk::new normally creates missing directories. A resume must never do so.
-    /// A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
+    /// The solve that is in `folder`, under its lock: a resume never creates anything, nor opens an unfinished
+    /// creation. A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
     pub fn existing(folder: &Path) -> Result<Self, Error> {
+        Self::existing_with(folder, crate::admission::SOLVE)
+    }
+
+    /// The session that is in `folder`, if `rules` admit it there: they are asked before the lock and under it. The
+    /// journal is written in place, so it has one name only.
+    pub fn existing_with(folder: &Path, rules: crate::Rules) -> Result<Self, Error> {
         if !folder.is_absolute() {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "use an absolute session folder"));
         }
-        let resolved = folder.canonicalize().map_err(open_io)?;
-        let folder = resolved.as_path();
-        for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
-            let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
-            if !(if dir { ty.is_dir() } else { ty.is_file() }) {
-                return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
-            }
+        let folder = crate::fresh::resolved(folder).map_err(open_io)?;
+        let look = || {
+            (rules.admit)(&folder)?;
+            entries(&folder)?;
+            std::fs::File::open(folder.join(journal::JOURNAL))
+                .and_then(|file| (rules.single)(&file))
+                .map_err(|e| Error::new(code::PERSISTENCE_FORMAT, format!("the journal: {e}")))
+        };
+        look()?;
+        crate::fresh::step(crate::fresh::Step::Open, &folder).map_err(open_io)?;
+        let mut disk = crate::disk::FsDisk::existing_with(&folder, rules.single);
+        disk.lock().map_err(open_io)?;
+        // What came between the first look and the lock was not seen yet.
+        if let Err(e) = look() {
+            disk.release();
+            return Err(e);
         }
-        let lock_path = folder.join(crate::disk::LOCK);
-        if lock_path.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_file()) {
-            return Err(Error::new(code::PERSISTENCE_FORMAT, "invalid session entry: lock"));
-        }
-        Self::lock_disk(Box::new(crate::disk::FsDisk::new(folder).map_err(open_io)?))
+        Ok(Self(Arc::new(Mutex::new(Box::new(disk)))))
     }
 
-    /// Read-only view of a session folder (fixtures and inspection): opens no lock file and writes nothing.
+    /// Read-only view of a solve's folder (fixtures and inspection): opens no lock file and writes nothing.
     pub fn read_only(folder: &Path) -> Result<Self, Error> {
-        for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
-            let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
-            if !(if dir { ty.is_dir() } else { ty.is_file() }) {
-                return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
-            }
-        }
-        Ok(Self(Arc::new(Mutex::new(Box::new(ReadOnlyFsDisk { root: folder.to_path_buf() })))))
+        crate::admission::solve(folder)?;
+        entries(folder)?;
+        Ok(Self::view(folder.to_path_buf()))
     }
 
+    pub(crate) fn view(root: PathBuf) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(ReadOnlyFsDisk { root }))))
+    }
     fn disk(&self) -> MutexGuard<'_, Box<dyn Disk>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -792,6 +853,9 @@ impl Disk for SessionDisk {
     }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.disk().read(name)
+    }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.disk().read_start(name, limit)
     }
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self.disk().append(name, bytes)?;
@@ -890,6 +954,9 @@ impl Disk for PendingOpen {
     }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.disk.read(name)
+    }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.disk.read_start(name, limit)
     }
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         if let Some(buffer) = self.pending().as_mut() {

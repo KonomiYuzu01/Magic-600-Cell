@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, digest, CancelReason, CommandLayer, Completion, CompletionKind, Direction, Invocation, Kind, Lane,
-    MemoryStore, Overlay, Profile, Receipt, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
-    REPAIR_LIST_ROW,
+    code, digest, CancelReason, CommandLayer, Completion, CompletionKind, Direction, HeadlessFrames, Invocation, Kind,
+    Lane, MemoryStore, Origin, Overlay, Profile, Receipt, Secret, Shell, Status, Table, JUMBLE_ON_ROW,
+    JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, REPAIR_LIST_ROW,
 };
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
 use c600_jumble::levels::{self, Base};
@@ -417,4 +417,70 @@ fn in_a_solving_session_a_run_lists_only_inside_a_command_the_solver_invoked() {
         let mine = f.list(57);
         assert!(matches!(mine.status, Status::Running(_)), "{profile:?}: the solver's list: {:?}", mine.status);
     }
+}
+
+/// A menu word is a repair when it is a row of the list that the solver asked for at this state, whatever the draft
+/// calls it. The same word without a list, and a part of a row, are the solver's own.
+#[test]
+fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
+    let ctx = ctx();
+    let commit_as = |f: &mut Fixture, kind: &str, word: &[Twist]| {
+        let menu = Arc::new(pinned());
+        let solved = levels::Snapshot::solved(&ctx, Some(menu.clone()));
+        let path = [journal(2), word.to_vec()].concat();
+        let identity = ctx.identity(Some(&menu));
+        let end = levels::derive(&ctx, Base::Snapshot(&solved), &identity, &path, ProtectionMode::Net, &[]);
+        let Ok(levels::Derivation::Derived(end)) = end.unwrap() else { panic!("a blocked word") };
+        let letter = |twist: &Twist| {
+            let Value::Object(mut fields) = item_of(twist).to_json() else { panic!("a binding is an object") };
+            let cap = fields.remove("cap").unwrap();
+            json::object([("cap", cap), ("letter", Value::Object(fields))])
+        };
+        let letters = Value::Array(word.iter().map(letter).collect());
+        let draft = json::object([("draft", json::object([(kind, letters.clone())]))]);
+        let preview = f.shell.invoke(&mut f.layer, "operation.preview", draft).unwrap().job.expect("a preview's job");
+        assert_eq!(f.layer.run_jobs(), 1);
+        HeadlessFrames::after(&f.layer).present(&mut f.shell, &mut f.layer, preview).unwrap();
+        let args = json::object([
+            ("letters", letters),
+            ("preview", Value::Int(preview as i64)),
+            ("orbits", Value::Array(Vec::new())),
+            ("post", Value::String(end.digest(&ctx))),
+            ("revision", f.layer.revision().to_json()),
+        ]);
+        let receipt = f.shell.invoke(&mut f.layer, JUMBLE_WORD_ROW, args).unwrap();
+        assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+        f.layer.store().notes.last_key_value().unwrap().1.origin.clone()
+    };
+    let commit = |f: &mut Fixture, word: &[Twist]| commit_as(f, "letters", word);
+    let mut f = after(2, Profile::Solving);
+    let (_, list) = f.listed(57);
+    let row: Vec<usize> = field(&list, "rows").as_array().unwrap()[0].as_array().unwrap()[..4]
+        .iter()
+        .map(|n| n.as_i64().unwrap() as usize)
+        .collect();
+    let item = |cap: usize, index: usize| pinned().for_cap(&ctx, cap).unwrap()[index].clone();
+    let word = [item(57, row[0]), item(row[1], row[2]), item(57, row[3])];
+    assert_eq!(commit(&mut f, &word), Some(Origin::Repair));
+    f.step(Direction::Undo);
+    assert_eq!(f.layer.store().notes.last_key_value().unwrap().1.origin, Some(Origin::Repair));
+    assert_eq!(commit(&mut f, &word), Some(Origin::Typed), "the list ended with the state it read");
+    f.step(Direction::Undo);
+    f.listed(57);
+    assert_eq!(commit(&mut f, &word[..1]), Some(Origin::Turn), "a part of a row is another word");
+    f.step(Direction::Undo);
+    f.listed(57);
+    let other = [word[0].clone(), word[1].clone(), word[0].clone()];
+    assert_eq!(commit_as(&mut f, "repair", &other), Some(Origin::Typed), "a word is no repair because a draft says so");
+    // A row whose third turn is the identity is a word of two turns.
+    f.step(Direction::Undo);
+    let (_, list) = f.listed(57);
+    let still = |index: usize| *item(57, index).matrix == c600_jumble::q5::identity4();
+    let mut rows = field(&list, "rows").as_array().unwrap().iter().map(|row| {
+        let row = row.as_array().unwrap()[..4].iter().map(|n| n.as_i64().unwrap() as usize).collect::<Vec<_>>();
+        (row[0], row[1], row[2], row[3])
+    });
+    let (x, d, y, _) = rows.find(|row| still(row.3)).expect("a row of two turns");
+    let word = [item(57, x), item(d, y)];
+    assert_eq!(commit(&mut f, &word), Some(Origin::Repair));
 }

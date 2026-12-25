@@ -29,10 +29,12 @@ c600-run = { path = "../c600-run" }
 # `disk::MemDisk`, the memory disk, for tests only: a product store takes the session lock on a file system
 # (KN4.1). A test that needs the memory disk enables this feature in its dev-dependencies.
 mem-disk = []
+# The document service's test hook (`documents::on_points`) in a build without debug assertions.
+test-hooks = []
 
 [dev-dependencies]
-# The crate's own tests use the memory disk.
-c600-session = { path = ".", features = ["mem-disk"] }
+# The crate's own tests use the memory disk and stop the document service at its points.
+c600-session = { path = ".", features = ["mem-disk", "test-hooks"] }
 # The job tests run checked surface programs.
 c600-check = { path = "../c600-check" }
 # The jumbling tests (`persist_jumble.rs`) read the I_a menu in the exact model, as c600-command's tests do.

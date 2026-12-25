@@ -8,9 +8,10 @@ using System.Text.Json;
 
 namespace Magic600.Chrome;
 
-// MovedMask is the host's moved set, one byte per piece; LayerRevision is the command layer's revision the preview was
-// built at, as JSON; ProtectedOrbits are the command layer's protected orbits it was checked under; MenuLetters are the
-// steps' menu row letters (`jumble.twist.menu`'s `letter`), as JSON, one per step.
+// Id is the command layer's number of the preview, which its commit names; MovedMask is the host's moved set, one byte
+// per piece; LayerRevision is the command layer's revision the preview was built at, as JSON; ProtectedOrbits are the
+// command layer's protected orbits it was checked under; MenuLetters are the steps' menu row letters
+// (`jumble.twist.menu`'s `letter`), as JSON, one per step.
 public sealed record RepairPreviewFacts(
     ulong Id, string AfterDigest, IReadOnlyList<int> MovedPerStep, IReadOnlyList<OrbitEffect> Effects,
     string Protection, int Moved, string? Refusal = null, byte[]? MovedMask = null, string LayerRevision = "null",
@@ -35,9 +36,10 @@ public static class WordCommit
 
     // The row's arguments, assembled here only: each letter as `jumble.twist.menu`'s `cap` and `letter` (the menu row's
     // letter the preview step carries), the command layer's revision the preview was built at, the word's final pose
-    // digest (`post`), and the protected orbits it was judged under (`orbits`). The token is the shell's to add.
+    // digest (`post`), the protected orbits it was judged under (`orbits`), and the number of the preview that shows the
+    // word (`preview`): the layer commits only a word that a frame showed. The token is the shell's to add.
     public static string Args(IReadOnlyList<Letter> letters, IReadOnlyList<string> menuLetters, string layerRevision, string post,
-        IReadOnlyList<int> protectedOrbits)
+        IReadOnlyList<int> protectedOrbits, ulong preview)
     {
         if (menuLetters.Count != letters.Count) throw new ArgumentException("one menu letter per letter", nameof(menuLetters));
         using var buffer = new MemoryStream();
@@ -60,6 +62,7 @@ public static class WordCommit
             json.WriteStartArray("orbits");
             foreach (int orbit in protectedOrbits) json.WriteNumberValue(orbit);
             json.WriteEndArray();
+            json.WriteNumber("preview", preview);
             json.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
@@ -176,6 +179,6 @@ public sealed class RepairPreview
     // D02-01: the whole word's one commit call, as WordCommit.Args assembles it; null while nothing can commit (no
     // word, a refused preview, or a preview without one menu letter per step).
     public string? CommitArgs() => Facts is { Refusal: null, MenuLetters: { } menu } facts && Letters.Count > 0 && menu.Count == Letters.Count
-        ? WordCommit.Args(Letters, menu, facts.LayerRevision, facts.AfterDigest, facts.ProtectedOrbits ?? Array.Empty<int>())
+        ? WordCommit.Args(Letters, menu, facts.LayerRevision, facts.AfterDigest, facts.ProtectedOrbits ?? Array.Empty<int>(), facts.Id)
         : null;
 }

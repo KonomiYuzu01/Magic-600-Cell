@@ -169,21 +169,248 @@ impl Filter {
         &self.text
     }
 
-    /// The names of the sets that the filter asks for, each once, in alphabetical order.
-    pub fn set_names(&self) -> Vec<&str> {
-        fn collect<'n>(node: &'n Node, names: &mut Vec<&'n str>) {
+    /// Walks every leaf atom in the parsed filter tree without reparsing printed text.
+    fn walk<'n>(&'n self, visit: &mut impl FnMut(&'n Node)) {
+        fn visit_node<'n>(node: &'n Node, visit: &mut impl FnMut(&'n Node)) {
             match node {
-                Node::Either(parts) | Node::Both(parts) => parts.iter().for_each(|part| collect(part, names)),
-                Node::Not(part) | Node::Brackets(part) => collect(part, names),
-                Node::Set(name) => names.push(name),
-                _ => {}
+                Node::Either(parts) | Node::Both(parts) => parts.iter().for_each(|part| visit_node(part, visit)),
+                Node::Not(part) | Node::Brackets(part) => visit_node(part, visit),
+                atom => visit(atom),
             }
         }
+        visit_node(&self.root, visit);
+    }
+
+    /// The names of the sets that the filter asks for, each once, in alphabetical order.
+    pub fn set_names(&self) -> Vec<&str> {
         let mut names = Vec::new();
-        collect(&self.root, &mut names);
+        self.walk(&mut |atom| {
+            if let Node::Set(name) = atom {
+                names.push(name.as_str());
+            }
+        });
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// Whether the filter depends on the current working orbit (`active` or `buffer`).
+    pub fn uses_working_orbit(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Active | State::Buffer)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the currently selected piece (`selected`).
+    pub fn uses_selected(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Selected)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the protected orbits (`protected`).
+    pub fn uses_protected(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Protected)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the open operation preview (`preview`).
+    pub fn uses_preview(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Preview)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the mutable puzzle state (piece locations or state predicates).
+    pub fn uses_state(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(
+                atom,
+                Node::Piece(_)
+                    | Node::Cell(CellWord::HomeCell, _)
+                    | Node::Layer { home: true, .. }
+                    | Node::Set(_)
+                    | Node::State(
+                        State::Solved
+                            | State::Unsolved
+                            | State::PositionCorrect
+                            | State::PositionWrong
+                            | State::OrientationWrong
+                            | State::CellWrong
+                            | State::Selected
+                    )
+            ) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// The bound canonical model objects named in the filter (cells, orbits, pieces and positions), deduplicated in
+    /// deterministic order.
+    pub fn bound_objects(&self) -> Vec<Object> {
+        let mut objects = Vec::new();
+        self.walk(&mut |atom| match *atom {
+            Node::Orbit(orbit) => objects.push(Object::Orbit(orbit)),
+            Node::Piece(piece) => objects.push(Object::Piece(piece)),
+            Node::Position(position) => objects.push(Object::Position(position)),
+            Node::Cell(_, cell) | Node::Layer { cell, .. } => objects.push(Object::Cell(cell)),
+            _ => {}
+        });
+        let key = |obj: &Object| match *obj {
+            Object::Cell(id) => (0u8, id),
+            Object::Orbit(id) => (1, id),
+            Object::Piece(id) => (2, id),
+            Object::Position(id) => (3, id),
+            Object::Slot(id) => (4, id),
+            Object::Sticker(id) => (5, id),
+        };
+        objects.sort_unstable_by_key(key);
+        objects.dedup();
+        objects
+    }
+
+    /// If the filter is a single current-layer predicate `layer(C<cell+1>, L<layer>)`, returns `(cell, layer)` with
+    /// zero-based `cell`.
+    pub fn as_layer_predicate(&self) -> Option<(usize, usize)> {
+        let mut node = &self.root;
+        while let Node::Brackets(inner) = node {
+            node = inner;
+        }
+        match *node {
+            Node::Layer { home: false, cell, layer } => Some((cell, layer)),
+            _ => None,
+        }
+    }
+
+    /// Checks a filter expression's character length, plain-character lexing, balanced boolean syntax and nesting
+    /// depth (`<= MAX_FILTER_LEVELS`) without constructing [`Names`] tables.
+    pub fn check_limits(text: &str) -> Result<(), FilterRefusal> {
+        if text.chars().nth(MAX_FILTER_CHARS).is_some() {
+            return Err(FilterRefusal::TooLong);
+        }
+        let tokens = tokens(text)?;
+        if tokens.is_empty() {
+            return Err(FilterRefusal::Empty);
+        }
+        let mut at = 0usize;
+        let mut level = 0usize;
+        fn take(tokens: &[Token<'_>], at: &mut usize, sign: &str, word: &str) -> bool {
+            let taken = match tokens.get(*at).copied() {
+                Some(Token::Sign(t)) => t == sign,
+                Some(Token::Word(t)) => !word.is_empty() && t.eq_ignore_ascii_case(word),
+                _ => false,
+            };
+            *at += usize::from(taken);
+            taken
+        }
+        fn parse_or(tokens: &[Token<'_>], at: &mut usize, level: &mut usize) -> Result<(), FilterRefusal> {
+            parse_and(tokens, at, level)?;
+            while take(tokens, at, "|", "or") {
+                parse_and(tokens, at, level)?;
+            }
+            Ok(())
+        }
+        fn parse_and(tokens: &[Token<'_>], at: &mut usize, level: &mut usize) -> Result<(), FilterRefusal> {
+            parse_test(tokens, at, level)?;
+            while take(tokens, at, "&", "and") {
+                parse_test(tokens, at, level)?;
+            }
+            Ok(())
+        }
+        fn parse_test(tokens: &[Token<'_>], at: &mut usize, level: &mut usize) -> Result<(), FilterRefusal> {
+            *level += 1;
+            if *level > MAX_FILTER_LEVELS {
+                return Err(FilterRefusal::TooDeep);
+            }
+            let res = if take(tokens, at, "!", "not") {
+                parse_test(tokens, at, level)
+            } else if take(tokens, at, "(", "") {
+                parse_or(tokens, at, level)?;
+                match tokens.get(*at).copied() {
+                    Some(Token::Sign(")")) => {
+                        *at += 1;
+                        Ok(())
+                    }
+                    Some(other) => Err(FilterRefusal::Expected { wanted: ')', found: other.text().to_owned() }),
+                    None => Err(FilterRefusal::StopsEarly),
+                }
+            } else {
+                match tokens.get(*at).copied() {
+                    Some(Token::Word(word)) => {
+                        *at += 1;
+                        let small = word.to_ascii_lowercase();
+                        if CellWord::read(&small).is_some()
+                            || matches!(small.as_str(), "layer" | "home_layer" | "set")
+                        {
+                            match tokens.get(*at).copied() {
+                                Some(Token::Sign("(")) => *at += 1,
+                                Some(other) => {
+                                    return Err(FilterRefusal::Expected { wanted: '(', found: other.text().to_owned() });
+                                }
+                                None => return Err(FilterRefusal::StopsEarly),
+                            }
+                            let mut args_seen = 0usize;
+                            loop {
+                                match tokens.get(*at).copied() {
+                                    Some(Token::Sign(")")) if args_seen > 0 => {
+                                        *at += 1;
+                                        break;
+                                    }
+                                    Some(Token::Sign("(")) => {
+                                        return Err(FilterRefusal::Unexpected("(".to_owned()));
+                                    }
+                                    Some(_) => {
+                                        *at += 1;
+                                        args_seen += 1;
+                                    }
+                                    None => return Err(FilterRefusal::StopsEarly),
+                                }
+                            }
+                        } else if Counted::read(&small).is_some() {
+                            match tokens.get(*at).copied() {
+                                Some(tok) if Comparison::read(tok.text()).is_some() => *at += 1,
+                                Some(_) => return Err(FilterRefusal::NotAComparison),
+                                None => return Err(FilterRefusal::StopsEarly),
+                            }
+                            match tokens.get(*at).copied() {
+                                Some(Token::Count(_)) => *at += 1,
+                                Some(_) => return Err(FilterRefusal::NotAComparison),
+                                None => return Err(FilterRefusal::StopsEarly),
+                            }
+                        }
+                        Ok(())
+                    }
+                    Some(other) => Err(FilterRefusal::Unexpected(other.text().to_owned())),
+                    None => Err(FilterRefusal::StopsEarly),
+                }
+            };
+            *level -= 1;
+            res
+        }
+        parse_or(&tokens, &mut at, &mut level)?;
+        if let Some(tok) = tokens.get(at) {
+            return Err(FilterRefusal::Unexpected(tok.text().to_owned()));
+        }
+        Ok(())
     }
 }
 

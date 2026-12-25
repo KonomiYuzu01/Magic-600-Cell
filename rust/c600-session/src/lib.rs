@@ -15,10 +15,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admission;
 pub mod command_store;
 pub mod disk;
 /// The host's document service: the live session as the first document and its history as a log (LP4-14 draft).
 pub mod documents;
+pub mod fresh;
 pub mod journal;
 pub mod persist;
 /// The command layer's recordings and playback states as workspace records of the session's journal (LP4-9 draft).
@@ -32,7 +34,8 @@ mod types;
 mod wire;
 
 pub use c600_platform::{random_bytes, sessions_root, sync_directory};
-pub use command_store::JournalStore;
+pub use command_store::{JournalStore, NOTES};
+pub use fresh::{refuse_unfinished, Built, Fresh, NotOpen, Rules};
 pub use session::{Options, Session, Shell};
 pub use token::{hmac_sha256, Binding, PreviewBinding, Token};
 pub use types::*;

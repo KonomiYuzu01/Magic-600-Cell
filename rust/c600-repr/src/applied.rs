@@ -1,63 +1,95 @@
-//! The applied filter's display (LP3 plan, C6): the layer predicate that `filter.apply` applied, resolved on the
-//! command layer to the members of its layer, and a representation's layout filtered to them (LB4.4).
+//! The applied filter's display (LP3 plan, C6; K2 P5 A1, P5-08, P5-09): the filter that the command layer has applied,
+//! and a representation's layout filtered to its members (LB4.4).
 //!
-//! The display reads, in this order, and computes nothing else:
-//!
-//! 1. the record `filter.apply`, the `FilterPreviewRef` the tool's `apply_filter` wrote: the epoch and job of the
-//!    filter preview the solver applied. With no such record no filter applies.
-//! 2. The filter preview the layer keeps for that job (`CommandLayer::filter_preview`), made in the current epoch.
-//! 3. The records its resolved filter read, each still at the version and content digest the preview read them at,
-//!    among them the record `structure.layer` that the tool's `layer_predicate` wrote: a cell and a layer.
-//! 4. The members of that layer: LP2's `CommandLayer::layer_members`, the positions that `filter.preview` counts and
-//!    their home slots, which read no state and refuse with Jumble on.
-//!
-//! [`Applied::show`] then gives the representation with the occurrences [`Applied::keeps`] accepts
-//! ([`Representation::filtered`]): its layout, instances and source map are rebuilt, and its analysed set stays as it
-//! was (LB4.4, CT-LB4-03). An applied filter the display cannot resolve leaves the layout unfiltered and says why
-//! ([`Unavailable`]). The drafts this module takes are in the crate documentation.
+//! 1. The layer resolves the record `filter.apply`: [`CommandLayer::resolve_applied_membership`] checks it as every
+//!    other consumer does, also a reference from before `filter-1`. This module reads no filter record itself. It
+//!    projects the answer onto display objects.
+//! 2. The display names places and identities. A slot is a place, so the places of the membership answer for it. A
+//!    sticker, a piece and a certificate point's witness are what they are wherever they are now, so the pieces that are
+//!    in those places answer for them ([`MemberSets`]).
+//! 3. With no record `filter.apply`, no filter applies ([`Applied::None`]).
+//! 4. A filter that the layer cannot use now is a state of its own with its reason ([`Unavailable`]), and the record is
+//!    kept: [`Applied::keeps`] and [`Applied::eligible_work`] return `false`, so no piece counts as eligible work
+//!    because of it, [`Applied::show`] shows the pieces as without a filter beside the reason, and the mechanically
+//!    analysed set stays unrestricted.
 
-use std::collections::BTreeSet;
-
-use c600_command::{CommandLayer, RecordRead, RecordValue, Store};
+use c600_command::{CommandLayer, FilterUnavailable, MemberSets, Store};
 use c600_display::plan::ObjectId;
 
 use crate::layout::{LayoutError, Representation};
 
-/// The record the tool's `apply_filter` writes: the `FilterPreviewRef` of the applied filter preview.
-pub const APPLIED_RECORD: &str = "filter.apply";
-
-/// The record the tool's `layer_predicate` writes: a layer predicate, its cell and layer.
-pub const PREDICATE_RECORD: &str = "structure.layer";
-
-/// The members of an applied layer predicate, as LP2's `CommandLayer::layer_members` gives them.
+/// The resolved members of an applied filter on the present state. The display keeps both sets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Members {
-    pub cell: u32,
-    pub layer: u32,
-    /// The layer's positions, each named by its home position.
-    pub pieces: BTreeSet<u32>,
-    /// The positions' home slots.
-    pub slots: BTreeSet<u32>,
+    /// Zero-based cell when the filter is a single canonical work-layer predicate; `None` for general/frozen filters.
+    pub cell: Option<u32>,
+    /// Layer depth when the filter is a single canonical work-layer predicate; `None` for general/frozen filters.
+    pub layer: Option<u32>,
+    /// What counts as eligible work.
+    pub work: MemberSets,
+    /// What is shown for reference only.
+    pub reference: MemberSets,
 }
 
-/// Why the display does not show an applied filter. The layout is then shown unfiltered.
+/// Whether `object` is among `members`: a slot by its place, a sticker, a piece and a certificate point by the identity.
+/// A filter names no cell, grip, cap or orbit.
+fn holds(members: &MemberSets, object: &ObjectId) -> bool {
+    match object {
+        ObjectId::Slot(slot) => members.slots.contains(slot),
+        ObjectId::Sticker(home) => members.stickers.contains(home),
+        ObjectId::Piece(piece) | ObjectId::Point { witness: piece, .. } => members.pieces.contains(piece),
+        ObjectId::Cell(_) | ObjectId::Grip(_) | ObjectId::Cap(_) | ObjectId::Orbit(_) => false,
+    }
+}
+
+/// Why the display does not apply a filter. The view shows pieces as without a filter alongside this reason, no piece
+/// counts as eligible work because of it, and the record is preserved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// The record `filter.apply`, or the predicate's record, holds no value of the form the tool's entries write, or
-    /// the applied filter read no record `structure.layer`.
+    /// The record `filter.apply` holds a malformed or semantically invalid value.
     Form,
-    /// The applied filter preview was made in another engine epoch: the session has been reopened since, and a reopen
-    /// keeps no filter preview.
+    /// The stored filter waits for the names of the session's objects: no exact model is loaded yet.
+    AwaitingNames,
+    /// The stored filter names an unknown format version.
+    UnknownVersion(String),
+    /// The stored filter belongs to another model.
+    OtherModel,
+    /// A referenced named set or saved query changed provider, kind, definition, origin, or went missing/ambiguous.
+    DependencyChanged(String),
+    /// A legacy applied filter preview was made in another engine epoch: the session has been reopened since, and a
+    /// reopen keeps no filter preview.
     OtherEpoch,
-    /// The layer no longer keeps the applied filter preview: it went stale, and the layer dropped it when it kept a
-    /// newer one.
+    /// A legacy applied filter preview is no longer kept by the layer, which dropped it as it kept a newer one
+    /// ([`CommandLayer::filter_preview`]).
     NotKept,
-    /// A record the applied filter read has been written since the filter preview read it.
+    /// A record a legacy applied filter read has been written since the filter preview read it.
     PredicateWritten,
-    /// The command layer refused the members with this code, one of `CommandLayer::layer_members`' refusals: with
-    /// Jumble on, `KN5:input.retained_tool_needs_jumble_off`, and for a cell or a layer that names none,
-    /// `KN2:input.named_object_invalid`.
+    /// The command layer refused evaluation with this code (e.g. `KN5:input.retained_tool_needs_jumble_off`).
     Refused(&'static str),
+}
+
+impl From<FilterUnavailable> for Unavailable {
+    fn from(why: FilterUnavailable) -> Unavailable {
+        match why {
+            FilterUnavailable::Form(_) => Unavailable::Form,
+            FilterUnavailable::AwaitingNames => Unavailable::AwaitingNames,
+            FilterUnavailable::UnknownVersion(version) => Unavailable::UnknownVersion(version),
+            FilterUnavailable::OtherModel => Unavailable::OtherModel,
+            FilterUnavailable::DependencyChanged(detail) => Unavailable::DependencyChanged(detail),
+            FilterUnavailable::OtherEpoch => Unavailable::OtherEpoch,
+            FilterUnavailable::NotKept => Unavailable::NotKept,
+            FilterUnavailable::PredicateWritten => Unavailable::PredicateWritten,
+            FilterUnavailable::Refused(code) => Unavailable::Refused(code),
+        }
+    }
+}
+
+/// The result of projecting a [`Representation`] through [`Applied::show`]: the displayed representation (whose
+/// mechanical analysed set is always unrestricted) together with any [`Unavailable`] filter status (P5-09).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppliedView {
+    pub representation: Representation,
+    pub unavailable: Option<Unavailable>,
 }
 
 /// The applied filter as the display reads it.
@@ -65,129 +97,69 @@ pub enum Unavailable {
 pub enum Applied {
     /// No filter is applied: the session holds no record `filter.apply`.
     None,
-    /// The members of the applied layer predicate.
+    /// The resolved members of the applied filter on the present state.
     Members(Members),
-    /// A filter is applied, and the display cannot show it.
+    /// A filter is applied, and the display cannot resolve it (distinct from [`Applied::None`]).
     Unavailable(Unavailable),
 }
 
 impl Applied {
-    /// The applied filter on `layer` now. It reads the records and the filter preview the layer holds and the members
-    /// of one layer, and changes nothing.
+    /// The applied filter on `layer` now, as the layer resolves it. Changes nothing.
     pub fn read<S: Store>(layer: &CommandLayer<S>) -> Applied {
-        match resolve(layer) {
-            Ok(Some(members)) => Applied::Members(members),
+        match layer.resolve_applied_membership() {
             Ok(None) => Applied::None,
-            Err(why) => Applied::Unavailable(why),
+            Ok(Some(resolved)) => Applied::Members(Members {
+                cell: resolved.layer.map(|(cell, _)| cell),
+                layer: resolved.layer.map(|(_, layer)| layer),
+                work: resolved.work,
+                reference: resolved.reference,
+            }),
+            Err(why) => Applied::Unavailable(why.into()),
         }
     }
 
-    /// Whether the display shows an occurrence of `object`. With the members of an applied filter: a slot when it is a
-    /// member, a sticker when its home slot is, a piece when its home position is, a certificate point when its
-    /// witness piece's home position is, and no cell, grip, cap or orbit, which the members do not name. Without them,
-    /// every occurrence.
+    /// Whether the display keeps an occurrence of `object` as a filter member.
+    /// - [`Applied::None`]: every occurrence is kept (no filter).
+    /// - [`Applied::Members`]: the slots of the selected positions are kept, and the stickers, pieces and certificate
+    ///   points of the pieces that are in them now; cells, grips, caps and orbits are not.
+    /// - [`Applied::Unavailable`]: returns `false` — an unavailable filter never falls back to unrestricted membership
+    ///   (P5-09).
     pub fn keeps(&self, object: &ObjectId) -> bool {
-        let Applied::Members(members) = self else { return true };
-        match object {
-            ObjectId::Slot(slot) | ObjectId::Sticker(slot) => members.slots.contains(slot),
-            ObjectId::Piece(piece) | ObjectId::Point { witness: piece, .. } => members.pieces.contains(piece),
-            ObjectId::Cell(_) | ObjectId::Grip(_) | ObjectId::Cap(_) | ObjectId::Orbit(_) => false,
-        }
-    }
-
-    /// `representation` as the display shows it: filtered to the occurrences [`Applied::keeps`] accepts while a filter
-    /// applies, and as given otherwise. A filter leaves the analysed set as it was (LB4.4); it refuses a layout that
-    /// [`Representation::filtered`] cannot filter.
-    pub fn show(&self, representation: &Representation) -> Result<Representation, LayoutError> {
         match self {
-            Applied::Members(_) => representation.filtered(|occurrence| self.keeps(&occurrence.object)),
-            Applied::None | Applied::Unavailable(_) => Ok(representation.clone()),
+            Applied::None => true,
+            Applied::Unavailable(_) => false,
+            Applied::Members(members) => holds(&members.work, object) || holds(&members.reference, object),
         }
     }
-}
 
-/// Steps 1 to 4 of the module documentation.
-fn resolve<S: Store>(layer: &CommandLayer<S>) -> Result<Option<Members>, Unavailable> {
-    let Some(applied) = layer.record(APPLIED_RECORD) else { return Ok(None) };
-    let [epoch, job] = naturals(applied, ["epoch", "job"]).ok_or(Unavailable::Form)?;
-    if epoch != layer.revision().epoch {
-        return Err(Unavailable::OtherEpoch);
-    }
-    let preview =
-        layer.filter_preview(job).filter(|preview| preview.deps.epoch == epoch).ok_or(Unavailable::NotKept)?;
-    let reads = &preview.resolved.reads;
-    if reads.iter().any(|read| RecordRead::of(&read.record, layer.records().get(&read.record)) != *read) {
-        return Err(Unavailable::PredicateWritten);
-    }
-    if !reads.iter().any(|read| read.record == PREDICATE_RECORD) {
-        return Err(Unavailable::Form);
-    }
-    let predicate = layer.record(PREDICATE_RECORD).ok_or(Unavailable::Form)?;
-    let [cell, named] = naturals(predicate, ["cell", "layer"]).ok_or(Unavailable::Form)?;
-    let whole = |n: u64| i64::try_from(n).map_err(|_| Unavailable::Form);
-    let members = layer.layer_members(whole(cell)?, whole(named)?).map_err(|error| Unavailable::Refused(error.code))?;
-    let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect();
-    Ok(Some(Members {
-        cell: members.cell as u32,
-        layer: members.layer as u32,
-        pieces: narrow(&members.pieces),
-        slots: narrow(&members.slots),
-    }))
-}
-
-/// The two natural fields of a record whose payload is a record of exactly those fields, each in the canonical form
-/// the tool's entries write, `{"int": "n"}` with `n` in decimal digits without a sign or a leading zero.
-fn naturals(record: &RecordValue, keys: [&str; 2]) -> Option<[u64; 2]> {
-    (record.payload.as_object()?.len() == keys.len()).then_some(())?;
-    let natural = |key: &str| -> Option<u64> {
-        let int = record.payload.get(key)?;
-        (int.as_object()?.len() == 1).then_some(())?;
-        let digits = int.get("int")?.as_str()?;
-        let n: u64 = digits.parse().ok()?;
-        (n.to_string() == digits).then_some(n)
-    };
-    Some([natural(keys[0])?, natural(keys[1])?])
-}
-
-#[cfg(test)]
-mod tests {
-    use c600_kernel::json::{self, Value};
-
-    use super::*;
-
-    fn int(digits: &str) -> Value {
-        json::object([("int", Value::String(digits.to_owned()))])
+    /// Whether `object` counts as interactive eligible work under this applied filter (P5-09).
+    /// - [`Applied::None`]: unrestricted (`true`).
+    /// - [`Applied::Members`]: only `work` members, found as [`Applied::keeps`] finds them; reference-only members are
+    ///   `false`.
+    /// - [`Applied::Unavailable`]: always `false` — no piece counts as eligible work because of an unavailable filter.
+    pub fn eligible_work(&self, object: &ObjectId) -> bool {
+        match self {
+            Applied::None => true,
+            Applied::Unavailable(_) => false,
+            Applied::Members(members) => holds(&members.work, object),
+        }
     }
 
-    fn pair(epoch: Value, job: Value) -> Value {
-        json::object([("epoch", epoch), ("job", job)])
-    }
-
-    /// A record's two naturals are read only in the form the tool's entries write: a record of exactly the two fields,
-    /// each `{"int": "n"}` with canonical decimal digits that fit.
-    #[test]
-    fn a_record_is_read_only_in_the_form_the_entries_write() {
-        let read = |payload: &Value| {
-            naturals(&RecordValue { payload: payload.clone(), provenance: "block".to_owned() }, ["epoch", "job"])
-        };
-        assert_eq!(read(&pair(int("3"), int("12"))), Some([3, 12]));
-        assert_eq!(read(&pair(int("0"), int("18446744073709551615"))), Some([0, u64::MAX]));
-        let loose = json::object([("int", Value::String("3".to_owned())), ("more", Value::Null)]);
-        for payload in [
-            pair(Value::Int(3), Value::Int(12)),
-            json::object([("epoch", int("3"))]),
-            json::object([("epoch", int("3")), ("job", int("12")), ("more", int("1"))]),
-            pair(int("-3"), int("12")),
-            pair(int("+3"), int("12")),
-            pair(int("007"), int("12")),
-            pair(int("3"), int("00")),
-            pair(int(" 3"), int("12")),
-            pair(int(""), int("12")),
-            pair(int("18446744073709551616"), int("12")),
-            pair(loose, int("12")),
-            Value::Null,
-        ] {
-            assert_eq!(read(&payload), None, "{payload:?}");
+    /// `representation` as the display shows it:
+    /// - [`Applied::Members`]: filtered to the occurrences [`Applied::keeps`] accepts (`unavailable: None`).
+    /// - [`Applied::None`]: shown unfiltered (`unavailable: None`).
+    /// - [`Applied::Unavailable`]: shows the pieces as without a filter and reports `unavailable: Some(reason)`.
+    /// In every case the mechanical analysed set remains unrestricted (LB4.4, P5-09).
+    pub fn show(&self, representation: &Representation) -> Result<AppliedView, LayoutError> {
+        match self {
+            Applied::Members(_) => Ok(AppliedView {
+                representation: representation.filtered(|occurrence| self.keeps(&occurrence.object))?,
+                unavailable: None,
+            }),
+            Applied::None => Ok(AppliedView { representation: representation.clone(), unavailable: None }),
+            Applied::Unavailable(why) => {
+                Ok(AppliedView { representation: representation.clone(), unavailable: Some(why.clone()) })
+            }
         }
     }
 }

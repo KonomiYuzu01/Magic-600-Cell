@@ -18,8 +18,10 @@ ones whose recorded time on the Windows runner is over FAST_BUDGET_SECONDS;
 those wait for the full tier. The mechanics, persistence, process-ownership and
 agent-rules checks always run when the change selects them, however long they
 take. The Linux workflow runs `cargo test` only for the Rust workspace members
-that hold a changed file, or the whole workspace when a file of the workspace
-itself changes (rust_packages).
+that hold a changed file or are seen to read one, the latter with their
+dependents, or the whole workspace when a file of the workspace itself changes
+or the reads cannot be derived (rust_packages). The check of the renderer/bridge workspace also runs for
+a changed file that its tests read (bridge_reads).
 
 The full tier runs every check. It runs on every push to main, every night,
 for a pull request that changes the CI itself or whose diff cannot be read, and
@@ -37,7 +39,10 @@ Usage: python tools/ci/run_headless.py [--list] [--base COMMIT] [--tier fast|ful
 from __future__ import annotations
 
 import argparse
+import ast
+import functools
 import json
+import math
 import os
 import re
 import subprocess
@@ -61,6 +66,7 @@ CHECKS: list[list[str]] = [
     ["tools/skills/sync.py", "--check"],
     ["tests/test_checkout_bytes.py"],
     ["tests/test_ci_headless.py"],
+    ["tests/test_ci_rust_cuts.py"],
     ["tests/test_core.py"],
     ["tests/test_reference_maps.py"],
     ["tests/test_crash.py"],
@@ -177,8 +183,10 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_rust.py"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
-    # --locked --offline --workspace in renderer/bridge.
-    ["tests/test_render_ffi.py"],
+    # --locked --offline --workspace in renderer/bridge, in three parts that land on different shards.
+    ["tests/test_render_ffi.py", "--part", "lifecycle"],
+    ["tests/test_render_ffi.py", "--part", "independent_audit"],
+    ["tests/test_render_ffi.py", "--part", "rest"],
     # The renderer core's CPU self-test (S-A2, C9): Visual Studio's C++ tools and the Windows SDK's dxc build the core
     # in an ignored folder under work/build, and its self-test runs the device-free checks. It creates no D3D12 device,
     # so a pass is source and build evidence, not Windows/DirectX evidence; --gpu, --stages and --poses are the owner's.
@@ -236,7 +244,20 @@ TIME_LIMIT_SECONDS = 1200
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
 # runs as a check of its own with the same limit. The shard job's own limit is 120 minutes.
-LONG_CHECK_SECONDS = {"tests/test_language_rust.py": 3600, "tests/test_language_rust_checkers.py": 3600}
+LONG_CHECK_SECONDS = {
+    "tests/test_language_rust.py": 3600,
+    "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
+}
+# Extra environment variables passed to a check only in the full tier.
+FULL_ONLY_ENV: dict[str, dict[str, str]] = {"tests/test_k2_fixtures.py": {"C600_K2_EJ": "1"}}
+
+
+def check_env(check: list[str], mode: str, base_env: dict[str, str]) -> dict[str, str]:
+    """Environment for `check` in `mode`: full-tier-only checks get their opt-in flags only in full mode."""
+    if mode == "full" and check[0] in FULL_ONLY_ENV:
+        return base_env | FULL_ONLY_ENV[check[0]]
+    return base_env
 
 
 def time_limit(check: list[str]) -> int:
@@ -286,6 +307,8 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tests/test_language_rust.py": _RUST,
     "tests/test_language_package_build.py": _RUST + ("tools/release/",),
     "tests/test_language_rust_checkers.py": _RUST,
+    # The long test program that the Linux shards cut by its tests' names (tools/ci/linux_rust_timings.json).
+    "tests/test_ci_rust_cuts.py": ("rust/c600-checkers/", "tools/ci/"),
     # LP6's path B driver: the importer in the Rust workspace, the 0.4 engine and model that write its sessions, and
     # the frozen reader that reads the packages back.
     "tests/test_path_b_import.py": _RUST + ("assets/", "core.py", "session.py", "session_lock.py", "log_io.py",
@@ -305,6 +328,237 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tools/looklab/check.py": ("tools/looklab/", "tools/tastelab/", "assets/", "docs/progress/1.0/command-table.json",
                                "work/experiments/renderer-sb/"),
 }
+# A crate also reads files outside its own tree: it compiles some in (include_str!, include_bytes!), and its code and
+# tests open others at run time. A change of such a file selects the crate. The reads are derived from the sources:
+# - every include_str!, include_bytes! and include! of a literal path, resolved against the source file;
+# - every string literal that spells a path from the repository's root, with or without leading "../", and every
+#   chain of .join("...") or .push("..."); one that starts with "../" also counts from the crate and the source file.
+#   A literal of two or more segments also counts for the files under it, and so does the part before a "{" in a
+#   format! string. A literal that names a MANIFEST.json counts for its folder;
+# - the same in a file that a source takes in with #[path] or include!, on behalf of that source;
+# - the strings of a .json file that a source includes, or names by a literal path inside its crate;
+# - a .py file that a source names, with the repository modules that it imports, followed to the end; and what the
+#   Python snippets in Rust strings import, from the table _PYTHON_SNIPPETS.
+# A literal of one segment counts for that one file only: "research", "docs", "tools" and "work" are also folder names
+# inside a session and field names. So the one folder of one segment that a crate reads whole, the model's, is listed
+# below.
+# Not seen: a path that is put together from variables, a folder named by one segment (c600-docs reads every crate's
+# .6cs through "rust"), and paths named in data that is not JSON. The full tier on main runs everything and catches
+# those after the merge. A source, manifest or tree that cannot be read selects the whole workspace.
+_WHOLE_FOLDERS = ("assets",)
+# Comments (group 1), raw strings (3), strings (4) and character literals of Rust source. A string is matched whole, so
+# "//" inside one starts no comment.
+_RUST_TOKEN = re.compile(
+    r"""(?=[/"'br])(?:(//[^\n]*|/\*.*?\*/)|\bb?r(\#*)"(.*?)"\2|"((?:[^"\\]|\\.)*)"|'(?:\\[^'\n]+|[^\\'\n])')""", re.DOTALL)
+_INCLUDED = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\n]+)"')
+_TAKEN_IN = re.compile(r'(?:\binclude!\s*\(\s*|#\[path\s*=\s*)"([^"\n]+\.rs)"')
+_JOINED = re.compile(r'(?:\.\s*(?:join|push)\(\s*"[^"\n]*"\s*\)\s*){2,}')
+_QUOTED = re.compile(r'"([^"\n]*)"')
+# A crate's folders whose sources only its own tests, examples and benchmarks build: no other crate sees what they read.
+_OWN_TARGETS = ("tests", "examples", "benches")
+# The Rust sources that start Python, with the repository scripts that their snippets import.
+_PYTHON_SNIPPETS: dict[str, tuple[str, ...]] = {
+    "rust/c600-overlay/tests/kernel.rs": ("renderer/shell/build_product.py",),
+    "rust/c600-migrate/tests/convert.rs": (),  # its snippet imports the standard library only
+}
+# A folder or script that a Python source spells, as in ROOT / "renderer" / "acceptance".
+_PY_CHAIN = re.compile(r'''(?:/\s*["'][\w.-]+["']\s*)+''')
+# The Windows check that runs the tests of the second workspace, renderer/bridge.
+_BRIDGE_CHECK = "tests/test_render_ffi.py"
+
+
+def _path_entry(literal: str) -> str:
+    """The repository path that a string literal may spell, or "" if it spells none."""
+    head, brace, _ = literal.partition("{")
+    if brace:
+        head = head.rpartition("/")[0]
+    entry = re.sub(r"^(?:\.{0,2}/)+", "", head).rstrip("/")
+    if entry.endswith("MANIFEST.json"):
+        entry = entry.rpartition("/")[0] or entry
+    return entry
+
+
+class Unreadable(Exception):
+    """Something the selection has to read cannot be read, so it cannot tell what to leave out."""
+
+
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise Unreadable(f"{path.name} in {path.parent.name}/ cannot be read ({type(error).__name__})") from error
+
+
+@functools.lru_cache(maxsize=None)
+def _imported(script: Path, root: Path) -> frozenset[Path]:
+    """Where the repository modules that a Python script imports or names by path can be: every candidate place,
+    whether a file is there or not, so that a renamed or deleted module is noticed."""
+    text = _text(script)
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError) as error:
+        raise Unreadable(f"{script.name} is not Python that can be parsed") from error
+    around = [folder for folder in script.parents if folder.is_relative_to(root)]
+    chains = ["/".join(re.findall(r"[\w.-]+", chain)) for chain in _PY_CHAIN.findall(text)]
+    folders = around + [base / chain for chain in chains for base in (root, script.parent)]
+    places = {base / chain for chain in chains if chain.endswith(".py") for base in (root, script.parent)}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        level = getattr(node, "level", 0)
+        module = getattr(node, "module", None)
+        names = [alias.name for alias in node.names]
+        if isinstance(node, ast.ImportFrom):
+            names = [f"{module}.{name}" for name in names] if module else names
+        for parts in (name.split(".") for name in names):
+            for count in range(1, len(parts) + 1):
+                for folder in ([script.parents[level - 1]] if level else folders):
+                    places.add(folder.joinpath(*parts[:count - 1], parts[count - 1] + ".py"))
+                    places.add(folder.joinpath(*parts[:count], "__init__.py"))
+    return frozenset(Path(os.path.normpath(place)) for place in places)
+
+
+def _python_closure(script: Path, root: Path) -> set[str]:
+    """A repository script and everything it imports, followed to the end, as repository paths."""
+    pending, seen = [script], {script}
+    while pending:
+        place = pending.pop()
+        if place.is_file():
+            new = _imported(place, root) - seen
+            pending += new
+            seen |= new
+    return {place.relative_to(root).as_posix() for place in seen if place.is_relative_to(root)}
+
+
+@functools.lru_cache(maxsize=None)
+def _file_reads(source: Path, root: Path) -> tuple[frozenset[str], tuple[Path, ...]]:
+    """The paths one Rust source file reads, and the source files it takes in."""
+    text = _text(source)
+    literals: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        if match.group(1):
+            return " "
+        literals.extend(value for value in match.group(3, 4) if value is not None)
+        return match.group(0)
+
+    code = _RUST_TOKEN.sub(keep, text)
+    literals += ["/".join(_QUOTED.findall(chain)) for chain in _JOINED.findall(code)]
+    crate = next((folder for folder in source.parents if (folder / "Cargo.toml").is_file()), source.parent)
+    entries = {_path_entry(literal) for literal in literals}
+    places: set[Path] = set()  # what the source names by a path relative to itself or its crate
+    data: set[Path] = set()
+    # Most sources take nothing in; the word test is far cheaper than the two searches.
+    for included in _INCLUDED.findall(code) if "include" in code else ():
+        places.add(Path(os.path.normpath(source.parent / included)))
+        data.add(Path(os.path.normpath(source.parent / included)))
+    for literal in literals:
+        if literal.startswith("../"):
+            places.update(Path(os.path.normpath(base / literal)) for base in (crate, source.parent))
+        if literal.endswith(".json") and "{" not in literal:
+            near = (Path(os.path.normpath(base / literal)) for base in (crate, crate / "tests", source.parent, root))
+            data.update(place for place in near if place.is_relative_to(crate))
+    entries.update(place.relative_to(root).as_posix() for place in places if place.is_relative_to(root))
+    for place in data:
+        if place.suffix == ".json" and place.is_file():
+            entries.update(_path_entry(value) for value in _QUOTED.findall(_text(place)))
+    scripts = {entry for entry in entries if entry.endswith(".py")}
+    if source.is_relative_to(root):
+        scripts.update(_PYTHON_SNIPPETS.get(source.relative_to(root).as_posix(), ()))
+    for script in scripts:
+        entries |= _python_closure(root / script, root)
+    names = _TAKEN_IN.findall(code) if "include!" in code or "#[path" in code else []
+    taken = tuple(Path(os.path.normpath(source.parent / name)) for name in names)
+    return frozenset(entries - {""}), taken
+
+
+def _keys(path: str) -> set[str]:
+    """The entries that count for `path`: itself, and each folder above it that an entry may stand for."""
+    parts = path.split("/")
+    above = ("/".join(parts[:count]) for count in range(1, len(parts)))
+    return {path} | {folder for folder in above if "/" in folder or folder in _WHOLE_FOLDERS}
+
+
+def reading_sources(changed: list[str], tree: str, root: Path = ROOT) -> tuple[tuple[str, str], ...]:
+    """(source, path) for every Rust source file under `tree` that reads one of the `changed` paths, itself or through
+    a file it takes in. Raises Unreadable."""
+    return _search(tuple(changed), tree, Path(os.path.abspath(root))) if changed else ()
+
+
+def _refuse(error: OSError) -> None:
+    raise Unreadable(f"a folder cannot be listed ({type(error).__name__})") from error
+
+
+# One plan asks the same question more than once, for the gate of the Linux jobs and again for their packages.
+@functools.lru_cache(maxsize=None)
+def _search(changed: tuple[str, ...], tree: str, root: Path) -> tuple[tuple[str, str], ...]:
+    if not (root / tree).is_dir():
+        raise Unreadable(f"the tree {tree}/ is missing")
+    keys = {path: _keys(path) for path in changed}
+    found: list[tuple[str, str]] = []
+    for directory, subdirectories, names in os.walk(root / tree, onerror=_refuse):
+        subdirectories[:] = [name for name in subdirectories if name not in ("target", "vendor")]
+        for name in names:
+            if not name.endswith(".rs"):
+                continue
+            source = Path(directory, name)
+            pending, seen, entries = [source], {source}, set()
+            while pending:
+                reads, taken = _file_reads(pending.pop(), root)
+                entries |= reads
+                new = [other for other in taken if other not in seen]
+                pending += new
+                seen.update(new)
+            found += [(source.relative_to(root).as_posix(), path) for path in changed if keys[path] & entries]
+    return tuple(sorted(found))
+
+
+def linked_crates(root: Path = ROOT) -> set[str]:
+    """The directories of the crates under rust/ that renderer/bridge builds, from the manifests' path dependencies:
+    every dependency of its own crates, then the normal and build dependencies of each crate reached. Raises
+    Unreadable."""
+    root = Path(os.path.abspath(root))
+    bridge = root / "renderer" / "bridge"
+    pending = [(manifest.parent, True) for manifest in (bridge / "Cargo.toml", *bridge.glob("*/Cargo.toml"))]
+    seen: set[Path] = set()
+    while pending:
+        place, own = pending.pop()
+        try:
+            manifest = tomllib.loads(_text(place / "Cargo.toml"))
+        except ValueError as error:
+            raise Unreadable(f"the manifest in {place.name}/ is not TOML") from error
+        kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if own else ())
+        for table in (manifest, *manifest.get("target", {}).values()):
+            for kind in kinds:
+                for dependency in table.get(kind, {}).values():
+                    if isinstance(dependency, dict) and "path" in dependency:
+                        other = Path(os.path.normpath(place / dependency["path"]))
+                        if other not in seen and other.is_relative_to(root / "rust"):
+                            seen.add(other)
+                            pending.append((other, False))
+    return {place.relative_to(root).as_posix() + "/" for place in seen}
+
+
+def bridge_reads(changed: list[str], root: Path = ROOT) -> bool:
+    """True if the tests of renderer/bridge read a changed file outside rust/: through its own sources, or through the
+    sources of the language's crates that it builds (their tests are not built there)."""
+    return _bridge_reads(tuple(path for path in changed if not path.startswith("rust/")), root)
+
+
+# Cached so that the parts of the bridge's check ask once, and a failure is printed once.
+@functools.lru_cache(maxsize=None)
+def _bridge_reads(outside: tuple[str, ...], root: Path) -> bool:
+    try:
+        if reading_sources(list(outside), "renderer/bridge", root):
+            return True
+        found = reading_sources(list(outside), "rust", root)
+        return any(source.startswith(crate) and source[len(crate):].split("/")[0] not in _OWN_TARGETS
+                   for crate in (linked_crates(root) if found else ()) for source, _ in found)
+    except Unreadable as why:
+        print(f"renderer/bridge tests are selected: {why}", file=sys.stderr)
+        return True
+
+
 # A change under these trees changes the CI itself and runs every check.
 CI_TREES = ("tools/ci/", ".github/")
 
@@ -316,7 +570,9 @@ def _in(path: str, entry: str) -> bool:
 def heavy_check_runs(check: str, changed: list[str]) -> bool:
     """True if a pull request that changes `changed` runs the heavy check `check`."""
     areas = (check,) + HEAVY_AREAS[check]
-    return any(_in(path, entry) for path in changed for entry in areas)
+    if any(_in(path, entry) for path in changed for entry in areas):
+        return True
+    return check == _BRIDGE_CHECK and bridge_reads(changed)
 
 
 def changed_files(base: str, root: Path = ROOT) -> list[str] | None:
@@ -388,7 +644,8 @@ def plan_base(tier: str, base: str) -> str:
 
 
 # Seconds per check on the Windows runner, used to balance the parallel shards, where a check not listed counts as
-# DEFAULT_SECONDS, and to choose the checks that the fast tier defers (FAST_BUDGET_SECONDS). Unmarked times come from
+# DEFAULT_SECONDS, and to choose the checks that the fast tier defers (FAST_BUDGET_SECONDS). A check that runs in parts
+# may have a time for a part, under the part's whole command. Unmarked times come from
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
@@ -410,6 +667,7 @@ SECONDS = {
     # (1120 to 2052 s).
     "tests/test_language_rust.py": 1460,
     "tests/test_language_rust_checkers.py": 1557,
+    "tests/test_ci_rust_cuts.py": 240,  # an estimate: one cold debug build of the checker crate
     "tests/test_kernel_oracle.py": 90,  # an estimate until a CI run measures it
     "tests/test_oracle.py": 35,  # an estimate: 28 to 30 s locally since the invalid-recipe family
     "tests/test_lp3_loop.py": 120,  # an estimate until a CI run measures it
@@ -421,13 +679,16 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
-    "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
+    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    "tests/test_render_ffi.py": 172,  # median
+    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there, and the others are
+    # estimates: the whole ran over its 1100 s, after 305 s of the lifecycle tests.
+    "tests/test_render_ffi.py --part lifecycle": 750, "tests/test_render_ffi.py --part independent_audit": 590,
+    "tests/test_render_ffi.py --part rest": 600,
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
-    # ratio test_render_ffi.py showed that day (58 s there, a median of 172 s on the runner). The core's self-test took
+    # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.
     "renderer/core/check_core.py": 160,
     "tools/looklab/check.py": 330,
@@ -439,16 +700,22 @@ FULL_SHARDS = 5
 # The fast tier's budget per check (owner, 26 November 2026): in pr mode a selected check whose recorded time above
 # exceeds it waits for the full tier, so no fast check holds a shard for more than three minutes. A check with no
 # recorded time stays in the fast tier. The budget no longer lies in a gap of the measured times: on the full runs on
-# main of 27 to 30 November 2026, render_ffi (a median of 172 s) sat just under it and rust_corrections (182 s) and
+# main of 27 to 30 November 2026, render_ffi (172 s then) sat just under it and rust_corrections (182 s) and
 # m8_levels (187 s) just over it, so a slower runner or a few more tests can move such a check across it.
 FAST_BUDGET_SECONDS = 180
 # Checks that run on every change that selects them, however long they take: the mechanics and persistence checks,
-# the process-ownership check and the agent-rules checks (AGENTS.md "Verification").
+# the process-ownership check and the agent-rules checks, and the bridge's tests, which are the tests of the changed Rust
+# crates there (AGENTS.md "Verification").
 PER_CHANGE_CHECKS = frozenset({
     "tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py", "tests/test_engine_lifecycle.py",
     "tests/test_agent_rules_sync.py", "tests/test_codex_review.py", "tests/test_stop_gate.py",
-    "tests/test_bootstrap.py", "tests/test_wiki_lint.py", "tests/test_workbench.py",
+    "tests/test_bootstrap.py", "tests/test_wiki_lint.py", "tests/test_workbench.py", "tests/test_render_ffi.py",
 })
+
+
+def seconds_of(check: list[str], unknown: float = DEFAULT_SECONDS) -> float:
+    """The recorded time of `check`: of its whole command, else of its script."""
+    return SECONDS.get(" ".join(check), SECONDS.get(check[0], unknown))
 
 
 def defer_slow(checks: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
@@ -457,7 +724,7 @@ def defer_slow(checks: list[list[str]]) -> tuple[list[list[str]], list[list[str]
     fast: list[list[str]] = []
     deferred: list[list[str]] = []
     for check in checks:
-        slow = SECONDS.get(check[0], 0) > FAST_BUDGET_SECONDS and check[0] not in PER_CHANGE_CHECKS
+        slow = seconds_of(check, 0) > FAST_BUDGET_SECONDS and check[0] not in PER_CHANGE_CHECKS
         (deferred if slow else fast).append(check)
     return fast, deferred
 
@@ -473,64 +740,429 @@ def plan(changed: list[str] | None, literals: set[str]) -> tuple[str, str, list[
     return mode, reason, checks, deferred
 
 
-# Package names that may go on a cargo command line.
-_PACKAGE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+# Package names and Cargo target names that may go on a cargo command line; none can be read as an option.
+_PACKAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+# Test-name filter tokens for cutting a long test program into complementary halves. A test's name has no hyphen, and a
+# token that starts with one would be an option of the test program.
+_TEST_FILTER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:]*")
 # The Linux workflow's J1 comparisons: one job per selected check of this form.
 _J1_COMPARISON = re.compile(r"tests/test_jumbling_rust_(.+)\.py")
 
+# Recorded Linux Rust test times used to cut the selected crates into time-balanced shards.
+LINUX_RUST_TIMINGS_PATH = Path(__file__).resolve().with_name("linux_rust_timings.json")
+# Target test-execution budget per Linux Rust shard (seconds), leaving 3 to 4 minutes for compiling within 15 minutes.
+RUST_SHARD_BUDGET_SECONDS = 480.0
+# Default weights when a crate or test program has no recorded time (it still runs, placed by rule).
+DEFAULT_RUST_CRATE_SECONDS = 15.0
+DEFAULT_RUST_PROGRAM_SECONDS = 5.0
 
-def rust_members(root: Path = ROOT) -> dict[str, str] | None:
-    """{member directory: package name} of the Rust workspace, read from rust/Cargo.toml and each member's
-    manifest, or None if a manifest is unreadable or names an unusual package."""
+
+def load_linux_rust_timings(path: Path = LINUX_RUST_TIMINGS_PATH) -> dict:
+    """Recorded Linux Rust test times next to this tool, or an empty mapping if the file is absent or not usable."""
     try:
-        workspace = tomllib.loads((root / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
-        members: dict[str, str] = {}
-        for entry in workspace["workspace"]["members"]:
-            directory = f"rust/{entry.strip('/')}/"
-            manifest = tomllib.loads((root / directory / "Cargo.toml").read_text(encoding="utf-8"))
-            name = manifest["package"]["name"]
-            if not isinstance(name, str) or not _PACKAGE_NAME.fullmatch(name):
+        return checked_timings(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def checked_timings(data: object) -> dict:
+    """`data` if every recorded time in it is a number of seconds from 0 to a day, or an empty mapping. The times only
+    balance the shards, so without them every test still runs."""
+    def seconds(value: object) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 86400
+
+    if not isinstance(data, dict):
+        return {}
+    crates, programs = data.get("crates", {}), data.get("programs", {})
+    if not isinstance(crates, dict) or not isinstance(programs, dict):
+        return {}
+    tables = [crates, *programs.values(), {"compile": data.get("compile_seconds", 0)}]
+    if not all(isinstance(table, dict) and all(map(seconds, table.values())) for table in tables):
+        return {}
+    return data
+
+
+def rust_workspace(root: Path = ROOT) -> dict[str, dict] | None:
+    """{member directory: its package} of the Rust workspace as Cargo itself lists it (`cargo metadata`; path
+    dependencies that Cargo adds to the members by itself are in it), or None if Cargo cannot say or names a package or
+    a place that this tool does not know how to select. It reads manifests only: no dependency, no network, no build."""
+    try:
+        done = subprocess.run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
+                              cwd=root / "rust", capture_output=True, timeout=120)
+        if done.returncode != 0:
+            return None
+        data = json.loads(done.stdout.decode("utf-8"))
+        members: dict[str, dict] = {}
+        for package in data["packages"]:
+            place = Path(package["manifest_path"]).parent.relative_to(data["workspace_root"]).as_posix()
+            if place == "." or not _PACKAGE_NAME.fullmatch(package["name"]):
                 return None
-            members[directory] = name
-    except (OSError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError):
+            members[f"rust/{place}/"] = package
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
-    return members
+    return members or None
 
 
-def rust_packages(changed: list[str], root: Path = ROOT) -> list[str] | None:
-    """The workspace packages a fast-tier `cargo test` runs: those whose member directory holds a changed file,
-    sorted. None means the whole workspace: a file of the workspace itself changed (rust/Cargo.toml,
-    rust/Cargo.lock, rust/.cargo/, rust/vendor/ or any other non-Markdown file outside the members), or a manifest
-    is unreadable. An empty list means no cargo test."""
-    paths = [path for path in changed if path.startswith("rust/")]
-    if not paths:
+_LIBRARY_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
+
+
+def rust_crate_targets(package: dict) -> dict | None:
+    """What `cargo test` runs of one crate, from Cargo's own list of its targets: `lib` (its unit tests), `bins` (its
+    programs' unit tests), `doc` (doc tests) and the sorted integration `tests`. None if the crate must stay whole, since
+    only Cargo's own selection is then sure to be complete: it has an example or a benchmark, a target that needs a
+    feature or is left out of a plain run, or an unusual name."""
+    targets: dict = {"lib": False, "bins": False, "doc": False, "tests": []}
+    try:
+        for target in package["targets"]:
+            kinds = set(target["kind"])
+            if kinds == {"custom-build"}:
+                continue
+            if target.get("required-features") or not target["test"]:
+                return None
+            if kinds <= _LIBRARY_KINDS:
+                targets["lib"], targets["doc"] = True, bool(target["doctest"])
+            elif kinds == {"bin"}:
+                targets["bins"] = True
+            elif kinds == {"test"} and _PACKAGE_NAME.fullmatch(target["name"]):
+                targets["tests"].append(target["name"])
+            else:
+                return None
+    except (KeyError, TypeError):
+        return None
+    targets["tests"].sort()
+    return targets
+
+
+def _feature_groups(by_name: dict[str, dict], selected: list[str]) -> list[list[str]] | None:
+    """The selected crates in groups that one `cargo test` call must hold together. Cargo gives a crate every feature
+    that is asked of it anywhere in the same call, and a feature can add tests. So a crate whose own test run does not
+    turn on a feature that some member asks of it stays with every selected crate that is or reaches that member. What a
+    manifest could ask under any condition counts as asked; what a crate asks of itself counts for its own run only
+    without a condition. None if a manifest cannot be read or a member uses a local crate outside the workspace, whose
+    manifest is not at hand. (A crate's tests see its own features only: one that is on in a crate it uses, or not, does
+    not change which tests it has.)"""
+    group = {name: {name} for name in selected}
+    try:
+        if any(dependency.get("path") and dependency["name"] not in by_name
+               for package in by_name.values() for dependency in package["dependencies"]):
+            return None
+        reached: dict[str, set[str]] = {}
+        for name in selected:
+            reached[name], pending = {name}, [name]
+            while pending:
+                for dependency in by_name[pending.pop()]["dependencies"]:
+                    if dependency["name"] in by_name and dependency["name"] not in reached[name]:
+                        reached[name].add(dependency["name"])
+                        pending.append(dependency["name"])
+        own: dict[str, set[str]] = {}
+        for name in selected:
+            pending = ["default"] + [feature for dependency in by_name[name]["dependencies"]
+                                     if dependency["name"] == name and dependency["target"] is None
+                                     for feature in dependency["features"]]
+            own[name] = set()
+            while pending:
+                feature = pending.pop()
+                if feature not in own[name]:
+                    own[name].add(feature)
+                    pending.extend(by_name[name]["features"].get(feature, []))
+        for asking, package in by_name.items():
+            called = {dependency["rename"] or dependency["name"]: dependency["name"]
+                      for dependency in package["dependencies"]}
+            asked = [(dependency["name"], feature) for dependency in package["dependencies"]
+                     for feature in dependency["features"]]
+            asked += [(called.get(entry.partition("/")[0].rstrip("?"), ""), entry.partition("/")[2])
+                      for entries in package["features"].values() for entry in entries if "/" in entry]
+            for crate, feature in asked:
+                if crate == asking or crate not in own or feature in own[crate]:
+                    continue
+                for name in selected:
+                    if asking in reached[name] and group[name] is not group[crate]:
+                        group[crate] |= group[name]
+                        for member in group[name]:
+                            group[member] = group[crate]
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return [sorted(members) for name, members in group.items() if name == min(members)]
+
+
+def _crate_seconds(pkg: str, timings: dict) -> float:
+    crates = timings.get("crates")
+    if isinstance(crates, dict) and pkg in crates:
+        return max(0.0, float(crates[pkg]))
+    programs = timings.get("programs")
+    if isinstance(programs, dict) and isinstance(programs.get(pkg), dict):
+        return max(0.0, sum(float(v) for v in programs[pkg].values()))
+    return DEFAULT_RUST_CRATE_SECONDS
+
+
+def _program_seconds(pkg: str, key: str, timings: dict) -> float:
+    programs = timings.get("programs")
+    if isinstance(programs, dict) and isinstance(programs.get(pkg), dict) and key in programs[pkg]:
+        return max(0.0, float(programs[pkg][key]))
+    crates = timings.get("crates")
+    if key in ("unit", "doc") and isinstance(crates, dict) and pkg in crates:
+        return 0.0
+    return DEFAULT_RUST_PROGRAM_SECONDS
+
+
+def _valid_split(pkg: str, test_name: str, seconds: float, timings: dict, budget: float) -> tuple[list[str], float] | None:
+    if seconds <= budget:
+        return None
+    splits = timings.get("splits")
+    if not isinstance(splits, dict):
+        return None
+    crate_splits = splits.get(pkg)
+    if not isinstance(crate_splits, dict):
+        return None
+    cfg = crate_splits.get(test_name)
+    if not isinstance(cfg, dict):
+        return None
+    filters = cfg.get("filters")
+    fraction = cfg.get("match_fraction")
+    if (
+        not isinstance(filters, list)
+        or not filters
+        or not all(isinstance(f, str) and _TEST_FILTER.fullmatch(f) for f in filters)
+        or not isinstance(fraction, (int, float))
+        or not 0 < fraction < 1
+    ):
+        return None
+    return list(filters), float(fraction)
+
+
+def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -> list[dict]:
+    """Pack one crate's unit tests, doc tests and integration tests (cutting any over-budget test that has a
+    configured complementary split) into time-balanced shards of that crate."""
+    items: list[tuple[str, str, float, list[str]]] = []
+    unit_flags = (["--lib"] if targets["lib"] else []) + (["--bins"] if targets["bins"] else [])
+    if unit_flags:
+        items.append(("unit", "unit", _program_seconds(pkg, "unit", timings), unit_flags))
+    if targets["doc"]:
+        items.append(("doc", "doc", _program_seconds(pkg, "doc", timings), ["--doc"]))
+    for test_name in targets["tests"]:
+        secs = _program_seconds(pkg, f"test:{test_name}", timings)
+        split = _valid_split(pkg, test_name, secs, timings, budget)
+        if split is not None:
+            filters, fraction = split
+            match_secs = round(secs * fraction, 2)
+            skip_secs = round(secs - match_secs, 2)
+            items.append(("cut", f"test:{test_name}:1", match_secs, ["--test", test_name, "--", *filters]))
+            skip_args = [arg for f in filters for arg in ("--skip", f)]
+            items.append(("cut", f"test:{test_name}:2", skip_secs, ["--test", test_name, "--", *skip_args]))
+        else:
+            items.append(("test", f"test:{test_name}", secs, ["--test", test_name]))
+
+    if not items:
+        return [{"name": pkg, "seconds": 0.0, "commands": [["-p", pkg]]}]
+
+    total = sum(item[2] for item in items)
+    count = max(1, min(len(items), math.ceil(total / budget)))
+    loads = [0.0] * count
+    bins: list[list[tuple[str, str, float, list[str]]]] = [[] for _ in range(count)]
+    for item in sorted(items, key=lambda x: (-x[2], x[1])):
+        index = min(range(count), key=lambda k: (loads[k], k))
+        bins[index].append(item)
+        loads[index] += item[2]
+
+    non_empty = [part for part in bins if part]
+    raw_shards: list[dict] = []
+    other_indices: list[int] = []
+    for part in non_empty:
+        part_sorted = sorted(part, key=lambda x: x[1])
+        combined: list[str] = []
+        commands: list[list[str]] = []
+        has_doc = False
+        for kind, _, _, flags in part_sorted:
+            if kind in ("unit", "test"):
+                combined.extend(flags)
+            elif kind == "cut":
+                commands.append(["-p", pkg, *flags])
+            elif kind == "doc":
+                has_doc = True
+        if combined:
+            commands.insert(0, ["-p", pkg, *combined])
+        if has_doc:
+            commands.append(["-p", pkg, "--doc"])
+        secs = round(sum(x[2] for x in part_sorted), 2)
+        if len(part_sorted) == 1 and part_sorted[0][0] == "cut":
+            _, key, _, _ = part_sorted[0]
+            _, test_name, half = key.split(":")
+            name = f"{pkg} ({test_name} {half}/2)"
+        elif len(part_sorted) == 1 and part_sorted[0][0] == "test":
+            name = f"{pkg} ({part_sorted[0][1].split(':', 1)[1]})"
+        else:
+            name = ""
+            other_indices.append(len(raw_shards))
+        raw_shards.append({"name": name, "seconds": secs, "commands": commands})
+
+    for pos, idx in enumerate(other_indices, start=1):
+        if len(other_indices) == 1:
+            raw_shards[idx]["name"] = f"{pkg} (rest)" if len(raw_shards) > 1 else pkg
+        else:
+            raw_shards[idx]["name"] = f"{pkg} (part {pos}/{len(other_indices)})"
+    return raw_shards
+
+
+def rust_shards(
+    packages: list[str] | None,
+    root: Path = ROOT,
+    timings: dict | None = None,
+    budget: float = RUST_SHARD_BUDGET_SECONDS,
+    members: dict[str, dict] | None = None,
+) -> list[dict]:
+    """Partition the selected Rust crates into time-balanced shards for Linux CI.
+
+    Each shard is `{"name": str, "seconds": float, "commands": list[list[str]]}`, where each entry of
+    `commands` is the arguments after `cargo test --locked --offline --no-fail-fast`. A small selection
+    fits on one runner; a crate over `budget` is split by its targets as Cargo lists them, never from the timings
+    file, so unrecorded crates or renamed programs still run. `members` is `rust_workspace(root)`, if it is at hand.
+    """
+    if packages == []:
         return []
-    members = rust_members(root)
     if members is None:
-        return None
-    packages: set[str] = set()
+        members = rust_workspace(root)
+    if members is None:
+        return [{"name": "workspace", "seconds": 0.0, "commands": [["--workspace"]]}]
+    by_name = {package["name"]: package for package in members.values()}
+    selected = sorted(by_name) if packages is None else sorted(set(packages))
+    data = load_linux_rust_timings() if timings is None else checked_timings(timings)
+    total = sum(_crate_seconds(pkg, data) for pkg in selected)
+    if total <= budget:
+        name = ", ".join(selected) if len(selected) <= 2 else ("workspace" if packages is None else f"{len(selected)} crates")
+        cmd = [arg for pkg in selected for arg in ("-p", pkg)]
+        return [{"name": name, "seconds": round(total, 2), "commands": [cmd]}]
+
+    together = [arg for pkg in selected for arg in ("-p", pkg)]
+    known = all(pkg in by_name for pkg in selected)
+    groups = _feature_groups(by_name, selected) if known else None
+    if groups is None:
+        return [{"name": f"{len(selected)} crates", "seconds": round(total, 2), "commands": [together]}]
+
+    result: list[dict] = []
+    whole: list[tuple[float, list[str]]] = []
+    for group in groups:
+        seconds = sum(_crate_seconds(pkg, data) for pkg in group)
+        targets = rust_crate_targets(by_name[group[0]]) if len(group) == 1 and seconds > budget else None
+        if targets is not None:
+            result.extend(_split_crate_shards(group[0], targets, data, budget))
+        else:
+            whole.append((seconds, group))
+
+    if whole:
+        count = max(1, min(len(whole), math.ceil(sum(seconds for seconds, _ in whole) / budget)))
+        loads = [0.0] * count
+        bins: list[list[str]] = [[] for _ in range(count)]
+        for seconds, group in sorted(whole, key=lambda item: (-item[0], item[1])):
+            index = min(range(count), key=lambda k: (loads[k], k))
+            bins[index].extend(group)
+            loads[index] += seconds
+        parts = [(sorted(part), load) for part, load in zip(bins, loads) if part]
+        for idx, (part, load) in enumerate(parts, start=1):
+            if len(part) <= 2:
+                name = ", ".join(part)
+            elif len(parts) == 1:
+                name = f"{len(part)} crates"
+            else:
+                name = f"crates {idx}/{len(parts)}"
+            cmd = [arg for pkg in part for arg in ("-p", pkg)]
+            result.append({"name": name, "seconds": round(load, 2), "commands": [cmd]})
+    return result
+
+
+def _reader_packages(sources: list[str], members: dict[str, dict]) -> set[str]:
+    """The packages whose tests a change of what `sources` read can turn red: the members that hold those sources, and,
+    for a source that is not only the member's own tests, the members that depend on it, through any number of normal
+    and build dependencies and then at most one development dependency."""
+    own: set[str] = set()
+    built: set[str] = set()
+    for source in sources:
+        holders = [directory for directory in members if source.startswith(directory)]
+        if not holders:
+            raise Unreadable(f"{source} reads a changed file and is in no member of the workspace")
+        for directory in holders:
+            inside = source[len(directory):].split("/")[0]
+            (own if inside in _OWN_TARGETS else built).add(members[directory]["name"])
+
+    def users(names: set[str], development: bool) -> set[str]:
+        return {package["name"] for package in members.values()
+                for dependency in package.get("dependencies") or []
+                if dependency["name"] in names and (dependency.get("kind") == "dev") is development}
+
+    while more := users(built, False) - built:
+        built |= more
+    return own | built | users(built, True)
+
+
+def _whole(why: object) -> None:
+    print(f"cargo test runs the whole workspace: {why}", file=sys.stderr)
+
+
+def rust_packages(
+    changed: list[str], root: Path = ROOT, members: dict[str, dict] | None = None,
+) -> list[str] | None:
+    """The workspace packages a fast-tier `cargo test` runs, sorted: those whose member directory holds a changed
+    file, and those that read a changed file that is not their own, with their dependents (_reader_packages). None
+    means the whole workspace: a file of the workspace itself changed (rust/Cargo.toml, rust/Cargo.lock, rust/.cargo/,
+    rust/vendor/ or any other non-Markdown file outside the members), or something needed for the selection cannot be
+    read, which prints why. An empty list means no cargo test. `members` is `rust_workspace(root)`, if it is at
+    hand."""
+    paths = [path for path in changed if path.startswith("rust/")]
+    try:
+        found = reading_sources(changed, "rust", root)
+        if not paths and not found:
+            return []
+        if members is None:
+            members = rust_workspace(root)
+        if members is None:
+            return _whole("Cargo cannot list the workspace")
+
+        def holders(path: str) -> list[str]:
+            return [directory for directory in members if path.startswith(directory)]
+
+        # A crate's read of its own file adds nothing to the rule that a changed file selects its crate.
+        packages = _reader_packages([source for source, path in found
+                                     if not set(holders(source)) & set(holders(path))], members)
+    except Unreadable as why:
+        return _whole(why)
     for path in paths:
-        owner = next((name for directory, name in members.items() if path.startswith(directory)), None)
-        if owner is not None:
-            packages.add(owner)
+        owners = [members[directory]["name"] for directory in holders(path)]
+        if owners:
+            packages.update(owners)
         elif not path.endswith(".md"):
             return None
     return sorted(packages)
 
 
-def linux_jobs(mode: str, changed: list[str] | None, checks: list[list[str]], root: Path = ROOT) -> dict[str, str]:
-    """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, and the J1
-    comparisons among the selected checks (so a deferred comparison waits for the full tier too)."""
-    if mode == "full":
-        packages: list[str] | None = None
-    elif mode == "pr":
-        packages = rust_packages(changed or [], root)
-    else:
-        packages = []
+def _rust_reads(changed: list[str], root: Path) -> bool:
+    """True if a Rust test may read a changed file: the gate of the Linux jobs, which rust_packages then explains."""
+    try:
+        return bool(reading_sources(changed, "rust", root))
+    except Unreadable:
+        return True
+
+
+def linux_jobs(
+    mode: str,
+    changed: list[str] | None,
+    checks: list[list[str]],
+    root: Path = ROOT,
+    timings: dict | None = None,
+) -> dict[str, str]:
+    """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, its parallel
+    shards, and the J1 comparisons among the selected checks (so a deferred comparison waits for the full
+    tier too)."""
+    rust = mode == "full" or (mode == "pr" and (
+        any(path.startswith("rust/") for path in changed or []) or _rust_reads(changed or [], root)))
+    members = rust_workspace(root) if rust else None
+    packages: list[str] | None = []
+    if rust:
+        packages = None if mode == "full" else rust_packages(changed or [], root, members)
+    plan_shards = rust_shards(packages, root=root, timings=timings, members=members)
     j1 = [match.group(1) for check in checks if (match := _J1_COMPARISON.fullmatch(check[0]))]
     return {
-        "rust": "true" if packages is None or packages else "false",
+        "rust": "true" if plan_shards else "false",
         "packages": "--workspace" if packages is None else " ".join(f"-p {name}" for name in packages),
+        "rust_shards": json.dumps(plan_shards),
         "j1": json.dumps(j1),
     }
 
@@ -544,10 +1176,10 @@ def shards(checks: list[list[str]], count: int) -> list[list[list[str]]]:
     each shard keeps the list's order."""
     loads = [0.0] * count
     bins: list[list[list[str]]] = [[] for _ in range(count)]
-    for check in sorted(checks, key=lambda c: (-SECONDS.get(c[0], DEFAULT_SECONDS), " ".join(c))):
+    for check in sorted(checks, key=lambda c: (-seconds_of(c), " ".join(c))):
         index = min(range(count), key=lambda k: (loads[k], k))
         bins[index].append(check)
-        loads[index] += SECONDS.get(check[0], DEFAULT_SECONDS)
+        loads[index] += seconds_of(check)
     order = {" ".join(check): n for n, check in enumerate(checks)}
     return [sorted(shard, key=lambda c: order[" ".join(c)]) for shard in bins]
 
@@ -586,7 +1218,7 @@ def main() -> int:
     log = sys.stderr if args.plan_github else sys.stdout
     print(f"Mode: {mode} ({reason}); {len(checks)} of {len(CHECKS)} checks", file=log, flush=True)
     if deferred:
-        print("Deferred to the full tier: " + ", ".join(f"{' '.join(c)} ({SECONDS[c[0]]} s)" for c in deferred),
+        print("Deferred to the full tier: " + ", ".join(f"{' '.join(c)} ({seconds_of(c):g} s)" for c in deferred),
               file=log, flush=True)
     if args.expect_mode and args.expect_mode != mode:
         print(f"error: the plan chose {args.expect_mode} mode, this run chose {mode}", file=sys.stderr)
@@ -615,7 +1247,7 @@ def main() -> int:
         start = time.monotonic()
         limit = time_limit(check)
         try:
-            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=env, timeout=limit).returncode
+            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=check_env(check, mode, env), timeout=limit).returncode
             outcome = "pass" if code == 0 else f"fail (exit {code})"
         except subprocess.TimeoutExpired:
             outcome = f"fail (over {limit} s)"

@@ -172,6 +172,28 @@ fn lp6_04_shipped_modules_are_judged_by_the_base_tier() {
     assert!(refused.detail.contains("research_ranks.lex_less"), "{refused:?}");
 }
 
+/// The customisation helpers are the solver's own source, not a shipped module's (C2): under a shipped name the base
+/// tier has no row for one and refuses it, in the solver's own module it is admitted, and the policy stays version 1.
+#[test]
+fn shipped_customisation_export_needs_tier_admission() {
+    let helper = "fn density(preset: Text) -> Unit effects [view] {\n    \
+                  return publish_view(record { op = \"density\", preset = preset, version = 1 });\n}\n";
+    let shipped = module("linalg", &[], &[], &format!("export {helper}"));
+    let calls = "export fn go() -> Unit effects [view] {\n    return linalg.density(\"compact\");\n}\n";
+    let root = module("m", &[], &[("linalg", &shipped)], calls);
+    let refused = install(&modules(), &package(&root, &[&shipped]), &[solving("go", Author::Own)]).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("shipped module's name"), "{refused:?}");
+
+    let own = format!("{helper}\nexport fn go() -> Unit effects [view] {{\n    return density(\"compact\");\n}}\n");
+    let host = modules();
+    install(&host, &package(&module("m", &[], &[], &own), &[]), &[solving("go", Author::Own)]).unwrap();
+    let approval = host.bind("m", "go").unwrap().approval().clone();
+    assert!(approval.entry.grant.capabilities.is_empty() && approval.admitted.open_cells.is_empty(), "{approval:?}");
+    let table = c600_check::PolicyTable::v1().unwrap();
+    assert_eq!(approval.policy.as_ref().map(HostPolicy::identity), Some(table.identity()));
+}
+
 /// The word's own block decides at the ordinary host's preview point: an own tool's output passes; an imported 0.4
 /// macro, an unknown author's output and a research run's output are refused (OV-5, BND.84, BND.85).
 #[test]

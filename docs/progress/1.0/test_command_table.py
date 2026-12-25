@@ -548,6 +548,9 @@ class CommandTableTests(unittest.TestCase):
         self.assertEqual(self.by_id["set.save"]["arguments"],
                          {"members": "CanonicalObjectRefs", "kind": "identity|position", "name": "Text",
                           "replace": "Bool?"})
+        # Owner, 24 December 2026: a new session names its puzzle, Standard (jumble-off) or Jumbling (jumble-on).
+        self.assertEqual(self.by_id["session.new"]["arguments"],
+                         {"session": "SessionRef", "puzzle": "jumble-off|jumble-on?", "token": "UserActionToken"})
         # ADR-D01's rows have their own tests below: the layout history, not session.undo, holds them.
         none = {r["id"] for r in self.table["commands"]
                 if r["kind"] == "workspace" and r["undo"] == "none" and r["source"] != ADR_D01_SOURCE}

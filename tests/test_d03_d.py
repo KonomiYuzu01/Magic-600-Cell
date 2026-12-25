@@ -589,7 +589,7 @@ class EchoReadsBack(unittest.TestCase):
 
 class D9DocumentRowsAndKeys(unittest.TestCase):
     """D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, and every document row is offered in every mode
-    and refuses outside sample mode with one reason, that the document services are not in this build yet. The behaviour is the
+    and is the open session's outside sample mode (K2 P3). The behaviour is the
     console test's (D03D9*) and the two window scripts'; these pin the key, the shell's wiring and the expectations."""
 
     def test_compile_is_ctrl_b_in_the_d03_overlay_only(self):
@@ -616,11 +616,16 @@ class D9DocumentRowsAndKeys(unittest.TestCase):
         for row, _argument, label in d.ROWS:
             self.assertEqual(labels[row], label, row)
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        # The rows are the table's that the document set handles, whatever the mode; the mode decides only the reason.
+        # The rows are the table's that the document set handles, whatever the mode. Outside sample mode the session's services
+        # take them before the shell's own set is asked (K2 P3), whose reason is for a window without them.
         self.assertIn("if (DocumentSet.Handles(id)) Rows.Add(id);", documents)
         self.assertIn("sampleOn ? documents?.Unavailable(command, argument) : Waiting;", documents)
-        self.assertIn(f'private const string Waiting = "{d.WAITING}";', documents)
+        self.assertIn('private const string Waiting = "the document services are not in this build yet";', documents)
+        services = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("public string? Missing => null;", services)
+        self.assertIn("public bool Handles(string command, string? argument) => SessionServices.Handles(command);", services)
         chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertLess(chrome.index("_ when ShellAdapters.Owner(command, argument) is { } package"), chrome.index("_ when ShellDocuments.Handles(command)"))
         self.assertIn("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),", chrome)
         self.assertIn('frame.Say($"{registry.Commands[command].Label}: {why}", true);', chrome)
 
@@ -664,8 +669,10 @@ class D9DocumentRowsAndKeys(unittest.TestCase):
         d = sidecar()
         script = json.loads(text(SHELL / "d02_scripts" / "d03-d-document-rows.json"))
         self.assertEqual(script["name"], d.DOCUMENT_ROWS)
-        self.assertEqual([(step["command"], step.get("argument")) for step in script["steps"] if "command" in step],
-                         [(row, argument) for row, argument, _label in d.ROWS])
+        self.assertEqual(["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step else
+                                      " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]],
+                         d.DOCUMENT_ROWS_STEPS)
+        self.assertEqual({row for row, _argument, _label in d.ROWS}, {step["command"] for step in script["steps"] if "command" in step})
         self.assertNotIn(d.DOCUMENT_ROWS, d.IN_SAMPLE_MODE)                                       # it runs live
         self.assertNotIn(d.DOCUMENT_ROWS, d.ON_FIXTURE)
         self.assertIs(d.EXPECT[d.DOCUMENT_ROWS], d.expect_document_rows)
@@ -673,17 +680,24 @@ class D9DocumentRowsAndKeys(unittest.TestCase):
         def dump(i, do):
             line = good_dump(do)
             line["sample"] = False
-            line["documents"] = {"row": True, "active": "session", "list": False, "list_rows": [], "problems": [],
-                                 "tabs": [{"id": "session", "diskChanged": False, "lamp": None}]}
-            if i >= 2:
-                line["lines"].append(["frame", f"{d.ROWS[i - 2][2]}: {d.WAITING}"])
+            _do, said, is_open = d.DOCUMENT_ROWS_SAID[i - 1] if i else ("start", None, False)
+            tabs = [{"id": "session", "diskChanged": False, "lamp": None}]
+            if is_open:
+                tabs.append({"id": d.MADE_LOG, "diskChanged": False, "lamp": "Clean" if i >= 7 else "NotCompiled"})
+            line["documents"] = {"row": True, "active": tabs[-1]["id"], "list": False, "list_rows": [], "problems": [], "tabs": tabs}
+            if said:
+                line["lines"].append(["frame", said])
             return line
         dumps = [dump(i, do) for i, do in enumerate(d.DOCUMENT_ROWS_STEPS)]
-        self.assertEqual(len(dumps), 8)
+        self.assertEqual(len(dumps), 10)
         self.assertEqual(d.expect_document_rows(dumps, {}, None), [])
-        for break_it, word in ((lambda x: x[4]["lines"].pop(), "step 4: file.document.save does not refuse"),
-                               (lambda x: x[6]["lines"].__setitem__(-1, ["frame", "Compile document: the session records live"]), "step 6"),
-                               (lambda x: x[2]["documents"]["tabs"].append({"id": "untitled:1", "lamp": "NotCompiled"}), "changed the documents"),
+        dumps[6]["documents"]["tabs"][1]["lamp"] = "Clean"                                        # the compile ended at once
+        self.assertEqual(d.expect_document_rows(dumps, {}, None), [])
+        for break_it, word in ((lambda x: x[4]["lines"].pop(), "step 4: after 'command file.document.save' the frame does not say"),
+                               (lambda x: x[7]["lines"].__setitem__(-1, ["frame", "compiled with problems"]), "step 7"),
+                               (lambda x: x[7]["documents"]["tabs"][1].update(lamp="NotCompiled"), "step 7: after 'wait 1000 ms' the documents are"),
+                               (lambda x: x[2]["documents"]["tabs"].pop(), "step 2: after 'command file.document.new log' the documents are"),
+                               (lambda x: x[9]["documents"]["tabs"].append({"id": "untitled-1", "lamp": "Clean"}), "step 9"),
                                (lambda x: x[0].update(sample=True), "in sample mode"),
                                (lambda x: x[7]["errors"].update(failures=1), "error lamp"),
                                (lambda x: x.pop(), "steps written")):
