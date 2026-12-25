@@ -139,6 +139,11 @@ fn parts(block: &Value) -> Vec<Option<String>> {
     }
 }
 
+/// The digests that the text `block` lists as its parts; a block that does not read lists none.
+pub(crate) fn listed(block: &str) -> Vec<String> {
+    read(block.as_bytes()).map(|block| parts(&block)).unwrap_or_default().into_iter().flatten().collect()
+}
+
 /// The facts of `block` and of its parts, recursively, through `kept` (SHA-256 hex to block text); `None` for a part
 /// that `kept` does not hold or that does not read, and for the parts beyond the depth bound (BND.21, BND.85). The
 /// walk ends on a cycle.

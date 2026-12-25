@@ -168,10 +168,12 @@ pub(crate) mod filter_eval;
 mod filter_preview;
 mod filter_writes;
 mod filters;
+pub mod history;
 mod lifecycle;
 mod names;
 mod origins;
 mod playback;
+pub mod solving;
 
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
@@ -342,8 +344,12 @@ pub struct Preview {
     /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
     /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
     /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
-    /// (BND.85). `None` for a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set
-    /// or one the host does not resolve. The solve record's `AssistanceSummary` is apart from it.
+    /// (BND.85), whose `classes` are those of the picked word and its parts too. A word that took in other programs'
+    /// words, a typed one too, also lists in `tools` every program that had a part in it, each `{author, program}`
+    /// (K2 P3). A draft of several records with different labels has the first program's, `sources` lists every label in
+    /// the draft's order, and `classes` and `tools` are those of all of them (K2 P4). `None` for a word that no program
+    /// had a part in: a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set or one the
+    /// host does not resolve. The solve record's `AssistanceSummary` is apart from it.
     pub source: Option<Value>,
 }
 
@@ -498,10 +504,11 @@ enum JobKind {
         cap: i64,
     },
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
-    /// invocation's arguments, which the host's document service runs.
+    /// invocation's arguments, which the host's document service runs, and what an export's admission took for it.
     Document {
         row: String,
         args: Value,
+        reserved: crate::documents::Reserved,
     },
 }
 
@@ -981,6 +988,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     nodes: BTreeMap<u64, Node>,
     head: u64,
     changes: BTreeMap<u64, Change>,
+    ledger: history::Ledger,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// ADR-D01.14's layout history: the undo and redo stacks of the completions whose row's undo class is `layout`
@@ -1128,6 +1136,7 @@ impl<S: Store> CommandLayer<S> {
             nodes: BTreeMap::from([(0, start)]),
             head: 0,
             changes: BTreeMap::new(),
+            ledger: history::Ledger::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1349,6 +1358,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         let meta = Meta::replay(stored);
+        if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
+            return Err(unadmitted("a solving row must write one record"));
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1481,7 +1493,7 @@ impl<S: Store> CommandLayer<S> {
             // writes them (EV4.8, EV4.9; B7).
             TransactionKind::Record => match &stored.record {
                 Some(write @ RecordWrite { name, value: Some(value) }) => {
-                    reserved_write(stored, name, value, &self.records).map_err(|detail| unadmitted(&detail))?;
+                    reserved_write(stored, name, value, self).map_err(|detail| unadmitted(&detail))?;
                     self.check_filter_writes(&stored.row, stored.kind, std::slice::from_ref(write), None)
                         .map_err(|error| unadmitted(&error.detail))?;
                     self.plan_record(meta, name.clone(), value.clone())
@@ -2342,7 +2354,14 @@ impl<S: Store> CommandLayer<S> {
             answer(request, Status::Refused(error))
         };
         if let Some(record) = self.receipts.get(&key) {
-            return if record.request == request { record.receipt.clone() } else { reused() };
+            if record.request != request {
+                return reused();
+            }
+            let mut receipt = record.receipt.clone();
+            if let Some(status) = self.late_document(&key) {
+                receipt.status = status;
+            }
+            return receipt;
         }
         if let Some(stored) = self.lost.get(&key) {
             return if stored == request { answer(stored, Status::UnknownOutcome) } else { reused() };
@@ -2552,7 +2571,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Ends the epoch and starts a fresh random one with a new per-launch secret (CT-ONE-21, L10). Previews, jobs,
     /// handles, the value store's values ([`CommandLayer::values`]), the copied texts ([`CommandLayer::copied_text`])
-    /// and the frame reports end; durable receipts stay;
+    /// and the frame reports end; durable receipts stay, and so do those of the document jobs it ends, whose files outlive
+    /// an epoch, and of the one that an earlier end left at work ([`CommandLayer::end_document_jobs`]);
     /// other receipts become `unknown_outcome`, and the refusals retained for the epoch are dropped; no token of the old epoch is valid. A transaction whose fate was unknown is adopted if the
     /// store answers that it holds it durably and dropped if the store answers that it does not; either answer ends its
     /// recovery. While the store cannot tell, the transaction stays unknown and the layer stays in read-only recovery,
@@ -2570,6 +2590,10 @@ impl<S: Store> CommandLayer<S> {
         self.run = None;
         self.last_seen = None;
         self.rollback = None;
+        let documents = self.jobs.iter().filter(|job| matches!(job.kind, JobKind::Document { .. }));
+        let documents = documents.map(|job| (job.scope.clone(), job.command.clone()));
+        let documents: Vec<Key> = documents.chain(self.awaited_document().cloned()).collect();
+        self.end_document_jobs();
         self.jobs.clear();
         self.running.clear();
         self.fenced.clear();
@@ -2590,7 +2614,7 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         for (key, record) in std::mem::take(&mut self.receipts) {
-            if record.durable {
+            if record.durable || documents.contains(&key) {
                 self.receipts.insert(key, record);
             } else {
                 self.lost.insert(key, record.request);
@@ -2658,6 +2682,9 @@ impl<S: Store> CommandLayer<S> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
+        if solving::row(&row.id) {
+            self.solving_value(&row.id, args)?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -2725,6 +2752,13 @@ impl<S: Store> CommandLayer<S> {
         if self.paused(row) {
             return Err(Error::new(code::COMMITS_PAUSED, "the explore state pauses commits (ADR-D01.39)"));
         }
+        self.native_gates(row)?
+            .ok_or_else(|| Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id)))
+    }
+
+    /// None means no native handler. A handler awaiting a host service
+    /// still owns its row, even when its gate returns ROW_NOT_BUILT.
+    fn native_gates(&self, row: &Row) -> Result<Option<()>, Error> {
         match row.id.as_str() {
             "session.new" | "session.reset" | "session.practice" | "session.resume" => self.lifecycle_gate(row),
             "app.exit" if self.journal_only_exit(row) => self.lifecycle_gate(row),
@@ -2782,7 +2816,7 @@ impl<S: Store> CommandLayer<S> {
                     None => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
-            EXPLORE_ROW | FIND_ROW => Ok(()),
+            EXPLORE_ROW | FIND_ROW | history::ROW => Ok(()),
             OBJECT_COPY_ROW => self.object_copy_gates(),
             ONE_KEY_ROW => {
                 if self.commit_held {
@@ -2861,6 +2895,7 @@ impl<S: Store> CommandLayer<S> {
                 self.exclusive_free()
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW => Ok(()),
+            id if solving::row(id) => self.solving_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
             RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
@@ -2887,11 +2922,18 @@ impl<S: Store> CommandLayer<S> {
                 true => Ok(()),
                 false => Err(customisation::not_staged(&row.id)),
             },
-            _ => Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id))),
+            _ => return Ok(None),
         }
+        .map(Some)
     }
 
+    /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
+    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session.
     fn mutates(row: &Row) -> bool {
+        use crate::documents::{document_row, EXIT_ROW, LOG_IMPORT_ROW};
+        if document_row(&row.id) {
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW);
+        }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
 
@@ -2967,6 +3009,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != "protection.orbit.set"
             && row.id != POLICY_ROW
             && row.id != RECORD_ROW
+            && !solving::row(&row.id)
             && row.id != GRIP_REBIND_ROW
             && row.id != MACRO_SAVE_ROW
             && row.id != WORKSHEET_SAVE_ROW
@@ -3151,6 +3194,7 @@ impl<S: Store> CommandLayer<S> {
             "protection.orbit.set" => self.set_orbits(caller, invocation, request),
             POLICY_ROW => self.set_policy(caller, invocation, request),
             RECORD_ROW => self.write_record(caller, invocation, request),
+            id if solving::row(id) => self.write_solving(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
             WORKSHEET_SAVE_ROW => self.save_worksheet(caller, invocation, request),
@@ -3164,6 +3208,7 @@ impl<S: Store> CommandLayer<S> {
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
+            history::ROW => Ok((None, Status::Accepted)),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
@@ -3283,7 +3328,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Admits a draft: `{"recipe": [...]}`, an inline recipe whose draft digest is the draft's digest, or
     /// `{"record": name}`, a `ResolvedDraftRef` to a workspace record that holds a word's letters, resolved now
-    /// ([`CommandLayer::resolve_record`]). A refused draft takes no job and leaves the slot as it was (KN5.11).
+    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`]. A refused draft takes no
+    /// job and leaves the slot as it was (KN5.11).
     fn admit_preview(&mut self, caller: &Caller, invocation: &Invocation) -> Result<(Option<u64>, Status), Error> {
         if let Caller::Runtime { run } = caller {
             self.run_may_preview(run)?;
@@ -3294,8 +3340,13 @@ impl<S: Store> CommandLayer<S> {
         let (recipe, digested, resolved) = if let Some(recipe) = only("recipe") {
             (self.kernel.recipe(recipe)?, digest(draft), None)
         } else if let Some(name) = only("record").and_then(Value::as_str) {
-            let resolved = self.resolve_record(draft, name)?;
-            (self.kernel.word(&resolved.letters)?, resolved.digest(), Some(resolved))
+            let (recipe, resolved) = if name == solving::DRAFT {
+                self.resolve_solving_draft(draft)?
+            } else {
+                let resolved = self.resolve_record(draft, name)?;
+                (self.kernel.word(&resolved.letters)?, resolved)
+            };
+            (recipe, resolved.digest(), Some(resolved))
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
@@ -3353,33 +3404,114 @@ impl<S: Store> CommandLayer<S> {
     /// block of the record the draft read, when a program produced its word, or the block of the list's producer for a
     /// picked word, as the host's reader resolves it ([`Provenance::pick_origin`]). A record that changed since the draft
     /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
-    /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
+    /// anyway (KN0.8). A word that took in programs' words is labelled as what it is, with every program that had a part
+    /// in it in `tools` ([`CommandLayer::tools_of`]; K2 P3), and `classes` are those of the word's whole composition too:
+    /// a picked word's are its own block's with all its parts, as the `AssistanceSummary` counts them, and the producer's.
+    /// A draft of several records with different labels lists them all in `sources` (K2 P4).
+    /// `None` for an inline recipe and for a word no program had a part in.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
-        let read = resolved?.reads.first()?;
-        let record = self.records.get(&read.record);
-        let block = record.and_then(|r| r.value.as_ref()).map(|value| value.provenance.as_bytes());
-        let label = if RecordRead::of(&read.record, record) == *read {
-            let block = block?;
-            let parsed = json::parse(block).ok();
-            let kind = parsed.as_ref().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
-            let picked = parsed.as_ref().and_then(|b| b.get("pick")).is_some_and(|pick| *pick != Value::Null);
-            if kind == Some(Value::String("program".into())) {
-                crate::assistance::label(block, &self.blocks)
-            } else if picked {
-                // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that
-                // producer, found through its block as admission finds it. A pick from a fixed object set, which no
-                // program built, or one the host does not resolve, names none.
-                match self.provenance.as_ref()?.pick_origin(block, &self.blocks)? {
-                    PickOrigin::Producer(text) => crate::assistance::label(text.as_bytes(), &self.blocks),
-                    PickOrigin::ObjectSet => return None,
+        let mut sources: Vec<Value> = Vec::new();
+        let mut tools = BTreeMap::new();
+        for read in resolved?.reads.iter().filter(|read| !solving::reserved(&read.record)) {
+            if let Some((label, made)) = self.record_source(read) {
+                tools.extend(made.into_iter().map(|tool| (tool.canonical(), tool)));
+                if !sources.contains(&label) {
+                    sources.push(label);
                 }
-            } else {
-                return None;
             }
-        } else {
-            crate::assistance::label(b"", &self.blocks)
+        }
+        // One label stays as it is. Several are all listed, and the first program's stands for the word.
+        let program = |source: &&Value| source.get("producer").and_then(Value::as_str) == Some("program");
+        let mut source = sources.iter().find(program).or_else(|| sources.first())?.clone();
+        if sources.len() > 1 {
+            let classes = sources.iter().filter_map(|source| source.get("classes")?.as_array()).flatten();
+            let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
+            let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            if let Value::Object(fields) = &mut source {
+                fields.insert("classes".to_owned(), Value::Array(classes));
+                fields.insert("tools".to_owned(), Value::Array(tools.into_values().collect()));
+                fields.insert("sources".to_owned(), Value::Array(sources));
+            }
+        }
+        Some(source)
+    }
+
+    /// The label of the word that `read` gave, and every program that had a part in it ([`CommandLayer::tools_of`]).
+    fn record_source(&self, read: &RecordRead) -> Option<(Value, Vec<Value>)> {
+        let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
+        let record = self.records.get(&read.record);
+        if RecordRead::of(&read.record, record) != *read {
+            return Some((label("", &BTreeMap::new())?, Vec::new()));
+        }
+        let block = record.and_then(|r| r.value.as_ref())?.provenance.as_str();
+        let parsed = json::parse(block.as_bytes()).ok()?;
+        let picked = parsed.get("pick").is_some_and(|pick| *pick != Value::Null);
+        // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that producer,
+        // found through its block as admission finds it. A pick from a fixed object set, which no program built, or one
+        // the host does not resolve, names none.
+        let origin =
+            self.provenance.as_ref().filter(|_| picked).and_then(|r| r.pick_origin(block.as_bytes(), &self.blocks));
+        let maker = match &origin {
+            Some(PickOrigin::Producer(text)) => text,
+            _ => block,
         };
-        json::parse(label.as_bytes()).ok()
+        let mut parts = self.parts_of(&[block, maker]);
+        // The producer's block is known here even where the reader gives no parts.
+        parts.insert(sha256_hex(maker.as_bytes()), maker.to_owned());
+        let mut source = label(maker, &parts)?;
+        let labels = [label(block, &parts)?, source.clone()];
+        let classes = labels.iter().filter_map(|label| label.get("classes")?.as_array()).flatten();
+        let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
+        if let Value::Object(fields) = &mut source {
+            let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            fields.insert("classes".to_owned(), Value::Array(classes));
+        }
+        let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
+        let made = source.get("program").is_some_and(|program| *program != Value::Null);
+        if tools.is_empty() {
+            return None;
+        }
+        if let (Value::Object(fields), false) = (&mut source, tools.len() == 1 && made) {
+            fields.insert("tools".to_owned(), Value::Array(tools.clone()));
+        }
+        Some((source, tools))
+    }
+
+    /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
+    /// order of its bytes.
+    fn tools_of<'a>(blocks: impl Iterator<Item = &'a str>) -> Vec<Value> {
+        let mut tools = BTreeMap::new();
+        for block in blocks {
+            let label = crate::assistance::label(block.as_bytes(), &BTreeMap::new());
+            let label = json::parse(label.as_bytes()).unwrap_or(Value::Null);
+            if let (Some(author), Some(program @ Value::Object(_))) = (label.get("author"), label.get("program")) {
+                let tool = json::object([("author", author.clone()), ("program", program.clone())]);
+                tools.insert(tool.canonical(), tool);
+            }
+        }
+        tools.into_values().collect()
+    }
+
+    /// The blocks of the parts of `roots`, however deep, by digest: the graph that admission reads, of the blocks that the
+    /// host's reader and the session keep together (K2 P3). The reader follows the blocks that it has itself, so it is asked
+    /// again only behind one that the session gave.
+    fn parts_of(&self, roots: &[&str]) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        let mut pending: Vec<(String, bool)> = roots.iter().map(|root| ((*root).to_owned(), true)).collect();
+        while let Some((block, ask)) = pending.pop() {
+            let reader = self.provenance.iter().filter(|_| ask);
+            let held = reader.flat_map(|reader| reader.parts(block.as_bytes())).map(|part| (part, false));
+            let listed = crate::assistance::listed(&block).into_iter();
+            let kept = listed.filter_map(|digest| Some((self.blocks.get(&digest)?.clone(), true)));
+            for (part, ask) in held.chain(kept) {
+                let digest = sha256_hex(part.as_bytes());
+                if !found.contains_key(&digest) {
+                    found.insert(digest, part.clone());
+                    pending.push((part, ask));
+                }
+            }
+        }
+        found
     }
 
     /// The draft digest of `p`'s draft as its records stand now (KN0.8). A record draft reads its records again, so a
@@ -3397,6 +3529,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Runs every queued preview job at the current revision, in order. Program jobs wait for their host.
     pub fn run_jobs(&mut self) -> usize {
+        self.reconcile_documents();
         let mut ran = 0;
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
@@ -3414,8 +3547,8 @@ impl<S: Store> CommandLayer<S> {
                     self.build_repair(job.id, &(job.scope, job.command), cap);
                     ran += 1;
                 }
-                JobKind::Document { row, args } => {
-                    self.run_document_job(job.id, &(job.scope, job.command), &row, &args);
+                JobKind::Document { row, args, reserved } => {
+                    self.run_document_job(job.id, &(job.scope, job.command), &row, &args, &reserved);
                     ran += 1;
                 }
             }
@@ -3891,22 +4024,16 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
-    /// holds for the blocks the action writes ([`Provenance::parts`]) that the session does not keep yet, in the order
-    /// of their digests. An undo or redo writes values whose parts were kept when they were first written.
+    /// holds for the blocks the action writes ([`Provenance::parts`]), behind the blocks that the session keeps too, that
+    /// the session does not keep yet, in the order of their digests. An undo or redo writes values whose parts were kept
+    /// when they were first written.
     fn parts_to_keep(&self, transaction: &Transaction) -> Vec<String> {
-        let (Some(reader), TransactionKind::Record | TransactionKind::Workspace) = (&self.provenance, transaction.kind)
-        else {
+        if !matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
             return Vec::new();
-        };
-        let mut new = BTreeMap::new();
-        for value in transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref()) {
-            for part in reader.parts(value.provenance.as_bytes()) {
-                let digest = sha256_hex(part.as_bytes());
-                if !self.blocks.contains_key(&digest) {
-                    new.insert(digest, part);
-                }
-            }
         }
+        let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
+        let mut new = self.parts_of(&written.map(|value| value.provenance.as_str()).collect::<Vec<_>>());
+        new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
 
@@ -3980,6 +4107,7 @@ impl<S: Store> CommandLayer<S> {
         }
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
         let step = self.desk.follow(&transaction);
+        self.follow_history(&transaction, &tree);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -4054,6 +4182,7 @@ impl<S: Store> CommandLayer<S> {
         undo.retain(|order| !dropped.contains(order));
         redo.retain(|order| !dropped.contains(order));
         for order in dropped {
+            self.ledger.end(history, order, "overwritten", self.order);
             self.changes.remove(&order);
         }
     }
@@ -6518,6 +6647,9 @@ impl<S: Store> CommandLayer<S> {
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
 /// customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if solving::reserved(name) {
+        return Err(Error::new(code::ARGUMENT_FORM, "only the solving rows write the current target and draft"));
+    }
     if name.starts_with(OVERLAY_PREFIX) {
         let detail = format!("a name under `{OVERLAY_PREFIX}` is reserved; only a confirmed customisation writes it");
         return Err(Error::new(code::ARGUMENT_FORM, detail));
@@ -6541,6 +6673,9 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
+    if solving::reserved(name) {
+        return solving::row(&transaction.row);
+    }
     let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
     match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
         Some((_, row)) => transaction.row == row,
@@ -6551,7 +6686,7 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
-    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX)
+    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name)
 }
 
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of
@@ -6564,8 +6699,12 @@ fn reserved_write(
     stored: &Transaction,
     name: &str,
     value: &RecordValue,
-    records: &BTreeMap<String, WorkspaceRecord>,
+    layer: &CommandLayer<impl Store>,
 ) -> Result<(), String> {
+    if solving::reserved(name) || solving::row(&stored.row) {
+        return layer.replay_solving(stored, name, value);
+    }
+    let records = &layer.records;
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;
     if !grip && !saved {
@@ -6624,6 +6763,20 @@ mod tests {
         layer.register_overlay(TOOL, Kind::Query, &[], overlay).unwrap();
         layer.set_program_capacity(3);
         (layer, Shell::new(Secret::fixed(SECRET), "shell"))
+    }
+
+    #[test]
+    fn every_native_handler_excludes_overlays_even_without_host_services() {
+        let (layer, _) = layer();
+        let mut table = Table::h08().with_drafts();
+        for row in layer.table().rows() {
+            // Customisation handlers are explicitly fallbacks for unserved rows.
+            if customisation::native(row) || layer.native_gates(row) == Ok(None) {
+                continue;
+            }
+            let overlay = Overlay { module: "tools/test".into(), entry: "run".into() };
+            assert!(table.serve_row(&row.id, overlay).is_err(), "native row {} accepted an overlay", row.id);
+        }
     }
 
     /// The tool's row, invoked on `caller`'s channel; the host takes the job.

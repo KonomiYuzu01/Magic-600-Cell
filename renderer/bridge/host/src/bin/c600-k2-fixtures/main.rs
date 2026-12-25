@@ -211,7 +211,7 @@ fn run_fixtures(
             line.push(("missing", Value::Array(missing)));
         } else {
             let folder = out.join(task);
-            let start = start::make(&maker, task, &folder).map_err(named)?;
+            let start = start::make(&maker, &host, task, &folder).map_err(named)?;
             check(&host, &maker, &folder.join(SESSION), &scratch, menu, &start).map_err(named)?;
             line.extend([
                 ("session", Value::String(format!("{task}/{SESSION}"))),

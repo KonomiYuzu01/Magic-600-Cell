@@ -142,7 +142,7 @@ STEP_FIELDS = {"id", "in", "command", "act", "type", "key", "on", "mark", "needs
                "undo", "gives", "to", "expect", "note", "disagrees"}
 ORDINALS = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
 BUFFERS = "these two buffer places"
-M10_LOG_NAMES = frozenset({"log-1.c600log", "log-2.c600log"})
+M10_LOG_NAMES = frozenset({"files/log-1.c600log", "files/log-2.c600log"})
 # The digest of each text that a solver sees (`digests`). Renew one only after you have read the new text for a hint.
 SEEN = {
     "M1": "1809dfe7ddcc09c1395742d579f1411c348129e9a3fa9ad1fdc8658dadc3a670",

@@ -765,6 +765,7 @@ impl Session {
                             self.last_valid.insert(name.clone(), job);
                             self.answers.insert(job, answer);
                             self.results.push_back(ResultRow {
+                                opening: String::new(),
                                 owner: M6H_JOB_RESEARCH,
                                 job,
                                 command: receipt.command.clone(),
@@ -774,6 +775,7 @@ impl Session {
                                 digest: result.digest.clone(),
                                 state,
                                 revision: Some(completion.revision.clone()),
+                                made: Some((completion.revision.session.clone(), completion.revision.epoch)),
                                 value,
                             });
                             self.evict();

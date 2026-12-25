@@ -2233,6 +2233,50 @@ fn job_stop_answers_the_fate_of_its_write() {
     assert_eq!(f.state("r").status, PlayStatus::Finished);
 }
 
+/// K2 P3: the host's list says of a recording what `recording.play` would answer now, by the row's own checks, and neither
+/// reads the recorder again nor writes to it: a play that needs its first step named, and one whose state an earlier play
+/// left at `running`, count as playable, since the solver's press can play both.
+#[test]
+fn a_recording_is_playable_when_the_row_would_play_it_and_the_check_writes_nothing() {
+    let mut f = fixture();
+    let mut other = recording("other", vec![completed_rotate()]);
+    other.identity = json::object([("model_id", text("another"))]);
+    f.put(vec![recording("r", vec![completed_rotate(), completed_rotate()]), other]);
+    let told = |f: &F, name: &str| {
+        let writes = f.recorder.writes();
+        let told = f.layer.playable(name).map_err(|e| e.code);
+        assert_eq!(f.recorder.writes(), writes, "nothing is written");
+        told
+    };
+    for (name, code) in [("other", code::RECORDING_IDENTITY_MISMATCH), ("nope", code::NAMED_OBJECT_INVALID)] {
+        assert_eq!((told(&f, name), code_of(&f.play(name, None))), (Err(code), Some(code)), "{name}");
+    }
+    assert_eq!(told(&f, "r"), Ok(()));
+    assert!(matches!(f.play("r", None).status, Status::Running(_)));
+    let running = Some(code::RECORDING_STATE);
+    assert_eq!((told(&f, "r").err(), code_of(&f.play("r", None))), (running, running), "it runs");
+    f.drive();
+    assert_eq!(f.state("r").status, PlayStatus::Finished);
+    assert_eq!((told(&f, "r"), code_of(&f.play("r", None))), (Ok(()), running), "it plays again from a named step");
+    assert!(matches!(f.play("r", Some(0)).status, Status::Running(_)));
+
+    // The job ends at a write that rolls back: the state stays `running`, and the next play recovers it.
+    f.recorder.inject(rolled_back());
+    f.layer.run_jobs();
+    assert_eq!((f.state("r").status, told(&f, "r")), (PlayStatus::Running, Ok(())));
+    assert_eq!(f.state("r").status, PlayStatus::Running, "the check recovers nothing itself");
+    assert!(matches!(f.play("r", None).status, Status::Running(_)));
+    f.drive();
+
+    // A write whose fate is unknown: the recorder is read again at the next row, and nothing is told before.
+    f.start("s");
+    f.recorder.inject(Fate::Unknown);
+    let stop = f.press(RECORDING_STOP_ROW, json::object([("recording", text("s"))]));
+    assert_eq!((stop.status, told(&f, "r")), (Status::UnknownOutcome, Err(code::COMMIT_FATE)));
+    assert_eq!(f.stop("s").steps, []);
+    assert_eq!(told(&f, "r"), Ok(()));
+}
+
 /// EV4.19's unknown outcome on the recorder (EV4.11, PS1.30): a `recording.stop` whose write's fate is unknown answers
 /// `unknown_outcome` and keeps the capture, and the layer does not assume the write landed. The next row reads the
 /// recorder again: a recording that landed is found by `recording.play`; one that did not stays absent, and a second

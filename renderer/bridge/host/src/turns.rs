@@ -489,6 +489,12 @@ impl Open {
     }
 }
 
+/// Says that the command of `step` was cancelled because its session closed.
+fn closed(step: &mut Step) {
+    step.code = Some("m6h:cancelled.session_closed".to_owned());
+    step.message = Some("its session closed".to_owned());
+}
+
 /// The typed result of `open`'s completed job, which its completion names by digest: a preview's summary, a comparison,
 /// a repair list, a document service's answer or the value a program returned (`reported`).
 fn typed(
@@ -945,18 +951,28 @@ impl Turns {
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
-        let (row, args, answer) =
-            match self.router.key(&mut self.shell, layer, KeyEvent::Down { chord, repeat, text: None }) {
-                Routed::Dispatched(dispatch) => {
-                    (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt))
-                }
-                Routed::Refused { row, error } => (row, Value::Null, Err(error)),
-                _ => {
-                    let moved = self.reconcile(None);
-                    self.sync_mode()?;
-                    return Ok(if moved { Press::Other } else { Press::None });
-                }
-            };
+        // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
+        let (services, mut stale) = (&self.services, None);
+        let mut admits = |binding: &c600_input::Binding| {
+            services.key(&binding.command, &binding.args).map_err(|why| {
+                stale = Some(why.clone());
+                LayerError::new(c600_command::code::REVISION_CHANGED, why)
+            })
+        };
+        let event = KeyEvent::Down { chord, repeat, text: None };
+        let routed = self.router.key_if(&mut self.shell, layer, event, &mut admits);
+        if let Some(why) = stale {
+            return Err(why);
+        }
+        let (row, args, answer) = match routed {
+            Routed::Dispatched(dispatch) => (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)),
+            Routed::Refused { row, error } => (row, Value::Null, Err(error)),
+            _ => {
+                let moved = self.reconcile(None);
+                self.sync_mode()?;
+                return Ok(if moved { Press::Other } else { Press::None });
+            }
+        };
         let twist = row == self.puzzle.twist_row();
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
         let input = Some(KeyInput { chord: text.to_owned(), repeat, ticket });
@@ -993,10 +1009,13 @@ impl Turns {
                 Ok(receipt) if goes_on(&receipt) => {
                     let Receipt { command, request, job, .. } = receipt;
                     let state = at.revision.digest.clone();
+                    self.services.admit(&row, &args);
                     self.open.push(Open { source, input, command, request, row, args, job, state });
                 }
                 answer => {
+                    let document = self.services.concerned(layer, &row, &args, &answer);
                     let mut step = Step::of(source, row, args, &answer, at, after.clone());
+                    step.document = document;
                     step.input = input;
                     step.rollback = step.command.as_deref().and_then(|command| rollback(layer, command));
                     steps.push(step);
@@ -1011,10 +1030,14 @@ impl Turns {
                 let Receipt { command, request, job, .. } = receipt;
                 let (source, state) = (Source::Playback, child.before.revision.digest.clone());
                 let (row, args) = (child.row, child.args);
+                self.services.admit(&row, &args);
                 self.open.push(Open { source, input: None, command, request, row, args, job, state });
             } else {
                 at = child.after.clone();
-                steps.push(Step::of(Source::Playback, child.row, child.args, &Ok(receipt), child.before, child.after));
+                let answer = Ok(receipt);
+                let document = self.services.concerned(layer, &child.row, &child.args, &answer);
+                let step = Step::of(Source::Playback, child.row, child.args, &answer, child.before, child.after);
+                steps.push(Step { document, ..step });
             }
         }
         for open in std::mem::take(&mut self.open) {
@@ -1054,8 +1077,12 @@ impl Turns {
         moved(&start.revision, &now.revision)
     }
 
-    /// Keeps the steps from now on for the host, which takes them with [`Turns::take_steps`].
+    /// The host has this session from now on: its services are whole ([`services::accept`]), and its steps are kept for the
+    /// host, which takes them with [`Turns::take_steps`].
     pub(crate) fn follow(&mut self) {
+        if let Some(layer) = self.layer.as_mut() {
+            services::accept(&mut self.services, layer);
+        }
         self.steps.get_or_insert_default();
     }
 
@@ -1084,10 +1111,22 @@ impl Turns {
             .collect()
     }
 
-    /// The session is about to close: the last steps, with every command whose job is still live cancelled.
+    /// The session is about to close: the last steps, with every command whose job is still live cancelled. A document
+    /// job ends as its worker says (`CommandLayer::end_document_jobs`): one that wrote its file has its own answer.
     pub(crate) fn end(&mut self) -> Vec<Step> {
         self.reconcile(None);
         let mut steps = self.take_steps();
+        if let Some(layer) = self.layer.as_mut() {
+            layer.end_document_jobs();
+        }
+        self.services.end();
+        self.reconcile(None);
+        for mut step in self.take_steps() {
+            if step.status == Some("cancelled") {
+                closed(&mut step);
+            }
+            steps.push(step);
+        }
         for open in std::mem::take(&mut self.open) {
             let receipt = Receipt {
                 command: open.command.clone(),
@@ -1096,8 +1135,7 @@ impl Turns {
                 status: Status::Cancelled(c600_command::CancelReason::ByUser),
             };
             let mut step = open.step(receipt, None, self.at.clone(), self.at.clone());
-            step.code = Some("m6h:cancelled.session_closed".to_owned());
-            step.message = Some("its session closed".to_owned());
+            closed(&mut step);
             steps.push(step);
         }
         steps
@@ -1531,12 +1569,17 @@ impl Turns {
     /// ([`Turns::run_jobs`]). A language row answers `running` with its program job, which the host takes
     /// ([`Turns::take_job`]).
     pub fn invoke(&mut self, row: &str, args: Value) -> Result<Receipt, String> {
+        self.send(row, args)?.map_err(|error| format!("{}: {}", error.code, error.detail))
+    }
+
+    /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
+    pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let answer = self.shell.invoke(layer, row, args.clone());
         let row = row.to_owned();
         self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone() }));
         self.sync_mode()?;
-        answer.map_err(|error| format!("{}: {}", error.code, error.detail))
+        Ok(answer)
     }
 
     /// The fixture, a read-only preview and its explicit commit all use the same absolute menu arguments.
@@ -1597,6 +1640,11 @@ impl Turns {
         self.sync_mode()
     }
 
+    /// The session's services, for the exports of [`services`].
+    pub(crate) fn services(&mut self) -> &mut Services {
+        &mut self.services
+    }
+
     /// The pending preview while it is fresh, built and not yet ended (`ready` or `presented`) at the layer's state
     /// revision: what the host's view shows.
     pub fn pending(&self) -> Option<Pending> {
@@ -1641,6 +1689,7 @@ impl Turns {
     /// and each press that changed the head adds one. The answer is the run row's `correctness_detail` object.
     pub fn close(&mut self, shown: Option<Shown>) -> Value {
         let live = self.layer.take().map(|layer| head_digest(&layer));
+        self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
         let replayed = match (strict, self.puzzle) {

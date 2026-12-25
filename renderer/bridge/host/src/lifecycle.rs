@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use c600_command::{CommandLayer, Fate, History, Profile, Receipt, Revision, Secret, Shell, Status, Table};
+use c600_command::{CommandLayer, Error, Fate, History, Profile, Receipt, Revision, Secret, Shell, Status, Table};
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
@@ -528,6 +528,11 @@ fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Fail
     checked(answer.map_err(fail)?)
 }
 
+/// [`Services::drafts`](crate::services::Services::drafts) of the open session, for the answer of the row that opened it.
+fn drafts(shell: &mut ShellHost) -> Value {
+    shell.turns.as_mut().map_or(Value::Null, |turns| turns.services().drafts())
+}
+
 fn install(shell: &mut ShellHost, row: &str, ready: Ready) -> Receipt {
     if shell.turns.is_some() {
         shell.finish_retirement();
@@ -904,8 +909,22 @@ pub(super) struct Switch {
     outcome: Arc<Mutex<Option<Fate>>>,
 }
 
+/// How the open session's unsaved documents are named to the solver, if it has any: they go with it (K2 P3).
+fn unsaved(shell: &mut ShellHost) -> Option<String> {
+    let count = shell.turns.as_mut().map_or(0, |turns| turns.services().unsaved());
+    (count > 0).then(|| format!("this session has unsaved documents ({count}): save or close them first"))
+}
+
+/// Refuses to end the open session, by its close or for another one, over its unsaved documents.
+pub(super) fn nothing_unsaved(shell: &mut ShellHost) -> Result<(), Failure> {
+    unsaved(shell).map_or(Ok(()), |why| Err(fail(format!("KN5:input.confirmation_required: {why}"))))
+}
+
 fn arm(shell: &mut ShellHost, target: u64) -> Result<Switch, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no durable solve is open"))?;
+    if place.has_previous {
+        nothing_unsaved(shell)?;
+    }
     let ready = place.has_previous.then(|| previous(shell, &place)).transpose()?;
     let epoch = ready.as_ref().and_then(|r| r.pending.epoch_frame()).unwrap_or_default();
     let opening = ready.as_ref().map(|r| (r.pending.clone(), r.turns.position().revision.epoch));
@@ -989,18 +1008,27 @@ fn notice(mut answer: Value, folder: &Path) -> String {
 
 fn notice_error(shell: &mut ShellHost, recovery: Option<&Path>, error: Failure) -> Failure {
     let Some(folder) = recovery else { return error };
-    shell.answer = notice(json::object([("error", text(&error.1))]), folder);
+    let answer = json::object([("error", text(&error.1)), ("opening", text(&shell.opening))]);
+    shell.answer = notice(answer, folder);
     (error.0, format!("{}; an unfinished step was dropped, recovery folder {}", error.1, folder.display()))
 }
 
 /// The error of an action after its copy was made: it names the copy.
 fn kept(shell: &mut ShellHost, copy: &Path, error: Failure) -> Failure {
     let folder = copy.to_string_lossy();
-    shell.answer = json::object([("error", text(&error.1)), ("recovery_folder", text(&folder))]).canonical();
+    let opening = text(&shell.opening);
+    let answer = [("error", text(&error.1)), ("opening", opening), ("recovery_folder", text(&folder))];
+    shell.answer = json::object(answer).canonical();
     (error.0, format!("{}; recovery folder {folder}", error.1))
 }
 
 fn answer(shell: &mut ShellHost, mut value: Value, outcome: Option<RouteOutcome>) {
+    if let Value::Object(fields) = &mut value {
+        fields.insert("opening".into(), text(&shell.opening));
+        if let Some(Value::Object(receipt)) = fields.get_mut("receipt") {
+            receipt.insert("opening".into(), text(&shell.opening));
+        }
+    }
     let Some(outcome) = outcome else {
         shell.answer = value.canonical();
         return;
@@ -1025,7 +1053,11 @@ fn answer(shell: &mut ShellHost, mut value: Value, outcome: Option<RouteOutcome>
 
 pub(super) fn route(shell: &mut ShellHost, row: &str, args: &Value) -> Result<(), Failure> {
     let outcome = route_with_outcome(shell, row, args)?;
-    answer(shell, outcome.receipt.to_json(), Some(outcome));
+    let mut value = outcome.receipt.to_json();
+    if let Value::Object(fields) = &mut value {
+        fields.insert("drafts".into(), drafts(shell));
+    }
+    answer(shell, value, Some(outcome));
     Ok(())
 }
 
@@ -1047,6 +1079,9 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         && args.get("confirm") != Some(&Value::Bool(true))
     {
         return Err(fail("KN5:input.confirmation_required: confirm the session action"));
+    }
+    if matches!(row, "session.new" | "session.resume" | "session.practice") {
+        nothing_unsaved(shell)?;
     }
     if shell.lifecycle.suspended.is_some() {
         match row {
@@ -1079,9 +1114,8 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         shell.reconcile();
         let receipt = answer.map_err(|error| kept(shell, &recovery, error))?;
         if matches!(receipt.status, Status::UnknownOutcome) {
-            shell.answer =
-                json::object([("receipt", receipt.to_json()), ("recovery_folder", text(&recovery.to_string_lossy()))])
-                    .canonical();
+            let folder = text(&recovery.to_string_lossy());
+            self::answer(shell, json::object([("receipt", receipt.to_json()), ("recovery_folder", folder)]), None);
             return Err(fail(format!("reset has unknown_outcome, recovery folder {}", recovery.display())));
         }
         let receipt = checked(receipt).map_err(|error| kept(shell, &recovery, error))?;
@@ -1120,6 +1154,7 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
 }
 
 fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure> {
+    let drafts = drafts(shell);
     let Some(place) = &shell.lifecycle.active else {
         return Ok(json::object([
             ("session", Value::Null),
@@ -1172,31 +1207,40 @@ fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure
         ("practice", practice),
         ("inventory", inventory.clone()),
         ("conflicts", Value::Array(conflicts)),
+        ("drafts", drafts),
     ]))
 }
 
-fn is_recovery_reason(reason: &str) -> bool {
-    [
-        c600_command::code::READ_ONLY_RECOVERY,
-        c600_command::code::COMMIT_FATE,
-        c600_command::code::UNADMITTED_JOURNAL_ACTION,
-        c600_command::code::STATE_HASH_MISMATCH,
-        c600_session::code::DISK_FULL,
-        c600_session::code::PERSISTENCE_FORMAT,
-    ]
-    .iter()
-    .any(|code| reason.contains(code))
+/// What a failed exit comes to: the failure that keeps the session open, or why the session goes without its log, which its
+/// journal does not need. It stays with an unsaved document, whatever the exit says, and while another command is under way;
+/// otherwise the solver can always leave. The exit's code decides and never its message, which can hold any text, such as a
+/// file's name (K2 P3).
+fn failed_exit(error: &Error, unsaved: Option<String>) -> Result<String, Failure> {
+    use c600_command::code::{COMMIT_IN_FLIGHT, CONFIRMATION_REQUIRED, LANE_FULL};
+    let reason = format!("{}: {}", error.code, error.detail);
+    match unsaved {
+        // The exit names them itself.
+        Some(_) if error.code == CONFIRMATION_REQUIRED => Err(fail(reason)),
+        Some(why) => Err(fail(format!("{reason}; {why}"))),
+        None if [COMMIT_IN_FLIGHT, LANE_FULL].contains(&error.code) => Err(fail(reason)),
+        None => Ok(reason),
+    }
 }
 
 /// Product close compares the live head and both histories with a second replay
-/// under the still-held lock. A session in read-only recovery is still released
-/// and reports `pass: false, whole: false`.
+/// under the still-held lock. A session whose exit failed is still released and reports
+/// `pass: false, whole: false` and the reason, but never with unsaved documents
+/// ([`failed_exit`]). `log` is what the exit says about the session's log
+/// ([`crate::services`]), or null when it failed.
 pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no solve is open"))?;
     let expected = shell.turns()?.position().clone();
     let digest = text(&expected.revision.digest);
-    if let Err((_, reason)) = invoke(shell, "app.exit", json::object([])) {
-        if is_recovery_reason(&reason) {
+    let sent = shell.turns()?.send("app.exit", json::object([]));
+    shell.reconcile();
+    let receipt = match sent.map_err(fail)? {
+        Ok(Receipt { status: Status::Failed(error) | Status::Refused(error), .. }) | Err(error) => {
+            let reason = failed_exit(&error, unsaved(shell))?;
             shell.finish_retirement();
             let _ = shell.sync_preview();
             closing(&mut shell.lifecycle).map_err(fail)?;
@@ -1206,13 +1250,15 @@ pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
                 ("pass", Value::Bool(false)),
                 ("whole", Value::Bool(false)),
                 ("reason", text(&reason)),
+                ("log", Value::Null),
                 ("live", digest),
                 ("reopened", Value::Null),
                 ("replayed", Value::Null),
             ]));
         }
-        return Err(fail(reason));
-    }
+        Ok(receipt) => checked(receipt)?,
+    };
+    let log = shell.results.document(&receipt.command).cloned().unwrap_or(Value::Null);
     admission::solve(&place.folder).map_err(store_error)?;
     let replay = prepare(shell, &place.folder, &place.menu, place.disk, false)?;
     let mut actual = replay.turns.position().clone();
@@ -1228,6 +1274,7 @@ pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
         ("form", text("journal")),
         ("pass", Value::Bool(true)),
         ("whole", Value::Bool(true)),
+        ("log", log),
         ("live", digest.clone()),
         ("reopened", digest.clone()),
         ("replayed", digest),
@@ -1273,7 +1320,7 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
                 let folder = field(&value, "inspect")
                     .filter(|_| object.len() == 1)
                     .ok_or_else(|| invalid("expected only a session folder to inspect"))?;
-                shell.answer = inspect(Path::new(folder))?.canonical();
+                answer(shell, inspect(Path::new(folder))?, None);
                 return Ok(());
             }
             if object.keys().any(|k| !matches!(k.as_str(), "row" | "args" | "files")) {
@@ -1346,5 +1393,31 @@ pub unsafe extern "C" fn m6h_session_inventory(handle: *mut ShellHost, request: 
             shell.answer = report(shell, None)?.canonical();
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c600_command::code::{COMMIT_IN_FLIGHT, CONFIRMATION_REQUIRED, NOT_GRANTED};
+    use c600_session::code::DISK_FULL;
+
+    /// K2 P3, R2-03 and R2-07: a failed exit is told by its code. Its words can hold any other one, here as a file's name.
+    #[test]
+    fn a_failed_exit_is_told_by_its_code_and_never_by_its_words() {
+        let end = |code: &'static str, words: &str, unsaved: bool| {
+            let error = Error::new(code, format!("`docs/{words}.c600log` could not be written"));
+            failed_exit(&error, unsaved.then(|| "unsaved (1)".to_owned())).map_err(|(_, reason)| reason)
+        };
+        let named = |code: &str, words: &str| format!("{code}: `docs/{words}.c600log` could not be written");
+        // An unsaved document keeps the session open, whatever failed and however the file is called.
+        for (code, words) in [(DISK_FULL, CONFIRMATION_REQUIRED), (NOT_GRANTED, DISK_FULL), (DISK_FULL, "a")] {
+            let reason = named(code, words) + "; unsaved (1)";
+            assert_eq!(end(code, words, true), Err(reason), "{code} `{words}`");
+        }
+        assert_eq!(end(CONFIRMATION_REQUIRED, "a", true), Err(named(CONFIRMATION_REQUIRED, "a")), "it says so itself");
+        // Without one the solver can leave, but not while another command is under way.
+        assert_eq!(end(NOT_GRANTED, "a", false), Ok(named(NOT_GRANTED, "a")));
+        assert_eq!(end(COMMIT_IN_FLIGHT, DISK_FULL, false), Err(named(COMMIT_IN_FLIGHT, DISK_FULL)));
     }
 }
