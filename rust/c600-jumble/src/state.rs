@@ -16,7 +16,6 @@
 //! have equal tables, and the digest covers the exact pose of every moved piece.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
@@ -42,24 +41,25 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-/// A flag from outside that ends a read of a state at its next check between two items (K2 P7-03). A read looks at it
-/// often enough to end within a few milliseconds; [`Cancel::NEVER`] has none and lets the read run to its end.
-#[derive(Clone, Copy, Debug)]
-pub struct Cancel<'a>(pub Option<&'a AtomicBool>);
+/// The question whether to stop, which a read of a state asks between two of its items (K2 P7-03): often enough to end
+/// within a few milliseconds of a yes, after which it asks nothing more and does nothing more. [`Cancel::NEVER`] has no
+/// question and lets the read run to its end.
+#[derive(Clone, Copy)]
+pub struct Cancel<'a>(pub Option<&'a dyn Fn() -> bool>);
 
 impl Cancel<'_> {
     pub const NEVER: Cancel<'static> = Cancel(None);
 
-    /// [`Halt::Cancelled`] once the flag is set.
+    /// [`Halt::Cancelled`] when the read is to stop.
     pub fn check(self) -> Result<(), Halt> {
         match self.0 {
-            Some(flag) if flag.load(Ordering::Relaxed) => Err(Halt::Cancelled),
+            Some(stopped) if stopped() => Err(Halt::Cancelled),
             _ => Ok(()),
         }
     }
 }
 
-/// Why a read of a state has no answer: its [`Cancel`] flag was set, or the engine failed.
+/// Why a read of a state has no answer: it was to stop ([`Cancel`]), or the engine failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Halt {
     Cancelled,
@@ -84,7 +84,7 @@ impl From<EngineError> for Halt {
     }
 }
 
-/// The words of a read that was given no flag, so that it can only fail.
+/// The words of a read that was given no question, so that it can only fail.
 impl From<Halt> for String {
     fn from(halt: Halt) -> String {
         match halt {

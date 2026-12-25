@@ -672,7 +672,6 @@ impl ShellHost {
             local: self.local_open,
             charts: self.charts.clone(),
         };
-        self.observation.handed(revision, head);
         let built = deferred::build(&self.geometry, job)?;
         self.install(built)
     }
@@ -771,7 +770,6 @@ impl ShellHost {
     /// Without a worker (its thread did not start or has ended) the head is built and installed here.
     fn defer(&mut self, head: Head) -> u64 {
         let revision = self.assigned + 1;
-        self.observation.handed(revision, &head);
         let job = deferred::Job {
             revision,
             head,
@@ -935,7 +933,7 @@ impl ShellHost {
             self.host.cancel(CommandId(run.ticket));
             self.settle_views();
         }
-        self.observe();
+        self.observe(false);
     }
 
     /// The handle's customisation overlay and kernel check, read only.
@@ -1163,7 +1161,7 @@ impl ShellHost {
     /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session and
     /// the observation of the jumbled solve.
     fn poll(&mut self) -> Result<(), Failure> {
-        self.observe();
+        self.observe(false);
         self.collect_views();
         self.host.pump();
         self.settle_views();
@@ -3173,7 +3171,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             let record = turns.close(shown);
             shell.apply(steps);
             shell.opening = services::fresh_opening();
-            shell.observe();
+            shell.observe(false);
             let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
             shell.check = record.canonical();
             out_pass.write(u32::from(pass));

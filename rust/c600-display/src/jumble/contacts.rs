@@ -57,7 +57,7 @@ struct Face {
 
 /// The relative tolerance: two faces touch only when every separating-axis overlap exceeds it times their size.
 pub const TOLERANCE: f64 = 1e-7;
-/// The seam faces placed between two looks at the [`Cancel`] flag.
+/// The seam faces placed between two questions of the [`Cancel`].
 const CHECKED: usize = 256;
 
 fn float4(m: &Mat4) -> Result<F4, String> {

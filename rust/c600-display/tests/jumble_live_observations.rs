@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -398,34 +399,59 @@ fn visible_start(name: &str) -> State {
     replay_letters(entry.get("word").unwrap())
 }
 
-/// P7-03: a set flag ends every read without an answer, whether it was set before the read or while it runs, and the
-/// next read of the same state is whole.
+/// What `read` answers when it is told to stop from its question number `at` on, and how many questions it asked.
+fn stopped_at<T>(at: u64, read: impl FnOnce(Cancel) -> T) -> (T, u64) {
+    let asked = Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() >= at
+    };
+    let answer = read(Cancel(Some(&stop)));
+    (answer, asked.get())
+}
+
+/// P7-03: a read that is told to stop, at whichever of its questions, does nothing more: it asks nothing further and has
+/// no answer. The live read asks as often as its parts do, so none of them runs unasked, and the caps' read asks at
+/// least once for each cap. The next read of the same state is whole.
 #[test]
-fn p7_03_a_set_flag_ends_every_read_and_leaves_the_next_one_whole() {
+fn p7_03_a_read_told_to_stop_does_nothing_more_and_leaves_the_next_one_whole() {
     let e = &fixture().engine;
-    let mut state = replay_records(8);
+    let state = replay_records(8);
     let whole = obs::live_observation(e, &mut state.clone(), Some(56), &WHOLE, None).unwrap();
-    let flag = AtomicBool::new(true);
-    let set = Cancel(Some(&flag));
-    let facts = observe::seam_facts_until(e, &mut state, Scope::All, &WHOLE, Rows::None, None, set);
-    assert_eq!(facts, Err(Halt::Cancelled));
-    assert_eq!(cuts::rim_summary_until(e, &mut state, None, None, set), Err(Halt::Cancelled));
-    assert_eq!(contacts::contact_graph_until(e, &state, set).err(), Some(Halt::Cancelled));
-    assert_eq!(state.classify_until(e, 56, false, true, None, set).err(), Some(Halt::Cancelled));
+    // Each read says whether it was cancelled.
+    let cap =
+        |cancel: Cancel| state.clone().classify_until(e, 56, false, false, None, cancel).err() == Some(Halt::Cancelled);
+    let seams = |cancel: Cancel| {
+        observe::seam_facts_until(e, &mut state.clone(), Scope::All, &WHOLE, Rows::None, None, cancel)
+            == Err(Halt::Cancelled)
+    };
+    let rims =
+        |cancel: Cancel| cuts::rim_summary_until(e, &mut state.clone(), None, None, cancel) == Err(Halt::Cancelled);
+    let touching = |cancel: Cancel| contacts::contact_graph_until(e, &state, cancel).err() == Some(Halt::Cancelled);
     let cancelled = Missing::Incomplete { row: "J07", status: "cancelled".to_owned() };
-    assert_eq!(obs::live_observation_until(e, &mut state, None, &WHOLE, None, set).err(), Some(cancelled.clone()));
-    // Set while the read runs: the read is much longer than the wait, so it ends early.
-    flag.store(false, Ordering::Relaxed);
-    let halted = std::thread::scope(|scope| {
-        let read = scope.spawn(|| obs::live_observation_until(e, &mut state.clone(), None, &WHOLE, None, set).err());
-        std::thread::sleep(Duration::from_millis(20));
-        flag.store(true, Ordering::Relaxed);
-        read.join().unwrap()
+    let live = |cancel: Cancel| {
+        obs::live_observation_until(e, &mut state.clone(), None, &WHOLE, None, cancel).err() == Some(cancelled.clone())
+    };
+    let reads: [(&str, &dyn Fn(Cancel) -> bool); 5] = [
+        ("a cap", &cap),
+        ("the seams", &seams),
+        ("the rims", &rims),
+        ("the contacts", &touching),
+        ("the whole", &live),
+    ];
+    let questions = reads.map(|(name, read)| {
+        let (cancelled, asked) = stopped_at(u64::MAX, read);
+        assert!(!cancelled && asked > 0, "{name}: {asked}");
+        for at in (0..6).map(|part| 1 + (asked - 1) * part / 5) {
+            assert_eq!(stopped_at(at, read), (true, at), "{name}, told to stop at question {at} of {asked}");
+        }
+        asked
     });
-    assert_eq!(halted, Some(cancelled));
-    flag.store(false, Ordering::Relaxed);
-    let again = obs::live_observation_until(e, &mut state, Some(56), &WHOLE, None, set).unwrap();
-    assert_eq!(again.canonical_bytes(), whole.canonical_bytes());
+    let [_, seams, rims, touching, live] = questions;
+    assert_eq!(live, seams + rims + touching);
+    assert!(rims >= POLES as u64, "{rims}");
+    let again = obs::live_observation_until(e, &mut state.clone(), Some(56), &WHOLE, None, Cancel(Some(&|| false)));
+    assert_eq!(again.unwrap().canonical_bytes(), whole.canonical_bytes());
 }
 
 /// P7-03: naming a cap on an observation is the reading that a read of the state with that cap named gives, and the
@@ -462,9 +488,11 @@ fn p7_03_measure_how_soon_a_cancelled_read_ends() {
         flag.store(false, Ordering::Relaxed);
         std::thread::scope(|scope| {
             let mut state = deep.clone();
-            let (flag, cancel) = (&flag, Cancel(Some(&flag)));
+            let flag = &flag;
             let read = scope.spawn(move || {
-                let halted = obs::live_observation_until(e, &mut state, None, &WHOLE, None, cancel).is_err();
+                let stop = || flag.load(Ordering::Relaxed);
+                let halted =
+                    obs::live_observation_until(e, &mut state, None, &WHOLE, None, Cancel(Some(&stop))).is_err();
                 (halted, Instant::now())
             });
             std::thread::sleep(wait);

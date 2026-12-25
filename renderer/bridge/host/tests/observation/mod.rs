@@ -2,7 +2,7 @@
 //! published and when not, and its numbers against the kernel's own reads.
 
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Mutex, OnceLock};
 
 use c600_display::jumble::contacts::contact_graph;
@@ -11,7 +11,7 @@ use c600_jumble::observe::{self, Batch, Rows, Scope};
 use c600_jumble::state::State;
 use c600_jumble::Context as Exact;
 use c600_kernel::Kernel;
-use c600_shell_host::observation::{m6h_observation, m6h_observation_poses, Before};
+use c600_shell_host::observation::{m6h_observation, m6h_observation_poses, Probe};
 use c600_shell_host::turns::Head;
 
 use super::*;
@@ -26,9 +26,9 @@ fn model() -> &'static (Arc<Kernel>, Arc<Exact>) {
     })
 }
 
-/// What `make` makes of `folder` under the kernel check of `run`'s own handle.
-fn opened(run: &Run, folder: &Path, make: impl FnOnce(Opening) -> Result<Turns, String>) -> Turns {
-    let (kernel, exact) = model();
+/// What `make` makes of `folder` with the exact model `exact`, under the kernel check of `run`'s own handle.
+fn opened(run: &Run, exact: &Arc<Exact>, folder: &Path, make: impl FnOnce(Opening) -> Result<Turns, String>) -> Turns {
+    let kernel = &model().0;
     let gate = host(run).gate().expect("the kernel check");
     let menu = menu();
     make(Opening {
@@ -45,7 +45,7 @@ fn opened(run: &Run, folder: &Path, make: impl FnOnce(Opening) -> Result<Turns, 
 
 /// A new jumble-on session in `folder`.
 fn created(run: &Run, folder: &str) -> Turns {
-    opened(run, Path::new(folder), |opening| Turns::create(opening, Puzzle::JumbleOn))
+    opened(run, &model().1, Path::new(folder), |opening| Turns::create(opening, Puzzle::JumbleOn))
 }
 
 /// A new jumble-on session in `folder`, after the first `turns` turns of the visible start EJ4.
@@ -64,7 +64,7 @@ fn jumbled(run: &Run, folder: &str, turns: usize) -> Turns {
 
 /// The session that `folder` holds, opened again.
 fn resumed(run: &Run, folder: &Path) -> Turns {
-    opened(run, folder, Turns::resume)
+    opened(run, &model().1, folder, Turns::resume)
 }
 
 fn poses(turns: &mut Turns) -> State {
@@ -83,31 +83,48 @@ fn made(task: &str) -> PathBuf {
     out.join(task).join("session")
 }
 
-/// What the worker's thread was given to read, and the hold that keeps it from reading.
+/// What the worker's thread was given to read, and the hold that stops it at one look.
 #[derive(Default)]
 struct Worker {
-    started: Mutex<Vec<String>>,
+    /// The digest of each state, with the number of the read's last look at its flag.
+    reads: Mutex<Vec<(String, u64)>>,
     held: AtomicBool,
+    /// The look at which a read is held: 0 is before it begins.
+    at: AtomicU64,
 }
 
 impl Worker {
+    fn reads(&self) -> Vec<(String, u64)> {
+        self.reads.lock().expect("the list").clone()
+    }
+
     fn started(&self) -> Vec<String> {
-        self.started.lock().expect("the list").clone()
+        self.reads().into_iter().map(|(digest, _)| digest).collect()
     }
 
     fn hold(&self, held: bool) {
         self.held.store(held, Ordering::SeqCst);
     }
 
-    /// Pumps until the worker began its read number `count`.
+    /// Asks and pumps, as the window does, until the worker began its read number `count`.
     #[track_caller]
     fn begins(&self, run: &Run, count: usize) {
         let began = || {
             run.settle();
-            self.started().len() >= count
+            ask(run, M6H_NONE, 0);
+            self.reads().len() >= count
         };
         wait(began, "the read begins");
-        assert_eq!(self.started().len(), count);
+        assert_eq!(self.reads().len(), count);
+    }
+
+    /// [`Worker::begins`], and holds that read at its look number `look`.
+    #[track_caller]
+    fn holds_at(&self, run: &Run, count: usize, look: u64) {
+        self.at.store(look, Ordering::SeqCst);
+        self.hold(true);
+        self.begins(run, count);
+        wait(|| self.reads()[count - 1].1 == look, "the read is at its look");
     }
 }
 
@@ -120,26 +137,31 @@ fn wait(mut done: impl FnMut() -> bool, what: &str) {
     }
 }
 
-/// Has `run`'s worker report to the answer before each read and wait while it is held. The second value is the hook
-/// itself, of which each running thread holds one more.
-fn watch(run: &Run, held: bool) -> (Arc<Worker>, Before) {
+/// Has `run`'s worker report to the answer at each look and wait before a read while it is held. The second value is the
+/// probe itself, of which each running thread holds one more.
+fn watch(run: &Run, held: bool) -> (Arc<Worker>, Probe) {
     let worker = Arc::new(Worker { held: AtomicBool::new(held), ..Worker::default() });
     let on = worker.clone();
-    let before: Before = Arc::new(move |digest| {
-        on.started.lock().expect("the list").push(digest.to_owned());
+    let probe: Probe = Arc::new(move |digest, look, _| {
+        let mut reads = on.reads.lock().expect("the list");
+        match look {
+            0 => reads.push((digest.to_owned(), 0)),
+            look => reads.last_mut().expect("a read").1 = look,
+        }
+        drop(reads);
         // Not for ever: the handle's end waits for this thread, that of a failing test too.
         let end = Instant::now() + Duration::from_secs(20);
-        while on.held.load(Ordering::SeqCst) && Instant::now() < end {
+        while look == on.at.load(Ordering::SeqCst) && on.held.load(Ordering::SeqCst) && Instant::now() < end {
             thread::sleep(Duration::from_millis(1));
         }
         Ok(())
     });
-    hook(run, before.clone());
-    (worker, before)
+    hook(run, probe.clone());
+    (worker, probe)
 }
 
-fn hook(run: &Run, before: Before) {
-    host(run).observation.before = Some(before);
+fn hook(run: &Run, probe: Probe) {
+    host(run).observation.probe = Some(probe);
 }
 
 #[allow(clippy::mut_from_ref)]
@@ -169,7 +191,7 @@ fn ask(run: &Run, cap: u32, known: u64) -> u64 {
     counter
 }
 
-/// The present answer. Whenever it holds numbers, they are those of the state its key names.
+/// The present answer. Whenever it holds numbers, they are those of the state its key names, which the display shows.
 fn observation(run: &Run, cap: u32) -> Value {
     let counter = ask(run, cap, 0);
     let answer = run.answer();
@@ -183,6 +205,7 @@ fn observation(run: &Run, cap: u32) -> Value {
         assert_eq!(field(&seen, "state_digest"), field(&answer, "key/digest"), "numbers of another state");
         assert_eq!(field(&seen, "identity/menu_id"), field(&answer, "key/menu"));
         assert_eq!(field(&seen, "named_cap"), field(&answer, "key/cap"));
+        assert_eq!(field(&answer, "revision"), int(*run.adopted().last().expect("a head") as i64), "the shown head's");
     }
     answer
 }
@@ -210,6 +233,29 @@ fn undo(run: &Run) {
     run.settle();
 }
 
+/// Posts a key that does nothing: its batch has the session until the keys are polled ([`landed`]).
+fn post(run: &Run) {
+    let (chord, mut ticket) = ("F13", 0);
+    // SAFETY: a live handle, readable bytes and a writable ticket.
+    run.ok(unsafe { m6h_key_post(run.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
+}
+
+/// Polls until the posted key is answered.
+fn landed(run: &Run) {
+    let mut answer = M6hKeyAnswer::default();
+    let answered = || {
+        // SAFETY: a live handle and a writable answer.
+        run.ok(unsafe { m6h_key_poll(run.host, &mut answer) });
+        answer.ticket != 0
+    };
+    wait(answered, "the key is answered");
+}
+
+/// The engine revision that shows the present head.
+fn shown_at(run: &Run) -> Value {
+    field(&run.receipt(), "display/engine_revision")
+}
+
 fn head(run: &Run) -> String {
     field(&run.receipt(), "after/digest").as_str().expect("a digest").to_owned()
 }
@@ -233,8 +279,125 @@ fn heads_in_a_row_leave_one_observation_and_never_the_numbers_of_an_earlier_one(
     worker.hold(false);
     let answer = settled(&run, M6H_NONE);
     assert_eq!((state(&answer), field(&answer, "key/digest")), ("complete".to_owned(), string(&head(&run))));
-    assert_eq!(field(&answer, "revision"), int(run.adopted()[run.adopted().len() - 1] as i64));
     assert_eq!(worker.started(), [first, head(&run)]);
+}
+
+/// Without a question no head is read: no thread starts and no state is kept, whatever the number of heads. A question
+/// starts the read of the present head alone, and while it runs no other state is kept beside its own.
+#[test]
+fn only_a_question_starts_a_read_and_holds_a_state() {
+    let run = Run::empty("observed-unasked");
+    let (worker, probe) = watch(&run, true);
+    // A state is held with its exact model, so the holders of a model of this test's own count the states.
+    let exact = load_exact(&checkout().join("assets")).expect("the exact model");
+    let session = opened(&run, &exact, Path::new(&run.folder), |opening| Turns::create(opening, Puzzle::JumbleOn));
+    let holders = Arc::strong_count(&exact);
+    let assert_held = |threads: usize| {
+        assert_eq!(Arc::strong_count(&probe), 2 + threads, "this test's, the host's and the threads'");
+        // The rows of the next turns are read ahead on a thread of their own, which ends.
+        wait(|| Arc::strong_count(&exact) == holders + threads, "no state is held but the threads'");
+    };
+    begin(&run, session, Path::new(&run.folder));
+    assert_held(0);
+    for turn in 0..4 {
+        assert_eq!(run.press(JUMBLE_KEYS[turn % 3]).0, M6H_PRESS_COMMITTED);
+        run.settle();
+        assert_held(0);
+    }
+    let asked = head(&run);
+    assert_eq!(state(&observation(&run, M6H_NONE)), "pending");
+    worker.begins(&run, 1);
+    assert_eq!(worker.started(), [asked]);
+    assert_held(1);
+    for turn in 0..4 {
+        assert_eq!(run.press(JUMBLE_KEYS[turn % 3]).0, M6H_PRESS_COMMITTED);
+        assert_eq!(state(&observation(&run, M6H_NONE)), "pending");
+        run.settle();
+        assert_eq!(state(&observation(&run, M6H_NONE)), "pending");
+        assert_held(1);
+    }
+    worker.hold(false);
+}
+
+/// The window's own way to open a solve gives its answer as a started session does.
+#[test]
+fn a_solve_that_the_window_opened_is_observed() {
+    let run = Run::open("observed-opened", M6H_PUZZLE_JUMBLE_ON);
+    let answer = settled(&run, M6H_NONE);
+    assert_eq!((state(&answer), field(&answer, "key/digest")), ("complete".to_owned(), string(&head(&run))));
+    assert_eq!(field(&answer, "revision"), shown_at(&run));
+}
+
+/// Every field of an answer is of one head, the open solve's present one: until the display has adopted it, it is
+/// pending, also when its numbers are kept from before.
+#[test]
+fn an_answer_is_never_of_two_heads() {
+    let (run, worker) = begun("observed-one-head", false);
+    let on = settled(&run, M6H_NONE);
+    run.invoke("session.undo", step_back(&run.receipt(), "undo"));
+    let off = observation(&run, M6H_NONE);
+    assert_eq!((state(&off), field(&off, "revision")), ("off".to_owned(), shown_at(&run)));
+    run.settle();
+    assert_eq!(state(&observation(&run, M6H_NONE)), "off");
+    run.invoke("session.redo", step_back(&run.receipt(), "redo"));
+    let again = observation(&run, M6H_NONE);
+    assert_eq!((state(&again), field(&again, "key")), ("pending".to_owned(), field(&on, "key")));
+    assert_eq!(field(&again, "revision"), shown_at(&run));
+    run.settle();
+    let back = observation(&run, M6H_NONE);
+    assert_eq!((state(&back), field(&back, "key")), ("complete".to_owned(), field(&on, "key")));
+    assert_eq!((field(&back, "revision"), field(&back, "observation")), (shown_at(&run), field(&on, "observation")));
+    // Nothing is read of a head whose picture failed, until the recovery.
+    let at = run.adopted().last().expect("a head") + 1;
+    run.occupy(at);
+    assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, at));
+    for _ in 0..3 {
+        assert_eq!(run.pump(), M6H_E_UNAVAILABLE);
+        let failed = observation(&run, M6H_NONE);
+        assert_eq!((state(&failed), field(&failed, "revision")), ("pending".to_owned(), int(at as i64)));
+        assert_eq!(field(&failed, "key/digest"), string(&head(&run)));
+    }
+    assert_eq!(worker.started().len(), 1);
+    run.ok(run.recover());
+    let shown = settled(&run, M6H_NONE);
+    assert_eq!((state(&shown), field(&shown, "key/digest")), ("complete".to_owned(), string(&head(&run))));
+}
+
+/// A row or another opening changes the solve, and a posted key takes the session away before any pump: the answer is of
+/// the solve after the change.
+#[test]
+fn a_key_batch_in_flight_leaves_no_older_solve_in_the_answer() {
+    let (run, _) = begun("observed-flight", false);
+    let on = settled(&run, M6H_NONE);
+    // The answer beside the key batch, and the one after it.
+    let beside = |run: &Run| {
+        post(run);
+        let answer = observation(run, M6H_NONE);
+        landed(run);
+        run.settle();
+        answer
+    };
+    run.invoke("session.undo", step_back(&run.receipt(), "undo"));
+    assert_eq!(state(&beside(&run)), "off");
+    assert_eq!(state(&observation(&run, M6H_NONE)), "off");
+    run.invoke("session.redo", step_back(&run.receipt(), "redo"));
+    let again = beside(&run);
+    assert_eq!((state(&again), field(&again, "key")), ("pending".to_owned(), field(&on, "key")));
+
+    let free = field(&settled(&run, M6H_NONE), "protection_revision");
+    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![int(0)]))]));
+    let locked = field(&beside(&run), "protection_revision");
+    assert_ne!(locked, free);
+    assert_eq!(field(&observation(&run, M6H_NONE), "protection_revision"), locked);
+
+    host(&run).retire_session().expect("the session ends");
+    let folder = fresh("observed-flight-other");
+    host(&run).start_session(created(&run, &folder), Path::new(&folder)).expect("the session starts");
+    let other = beside(&run);
+    assert_eq!(state(&other), "pending");
+    assert_ne!(field(&other, "key/session"), field(&on, "key/session"));
+    host(&run).retire_session().expect("the session ends");
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// The two newest answers are kept: an undo to the state before gives that state's again, without another read.
@@ -278,12 +441,32 @@ fn the_same_state_opened_again_is_another_key() {
     assert_eq!(worker.started().len(), 2);
 }
 
-/// Jumble off, another session and a close, each while a read runs, twenty times: the thread ends, nothing is published
-/// and no thread is left. Half of the reads are held before they begin, the others go on at once.
+/// A new head ends the running read by itself, before any pump or question: at whichever look the read is, it does
+/// nothing more.
+#[test]
+fn a_new_head_ends_the_running_read_at_its_look() {
+    let run = Run::empty("observed-looks");
+    let (worker, probe) = watch(&run, false);
+    begin(&run, created(&run, &run.folder), Path::new(&run.folder));
+    assert_eq!(state(&settled(&run, M6H_NONE)), "complete");
+    let looks = worker.reads()[0].1;
+    assert!(looks > 100, "{looks}");
+    assert_eq!(run.press("KeyL").0, M6H_PRESS_COMMITTED);
+    for (read, look) in [0, 1, looks / 3, 2 * looks / 3, looks - 50].into_iter().enumerate() {
+        worker.holds_at(&run, read + 2, look);
+        assert_eq!(run.press(JUMBLE_KEYS[read % 3]).0, M6H_PRESS_COMMITTED);
+        worker.hold(false);
+        wait(|| Arc::strong_count(&probe) == 2, "the thread ends");
+        assert_eq!(worker.reads()[read + 1].1, look, "nothing is done after the look");
+    }
+}
+
+/// Jumble off, another session and a close, each while a read is held at one of its looks, twenty times: the read does
+/// nothing more, nothing is published and no thread is left.
 #[test]
 fn a_read_that_loses_its_state_ends_and_publishes_nothing() {
     let run = Run::empty("observed-ends");
-    let (worker, before) = watch(&run, false);
+    let (worker, probe) = watch(&run, false);
     let mut folders = Vec::new();
     let mut open = |round: usize| {
         let folder = fresh(&format!("observed-ends-{round}"));
@@ -292,13 +475,10 @@ fn a_read_that_loses_its_state_ends_and_publishes_nothing() {
     };
     let off = |round: usize| assert_eq!(state(&observation(&run, M6H_NONE)), "off", "round {round}");
     for round in 0..20 {
-        let (held, reads) = (round % 2 == 0, worker.started().len());
-        worker.hold(held);
+        let (reads, look) = (worker.reads().len(), [0, 1, 40, 300][round % 4]);
         open(round);
-        worker.begins(&run, reads + 1);
-        if held {
-            assert_eq!(Arc::strong_count(&before), 3, "this test's, the host's and the thread's");
-        }
+        worker.holds_at(&run, reads + 1, look);
+        assert_eq!(Arc::strong_count(&probe), 3, "this test's, the host's and the thread's");
         match round % 3 {
             0 => undo(&run),
             1 => {
@@ -306,11 +486,9 @@ fn a_read_that_loses_its_state_ends_and_publishes_nothing() {
                 host(&run).retire_session().expect("the session ends");
                 open(100 + round);
                 let answer = observation(&run, M6H_NONE);
+                assert_eq!(state(&answer), "pending");
                 assert_ne!(field(&answer, "key/session"), old);
-                if held {
-                    assert_eq!(state(&answer), "pending");
-                    worker.begins(&run, reads + 1);
-                }
+                worker.begins(&run, reads + 1);
                 worker.hold(false);
                 assert_eq!(state(&settled(&run, M6H_NONE)), "complete");
                 worker.begins(&run, reads + 2);
@@ -323,26 +501,34 @@ fn a_read_that_loses_its_state_ends_and_publishes_nothing() {
         let ended = || {
             run.settle();
             off(round);
-            Arc::strong_count(&before) == 2
+            Arc::strong_count(&probe) == 2
         };
         wait(ended, "the thread ends");
+        assert_eq!(worker.reads()[reads].1, look, "round {round}: nothing is done after the look");
         if round % 3 == 0 {
             host(&run).retire_session().expect("the session ends");
         }
     }
-    // The handle's own end waits for a thread that is still at its read.
-    worker.hold(true);
-    let reads = worker.started().len();
-    open(200);
-    worker.begins(&run, reads + 1);
-    let last = worker.clone();
-    let release = thread::spawn(move || {
-        thread::sleep(Duration::from_secs(2));
-        last.hold(false);
+    // The handle's own end tells the read to stop and waits for its thread, which here ends long after the rest.
+    let looks = Arc::new(AtomicU64::new(0));
+    let last = looks.clone();
+    let probe: Probe = Arc::new(move |_, look, stopped| {
+        last.store(look, Ordering::SeqCst);
+        if look == 40 {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !stopped.load(Ordering::SeqCst) && Instant::now() < end {
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_secs(3));
+        }
+        Ok(())
     });
+    hook(&run, probe.clone());
+    open(200);
+    ask(&run, M6H_NONE, 0);
+    wait(|| looks.load(Ordering::SeqCst) == 40, "the read is at its look");
     drop(run);
-    assert_eq!(Arc::strong_count(&before), 1, "the handle left no thread");
-    release.join().expect("the hold ends");
+    assert_eq!((Arc::strong_count(&probe), looks.load(Ordering::SeqCst)), (1, 40), "the handle left no thread");
     folders.iter().for_each(|folder| drop(std::fs::remove_dir_all(folder)));
 }
 
@@ -409,7 +595,10 @@ fn a_failed_read_says_why_once_and_a_new_head_tries_again() {
     let count = tries.clone();
     hook(
         &run,
-        Arc::new(move |_| {
+        Arc::new(move |_, look, _| {
+            if look > 0 {
+                return Ok(());
+            }
             let mut tries = count.lock().expect("the count");
             *tries += 1;
             let this = *tries;
@@ -607,7 +796,7 @@ fn measure_the_pump_beside_the_observation_of_a_deep_state() {
         let observed = phase % 2 == 1;
         let (worker, _) = watch(&run, false);
         if !observed {
-            hook(&run, Arc::new(|_| Err("not observed".to_owned())));
+            hook(&run, Arc::new(|_, _, _| Err("not observed".to_owned())));
         }
         let mut known = 0;
         for _ in 0..4 {

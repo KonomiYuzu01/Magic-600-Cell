@@ -37,7 +37,7 @@ const CORE: u32 = NP as u32;
 /// The off-lattice pose facts kept between reads ([`pose_facts`]): several deep states' (the deepest expert start has
 /// 1,738 poses).
 const KEPT_FACTS: usize = 8192;
-/// The chambers or pieces a scan passes between two looks at its [`Cancel`] flag.
+/// The chambers or pieces a scan passes between two questions of its [`Cancel`].
 const CHECKED: usize = 4096;
 
 type Quat = Vec4;

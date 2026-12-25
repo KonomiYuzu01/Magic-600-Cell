@@ -1,14 +1,18 @@
-//! K2 P7-03: the live observation of the open jumbled solve (a draft). While the solve has Jumble on, the host keeps one
-//! observation of the adopted head (`c600_display::jumble::observations`): the totals, the heights, the state of each of
-//! the 600 caps, the contact classes, and each piece's pose with the pose's style row.
+//! K2 P7-03: the live observation of the open jumbled solve (a draft). While the solve has Jumble on, the window may ask
+//! for an observation of its present head (`c600_display::jumble::observations`): the totals, the heights, the state of
+//! each of the 600 caps, the contact classes, and each piece's pose with the pose's style row.
 //!
+//! - **Only a question reads.** [`m6h_observation`] starts the read of the present head once the display has adopted it.
+//!   Without a question there is no thread and no copy of a state, whatever the number of heads.
 //! - **Off the frame thread.** One worker thread reads a copy of the state ([`Run`]); no call waits for it, except the
-//!   handle's destruction, which ends it first. [`ShellHost::observe`] compares what is open now with what is read,
-//!   takes an ended read and starts the next one. It runs with each poll and at a solve's end.
-//! - **Its key** ([`Key`]) is the solve's opening, session and epoch, the adopted state's digest and the menu. A read of
-//!   another key is ended through its flag and never published; the next one starts once its thread has ended, for the
-//!   key of that moment, so that many heads in a row leave one read. The two newest answers are kept, so an undo to the
-//!   state before gives that state's again.
+//!   handle's destruction, which ends it first.
+//! - **One answer is of one head**, the open solve's present one ([`Present`]), which the host notes with each step that
+//!   reaches it ([`Observation::stands`]) and so also has while a key batch holds the session. Until the display has
+//!   adopted that head the answer is `pending`, also when its numbers are kept.
+//! - **Its key** ([`Key`]) is the solve's opening, session and epoch, the state's digest and the menu. A new head ends the
+//!   read of another key at once through its flag, and nothing of that read is published. The next question starts the
+//!   next read once the thread has ended, so that many heads in a row leave one read. The two newest answers are kept, so
+//!   an undo to the state before gives that state's again.
 //! - **The named cap** is the window's (its `jumble.cap.name`): the question names it ([`m6h_observation`]), and the host
 //!   keeps no name of its own. The cap's reading comes from the published observation, so another cap ends no read and
 //!   needs none.
@@ -22,11 +26,12 @@
 //! | `counter` | int | The number of this answer; another one says that the answer changed. |
 //! | `state` | `off`, `pending`, `complete`, `incomplete`, `failed` | `off` without an open solve that has Jumble on; `incomplete` when the exact arithmetic left a row undecided under its budget. |
 //! | `key` | object or null | `{opening, session, epoch, digest, menu, cap}`, `opening` as a receipt has it and `cap` the named one or null; null when `off`. |
-//! | `revision` | int | The adopted engine revision, which the frames name. |
+//! | `revision` | int | The engine revision that shows the key's head: the adopted one, which the frames name, or a later one while the answer is `pending` or `off` because the display has not adopted the present head yet. |
 //! | `protection_revision` | int or null | The solve's protection revision as it is now: a change of the locks or of the policy changes what a turn may do and not what is observed. |
 //! | `message` | string or null | Why it `failed`. |
 //! | `observation` | object or null | The observation's canonical metadata when `complete` or `incomplete`, else null. A cap with the status `uncertain` is pending and has no counts; `contacts.use` says that the classes are for display. |
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +39,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use c600_command::layer::JUMBLE_ON_MODE;
+use c600_command::Revision;
 use c600_display::jumble::observations::{live_observation_until, LiveObservation};
 use c600_display::jumble::Missing;
 use c600_jumble::model::{NP, POLES};
@@ -51,8 +57,10 @@ const KEPT: usize = 2;
 /// The seam cells between two looks of the enumeration at its flag.
 const BATCH: Batch = Batch { chunk: 1 << 12, budget: None, cancel_after: None };
 
-/// What a test runs on the worker's thread before a read, given the state's digest: it may hold the read, fail it or panic.
-pub type Before = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+/// What a test runs on the worker's thread, given the state's digest, the number of the read's look at its flag, and the
+/// flag: before the read with the number 0, where an error fails the read, and at each look before the flag is read. It
+/// may hold the read there, or panic.
+pub type Probe = Arc<dyn Fn(&str, u64, &AtomicBool) -> Result<(), String> + Send + Sync>;
 
 /// What an observation is of. The named cap is not in it: its reading is taken from the observation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,32 +72,14 @@ struct Key {
     menu: String,
 }
 
-/// The open solve as it was when the host last held it: a key batch in flight has it meanwhile.
-struct Solve {
-    session: String,
-    epoch: u64,
-    digest: String,
-    menu: String,
+/// The open solve's present head, as the newest step that reached the host left it.
+struct Present {
+    key: Key,
     jumble: bool,
     protection: u64,
+    /// The engine revision that shows it first.
+    at: u64,
 }
-
-impl Solve {
-    fn of(turns: &Turns) -> Solve {
-        let revision = &turns.position().revision;
-        Solve {
-            session: revision.session.clone(),
-            epoch: revision.epoch,
-            digest: revision.digest.clone(),
-            menu: turns.menu_set().to_owned(),
-            jumble: revision.mode == JUMBLE_ON_MODE,
-            protection: revision.protection,
-        }
-    }
-}
-
-/// An adopted head as a read gets it, shared until the worker copies it.
-type Input = Arc<(Arc<Exact>, State)>;
 
 /// A published observation: its metadata's canonical text before and after the two fields of the named cap.
 struct Seen {
@@ -132,16 +122,32 @@ struct Run {
 }
 
 impl Run {
-    fn start(key: Key, input: Input, before: Option<Before>, budget: Option<u64>) -> std::io::Result<Run> {
+    /// Starts the read of `state`, the head that `key` names.
+    fn start(
+        key: Key,
+        exact: Arc<Exact>,
+        mut state: State,
+        probe: Option<Probe>,
+        budget: Option<u64>,
+    ) -> std::io::Result<Run> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (flag, digest) = (cancel.clone(), key.digest.clone());
         let read = move || {
-            // The hook stays with the thread until it ends.
-            if let Some(Err(error)) = before.as_ref().map(|before| before(&digest)) {
+            // The probe stays with the thread until it ends.
+            let probed = |look| probe.as_ref().map_or(Ok(()), |probe| probe(&digest, look, &flag));
+            if let Err(error) = probed(0) {
                 return Some(Err(error));
             }
-            let (exact, state) = &*input;
-            let live = live_observation_until(exact, &mut state.clone(), None, &BATCH, budget, Cancel(Some(&flag)));
+            if flag.load(Ordering::Relaxed) {
+                return None;
+            }
+            let looks = Cell::new(0);
+            let stopped = || {
+                looks.set(looks.get() + 1);
+                let _ = probed(looks.get());
+                flag.load(Ordering::Relaxed)
+            };
+            let live = live_observation_until(&exact, &mut state, None, &BATCH, budget, Cancel(Some(&stopped)));
             match live.and_then(Seen::new) {
                 Ok(seen) if seen.live.state_digest == digest => Some(Ok(seen)),
                 Ok(_) => Some(Err("the observation is of another state than the adopted one".to_owned())),
@@ -190,13 +196,11 @@ struct Said {
 #[derive(Default)]
 pub struct Observation {
     #[doc(hidden)]
-    pub before: Option<Before>,
+    pub probe: Option<Probe>,
     /// The budget of each cap's classification; `None`, the product's, lets every one be decided.
     #[doc(hidden)]
     pub budget: Option<u64>,
-    /// The heads handed to the display with their engine revisions, from the adopted one on; `None` with Jumble off.
-    handed: VecDeque<(u64, Option<Input>)>,
-    solve: Option<Solve>,
+    present: Option<Present>,
     cap: Option<u32>,
     run: Option<Run>,
     /// The newest answers, the last used one last.
@@ -206,13 +210,18 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// `head` was handed to the display at engine revision `revision`.
-    pub(crate) fn handed(&mut self, revision: u64, head: &Head) {
-        let input = match head {
-            Head::Retained(_) => None,
-            Head::Jumbled(exact, state) => Some(Arc::new((exact.clone(), state.clone()))),
+    /// The solve of `opening` stands at `now` under the menu `menu` from here on, first shown at the engine revision `at`.
+    /// The read of another head ends.
+    pub(crate) fn stands(&mut self, opening: &str, menu: &str, now: &Revision, at: u64) {
+        let key = Key {
+            opening: opening.to_owned(),
+            session: now.session.clone(),
+            epoch: now.epoch,
+            digest: now.digest.clone(),
+            menu: menu.to_owned(),
         };
-        self.handed.push_back((revision, input));
+        self.present = Some(Present { key, jumble: now.mode == JUMBLE_ON_MODE, protection: now.protection, at });
+        self.land();
     }
 
     /// The kept answer of `key`, which becomes the last used one.
@@ -230,9 +239,10 @@ impl Observation {
         }
     }
 
-    /// Ends a read of another key than `key`, and keeps the outcome of an ended one of `key`.
-    fn land(&mut self, key: Option<&Key>) {
+    /// Ends a read of another head than the present one, and keeps the outcome of an ended read of that one.
+    fn land(&mut self) {
         let Some(run) = &mut self.run else { return };
+        let key = self.present.as_ref().filter(|present| present.jumble).map(|present| &present.key);
         if Some(&run.key) != key {
             run.cancel.store(true, Ordering::Relaxed);
         }
@@ -254,10 +264,15 @@ impl Observation {
         }
     }
 
+    /// How the read of the head that the answer names ended; none while the answer is pending.
+    fn ended(&self) -> Option<&Ended> {
+        let key = self.said.as_ref().filter(|said| said.state != "pending")?.key.as_ref()?;
+        self.kept.iter().find(|(of, _)| of == key).map(|(_, ended)| ended)
+    }
+
     /// The published observation that the answer gives.
     fn seen(&self) -> Option<&Seen> {
-        let key = self.said.as_ref()?.key.as_ref()?;
-        self.kept.iter().find(|(of, _)| of == key)?.1.as_ref().ok()
+        self.ended()?.as_ref().ok()
     }
 
     fn answer(&self) -> String {
@@ -272,8 +287,7 @@ impl Observation {
                 ("cap", number(said.cap)),
             ])
         });
-        let failure =
-            self.kept.iter().find(|(of, _)| Some(of) == said.key.as_ref()).and_then(|(_, ended)| ended.as_ref().err());
+        let failure = self.ended().and_then(|ended| ended.as_ref().err());
         let message = failure.map_or(Value::Null, |words| Value::String(words.clone()));
         format!(
             "{{\"counter\":{},\"key\":{},\"message\":{},\"observation\":{},\"protection_revision\":{},\"revision\":{},\"state\":\"{}\",\"version\":{RESULTS_VERSION}}}",
@@ -293,49 +307,39 @@ fn number(value: Option<impl Into<u64>>) -> Value {
 }
 
 impl ShellHost {
-    /// Brings the observation to the solve that is open and the head that is adopted now, and returns at once.
-    pub(crate) fn observe(&mut self) {
-        let (revision, awaited) = (self.revision, self.awaited.is_some());
+    /// Brings the observation to the open solve's present head and returns at once. Only a question (`asked`) starts a
+    /// read: that head's, once the display has adopted it, if it has no answer yet and the read before it has ended.
+    pub(crate) fn observe(&mut self, asked: bool) {
         let observation = &mut self.observation;
-        if let Some(turns) = &self.turns {
-            observation.solve = Some(Solve::of(turns));
-        } else if !self.keys.flying() {
-            observation.solve = None;
-        }
-        // A head past the adopted one is adopted later only while a build is awaited.
-        observation.handed.retain(|&(at, _)| at == revision || at > revision && awaited);
+        observation.present.take_if(|present| present.key.opening != self.opening);
         observation.kept.retain(|(key, _)| key.opening == self.opening);
-        // A new solve's first head is adopted at its start; until then the display still has the solve before it.
-        let adopted = observation.handed.front().filter(|&&(at, _)| at == revision && revision >= self.start);
-        let input = adopted.and_then(|(_, input)| input.clone());
-        let solve = observation.solve.as_ref().filter(|solve| solve.jumble);
-        let key = solve.map(|solve| Key {
-            opening: self.opening.clone(),
-            session: solve.session.clone(),
-            epoch: solve.epoch,
-            digest: input.as_ref().and_then(|_| self.digests.get(&revision)).unwrap_or(&solve.digest).clone(),
-            menu: solve.menu.clone(),
-        });
-        let protection = observation.solve.as_ref().map(|solve| solve.protection);
-        observation.land(key.as_ref());
-        let mut state = "off";
-        if let (Some(key), Some(input)) = (&key, input) {
-            if observation.kept(key).is_none() && observation.run.is_none() {
-                match Run::start(key.clone(), input, observation.before.clone(), observation.budget) {
-                    Ok(run) => observation.run = Some(run),
-                    Err(error) => observation.keep(key.clone(), Err(format!("the observation did not start: {error}"))),
+        observation.land();
+        let (cap, mut state) = (observation.cap, "off");
+        let Some(present) = &observation.present else {
+            return observation.say(Said { state, key: None, cap, revision: self.revision, protection: None });
+        };
+        let (revision, protection) = (present.at.max(self.revision), Some(present.protection));
+        let shown = revision == self.revision && self.digests.get(&revision) == Some(&present.key.digest);
+        let key = present.jumble.then(|| present.key.clone());
+        if let Some(key) = &key {
+            if asked && shown && observation.run.is_none() && observation.kept(key).is_none() {
+                // While a key batch holds the session, the question after it starts the read.
+                if let Some(Ok(Head::Jumbled(exact, state))) = self.turns.as_mut().map(Turns::head) {
+                    match Run::start(key.clone(), exact, state, observation.probe.clone(), observation.budget) {
+                        Ok(run) => observation.run = Some(run),
+                        Err(error) => {
+                            observation.keep(key.clone(), Err(format!("the observation did not start: {error}")))
+                        }
+                    }
                 }
             }
-        }
-        if let Some(key) = &key {
-            state = match observation.kept(key) {
+            state = match observation.kept(key).filter(|_| shown) {
                 None => "pending",
                 Some(Err(_)) => "failed",
                 Some(Ok(seen)) if seen.live.complete => "complete",
                 Some(Ok(_)) => "incomplete",
             };
         }
-        let cap = observation.cap;
         observation.say(Said { state, key, cap, revision, protection });
     }
 }
@@ -343,8 +347,8 @@ impl ShellHost {
 /// The observation of the open solve with the cap `cap` named (0 to 599, or [`M6H_NONE`] for none), as the module's
 /// documentation gives it. `*out_counter`, when not null, gets the answer's number; only when that is not `known` does
 /// [`crate::m6h_answer`] give the answer, so a caller asks each frame with the number it has read (0 before the first)
-/// and reads only a changed one. The call waits for nothing. Another cap answers [`M6H_E_INVALID_ARGUMENT`] and changes
-/// nothing.
+/// and reads only a changed one. No other call starts a read, and this one waits for nothing. Another cap answers
+/// [`M6H_E_INVALID_ARGUMENT`] and changes nothing.
 ///
 /// # Safety
 ///
@@ -358,7 +362,7 @@ pub unsafe extern "C" fn m6h_observation(handle: *mut ShellHost, cap: u32, known
                 return Err((M6H_E_INVALID_ARGUMENT, format!("{cap} is not a cap")));
             }
             shell.observation.cap = (cap != M6H_NONE).then_some(cap);
-            shell.observe();
+            shell.observe(true);
             let counter = shell.observation.counter;
             if counter != known {
                 shell.answer = shell.observation.answer();
@@ -395,6 +399,7 @@ pub unsafe extern "C" fn m6h_observation_poses(
     unsafe {
         out_count.write(0);
         with_host(handle, |shell| {
+            shell.observe(false);
             let observation = &shell.observation;
             let Some(seen) = observation.seen().filter(|_| observation.counter == counter) else {
                 return Err((M6H_E_UNAVAILABLE, format!("answer {counter} is not a present observation")));
