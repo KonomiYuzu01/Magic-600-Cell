@@ -115,12 +115,14 @@ impl Run {
         host.retire_session().expect("the session ends");
         between();
         let (assets, menu) = (checkout().join("assets"), menu());
+        let gate = host.gate().expect("the kernel check");
         let opening = Opening {
             kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
             exact: Box::new(|| load_exact(&assets)),
             folder: &self.session,
             menu_file: Path::new(&menu),
             overlay: None,
+            gate: &gate,
             disk: None,
         };
         let turns = Turns::resume(opening).expect("the session opens again");

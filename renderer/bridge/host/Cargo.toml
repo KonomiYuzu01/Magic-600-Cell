@@ -22,6 +22,7 @@ c600-display = { path = "../../../rust/c600-display" }
 c600-input = { path = "../../../rust/c600-input" }
 c600-jumble = { path = "../../../rust/c600-jumble" }
 c600-kernel = { path = "../../../rust/c600-kernel" }
+c600-overlay = { path = "../../../rust/c600-overlay" }
 c600-render = { path = "../../../rust/c600-render" }
 c600-render-ffi = { path = ".." }
 c600-run = { path = "../../../rust/c600-run" }

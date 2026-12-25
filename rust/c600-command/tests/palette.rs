@@ -425,7 +425,7 @@ fn the_palette_reaches_no_language_crate() {
             names.insert(line.split_once('=').expect("a dependency line").0.trim().to_owned());
         }
     }
-    assert_eq!(names, BTreeSet::from(["c600-digest", "c600-jumble", "c600-kernel"].map(String::from)));
+    assert_eq!(names, BTreeSet::from(["c600-digest", "c600-jumble", "c600-kernel", "c600-names"].map(String::from)));
     // A palette is plain data: it holds no reference to the layer.
     fn owned<T: 'static + Send + Sync>() {}
     owned::<Palette>();

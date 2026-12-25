@@ -755,12 +755,14 @@ fn a_session_replaces_another_and_a_rollback_stopped_part_of_the_way_shows_where
     host.retire_session().expect("the session ends");
     let ended = run.receipt();
     assert_eq!((field(&ended, "outcome"), field(&ended, "row")), (string("cancelled"), string("tool.m.go")));
+    let gate = host.gate().expect("the kernel check");
     let opening = Opening {
         kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder: Path::new(&folder),
         menu_file: Path::new(&menu),
         overlay: None,
+        gate: &gate,
         disk: Some(Box::new(Flaky { inner: FsDisk::new(Path::new(&folder)).expect("the folder"), left: left.clone() })),
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
@@ -802,12 +804,14 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
     // SAFETY: a live handle, used on this thread only and between calls.
     let host = unsafe { &mut *run.host };
     host.retire_session().expect("the session ends");
+    let gate = host.gate().expect("the kernel check");
     let opening = Opening {
         kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder: Path::new(&folder),
         menu_file: Path::new(&menu),
         overlay: None,
+        gate: &gate,
         disk: None,
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
@@ -841,8 +845,6 @@ fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
         research::pump(&mut Default::default()).err(),
         research::jobs(&Default::default()).err(),
         research::results(&Default::default()).err(),
-        overlay::start(&checkout().join("assets"), &kernel).err(),
-        overlay::specs(&Default::default(), Puzzle::JumbleOff, &[]).err(),
     ];
     assert!(
         codes.iter().all(|refusal| refusal.as_ref().is_some_and(|refusal| refusal.code == NOT_INSTALLED)),
