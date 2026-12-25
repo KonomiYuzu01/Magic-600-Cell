@@ -65,7 +65,7 @@ nothing is shortened. (An earlier draft let the driver repeat shown inputs on th
 
 | Measure | Threshold |
 | --- | --- |
-| Factors that the solver's own scripts prepared, of all | at least 95% |
+| Factors that the solver's own scripts prepared, of all (counted by the pieces that they bring home, rule 1) | at least 95% |
 | Commits for the whole solve | at most 900 (about 100 factors each) |
 | Total time of a person, thinking and scripting included | at most 100 hours |
 
@@ -74,20 +74,21 @@ The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a mil
 **How the three numbers are counted (draft).** The integrator's reading, after the design of the checker. Where two readings were possible, the
 stricter one stands.
 
-1. A factor is what the reference counts: one conjugated three-cycle, also one that sets its frames, or one frame correction (a pair, a triple
-   or the end of the buffers). A correction that is built from several cycles is one factor. The kinds are fixed in writing before the run.
-2. The checker finds the factors in the words that were applied, each with its whole effect on all stickers. It takes no count from the solver.
-   Where a word can be divided in more than one way, the 95% must hold for every one of them. If that cannot be shown, the answer is "not
-   provable", which is not a pass.
-3. A script prepared a factor when the whole factor lies in the output of a program of the solver's own, and the record ties that run, its
-   output, the preview and the commit together. A fork of a built-in tool counts within the first point of the boundary and is listed apart. A
-   word that was typed, recorded or imported, or whose origin is not known, is handwork.
-4. The 95% must hold twice: over everything that was applied, given-up branches included, and over the branch that ends at the solved puzzle.
-   So neither discarded script work nor discarded handwork improves the number.
+1. The share is counted in pieces and not in factors. A factor is there to bring pieces home, and the reference brings 176,499 pieces home by
+   88,352 factors, two each. Applied words do not say into how many factors they divide: the shortest one with two readings has 52 turns, and
+   the end of O28 in the reference itself has two. The start state fixes the number of pieces, so nobody can raise it with more work.
+2. The checker replays every step on all stickers and takes no count from the solver. A stretch of the solve ends whenever fewer pieces are away
+   from home than ever before. The pieces gained in it are the scripts' only if every step of the stretch is a script's. One step by hand makes
+   the whole stretch handwork. Work that cancels, and work that is broken and repaired again, earns nothing.
+3. A step is a script's when the whole word lies in the output of a program of the solver's own, and the record ties that run, its output, the
+   preview and the commit together. A fork of a built-in tool counts within the first point of the boundary and is listed apart. A word that
+   was typed, recorded or imported, a partial undo, or a step whose origin is not known, is handwork.
+4. Only the branch that ends at the solved puzzle is counted. Every piece of the start state is counted on it once, so neither discarded script
+   work nor discarded handwork changes the share. The commits and the time of discarded work count in full.
 5. A commit is every new step that the history of moves stores after the start: a batch, a correction, a direct twist, a partial undo, and also
    one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
 6. A direct twist has no preview before it: the input itself names the grip and the turn, and the window shows the state after it. The same holds
-   for the key that applies a saved macro at once. Both are commits by hand, and twists by hand that make up a factor are a factor by hand.
+   for the key that applies a saved macro at once. Both are commits by hand.
 7. The time is a range and not one number. Its upper end counts against the 100 hours, and only if the model also met the part of the owner's
    stretch that it was not fitted to. Time that the evidence cannot bound makes the answer "not provable".
 
@@ -101,7 +102,8 @@ recipe limits, with its time; and that a session with a whole solve can be saved
 twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists.
 
 - **100 factors a preview are not enough.** Packed orbit by orbit, the reference then needs 917 commits, before any correction or direct turn.
-  A script has to prepare about 150 or more at a time. Calculated from `restore-summary.json` of the round 11 schedule, with the average
+  At 103 the reference fits into 900 commits however its factors are spread over the 35 orbits, with nothing left for a correction. At
+  about 150 some 270 commits stay free, so that is what a script should prepare at a time. Calculated from `restore-summary.json` of the round 11 schedule, with the average
   length of each orbit's factors (the second state differs by at most one commit):
 
   | Factors in one preview, at most | Commits, if a preview is one typed word (at most 100,000 turns) | Commits, if it is a recipe |

@@ -137,6 +137,9 @@ CHECKS: list[list[str]] = [
     ["tests/test_solve_test.py"],
     # K2's fixed benchmark: tasks, reference scripts, the leak check and the spending guard (renderer/shell/k2_reference).
     ["tests/test_k2_reference.py"],
+    # The judge of a played solve: a person's time, and the share that the solver's own scripts prepared.
+    ["tests/test_k2_time_model.py"],
+    ["tests/test_k2_share.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
