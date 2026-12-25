@@ -66,10 +66,20 @@ def appended(name, command, state, moves, arguments=None, **fields):
     return change
 
 
+# The canonical form of ej_words.json, as c600-k2-fixtures pins it.
+EJ_MANIFEST_SHA256 = "0dcea4208b8b6a4f3ba97c12b35caf0eac1ed3e84f67cb3de07670f3da5ecf4e"
+
+
 class Files(unittest.TestCase):
     def test_the_files_pass_their_own_check(self):
         self.assertEqual(check.check_all(TASKS, SCRIPTS, TABLE), [])
         self.assertEqual(check.check_leaks(TASKS, SCRIPTS), [])
+
+    def test_the_start_words_are_the_pinned_ones(self):
+        """The generator pins them too, but its own tests do not run for a pull request that changes this file alone."""
+        words = json.loads((FOLDER / "ej_words.json").read_text(encoding="utf-8"))
+        canonical = json.dumps(words, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), EJ_MANIFEST_SHA256)
 
     def test_every_task_has_exactly_one_script(self):
         self.assertEqual([task["id"] for task in TASKS["tasks"]], [f"M{n}" for n in range(1, 12)])
