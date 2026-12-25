@@ -208,6 +208,7 @@ name = "c600-shell-editor"
 version = "0.0.0"
 dependencies = [
  "c600-check",
+ "c600-command",
  "c600-digest",
  "c600-display",
  "c600-editor",
@@ -225,12 +226,15 @@ dependencies = [
 name = "c600-shell-host"
 version = "0.0.0"
 dependencies = [
+ "c600-check",
  "c600-command",
  "c600-digest",
  "c600-display",
  "c600-input",
+ "c600-ir",
  "c600-jumble",
  "c600-kernel",
+ "c600-module",
  "c600-render",
  "c600-render-ffi",
  "c600-run",

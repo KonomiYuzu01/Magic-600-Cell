@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use c600_check::Profile;
+use c600_check::{AuthorClass, Profile};
 use c600_digest::sha256;
 use c600_run::interp::{Request, RowTariff, Run, Sink};
 use c600_run::meter::{Interruption, Summary};
@@ -16,7 +16,7 @@ use c600_run::rotation::FailedFact;
 use c600_run::value::Value;
 
 use crate::codec::{self, Codes, OwnedRequest, OwnedSink, Unencodable};
-use crate::program::{Ended, Job, JobOptions, Refused, Stage};
+use crate::program::{Ended, EntryPolicy, Job, JobOptions, Refused, Stage};
 use crate::wire::{Dec, Enc, Malformed, PROTOCOL};
 
 /// Message kind bytes. Parent-to-child kinds have the high bit clear, child-to-parent kinds have it set.
@@ -88,6 +88,7 @@ pub const SCHEMA: [MessageSchema; 6] = [
             "profile",
             "grant",
             "declassifiers",
+            "policy",
             "source_ranges",
             "built_in",
             "menu",
@@ -300,6 +301,18 @@ pub fn encode_run(run: u64, job: &Job, e: &mut Enc) -> Result<(), Unencodable> {
     for d in &o.declassifiers {
         e.text(d);
     }
+    e.field("policy");
+    match &o.policy {
+        None => e.u8(0),
+        Some(policy) => {
+            e.u8(1);
+            e.text(&policy.identity);
+            e.text(policy.class.name());
+            encode_names(policy.shipped.iter(), e);
+            encode_names(policy.lineage.iter(), e);
+            encode_names(policy.research.iter(), e);
+        }
+    }
     e.field("source_ranges");
     e.bool(o.source_ranges);
     e.field("built_in");
@@ -330,6 +343,37 @@ pub fn encode_run(run: u64, job: &Job, e: &mut Enc) -> Result<(), Unencodable> {
         }
     }
     Ok(())
+}
+
+fn encode_names<'a>(names: impl ExactSizeIterator<Item = &'a String>, e: &mut Enc) {
+    e.count(names.len());
+    for name in names {
+        e.text(name);
+    }
+}
+
+fn decode_names(d: &mut Dec) -> Result<Vec<String>, Malformed> {
+    let n = d.count(8)?;
+    (0..n).map(|_| Ok(d.text()?.to_string())).collect()
+}
+
+/// Reads a set of names, strictly increasing, so a set has one encoding.
+fn decode_name_set(d: &mut Dec) -> Result<BTreeSet<String>, Malformed> {
+    let names = decode_names(d)?;
+    if names.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(Malformed::new("policy names out of order or repeated"));
+    }
+    Ok(names.into_iter().collect())
+}
+
+fn decode_policy(d: &mut Dec) -> Result<EntryPolicy, Malformed> {
+    Ok(EntryPolicy {
+        identity: d.text()?.to_string(),
+        class: AuthorClass::from_name(d.text()?).ok_or_else(|| Malformed::new("an unknown author class"))?,
+        shipped: decode_name_set(d)?,
+        lineage: decode_names(d)?,
+        research: decode_name_set(d)?,
+    })
 }
 
 pub fn encode_answer(run: u64, call: u64, answer: &Answer, e: &mut Enc) -> Result<(), Unencodable> {
@@ -413,6 +457,11 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
             let grant = (0..n).map(|_| codec::capability_from(d.u8()?)).collect::<Result<Vec<_>, _>>()?;
             let n = d.count(8)?;
             let declassifiers = (0..n).map(|_| Ok(d.text()?.to_string())).collect::<Result<Vec<_>, Malformed>>()?;
+            let policy = match d.u8()? {
+                0 => None,
+                1 => Some(decode_policy(&mut d)?),
+                _ => return Err(Malformed::new("an option flag other than 0 or 1")),
+            };
             let source_ranges = d.bool()?;
             let built_in = match d.u8()? {
                 0 => None,
@@ -449,6 +498,7 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
                 profile,
                 grant,
                 declassifiers,
+                policy,
                 source_ranges,
                 built_in,
                 menu,

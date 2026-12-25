@@ -9,9 +9,9 @@ namespace Magic600.Shell.Editor;
 
 /// <summary>
 /// LP4-3's greybox editor panel (a draft): the write-check-run flow of a .6cs macro in the product shell. The shell
-/// creates it when M600_EDITOR is 1 (launch.py --editor); it loads the editor library from M600_EDITOR_DLL and, when
-/// M600_RUNTIME names the language runtime's binary, runs the macro there (route RT1), otherwise in the library's own
-/// process. The look is a placeholder; it stays with the design line (ADR-D01's later rounds).
+/// creates it when M600_EDITOR is 1 (launch.py --editor); it loads the editor library from M600_EDITOR_DLL, and the host
+/// runs the macro in the language runtime's process, whose binary M600_RUNTIME names (route RT1). The look is a
+/// placeholder; it stays with the design line (ADR-D01's later rounds).
 ///
 /// Write: a code field (Godot's CodeEdit) whose text goes to the library after each change; the diagnostics list shows
 /// every diagnostic of EV1's diagnose with its code, line and column, and selecting one moves the caret there. Code
@@ -20,15 +20,15 @@ namespace Magic600.Shell.Editor;
 /// Check and activate: the panel's palette list starts with two entries of its own, "Check" and "Activate", which
 /// have no default key (EV1.13; the LP4 plan's integrator default). Check checks the buffer with its first exported
 /// function or command as the entry and creates a candidate; it activates nothing. Activate is the explicit switch
-/// to the last checked candidate. After the first activation of an entry, the host registers it as a language overlay
-/// row, tool.module.entry, with the key <see cref="Key"/> for the first such row, and the list shows the session's
+/// to the last checked candidate; the host gets that version's program and checks it again. After the first activation
+/// of an entry, the host registers it as a language overlay row, tool.module.entry, with the key <see cref="Key"/> for the first such row, and the list shows the session's
 /// language rows from the host's palette.
 ///
 /// Run: invoking a language row (the list's Invoke button, an activated list item, or its key through the host's
-/// router) queues a program job in the host's command layer. Each frame the panel takes the jobs from the host, runs
-/// them through the library on its worker thread, and reports each run's end to the host as the job's result or
-/// error. A run holds no token and the panel commits nothing: a word the macro returns becomes the editor's draft,
-/// which the solver previews with operation.preview's key (Ctrl+Enter) and commits with the commit key
+/// router) queues a program job in the host's command layer, which the host runs on a thread of its own. Each frame the
+/// panel reads the newest run and the last result from the host and says how it ended. A run holds no token and the panel
+/// commits nothing: a word the macro proposes or returns becomes, with its provenance block, the draft that the host
+/// keeps, which the solver previews with operation.preview's key (Ctrl+Enter) and commits with the commit key
 /// (Ctrl+Shift+Enter, the key route's token) once a frame showed the preview, both outside the code field, whose text
 /// focus keeps a commit row's key (DT-M1 C4). Undo is session.undo's key (Ctrl+KeyZ).
 /// </summary>
@@ -52,7 +52,9 @@ public sealed class EditorPanel : IShellModule
     private string? _entry;
     private Checked? _checked;
     private readonly HashSet<string> _registered = new();
-    private readonly List<(ulong Job, ulong Ticket)> _runs = new();
+    private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
+    private string _document = string.Empty;
+    private string _shown = string.Empty;
     private readonly List<(int Line, int Column)> _places = new();
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
@@ -72,11 +74,6 @@ public sealed class EditorPanel : IShellModule
             if (_library.Create(EditorLibrary.UnitsScalar, out _editor) != EditorLibrary.Ok)
             {
                 throw new InvalidOperationException("m6e_create failed");
-            }
-            var runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME");
-            if (!string.IsNullOrEmpty(runtime))
-            {
-                Require("m6e_load_runtime", _library.LoadRuntime(_editor, runtime));
             }
         }
         catch
@@ -198,6 +195,12 @@ public sealed class EditorPanel : IShellModule
         }
         _dirty = false;
         Require("m6e_set_text", _library.SetText(_editor, _code.Text));
+        using (var written = JsonDocument.Parse(_library.Answer(_editor)))
+        {
+            _document = written.RootElement.GetProperty("digest").GetString() ?? string.Empty;
+        }
+        // Another document voids a result that the solver has not previewed. Without a session there is none.
+        Context.Host.ProgramText(Context.HostHandle, _document);
         Require("m6e_diagnose", _library.Diagnose(_editor));
         using var answer = JsonDocument.Parse(_library.Answer(_editor));
         var root = answer.RootElement;
@@ -325,6 +328,17 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
+        string program;
+        using (var activated = JsonDocument.Parse(_library.Answer(_editor)))
+        {
+            program = activated.RootElement.GetProperty("program").GetRawText();
+        }
+        if (Context.Host.SetProgram(Context.HostHandle, program, _runtime) != HostLibrary.Ok)
+        {
+            Say($"not activated: {Context.Host.LastError(Context.HostHandle)}");
+            return;
+        }
+        Context.Host.ProgramText(Context.HostHandle, _document);
         var row = $"tool.{candidate.Module}.{candidate.Entry}";
         if (_registered.Add(row))
         {
@@ -342,65 +356,67 @@ public sealed class EditorPanel : IShellModule
         Say($"activated: {row} runs {candidate.Candidate[..12]}");
     }
 
-    /// <summary>Takes the host's program jobs, runs them, and reports the runs that ended.</summary>
+    /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
     private void Pump()
     {
         var host = Context.Host;
         while (host.TakeJob(Context.HostHandle, out var job) == HostLibrary.Ok && job != 0)
         {
-            var text = host.Answer(Context.HostHandle);
-            if (_library.Run(_editor, text, out var ticket) == EditorLibrary.Ok)
-            {
-                _runs.Add((job, ticket));
-            }
-            else
-            {
-                host.FinishJob(Context.HostHandle, job, string.Empty, "KN7:resource_limit.runtime_lost",
-                    _library.LastError(_editor));
-            }
+            using var named = JsonDocument.Parse(host.Answer(Context.HostHandle));
+            var module = named.RootElement.GetProperty("module").GetString();
+            var (code, detail) = ("EV1:input.module_not_checked", $"no checked version of `{module}` is active");
+            host.FinishJob(Context.HostHandle, job, string.Empty, code, detail);
+            Say($"job {job} ended: {code}: {detail}");
         }
-        for (var i = _runs.Count - 1; i >= 0; i--)
+        if (host.ProgramResult(Context.HostHandle) != HostLibrary.Ok)
         {
-            var (job, ticket) = _runs[i];
-            if (_library.RunPoll(_editor, ticket, out var state) != EditorLibrary.Ok || state == EditorLibrary.RunPending)
-            {
-                continue;
-            }
-            _runs.RemoveAt(i);
-            using var record = JsonDocument.Parse(_library.Answer(_editor));
-            var root = record.RootElement;
-            if (state == EditorLibrary.RunCompleted)
-            {
-                host.FinishJob(Context.HostHandle, job, root.GetProperty("output").GetString() ?? string.Empty,
-                    string.Empty, string.Empty);
-                Shown(root);
-            }
-            else
-            {
-                var code = root.GetProperty("code").GetString() ?? string.Empty;
-                var detail = root.GetProperty("detail").GetString() ?? string.Empty;
-                host.FinishJob(Context.HostHandle, job, string.Empty, code, detail);
-                Say($"job {job} ended: {code}: {detail}");
-            }
-        }
-    }
-
-    /// <summary>A completed run: its word becomes the draft, which only the solver's preview key previews.</summary>
-    private void Shown(JsonElement run)
-    {
-        var word = run.GetProperty("word");
-        if (word.ValueKind != JsonValueKind.Array)
-        {
-            Say($"the macro returned {run.GetProperty("output").GetString()?.Trim()}");
             return;
         }
-        var letters = word.EnumerateArray().Select(l => l.GetInt32()).ToArray();
-        Context.Host.SetDraftWord(Context.HostHandle, letters);
-        var text = string.Join(", ", letters.Select(l => l.ToString("+0;-0", CultureInfo.InvariantCulture)));
-        Say($"the macro returned word[{text}] ({run.GetProperty("host").GetString()}); it is the draft: "
-            + "preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter outside the code field");
+        var answer = host.Answer(Context.HostHandle);
+        if (answer == _shown)
+        {
+            return;
+        }
+        _shown = answer;
+        using var newest = JsonDocument.Parse(answer);
+        Shown(newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"));
     }
 
+    /// <summary>The newest run's end; its word is the draft, which only the solver's preview key previews.</summary>
+    private void Shown(JsonElement run, JsonElement result)
+    {
+        if (run.ValueKind != JsonValueKind.Object || run.GetProperty("status").GetString() is not { } status
+            || status == "running")
+        {
+            return;
+        }
+        // A completed run gives the result its reason, when its word is no draft or a later change voided it.
+        var ended = status == "completed" ? result : run;
+        if (ended.GetProperty("code").GetString() is { } code)
+        {
+            Say($"job {ended.GetProperty("job").GetUInt64()} ended: {code}: {ended.GetProperty("detail").GetString()}");
+            return;
+        }
+        if (status != "completed")
+        {
+            Say($"job {run.GetProperty("job").GetUInt64()} ended: {status}");
+            return;
+        }
+        var word = result.GetProperty("word");
+        if (word.ValueKind != JsonValueKind.Array)
+        {
+            Say($"the macro returned {result.GetProperty("output").GetString()?.Trim()}");
+            return;
+        }
+        if (result.GetProperty("state").GetString() != "draft")
+        {
+            return;
+        }
+        var text = string.Join(", ",
+            word.EnumerateArray().Select(l => l.GetInt32().ToString("+0;-0", CultureInfo.InvariantCulture)));
+        Say($"the macro returned word[{text}] (process); it is the draft: "
+            + "preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter outside the code field");
+    }
     public bool OnWindowMessage(uint message, nuint wParam, nint lParam, long qpc) => false;
 
     public void OnFrame(HostLibrary.Submitted frame, long qpc)

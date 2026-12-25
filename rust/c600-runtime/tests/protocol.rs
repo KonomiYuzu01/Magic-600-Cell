@@ -14,7 +14,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use c600_check::{Profile, Row};
+use c600_check::{AuthorClass, PolicyTable, Profile, Row};
 use c600_ir::{Capability, EndTest, EndTestOutcome, ExactRole, Goal, KernelOp, Level, Puzzle, QTy, Ty};
 use c600_run::approx::Approx;
 use c600_run::interp::{NoHost, Request, RowTariff, Run, Sink};
@@ -31,7 +31,9 @@ use c600_runtime::codec::{self, Codes};
 use c600_runtime::message::{self, Answer, Call, ToChild, SCHEMA};
 use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::wire::{self, Dec, Enc, FrameError, MAX_FRAME, PROTOCOL};
-use c600_runtime::{run_in_process, Ended, Fault, FaultKind, JobOptions, Refused, Runtime, Stage, FAULT_VARIABLE};
+use c600_runtime::{
+    run_in_process, Ended, EntryPolicy, Fault, FaultKind, JobOptions, Refused, Runtime, Stage, FAULT_VARIABLE,
+};
 use num_bigint::{BigInt, Sign};
 use support::{assert_same_end, header, job, ran, runtime, Session, WIDE};
 
@@ -46,6 +48,18 @@ const NAMED: [&str; 5] = ["600-cell-jumbled", "model", "menu", "order", "rev"];
 fn identity(menu_id: &str) -> MenuIdentity {
     let [puzzle, model_id, _, menu_order, contract_rev] = NAMED.map(String::from);
     MenuIdentity { puzzle, model_id, menu_id: menu_id.into(), menu_order, contract_rev }
+}
+
+/// Policy table version 1 for an entry of `class`, with two shipped names, a lineage and a research tier.
+fn entry_policy(class: AuthorClass) -> EntryPolicy {
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    EntryPolicy {
+        identity: PolicyTable::v1().unwrap().identity().to_string(),
+        class,
+        shipped: names(&["a", "b"]).into_iter().collect(),
+        lineage: names(&["z", "a"]),
+        research: names(&["r", "s"]).into_iter().collect(),
+    }
 }
 
 /// A pinned alphabet of four caps and a menu of three items whose last two are each other's inverses.
@@ -105,6 +119,7 @@ fn samples() -> Vec<Enc> {
             seed: Some((vec![1; 32], vec!["a".into()])),
             grant: vec![Capability::File],
             declassifiers: vec!["d".into()],
+            policy: Some(entry_policy(AuthorClass::ForkedBuiltIn)),
             menu: Some(alphabet()),
             ..JobOptions::new(WIDE)
         },
@@ -269,6 +284,63 @@ fn every_request_round_trips_and_a_cut_or_unknown_one_is_refused() {
     assert_eq!(written(&[[0, 600]], NAMED).unwrap_err(), "a menu index of 600 or more");
     let unnamed = ["600-cell-jumbled", "model", "menu", "order", ""];
     assert_eq!(written(&[[0, 1]], unnamed).unwrap_err(), "a menu word that names no alphabet");
+}
+
+/// Policy table version 1's inputs cross with the run (OV-5; protocol byte 3): the job decodes to the job it was encoded
+/// from, an unknown class and names out of order or repeated are refused, and so is every cut message. The wire admits
+/// nothing: both executors refuse a job that names another table, an unknown or built-in class, another profile, or
+/// class rows beside the policy, at the admission stage.
+#[test]
+fn an_entry_policy_crosses_with_the_run_and_never_admits_by_itself() {
+    let source = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn go() -> Int effects [] {\n    return 7;\n}\n";
+    let run = |options: JobOptions| job(source, "go", vec![], options);
+    let solving = || JobOptions { profile: Profile::Solving, ..JobOptions::new(WIDE) };
+    let encoded = |job: &c600_runtime::Job| {
+        let mut e = Enc::new();
+        message::encode_run(1, job, &mut e).unwrap();
+        e.bytes
+    };
+    let fork = run(JobOptions { policy: Some(entry_policy(AuthorClass::ForkedBuiltIn)), ..solving() });
+    let bytes = encoded(&fork);
+    let Ok(ToChild::Run { job: decoded, .. }) = message::decode_to_child(&bytes) else { panic!("no run") };
+    assert_eq!(decoded.options, fork.options);
+    for cut in 0..bytes.len() {
+        assert!(message::decode_to_child(&bytes[..cut]).is_err(), "cut at {cut}");
+    }
+    let with = |from: &str, to: &str| {
+        let at = |text: &str| [&(text.len() as u64).to_le_bytes()[..], text.as_bytes()].concat();
+        let (from, to) = (at(from), at(to));
+        let place = bytes.windows(from.len()).position(|w| w == from).expect("the written name");
+        let changed = [&bytes[..place], &to[..], &bytes[place + from.len()..]].concat();
+        message::decode_to_child(&changed).map(|_| ()).map_err(|m| m.to_string())
+    };
+    assert_eq!(with("forked_built_in", "own"), Ok(()));
+    assert_eq!(with("forked_built_in", "solver").unwrap_err(), "an unknown author class");
+    assert_eq!(with("s", "r").unwrap_err(), "policy names out of order or repeated");
+    assert_eq!(with("s", "a").unwrap_err(), "policy names out of order or repeated");
+
+    let mut process = runtime();
+    let mut both = |options: JobOptions| {
+        let job = run(options);
+        let here = run_in_process(&job, &mut NoHost, None);
+        let there = process.run(&job, &mut NoHost, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
+        assert_same_end(&here, &there);
+        there
+    };
+    let own = || entry_policy(AuthorClass::Own);
+    assert!(matches!(both(JobOptions { policy: Some(own()), ..solving() }), Ended::Ran(_)));
+    let other = EntryPolicy { identity: "0".repeat(64), ..own() };
+    for (options, reason) in [
+        (JobOptions { policy: Some(other), ..solving() }, "another policy table"),
+        (JobOptions { policy: Some(entry_policy(AuthorClass::Unknown)), ..solving() }, "never approved"),
+        (JobOptions { policy: Some(entry_policy(AuthorClass::BuiltIn)), ..solving() }, "by its class rows"),
+        (JobOptions { policy: Some(own()), ..JobOptions::new(WIDE) }, "the solving profile's"),
+        (JobOptions { policy: Some(own()), built_in: Some(BTreeSet::new()), ..solving() }, "never both"),
+    ] {
+        let Ended::Refused(refused) = both(options) else { panic!("{reason}: it ran") };
+        assert_eq!(refused.stage, Stage::Admit);
+        assert!(refused.detail.contains(reason), "{}", refused.detail);
+    }
 }
 
 /// A built-in tool's class rows (LP2 draft) cross as a trailing field of the run, before the pinned menu and the pinned

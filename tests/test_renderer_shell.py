@@ -274,7 +274,7 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(set(rust_codes), set(names))
         for rust, name in names.items():
             self.assertEqual(csharp_codes.get(name), rust_codes[rust], rust)
-        for group in ("UNITS", "RUN"):
+        for group in ("UNITS",):
             with self.subTest(group=group):
                 rust_values = dict(re.findall(rf"pub const M6E_{group}_([A-Z0-9]+): u32 = (\d+);", source))
                 prefix = group.title()
@@ -312,13 +312,13 @@ class ShellProject(unittest.TestCase):
         key = re.search(r'public const string Key = "([A-Za-z+]+)";', panel)
         self.assertTrue(key)
         self.assertNotIn(f'"{key.group(1)}"', text(ROOT / "rust" / "c600-command" / "src" / "keys" / "keymap.rs"))
-        # A run commits nothing: the panel invokes rows only through the palette route, routes no key itself, and its
-        # run's word only becomes the draft, which the solver previews by key.
+        # A run commits nothing: the panel invokes rows only through the palette route and routes no key itself. The host
+        # runs the program and makes its word the draft, which the solver previews by key.
         for absent in ("KeyDown(", "operation.execute", "operation.preview\"", "Invoke(Context.HostHandle, \"operation"):
             self.assertNotIn(absent, panel)
-        self.assertEqual(panel.count("SetDraftWord("), 1)
+        self.assertEqual(panel.count("SetDraftWord("), 0)
         pump = panel[panel.index("private void Pump()"):panel.index("private void Shown(")]
-        for needle in ("host.TakeJob(", "_library.Run(", "_library.RunPoll(", "host.FinishJob("):
+        for needle in ("host.TakeJob(", "host.FinishJob(", "host.ProgramResult("):
             self.assertIn(needle, pump)
         # The code field's focus is the router's text focus.
         self.assertIn("_code.FocusEntered += () => Focus(true);", panel)
