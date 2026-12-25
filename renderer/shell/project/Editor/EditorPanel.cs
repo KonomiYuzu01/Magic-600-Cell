@@ -54,6 +54,9 @@ public sealed class EditorPanel : IShellModule
     private readonly HashSet<string> _registered = new();
     private readonly List<(ulong Job, ulong Ticket)> _runs = new();
     private readonly List<(int Line, int Column)> _places = new();
+    // K2 P3: the code field is an open script of the session's store (ScriptField); what it shows with none open.
+    private readonly string _starter;
+    private bool _edited;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string Entry, string Candidate, string Reference, string? Active);
@@ -96,6 +99,8 @@ public sealed class EditorPanel : IShellModule
                 + "    return word[];\n}\n",
         };
         _code.TextChanged += () => _dirty = true;
+        _code.TextChanged += () => _edited = true;
+        _starter = _code.Text;
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () => Focus(false);
@@ -325,6 +330,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
+        ShellAdapters.Services.Activated(candidate.Module, candidate.Candidate);
         var row = $"tool.{candidate.Module}.{candidate.Entry}";
         if (_registered.Add(row))
         {
@@ -409,8 +415,27 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
+        var unwritten = FollowScript();
         Sync();
+        if (unwritten is { } why)
+        {
+            Say(why);
+        }
         Pump();
+    }
+
+    /// <summary>K2 P3: a change of the field goes to the session's script, and the script's text to the field. Why a change
+    /// did not reach the session, or null.</summary>
+    private string? FollowScript()
+    {
+        var (text, why) = ShellAdapters.Services.Field(_edited ? _code.Text : null, _starter);
+        _edited = false;
+        if (text != null)
+        {
+            _code.Text = text;
+            _dirty = true;
+        }
+        return why;
     }
 
     public void OnPresented(HostLibrary.Presented row)

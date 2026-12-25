@@ -24,6 +24,7 @@ internal static class ShellDocuments
     private static DocumentRow? row;
     private static bool sampleOn;
     private static string? shownPane;
+    private static (string Name, string? Binding) shownAs;
     private const string ChangedSinceExit = "sweep.6cs";
     // ADR-D03 D10 (ADR-D03.40): the import of a checked log, on sample data; outside sample mode the row waits.
     // It waits for K2's import commit, its recovery checkpoint and its undo journal (ADR-D01.82).
@@ -68,25 +69,8 @@ internal static class ShellDocuments
         OrbitRail? rail = sample?.Solve.Rail;
         SolvingDemo? demo = sample?.Solve.Demo;
         sampleDemo = demo;
-        IReadOnlyList<SolvingState> states = demo?.States ?? Array.Empty<SolvingState>();
-        var store = new MemoryDocumentStore();
-        if (demo != null)
-        {
-            string folder = ProjectSettings.GlobalizePath("res://samples");
-            var scripts = new Dictionary<string, string>
-            {
-                ["census.6cs"] = File.ReadAllText(Path.Combine(folder, "census.6cs")),
-                ["sweep.6cs"] = File.ReadAllText(Path.Combine(folder, "sweep.6cs")),
-            };
-            // ADR-D03 D11: two sample logs carry a layout, one of this model and one of another model's identity.
-            store = SampleDocuments.Store(SampleModel, states, scripts, LogLayout.Sample(frame.Workspaces));
-        }
-        var compiler = new SampleDocumentCompiler(SampleModel, states);
-        // ADR-D03 D3 (D03-E-13): in sample mode the documents come back by the model's restore, from the sample
-        // session's exit inventory on the sample store; one file changed on disk since that exit.
-        var set = documents = demo != null
-            ? DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, ChangedSinceExit), store, compiler)
-            : new DocumentSet(store, compiler);
+        // K2 P3: the session's own documents, which its services keep (ShellAdapters.Services.cs); the sample's in sample mode.
+        var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;
         D03.DocumentProblems.Report(set);
 
         var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false);
@@ -103,6 +87,43 @@ internal static class ShellDocuments
         if (demo != null) demo.Changed += tabs.Refresh;
         if (rail != null) rail.OrderChanged += tabs.Refresh;
     }
+
+    private static DocumentSet SampleSet(ChromeFrame frame, IReadOnlyList<SolvingState> states)
+    {
+        string folder = ProjectSettings.GlobalizePath("res://samples");
+        var scripts = new Dictionary<string, string>
+        {
+            ["census.6cs"] = File.ReadAllText(Path.Combine(folder, "census.6cs")),
+            ["sweep.6cs"] = File.ReadAllText(Path.Combine(folder, "sweep.6cs")),
+        };
+        // ADR-D03 D11: two sample logs carry a layout, one of this model and one of another model's identity.
+        MemoryDocumentStore store = SampleDocuments.Store(SampleModel, states, scripts, LogLayout.Sample(frame.Workspaces));
+        var compiler = new SampleDocumentCompiler(SampleModel, states);
+        // ADR-D03 D3 (D03-E-13): in sample mode the documents come back by the model's restore, from the sample
+        // session's exit inventory on the sample store; one file changed on disk since that exit.
+        return DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, ChangedSinceExit), store, compiler);
+    }
+
+    /// <summary>K2 P3: the session's documents changed, by a row, a program or an answer (ServicesAdapter). A row of the
+    /// solver's brings the document shown forward; any other change leaves the panes where they are, and only the pane of
+    /// the document shown takes the new text.</summary>
+    internal static void Refresh(bool forward)
+    {
+        if (sampleOn || documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        row?.Refresh();
+        if (forward || PaneOf(set.Active) != shownPane)
+        {
+            ShowActive(frame, set);
+            return;
+        }
+        if (shownPane is not { } pane || !Bodies.TryGetValue(pane, out DocumentBody? body)) return;
+        body.Show(set.Active, set.Problems());
+        // The pane's head changes with the document's name and its chip only, not with each change of its text.
+        if (shownAs != (set.Active.Name, set.Active.Binding)) ShowActive(frame, set);
+    }
+
+    /// <summary>K2 P3: the open row's argument matches open documents only, so the searchable list opens with it.</summary>
+    internal static void Search(string argument) => row?.ShowList(argument);
 
     public static bool Handles(string command) => Rows.Contains(command);
 
@@ -214,6 +235,7 @@ internal static class ShellDocuments
             frame.Model.Activate(FrameModel.Pair);
             return;
         }
+        shownAs = (document.Name, document.Binding);
         DocumentBody body = BodyOf(pane);
         body.Show(document, set.Problems());
         ShowView(pane, body, document);

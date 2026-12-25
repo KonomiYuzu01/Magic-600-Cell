@@ -2276,6 +2276,31 @@ class D02Documents(unittest.TestCase):
         self.assertIn("frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right)", documents)
         self.assertIn("ShellDocuments.Dump(json);", text(PROJECT / "D02" / "ShellJumble.cs"))
 
+    def test_the_services_exports_are_called_with_the_hosts_arguments(self):
+        # K2 P3: each export of services.rs has one call, whose form has as many arguments as the Rust function.
+        module = text(ROOT / "renderer" / "bridge" / "host" / "src" / "services.rs")
+        partial = text(PROJECT / "HostLibrary.Services.cs")
+        rust = {name: given.count(":") for name, given in
+                re.findall(r'extern "C" fn (m6h_[a-z_]+)\(\s*(.*?)\s*\) -> i32', module, re.S)}
+        self.assertEqual(set(rust), set(csharp_list("ServicesExports", "HostLibrary.Services.cs")))
+        calls = re.findall(r'<IntPtr, int>\)_exports\["(m6h_[a-z_]+)"\]\)\(host\)', partial)
+        forms = {**{name: 1 for name in calls}, **{name: {"Named": 3, "Pair": 5}[form] for form, name in
+                                                   re.findall(r'=> (Named|Pair)\(host, "(m6h_[a-z_]+)"', partial)}}
+        self.assertEqual(forms, rust)
+
+    def test_the_session_owns_the_documents_outside_sample_mode(self):
+        # K2 P3: the services' adapter answers for the rows, keeps the documents and says which are unsaved.
+        adapter = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("public string? Missing => null;", adapter)
+        self.assertIn("public IReadOnlyList<Document> Unsaved => _services?.Unsaved ?? Array.Empty<Document>();", adapter)
+        self.assertIn("if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)", adapter)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", documents)
+        # A change of the documents that no row of the solver's made leaves the panes where they are.
+        refresh = documents[documents.index("internal static void Refresh(bool forward)"):documents.index("internal static void Search(")]
+        self.assertLess(refresh.index("if (forward || PaneOf(set.Active) != shownPane)"), refresh.index("ShowActive(frame, set);"))
+        self.assertIn("ShellAdapters.Services.Field(_edited ? _code.Text : null, _starter)", text(PROJECT / "Editor" / "EditorPanel.cs"))
+
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
         self.assertIs(run.EXPECT["documents"], run.expect_documents)
