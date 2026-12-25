@@ -143,9 +143,8 @@ fn begun(turns: Turns) -> (Turns, Bench) {
 
 /// As `begun`, with the runtime's binary at `runtime`.
 fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
-    turns.follow();
     let bench = Bench::default();
-    turns.programs.begin(&bench);
+    turns.begin(&bench, false);
 
     let manifest = Manifest {
         module: "mine".into(),
@@ -180,7 +179,10 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
         ("lock", utf8(lock)),
         ("text", text(SOURCE)),
     ]);
-    bench.lock().document.tell(Some(&sha256_hex(SOURCE.as_bytes())), Author::Own, Vec::new());
+    let mut held = bench.lock();
+    let (document, texts) = held.texts();
+    document.tell(Some(&sha256_hex(SOURCE.as_bytes())), "typed", Vec::new(), texts);
+    drop(held);
     turns.programs.install(&bundle, runtime, None).expect("the program is installed");
     (turns, bench)
 }

@@ -1342,6 +1342,7 @@ impl<S: Store> CommandLayer<S> {
             layer.recovery = history.damaged.clone();
         }
         layer.ledger.notes = layer.store.notes();
+        layer.recall_handed_out();
         layer.next_epoch();
         Ok(layer)
     }
@@ -3368,12 +3369,9 @@ impl<S: Store> CommandLayer<S> {
             let recipe = self.kernel.recipe(recipe)?;
             let letters: Vec<i64> = self.kernel.letters(&recipe)?.into_iter().map(i64::from).collect();
             let literal = crate::macros::literal_digest(Alphabet::Full, &letters);
+            // Letters that the solver enters need no admission, whoever made the word first (BND.13, BND.84): the block says
+            // whose it is, in the preview's label, the journal and the assistance.
             let (origin, block) = self.inline_origin(caller, &literal, letters.len());
-            // A word handed out again passes the reader as it did with its own block (KN5.26).
-            if let (Some(block), Profile::Solving) = (&block, self.profile) {
-                let unread = || Error::new(code::NOT_GRANTED, "a program's word needs the host's provenance reader");
-                self.provenance.as_ref().ok_or_else(unread)?.admit_kept(block.as_bytes(), &self.blocks)?;
-            }
             (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared, block })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             let (recipe, resolved) = if name == solving::DRAFT {
@@ -3382,9 +3380,13 @@ impl<S: Store> CommandLayer<S> {
                 let resolved = self.resolve_record(draft, name)?;
                 (self.kernel.word(&resolved.letters)?, resolved)
             };
-            let origin = self.record_origin(caller, &resolved);
+            // The records say nothing of a word that the solver typed into a phase after a run handed it out.
+            let (origin, block) = match self.typed_again().filter(|_| name == solving::DRAFT) {
+                Some((origin, block)) => (origin, Some(block)),
+                None => (self.record_origin(caller, &resolved), None),
+            };
             let (digest, resolved) = (resolved.digest(), Some(resolved));
-            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block: None })
+            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block })
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
@@ -5312,7 +5314,7 @@ impl<S: Store> CommandLayer<S> {
     ///
     /// A phase of the draft, `word: {"record": "solving/draft/<phase>"}` (P4-04; draft), is saved as the turns it holds
     /// now, refused as a preview of it is ([`library`]). An inline word's block is the host's own block of a word the
-    /// solver wrote.
+    /// solver wrote, or the one of the word that a run handed out ([`CommandLayer::run_handed_out`]).
     fn save_macro(
         &mut self,
         caller: &Caller,
@@ -5378,7 +5380,12 @@ impl<S: Store> CommandLayer<S> {
             source,
             keys: alphabet.contracts(),
         };
-        let provenance = provenance.unwrap_or_else(|| self.inline_macro_block());
+        let made = || match alphabet {
+            // A run's word that comes back as letters keeps its block (BND.32).
+            Alphabet::Full => self.handed_out(&saved.letters).map(|maker| maker.block.clone()),
+            Alphabet::Menu => None,
+        };
+        let provenance = provenance.or_else(made).unwrap_or_else(|| self.inline_macro_block());
         let value = RecordValue { payload: saved.to_payload(), provenance };
         let adoption = self.plan_record(meta, macro_record(name), value);
         self.transact(adoption)

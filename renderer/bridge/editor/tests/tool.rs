@@ -1,6 +1,7 @@
 //! Flow 3 (K2's package P6), headless and through the C interfaces: a tool that the solver wrote goes from its source text
 //! to a committed twist, and its origin goes with it. What a run gives becomes the preview inside the command that started
-//! it, names its source and is committed by the solver only; the run itself writes nothing. The host keeps how a document
+//! it, names its source and is committed by the solver only; the run itself changes nothing that the session holds. The
+//! digests of the words that it gave stand beside the journal, so that they stay the script's. The host keeps how a document
 //! came and refuses a program that says something else. A cancelled run and a failed one leave the last valid result and
 //! the puzzle, and a change between the run's start and its end voids it in words. The runs are the runtime's own process,
 //! and the session is the product's own; every key is synthetic and every frame a fake core's, so none of this is Windows,
@@ -185,10 +186,13 @@ fn silent() -> Option<std::path::PathBuf> {
     std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("sort.exe"))
 }
 
-/// One tool's way to the puzzle in the open session: the run writes nothing, its word is the preview that names the tool,
-/// and the solver's commit is the session's one change, whose journal entry keeps the word's block.
+/// One tool's way to the puzzle in the open session: the run writes nothing but its word's digest beside the journal, its
+/// word is the preview that names the tool, and the solver's commit is the session's one change, whose journal entry keeps
+/// the word's block.
 fn to_the_commit(host: &Host, program: &Value, document: &str) {
-    let (head, written) = (host.digest(), host.files());
+    // The words that runs handed out stand in a file of their own, by their digests, which decides nothing.
+    let kept = || host.files().into_iter().filter(|(name, _)| name != "handed").collect::<Vec<_>>();
+    let (head, written) = (host.digest(), kept());
     assert!(written.iter().any(|(_, bytes)| !bytes.is_empty()), "the journal is there: {written:?}");
     let job = start(host, TRY_ROW);
     let (run, result) = host.ran();
@@ -209,8 +213,8 @@ fn to_the_commit(host: &Host, program: &Value, document: &str) {
     assert_eq!((field(label, "author"), field(producer, "entry")), ("own", "tryword"), "{label:?}");
     assert_eq!(field(producer, "module"), field(program, "source"), "{label:?}");
 
-    // The run wrote nothing: no file of the session, no record, no step in a history, no revision.
-    assert_eq!(host.files(), written, "a run writes nothing");
+    // The run changed nothing: no file of the session, no record, no step in a history, no revision.
+    assert!(kept() == written, "a run changes no file of the session");
     let block = result.get("block").expect("the word's block");
     let journaled = host.journaled(block).len();
     let receipt = host.receipt();
@@ -304,6 +308,92 @@ fn a_scripts_word_names_its_document_and_its_source() {
     assert_eq!(notes(&origin), 1);
 }
 
+/// Every word that a run hands out stays the script's when the solver types it, also when no preview was made of it: the
+/// word of an imported tool, which is only shown, and the words inside a value. The preview and the journal have the run's
+/// block, and the origin names the source. That holds in the session opened again, and a word that no run gave is the
+/// solver's own. A run that is void hands out nothing.
+#[test]
+fn a_runs_word_typed_again_stays_the_scripts() {
+    const SEVERAL: &str = "edition \"6cs-1\";\nmodule several requires [];\n\n\
+        export command given() -> record { more: List<Word>, one: Word } effects [] {\n    \
+        return record { more = list<Word>(word[7], word[9, 11]), one = word[5, 3] };\n}\n";
+    let editor = Editor::new();
+    // Types and commits the word: the source that its preview names, and how many commits name an author since.
+    let typed = |host: &Host, letters: &[i64]| {
+        let recipe = json::object([("kind", text("word")), ("moves", word(letters))]);
+        let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
+        let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
+        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+        let deadline = Instant::now() + SOON;
+        while host.preview().get("origin").is_none() {
+            // SAFETY: a live handle.
+            host.ok(unsafe { m6h_pump(host.host) }, "pump");
+            assert!(Instant::now() < deadline, "no preview of {letters:?}");
+        }
+        let shown = host.preview();
+        let origin = shown.get("origin").unwrap();
+        let authors = |author: &str| {
+            let journal = String::from_utf8_lossy(&host.journal()).into_owned();
+            journal.matches(&format!(r#""block":"{{\"author\":\"{author}\","#)).count()
+        };
+        let before = ["own", "imported"].map(authors);
+        assert_eq!(host.commit(), M6H_PRESS_OTHER, "{letters:?}");
+        let after = ["own", "imported"].map(authors);
+        host.press(UNDO_KEY);
+        let named = [after[0] - before[0], after[1] - before[1]];
+        (field(origin, "kind").to_owned(), origin.get("source").cloned(), named)
+    };
+    let program = |source: &str, author: &str| {
+        assert_eq!(editor.set_author(author), M6E_OK);
+        editor.program(source)
+    };
+    for author in ["own", "imported"] {
+        let host = Host::open(&format!("typed-again-{author}"));
+        let route = if author == "own" { "typed" } else { author };
+        let theirs = |source: &str| {
+            let origin = Some(text(&sha256_hex(source.as_bytes())));
+            ("script".to_owned(), origin, ["own", "imported"].map(|class| usize::from(class == author)))
+        };
+        let own = ("typed".to_owned(), None, [0, 0]);
+        let run = |source: &str, row: &str| {
+            let (document, program) = program(source, author);
+            host.came(&document, route, "");
+            give(&host, &program);
+            start(&host, row);
+            host.ran()
+        };
+        assert_eq!(typed(&host, &[5, 3]), own, "{author}: before any run");
+        let (_, result) = run(SHOWN, "tool.theirs.shown");
+        assert_eq!(field(&result, "state"), if author == "own" { "preview" } else { "value" }, "{result:?}");
+        assert_eq!(typed(&host, &[1, 3]), theirs(SHOWN), "{author}");
+        // The result of a word that no preview was made of has no block.
+        let commits =
+            result.get("block").filter(|block| **block != Value::Null).map(|block| host.journaled(block).len());
+        assert_eq!(commits, (author == "own").then_some(1), "{author}: the typed word's commit has the run's block");
+
+        let (_, result) = run(SEVERAL, "tool.several.given");
+        assert_eq!((field(&result, "state"), result.get("word")), ("value", Some(&Value::Null)), "{result:?}");
+        for letters in [&[5, 3][..], &[7], &[9, 11]] {
+            assert_eq!(typed(&host, letters), theirs(SEVERAL), "{author}: {letters:?}");
+        }
+        assert_eq!(typed(&host, &[9, 11, 9]), own, "{author}: a longer word is another word");
+
+        // A result that nobody was shown.
+        let (document, spin) = program(&SHOWN.replace("theirs", "late").replace("1, 3", "13, 15"), author);
+        host.came(&document, route, "");
+        give(&host, &spin);
+        start(&host, "tool.late.shown");
+        host.changed();
+        assert_eq!(field(&host.ran().0, "status"), "void");
+        assert_eq!(typed(&host, &[13, 15]), own, "{author}: a void run");
+
+        host.reopen();
+        assert_eq!(typed(&host, &[1, 3]), theirs(SHOWN), "{author}: after a restart");
+        assert_eq!(typed(&host, &[9, 11]), theirs(SEVERAL), "{author}: after a restart");
+        assert_eq!(typed(&host, &[13, 15]), own, "{author}: after a restart");
+    }
+}
+
 /// Two tools whose names differ give the same word from the same state. The journal keeps each commit's own tool, in the
 /// order of the commits, also when the session is opened again.
 #[test]
@@ -338,13 +428,16 @@ fn the_host_owns_the_class_of_a_document() {
     let (own_document, own) = editor.program(TRY);
     let (shown_document, shown) = editor.program(SHOWN);
     let (next_document, next) = editor.program(&TRY.replace("mine", "next"));
+    // Another person's version of the tool.
+    let theirs = format!("{SHOWN}\n");
+    let (their_document, as_own) = editor.program(&theirs);
     assert_eq!(editor.set_author("imported"), M6E_OK);
-    let (_, imported) = editor.program(SHOWN);
+    let (_, imported) = editor.program(&theirs);
     let class = |named: &str, kept: &str| format!("names the author class `{named}`, and its text is `{kept}`");
 
     // Typed: a program that names another class, or none, is refused.
     host.text(&shown_document);
-    refused(&host, &imported, &class("imported", "own"));
+    refused(&host, &with(&shown, "author", Some(text("imported"))), &class("imported", "own"));
     refused(&host, &with(&shown, "author", None), &class("unknown", "own"));
     // A program of another text, of other entries or of another version is refused too.
     refused(&host, &own, "the program's text is not the text in the editor");
@@ -356,14 +449,17 @@ fn the_host_owns_the_class_of_a_document() {
     refused(&host, &other, "EV1:input.module_not_checked: the program's text is not the version");
     give(&host, &shown);
 
-    // Imported: the same text is no longer the solver's, whatever is typed after it, and the active version stays.
+    // The bytes that the solver typed stay theirs when somebody sends them. Another text that was imported is not the
+    // solver's, whatever is typed after it, and the active version stays.
     host.came(&shown_document, "imported", "");
-    refused(&host, &shown, &class("own", "imported"));
+    give(&host, &shown);
+    host.came(&their_document, "imported", "");
+    refused(&host, &as_own, &class("own", "imported"));
     host.text(&own_document);
     refused(&host, &own, &class("own", "imported"));
     let proposer = with(&own, "author", Some(text("imported")));
     refused(&host, &proposer, "a tool of class `imported` prepares no preview in a solving session");
-    host.text(&shown_document);
+    host.text(&their_document);
     assert_eq!(host.set_program(&imported), M6H_OK, "{}", host.error());
     assert_eq!(host.answer().get("previous"), shown.get("closure"), "{}", host.answer().canonical());
 
@@ -371,7 +467,7 @@ fn the_host_owns_the_class_of_a_document() {
     let others: [&dyn Fn(); 2] = [&|| host.reopen(), &|| host.switch("imported-next", Puzzle::JumbleOff)];
     for other in others {
         other();
-        refused(&host, &shown, &class("own", "imported"));
+        refused(&host, &as_own, &class("own", "imported"));
         give(&host, &imported);
     }
 
@@ -389,7 +485,7 @@ fn the_host_owns_the_class_of_a_document() {
     host.text(&sha256_hex(b""));
     host.text(&next_document);
     give(&host, &next);
-    for (document, program) in [(&shown_document, &shown), (&own_document, &own)] {
+    for (document, program) in [(&their_document, &as_own), (&own_document, &own)] {
         host.text(&sha256_hex(b""));
         host.text(document);
         refused(&host, program, &class("own", "imported"));
@@ -403,7 +499,8 @@ fn the_host_owns_the_class_of_a_document() {
 
 /// A text that the session gives with one of its scripts was not typed there. It has the class that it had in this run of
 /// the program; one that nobody told the host of counts as imported, as from a file, and so does what is typed into it. The
-/// class starts anew with each script that is opened, and the host answers it, for the check in the editor.
+/// class starts anew with each script that is opened, and the host answers it, for the check in the editor. `record.rs` has
+/// the class after a restart.
 #[test]
 fn an_opened_script_has_the_class_that_its_text_had() {
     let (host, editor) = (Host::open("opened"), Editor::new());
@@ -438,17 +535,21 @@ fn an_opened_script_has_the_class_that_its_text_had() {
     assert_eq!((field(&run, "status"), field(&run, "detail")), ("void", &*void("document")), "{run:?}");
     assert_eq!(told(&own_document, "typed"), "imported");
 
-    // The same text from another person is not the solver's any more, and a fork keeps its lineage.
-    assert_eq!(told(&own_document, "imported"), "imported");
-    assert_eq!(told(&empty, "typed"), "own");
-    assert_eq!(told(&own_document, "opened"), "imported");
+    // The bytes that the solver wrote here stay theirs when another person sends them back. A text that came first from
+    // that person is not the solver's, and a fork keeps its lineage.
+    assert_eq!(told(&empty, "opened"), "own");
+    assert_eq!(told(&own_document, "imported"), "own");
+    assert_eq!(told(&own_document, "opened"), "own");
+    assert_eq!(told(&shown_document, "imported"), "imported");
+    assert_eq!(told(&own_document, "typed"), "imported");
+    assert_eq!(told(&own_document, "opened"), "own");
     assert_eq!(told(&empty, "typed"), "own");
     host.came(&sha256_hex(b"fork"), "forked", "[\"mine\",\"std\"]");
     for route in ["forked", "opened"] {
         let answer = host.answer();
         let lineage = answer.get("lineage").expect("a lineage").canonical();
         assert_eq!((field(&answer, "author"), &*lineage), ("forked_built_in", "[\"mine\",\"std\"]"), "{route}");
-        assert_eq!(told(&own_document, "opened"), "imported");
+        assert_eq!(told(&own_document, "opened"), "own");
         host.came(&sha256_hex(b"fork"), "opened", "");
     }
 }

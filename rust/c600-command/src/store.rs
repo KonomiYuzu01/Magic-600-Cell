@@ -610,6 +610,17 @@ pub trait Store {
     fn notes(&mut self) -> BTreeMap<u64, Note> {
         BTreeMap::new()
     }
+
+    /// Keeps `lines`, the words that the session's runs handed out ([`crate::CommandLayer::run_handed_out`]), after those
+    /// that it holds, or in their place with `anew`, and answers whether it did. As with a note, nothing is decided by it.
+    fn hand_out(&mut self, _lines: &[u8], _anew: bool) -> bool {
+        true
+    }
+
+    /// The first `limit` bytes of those lines, read at a reopen after the notes.
+    fn handed_out(&mut self, _limit: usize) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 /// A store a session can be reopened from.
@@ -632,6 +643,8 @@ pub struct MemoryStore {
     pub notes: BTreeMap<u64, Note>,
     /// Whether the store fails to write a note, as a full disk would.
     pub refuse_notes: bool,
+    /// The lines of the words that runs handed out ([`Store::hand_out`]).
+    pub handed: Vec<u8>,
 }
 
 impl Store for MemoryStore {
@@ -669,6 +682,18 @@ impl Store for MemoryStore {
 
     fn notes(&mut self) -> BTreeMap<u64, Note> {
         self.notes.clone()
+    }
+
+    fn hand_out(&mut self, lines: &[u8], anew: bool) -> bool {
+        if anew {
+            self.handed.clear();
+        }
+        self.handed.extend_from_slice(lines);
+        true
+    }
+
+    fn handed_out(&mut self, limit: usize) -> Vec<u8> {
+        self.handed[..self.handed.len().min(limit)].to_vec()
     }
 }
 

@@ -54,7 +54,9 @@ use std::time::{Duration, Instant};
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
 };
-use c600_command::{code as layer_code, Error, History, Table, Transaction, TransactionKind, UndoClass};
+use c600_command::{
+    code as layer_code, Error, History, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, Step};
@@ -817,13 +819,17 @@ impl Files for Folders {
 
 // ----- the conversion -----
 
+/// The origin, the assistance and the note of a commit.
+type Maker = (&'static str, String, String);
+
 /// What the log says of who made the commit `t`: its origin, its assistance and its note (draft). They follow the
 /// provenance block that the journal keeps with a word's commit (BND.35), read through the part blocks `kept`, and never
 /// say more than it does: the word of a commit without a block, an import's among them, is `unknown` (BND.21), and
 /// only a word that the solver alone made, and a press that commits no word of a draft, is `manual`. Another word names
 /// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
-/// The document's name is not in the log: it stands in the session's notes only.
-fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> (&'static str, String, String) {
+/// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
+/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says.
+fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
     let imported = t.row == c600_command::LOG_IMPORT_ROW;
     let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let Some(block) = t.block.as_deref() else {
@@ -874,7 +880,9 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
             TransactionKind::Commit => {
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
-                let (origin, assistance, note) = made_by(t, &kept);
+                let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
+                let maker = stepped.unwrap_or_else(|| made_by(t, &kept));
+                let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
                     origin: origin.to_owned(),
@@ -889,6 +897,7 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                     interchange: Interchange::None,
                 };
                 c.node(&mut log, t.order, MoveAction::Commit(commit), t.post.clone());
+                c.makers.extend(c.head.clone().map(|node| (node, maker)));
                 continue;
             }
             TransactionKind::Undo | TransactionKind::Redo => {
@@ -948,6 +957,8 @@ struct Conversion {
     nodes: BTreeMap<u64, String>,
     parents: BTreeMap<String, Option<String>>,
     states: BTreeMap<String, String>,
+    /// Each commit's node with what the log says of who made it.
+    makers: BTreeMap<String, Maker>,
     /// Each action order's step in the layout history, with the step's parent.
     layouts: BTreeMap<u64, String>,
     layout_parents: BTreeMap<String, Option<String>>,
@@ -961,6 +972,19 @@ impl Conversion {
 
     fn state(&self, start: &str) -> String {
         self.head.as_ref().and_then(|head| self.states.get(head)).cloned().unwrap_or_else(|| start.to_owned())
+    }
+
+    /// What the log says of the last commit on the cursor's line, the one that a partial undo steps back in. It says the
+    /// same of a partial undo there, which leaves a part of the same word.
+    fn maker(&self) -> Option<Maker> {
+        let mut node = self.head.as_ref();
+        while let Some(id) = node {
+            if let Some(maker) = self.makers.get(id) {
+                return Some(maker.clone());
+            }
+            node = self.parents.get(id)?.as_ref();
+        }
+        None
     }
 
     fn node(&mut self, log: &mut Log, order: u64, action: MoveAction, state: String) {

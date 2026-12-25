@@ -802,7 +802,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P4: the page of the history and the state of an earlier entry. A page's action answers a row with its arguments
     // and remembers a word that it hands out as proposed; the state is replayed beside the head. The clock is a test's.
     let (earlier, history) = ([("history_state", false)], [("history_action", false)]);
-    let notes = [("set_wall_clock", false)];
+    // K2 P6: the words that a run handed out, remembered beside those with their block, and kept beside the journal. No
+    // record, no draft and no state of the session changes.
+    let notes = [("set_wall_clock", false), ("run_handed_out", false)];
     // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
     let solving = [("set_picked_target", false)];
     let expected = [

@@ -10,18 +10,19 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use c600_command::assistance::{journal_rows, summary_under};
+use c600_command::macros::literal_digest;
 use c600_command::{
-    code, draft_args, CommandLayer, Direction, Error, HeadlessFrames, History, Kind, LogFormat, Origin, Overlay,
-    Provenance, Receipt, RunWord, Secret, Shell, Status, Table, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
+    code, draft_args, Alphabet, CommandLayer, Direction, Error, HeadlessFrames, History, Kind, LogFormat, Origin,
+    Overlay, Provenance, Receipt, RunWord, Secret, Shell, Status, Table, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
     PARTIAL_UNDO_ROW, RECORD_ROW, WHOLE_SESSION,
 };
 use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_run::provenance::{self, field, Author, Pin, Producer, Profile};
-use c600_session::disk::MemDisk;
+use c600_session::disk::{Disk, Fault, MemDisk};
 use c600_session::documents::{DocumentStore, MemFiles};
-use c600_session::JournalStore;
+use c600_session::{JournalStore, HANDED};
 
 const SECRET: [u8; 32] = [7; 32];
 const LOG_FILE: &str = "logs/a.c600log";
@@ -175,9 +176,9 @@ fn origins(history: &History) -> Vec<(String, bool, Option<String>)> {
     journal_rows(&history.transactions).iter().map(|r| (r.event.to_owned(), r.commit, r.block.map(own))).collect()
 }
 
-/// The same word from two tools whose names differ, one of which took in another tool's word, from a draft that the
-/// solver keeps with a typed word's block, and as a recipe that the draft spells out. After a power loss the journal
-/// gives each commit's own origin, to a session that reopens it and to a reader that only inspects it, and the summary
+/// The same word as a recipe that the solver types before a run gave it, from two tools whose names differ, one of which
+/// took in another tool's word, and from a draft that the solver keeps with a typed word's block. After a power loss the
+/// journal gives each commit's own origin, to a session that reopens it and to a reader that only inspects it, and the summary
 /// has the same bytes with a host reader that holds nothing. An undo and a redo carry no block.
 #[test]
 fn a_power_loss_keeps_each_commits_own_origin() {
@@ -186,6 +187,8 @@ fn a_power_loss_keeps_each_commits_own_origin() {
     let manual = String::from_utf8(common::manual()).unwrap();
     let (disk, files) = (MemDisk::new(), MemFiles::new());
     let mut live = session(&disk, true, &[&part], &files);
+    live.commit(draft_args(&json::parse(format!(r#"[{{"kind": "word", "moves": {WORD:?}}}]"#).as_bytes()).unwrap()));
+    live.step(Direction::Undo);
     live.commit_run(FIRST, &first);
     live.step(Direction::Undo);
     live.commit_run(SECOND, &second);
@@ -194,8 +197,6 @@ fn a_power_loss_keeps_each_commits_own_origin() {
     let args = json::object([("payload", letters), ("provenance", text(&manual)), ("record", text("draft"))]);
     assert!(matches!(live.press(RECORD_ROW, args).status, Status::Completed(_)));
     live.commit(json::object([("draft", json::object([("record", text("draft"))]))]));
-    live.step(Direction::Undo);
-    live.commit(draft_args(&json::parse(format!(r#"[{{"kind": "word", "moves": {WORD:?}}}]"#).as_bytes()).unwrap()));
     live.step(Direction::Undo);
     live.step(Direction::Redo);
     let (rows, summary, epoch) = (origins(&live.history()), live.summary(), live.layer.revision().epoch);
@@ -209,9 +210,9 @@ fn a_power_loss_keeps_each_commits_own_origin() {
     let noted = page(&live);
     let source = Some(c600_digest::sha256_hex(b"first"));
     let script = Origin::Script { document: Some("mine.6cs".to_owned()), source };
-    assert_eq!(noted[0], script.to_json().canonical(), "the note beside the journal names the script");
+    assert_eq!(noted[1], script.to_json().canonical(), "the note beside the journal names the script");
     let blocks: Vec<Option<&str>> = rows.iter().filter(|(_, commit, _)| *commit).map(|(.., b)| b.as_deref()).collect();
-    assert_eq!(blocks, [Some(first.as_str()), Some(second.as_str()), Some(manual.as_str()), None]);
+    assert_eq!(blocks, [None, Some(first.as_str()), Some(second.as_str()), Some(manual.as_str())]);
     assert_eq!(rows.iter().filter(|(_, commit, block)| !commit && block.is_none()).count(), 6);
     drop(live);
     disk.end_holder();
@@ -229,7 +230,56 @@ fn a_power_loss_keeps_each_commits_own_origin() {
     // The notes are written without a sync, so a power loss may take them. The journal's block still names the program.
     let source = |module: &[u8]| Some(c600_digest::sha256_hex(module));
     let programs = [b"first".as_slice(), b"second"].map(|m| Origin::Script { document: None, source: source(m) });
-    assert_eq!(page(&restored)[..2], programs.map(|origin| origin.to_json().canonical()));
+    assert_eq!(page(&restored)[1..3], programs.map(|origin| origin.to_json().canonical()));
+}
+
+/// A word that a run handed out stays the script's when the solver types it after a restart, though no preview was made
+/// of it: the session keeps its digest and its block beside the journal. The file decides nothing else. A line that is cut
+/// or strange spoils no other one, and a session that lost the file, or could not write it, has the typed word as the
+/// solver's own and works on.
+#[test]
+fn a_word_that_a_run_handed_out_stays_the_scripts_after_a_restart() {
+    let (files, block) = (MemFiles::new(), tool("first", &[]));
+    let digest = literal_digest(Alphabet::Full, &WORD);
+    let typed = |disk: &MemDisk| {
+        disk.end_holder();
+        let mut f = session(disk, false, &[], &files);
+        f.commit(draft_args(&json::parse(format!(r#"[{{"kind": "word", "moves": {WORD:?}}}]"#).as_bytes()).unwrap()));
+        let commit = f.history().transactions.pop().unwrap();
+        commit.block
+    };
+    let handed = |fault: Option<Fault>| {
+        let disk = MemDisk::new();
+        let mut live = session(&disk, true, &[], &files);
+        if let Some(fault) = fault {
+            disk.fail_write(disk.writes(), fault);
+        }
+        live.layer.run_handed_out(vec![digest.clone()], &block, Some("mine.6cs".to_owned()));
+        assert!(live.layer.recovery().is_none());
+        disk
+    };
+    let whole = handed(None);
+    let line = whole.clone().read(HANDED).unwrap().expect("the words' file");
+    assert_eq!(typed(&whole), Some(block.clone()));
+    for (what, bytes) in [
+        ("a cut line before it", [&line[..line.len() / 2], &line].concat()),
+        ("a cut line behind it", [&line[..], &line[..line.len() / 2]].concat()),
+        ("a strange line", [b"\xff{}\n".as_slice(), &line].concat()),
+    ] {
+        let disk = handed(None);
+        disk.overwrite(HANDED, &bytes);
+        assert_eq!(typed(&disk), Some(block.clone()), "{what}");
+    }
+    for bytes in [b"".as_slice(), b"\0\0\0", &line[..line.len() / 2]] {
+        let disk = handed(None);
+        disk.overwrite(HANDED, bytes);
+        assert_eq!(typed(&disk), None, "{} bytes", bytes.len());
+    }
+    let lost = handed(None);
+    lost.crash();
+    assert_eq!(lost.clone().read(HANDED).unwrap(), None, "the file is written without a sync");
+    assert_eq!(typed(&lost), None);
+    assert_eq!(typed(&handed(Some(Fault::Error))), None, "a write that failed");
 }
 
 /// The export of `f`'s session, read back: each commit's row, origin, assistance and note.
@@ -248,9 +298,9 @@ fn exported(f: &mut Fixture, files: &MemFiles) -> Vec<[String; 4]> {
 }
 
 /// An exported log says of each commit what the commit's own block says: a script's word is a script's, with the digest
-/// of its source; a word that the solver keeps with a typed word's block is manual; a word without a block is not known
-/// to be the solver's; and a step back inside a script's word is the solver's own press. The export of a session that
-/// took the log in says as much of the one commit there.
+/// of its source; a word that the solver keeps with a typed word's block is manual; and a word without a block is not known
+/// to be the solver's. A step back inside a word leaves a part of that word, so it says what the word's commit says,
+/// however often it is made. The export of a session that took the log in says as much of the one commit there.
 #[test]
 fn an_exported_log_says_what_each_commits_block_says() {
     let files = MemFiles::new();
@@ -259,11 +309,15 @@ fn an_exported_log_says_what_each_commits_block_says() {
     let mut a = session(&MemDisk::new(), true, &[&part], &files);
     a.commit_run(FIRST, &first); // 1
     a.commit_run(SECOND, &tool("second", &[&part])); // 2
-    let letters = Value::Array(WORD.map(Value::Int).to_vec());
-    let args = json::object([("payload", letters), ("provenance", text(&manual)), ("record", text("draft"))]);
-    assert!(matches!(a.press(RECORD_ROW, args).status, Status::Completed(_)));
-    a.commit(json::object([("draft", json::object([("record", text("draft"))]))]));
-    a.commit(draft_args(&json::parse(format!(r#"[{{"kind": "word", "moves": {WORD:?}}}]"#).as_bytes()).unwrap()));
+    let keep = |a: &mut Fixture, name: &str| {
+        let letters = Value::Array(WORD.map(Value::Int).to_vec());
+        let args = json::object([("payload", letters), ("provenance", text(&manual)), ("record", text(name))]);
+        assert!(matches!(a.press(RECORD_ROW, args).status, Status::Completed(_)));
+    };
+    keep(&mut a, "draft"); // 3
+    a.commit(json::object([("draft", json::object([("record", text("draft"))]))])); // 4
+                                                                                    // Not the letters of a run's word, which would stay the script's.
+    a.commit(draft_args(&json::parse(br#"[{"kind": "word", "moves": [5, 7, 9]}]"#).unwrap())); // 5
     let row =
         |origin: &str, assistance: &str, note: &str| ["operation.execute", origin, assistance, note].map(str::to_owned);
     let source = |module: &str| format!("script source sha256 {}", c600_digest::sha256_hex(module.as_bytes()));
@@ -274,12 +328,31 @@ fn an_exported_log_says_what_each_commits_block_says() {
         row("hand", "unknown", ""),
     ];
     assert_eq!(exported(&mut a, &files), expected);
-    a.commit_run(FIRST, &first); // 6
-    let cut = json::object([("entry", Value::Int(6)), ("move", Value::Int(1))]);
-    let receipt = a.press(PARTIAL_UNDO_ROW, cut);
-    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    let part = |a: &mut Fixture, entry: i64, keep: i64| {
+        let receipt =
+            a.press(PARTIAL_UNDO_ROW, json::object([("entry", Value::Int(entry)), ("move", Value::Int(keep))]));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    };
+    let back = |whole: &[String; 4]| {
+        let mut part = whole.clone();
+        part[0] = PARTIAL_UNDO_ROW.to_owned();
+        part
+    };
+    // Twice inside the word that no block names, over an undo and a redo and a kept record.
+    part(&mut a, 5, 2); // 6
+    a.step(Direction::Undo); // 7
+    a.step(Direction::Redo); // 8
+    keep(&mut a, "other"); // 9
+    part(&mut a, 5, 1); // 10
+    expected.extend([back(&expected[3]), back(&expected[3])]);
+    a.commit_run(FIRST, &first); // 11
+    part(&mut a, 11, 1); // 12
     expected.push(expected[0].clone());
-    expected.push([PARTIAL_UNDO_ROW, "hand", "manual", ""].map(str::to_owned));
+    expected.push(back(&expected[0]));
+    a.commit(json::object([("draft", json::object([("record", text("draft"))]))])); // 13
+    part(&mut a, 13, 1); // 14
+    expected.push(expected[2].clone());
+    expected.push(back(&expected[2]));
     assert_eq!(exported(&mut a, &files), expected);
 
     let mut b = session(&MemDisk::new(), true, &[], &files);
@@ -289,7 +362,8 @@ fn an_exported_log_says_what_each_commits_block_says() {
     let receipt = b.press(LOG_IMPORT_ROW, json::object([("checked", checked), ("confirm", Value::Bool(true))]));
     assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
     let taken = [LOG_IMPORT_ROW, "import", "unknown", ""].map(str::to_owned);
-    assert_eq!(exported(&mut b, &files), [taken]);
+    part(&mut b, 1, 1); // 2
+    assert_eq!(exported(&mut b, &files), [taken.clone(), back(&taken)]);
 }
 
 /// An export of the session leaves its commits' origins alone. A `.c600log` has no place for a provenance block, so

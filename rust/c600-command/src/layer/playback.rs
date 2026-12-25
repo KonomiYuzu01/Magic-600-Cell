@@ -250,7 +250,7 @@ impl<S: Store> CommandLayer<S> {
         let (_, _, step) = self.waiting_step(name)?;
         if let Some(letters) = step.arguments.get("letters").filter(|_| step.row == JUMBLE_WORD_ROW) {
             let draft = json::object([("letters", letters.clone())]);
-            self.propose(&draft, None);
+            self.propose(&draft, None, None);
             return Ok(draft);
         }
         let recipe = step.word.as_ref().and_then(|word| word.get("recipe")).cloned();
@@ -263,7 +263,7 @@ impl<S: Store> CommandLayer<S> {
             self.provenance.as_ref().ok_or_else(unread)?.admit_kept(block.as_bytes(), &self.blocks)?;
         }
         let (draft, block) = (json::object([("recipe", recipe)]), step.block().map(str::to_owned));
-        self.propose(&draft, block);
+        self.propose(&draft, block, None);
         Ok(draft)
     }
 
@@ -354,7 +354,7 @@ impl<S: Store> CommandLayer<S> {
         self.rec.awaiting.insert(key);
         // A recorded preview proposes its draft as the draft of a word step does ([`CommandLayer::step_draft`]).
         if let Some(draft) = given.get("draft").filter(|_| step.row == "operation.preview") {
-            self.propose(draft, None);
+            self.propose(draft, None, None);
         }
         Ok(())
     }

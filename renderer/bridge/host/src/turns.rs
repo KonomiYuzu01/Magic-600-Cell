@@ -47,7 +47,7 @@
 //!   ([`Turns::invoke`], the shell's `Shell::invoke`) or by its key (the router), and the host takes its program job
 //!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]). [`crate::programs`] runs the job of a program that the
 //!   editor activated, on the version that is active here, and its word becomes the pending preview inside the command
-//!   that started the run (`Turns::finish_run`, ADR-D01.58), which writes nothing. The view shows it as it shows the
+//!   that started the run (`Turns::finish_run`, ADR-D01.58), which commits nothing. The view shows it as it shows the
 //!   preview of a draft ([`Turns::set_draft`], `operation.preview`: Ctrl+Enter in the editor); the confirmed frames that
 //!   show it are reported to the layer ([`Turns::present`]), and the solver commits it with `operation.execute`
 //!   (Ctrl+Enter, in the editor Ctrl+Shift+Enter), whose token the shell mints from the press, and undoes it with
@@ -593,7 +593,7 @@ pub(super) fn head_digest(layer: &CommandLayer<JournalStore>) -> String {
 
 /// A new session's layer at the solved state, with the twist menu pinned, and what it was made with.
 struct Begun {
-    layer: CommandLayer<JournalStore>,
+    layer: Box<CommandLayer<JournalStore>>,
     exact: Arc<Exact>,
     record: Value,
     pin: MenuPin,
@@ -614,7 +614,9 @@ impl Begun {
         let secret = secret(folder)?;
         let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let (solved, none) = (kernel.solved(), ProtectedSet::none());
-        let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret.clone(), store, session, solved, none);
+        let table = Table::h08();
+        let mut layer =
+            Box::new(CommandLayer::new(kernel.clone(), table, secret.clone(), store, session, solved, none));
         recovered(&layer)?;
         layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
         Ok(Begun { layer, exact, record, pin, secret })
@@ -918,6 +920,7 @@ impl Turns {
         let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
+                .map(Box::new)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
@@ -930,11 +933,12 @@ impl Turns {
         &self.gate
     }
 
-    /// The session over an opened layer, with the services installed ([`services::install`]).
+    /// The session over an opened layer, with the services installed ([`services::install`]). The layer is boxed where it
+    /// is made: it is large, and a session opens on the window's first thread, whose stack is 1 MiB.
     fn with(
         place: &SessionPlace<'_>,
         gate: overlay::Gate,
-        mut layer: CommandLayer<JournalStore>,
+        mut layer: Box<CommandLayer<JournalStore>>,
         record: Value,
         pin: MenuPin,
         specs: Vec<BindingSpec>,
@@ -956,7 +960,7 @@ impl Turns {
             record,
             folder: place.folder.to_path_buf(),
             at: layer.position(),
-            layer: Some(Box::new(layer)),
+            layer: Some(layer),
             shell,
             router,
             pin,
@@ -1109,6 +1113,7 @@ impl Turns {
                 }
                 answer => {
                     let document = self.services.concerned(layer, &row, &args, &answer);
+                    self.keep_texts(&row, &answer, document.as_ref());
                     let mut step = Step::of(source, row, args, &answer, at, after.clone());
                     step.document = document;
                     step.input = input;
@@ -1131,6 +1136,7 @@ impl Turns {
                 at = child.after.clone();
                 let answer = Ok(receipt);
                 let document = self.services.concerned(layer, &child.row, &child.args, &answer);
+                self.keep_texts(&child.row, &answer, document.as_ref());
                 let step = Step::of(Source::Playback, child.row, child.args, &answer, child.before, child.after);
                 steps.push(Step { document, ..step });
             }
@@ -1170,6 +1176,21 @@ impl Turns {
             self.steps.as_mut().expect("a host follows").append(&mut steps);
         }
         moved(&start.revision, &now.revision)
+    }
+
+    /// Tells the host of a script that a completed row opened, saved, kept with the session or closed.
+    fn keep_texts(&self, row: &str, answer: &Result<Receipt, LayerError>, document: Option<&Value>) {
+        if let (Ok(Receipt { status: Status::Completed(_), .. }), Some(document)) = (answer, document) {
+            self.programs.bench().kept(row, document, &self.services);
+        }
+    }
+
+    /// The session begins in the host that holds `bench`. The texts of the solver's own solves belong to the account
+    /// (`account`); a measured run and a practice copy have theirs in their own folder, apart from the solver's.
+    pub(crate) fn begin(&mut self, bench: &programs::Bench, account: bool) {
+        self.follow();
+        self.programs.begin(bench, (!account).then_some(&*self.folder));
+        bench.came_back(&self.services.scripts());
     }
 
     /// The host has this session from now on: its services are whole ([`services::accept`]), and its steps are kept for the
@@ -1592,7 +1613,7 @@ impl Turns {
     // ----- LP4-3's write-check-run flow (a draft)
 
     /// Registers the entry `entry` of user module `module` as a language overlay row (KN5.3, EV4.1): row [`row_id`], a
-    /// `query` row with no argument, since a run writes nothing (ADR-D01.58), with `label` and no grant
+    /// `query` row with no argument, since a run commits nothing (ADR-D01.58), with `label` and no grant
     /// (`Registration::labelled`). With `chord` (the checked key map's form, such as `Ctrl+Shift+KeyR`), the one key map
     /// the router and the shell share binds the row in the global routing class, so the palette shows the key. A chord
     /// that is not one, that the map binds already or that the map refuses under a declared layout (EV4.7), and a row
@@ -1910,6 +1931,7 @@ impl Turns {
             self.exact.clone(),
             pinned,
         )
+        .map(Box::new)
         .map_err(|error| format!("the reopen: {error:?}"))?;
         recovered(&layer)?;
         Ok(head_digest(&layer))

@@ -18,7 +18,7 @@ internal static partial class Program
         K2P3TheWindowShowsTheSessionsOwnDocuments, K2P3AFileIsNamedByItsFolder, K2P3EachRowSendsWhatTheTableTakes, K2P3AnAbsentServiceGivesTheHostsReason,
         K2P3AJobIsAwaitedAndNotWaitedFor, K2P3AJobThatEndsAtOnceIsTaken, K2P3ACancelledJobLeavesNoAnswer, K2P3AnAnswerForOtherBytesIsDropped,
         K2P3AnAnswerOfAnEarlierSessionIsDropped, K2P3AnAnswerOfAnotherFolderIsDropped, K2P3UnsavedTextIsKnown, K2P3ANewSessionGetsItsFoldersAgain,
-        K2P3TheRecorderIsTheSessions, K2P3AFurtherViewCanBeClosed, K2P3TheFieldIsAScriptOfTheSession, K2P3ARowTakesTheFieldsTextAlong,
+        K2P3TheRecorderIsTheSessions, K2P3AFurtherViewCanBeClosed, K2P3TheFieldIsAScriptOfTheSession, K2P3TheFieldSaysWhoseItsScriptIs, K2P3ARowTakesTheFieldsTextAlong,
         K2P3AChangeIsOfTheTextThatWasShown, K2P3AnEditNeedsItsOwnAnswer, K2P3ARefusedTextStopsWhatWouldLeaveIt, K2P3UnreadableIsNotThePreviousScript,
         K2P3ARowIsForWhatTheSolverSaw, K2P3OneFileIsOneDocument, K2P3AnUnknownDocumentIsRefusedByName, K2P3AFoldersNameStaysWithItsFolder,
         K2P3AClosedDocumentTakesItsPaneWithIt, K2P3ACheckSpeaksOfTheFileAsItWasRead, K2P3ARecordingsNameIsData, K2P3AResultNamesItsDocument,
@@ -244,6 +244,20 @@ internal static partial class Program
         // in the first is of it.
         host = new K2P3Host(starts: _ => new[] { ("x", "solves/x.6cs") }, files: disk => disk[K2P3Path("x.6cs")] = "mine"); box = new K2P3Box(host);
         foreach (string solve in new[] { "s2", "s2" }) { int others = box.Others; host.Switch(solve); Equal((box.Text, box.Editable, box.Others), ("mine", true, others + 1), "the script of the next opening is the earlier one"); }
+    }
+
+    // BND.18 to BND.21: the window says in plain words whose a script is and what the solver can do.
+    private static void K2P3TheFieldSaysWhoseItsScriptIs()
+    {
+        Equal((ScriptField.Whose("own"), ScriptField.Whose("forked_built_in")), (null, null), "a script whose runs prepare previews");
+        // Every other class, one that this window does not know included, says that no preview comes and what the solver can do.
+        foreach (string? author in new[] { "imported", "unknown", "built_in", "", null })
+        {
+            string words = ScriptField.Whose(author) ?? throw new Exception("no word of the class " + author);
+            Check(words.Contains("copy its text into a new script", StringComparison.Ordinal), author + " does not name the way out");
+            Check(words.Contains(author == "imported" ? "another program changed it" : "Nobody can say", StringComparison.Ordinal), author + " does not say why");
+        }
+        Check(ScriptField.Whose("imported")!.Contains("prepare no preview", StringComparison.Ordinal), "an import does not say what its runs do");
     }
 
     // P3-04: the engine tells of a change at the end of the step. A row that comes before that acts on the text that the field shows.

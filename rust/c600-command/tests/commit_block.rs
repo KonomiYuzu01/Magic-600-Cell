@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use c600_command::assistance::{journal_rows, summary_under, ADMITTED_CLASS, SOLVER_PICK};
+use c600_command::macros::literal_digest;
 use c600_command::{
-    code, draft_args, CommandLayer, Direction, Error, HeadlessFrames, History, Kind, MemoryRecorder, MemoryStore,
-    Origin, Overlay, PreviewState, Provenance, Receipt, Reopen, RunWord, Secret, Shell, Status, Table, Transaction,
-    TransactionKind, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW,
-    RECORDING_STOP_ROW, RECORD_ROW,
+    code, draft_args, solving, Alphabet, CommandLayer, Direction, Error, HeadlessFrames, History, Kind, MemoryRecorder,
+    MemoryStore, Origin, Overlay, PreviewState, Provenance, Receipt, Reopen, RunWord, Secret, Shell, Status, Table,
+    Transaction, TransactionKind, MACRO_ADD_ROW, MACRO_SAVE_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW,
+    RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::json::{self, Value};
@@ -170,6 +171,16 @@ impl Provenance for Reader {
         };
         admit_preview_under(block, &store, &Pins { contracts: vec![contract()], checkers: Vec::new() }, &policy)
             .map_err(|refusal| Error::new(refusal.code, refusal.detail))
+    }
+
+    /// The solver's own word over `parts`, as the host's reader assembles it.
+    fn assemble(&self, target: &str, source: Option<&str>, parts: &[String]) -> Result<String, Error> {
+        assert_eq!((target, source), ("draft", None));
+        let digests: Vec<[u8; 32]> = parts.iter().map(|part| self.held.lock().unwrap().keep(part.as_bytes())).collect();
+        let Json::Object(mut block) = provenance::manual(&contract()) else { unreachable!() };
+        let parts = digests.iter().map(|digest| provenance::digest_ref("content", digest)).collect();
+        block.insert("parts".into(), Json::List(parts));
+        Ok(canonical(&Json::Object(block)))
     }
 }
 
@@ -361,8 +372,9 @@ fn with(transaction: &Transaction, field: &str, value: Option<Value>) -> Value {
 
 // ----- the tests -----
 
-/// The same word six times from the same state: from two tools whose names differ, from a draft with a typed word's
-/// block, as a recipe that the draft spells out, by the one-key press on a kept macro, and picked from a tool's list.
+/// The same word six times from the same state: as a recipe that the solver types before any run gave the word, from two
+/// tools whose names differ, from a draft with a typed word's block, by the one-key press on a kept macro, and picked from
+/// a tool's list.
 /// The commits are equal but for their events and blocks. A reopened session with a reader that holds nothing reads
 /// event by event the same origins and gives the same summary, whatever epoch it opened in. An undo and a redo name no
 /// block and leave the commit's as it is.
@@ -375,6 +387,10 @@ fn equal_words_keep_their_own_origins_across_a_reopen() {
     let mut f = fixture(Box::new(reader));
 
     let mut expected = Vec::new();
+    f.preview(draft_args(&word()));
+    committed(&f.execute());
+    f.step(Direction::Undo);
+    expected.extend([(true, None), (false, None)]);
     f.run(FIRST, &first);
     committed(&f.execute());
     f.step(Direction::Undo);
@@ -391,10 +407,6 @@ fn equal_words_keep_their_own_origins_across_a_reopen() {
     committed(&f.execute());
     f.step(Direction::Undo);
     expected.extend([(false, None), (true, Some(&manual)), (false, None)]);
-    f.preview(draft_args(&word()));
-    committed(&f.execute());
-    f.step(Direction::Undo);
-    expected.extend([(true, None), (false, None)]);
     committed(&f.one_key("draft"));
     f.step(Direction::Undo);
     expected.extend([(true, Some(&manual)), (false, None)]);
@@ -451,7 +463,7 @@ fn equal_words_keep_their_own_origins_across_a_reopen() {
 /// A script's word has one origin. The preview, the note beside the journal and the history's entry name its document and
 /// its source, and the source is the program of the one block that the committed row has. A resumed session reads the same,
 /// and one whose notes are lost still knows the program from the journal; only the document's name is gone. A step back, a
-/// part of the word and the word handed out again stay the script's, with its block.
+/// part of the word, the turns of a partial undo and the word handed out again stay the script's, with its block.
 #[test]
 fn a_scripts_word_has_one_origin_live_and_after_a_resume() {
     let block = tool(&producer("first", "go", Author::Own), &[]);
@@ -484,17 +496,23 @@ fn a_scripts_word_has_one_origin_live_and_after_a_resume() {
     // Handed out again after the resume, the word is not the solver's: it has the program's label and block.
     resumed.again(1);
     let shown = resumed.layer.preview().unwrap();
-    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&script(None)), Some(&block)));
+    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&whole), Some(&block)));
     assert!(shown.source.is_some(), "the preview names its source");
     // A part of it is the script's too, and its commit has the block.
     let part = [("first", Value::Int(1)), ("preview", Value::Int(shown.id as i64))];
     resumed.preview(json::object([("draft", json::object([("part", json::object(part))]))]));
     let shown = resumed.layer.preview().unwrap();
-    assert_eq!((shown.origin.clone(), shown.block.as_ref()), (Some(script(None).part(1, 2)), Some(&block)));
+    assert_eq!((shown.origin.clone(), shown.block.as_ref()), (Some(whole.clone().part(1, 2)), Some(&block)));
     committed(&resumed.execute()); // 2
-    assert_eq!((noted(&resumed, 2), resumed.last().block.as_ref()), (Some(script(None).part(1, 2)), Some(&block)));
+    assert_eq!((noted(&resumed, 2), resumed.last().block.as_ref()), (Some(whole.clone().part(1, 2)), Some(&block)));
     resumed.step(Direction::Undo); // 3
-    assert_eq!(noted(&resumed, 3), Some(script(None).part(1, 2)));
+    assert_eq!(noted(&resumed, 3), Some(whole.clone().part(1, 2)));
+    // The turns that a partial undo made are the word's own, stepped back, so handed out they have its block too.
+    let cut = json::object([("entry", Value::Int(1)), ("move", Value::Int(1))]);
+    committed(&resumed.invoke(PARTIAL_UNDO_ROW, cut)); // 4
+    resumed.again(4);
+    let shown = resumed.layer.preview().unwrap();
+    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&whole), Some(&block)));
     // The same letters typed in a session that handed nothing out are the solver's.
     let mut typed = fixture(Box::new(Reader::default()));
     typed.preview(draft_args(&word()));
@@ -526,7 +544,7 @@ fn a_scripts_word_that_a_playback_proposed_stays_the_scripts() {
     let Status::Running(id) = fresh.status else { panic!("{:?}", fresh.status) };
     f.layer.run_jobs();
     let shown = f.layer.preview().unwrap();
-    let origin = Origin::Script { document: None, source: source(&block) };
+    let origin = Origin::Script { document: Some(DOCUMENT.to_owned()), source: source(&block) };
     assert_eq!((shown.id, shown.origin.as_ref(), shown.block.as_ref()), (id, Some(&origin), Some(&block)));
     f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
     committed(&f.shell.step(&mut f.layer, "tape", false).unwrap());
@@ -701,4 +719,254 @@ fn the_journal_reads_a_commits_block_strictly() {
         assert_eq!(Transaction::from_json(&with(&other, "block", Some(text(&block)))), None, "{row}");
     }
     assert_eq!(Transaction::from_json(&with(commit, "block", None)), None, "parts of no named block");
+}
+
+// ----- a run's word that comes back -----
+
+/// How a word came back to the layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// One word step, as the window previews what the solver typed.
+    Typed,
+    /// Two steps of one letter each, as a copied recipe may be written.
+    Pasted,
+    /// The one phase of the operation draft.
+    Phase,
+    /// A phase that holds the word in two parts.
+    Parts,
+}
+
+/// The word of [`WORD`] in the form of `way`, as `operation.preview` takes it.
+fn back(f: &mut F, way: Way) -> Value {
+    let step = |moves: &[i64]| json::parse(format!(r#"{{"kind": "word", "moves": {moves:?}}}"#).as_bytes()).unwrap();
+    let mut edit = |row: &str, key: &str, word: &str| {
+        let word = json::object([("text", text(word))]);
+        let receipt = f.invoke(row, json::object([("phase", text("Core")), (key, word)]));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    };
+    match way {
+        Way::Typed => return draft_args(&word()),
+        Way::Pasted => return draft_args(&Value::Array(WORD.map(|letter| step(&[letter])).to_vec())),
+        Way::Phase => edit(solving::EDIT_ROW, "word", "word[+1, +3]"),
+        Way::Parts => {
+            edit(solving::EDIT_ROW, "word", "word[+1]");
+            edit(MACRO_ADD_ROW, "macro", "word[+3]");
+        }
+    }
+    json::object([("draft", solving::draft_ref())])
+}
+
+impl F {
+    /// A run prints the word: an own tool's becomes the pending preview, which the solver ends, and an imported tool's is
+    /// withheld and only shown.
+    fn hands_out(&mut self, author: Author, block: &str) {
+        if author == Author::Own {
+            self.run(FIRST, block);
+            let id = self.layer.preview().unwrap().id;
+            let receipt = self.invoke("operation.preview.cancel", json::object([("preview", Value::Int(id as i64))]));
+            assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+        } else {
+            let literal = literal_digest(Alphabet::Full, &WORD);
+            self.layer.run_handed_out(vec![literal], block, Some(DOCUMENT.to_owned()));
+        }
+        assert!(self.layer.preview().is_none());
+    }
+
+    /// Previews and commits `draft`, whose word must be the script's in the preview, the journal, the note and the
+    /// assistance summary.
+    fn stays(&mut self, draft: Value, author: Author, block: &str, what: &str) {
+        let origin = Origin::Script { document: Some(DOCUMENT.to_owned()), source: source(block) };
+        self.preview(draft);
+        let shown = self.layer.preview().expect(what);
+        assert_eq!(shown.origin.as_ref(), Some(&origin), "{what}");
+        assert_eq!(shown.block.as_deref(), Some(block), "{what}");
+        let label = shown.source.as_ref().and_then(|label| label.get("author")).and_then(Value::as_str);
+        assert_eq!(label, Some(author.name()), "{what}: the preview's label");
+        committed(&self.execute());
+        assert_eq!(self.last().block.as_deref(), Some(block), "{what}: the journal");
+        let order = self.last().order;
+        assert_eq!(self.layer.store().notes[&order].origin.as_ref(), Some(&origin), "{what}: the note");
+        assert_eq!(self.entry(order).0.get("origin"), Some(&origin.to_json()), "{what}: the history");
+        let own = self.commits().into_iter().find(|(_, producer, ..)| producer == "program").expect(what);
+        assert_eq!((own.0.as_str(), &own.2[..]), (author.name(), &[author.name().to_owned()][..]), "{what}");
+    }
+}
+
+/// The program classes whose word the solver may see: an own tool's becomes a preview, an imported one's is withheld.
+const AUTHORS: [Author; 2] = [Author::Own, Author::Imported];
+
+/// Whoever types a word that a run handed out gets the script's origin, class and assistance, whether a preview was made of
+/// it or not: typed, pasted in another form, as a phase or as the parts of one. A word of an imported tool is admitted,
+/// since the solver types it, and is named as what it is.
+#[test]
+fn a_runs_word_that_comes_back_stays_the_scripts() {
+    for author in AUTHORS {
+        let block = tool(&producer("first", "go", author), &[]);
+        for way in [Way::Typed, Way::Pasted, Way::Phase, Way::Parts] {
+            let mut f = fixture(Box::new(Reader::default()));
+            f.hands_out(author, &block);
+            let draft = back(&mut f, way);
+            f.stays(draft, author, &block, &format!("{author:?} {way:?}"));
+            // After an undo the word on the list is the same.
+            f.step(Direction::Undo);
+            f.stays(draft_args(&word()), author, &block, &format!("{author:?} {way:?}, after an undo"));
+            assert_eq!(reopened(f.layer.store(), f.log().to_vec()).layer.recovery(), None);
+        }
+    }
+}
+
+/// The list stands after a restart of the session, for a word that no action of the journal names too. A word of a run
+/// that the journal names is known without the list.
+#[test]
+fn a_runs_word_that_comes_back_after_a_restart_stays_the_scripts() {
+    for author in AUTHORS {
+        let block = tool(&producer("first", "go", author), &[]);
+        for way in [Way::Typed, Way::Pasted, Way::Phase, Way::Parts] {
+            let mut f = fixture(Box::new(Reader::default()));
+            f.hands_out(author, &block);
+            for _ in 0..2 {
+                f = reopened(f.layer.store(), f.log().to_vec());
+            }
+            let draft = back(&mut f, way);
+            f.stays(draft, author, &block, &format!("{author:?} {way:?}, after a restart"));
+        }
+        let mut f = fixture(Box::new(Reader::default()));
+        f.hands_out(author, &block);
+        f.stays(draft_args(&word()), author, &block, "live");
+        f.step(Direction::Undo);
+        let mut store = f.layer.store().clone();
+        store.handed.clear();
+        let mut f = reopened(&store, f.log().to_vec());
+        f.stays(draft_args(&word()), author, &block, "from the journal alone");
+    }
+}
+
+/// A macro of a run's word keeps the word's block (BND.32), whether it was saved from the letters or from a phase. A draft
+/// of it is the macro's, labelled as the script's, and an imported tool's macro is refused as any kept word of that tool is
+/// (BND.84), while the letters themselves can still be typed. The journal replays with it.
+#[test]
+fn a_macro_of_a_runs_word_keeps_the_scripts_block() {
+    for author in AUTHORS {
+        let block = tool(&producer("first", "go", author), &[]);
+        for (from, way) in [("inline", None), ("phase", Some(Way::Phase)), ("parts", Some(Way::Parts))] {
+            let what = format!("{author:?} {from}");
+            let mut f = fixture(Box::new(Reader::default()));
+            f.hands_out(author, &block);
+            let saved = match way {
+                None => json::object([("recipe", word())]),
+                Some(way) => {
+                    back(&mut f, way);
+                    json::object([("record", text("solving/draft/core"))])
+                }
+            };
+            let args = [("confirm", Value::Bool(true)), ("name", text("flip")), ("word", saved)];
+            let receipt = f.invoke(MACRO_SAVE_ROW, json::object(args));
+            assert!(matches!(receipt.status, Status::Completed(_)), "{what}: {:?}", receipt.status);
+            assert_eq!(f.layer.record("macro/flip").unwrap().provenance, block, "{what}");
+            let mut f = reopened(f.layer.store(), f.log().to_vec());
+            assert_eq!(f.layer.recovery(), None, "{what}: the journal replays");
+            if way.is_some() {
+                let empty = [("phase", text("Core")), ("word", json::object([("text", text("word[]"))]))];
+                f.invoke(solving::EDIT_ROW, json::object(empty));
+            }
+            let flip = json::object([("record", text("macro/flip")), ("version", Value::Int(1))]);
+            let added = f.invoke(MACRO_ADD_ROW, json::object([("macro", flip), ("phase", text("Core"))]));
+            if author == Author::Imported {
+                assert_eq!(added.status.code(), Some(code::NOT_GRANTED), "{what}");
+                f.stays(draft_args(&word()), author, &block, &what);
+                continue;
+            }
+            assert!(matches!(added.status, Status::Completed(_)), "{what}: {:?}", added.status);
+            f.preview(json::object([("draft", solving::draft_ref())]));
+            let shown = f.layer.preview().unwrap();
+            assert!(matches!(shown.origin, Some(Origin::Macro { .. })), "{what}: {:?}", shown.origin);
+            let label = shown.source.as_ref().and_then(|label| label.get("author")).and_then(Value::as_str);
+            assert_eq!(label, Some("own"), "{what}");
+            committed(&f.execute());
+            assert_eq!(f.last().block.as_deref(), Some(&*block), "{what}");
+        }
+    }
+}
+
+/// A draft with a run's word among the solver's own turns is the solver's word that took in the script's: the block lists
+/// it as a part, so the preview names the tool and the assistance counts its class, and a macro of the phase says the same.
+#[test]
+fn a_draft_over_a_runs_word_names_the_script_as_a_part() {
+    for author in AUTHORS {
+        let (block, other) =
+            (tool(&producer("first", "go", author), &[]), tool(&producer("second", "again", author), &[]));
+        let mut f = fixture(Box::new(Reader::default()));
+        f.hands_out(author, &block);
+        f.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &[5, 7])], &other, None);
+        for (row, key, phase, letters) in [
+            (solving::EDIT_ROW, "word", "Prepare", "word[+5, +7]"),
+            (solving::EDIT_ROW, "word", "Core", "word[+1, +3]"),
+            (MACRO_ADD_ROW, "macro", "Core", "word[+9, +11]"),
+            (MACRO_ADD_ROW, "macro", "Core", "word[+5, +7]"),
+        ] {
+            let args = [("phase", text(phase)), (key, json::object([("text", text(letters))]))];
+            let receipt = f.invoke(row, json::object(args));
+            assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+        }
+        let parts = |block: &str| {
+            let read = provenance::read(block.as_bytes()).unwrap();
+            provenance::field::parts(&read)
+        };
+        let args = [
+            ("confirm", Value::Bool(true)),
+            ("name", text("core")),
+            ("word", json::object([("record", text("solving/draft/core"))])),
+        ];
+        let receipt = f.invoke(MACRO_SAVE_ROW, json::object(args));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+        let saved = f.layer.record("macro/core").unwrap().provenance.clone();
+        assert_eq!(parts(&saved), [sha256(block.as_bytes()), sha256(other.as_bytes())]);
+
+        f.preview(json::object([("draft", solving::draft_ref())]));
+        let shown = f.layer.preview().unwrap();
+        assert_eq!(shown.origin, None, "neither the solver nor one script made all of it");
+        let tools = shown.source.as_ref().and_then(|label| label.get("tools")?.as_array()).expect("the tools");
+        assert_eq!(tools.len(), 2);
+        committed(&f.execute());
+        let kept = f.last().block.clone().expect("a block");
+        assert_eq!(parts(&kept), [sha256(other.as_bytes()), sha256(block.as_bytes())]);
+        let commit = f.commits().into_iter().find(|(_, producer, ..)| producer == "manual").unwrap();
+        let mut classes = vec![author.name().to_owned(), "own".to_owned()];
+        (classes.sort(), classes.dedup());
+        assert_eq!((commit.0.as_str(), commit.1.as_str(), commit.2), ("own", "manual", classes));
+        assert_eq!(reopened(f.layer.store(), f.log().to_vec()).layer.recovery(), None);
+    }
+}
+
+/// What a run gives counts as handed out only when the layer takes it: a refused word and a run that is void leave the
+/// list as it was. A word that the layer hands out again without a block keeps the one that it has.
+#[test]
+fn only_a_word_that_was_handed_out_is_the_scripts() {
+    let imported = tool(&producer("first", "go", Author::Imported), &[]);
+    let mut f = fixture(Box::new(Reader::default()));
+    let receipt = f.invoke(FIRST, json::object([]));
+    assert!(matches!(receipt.status, Status::Running(_)));
+    let job = f.layer.take_program_job().unwrap();
+    let word_of = |block: &str| RunWord {
+        command: job.command.clone(),
+        revision: job.revision.clone(),
+        profile: f.layer.profile(),
+        letters: WORD.to_vec(),
+        block: block.to_owned(),
+        document: None,
+    };
+    let refused = word_of(&imported);
+    assert!(f.layer.finish_run(job.job, Value::Null, refused).unwrap().preview.is_err());
+    f.preview(draft_args(&word()));
+    let shown = f.layer.preview().unwrap();
+    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&Origin::Typed), None));
+    committed(&f.execute()); // 1
+    f.step(Direction::Undo); // 2
+
+    let own = tool(&producer("first", "go", Author::Own), &[]);
+    f.hands_out(Author::Own, &own);
+    // The letters of an entry that the solver typed are the solver's to copy, and the word stays on the list.
+    let mut f = reopened(f.layer.store(), f.log().to_vec());
+    f.again(1);
+    f.stays(draft_args(&word()), Author::Own, &own, "handed out before");
 }

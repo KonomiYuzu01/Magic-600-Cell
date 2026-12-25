@@ -74,6 +74,9 @@ public sealed class EditorPanel : IShellModule
     private string? _unavailable;
     private readonly VBoxContainer _choice;
     private readonly Label _refused;
+    /// <summary>Whose the shown script is, when it is not the solver's own, and what the host said of its record of the solver's
+    /// scripts: it says each line once, so it stays here.</summary>
+    private readonly Label _whose, _record;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string[] Entries, string Document, string Candidate, string Reference,
@@ -133,6 +136,8 @@ public sealed class EditorPanel : IShellModule
         take.Pressed += ShellAdapters.Services.Take;
         _choice.AddChild(take);
         column.AddChild(_choice);
+        column.AddChild(_whose = Words());
+        column.AddChild(_record = Words());
         column.AddChild(new Label { Text = "Diagnostics" });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(700, 140) };
         _diagnostics.ItemSelected += index => GoTo((int)index);
@@ -173,6 +178,11 @@ public sealed class EditorPanel : IShellModule
     }
 
     private void Say(string text) => _status.Text = text;
+
+    private static Label Words() =>
+        new() { CustomMinimumSize = new Vector2(700, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart, Visible = false };
+
+    private static void Tell(Label words, string? text) => (words.Text, words.Visible) = (text ?? string.Empty, text != null);
 
     /// <summary>The refusal's code and account, from the library's {"code", "detail"} or a plain reason.</summary>
     private string Refusal(string error)
@@ -275,8 +285,13 @@ public sealed class EditorPanel : IShellModule
         if (Context.Host.ProgramText(Context.HostHandle, _document, route, string.Empty) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
-            Require("m6e_set_author", _library.SetAuthor(_editor, told.RootElement.GetProperty("author").GetString()!,
-                told.RootElement.GetProperty("lineage").GetRawText()));
+            var author = told.RootElement.GetProperty("author").GetString()!;
+            Require("m6e_set_author", _library.SetAuthor(_editor, author, told.RootElement.GetProperty("lineage").GetRawText()));
+            Tell(_whose, ScriptField.Whose(author));
+            if (told.RootElement.GetProperty("notice").GetString() is { } notice)
+            {
+                Tell(_record, notice);
+            }
         }
         Require("m6e_diagnose", _library.Diagnose(_editor));
         using var answer = JsonDocument.Parse(_library.Answer(_editor));
@@ -651,6 +666,7 @@ public sealed class EditorPanel : IShellModule
             if (anew)
             {
                 Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);
+                Tell(_whose, null);
             }
             Say(why);
         }

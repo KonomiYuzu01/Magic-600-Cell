@@ -1106,8 +1106,10 @@ fn carry_out(
 
 /// Opens the overlay in `folder` (UTF-8, `folder_len` bytes), a folder of the user zone that need not exist, once in the
 /// handle's life. A file that cannot be used is set aside in that folder, and the call still succeeds. With `safe_mode`
-/// not 0 nothing is read or written there, and every later write is refused. Answers as [`m6h_overlay_state`],
-/// delivering any damage notice once.
+/// not 0 no customisation is read or written there, and every later write of one is refused. The record of whose text each
+/// script is lies in the same folder, also in safe mode, since it changes nothing of the program ([`c600_overlay::record`];
+/// [`crate::programs::m6h_program_text`] tells of its damage). Answers as [`m6h_overlay_state`], delivering any damage
+/// notice of the overlay once.
 ///
 /// # Safety
 ///
@@ -1128,6 +1130,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
                 return Err(refuse("the overlay is open already"));
             }
             overlay.store = Some(Store::open(folder, safe_mode != 0));
+            shell.bench.account_in(folder);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
             Ok(())

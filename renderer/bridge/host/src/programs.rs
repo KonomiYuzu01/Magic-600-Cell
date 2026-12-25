@@ -4,8 +4,8 @@
 //!
 //! - **Document** ([`m6h_program_text`]): the host keeps how the editor's text came, as the route that brought it says:
 //!   typed, imported, forked with its lineage, or opened with a script of the session. The author class follows from that
-//!   and only gets less trusted until the document is emptied or another script is opened ([`Document`]). It outlives a
-//!   session switch, since what the host knows of a text does.
+//!   and only gets less trusted until the document is emptied or another script is opened. It outlives a session switch, and
+//!   the class of a text that was saved, kept with the session or run outlives the program ([`texts`]).
 //! - **Install** ([`m6h_set_program`]): the editor's library hands over the active version as JSON, since the libraries
 //!   share no Rust object. The host checks the same bytes again in its own module set, under policy table version 1, for
 //!   the document's class and the module's own exported commands, and activates them only at the same closure digest. A
@@ -19,8 +19,11 @@
 //!   admits it. A word that the entry returns without proposing it goes through the same boundary. The program itself
 //!   chooses and executes nothing.
 //! - **End:** the word becomes the pending preview, with its block, inside the command that started the run (ADR-D01.58),
-//!   when the layer takes it (`CommandLayer::finish_run`). A run writes nothing: no record, no draft, no action in a
-//!   history; a program's row is a query row. The solver commits the preview or ends it.
+//!   when the layer takes it (`CommandLayer::finish_run`). A run changes nothing of the session: no record, no draft, no
+//!   action in a history; a program's row is a query row. The solver commits the preview or ends it.
+//! - **Handed out:** the panel shows a run's output, also when its word is withheld or is one of several in a value. The
+//!   layer remembers each such word by its digest, with its block, beside the journal (`CommandLayer::run_handed_out`), so
+//!   a solver may type it, and it is the script's then too. That file decides nothing else, as the notes there.
 //! - **Changes of the shell** ([`customisation`]): a program that publishes changes instead of a word stages them. They
 //!   reach the overlay as one proposal ([`crate::overlay::completed`]), which the solver previews and applies.
 //! - **Void:** a run counts only for the document, session, mode, state, protection and profile that it started on. A
@@ -40,11 +43,13 @@ use std::time::Duration;
 
 use c600_check::{Grant, Policy};
 use c600_command::layer::{run_is_stale, MODE};
+use c600_command::macros::literal_digest;
 use c600_command::receipt::Revision;
 use c600_command::values::{BaseKey, Named, Stored};
 use c600_command::{
-    code, policy_name, Budget, CancelReason, CommandLayer, Error as LayerError, JobOutput, MemoryStore, PreviewState,
-    Profile as SessionProfile, ProgramJob, RunWord, Secret, Shell, Status, Table, JOURNAL_ROW, POLICY_ROW,
+    code, policy_name, Alphabet, Budget, CancelReason, CommandLayer, Error as LayerError, JobOutput, MemoryStore,
+    PreviewState, Profile as SessionProfile, ProgramJob, RunWord, Secret, Shell, Status, Table, JOURNAL_ROW,
+    POLICY_ROW,
 };
 use c600_digest::{hex, sha256_hex};
 use c600_ir::{FnKind, KernelOp, Puzzle as IrPuzzle, QTy};
@@ -54,6 +59,7 @@ use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
 use c600_module::{
     verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Modules, RunContext, FULL_MODEL_ID,
 };
+use c600_overlay::Came;
 use c600_run::boundary::{Answer, Store as RunStore};
 use c600_run::interp::{Host, Request, RowTariff, Sink};
 use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
@@ -74,8 +80,10 @@ use crate::turns::{row_id, Turns};
 use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
 mod customisation;
+mod texts;
 
 use customisation::Collector;
+use texts::{Document, Texts};
 
 /// The version of this module's answers.
 pub const PROGRAMS_VERSION: i64 = 1;
@@ -90,14 +98,19 @@ const PREVIEW_ROW: &str = "operation.preview";
 /// The logical size of a Full state's handle, as the bridge declares it (DET.57).
 const STATE_SIZE: u128 = c600_kernel::SLOTS as u128 * 4;
 
-/// What outlives a session: the editor's document and the threads of the programs' runs. The host holds one and gives it
-/// to each session's [`Programs`]; the last hold on it, or [`Bench::close`], ends what still runs and joins it.
+/// What outlives a session: the editor's document, what the host knows of texts, and the threads of the programs' runs.
+/// The host holds one and gives it to each session's [`Programs`]; the last hold on it, or [`Bench::close`], ends what
+/// still runs and joins it.
 #[derive(Clone, Default)]
 pub(crate) struct Bench(Arc<Mutex<Held>>);
 
 #[derive(Default)]
 struct Held {
     document: Document,
+    /// The texts of the solver's own solves.
+    account: Texts,
+    /// The texts of the open session, when it is a measured run or a practice copy.
+    own: Option<Texts>,
     workers: Vec<Worker>,
     /// How many sessions the host began: the token of the open one, by which the panel knows a new session.
     sessions: u64,
@@ -157,18 +170,39 @@ impl Bench {
         past
     }
 
-    /// Ends every run at once and joins every thread: none of this library's code runs for a program afterwards. For the
-    /// host's end only, since it waits.
+    /// Ends every run at once, writes what the records of texts still have to say and joins every thread: none of this
+    /// library's code runs for a program afterwards. For the host's end only, since it waits.
     pub(crate) fn close(&self) {
-        let workers = std::mem::take(&mut self.lock().workers);
+        let mut held = self.lock();
+        let workers = std::mem::take(&mut held.workers);
+        let texts = [Some(std::mem::take(&mut held.account)), held.own.take()];
+        drop(held);
+        let records: Vec<_> = texts.into_iter().flatten().filter_map(Texts::end).collect();
         end(workers);
+        for record in records {
+            let _ = record.join();
+        }
     }
 
-    /// A session begins; its token.
-    pub(crate) fn begin(&self) -> u64 {
+    /// A session begins; its token. `own` is its folder when it is a measured run or a practice copy, whose texts are apart
+    /// from the solver's.
+    fn begin(&self, own: Option<&Path>) -> u64 {
         let mut held = self.lock();
         held.sessions += 1;
+        // The scripts of the session before are closed.
+        held.account.release(None);
+        let before = std::mem::replace(&mut held.own, own.map(Texts::of_session));
+        if let Some(record) = before.and_then(Texts::end) {
+            held.workers.push(Worker { stop: None, thread: Some(record) });
+        }
         held.sessions
+    }
+}
+
+impl Held {
+    /// The editor's document, and the texts that the open session has it looked up in.
+    fn texts(&mut self) -> (&mut Document, &mut Texts) {
+        (&mut self.document, self.own.as_mut().unwrap_or(&mut self.account))
     }
 }
 
@@ -184,99 +218,14 @@ fn end(workers: Vec<Worker>) {
     drop(workers);
 }
 
-/// The editor's document as the host knows it: the digest of its text, and the author class that follows from how its
-/// text came (BND.18, BND.19). The class only gets less trusted, whatever is typed afterwards, until the document is
-/// emptied.
-struct Document {
-    /// `None` before the first text, and after a change whose digest has not come yet.
-    digest: Option<String>,
-    /// How often the text changed: a run that a change met is void, also when the change was taken back.
-    changes: u64,
-    class: Author,
-    /// Of a forked text: its parent first and the shipped module it started from last.
-    lineage: Vec<String>,
-    /// Each text that was not the solver's own, by its digest: it keeps its class when it comes back after the document
-    /// was emptied, as an undo brings it.
-    known: BTreeMap<String, (Author, Vec<String>)>,
-    /// Each text that was the solver's own here, by its digest: it is theirs when the session gives it again.
-    own: BTreeSet<String>,
-}
-
-impl Default for Document {
-    fn default() -> Document {
-        let (class, known, own) = (Author::Own, BTreeMap::new(), BTreeSet::new());
-        Document { digest: None, changes: 0, class, lineage: Vec::new(), known, own }
-    }
-}
-
-impl Document {
-    /// The text is now the one with `digest`, or an unknown one, and came by the route that gives it `class`.
-    fn tell(&mut self, digest: Option<&str>, class: Author, lineage: Vec<String>) {
-        if digest.is_none() || (self.digest.is_some() && self.digest.as_deref() != digest) {
-            self.changes += 1;
-        }
-        self.digest = digest.map(str::to_owned);
-        if digest == Some(&*sha256_hex(b"")) {
-            (self.class, self.lineage) = (Author::Own, Vec::new());
-            return;
-        }
-        self.worsen(class, lineage);
-        let Some(digest) = digest else { return };
-        if let Some((class, lineage)) = self.known.get(digest).cloned() {
-            self.worsen(class, lineage);
-        }
-        if self.class == Author::Own {
-            self.own.insert(digest.to_owned());
-        } else {
-            self.known.insert(digest.to_owned(), (self.class, self.lineage.clone()));
-        }
-    }
-
-    /// The session gave the text with `digest`, or an unknown one, with a script that it opened, so the class starts anew.
-    /// Nothing says who wrote a text that was not in the editor before: it counts as imported, as from a file (BND.18).
-    fn open(&mut self, digest: Option<&str>) {
-        let here = digest.is_some_and(|digest| self.own.contains(digest) || self.known.contains_key(digest));
-        (self.class, self.lineage) = (Author::Own, Vec::new());
-        self.tell(digest, if here { Author::Own } else { Author::Imported }, Vec::new());
-    }
-
-    /// Takes the less trusted of the two classes; a text forked from two tools has no lineage that the policy reads.
-    fn worsen(&mut self, class: Author, lineage: Vec<String>) {
-        if rank(class) > rank(self.class) {
-            (self.class, self.lineage) = (class, lineage);
-        } else if class == Author::ForkedBuiltIn && self.class == class && lineage != self.lineage {
-            (self.class, self.lineage) = (Author::Unknown, Vec::new());
-        }
-    }
-}
-
-/// How little a class is trusted (OV-5).
-fn rank(class: Author) -> u8 {
-    match class {
-        Author::BuiltIn | Author::Own => 0,
-        Author::ForkedBuiltIn => 1,
-        Author::Imported => 2,
-        Author::Unknown => 3,
-    }
-}
-
-/// The class of a text that came by `route` ([`m6h_program_text`]); a route that is not one of these is unknown. An opened
-/// text has the class that it is known by ([`Document::open`]).
-fn class_of(route: &str) -> Author {
-    match route {
-        "typed" => Author::Own,
-        "forked" => Author::ForkedBuiltIn,
-        "imported" => Author::Imported,
-        _ => Author::Unknown,
-    }
-}
-
 /// A program the solver activated, as the module set of this session holds it.
 #[derive(Clone, Debug)]
 struct Installed {
     module: String,
     entry: String,
-    author: String,
+    /// The digest of its text, and how that came.
+    text: String,
+    came: Came,
     closure: String,
     source: String,
     /// The reference of the check that approved it.
@@ -376,6 +325,8 @@ struct Ran {
     withheld: Option<LayerError>,
     /// The changes of the shell that the run staged ([`Collector::finish`]).
     staged: Option<Json>,
+    /// The words of the output and of the proposals, by their literal digests, with the block of each group.
+    handed: Vec<(String, Vec<String>)>,
     store: RunStore,
 }
 
@@ -510,9 +461,14 @@ impl Programs {
         self.bench.past()
     }
 
-    /// The session begins in the host that holds `bench`.
-    pub(crate) fn begin(&mut self, bench: &Bench) {
-        (self.bench, self.session) = (bench.clone(), bench.begin());
+    /// The session begins in the host that holds `bench`; `own` as [`Bench::begin`] takes it.
+    pub(crate) fn begin(&mut self, bench: &Bench, own: Option<&Path>) {
+        (self.bench, self.session) = (bench.clone(), bench.begin(own));
+    }
+
+    /// The host's hold on what outlives this session.
+    pub(crate) fn bench(&self) -> &Bench {
+        &self.bench
     }
 
     /// Keeps `runtime` for the next run; the one kept before ends off this thread.
@@ -534,14 +490,15 @@ impl Programs {
         let (module, code) = (field("module")?, field("text")?.as_bytes());
         let (manifest, lock) = (field("manifest")?.as_bytes(), field("lock")?.as_bytes());
         // The host's own knowledge of the document decides whose program this is.
-        let (digest, class, lineage) = {
+        let (digest, came) = {
             let held = self.bench.lock();
-            let document = &held.document;
-            (document.digest.clone(), document.class, document.lineage.clone())
+            (held.document.digest.clone(), held.document.came.clone())
         };
-        if digest != Some(sha256_hex(code)) {
+        let written = sha256_hex(code);
+        if digest.as_ref() != Some(&written) {
             return Err(differs("the program's text is not the text in the editor".to_owned()));
         }
+        let class = texts::author(&came);
         // An author the bundle does not name is unknown, never the solver.
         let named = bundle.get("author").and_then(Json::as_str).unwrap_or(Author::Unknown.name());
         if named != class.name() {
@@ -556,7 +513,7 @@ impl Programs {
             return Err(differs(format!("the program's entries are not what `{module}` exports")));
         }
         if class == Author::ForkedBuiltIn {
-            let lineage: Vec<&str> = lineage.iter().map(String::as_str).collect();
+            let lineage: Vec<&str> = texts::lineage(&came).iter().map(String::as_str).collect();
             self.policy = self.policy.clone().with_lineage(module, &lineage);
             let held = std::mem::replace(&mut self.modules, modules(&self.policy));
             self.modules = held.with_policy(Some(self.policy.clone()));
@@ -587,7 +544,8 @@ impl Programs {
             let program = Installed {
                 module: module.to_owned(),
                 entry: entry.clone(),
-                author: class.name().to_owned(),
+                text: written.clone(),
+                came: came.clone(),
                 closure: closure.clone(),
                 source: hex(&candidate.source),
                 reference: reference.clone(),
@@ -652,7 +610,7 @@ impl Found {
             ("job", Json::Int(self.job as i64)),
             ("module", text(self.program.module.clone())),
             ("entry", text(self.program.entry.clone())),
-            ("author", text(self.program.author.clone())),
+            ("author", text(texts::author(&self.program.came).name())),
             ("profile", text(self.basis.profile.name())),
             ("closure", text(self.program.closure.clone())),
             ("source", text(self.program.source.clone())),
@@ -782,17 +740,17 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
     let block =
         ran.offer.as_ref().and_then(|(_, digest)| String::from_utf8(ran.store.blocks.get(digest)?.clone()).ok());
     let value = Json::String(ran.output.clone());
+    // Only a name that the script has now: it may have been saved since the activation, or closed.
+    let name = flight.program.document.as_deref().and_then(|id| turns.services().document_name(id));
     let (receipt, preview) = match (&ran.offer, &block) {
         (Some((letters, _)), Some(block)) => {
-            // Only a name that the script has now: it may have been saved since the activation, or closed.
-            let document = flight.program.document.as_deref().and_then(|id| turns.services().document_name(id));
             let word = RunWord {
                 command: flight.command.clone(),
                 revision: flight.basis.revision.clone(),
                 profile: flight.basis.profile,
                 letters: letters.iter().map(|&letter| i64::from(letter)).collect(),
                 block: block.clone(),
-                document,
+                document: name.clone(),
             };
             let end = turns.finish_run(flight.job, value, word);
             end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)))
@@ -804,6 +762,10 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
         return Ok(());
     }
     turns.programs.ended(&flight, "completed", None);
+    // The panel shows the output from now on, whether its word is a preview or not.
+    for (block, words) in ran.handed {
+        turns.layer()?.run_handed_out(words, &block, name.clone());
+    }
     let (preview, why) = match preview {
         Some(Ok(id)) => (Some(id), None),
         Some(Err(why)) => (None, Some(why)),
@@ -1021,6 +983,7 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
         .spawn(work)
         .map_err(|error| closed(format!("the run's thread did not start: {error}")))?;
     bench.hold(Some(stop.clone()), thread);
+    bench.ran(&program.text, &program.came, program.document.as_deref(), turns.services());
     let (job, command) = (job.job, job.command.clone());
     Ok(Flight { job, command, request, program, basis, path, launch, over: false, messages, stop, bench })
 }
@@ -1250,7 +1213,7 @@ fn execute(
         Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
         Halt::Executor(halted) => stopped(halted.cause),
     })?;
-    let (ran, shown) = (bound.outcome.run, bound.outcome.shell);
+    let (ran, shown, end) = (bound.outcome.run, bound.outcome.shell, bound.outcome.block);
     let Some(output) = ran.output else {
         let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
         return Err(LayerError::new(code, format!("the run ended {:?} with no output", ran.summary.outcome)));
@@ -1281,7 +1244,38 @@ fn execute(
         (None, Some((_, error))) => return Err(error),
         _ => None,
     };
-    Ok(Ran { output: String::from_utf8_lossy(&output).into_owned(), word, offer, withheld, staged, store })
+    // A proposed word has the block of its moment, and any other word of the output the one of the run's end.
+    let proposed = shown.iter().filter(|shown| shown.menu.is_none());
+    let proposed: Vec<_> =
+        proposed.filter_map(|shown| Some((store.blocks.get(&shown.block)?.clone(), literal(&shown.word)))).collect();
+    let mut words = ran.value.as_ref().map(words_in).unwrap_or_default();
+    words.retain(|word| proposed.iter().all(|(_, proposed)| proposed != word));
+    let groups = [(end, words)].into_iter().chain(proposed.into_iter().map(|(block, word)| (block, vec![word])));
+    let handed = groups.filter(|(_, words)| !words.is_empty());
+    let handed = handed.filter_map(|(block, words)| Some((String::from_utf8(block).ok()?, words))).collect();
+    Ok(Ran { output: String::from_utf8_lossy(&output).into_owned(), word, offer, withheld, staged, handed, store })
+}
+
+/// The literal digest by which the layer knows a word that was handed out.
+fn literal(letters: &[i32]) -> String {
+    let letters: Vec<i64> = letters.iter().map(|&letter| i64::from(letter)).collect();
+    literal_digest(Alphabet::Full, &letters)
+}
+
+/// The words in `value`, however deep, in the order that it holds them, by their literal digests. Every kind of value
+/// that prints a word is here; a text that only spells one is not a word.
+fn words_in(value: &Value) -> Vec<String> {
+    let (mut words, mut pending) = (Vec::new(), vec![value]);
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Word(letters) => words.push(literal(letters)),
+            Value::List(items) | Value::Set(items) | Value::Map(items) => pending.extend(items.items().iter().rev()),
+            Value::Record(record) => pending.extend(record.fields().iter().rev().map(|(_, value)| value)),
+            Value::Sum(sum) => pending.extend(sum.payload().iter().rev()),
+            _ => {}
+        }
+    }
+    words
 }
 
 /// The error of a run that left no interpreter run.
@@ -1345,9 +1339,11 @@ pub unsafe extern "C" fn m6h_set_program(
 /// `lineage` (UTF-8, `lineage_len` bytes; otherwise empty), a JSON array of module names, the parent first and the
 /// shipped module it started from last. Another route counts as unknown. The document's author class only gets less
 /// trusted by a call, until the digest is the empty text's. The route `opened` is a text that the session gave with one
-/// of its scripts: its class starts anew, as the one that the host knows the text by, and as `imported` where it knows
-/// none. [`m6h_answer`] gives `{"version", "author", "lineage"}`, the class that the document has then, which the
-/// editor's library takes for its next check (`m6e_set_author`).
+/// of its scripts: its class starts anew, as the one that the host knows the text by, also from an earlier run of the
+/// program, as `imported` where it knows none, and as `unknown` while its record of the texts does not read.
+/// [`crate::m6h_answer`] gives `{"version", "author", "lineage", "notice"}`: the class that the document has then, which the
+/// editor's library takes for its next check (`m6e_set_author`), and null or a line of that record that the solver must see,
+/// which a call with a digest gives once.
 ///
 /// # Safety
 ///
@@ -1379,16 +1375,25 @@ pub unsafe extern "C" fn m6h_program_text(
                 let malformed = || (M6H_E_INVALID_ARGUMENT, "the lineage is no JSON array of names".to_owned());
                 json::parse(lineage.as_bytes()).ok().and_then(names).ok_or_else(malformed)?
             };
-            let mut bench = shell.bench.lock();
-            match route {
-                "opened" => bench.document.open(digest),
-                route => bench.document.tell(digest, class_of(route), lineage),
+            let script = digest.filter(|_| route == "opened").and_then(|digest| {
+                let turns = shell.turns.as_mut()?;
+                turns.services().script_with(digest)
+            });
+            let mut held = shell.bench.lock();
+            let (document, texts) = held.texts();
+            document.tell(digest, route, lineage, texts);
+            if route == "opened" {
+                document.script = script;
             }
-            let lineage = bench.document.lineage.iter().cloned().map(Json::String).collect();
-            let author = Json::String(bench.document.class.name().to_owned());
-            drop(bench);
-            let answer = [("version", Json::Int(1)), ("author", author), ("lineage", Json::Array(lineage))];
-            shell.answer = json::object(answer).canonical();
+            let notice = digest.and_then(|_| texts.take_line()).map_or(Json::Null, Json::String);
+            let lineage = texts::lineage(&document.came).iter().cloned().map(Json::String).collect();
+            shell.answer = json::object([
+                ("version", Json::Int(PROGRAMS_VERSION)),
+                ("author", self::text(texts::author(&document.came).name())),
+                ("lineage", Json::Array(lineage)),
+                ("notice", notice),
+            ])
+            .canonical();
             Ok(())
         })
     }

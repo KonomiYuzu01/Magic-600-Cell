@@ -921,8 +921,7 @@ impl ShellHost {
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
-        turns.follow();
-        turns.programs.begin(&self.bench);
+        turns.begin(&self.bench, self.lifecycle.of_the_solver());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         self.lifecycle.describe_opening(&mut opening);
         self.start = revision;

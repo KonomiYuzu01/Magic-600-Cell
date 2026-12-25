@@ -17,11 +17,13 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_render::FakeCore;
 use c600_shell_editor::*;
+use c600_shell_host::lifecycle::m6h_lifecycle;
+use c600_shell_host::overlay::m6h_overlay_open;
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::programs::*;
 use c600_shell_host::results::*;
-use c600_shell_host::services::m6h_open_folder;
+use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -103,6 +105,13 @@ impl Host {
     }
 
     pub fn open_puzzle(name: &str, puzzle: Puzzle) -> Host {
+        let run = Host::start();
+        run.switch(name, puzzle);
+        run
+    }
+
+    /// The host as the program starts it: no session is open yet.
+    pub fn start() -> Host {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path_text(checkout().join("assets"));
         let mut host = ptr::null_mut();
@@ -120,8 +129,62 @@ impl Host {
             assert_eq!(m6h_set_viewport(host, SIZE.0, SIZE.1), M6H_OK);
             assert_eq!(m6h_set_camera(host, CAMERA.as_ptr()), M6H_OK);
         }
-        run.switch(name, puzzle);
         run
+    }
+
+    /// Opens the account's folder, as the window does once: the customisations and the record of texts.
+    pub fn account(&self, folder: &str) {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_overlay_open(self.host, folder.as_ptr(), folder.len(), 0) }, "the account's folder");
+    }
+
+    /// Runs a row of the solver's own solves (`m6h_lifecycle`): what the window shows of the solve that is open then.
+    pub fn solve(&self, row: &str, args: Value) -> Value {
+        let request = json::object([("row", Value::String(row.to_owned())), ("args", args)]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_lifecycle(self.host, request.as_ptr(), request.len()) }, row);
+        let answer = self.answer();
+        self.folder.replace(field(&answer, "session").to_owned());
+        answer
+    }
+
+    /// The open document `id` with its contents.
+    pub fn document(&self, id: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_document(self.host, id.as_ptr(), id.len()) }, "document");
+        self.answer()
+    }
+
+    /// Puts `contents` into the open script `id`, as the panel's field does.
+    pub fn edit_script(&self, id: &str, contents: &str) {
+        let document = self.document(id);
+        let mark =
+            ["document", "number", "edit", "sha256", "file"].map(|key| (key, document.get(key).unwrap().clone()));
+        let expect = [("opening", document.get("opening").unwrap().clone()), ("document", json::object(mark))];
+        let expect = json::object(expect).canonical();
+        let (mut buffer, mut size) = (vec![0u8; 1 << 16], 0u32);
+        // SAFETY: a live handle, readable bytes and a buffer of its capacity.
+        let code = unsafe {
+            m6h_edit_document_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                contents.as_ptr(),
+                contents.len(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut size,
+            )
+        };
+        self.ok(code, "edit");
+        assert_eq!(self.document(id).get("contents").and_then(Value::as_str), Some(contents));
+    }
+
+    /// Opens the folder `folder` to the documents: the name by which a file in it is named.
+    pub fn grant(&self, folder: &str) -> String {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_open_folder(self.host, folder.as_ptr(), folder.len()) }, "open the folder");
+        field(&self.answer(), "folder").to_owned()
     }
 
     /// Opens a new session in place of an open one.
@@ -135,11 +198,13 @@ impl Host {
         unsafe { &mut *self.host }.retire_session().expect("an open session");
     }
 
-    /// Every file of the session's folder: what the session has written.
+    /// Every file of the session's folder: what the session has written. The record of the texts that ran here is the
+    /// host's and no part of the session, and a thread writes it at any time (`record.rs` has its tests).
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
         let entries = std::fs::read_dir(&*self.folder.borrow()).expect("the session's folder");
-        let files =
-            entries.map(|entry| entry.expect("an entry")).filter(|e| e.file_type().is_ok_and(|kind| kind.is_file()));
+        let files = entries.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|kind| kind.is_file()));
+        let of_the_host = |name: &str| name.starts_with("workspace-record") || name.ends_with(".tmp");
+        let files = files.filter(|file| !of_the_host(&file.file_name().to_string_lossy()));
         let mut files: Vec<_> = files
             .map(|file| {
                 (file.file_name().to_string_lossy().into_owned(), std::fs::read(file.path()).unwrap_or_default())
@@ -149,11 +214,21 @@ impl Host {
         files
     }
 
+    /// The open session's folder.
+    pub fn folder(&self) -> PathBuf {
+        PathBuf::from(&*self.folder.borrow())
+    }
+
     /// Where the session's journal holds a commit whose word has `block`.
     pub fn journaled(&self, block: &Value) -> Vec<usize> {
         let field = format!("\"block\":{}", block.canonical()).into_bytes();
-        let files: Vec<u8> = self.files().into_iter().flat_map(|(_, bytes)| bytes).collect();
-        files.windows(field.len()).enumerate().filter(|(_, window)| *window == field).map(|(at, _)| at).collect()
+        let journal = self.journal();
+        journal.windows(field.len()).enumerate().filter(|(_, window)| *window == field).map(|(at, _)| at).collect()
+    }
+
+    /// The bytes of the session's journal.
+    pub fn journal(&self) -> Vec<u8> {
+        self.files().into_iter().find(|(name, _)| name == "journal").expect("the journal").1
     }
 
     /// The newest receipt.
@@ -416,9 +491,7 @@ impl Host {
 
     /// Opens the folder `folder` to the documents, and the script `name` in it.
     pub fn open_script(&self, folder: &str, name: &str) {
-        // SAFETY: a live handle and readable bytes.
-        self.ok(unsafe { m6h_open_folder(self.host, folder.as_ptr(), folder.len()) }, "open the folder");
-        let file = format!("{}/{name}", field(&self.answer(), "folder"));
+        let file = format!("{}/{name}", self.grant(folder));
         let (receipt, _) = self.invoke_with("file.document.open", &format!(r#"{{"file":"{file}"}}"#));
         let deadline = Instant::now() + Duration::from_secs(120);
         while field(&self.receipt(), "command") != field(&receipt, "command") {
@@ -428,6 +501,48 @@ impl Host {
             self.ok(unsafe { m6h_pump(self.host) }, "pump");
         }
         assert_eq!(self.receipt().get("code"), Some(&Value::Null), "{}", self.receipt().canonical());
+    }
+
+    /// Sends a row of the documents as the window does, with what it shows of the document that `args` names, or of all
+    /// that are unsaved; the document that the row's answer names.
+    pub fn document_row(&self, row: &str, args: &Value) -> Value {
+        let marks = |document: &Value, keys: &[&str]| {
+            Value::Object(keys.iter().map(|&key| (key.to_owned(), document.get(key).unwrap().clone())).collect())
+        };
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_documents(self.host) }, "documents");
+        let open = self.answer();
+        let all = open.get("documents").and_then(Value::as_array).expect("the documents");
+        let shown = match args.get("document") {
+            Some(id) => {
+                let document =
+                    all.iter().find(|document| document.get("document") == Some(id)).expect("an open document");
+                ("document", marks(document, &["document", "number", "edit", "sha256", "file"]))
+            }
+            None => {
+                let unsaved = all.iter().filter(|document| document.get("dirty") == Some(&Value::Bool(true)));
+                ("unsaved", Value::Array(unsaved.map(|one| marks(one, &["document", "number", "edit"])).collect()))
+            }
+        };
+        let expect = json::object([("opening", open.get("opening").unwrap().clone()), shown]).canonical();
+        let (args, mut job) = (args.canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable ID.
+        let code = unsafe {
+            m6h_invoke_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                row.as_ptr(),
+                row.len(),
+                args.as_ptr(),
+                args.len(),
+                &mut job,
+            )
+        };
+        self.ok(code, row);
+        let answer = self.answer();
+        assert_eq!(status(&answer), "completed", "{row}: {}", answer.canonical());
+        answer.get("document").expect("the document").clone()
     }
 
     /// Closes the session and gives its control record.

@@ -350,9 +350,14 @@ class ShellProject(unittest.TestCase):
         self.assertIn("Sync(Opened);", show)
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)
         self.assertNotIn("Typed", show)
-        routes = text(ROOT / "renderer" / "bridge" / "host" / "src" / "programs.rs")
+        texts = text(ROOT / "renderer" / "bridge" / "host" / "src" / "programs" / "texts.rs")
         for route in re.search(r'private const string Typed = "(\w+)", Opened = "(\w+)";', panel).groups():
-            self.assertIn(f'"{route}" => ', routes)
+            self.assertRegex(texts, rf'"{route}" => |route == "{route}"')
+        # The solver reads whose the script is and what the host says once of its record; a field without a script says neither.
+        self.assertIn("Tell(_whose, ScriptField.Whose(author));", sync)
+        self.assertIn('told.RootElement.GetProperty("notice").GetString() is { } notice', sync)
+        self.assertIn("Tell(_record, notice);", sync)
+        self.assertIn("Tell(_whose, null);", show)
         # A run commits nothing: the panel invokes rows only through the palette route and routes no key itself. The host
         # runs the program and makes its word the open preview, which the solver commits by key.
         for absent in ("KeyDown(", "operation.execute", "operation.preview\"", "Invoke(Context.HostHandle, \"operation"):

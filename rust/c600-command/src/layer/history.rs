@@ -98,6 +98,19 @@ impl Ledger {
         self.moves.get(&order)?.block.as_deref()
     }
 
+    /// The literal digests of the words that a program made and an entry of the moves committed, each with its maker, the
+    /// newest first.
+    pub(super) fn programs_words(&self) -> Vec<(String, notes::Maker)> {
+        let made = |(order, entry): (&u64, &Entry)| {
+            let (block, witness) = (entry.block.clone()?, entry.witness.as_ref()?);
+            let origin = self.notes.get(order).and_then(|note| note.origin.as_ref());
+            let document = origin.and_then(notes::Origin::document).map(str::to_owned);
+            Some((witness.literal.clone(), notes::Maker { block, document }))
+        };
+        let made = self.moves.iter().rev().filter_map(made).filter(|(_, maker)| notes::by_program(&maker.block));
+        made.take(notes::PROPOSED).collect()
+    }
+
     fn entries(&self, history: History) -> &BTreeMap<u64, Entry> {
         match history {
             History::Moves => &self.moves,
@@ -449,10 +462,15 @@ impl<S: Store> CommandLayer<S> {
             "partial" => self.partial_action(order, keep),
             "copy" | "preview" => {
                 let word = self.word_action(order, action == "preview", true);
-                if !matches!(self.origin_at(order), Some(notes::Origin::Turn | notes::Origin::Typed)) {
+                let origin = self.origin_at(order);
+                if !matches!(origin, Some(notes::Origin::Turn | notes::Origin::Typed)) {
+                    // A partial undo has no block of its own: its turns are some of the word that it steps back in.
+                    let whole = self.nodes.get(&order).and_then(|node| node.partial).map_or(order, |(whole, _)| whole);
+                    let block = self.ledger.block(whole).map(str::to_owned);
+                    let document = origin.as_ref().and_then(notes::Origin::document).map(str::to_owned);
                     // A copy is the draft itself; a preview has it in its arguments.
-                    let block = self.ledger.block(order).map(str::to_owned);
-                    self.propose(word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word), block);
+                    let draft = word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word);
+                    self.propose(draft, block, document);
                 }
                 word
             }

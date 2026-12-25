@@ -5,6 +5,7 @@
 //! action whose note is missing, cut, foreign or doubled is an action whose time and origin are not known, and a note
 //! that could not be written changes no answer: the layer counts it, and the history page says so once.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_jumble::q5::Mat4;
@@ -18,7 +19,13 @@ const VERSION: i64 = 1;
 pub const NOTE_BYTES: usize = 4_096;
 const DAY: u64 = 86_400;
 /// How many proposed words are remembered ([`Proposed`]).
-const PROPOSED: usize = 4_096;
+pub(super) const PROPOSED: usize = 4_096;
+/// The longest line of handed-out words ([`Maker::line`]). A run whose line would be longer is remembered for this opening
+/// only.
+const HANDED_LINE: usize = 1 << 20;
+/// How many bytes of such lines a store keeps for a session. Lines that would pass it take the place of all earlier ones,
+/// with the newest words of the list in at most half of it.
+const HANDED_BYTES: usize = 4 << 20;
 
 /// Where the word or the change of an action came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +66,15 @@ impl Origin {
             Origin::Part { of, from, .. } if first < of => Origin::Part { first, of, from },
             whole if first < of => Origin::Part { first, of, from: Box::new(whole) },
             whole => whole,
+        }
+    }
+
+    /// The name of the document of the script that a word came from, whole or in part.
+    pub(super) fn document(&self) -> Option<&str> {
+        match self {
+            Origin::Script { document, .. } => document.as_deref(),
+            Origin::Part { from, .. } => from.document(),
+            _ => None,
         }
     }
 
@@ -175,26 +191,114 @@ impl Note {
     }
 }
 
-/// The words that this opening of the session handed out and that the solver is not known to have entered, by their
-/// literal digests ([`Preview::literal`]), the oldest first, each with the provenance block that it was made with, where
-/// the layer knows one. A draft does not say where its letters come from, so a word equal to one of these is not known to
-/// be typed, and it keeps the block of the word that was handed out last.
+/// Who made a word that was handed out: its provenance block, and the name of the document that held the program, where the
+/// host gave one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Maker {
+    pub(super) block: String,
+    pub(super) document: Option<String>,
+}
+
+impl Maker {
+    /// The line that a store keeps for `words`, literal digests that a run handed out: canonical JSON,
+    /// `{"block", "document", "v", "words"}`, with a line end on both sides, so that a line cut before it spoils no other.
+    /// It holds the digests and no letter. `None` for a line over [`HANDED_LINE`].
+    fn line<'a>(&self, words: impl Iterator<Item = &'a str>) -> Option<String> {
+        let text = |s: &str| Value::String(s.to_owned());
+        let line = json::object([
+            ("block", text(&self.block)),
+            ("document", self.document.as_deref().map_or(Value::Null, text)),
+            ("v", Value::Int(VERSION)),
+            ("words", Value::Array(words.map(text).collect())),
+        ]);
+        Some(format!("\n{}\n", line.canonical())).filter(|line| line.len() <= HANDED_LINE)
+    }
+
+    /// Reads one line without its ends, strictly in [`Maker::line`]'s form, with its words.
+    fn read(line: &[u8]) -> Option<(Maker, Vec<String>)> {
+        let value = json::parse(Some(line).filter(|line| line.len() <= HANDED_LINE)?).ok()?;
+        let block = value.get("block")?.as_str().filter(|block| crate::store::block_reads(block))?.to_owned();
+        let document = match value.get("document")? {
+            Value::Null => None,
+            name => Some(name.as_str()?.to_owned()),
+        };
+        let words = value.get("words")?.as_array()?.iter().map(|word| word.as_str().filter(|word| sha256(word)));
+        let words: Vec<String> = words.map(|word| word.map(str::to_owned)).collect::<Option<_>>()?;
+        let maker = Maker { block, document };
+        let form = maker.line(words.iter().map(String::as_str))?;
+        (form.trim_matches('\n').as_bytes() == line).then_some((maker, words))
+    }
+}
+
+/// The words that the session handed out and that the solver is not known to have entered, by their literal digests
+/// ([`Preview::literal`]), each with who made it, where the layer knows that: every word that a run gave, printed or
+/// proposed, with a preview or without, and a word that the history or a playback gives back. A draft does not say where
+/// its letters come from, so a word equal to one of these is not known to be typed, and it is the work of the one that
+/// handed it out last. The newest [`PROPOSED`] stand. A store keeps the words of programs ([`Store::hand_out`]), so they
+/// stand after a reopen too; the others are remembered for one opening.
 #[derive(Default)]
-pub(super) struct Proposed(VecDeque<(String, Option<String>)>);
+pub(super) struct Proposed {
+    words: HashMap<String, (u64, Option<Arc<Maker>>)>,
+    /// The words by the turn in which each was last handed out.
+    turns: BTreeMap<u64, String>,
+    turn: u64,
+    /// How many bytes of lines the store holds.
+    kept: usize,
+}
 
 impl Proposed {
-    fn add(&mut self, word: String, block: Option<String>) {
-        self.0.retain(|(known, _)| *known != word);
-        self.0.push_back((word, block));
-        if self.0.len() > PROPOSED {
-            self.0.pop_front();
+    /// Makes `word` the newest, and answers whether its maker is another one than before. A maker that is not known leaves
+    /// the known one, and one without the document's name leaves the name that the same block had.
+    fn add(&mut self, word: String, maker: Option<Arc<Maker>>) -> bool {
+        let known = self.words.remove(&word);
+        let known = known.and_then(|(turn, known)| self.turns.remove(&turn).and(known));
+        let maker = match (maker, known.clone()) {
+            (Some(new), Some(old)) if new.document.is_none() && new.block == old.block => Some(old),
+            (new, old) => new.or(old),
+        };
+        let new = maker != known;
+        self.turn += 1;
+        self.turns.insert(self.turn, word.clone());
+        self.words.insert(word, (self.turn, maker));
+        if self.turns.len() > PROPOSED {
+            let oldest = self.turns.pop_first();
+            oldest.and_then(|(_, word)| self.words.remove(&word));
         }
+        new
     }
 
-    /// The block of `word`, if it has one, for a word that was handed out.
-    fn get(&self, word: &str) -> Option<Option<&str>> {
-        self.0.iter().find(|(known, _)| known == word).map(|(_, block)| block.as_deref())
+    /// Who made `word`, if that is known, for a word that was handed out.
+    pub(super) fn get(&self, word: &str) -> Option<Option<&Maker>> {
+        self.words.get(word).map(|(_, maker)| maker.as_deref())
     }
+
+    /// The lines of the newest words with a program's block, the oldest first, in at most `limit` bytes.
+    fn lines(&self, limit: usize) -> String {
+        let made = |word: &String| Some((word.clone(), self.words[word].1.clone()?));
+        let mut groups: Vec<(Arc<Maker>, Vec<String>)> = Vec::new();
+        for (word, maker) in self.turns.values().filter_map(made).filter(|(_, maker)| by_program(&maker.block)) {
+            match groups.last_mut().filter(|(last, _)| *last == maker) {
+                Some((_, words)) => words.push(word),
+                None => groups.push((maker, vec![word])),
+            }
+        }
+        let (mut lines, mut size) = (Vec::new(), 0);
+        for (maker, words) in groups.iter().rev() {
+            let Some(line) = maker.line(words.iter().map(String::as_str)) else { continue };
+            size += line.len();
+            if size > limit {
+                break;
+            }
+            lines.push(line);
+        }
+        lines.into_iter().rev().collect()
+    }
+}
+
+/// Whether `block` names a program as the one that made its word.
+pub(super) fn by_program(block: &str) -> bool {
+    let kind = |block: Value| Some(block.get("producer")?.get("kind")?.as_str()? == "program");
+    json::parse(block.as_bytes()).ok().and_then(kind).unwrap_or(false)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -233,19 +337,88 @@ impl<S: Store> CommandLayer<S> {
         noted.or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
     }
 
-    /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with
-    /// ([`Proposed`]).
-    pub(super) fn propose(&mut self, draft: &Value, block: Option<String>) {
+    /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with and the name
+    /// of its document ([`Proposed`]).
+    pub(super) fn propose(&mut self, draft: &Value, block: Option<String>, document: Option<String>) {
+        let maker = block.map(|block| Arc::new(Maker { block, document }));
         if let Some(letters) = draft.get("letters").and_then(Value::as_array) {
             if let Ok((word, _)) = self.menu_word(letters) {
-                self.ledger.proposed.add(c600_jumble::levels::word_digest(&word), block);
+                self.ledger.proposed.add(c600_jumble::levels::word_digest(&word), maker);
             }
             return;
         }
         let recipe = draft.get("recipe").and_then(|recipe| self.kernel.recipe(recipe).ok());
         if let Some(letters) = recipe.and_then(|recipe| self.kernel.letters(&recipe).ok()) {
             let letters: Vec<i64> = letters.into_iter().map(i64::from).collect();
-            self.ledger.proposed.add(crate::macros::literal_digest(Alphabet::Full, &letters), block);
+            self.ledger.proposed.add(crate::macros::literal_digest(Alphabet::Full, &letters), maker);
+        }
+    }
+
+    /// Remembers the words that a run hands out, at the moment that its host shows them, also when no preview is made of
+    /// them ([`Proposed`]). `words` are the literal digests of Full words ([`crate::macros::literal_digest`]) in the order
+    /// that the run gave them, `block` is the block that the run's boundary built, and `document` is the name, and never a
+    /// path, of the document that holds the program. A solver who types such a word may (BND.13), and the word is then the
+    /// script's, with its class and assistance. [`CommandLayer::finish_run`] does this for the word that it is given; the
+    /// host does it for every other word of the output. A text that only spells a word is none of them.
+    pub fn run_handed_out(&mut self, words: Vec<String>, block: &str, document: Option<String>) {
+        // A block that a commit could not keep would keep the solver from the word, so such a word is only not typed.
+        let reads = crate::store::block_reads(block);
+        let maker = reads.then(|| Arc::new(Maker { block: block.to_owned(), document }));
+        let from = words.len().saturating_sub(PROPOSED);
+        let words = words.into_iter().skip(from).filter(|word| sha256(word));
+        let proposed = &mut self.ledger.proposed;
+        let new: Vec<String> = words.filter(|word| proposed.add(word.clone(), maker.clone())).collect();
+        let Some(maker) = maker.filter(|_| !new.is_empty()) else { return };
+        let Some(line) = maker.line(new.iter().map(String::as_str)) else { return };
+        // Nothing is decided by the store's answer: without the line, the word is remembered for this opening.
+        if proposed.kept + line.len() <= HANDED_BYTES {
+            if self.store.hand_out(line.as_bytes(), false) {
+                proposed.kept += line.len();
+            }
+        } else {
+            let lines = proposed.lines(HANDED_BYTES / 2);
+            if self.store.hand_out(lines.as_bytes(), true) {
+                proposed.kept = lines.len();
+            }
+        }
+    }
+
+    /// Fills the list at a reopen, once the notes are read: the words of programs that the journal's commits name, and
+    /// after them those that the store kept.
+    pub(super) fn recall_handed_out(&mut self) {
+        let named = self.ledger.programs_words();
+        for (word, maker) in named.into_iter().rev() {
+            self.ledger.proposed.add(word, Some(Arc::new(maker)));
+        }
+        let bytes = self.store.handed_out(HANDED_BYTES + HANDED_LINE);
+        self.ledger.proposed.kept = bytes.len();
+        for (maker, words) in bytes.split(|&byte| byte == b'\n').filter_map(Maker::read) {
+            let maker = Arc::new(maker);
+            words.into_iter().for_each(|word| _ = self.ledger.proposed.add(word, Some(maker.clone())));
+        }
+    }
+
+    /// Who made the word `letters` of the retained puzzle, when it is one that was handed out and that somebody else than
+    /// the solver had a part in.
+    pub(super) fn handed_out(&self, letters: &[i64]) -> Option<&Maker> {
+        let word = crate::macros::literal_digest(Alphabet::Full, letters);
+        self.known_maker(&word).filter(|maker| !library::own_block(&maker.block, &[]))
+    }
+
+    /// The maker of a word on the list, unless the host's reader no longer reads its block: a commit would be refused with
+    /// it, and nothing keeps the solver from the letters (BND.13).
+    fn known_maker(&self, word: &str) -> Option<&Maker> {
+        let maker = self.ledger.proposed.get(word)??;
+        let reads = |reader: &Box<dyn Provenance>| reader.check(maker.block.as_bytes()).is_ok();
+        self.provenance.as_ref().is_none_or(reads).then_some(maker)
+    }
+
+    /// The origin of a word that `maker` made: a script's, or not known, since it was handed out and nobody typed it first.
+    pub(super) fn maker_origin(&self, maker: &Maker) -> Option<Origin> {
+        match self.block_origin(&maker.block)? {
+            Origin::Script { source, .. } => Some(Origin::Script { document: maker.document.clone(), source }),
+            Origin::Typed => None,
+            other => Some(other),
         }
     }
 
@@ -276,9 +449,9 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The origin of an inline word of `letters` turns with the literal digest `literal`, and its block where the layer
-    /// knows one: a run's, or the solver's one turn or typed word. A word that the layer handed out itself ([`Proposed`])
-    /// is what its block says, and never typed. A run's recipe names no program: its word comes with a block only
-    /// through [`CommandLayer::finish_run`].
+    /// knows one: a run's, or the solver's one turn or typed word. A word that was handed out ([`Proposed`]) is what its
+    /// block says, and never typed. A run's recipe names no program: its word comes with a block only through
+    /// [`CommandLayer::finish_run`].
     pub(super) fn inline_origin(
         &self,
         caller: &Caller,
@@ -289,10 +462,10 @@ impl<S: Store> CommandLayer<S> {
             return (Some(script(&Value::Null, None)), None);
         }
         match self.ledger.proposed.get(literal) {
-            Some(block) => {
-                let origin = block.and_then(|block| self.block_origin(block)).filter(|o| *o != Origin::Typed);
-                (origin, block.map(str::to_owned))
-            }
+            Some(_) => match self.known_maker(literal) {
+                Some(maker) => (self.maker_origin(maker), Some(maker.block.clone())),
+                None => (None, None),
+            },
             None => (Some(if letters == 1 { Origin::Turn } else { Origin::Typed }), None),
         }
     }
@@ -531,14 +704,62 @@ mod tests {
 
     #[test]
     fn only_the_newest_proposed_words_are_remembered() {
+        let maker =
+            |block: &str, document: Option<&str>| Maker { block: block.into(), document: document.map(Into::into) };
         let mut proposed = Proposed::default();
-        (0..PROPOSED).for_each(|word| proposed.add(word.to_string(), None));
-        proposed.add("0".into(), Some("block".into())); // Proposed again, so it is the newest, with its new block.
+        assert!(!(0..PROPOSED).any(|word| proposed.add(word.to_string(), None)), "no maker is new");
+        // Proposed again, so it is the newest, with its new maker.
+        assert!(proposed.add("0".into(), Some(Arc::new(maker("block", Some("a.6cs"))))));
         proposed.add("one more".into(), None);
-        assert_eq!((proposed.get("0"), proposed.get("one more")), (Some(Some("block")), Some(None)));
-        assert_eq!(proposed.0.len(), PROPOSED);
+        assert_eq!(proposed.get("0"), Some(Some(&maker("block", Some("a.6cs")))));
+        assert_eq!((proposed.get("one more"), proposed.get("none")), (Some(None), None));
+        assert_eq!((proposed.words.len(), proposed.turns.len()), (PROPOSED, PROPOSED));
         let known = |word: &str| proposed.get(word).is_some();
         assert!(known("0") && !known("1") && known("2") && known("one more"));
+        // What is not known this time does not take away what is.
+        assert!(!proposed.add("0".into(), None));
+        assert!(!proposed.add("0".into(), Some(Arc::new(maker("block", None)))));
+        assert_eq!(proposed.get("0"), Some(Some(&maker("block", Some("a.6cs")))));
+        assert!(proposed.add("0".into(), Some(Arc::new(maker("other", None)))));
+        assert_eq!(proposed.get("0"), Some(Some(&maker("other", None))));
+    }
+
+    #[test]
+    fn a_line_of_handed_out_words_reads_back_in_its_own_form_only() {
+        let word = |n: usize| format!("{n:064x}");
+        let block = r#"{"producer":{"kind":"program"}}"#.to_owned() + "\n";
+        let maker = Maker { block: block.clone(), document: Some("a.6cs".into()) };
+        let words = vec![word(1), word(2)];
+        let line = maker.line(words.iter().map(String::as_str)).unwrap();
+        assert!(line.starts_with('\n') && line.ends_with('\n'));
+        let line = line.trim_matches('\n').to_owned();
+        assert_eq!(Maker::read(line.as_bytes()), Some((maker.clone(), words)));
+        for bad in [
+            line.replace(r#""v":1"#, r#""v":2"#),
+            line.replace(&word(1), "a word"),
+            line.replace(r#""a.6cs""#, "7"),
+            line.replace(r#""v":1"#, r#""v":1,"w":1"#),
+            line.replace(r#"{\"producer"#, r#" {\"producer"#),
+            line[..line.len() - 1].to_owned(),
+            line.clone() + " ",
+            String::new(),
+        ] {
+            assert_eq!(Maker::read(bad.as_bytes()), None, "{bad}");
+        }
+        // The whole list is written in the order of its words, a line for each run of one maker, and the newest stay.
+        let mut proposed = Proposed::default();
+        let other = Arc::new(Maker { document: None, ..maker.clone() });
+        for (n, maker) in [(1, &Arc::new(maker)), (2, &other), (3, &other)] {
+            proposed.add(word(n), Some(maker.clone()));
+        }
+        proposed.add(word(4), Some(Arc::new(Maker { block: "{}\n".into(), document: None })));
+        proposed.add(word(5), None);
+        let read = |lines: String| -> Vec<Vec<String>> {
+            lines.split('\n').filter_map(|line| Maker::read(line.as_bytes())).map(|(_, words)| words).collect()
+        };
+        let all = proposed.lines(HANDED_BYTES);
+        assert_eq!(read(all.clone()), [vec![word(1)], vec![word(2), word(3)]]);
+        assert_eq!(read(proposed.lines(all.len() - 1)), [vec![word(2), word(3)]]);
     }
 
     #[test]

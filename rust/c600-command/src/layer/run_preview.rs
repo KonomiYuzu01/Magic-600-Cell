@@ -59,8 +59,9 @@ impl<S: Store> CommandLayer<S> {
     /// (`KN5:stale.revision_changed`), or when the installed reader does not admit its block (KN5.26). Otherwise the job
     /// completes as a query, which changes nothing, and the word is the pending preview, unless the solver is shown
     /// one already (`KN5:capability.preview_shown`) or the run may not prepare one ([`Self::run_may_preview`]): then
-    /// the slot stays as it was and the end says why. `None` for a job that is not running: its end is taken and
-    /// counts for nothing, as [`CommandLayer::finish_program_job`] takes it.
+    /// the slot stays as it was and the end says why. A word that is not refused is handed out by this, preview or not, so
+    /// it stays the script's when it comes back ([`Self::run_handed_out`]). `None` for a job that is not running: its end
+    /// is taken and counts for nothing, as [`CommandLayer::finish_program_job`] takes it.
     pub fn finish_run(&mut self, job: u64, value: Value, word: RunWord) -> Option<RunEnd> {
         let Some(program) = self.running.get(&job).cloned() else {
             self.finish_program_job(job, Ok(value));
@@ -73,6 +74,8 @@ impl<S: Store> CommandLayer<S> {
                 return Some(RunEnd { receipt, preview: Err(error) });
             }
         };
+        let literal = crate::macros::literal_digest(Alphabet::Full, &word.letters);
+        self.run_handed_out(vec![literal], &word.block, word.document.clone());
         // The preview is built while the job runs: only then is its run inside the solver's command (ONE.34).
         let preview = self.preview_run(&program, &word, recipe);
         let receipt = self.finish_program_job(job, Ok(value))?;
@@ -132,8 +135,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The provenance block that a commit of `p` journals with its word (BND.35, PS1.32), which a recording keeps too: a
-    /// run's word brought its own, and a record's word has the one of its records ([`Self::word_block`]), which are
-    /// unchanged since the draft read them ([`Self::recheck`]). The host's reader checks it again before the commit is
+    /// run's word brought its own, one that was handed out kept it ([`Self::run_handed_out`]), and a record's word has the
+    /// one of its records ([`Self::word_block`]), which are unchanged since the draft read them ([`Self::recheck`]). The host's reader checks it again before the commit is
     /// staged (PS1.16), and one that the journal form would not read back ([`crate::store::block_reads`]) is refused the
     /// same way. `None`, which reads `unknown` (BND.21), for the solver's own turns and a recipe that a draft spells out,
     /// which say nothing of their origin, for a word of several records that the host gives no block for, and without a

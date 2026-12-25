@@ -52,7 +52,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
-    DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
+    DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
     DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
@@ -112,6 +112,29 @@ pub struct Services {
     views: Option<SessionViews>,
     /// Why a service is absent, by its name in [`NAMES`].
     absent: BTreeMap<&'static str, Error>,
+}
+
+/// An open script of the session.
+pub(crate) struct Script {
+    pub id: String,
+    /// The digest of its text ([`text_digest`]).
+    pub digest: String,
+    /// Whether no file holds the text for certain.
+    pub unsaved: bool,
+}
+
+/// The digest of a script's text with plain line ends, as the editor's field has it: the ends that its file has say nothing
+/// of whose text it is (BND.19).
+pub(crate) fn text_digest(contents: &str) -> String {
+    c600_digest::sha256_hex(contents.replace("\r\n", "\n").as_bytes())
+}
+
+fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
+    let told = store.document(id).ok()?;
+    let kind = told.get("kind").and_then(Value::as_str);
+    let contents = told.get("contents").and_then(Value::as_str);
+    let digest = text_digest(contents.filter(|_| kind == Some(DocumentKind::Script.name()))?);
+    Some(Script { id: id.to_owned(), digest, unsaved: told.get("dirty") == Some(&Value::Bool(true)) })
 }
 
 impl Services {
@@ -180,23 +203,30 @@ impl Services {
         Some(told)
     }
 
-    /// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one. The
-    /// text is compared with plain line ends, as the editor's field has it.
+    /// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one.
     pub(crate) fn script_with(&self, digest: &str) -> Option<String> {
         let (_, documents) = self.documents.as_ref()?;
         documents.with(|store| {
-            let holds = |id: &str| {
-                let told = store.document(id).ok()?;
-                let script = told.get("kind").and_then(Value::as_str)
-                    == Some(c600_command::documents::DocumentKind::Script.name());
-                let contents = told.get("contents").and_then(Value::as_str).filter(|_| script)?;
-                (c600_digest::sha256_hex(contents.replace("\r\n", "\n").as_bytes()) == digest).then(|| id.to_owned())
-            };
+            let holds =
+                |id: &str| script_of(store, id).filter(|script| script.digest == digest).map(|script| script.id);
             if let Some(active) = store.active().and_then(holds) {
                 return Some(active);
             }
             let mut held = store.open_documents().into_iter().filter_map(holds);
             held.next().filter(|_| held.next().is_none())
+        })
+    }
+
+    /// The open script `id`; `None` for a log and for a text that is not UTF-8.
+    pub(crate) fn script(&self, id: &str) -> Option<Script> {
+        let (_, documents) = self.documents.as_ref()?;
+        documents.with(|store| script_of(store, id))
+    }
+
+    /// Every open script.
+    pub(crate) fn scripts(&self) -> Vec<Script> {
+        self.documents.as_ref().map_or_else(Vec::new, |(_, documents)| {
+            documents.with(|store| store.open_documents().into_iter().filter_map(|id| script_of(store, id)).collect())
         })
     }
 
@@ -724,7 +754,11 @@ pub unsafe extern "C" fn m6h_edit_document_on(
                         true
                     })
                     .map_err(failed)
-            })
+            })?;
+            if copied == crate::M6H_OK {
+                shell.bench.typed(id, contents);
+            }
+            Ok(())
         });
         if code == crate::M6H_OK {
             copied
