@@ -127,6 +127,7 @@ use c600_kernel::{
 
 use crate::availability::Availability;
 use crate::budget::Budget;
+use crate::customisation::{self, OverlayStep, OVERLAY_PREFIX, OVERLAY_RECORD};
 use crate::filter::{self, FilterPreview, FilterPreviewDeps, FRESH_FILTER_PREVIEW};
 use crate::forms;
 use crate::frame::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
@@ -1076,6 +1077,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     rec: playback::Rec,
     /// The document and log rows (LP4-14; [`crate::documents`]): the host's document service and its answers.
     docs: documents::Docs,
+    /// The change of the customisations that waits for the solver, and the last one made ([`crate::customisation`]).
+    desk: customisation::Desk,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
     /// The value store of the epoch (T2 draft; [`crate::values`]): the derived and imported values of the runs' kernel
@@ -1170,6 +1173,7 @@ impl<S: Store> CommandLayer<S> {
             generation: 0,
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
+            desk: customisation::Desk::default(),
             names: names::NamesState::default(),
             values,
         }
@@ -1460,6 +1464,11 @@ impl<S: Store> CommandLayer<S> {
                 }
                 if stored.records.iter().any(|write| reserved_by_row(&write.name)) {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
+                }
+                if customisation::change_in(stored).is_err() {
+                    return Err(unadmitted(
+                        "a change of the customisations that the solver did not confirm as it stands",
+                    ));
                 }
                 let writes = self.checked_writes(&stored.row, result, Cow::Borrowed(&stored.records));
                 let writes = writes.map_err(|error| unadmitted(&error.detail))?;
@@ -2569,6 +2578,7 @@ impl<S: Store> CommandLayer<S> {
         self.retire_filter_transients();
         self.commit_held = false;
         self.explore = None;
+        self.desk.restart();
         if let Some(adoption) = self.limbo.take() {
             match self.store.durable(&adoption.transaction.event) {
                 Some(true) => {
@@ -2768,7 +2778,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 let direction = if row.id == LAYOUT_UNDO_ROW { Direction::Undo } else { Direction::Redo };
                 match self.layout_hint(direction) {
-                    Some(_) => Ok(()),
+                    Some(_) => self.overlay_steps(direction),
                     None => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
@@ -2873,6 +2883,10 @@ impl<S: Store> CommandLayer<S> {
                 None => Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's view model", row.id))),
             },
             _ if crate::documents::document_row(&row.id) => self.document_gates(row),
+            _ if customisation::native(row) => match self.desk.is_staged(&row.id) {
+                true => Ok(()),
+                false => Err(customisation::not_staged(&row.id)),
+            },
             _ => Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id))),
         }
     }
@@ -2941,7 +2955,8 @@ impl<S: Store> CommandLayer<S> {
     /// `worksheet.load`, since a work sheet changes only in a command the solver invokes (LB7.2), and not
     /// `worksheet.compare`, the solver's comparison before a reuse (U6-040; draft), whose job would hold the exclusive
     /// lane the solver's previews take, and not a `recording.*` row: capture and playback are the solver's (EV4.22: RPI.14
-    /// stays true, playback is solver-invoked). Of the rows an entry
+    /// stays true, playback is solver-invoked), and not a row that changes the customisations, which the solver confirms
+    /// ([`crate::customisation`]). Of the rows an entry
     /// runs, an overlay row or a served row, only a query or view row: a run alone causes no durable action, so it
     /// reaches no workspace row, whose completion is a durable write outside the undo order, and no file row (findings
     /// B3 and B4 of the KN5 boundary attack). A run that a solver command started reaches none either: a program
@@ -2959,6 +2974,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != WORKSHEET_COMPARE_ROW
             && !crate::recording::recording_row(&row.id)
             && !crate::documents::document_row(&row.id)
+            && !customisation::native(row)
             && (row.overlay.is_none() || matches!(row.kind, Kind::Query | Kind::View))
     }
 
@@ -3019,6 +3035,9 @@ impl<S: Store> CommandLayer<S> {
     /// request digest covers each block's SHA-256 when there are any, so a retry with other blocks is other content
     /// (KN5.21), and an invocation without blocks keeps its digest.
     pub fn invoke_with_inputs(&mut self, caller: &Caller, invocation: Invocation, inputs: Vec<Vec<u8>>) -> Receipt {
+        // The solver's approval of a customisation is for this press alone, whatever its answer is.
+        let customises = self.table.row(&invocation.row).is_some_and(customisation::native);
+        let approved = customises.then(|| self.desk.approved.take()).flatten();
         let scope = caller.scope();
         let request = self.request(caller, &invocation, &inputs);
         let full = Self::envelope(&invocation, &request);
@@ -3033,7 +3052,7 @@ impl<S: Store> CommandLayer<S> {
         // A manual step's pending entry is dispatched now (EV4.20); capture reads the invocation before it runs.
         self.rec.awaiting.remove(&key);
         let captured = self.capture_begin(caller, &invocation, &request);
-        let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs) {
+        let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs, approved) {
             Ok(answer) => answer,
             Err(error) => (None, Status::Refused(error)),
         };
@@ -3060,6 +3079,7 @@ impl<S: Store> CommandLayer<S> {
         invocation: &Invocation,
         request: &str,
         inputs: &[Vec<u8>],
+        approved: Option<customisation::Reference>,
     ) -> Result<(Option<u64>, Status), Error> {
         if invocation.epoch != self.revision.epoch {
             return refused(code::EPOCH_CHANGED, "the envelope belongs to another engine epoch");
@@ -3159,6 +3179,7 @@ impl<S: Store> CommandLayer<S> {
                 result
             }
             _ if crate::documents::document_row(&row.id) => self.document_row(caller, invocation, request, &row, args),
+            _ if customisation::native(&row) => self.customise(caller, invocation, request, &row, args, approved),
             _ if row.overlay.is_some() => {
                 // A language-defined row whose module failed its static check runs nothing: the palette lists it as
                 // unavailable with this diagnostic, and a press by key or palette is refused with it (KN5.4, EV4.2).
@@ -3805,8 +3826,10 @@ impl<S: Store> CommandLayer<S> {
     /// until the adoption ends, the layer holds the action as one whose fate is unknown, in read-only recovery
     /// (CT-KN5-05, L12 of the KN5 attack leads): a panic that unwinds out of the store's write leaves the action
     /// pending for [`CommandLayer::restart`], which settles it from the store's answer as after an unknown fate, and
-    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store.
+    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store. Every live
+    /// write goes through here, so [`CommandLayer::may_write`] stands before it.
     fn transact(&mut self, mut adoption: Adoption) -> Result<(Option<u64>, Status), Error> {
+        self.may_write(&adoption)?;
         adoption.transaction.blocks = self.parts_to_keep(&adoption.transaction);
         let unfinished = Error::new(code::COMMIT_FATE, "an action's write or adoption did not finish");
         let before = self.recovery.replace(unfinished);
@@ -3814,8 +3837,11 @@ impl<S: Store> CommandLayer<S> {
         match self.store.transact(&pending.transaction) {
             Fate::Durable => {
                 let adoption = self.limbo.take().expect("the action being written");
-                let receipt = self.adopt(adoption);
+                let (receipt, step) = self.adopt(adoption);
                 self.recovery = before;
+                if step.is_some() {
+                    self.desk.live = step;
+                }
                 Ok((receipt.job, receipt.status))
             }
             Fate::RolledBack(error) => {
@@ -3829,6 +3855,39 @@ impl<S: Store> CommandLayer<S> {
                 Ok((None, Status::UnknownOutcome))
             }
         }
+    }
+
+    /// The guards of every live write, whatever row or route it comes from, before anything is written (K2's package
+    /// C2; draft). A record under a reserved prefix is written by the row that owns the prefix alone
+    /// ([`reserved_name`]); an undo or a redo writes what its action wrote before. And while a change of the
+    /// customisations is not in force, no other action drops the entry of the layout history that is its way back.
+    fn may_write(&self, adoption: &Adoption) -> Result<(), Error> {
+        let transaction = &adoption.transaction;
+        let writes = || transaction.record.iter().chain(&transaction.records).map(|write| &write.name);
+        if matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
+            for name in writes().filter(|name| !owns_name(transaction, name)) {
+                reserved_name(name)?;
+            }
+        }
+        let Some(action) = self.desk.way_back() else { return Ok(()) };
+        let dropped = match adoption.tree {
+            Tree::LayoutPush(_) => self.layout_redo.contains(&action),
+            Tree::None | Tree::Push { .. } => {
+                let cut = writes().cloned().collect();
+                let stacks = [&self.layout_undo, &self.layout_redo];
+                stacks.into_iter().any(|stack| cut_stack(&self.changes, stack, &cut).contains(&action))
+            }
+            Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => false,
+        };
+        if dropped {
+            self.desk.ready(None)?;
+            // A confirmed replacement starts a new history branch. A served
+            // completion cannot supersede a protected settings step.
+            if !matches!(customisation::change_in(transaction), Ok(Some(c)) if c.base != c.next) {
+                return Err(Error::new(code::REVISION_CHANGED, customisation::BEHIND));
+            }
+        }
+        Ok(())
     }
 
     /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
@@ -3854,7 +3913,7 @@ impl<S: Store> CommandLayer<S> {
     /// Step 10: applies a durable action, stores its durable receipt and returns it. Only an action that moves the
     /// puzzle ends the pending preview (committed when it is the one committed, discarded otherwise) and cancels the
     /// jobs on the replaced revision, except file jobs (KN5.18).
-    fn adopt(&mut self, adoption: Adoption) -> Receipt {
+    fn adopt(&mut self, adoption: Adoption) -> (Receipt, Option<OverlayStep>) {
         let Adoption { transaction, state, protected, head, tree, preview, side } = adoption;
         let moved = state.is_some() || !matches!(side, Side::Stay);
         match side {
@@ -3919,6 +3978,8 @@ impl<S: Store> CommandLayer<S> {
         if let Some(policy) = transaction.policy {
             self.policy = policy;
         }
+        // A change of the customisations, or its undo or redo ([`crate::customisation`]).
+        let step = self.desk.follow(&transaction);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -3979,7 +4040,7 @@ impl<S: Store> CommandLayer<S> {
             self.end_revision(preview);
         }
         self.generation += 1;
-        receipt
+        (receipt, step)
     }
 
     /// Drops the actions of `history`'s stacks that a write of `cut` reaches ([`cut_stack`]), with their changes.
@@ -4467,6 +4528,9 @@ impl<S: Store> CommandLayer<S> {
         {
             return self.undo_opening(caller, invocation);
         }
+        if history == History::Layout {
+            self.overlay_steps(direction)?;
+        }
         let protected = self.protected.clone();
         let adoption = self.plan_step(Meta::of(caller, invocation, request), history, direction, &protected)?;
         self.transact(adoption)
@@ -4828,13 +4892,128 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    // ----- the customisations ([`crate::customisation`]) -----
+
+    /// What tells this layer from every other one, for a host that keeps something that belongs to one opening of a
+    /// session, whatever the session's name is. Compare it with [`std::sync::Arc::ptr_eq`].
+    pub fn instance(&self) -> &std::sync::Arc<()> {
+        &self.desk.instance
+    }
+
+    /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
+    /// safe mode. An unavailable file cannot release a protected history entry.
+    pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
+        let observed = digest.map(|digest| (digest, behind));
+        if self.desk.overlay != observed {
+            self.desk.overlay = observed;
+            self.generation += 1;
+        }
+    }
+
+    /// Stages `change`, which the host planned from a script's `operations`, in the place of an earlier one. It writes
+    /// nothing and grants nothing.
+    pub fn stage_customisation(
+        &mut self,
+        operations: &[customisation::Operation],
+        change: customisation::Change,
+    ) -> Result<customisation::Staged, Error> {
+        let place = customisation::Place {
+            session: &self.revision.session,
+            epoch: self.revision.epoch,
+            revision: self.records.get(OVERLAY_RECORD).map_or(0, |record| record.version),
+        };
+        let staged = self.desk.stage(operations, change, &place)?;
+        self.generation += 1;
+        if !self.table.row(staged.row).is_some_and(customisation::native) {
+            self.desk.drop_staged();
+            let detail = format!("an entry serves `{}`, so no prepared change uses it", staged.row);
+            return Err(Error::new(code::OVERLAY_ROW_CONFLICT, detail));
+        }
+        Ok(staged)
+    }
+
+    /// Drops the staged change.
+    pub fn drop_customisation(&mut self) {
+        self.desk.drop_staged();
+        self.generation += 1;
+    }
+
+    /// Takes the solver's approval of the staged change that `reference` names, for one invocation. The host calls it
+    /// for the solver's own press alone; no row, run or recording reaches it.
+    pub fn approve_customisation(&mut self, reference: &customisation::Reference) -> Result<(), Error> {
+        self.desk.approve(reference)
+    }
+
+    /// Last event changing settings, independently of layout-only actions.
+    pub fn settings_step(&self) -> Option<&OverlayStep> {
+        self.desk.settings.as_ref()
+    }
+
+    /// Last event selecting a layout, including undo and redo.
+    pub fn selection_step(&self) -> Option<&OverlayStep> {
+        self.desk.selection.as_ref()
+    }
+
+    /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
+    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
+    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
+    }
+
+    /// Whether a step of this run waits for the host to take it.
+    pub fn overlay_waits(&self) -> bool {
+        self.desk.live.is_some()
+    }
+
+    /// Takes the last such step of this run, once it is durable, for the host to publish. A replayed step is none.
+    pub fn take_overlay_step(&mut self) -> Option<OverlayStep> {
+        self.desk.live.take()
+    }
+
+    /// One of the nine rows: the staged change that the solver approved, as one step of the layout history.
+    fn customise(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        request: &str,
+        row: &Row,
+        args: &BTreeMap<String, Value>,
+        approved: Option<customisation::Reference>,
+    ) -> Result<(Option<u64>, Status), Error> {
+        forms::check(row, args, &self.revision)?;
+        let place = customisation::Place {
+            session: &self.revision.session,
+            epoch: self.revision.epoch,
+            revision: self.records.get(OVERLAY_RECORD).map_or(0, |record| record.version),
+        };
+        let change = self.desk.admit(approved, row, args, &place)?;
+        let record = customisation::record(&change);
+        let result = digest(&change.to_payload());
+        let writes = self.checked_writes(&row.id, &result, Cow::Owned(vec![record]))?;
+        let job = self.next_job();
+        let meta = Meta::of(caller, invocation, request);
+        let mut adoption = self.workspace_adoption(meta, job, writes, None);
+        adoption.transaction.confirm = true;
+        let answer = self.transact(adoption)?;
+        if matches!(answer.1, Status::Completed(_)) {
+            self.desk.drop_staged();
+        }
+        Ok(answer)
+    }
+
+    /// Whether the next step of the layout history may be taken: always when it does not change the customisations, and
+    /// otherwise as the desk decides for every step of them.
+    fn overlay_steps(&self, direction: Direction) -> Result<(), Error> {
+        self.stack(History::Layout, direction).last().map_or(Ok(()), |action| self.desk.may_step(*action))
+    }
+
     // ----- workspace.set -----
 
     /// `workspace.set` (M6's record write): writes `payload` with its provenance block under `record` as one durable
     /// action whose receipt is `completed(workspace)`. The host's provenance reader checks the block first (PS1.16); a
-    /// block it refuses, a missing reader or a bad argument writes nothing. A name under `set/`, `grip/` or `macro/`
-    /// is a saved set's, the applied grip map's or the macro base's ([`crate::sets`], [`crate::grip`],
-    /// [`crate::macros`]) and is refused with `KN5:input.argument_form`.
+    /// block it refuses, a missing reader or a bad argument writes nothing. A name under `set/`, `grip/`, `macro/` or
+    /// `overlay/` is a saved set's, the applied grip map's, the macro base's or the customisations' ([`crate::sets`],
+    /// [`crate::grip`], [`crate::macros`], [`crate::customisation`]) and is refused with `KN5:input.argument_form`.
     fn write_record(
         &mut self,
         caller: &Caller,
@@ -5069,8 +5248,9 @@ impl<S: Store> CommandLayer<S> {
     /// analysis (LB7.2). Refused, writing nothing, in this order: no reader (`KN5:input.row_not_built`), Jumble on
     /// (`KN5:input.retained_tool_needs_jumble_off`), a reference of another form (`KN5:input.argument_form`), a record
     /// that is missing or holds no value (`KN2:input.named_object_invalid`), a record at another version
-    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), and
-    /// a block the reader refuses (its error).
+    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), a
+    /// block the reader refuses (its error), and a name that is reserved, which a session from before that may hold
+    /// (`KN5:input.argument_form`; [`reserved_name`]).
     fn load_worksheet(
         &mut self,
         caller: &Caller,
@@ -6275,9 +6455,12 @@ impl<S: Store> CommandLayer<S> {
         program: &ProgramJob,
         mut output: JobOutput,
     ) -> Result<(String, Vec<RecordWrite>), Error> {
-        // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9).
-        if let Some(name) = output.records.keys().find(|name| reserved_by_row(name)) {
-            let detail = format!("the output's record `{name}` is the grip map's or the macro base's");
+        // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
+        // customisations only by the solver's confirmation.
+        if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || name.starts_with(OVERLAY_PREFIX))
+        {
+            let detail =
+                format!("the output's record `{name}` is the grip map's, the macro base's or the customisations'");
             return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
         }
         if let Some((result, write)) = self.filter_row_write(program, &mut output)? {
@@ -6329,10 +6512,16 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-/// A record name `workspace.set` and `worksheet.save` refuse: a name under `set/`, which only a `set.save` completion
-/// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), or under
-/// `macro/`, which only `macro.save` writes ([`crate::macros`]).
+/// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
+/// refuse before they read anything: a name under `set/`, which only a `set.save` completion
+/// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
+/// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
+/// customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if name.starts_with(OVERLAY_PREFIX) {
+        let detail = format!("a name under `{OVERLAY_PREFIX}` is reserved; only a confirmed customisation writes it");
+        return Err(Error::new(code::ARGUMENT_FORM, detail));
+    }
     if filter::is_reserved_filter_record(name) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{name}` is reserved for its owning filter row")));
     }
@@ -6344,6 +6533,18 @@ fn reserved_name(name: &str) -> Result<(), Error> {
             Err(Error::new(code::ARGUMENT_FORM, format!("a name under `{prefix}` is reserved; only `{row}` writes it")))
         }
         None => Ok(()),
+    }
+}
+
+/// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
+fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if filter::is_reserved_filter_record(name) {
+        return filter::filter_record_owner_allows(&transaction.row, name);
+    }
+    let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
+    match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
+        Some((_, row)) => transaction.row == row,
+        None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
 }
 

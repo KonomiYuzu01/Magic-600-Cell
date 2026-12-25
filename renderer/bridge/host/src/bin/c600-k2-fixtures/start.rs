@@ -133,9 +133,10 @@ struct Solve<'a> {
 }
 
 impl<'a> Solve<'a> {
-    /// The session is made on a disk that is given to it, so it stays in its first command epoch. One that the program makes
-    /// in its place is opened again after that, under a random epoch, and no two makings of it are equal.
-    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle) -> Result<Solve<'a>, String> {
+    /// The session of `part` (a task, or a copy beside it) in `folder`. Two makings of it have to be equal. So its name
+    /// comes from `part`, where the program draws one at random; and it is made on a disk that is given to it, so it stays
+    /// in its first command epoch, where one that the program makes is opened again under a random epoch.
+    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle, part: &str) -> Result<Solve<'a>, String> {
         let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
         let disk = FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?;
         let opening = Opening {
@@ -145,9 +146,10 @@ impl<'a> Solve<'a> {
             menu_file: maker.menu,
             overlay: None,
             gate: &gate,
-            disk: Some(Box::new(disk)),
+            disk: None,
         };
-        let turns = Turns::create(opening, puzzle)?;
+        let name = c600_digest::sha256_hex(format!("start state {part}").as_bytes());
+        let turns = Turns::create_on(opening, puzzle, Box::new(disk), &name)?;
         let mut solve = Solve { maker, turns, prepared: Vec::new() };
         if puzzle == Puzzle::JumbleOn {
             solve.note("jumble.on", vec![])?; // the opening commits it
@@ -272,7 +274,7 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
     if needs.is_empty() {
         return Ok(Vec::new());
     }
-    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff)?.turns.palette()?;
+    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff, "scratch")?.turns.palette()?;
     let entries = palette.get("entries").and_then(Value::as_array).ok_or("the palette has no entries")?;
     let mut missing = Vec::new();
     for &&(_, what, package) in &needs {
@@ -293,7 +295,7 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
 /// Makes the start state of `task` in `folder/session`, and what else it needs beside that.
 pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
     let session = folder.join(fixture::SESSION);
-    let start = |puzzle| Solve::new(maker, &session, puzzle);
+    let start = |puzzle| Solve::new(maker, &session, puzzle, task);
     match task {
         "M1" | "M4" | "M7" => start(Puzzle::JumbleOff)?.end(vec![], vec![], vec![]),
         "M3" => home_block(start(Puzzle::JumbleOff)?),
@@ -385,7 +387,7 @@ fn three_turns(mut solve: Solve) -> Result<Start, String> {
 
 /// The copy that `session.practice` starts from: a session with the same turns, and the record that P2 reads there.
 fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
-    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff)?;
+    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff, "practice")?;
     [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
     let (puzzle, committed) = (solve.turns.puzzle(), solve.turns.committed().to_vec());
     let record = json::object([

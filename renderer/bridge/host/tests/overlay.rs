@@ -8,16 +8,23 @@ mod common;
 #[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
 mod sample;
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
-use c600_overlay::{Overlay, WriteStep, FILE, VERSIONS};
+use c600_overlay::{Overlay, Store, WriteStep, FILE, LOCK, VERSIONS};
 use c600_render::FakeCore;
+use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::overlay::*;
+use c600_shell_host::preload::load_exact;
+use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -61,6 +68,10 @@ struct Run {
     host: *mut ShellHost,
     /// The folder of the test: the session goes in `session`, the overlay in `user`.
     folder: PathBuf,
+    /// The modules that the open session was told of, each with its closure and its check.
+    active: RefCell<BTreeMap<String, (String, String)>>,
+    /// Why the last run of a script was not taken.
+    not_taken: RefCell<Option<String>>,
 }
 
 impl Run {
@@ -72,7 +83,7 @@ impl Run {
         // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
         let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
-        let run = Run { shim, host, folder: folder(name) };
+        let run = Run { shim, host, folder: folder(name), active: RefCell::default(), not_taken: RefCell::default() };
         // SAFETY: a live handle.
         run.ok(unsafe { m6h_set_viewport(host, SIZE.0, SIZE.1) });
         run
@@ -83,7 +94,11 @@ impl Run {
     }
 
     fn session(&self) -> i32 {
-        self.session_with(M6H_PUZZLE_JUMBLE_OFF, &self.folder.join("session"), &checkout().join("research/jumbling/fixtures/wj-I_a.json"))
+        self.session_with(
+            M6H_PUZZLE_JUMBLE_OFF,
+            &self.folder.join("session"),
+            &checkout().join("research/jumbling/fixtures/wj-I_a.json"),
+        )
     }
 
     fn session_with(&self, puzzle: u32, session_dir: &Path, menu: &Path) -> i32 {
@@ -117,18 +132,21 @@ impl Run {
         }
     }
 
-    fn palette_keys(&self, row: &str) -> Vec<String> {
+    fn palette_entry(&self, row: &str) -> Value {
         // SAFETY: a live handle.
         self.ok(unsafe { m6h_palette(self.host) });
         let palette = self.answer();
-        let entry = field(&palette, "entries")
+        field(&palette, "entries")
             .as_array()
             .unwrap()
             .iter()
             .find(|entry| entry.get("row").and_then(Value::as_str) == Some(row))
             .cloned()
-            .unwrap_or_else(|| panic!("no palette entry for {row}"));
-        entry
+            .unwrap_or_else(|| panic!("no palette entry for {row}"))
+    }
+
+    fn palette_keys(&self, row: &str) -> Vec<String> {
+        self.palette_entry(row)
             .get("keys")
             .and_then(Value::as_array)
             .unwrap()
@@ -139,6 +157,9 @@ impl Run {
     }
 
     fn error(&self) -> String {
+        if let Some(reason) = &*self.not_taken.borrow() {
+            return reason.clone();
+        }
         // SAFETY: a live handle; `read` gives the buffer its size.
         read(|buffer, size, out| unsafe { m6h_last_error(self.host, buffer, size, out) })
     }
@@ -173,7 +194,57 @@ impl Run {
         self.answer()
     }
 
+    /// Previews `overlay`: a whole overlay file, a retry, or a script's change as [`script`] has it, which goes the way
+    /// of a run that this host made: it is a completed job of the open session first, and the window then names it.
     fn preview(&self, overlay: &str) -> (i32, u64) {
+        self.not_taken.take();
+        let request = json::parse(overlay.as_bytes()).ok();
+        let Some(answer) = request.as_ref().and_then(|request| request.get("customisation")) else {
+            return self.ask(overlay);
+        };
+        match self.ran(answer) {
+            Ok(run) => self.ask(&named_run(run, &field(request.as_ref().unwrap(), "layout"))),
+            Err((code, reason)) => {
+                self.not_taken.replace(Some(reason));
+                (code, 0)
+            }
+        }
+    }
+
+    /// Tells the host which version of `module` the session uses.
+    fn activate(&self, module: &str, closure: &str, check: &str) {
+        self.active.borrow_mut().insert(module.to_owned(), (closure.to_owned(), check.to_owned()));
+        // SAFETY: a live handle, used on this thread only and between calls.
+        activated(unsafe { &mut *self.host }, module, closure, check);
+    }
+
+    /// A completed job of the open session that answered `answer`, by its number. Its module is in use from then on when
+    /// the test has not said another version of it.
+    fn ran(&self, answer: &Value) -> Result<u64, (i32, String)> {
+        let word = |name: &str| answer.get(name).and_then(Value::as_str).unwrap_or_default();
+        if !self.active.borrow().contains_key(word("module")) {
+            self.activate(word("module"), word("closure"), CHECK);
+        }
+        let check = self.active.borrow()[word("module")].1.clone();
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let host = unsafe { &mut *self.host };
+        let launch = launched(host, &check)?;
+        completed(host, answer, launch)
+    }
+
+    /// The window says that it shows `layout`; the state that this answers.
+    fn shown(&self, layout: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_overlay_shown(self.host, layout.as_ptr(), layout.len()) });
+        self.answer()
+    }
+
+    fn confirm(&self, answer: &Value) -> Value {
+        self.shown(&json::object([("layout", field(answer, "layout")), ("token", field(answer, "token"))]).canonical())
+    }
+
+    /// Previews exactly `overlay`.
+    fn ask(&self, overlay: &str) -> (i32, u64) {
         let mut id = 0;
         // SAFETY: a live handle, readable bytes and a writable id.
         (unsafe { m6h_overlay_preview(self.host, overlay.as_ptr(), overlay.len(), &mut id) }, id)
@@ -186,6 +257,7 @@ impl Run {
     }
 
     fn commit(&self, id: u64) -> i32 {
+        self.not_taken.take();
         // SAFETY: a live handle.
         unsafe { m6h_overlay_commit(self.host, id) }
     }
@@ -295,7 +367,10 @@ fn a_session_opens_with_the_overlays_keys_and_in_safe_mode_without_them() {
         std::fs::write(run.user().join(FILE), F8).unwrap();
         let state = run.open(safe_mode);
         assert_eq!(field(&state, "safe_mode"), Value::Bool(safe_mode == 1));
-        assert_eq!((field(&state, "line"), field(&run.state(), "safe_mode")), (Value::Null, field(&state, "safe_mode")));
+        assert_eq!(
+            (field(&state, "line"), field(&run.state(), "safe_mode")),
+            (Value::Null, field(&state, "safe_mode"))
+        );
         run.lay();
         run.ok(run.session());
         assert_eq!(run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), has_f8);
@@ -442,7 +517,7 @@ fn an_unstarted_kernel_check_fails_closed() {
 }
 
 #[test]
-fn a_failed_commit_rolls_back_the_open_sessions_keys_and_digest() {
+fn a_stale_commit_keeps_the_other_writers_keys_and_digest() {
     let run = Run::create("c1-rollback", &checkout().join("assets"));
     run.open(0);
     run.ok(run.session());
@@ -454,8 +529,11 @@ fn a_failed_commit_rolls_back_the_open_sessions_keys_and_digest() {
     std::fs::write(run.user().join(FILE), FULL).unwrap();
     assert_eq!(run.commit(id), M6H_E_HOST);
     assert!(run.error().contains("changed after this preview was made"), "{}", run.error());
-    assert_eq!(field(&run.state(), "digest"), field(&shipped, "digest"));
-    assert!(!run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), "F8 was rolled back");
+    let state = run.state();
+    assert_ne!(field(&state, "digest"), field(&shipped, "digest"));
+    assert_eq!(field(&state, "applied/digest"), field(&state, "digest"));
+    assert_eq!(field(&state, "applied/look/density"), string("compact"));
+    assert!(!run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), "refused F8 was installed");
 }
 
 #[test]
@@ -675,8 +753,11 @@ fn registered_tool_conflict_drops_only_that_binding_and_stale_preview_is_refused
 fn damage_notice_is_delivered_once_and_never_repeated_by_state() {
     let run = Run::create("c1-14-once-host", &checkout().join("assets"));
     std::fs::create_dir(run.user()).unwrap();
-    std::fs::write(run.user().join(FILE), r#"{"format": "magic600-overlay", "version": 1, "/private/example.json": 1}"#)
-        .unwrap();
+    std::fs::write(
+        run.user().join(FILE),
+        r#"{"format": "magic600-overlay", "version": 1, "/private/example.json": 1}"#,
+    )
+    .unwrap();
     let opened = run.open(0);
     let notice = field(&opened, "line");
     assert!(notice.as_str().is_some(), "open delivers the notice once");
@@ -757,7 +838,7 @@ fn a_new_session_checks_the_menu_before_it_writes() {
 }
 
 #[test]
-fn preview_compares_against_the_really_applied_state_after_tool_registration() {
+fn preview_refreshes_the_applied_state_after_tool_registration() {
     let run = Run::create("c1-20-preview-baseline", &checkout().join("assets"));
     run.open(0);
     run.ok(run.session());
@@ -776,15 +857,14 @@ fn preview_compares_against_the_really_applied_state_after_tool_registration() {
         m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ch.as_ptr(), ch.len())
     });
 
-    // Preview an empty overlay: it must report removal of the active F8 window binding.
+    // The refresh has already dropped F8. Preview still lists its removal from the file.
     let empty = r#"{"format": "magic600-overlay", "version": 1}"#;
     let (code, _id) = run.preview(empty);
     run.ok(code);
     let preview = run.answer();
-    let changes = field(&preview, "changes");
-    let places: Vec<&str> =
-        changes.as_array().unwrap().iter().filter_map(|c| c.get("place").and_then(Value::as_str)).collect();
-    assert!(places.contains(&"keymap.global.F8"), "preview hid removal of active F8 binding: {places:?}");
+    assert_eq!(field(&preview, "changes"), Value::Array(vec![]));
+    assert_eq!(field(&field(&preview, "stored").as_array().unwrap()[0], "place"), string("keymap.global.F8"));
+    assert_eq!(left(&field(&run.state(), "applied")), [("keymap[0]".to_owned(), "conflict".to_owned())]);
 }
 
 #[test]
@@ -851,7 +931,10 @@ fn runtime_restart_after_child_exit_rechecks_executable_bytes() {
     let record = json::object([
         ("format", string("magic600-c9-product-build-v1")),
         ("identity", string(&id)),
-        ("parts", json::object([(LIST_PART, json::object([("path", string(LIST)), ("sha256", string(&list_digest))]))])),
+        (
+            "parts",
+            json::object([(LIST_PART, json::object([("path", string(LIST)), ("sha256", string(&list_digest))]))]),
+        ),
     ]);
     std::fs::write(build.join(LIST), new_list).unwrap();
     std::fs::write(build.join(RECORD), record.canonical()).unwrap();
@@ -897,4 +980,2322 @@ fn runtime_restart_after_child_exit_rechecks_executable_bytes() {
     }
     drop(worker);
     let _ = std::fs::remove_dir_all(&build);
+}
+
+// ----- a script's change (K2, package C2): the journal first, then the file with the live keys, and every way back -----
+
+/// The check that the version in use passed, and another one of the same closure.
+const CHECK: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_CHECK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The window's request for the completed run `run` over the layout `layout`.
+fn named_run(run: u64, layout: &Value) -> String {
+    json::object([("run", Value::Int(run as i64)), ("layout", layout.clone())]).canonical()
+}
+
+/// What a run of the customisation template answers, with `operations`, over the layout `solve`.
+fn script(operations: &str) -> String {
+    let (closure, source) = ("c".repeat(64), "5".repeat(64));
+    format!(
+        r#"{{"customisation": {{"operations": [{operations}], "module": "customise", "entry": "studio", "author": "own",
+          "closure": "{closure}", "source": "{source}", "policy": null}}, "layout": "solve"}}"#
+    )
+}
+
+/// A change of the layout, the density and a key.
+fn studio() -> String {
+    script(
+        r#"{"op": "pair", "direction": "stacked", "share_permille": 600, "version": 1},
+           {"op": "density", "preset": "comfortable", "version": 1},
+           {"op": "bind", "context": "global", "chord": "F8", "target": "display.frame.toggle", "version": 1}"#,
+    )
+}
+
+fn density(preset: &str) -> String {
+    script(&format!(r#"{{"op": "density", "preset": "{preset}", "version": 1}}"#))
+}
+
+const RETRY: &str = r#"{"retry": true}"#;
+const UNDO: &str = "Ctrl+Alt+KeyZ";
+const REDO: &str = "Ctrl+Alt+KeyY";
+
+/// The journal's name in a session's folder.
+const JOURNAL: &str = "journal";
+
+/// What the journal's disk does to the next write: nothing, an append that fails, or an append whose sync fails and
+/// that cannot be cut off again, so that its fate is not known.
+const SOUND: u8 = 0;
+const FULL_DISK: u8 = 1;
+const UNKNOWN: u8 = 2;
+
+struct Faulty {
+    inner: FsDisk,
+    fault: Arc<AtomicU8>,
+}
+
+impl Faulty {
+    fn fails(&self, name: &str, fault: u8) -> io::Result<()> {
+        match name == JOURNAL && self.fault.load(Ordering::SeqCst) == fault {
+            true => Err(io::Error::other("the disk failed")),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Disk for Faulty {
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.fails(name, FULL_DISK)?;
+        self.inner.append(name, bytes)
+    }
+
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.inner.create(name, bytes)
+    }
+
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.fails(name, UNKNOWN)?;
+        self.inner.truncate(name, len)
+    }
+
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.fails(name, UNKNOWN)?;
+        self.inner.sync(name)
+    }
+
+    fn lock(&mut self) -> io::Result<()> {
+        self.inner.lock()
+    }
+}
+
+impl Run {
+    /// A second start of the program over the folders of an earlier run, with the overlay open and laid.
+    fn again(folder: &Path, safe_mode: u32) -> Run {
+        let name = format!("{}-again", folder.file_name().unwrap().to_str().unwrap());
+        let mut run = Run::create(&name, &checkout().join("assets"));
+        run.folder = folder.to_owned();
+        run.open(safe_mode);
+        run.lay();
+        run
+    }
+
+    /// Makes `name` the open session in the place of the one before it: a new one, or the one that its folder holds.
+    fn enter(&self, name: &str) -> Arc<AtomicU8> {
+        let folder = self.folder.join(name);
+        let (assets, fault) = (checkout().join("assets"), Arc::new(AtomicU8::new(SOUND)));
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let host = unsafe { &mut *self.host };
+        let _ = host.retire_session();
+        let gate = host.gate().expect("the kernel check");
+        let held = folder.join(JOURNAL).is_file();
+        let opening = Opening {
+            kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
+            exact: Box::new(|| load_exact(&assets)),
+            folder: &folder,
+            menu_file: &checkout().join("research/jumbling/fixtures/wj-I_a.json"),
+            overlay: host.overlay(),
+            gate: &gate,
+            disk: Some(Box::new(Faulty { inner: FsDisk::new(&folder).expect("the folder"), fault: fault.clone() })),
+        };
+        let turns = match held {
+            true => Turns::resume(opening),
+            false => Turns::create(opening, Puzzle::JumbleOff),
+        };
+        host.start_session(turns.expect("the session"), &folder).expect("the session starts");
+        self.active.take();
+        self.settle();
+        fault
+    }
+
+    /// The bytes of the session's journal.
+    fn journal(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.folder.join(name).join(JOURNAL)).unwrap()
+    }
+
+    /// The overlay file, or none.
+    fn file(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.user().join(FILE)).ok()
+    }
+
+    /// Whether the session's key F8 is the script's.
+    fn f8(&self) -> bool {
+        self.palette_keys("display.frame.toggle").iter().any(|key| key == "F8")
+    }
+
+    fn recorded(&self) -> Value {
+        field(&self.state(), "recorded")
+    }
+
+    fn press(&self, chord: &str) {
+        self.pressed(chord);
+    }
+
+    /// Presses `chord`, and which press it was.
+    fn pressed(&self, chord: &str) -> u32 {
+        let mut key = M6hKey::default();
+        // SAFETY: a live handle, readable bytes and a writable row.
+        unsafe {
+            self.ok(m6h_key_down(self.host, chord.as_ptr(), chord.len(), 0, &mut key));
+            self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
+        }
+        key.press
+    }
+
+    /// The preview of `request`, by its id.
+    fn prepared(&self, request: &str) -> u64 {
+        let (code, id) = self.preview(request);
+        self.ok(code);
+        id
+    }
+
+    /// Commits the preview `id`, with `failing` as the write step that fails.
+    fn commit_failing(&self, id: u64, failing: Option<WriteStep>) -> Result<(), String> {
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let host = unsafe { &mut *self.host };
+        let hook = &mut |step| match Some(step) == failing {
+            true => Err(io::Error::other("the write failed")),
+            false => Ok(()),
+        };
+        commit_with_hook(host, id, hook).map_err(|(_, message)| message)
+    }
+
+    /// Previews `request` and applies it, with `failing` as the write step that fails.
+    fn apply(&self, request: &str, failing: Option<WriteStep>) -> Result<Value, String> {
+        self.commit_failing(self.prepared(request), failing).map(|()| self.answer())
+    }
+
+    /// What the answer to a commit that does not succeed says in fields, beside the refusal's own sentence: its code,
+    /// whether the settings are in use, and where the change stands.
+    fn told(&self, id: u64, failing: Option<WriteStep>) -> String {
+        let message = self.commit_failing(id, failing).unwrap_err();
+        let answer = self.answer();
+        let word = |name: &str| match field(&answer, name) {
+            Value::String(word) => word,
+            other => other.canonical(),
+        };
+        assert_eq!(message.strip_prefix("m6h:overlay.refused: "), Some(word("message").as_str()));
+        assert_eq!(word("version"), "1");
+        format!("{} {} {}", word("code"), word("published"), word("recorded"))
+    }
+
+    fn refused(&self, request: &str, reason: &str) {
+        assert_eq!(self.preview(request).0, M6H_E_HOST, "{request}");
+        assert!(self.error().contains(reason), "{}", self.error());
+    }
+
+    /// Posts `chords`, each down and up, has all of them routed, and takes their answers.
+    fn post(&self, chords: &[&str]) {
+        let mut ticket = 0;
+        for chord in chords {
+            // SAFETY: a live handle, readable bytes and a writable ticket.
+            self.ok(unsafe { m6h_key_post(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
+            // SAFETY: a live handle and readable bytes.
+            self.ok(unsafe { m6h_key_up(self.host, chord.as_ptr(), chord.len()) });
+        }
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_key_drain(self.host) });
+        let mut answer = M6hKeyAnswer { ticket, ..M6hKeyAnswer::default() };
+        while answer.ticket != 0 {
+            // SAFETY: a live handle and a writable answer.
+            self.ok(unsafe { m6h_key_poll(self.host, &mut answer) });
+            assert_eq!(answer.code, M6H_OK);
+        }
+    }
+
+    /// Registers the entry `entry` of module `mine`, with the key `chord`.
+    fn register(&self, entry: &str, chord: &str) {
+        let (m, c) = ("mine", chord);
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe {
+            m6h_register_row(
+                self.host,
+                m.as_ptr(),
+                m.len(),
+                entry.as_ptr(),
+                entry.len(),
+                entry.as_ptr(),
+                entry.len(),
+                c.as_ptr(),
+                c.len(),
+            )
+        });
+    }
+
+    /// The list `name` of the last preview as `(place, one)`.
+    fn listed(&self, name: &str) -> Vec<(String, Value)> {
+        let list = field(&self.answer(), name);
+        let place = |one: &Value| field(one, "place").as_str().unwrap().to_owned();
+        list.as_array().unwrap().iter().map(|one| (place(one), one.clone())).collect()
+    }
+}
+
+/// A run with the overlay laid and the session `one` open.
+fn scripted(name: &str) -> (Run, Arc<AtomicU8>) {
+    let run = Run::create(name, &checkout().join("assets"));
+    run.open(0);
+    run.lay();
+    let fault = run.enter("one");
+    (run, fault)
+}
+
+/// The whole way: a script's preview changes nothing, one Apply puts the layout, the density and the key in force and
+/// in the file, and the layout history takes the whole change back and makes it again.
+#[test]
+fn a_scripts_change_is_previewed_applied_undone_and_redone() {
+    let (run, _) = scripted("c2-way");
+    assert_eq!(run.recorded(), Value::Null);
+    let journal = run.journal("one");
+    let mixed =
+        studio().replace(r#"{"op": "pair""#, r#"{"op": "use_layout", "id": "learn", "version": 1}, {"op": "pair""#);
+    let (code, id) = run.preview(&mixed);
+    run.ok(code);
+    let preview = run.answer();
+    let places: Vec<Value> =
+        field(&preview, "changes").as_array().unwrap().iter().map(|one| field(one, "place")).collect();
+    assert!(places.len() >= 3, "{}", preview.canonical());
+    assert_eq!(field(&preview, "layout"), string("learn"));
+    assert_eq!((run.file(), run.f8(), run.journal("one")), (None, false, journal), "a preview changes nothing");
+
+    run.ok(run.commit(id));
+    let applied = run.answer();
+    assert_eq!((field(&applied, "layout"), field(&applied, "digest")), (string("learn"), field(&preview, "digest")));
+    assert_eq!(field(&applied, "look/density"), string("comfortable"));
+    assert!(run.f8());
+    let file = Overlay::parse(&run.file().unwrap()).unwrap();
+    assert_eq!((file.layouts[0].id.as_str(), file.keymap.len()), ("learn", 1));
+    assert_eq!(run.recorded(), string("in-use"));
+    assert_eq!(run.commit(id), M6H_E_HOST, "one press, one change");
+
+    run.press(UNDO);
+    let undone = run.state();
+    assert_eq!((field(&undone, "recorded"), field(&undone, "fault")), (string("in-use"), Value::Null));
+    assert_eq!((field(&undone, "applied/layout"), field(&undone, "applied/look")), (string("solve"), json::object([])));
+    assert_eq!((Overlay::parse(&run.file().unwrap()), run.f8()), (Ok(Overlay::default()), false));
+    assert_eq!(field(&run.state(), "applied"), Value::Null, "said once");
+    run.press(REDO);
+    assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
+    assert_eq!((Overlay::parse(&run.file().unwrap()), run.f8()), (Ok(file), true));
+}
+
+/// A script binds a key to an entry that a module registered for looking, and to no other entry of its kind.
+#[test]
+fn a_script_binds_a_key_to_an_activated_entry() {
+    let (run, _) = scripted("c2-tool");
+    let bind = |row: &str| {
+        script(&format!(r#"{{"op": "bind", "context": "global", "chord": "F8", "target": "{row}", "version": 1}}"#))
+    };
+    run.refused(&bind("tool.mine.see"), "there is no command tool.mine.see");
+    let (m, e, l) = ("mine", "see", "See");
+    // SAFETY: a live handle and readable bytes; no chord.
+    run.ok(unsafe {
+        m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
+    });
+    let applied = run.apply(&bind("tool.mine.see"), None).unwrap();
+    let keys = field(&applied, "keymap/bindings");
+    assert_eq!(field(&keys.as_array().unwrap()[0], "command"), string("tool.mine.see"));
+    run.refused(&bind("session.undo"), "session.undo");
+    let malformed = density("tiny");
+    assert_eq!(run.preview(&malformed).0, M6H_E_INVALID_ARGUMENT);
+}
+
+/// Until the journal has the change, nothing else has it: a file that changed under the preview stops it before the
+/// journal, and a journal write that is rolled back leaves the file and the keys. The change waits for another press.
+#[test]
+fn overlay_failure_before_journal() {
+    let (run, fault) = scripted("c2-before");
+    let (code, id) = run.preview(&studio());
+    run.ok(code);
+    let journal = run.journal("one");
+    fault.store(FULL_DISK, Ordering::SeqCst);
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("the change was not recorded"), "{}", run.error());
+    assert_eq!((run.file(), run.f8(), run.recorded()), (None, false, Value::Null));
+    assert_eq!(run.journal("one"), journal);
+    fault.store(SOUND, Ordering::SeqCst);
+    run.ok(run.commit(id));
+    assert!(run.f8() && run.file().is_some());
+
+    let (code, id) = run.preview(&density("compact"));
+    run.ok(code);
+    let journal = run.journal("one");
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("changed after this preview was made"), "{}", run.error());
+    assert_eq!((run.file(), run.journal("one")), (Some(FULL.as_bytes().to_vec()), journal));
+}
+
+/// A journal write whose fate is not known publishes nothing. The next start reads the fate from the journal: here the
+/// record is there, so the change waits for the solver, and opening the session wrote nothing.
+#[test]
+fn overlay_unknown_fate_never_publishes() {
+    let (run, fault) = scripted("c2-unknown");
+    let (code, id) = run.preview(&studio());
+    run.ok(code);
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("not known"), "{}", run.error());
+    assert_eq!((run.file(), run.f8()), (None, false));
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+    assert_eq!(run.commit(id), M6H_E_HOST, "the preview is gone");
+    assert_eq!(run.file(), None);
+    let folder = run.folder.clone();
+    drop(run);
+
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("pending"), None, false));
+    run.apply(RETRY, None).unwrap();
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+}
+
+/// The program stops at each step between the durable journal entry and the new file. The keys, the look and the file
+/// stay the old ones together, the change is said to wait, nothing else is written over it, and both this run and the
+/// next start can apply it, without a second journal entry.
+#[test]
+fn overlay_failure_after_durable_commit() {
+    let steps = WriteStep::SAVE;
+    let publish = steps.iter().position(|step| *step == WriteStep::PublishOverlay).unwrap();
+    for (i, step) in steps[..=publish].iter().enumerate() {
+        let (run, _) = scripted("c2-after");
+        let before = field(&run.state(), "digest");
+        let failed = run.apply(&studio(), Some(*step)).unwrap_err();
+        assert!(failed.contains("in this session's history"), "{step:?}: {failed}");
+        let state = run.state();
+        assert_eq!((field(&state, "recorded"), field(&state, "digest")), (string("pending"), before), "{step:?}");
+        assert_eq!((run.file(), run.f8()), (None, false), "{step:?}");
+        run.prepared(F8);
+        run.prepared(&density("compact"));
+        assert_eq!((run.file(), run.f8()), (None, false));
+
+        let folder = run.folder.clone();
+        let run = match i % 2 {
+            0 => run,
+            _ => {
+                drop(run);
+                let run = Run::again(&folder, 0);
+                run.enter("one");
+                assert_eq!((run.recorded(), run.file()), (string("pending"), None), "{step:?}");
+                run
+            }
+        };
+        let journal = run.journal("one");
+        run.apply(RETRY, None).unwrap();
+        assert_eq!((run.recorded(), run.f8(), run.journal("one")), (string("in-use"), true, journal), "{step:?}");
+    }
+
+    // After the file is there the change is in use, whatever fails next.
+    let (run, _) = scripted("c2-after-sync");
+    let failed = run.apply(&studio(), Some(WriteStep::SyncOverlayDir)).unwrap_err();
+    assert!(failed.contains("saved and are in use"), "{failed}");
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+
+    // The other way out of a waiting change: its undo, which needs no file.
+    let (run, _) = scripted("c2-after-undo");
+    run.apply(&studio(), Some(WriteStep::WriteOverlayTemp)).unwrap_err();
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("in-use"), None, false));
+    run.apply(&density("compact"), None).unwrap();
+}
+
+/// A change is applied again once: a second retry has nothing to do, neither in this run nor after another start, and
+/// the preview of the first one is spent.
+#[test]
+fn overlay_retry_is_idempotent() {
+    let (run, _) = scripted("c2-retry");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    let (code, id) = run.preview(RETRY);
+    run.ok(code);
+    assert_eq!((run.file(), run.f8()), (None, false), "a retry is reviewed first");
+    run.ok(run.commit(id));
+    let (file, journal) = (run.file(), run.journal("one"));
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    run.refused(RETRY, "no change waits to be applied again");
+    assert_eq!((run.file(), run.journal("one")), (file.clone(), journal));
+    let folder = run.folder.clone();
+    drop(run);
+
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    run.refused(RETRY, "no change waits to be applied again");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("in-use"), file, true));
+}
+
+/// Opening an older session, in this run or the next, leaves a newer customisation alone, and so do its undo and its
+/// retry. A new change of the older session starts from the newer customisation.
+#[test]
+fn older_session_never_overwrites_newer_overlay() {
+    let (run, _) = scripted("c2-older");
+    run.apply(&studio(), None).unwrap();
+    run.enter("two");
+    assert_eq!(run.recorded(), Value::Null);
+    run.apply(&density("compact"), None).unwrap();
+    let newer = run.file();
+    let folder = run.folder.clone();
+
+    let older = |run: &Run| {
+        run.enter("one");
+        assert_eq!((run.recorded(), run.file()), (string("other"), newer.clone()));
+        let journal = run.journal("one");
+        run.press(UNDO);
+        run.refused(RETRY, "no change waits to be applied again");
+        assert_eq!((run.recorded(), run.file(), run.journal("one")), (string("other"), newer.clone(), journal));
+    };
+    older(&run);
+    drop(run);
+    let run = Run::again(&folder, 0);
+    older(&run);
+    let applied = run.apply(&density("default"), None).unwrap();
+    assert_eq!(field(&applied, "look/density"), string("default"));
+    assert!(run.f8(), "the newer customisation's other parts stay");
+}
+
+/// An undo starts from the file that the change made. When another program wrote the file since, the undo is recorded
+/// but its file is not written over, and the state says so.
+#[test]
+fn overlay_inverse_uses_checked_base() {
+    let (run, _) = scripted("c2-inverse");
+    run.apply(&density("compact"), None).unwrap();
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    assert_eq!(field(&run.state(), "applied/look/density"), string("compact"));
+    assert_eq!(Overlay::parse(&run.file().unwrap()).unwrap().theme.density.as_deref(), Some("compact"));
+
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("other"));
+    assert_eq!(field(&state, "applied/look/density"), string("compact"));
+    assert!(field(&state, "fault").as_str().unwrap().contains("changed"));
+    assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
+    run.refused(RETRY, "no change waits");
+    assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file()), (string("other"), Some(FULL.as_bytes().to_vec())));
+}
+
+/// Safe mode ignores the overlay: no script's change is planned, no waiting change is applied or even named, no undo or
+/// redo steps one, and the folder is not touched.
+#[test]
+fn safe_mode_never_publishes() {
+    let (run, _) = scripted("c2-safe");
+    run.apply(&density("compact"), None).unwrap();
+    run.apply(&studio(), Some(WriteStep::LockFolder)).unwrap_err();
+    let (folder, file) = (run.folder.clone(), run.file());
+    drop(run);
+
+    let run = Run::again(&folder, 1);
+    run.enter("one");
+    let journal = run.journal("one");
+    let state = run.state();
+    assert_eq!((field(&state, "file"), field(&state, "recorded")), (string("safe-mode"), string("unknown")));
+    run.refused(&density("default"), "safe mode does not change your customisations");
+    run.refused(RETRY, "safe mode does not read");
+    run.press(UNDO);
+    run.press(REDO);
+    assert_eq!((run.state(), run.journal("one"), run.file(), run.f8()), (state, journal, file.clone(), false));
+    drop(run);
+
+    // The next ordinary start still has the waiting change.
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file()), (string("pending"), file));
+}
+
+/// A preview belongs to the session that it was made in, to this opening of it and to the very change that it shows: with
+/// another change of another session at the same order nothing is written, and nothing either once the same session was
+/// opened again.
+#[test]
+fn a_preview_ends_with_its_session() {
+    let (run, _) = scripted("c2-instance");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    run.enter("two");
+    run.apply(&density("compact"), Some(WriteStep::CreateDir)).unwrap_err();
+    let (code, id) = run.preview(RETRY);
+    run.ok(code);
+    // Each opening writes its own epoch, so the journals are read behind it.
+    let untouched = |run: &Run, id: u64| {
+        let journals = [run.journal("one"), run.journal("two")];
+        assert_eq!(run.commit(id), M6H_E_HOST);
+        assert!(run.error().contains("prepare it again"), "{}", run.error());
+        assert_eq!((run.file(), run.f8()), (None, false));
+        assert_eq!([run.journal("one"), run.journal("two")], journals);
+        assert_eq!(run.recorded(), string("pending"));
+    };
+    run.enter("one");
+    untouched(&run, id);
+
+    let (code, id) = run.preview(RETRY);
+    run.ok(code);
+    run.enter("one");
+    untouched(&run, id);
+    run.apply(RETRY, None).unwrap();
+    assert!(run.f8());
+}
+
+/// While it is not known whether an undo or a redo was recorded, the change before it is neither applied again nor
+/// written over, and the state says so. The next opening of the session knows.
+#[test]
+fn an_unknown_undo_or_redo_protects_history_and_allows_previews() {
+    let held = |run: &Run, file: Option<Vec<u8>>| {
+        let state = run.state();
+        assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("unknown"), Value::Null));
+        assert!(field(&state, "reason").as_str().unwrap().contains("not known"), "{}", state.canonical());
+        assert_eq!(field(&state, "pending"), Value::Null);
+        run.refused(RETRY, "not known");
+        run.prepared(F8);
+        let script = run.prepared(&density("compact"));
+        assert_eq!(run.told(script, None), "unknown false no");
+        assert_eq!(
+            (run.undo().0, run.file(), run.f8()),
+            (if file.is_some() { M6H_OK } else { M6H_E_HOST }, file, false)
+        );
+    };
+    let (run, fault) = scripted("c2-unknown-undo");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    let id = run.prepared(RETRY);
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    run.press(UNDO);
+    assert_eq!(run.told(id, None), "unknown false unknown", "a preview from before is no way around");
+    held(&run, None);
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("in-use"), None, false));
+
+    let (run, fault) = scripted("c2-unknown-redo");
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("in-use"));
+    let file = run.file();
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    run.press(REDO);
+    held(&run, file.clone());
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("pending"), file, false));
+    run.apply(RETRY, None).unwrap();
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+}
+
+/// Nothing of the last change is in force: the state says so with the reason each time, and it cannot be applied again.
+fn waits(run: &Run, file: Option<Vec<u8>>, reason: &str) {
+    run.refused(RETRY, reason);
+    for _ in 0..2 {
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("pending"), "{}", state.canonical());
+        assert!(field(&state, "reason").as_str().unwrap().contains(reason), "{}", state.canonical());
+        assert_eq!(field(&state, "overlay").get("theme").and_then(|theme| theme.get("density")), None);
+    }
+    assert_eq!((run.file(), run.f8()), (file, false));
+}
+
+/// A redo and a retry pass the check that the change passed: when a tool took the key since, nothing of the change is put
+/// in force, it stays pending with the reason, and its own undo is the way out.
+#[test]
+fn a_change_that_no_longer_fits_stays_pending_whole() {
+    let (run, _) = scripted("c2-fit-redo");
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    run.state();
+    let file = run.file();
+    run.register("see", "F8");
+    run.press(REDO);
+    let state = run.state();
+    assert_eq!((field(&state, "applied"), field(&state, "recorded")), (Value::Null, string("pending")));
+    waits(&run, file.clone(), "F8");
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.file()), (string("in-use"), file));
+    run.apply(&density("compact"), None).unwrap();
+
+    let (run, _) = scripted("c2-fit-retry");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    run.register("see", "F8");
+    waits(&run, None, "F8");
+}
+
+/// The layout that a recorded change shows is one that the program has: a change of a program that had another one is
+/// refused whole.
+#[test]
+fn a_change_to_a_layout_that_is_gone_stays_pending_whole() {
+    let (run, _) = scripted("c2-fit-layout");
+    let learn = script(
+        r#"{"op": "use_layout", "id": "learn", "version": 1}, {"op": "density", "preset": "compact", "version": 1}"#,
+    );
+    run.apply(&learn, Some(WriteStep::CreateDir)).unwrap_err();
+    let product = json::parse(PRODUCT.as_bytes()).unwrap();
+    let mut fields = product.as_object().unwrap().clone();
+    let layouts = fields["layouts"].as_array().unwrap()[..1].to_vec();
+    fields.insert("layouts".to_owned(), Value::Array(layouts));
+    let product = Value::Object(fields).canonical();
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_overlay_lay(run.host, product.as_ptr(), product.len()) });
+    waits(&run, None, "there is no layout learn");
+}
+
+/// The preview shows what a change takes out of the file, also where nothing of it is in force: here a key of a tool that
+/// is not registered.
+#[test]
+fn a_preview_shows_the_entries_that_are_not_in_force() {
+    let (run, _) = scripted("c2-stored");
+    let f7 = r#"{"format": "magic600-overlay", "version": 1,
+      "keymap": [{"key": "F7", "context": "global", "command": "tool.mine.see"}]}"#;
+    run.apply(f7, None).unwrap();
+    let unbind = r#"{"op": "unbind", "context": "global", "chord": "F7", "version": 1}"#;
+    let defaults = r#"{"op": "key_defaults", "version": 1}"#;
+    let dense = r#"{"op": "density", "preset": "compact", "version": 1}"#;
+    for (operations, with_density) in [
+        (unbind.to_owned(), false),
+        (defaults.to_owned(), false),
+        (format!("{dense}, {unbind}"), true),
+        (format!("{defaults}, {dense}"), true),
+    ] {
+        run.ok(run.preview(&script(&operations)).0);
+        let stored = run.listed("stored");
+        assert_eq!(stored.len(), 1 + usize::from(with_density), "{operations}");
+        let (place, key) = &stored[0];
+        assert_eq!((place.as_str(), field(key, "before/command")), ("keymap.global.F7", string("tool.mine.see")));
+        assert_eq!((field(key, "before/key"), field(key, "after")), (string("F7"), Value::Null));
+        assert_eq!(field(key, "reason"), string("there is no command tool.mine.see"));
+        let places: Vec<String> = run.listed("changes").into_iter().map(|(place, _)| place).collect();
+        assert_eq!(places, if with_density { vec!["theme.density".to_owned()] } else { vec![] });
+        if with_density {
+            let (place, density) = &stored[1];
+            assert_eq!((place.as_str(), field(density, "reason")), ("theme.density", Value::Null));
+        }
+    }
+}
+
+/// A run without its whole provenance, or of a program that is not the solver's own, stages nothing. The record keeps the
+/// provenance of the one that did.
+#[test]
+fn a_run_is_named_whole_and_the_record_keeps_its_name() {
+    let (run, _) = scripted("c2-run");
+    let journal = run.journal("one");
+    let good = json::parse(density("compact").as_bytes()).unwrap();
+    let with = |edit: &dyn Fn(&mut std::collections::BTreeMap<String, Value>)| {
+        let mut request = good.as_object().unwrap().clone();
+        let mut asked = request["customisation"].as_object().unwrap().clone();
+        edit(&mut asked);
+        request.insert("customisation".to_owned(), Value::Object(asked));
+        Value::Object(request).canonical()
+    };
+    for name in ["module", "entry", "author", "closure", "source", "policy"] {
+        assert_eq!(run.preview(&with(&|asked| drop(asked.remove(name)))).0, M6H_E_INVALID_ARGUMENT, "{name}");
+        let other = with(&|asked| drop(asked.insert(name.to_owned(), Value::Int(1))));
+        assert_eq!(run.preview(&other).0, M6H_E_INVALID_ARGUMENT, "{name}");
+    }
+    let imported = with(&|asked| drop(asked.insert("author".to_owned(), string("imported"))));
+    assert_eq!(run.preview(&imported).0, M6H_E_INVALID_ARGUMENT);
+    assert_eq!(run.journal("one"), journal);
+    run.apply(&with(&|asked| drop(asked.insert("module".to_owned(), string("arranger")))), None).unwrap();
+    let objects = std::fs::read_dir(run.folder.join("one").join("objects")).unwrap();
+    let mut held =
+        objects.map(|one| String::from_utf8_lossy(&std::fs::read(one.unwrap().path()).unwrap()).into_owned());
+    assert!(held.any(|object| object.contains(r#""module":"arranger""#)), "the record names the run");
+}
+
+/// A module that is replaced between the preview and Apply ends the preview, before anything is recorded, and the run of
+/// another version of a module than the one in use stages nothing.
+#[test]
+fn a_replaced_module_ends_the_preview() {
+    let (run, _) = scripted("c2-replaced");
+    let request = density("compact");
+    let asked = json::parse(request.as_bytes()).unwrap();
+    let named = |name: &str| field(&asked, name).as_str().unwrap().to_owned();
+    let (module, closure) = (named("customisation/module"), named("customisation/closure"));
+    let journal = run.journal("one");
+    // Another closure, and the same one after another approval.
+    for (other, check) in [("0".repeat(64), CHECK), (closure.clone(), OTHER_CHECK)] {
+        run.activate(&module, &closure, CHECK);
+        let earlier = named_run(run.ran(&field(&asked, "customisation")).unwrap(), &string("solve"));
+        let id = run.prepared(&request);
+        // SAFETY: the fixture owns this idle handle.
+        let job = launched(unsafe { &mut *run.host }, CHECK).unwrap();
+        run.activate(&module, &other, check);
+        assert_eq!(run.commit(id), M6H_E_HOST);
+        assert!(run.error().contains("was replaced after this preview was made"), "{}", run.error());
+        run.refused(&earlier, "run it again");
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let late = completed(unsafe { &mut *run.host }, &field(&asked, "customisation"), job);
+        assert!(late.unwrap_err().1.contains("run it again"), "a job of the earlier version ends late");
+        assert_eq!((run.journal("one"), run.file()), (journal.clone(), None));
+    }
+    run.activate(&module, &closure, CHECK);
+    run.apply(&request, None).unwrap();
+
+    // What is told of one session says nothing of the next one, where the module is not in use.
+    // SAFETY: the fixture owns this idle handle.
+    let job = launched(unsafe { &mut *run.host }, CHECK).unwrap();
+    run.enter("two");
+    run.activate(&module, &closure, CHECK);
+    // SAFETY: a live handle, used on this thread only and between calls.
+    let elsewhere = completed(unsafe { &mut *run.host }, &field(&asked, "customisation"), job);
+    assert!(elsewhere.unwrap_err().1.contains("run it again"));
+    run.ok(run.preview(&density("comfortable")).0);
+}
+
+/// What a script asks for comes from the host's own record of a completed run and from no caller: a request that says it
+/// itself is refused, and so is a number that is not a run of this opening of this session. Nothing is recorded.
+#[test]
+fn a_change_comes_from_a_run_of_the_open_session() {
+    let (run, _) = scripted("c2-own-run");
+    let asked = json::parse(density("compact").as_bytes()).unwrap();
+    let answer = field(&asked, "customisation");
+    let refused = |request: &str, reason: &str| {
+        let journals = ["one", "two"].map(|name| std::fs::read(run.folder.join(name).join(JOURNAL)).ok());
+        assert_eq!(run.ask(request).0, M6H_E_HOST, "{request}");
+        assert!(run.error().contains(reason), "{}", run.error());
+        assert_eq!(["one", "two"].map(|name| std::fs::read(run.folder.join(name).join(JOURNAL)).ok()), journals);
+        assert_eq!(run.file(), None);
+    };
+    refused(&density("compact"), "does not run your programs yet");
+    let number = run.ran(&answer).unwrap();
+    let request = named_run(number, &string("solve"));
+    run.ok(run.ask(&request).0);
+    refused(&named_run(number + 1, &string("solve")), "not one of the open session");
+    // No field beside the number says what the run asked for.
+    let mut more = json::parse(request.as_bytes()).unwrap().as_object().unwrap().clone();
+    more.insert("operations".to_owned(), field(&answer, "operations"));
+    assert_eq!(run.ask(&Value::Object(more).canonical()).0, M6H_E_INVALID_ARGUMENT);
+
+    for name in ["two", "one"] {
+        run.enter(name);
+        run.activate("customise", field(&answer, "closure").as_str().unwrap(), CHECK);
+        refused(&request, "not one of the open session");
+    }
+    // SAFETY: the fixture holds the only reference to this idle host.
+    let previous = launched(unsafe { &mut *run.host }, CHECK).unwrap();
+    run.enter("one");
+    run.activate("customise", field(&answer, "closure").as_str().unwrap(), CHECK);
+    // SAFETY: the new opening uses the same host.
+    let late = completed(unsafe { &mut *run.host }, &answer, previous);
+    assert!(late.unwrap_err().1.contains("another opening or epoch"));
+    assert_eq!(run.ran(&answer).unwrap(), number + 1, "a rejected job issues no number");
+}
+
+/// A session with the layouts `solve` alone, as a program without the others lays them.
+fn lay_without_learn(run: &Run) -> Value {
+    let product = json::parse(PRODUCT.as_bytes()).unwrap();
+    let mut fields = product.as_object().unwrap().clone();
+    let layouts = fields["layouts"].as_array().unwrap()[..1].to_vec();
+    fields.insert("layouts".to_owned(), Value::Array(layouts));
+    let product = Value::Object(fields).canonical();
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_overlay_lay(run.host, product.as_ptr(), product.len()) });
+    run.answer()
+}
+
+fn use_layout(id: &str) -> String {
+    script(&format!(r#"{{"op": "use_layout", "id": "{id}", "version": 1}}"#))
+}
+
+/// The entries of `answer` that are not in force, as `(place, code)`.
+fn left(answer: &Value) -> Vec<(String, String)> {
+    let word = |one: &Value, name: &str| field(one, name).as_str().unwrap().to_owned();
+    let dropped = field(answer, "dropped");
+    dropped.as_array().unwrap().iter().map(|one| (word(one, "place"), word(one, "code"))).collect()
+}
+
+/// A layout that waits for the window is compared with the layouts of the very answer that shows it: when a later write,
+/// or the program itself, does not have it any more, the answer shows none and says why.
+#[test]
+fn a_waiting_layout_that_is_gone_is_not_shown() {
+    let gone = [("layout".to_owned(), "unknown-layout".to_owned())];
+    let (run, _) = scripted("c2-gone-write");
+    run.apply(FULL, None).unwrap();
+    // The layout `mine` is in use when the script shows another one, so the way back shows `mine`.
+    run.apply(&use_layout("learn").replace(r#""layout": "solve""#, r#""layout": "mine""#), None).unwrap();
+    run.press(UNDO);
+    let id = run.prepared(F8);
+    run.ok(run.commit(id));
+    let answer = run.answer();
+    assert_eq!((answer.get("layout"), left(&answer)), (None, gone.to_vec()), "{}", answer.canonical());
+    let message = field(&field(&answer, "dropped").as_array().unwrap()[0], "message");
+    assert_eq!(message, string("there is no layout mine"));
+
+    let (run, _) = scripted("c2-gone-lay");
+    run.apply(&use_layout("learn"), None).unwrap();
+    run.press(UNDO);
+    run.state();
+    run.press(REDO);
+    run.ok(run.preview(&density("compact")).0);
+    let answer = lay_without_learn(&run);
+    assert_eq!((answer.get("layout"), left(&answer)), (None, gone.to_vec()), "{}", answer.canonical());
+    let state = run.state();
+    assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("incomplete"), Value::Null));
+    assert_eq!(field(&state, "reason"), string("there is no layout learn"));
+}
+
+/// The layout in use is in no file, so after a restart a change that shows one is not said to be in use: the state and the
+/// lay show its layout again until the window says that it does, which later starts know. Nothing waits for that.
+#[test]
+fn a_layout_is_shown_again_after_a_restart_until_the_window_says_so() {
+    let again = |run: Run| {
+        let folder = run.folder.clone();
+        drop(run);
+        let run = Run::again(&folder, 0);
+        run.enter("one");
+        run
+    };
+    let asks = |run: &Run, layout: &str| {
+        for state in [run.state(), run.state()] {
+            assert_eq!(field(&state, "recorded"), string("unconfirmed"), "{}", state.canonical());
+            assert!(field(&state, "reason").as_str().unwrap().contains("not confirmed"));
+            assert_eq!(field(&state, "applied/layout"), string(layout));
+        }
+        assert_eq!(field(&run.lay(), "layout"), string(layout));
+    };
+    let (run, _) = scripted("c2-shown");
+    run.apply(&use_layout("learn"), None).unwrap();
+    assert_eq!((run.recorded(), run.file()), (string("in-use"), None), "this run showed it");
+
+    let run = again(run);
+    asks(&run, "learn");
+    let current = field(&run.state(), "applied");
+    let wrong = json::object([("layout", string("solve")), ("token", field(&current, "token"))]);
+    assert_eq!(field(&run.confirm(&wrong), "recorded"), string("unconfirmed"), "another layout confirms nothing");
+    let state = run.confirm(&current);
+    assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("in-use"), Value::Null));
+    let run = again(run);
+    let state = run.state();
+    assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("in-use"), Value::Null));
+
+    // The program stops between the durable undo and the state that would have shown its layout.
+    run.press(UNDO);
+    let run = again(run);
+    asks(&run, "solve");
+    let applied = run.apply(&density("compact"), None).unwrap();
+    assert_eq!(field(&applied, "layout"), string("solve"), "an unrelated change is made, and shows it too");
+    assert_eq!(run.recorded(), string("in-use"));
+}
+
+fn f8_op(rest: &str) -> String {
+    script(&format!(r#"{{"op": {rest}, "context": "global", "chord": "F8", "version": 1}}"#))
+}
+
+/// Every way of restoring the source has the same answer and the same previews.
+#[test]
+fn a_restored_source_is_pending_however_it_got_there() {
+    let bind = || f8_op(r#""bind", "target": "display.frame.toggle""#);
+    let still = |run: Run, word: &str| -> Run {
+        run.enter("one");
+        assert_eq!(run.recorded(), string(word));
+        let folder = run.folder.clone();
+        drop(run);
+        let run = Run::again(&folder, 0);
+        run.enter("one");
+        assert_eq!((run.recorded(), run.f8()), (string(word), false));
+        for request in [density("compact"), FULL.to_owned()] {
+            run.ok(run.preview(&request).0);
+        }
+        run
+    };
+    let (run, _) = scripted("c2-back-file");
+    run.apply(&bind(), None).unwrap();
+    let (code, id) = run.undo();
+    run.ok(code);
+    run.ok(run.commit(id));
+    let run = still(run, "pending");
+    run.prepared(RETRY);
+
+    let (run, _) = scripted("c2-back-session");
+    run.apply(&bind(), None).unwrap();
+    run.enter("two");
+    run.apply(&f8_op(r#""unbind""#), None).unwrap();
+    still(run, "pending");
+
+    let (run, _) = scripted("c2-back-hand");
+    run.apply(&bind(), None).unwrap();
+    let folder = run.folder.clone();
+    drop(run);
+    std::fs::write(folder.join("user").join(FILE), Overlay::default().text()).unwrap();
+    let run = still(Run::again(&folder, 0), "pending");
+    let state = run.state();
+    assert!(field(&state, "reason").as_str().unwrap().contains("starting settings"), "{}", state.canonical());
+    assert_eq!(field(&state, "pending/step"), string("change"));
+    run.apply(RETRY, None).unwrap();
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+}
+
+/// The file has the whole change, and a part of it has no effect since its tool is not there: the state says which part
+/// and why, as the dropped entries do, and holds nothing up. With the tool there the change is in use again, by a new lay
+/// or by applying it again, and its undo is open all the while.
+#[test]
+fn a_change_with_a_part_without_effect_is_incomplete() {
+    let see = |run: &Run| {
+        let (m, e) = ("mine", "see");
+        // SAFETY: a live handle and readable bytes; no chord.
+        run.ok(unsafe {
+            m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), e.as_ptr(), e.len(), ptr::null(), 0)
+        });
+    };
+    let (run, _) = scripted("c2-incomplete");
+    see(&run);
+    let dense = r#"{"op": "density", "preset": "compact", "version": 1}"#;
+    let bind = r#"{"op": "bind", "context": "global", "chord": "F8", "target": "tool.mine.see", "version": 1}"#;
+    run.apply(&script(&format!("{dense}, {bind}")), None).unwrap();
+    assert_eq!(run.recorded(), string("in-use"));
+    let folder = run.folder.clone();
+    drop(run);
+
+    let why = "there is no command tool.mine.see";
+    let incomplete = |run: &Run| {
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("incomplete"), "{}", state.canonical());
+        let one = json::object([("place", string("keymap.global.F8")), ("reason", string(why))]);
+        assert_eq!((field(&state, "no_effect"), field(&state, "reason")), (Value::Array(vec![one]), string(why)));
+        assert_eq!(left(&run.lay()), [("keymap[0]".to_owned(), "unknown-row".to_owned())]);
+    };
+    for by_retry in [false, true] {
+        let run = Run::again(&folder, 0);
+        run.enter("one");
+        incomplete(&run);
+        run.refused(RETRY, why);
+        incomplete(&run);
+        run.ok(run.preview(&density("comfortable")).0);
+        see(&run);
+        match by_retry {
+            true => run.refused(RETRY, "no change waits"),
+            false => assert_eq!(left(&run.lay()), []),
+        }
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("in-use"));
+        assert_eq!(field(&state, "no_effect"), Value::Array(vec![]));
+    }
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    incomplete(&run);
+    run.press(UNDO);
+    assert_eq!((run.recorded(), Overlay::parse(&run.file().unwrap())), (string("in-use"), Ok(Overlay::default())));
+}
+
+/// A history that cannot be read to its end cannot say which change is the last, whether or not the part that is read has
+/// one: the state says so with the reason, a retry is refused, and an unrelated file is written all the same.
+#[test]
+fn a_history_with_an_unread_part_says_so() {
+    for (name, whole) in [("c2-unread-first", 0), ("c2-unread-second", 1)] {
+        let (run, _) = scripted(name);
+        let mut ends = vec![run.journal("one").len()];
+        for change in [density("compact"), density("comfortable"), density("compact")] {
+            run.apply(&change, None).unwrap();
+            ends.push(run.journal("one").len());
+        }
+        let (folder, file) = (run.folder.clone(), run.file());
+        drop(run);
+        let at = folder.join("one").join(JOURNAL);
+        let mut journal = std::fs::read(&at).unwrap();
+        journal[(ends[whole] + ends[whole + 1]) / 2] ^= 1;
+        std::fs::write(&at, journal).unwrap();
+
+        let run = Run::again(&folder, 0);
+        run.enter("one");
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("unknown"), "{name}: {}", state.canonical());
+        assert!(field(&state, "reason").as_str().unwrap().contains("cannot be read to its end"), "{name}");
+        run.refused(RETRY, "cannot be read to its end");
+        assert_eq!(run.file(), file);
+        run.apply(F8, None).unwrap();
+    }
+}
+
+/// A key that a file by hand binds twice is one key: the first binding counts, the other one is told as a duplicate, and
+/// what the program writes over it, a script's change, its undo and the way back to that very file, has one binding.
+#[test]
+fn a_key_bound_twice_by_hand_is_one_key() {
+    let run = Run::create("c2-twice", &checkout().join("assets"));
+    let twice = F8.replace(
+        r#""keymap": ["#,
+        r#""keymap": [{"key": "F8", "context": "global", "command": "display.frame.toggle"},
+           {"key": "F8", "context": "global", "command": "theme.select"},"#,
+    );
+    std::fs::create_dir_all(run.user()).unwrap();
+    std::fs::write(run.user().join(FILE), &twice).unwrap();
+    run.open(0);
+    let both = [1, 2].map(|i| (format!("keymap[{i}]"), "duplicate".to_owned()));
+    assert_eq!(left(&run.lay()), both);
+    run.enter("one");
+    run.refused(&f8_op(r#""bind", "target": "theme.select""#), "a script binds no key to theme.select");
+    let held = |run: &Run| {
+        let file = Overlay::parse(&run.file().unwrap()).unwrap();
+        file.keymap.iter().map(|held| held.command.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&run).len(), 3);
+    run.apply(&density("compact"), None).unwrap();
+    assert_eq!((run.recorded(), held(&run)), (string("in-use"), vec!["display.frame.toggle".to_owned()]));
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+    assert_eq!(held(&run), ["display.frame.toggle"]);
+
+    // The same file again, from the window and from the version that it was.
+    let id = run.prepared(&twice);
+    assert_eq!(left(&run.answer()), both);
+    let before = run.file();
+    run.ok(run.commit(id));
+    assert_eq!(run.file(), before, "the normalized entries are unchanged");
+    assert_eq!(held(&run).len(), 1);
+    for _ in 0..2 {
+        let (code, id) = run.undo();
+        run.ok(code);
+        run.ok(run.commit(id));
+        assert_eq!(held(&run).len(), 1);
+    }
+    assert_eq!(run.undo().0, M6H_E_HOST, "there is no earlier version");
+}
+
+/// A step of the layout history that another call than the state puts in force still reaches the window: the next state
+/// hands it over, once, and a commit answers with the layout that such a step shows.
+#[test]
+fn a_step_that_another_call_publishes_reaches_the_window() {
+    let (run, _) = scripted("c2-handed");
+    run.apply(&studio(), None).unwrap();
+    run.apply(&script(r#"{"op": "use_layout", "id": "learn", "version": 1}"#), None).unwrap();
+
+    run.press(UNDO);
+    run.ok(run.preview(&density("compact")).0);
+    let applied = field(&run.state(), "applied");
+    assert_eq!((field(&applied, "layout"), field(&applied, "look/density")), (string("solve"), string("comfortable")));
+    assert_eq!(field(&run.state(), "applied"), Value::Null, "once");
+
+    // The next step shows no layout of its own, so the one before it, which the window was not told of, stays.
+    run.press(REDO);
+    run.ok(run.preview(&density("compact")).0);
+    run.press(UNDO);
+    run.ok(run.preview(&density("compact")).0);
+    run.press(UNDO);
+    let applied = field(&run.state(), "applied");
+    assert_eq!((field(&applied, "layout"), field(&applied, "look").get("density")), (string("solve"), None));
+
+    run.press(REDO);
+    run.ok(run.preview(&density("compact")).0);
+    run.press(REDO);
+    let (code, id) = run.preview(F8);
+    run.ok(code);
+    run.ok(run.commit(id));
+    assert_eq!(field(&run.answer(), "layout"), string("learn"), "the file's own change shows no layout");
+    assert_eq!((field(&run.state(), "applied"), run.recorded()), (Value::Null, string("other")));
+}
+
+/// A commit of a file's own change that does not simply succeed says in fields what became of it, so that the window
+/// compares no sentence. No session's history has such a change.
+#[test]
+fn a_failed_commit_of_a_file_says_what_happened() {
+    let (run, _) = scripted("c2-told-file");
+    assert_eq!(run.told(99, None), "stale false no", "there is no such preview");
+    let id = run.prepared(F8);
+    assert_eq!(run.told(id, Some(WriteStep::WriteOverlayTemp)), "not-written false no");
+    assert_eq!((run.file(), run.f8()), (None, false));
+    assert_eq!(run.told(id, None), "stale false no", "the preview is spent");
+
+    // The settings are in use, so the answer has what the window takes over, too.
+    let id = run.prepared(F8);
+    let digest = field(&run.answer(), "digest");
+    assert_eq!(run.told(id, Some(WriteStep::SyncOverlayDir)), "not-synced true no");
+    let answer = run.answer();
+    assert_eq!((field(&answer, "digest"), run.f8()), (digest, true));
+    assert_eq!(field(&answer, "keymap/bindings").as_array().unwrap().len(), 1);
+    assert_eq!(field(&run.state(), "applied"), Value::Null, "the window was told");
+
+    let id = run.prepared(r#"{"format": "magic600-overlay", "version": 1}"#);
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    assert_eq!(run.told(id, None), "stale false no", "another program wrote the file");
+    assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
+}
+
+/// The same for a script's change and a retry, which the session's history has or has not: refused by the journal, not
+/// known to it, recorded without its file, in use, and held back by an earlier change that waits.
+#[test]
+fn a_failed_commit_of_a_scripts_change_says_what_happened() {
+    let (run, fault) = scripted("c2-told-script");
+    let id = run.prepared(&density("compact"));
+    fault.store(FULL_DISK, Ordering::SeqCst);
+    assert_eq!(run.told(id, None), "not-recorded false no");
+    fault.store(SOUND, Ordering::SeqCst);
+    run.ok(run.commit(id));
+
+    // A file that cannot be read is not said to have changed, and nothing is recorded over it.
+    let id = run.prepared(&studio());
+    let (at, file, journal) = (run.user().join(FILE), run.file().unwrap(), run.journal("one"));
+    std::fs::remove_file(&at).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    assert_eq!(run.told(id, None), "not-written false no");
+    assert_eq!(run.journal("one"), journal);
+    let missing = run.state();
+    assert_eq!(field(&missing, "recorded"), string("unknown"));
+    assert_eq!(field(&missing, "file"), string("unreadable"));
+    assert_eq!(field(&missing, "overlay"), Value::Null);
+    std::fs::remove_dir(&at).unwrap();
+    std::fs::write(&at, file).unwrap();
+
+    let id = run.prepared(&studio());
+    assert_eq!(run.told(id, Some(WriteStep::CreateDir)), "not-written false pending");
+    assert_eq!(run.told(id, None), "stale false no", "only a change that was not recorded keeps its preview");
+    let id = run.prepared(RETRY);
+    assert_eq!(run.told(id, Some(WriteStep::CreateDir)), "not-written false pending");
+    let id = run.prepared(RETRY);
+    run.register("see", "F7");
+    assert_eq!(run.told(id, None), "stale false pending", "the change still waits");
+    let id = run.prepared(RETRY);
+    assert_eq!(run.told(id, Some(WriteStep::SyncOverlayDir)), "not-synced true yes");
+    assert_eq!((field(&run.answer(), "look/density"), run.f8()), (string("comfortable"), true));
+
+    // A changed base refuses the old preview, even after a durable undo.
+    let id = run.prepared(&density("default"));
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("other"));
+    assert_eq!(run.told(id, None), "stale false no");
+    run.prepared(&density("default"));
+
+    let (run, _) = scripted("c2-changed-undo");
+    run.apply(&studio(), None).unwrap();
+    let id = run.prepared(&density("default"));
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    run.press(UNDO);
+    assert_eq!(run.told(id, None), "stale false other");
+    assert_eq!(run.told(id, None), "stale false no");
+
+    let (run, fault) = scripted("c2-told-unknown");
+    let id = run.prepared(&studio());
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    assert_eq!(run.told(id, None), "unknown false unknown");
+    let (run, fault) = scripted("c2-told-unknown-undo");
+    run.apply(&studio(), None).unwrap();
+    let id = run.prepared(&density("compact"));
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    run.press(UNDO);
+    assert_eq!(run.told(id, None), "unknown false no", "this change was not tried");
+}
+
+/// Every preview has the whole look that would be in use, not only what changes in it: the commit then answers the same.
+#[test]
+fn a_preview_has_the_whole_look_that_would_be_in_use() {
+    let (run, _) = scripted("c2-look");
+    let applied = |(code, id): (i32, u64)| {
+        run.ok(code);
+        let look = field(&run.answer(), "look");
+        run.ok(run.commit(id));
+        assert_eq!(field(&run.answer(), "look"), look);
+        (look.get("scale").cloned(), look.get("density").cloned())
+    };
+    let scale = r#"{"format": "magic600-overlay", "version": 1, "theme": {"scale": 1.5}}"#;
+    let larger = Some(string("1.5"));
+    assert_eq!(applied(run.preview(scale)), (larger.clone(), None));
+    assert_eq!(applied(run.preview(&density("compact"))), (larger.clone(), Some(string("compact"))));
+    assert_eq!(applied(run.undo()), (larger.clone(), None));
+    run.apply(&density("comfortable"), Some(WriteStep::CreateDir)).unwrap_err();
+    assert_eq!(applied(run.preview(RETRY)), (larger, Some(string("comfortable"))));
+}
+
+/// While a change waits, the state tells each time which one it is and what it changes, as the preview of a retry does,
+/// and makes no preview of its own. A change that cannot be applied again is told whole as well.
+#[test]
+fn the_state_tells_of_the_change_that_waits() {
+    let waiting = |run: &Run, step: &str| {
+        let waiting = field(&run.state(), "pending");
+        let words = ["name", "source", "step"].map(|name| field(&waiting, name));
+        assert_eq!(words, ["studio", "customise", step].map(string), "{}", waiting.canonical());
+        waiting
+    };
+    let (run, _) = scripted("c2-waiting");
+    assert_eq!(field(&run.state(), "pending"), Value::Null);
+    let learn =
+        studio().replace(r#"{"op": "pair""#, r#"{"op": "use_layout", "id": "learn", "version": 1}, {"op": "pair""#);
+    run.apply(&learn, Some(WriteStep::CreateDir)).unwrap_err();
+    let change = waiting(&run, "change");
+    let id = run.prepared(RETRY);
+    let preview = run.answer();
+    for name in ["changes", "stored", "layout"] {
+        assert_eq!(field(&change, name), field(&preview, name), "{name}");
+    }
+    assert!(field(&change, "changes").as_array().unwrap().len() >= 3, "{}", change.canonical());
+    let folder = run.folder.clone();
+    drop(run);
+
+    // After another start too, before anything was tried; and the preview that is open stays the last one.
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!(waiting(&run, "change"), change);
+    assert_eq!(run.told(id, None), "stale false no", "a preview of the last run");
+    let id = run.prepared(RETRY);
+    assert_eq!(waiting(&run, "change"), change);
+    run.ok(run.commit(id));
+    assert_eq!(field(&run.state(), "pending"), Value::Null);
+
+    // The undo of the same change leads the other way.
+    let bytes = run.file().unwrap();
+    run.press(UNDO);
+    run.state();
+    std::fs::write(run.user().join(FILE), &bytes).unwrap();
+    run.lay();
+    let undo = waiting(&run, "undo");
+    assert_eq!((field(&change, "layout"), field(&undo, "layout")), (string("learn"), string("solve")));
+    let sides = |waiting: &Value, sides: [&str; 2]| -> Vec<[Value; 3]> {
+        let changes = field(waiting, "changes");
+        let side = |one: &Value| ["place", sides[0], sides[1]].map(|name| field(one, name));
+        changes.as_array().unwrap().iter().map(side).collect()
+    };
+    assert_eq!(sides(&undo, ["after", "before"]), sides(&change, ["before", "after"]));
+
+    let (run, _) = scripted("c2-waiting-redo");
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    run.state();
+    let initial = run.file().unwrap();
+    run.press(REDO);
+    run.state();
+    std::fs::write(run.user().join(FILE), initial).unwrap();
+    waiting(&run, "redo");
+
+    // A tool took the key since: the whole change waits, and the key is told with the reason.
+    let (run, _) = scripted("c2-waiting-unfit");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    run.register("see", "F8");
+    let unfit = waiting(&run, "change");
+    let of = |name: &str| -> Vec<Value> {
+        let list = field(&unfit, name);
+        let key = |one: &&Value| field(one, "place") == string("keymap.global.F8");
+        list.as_array().unwrap().iter().filter(key).cloned().collect()
+    };
+    let [key] = of("stored").try_into().unwrap();
+    assert_eq!(field(&key, "after/command"), string("display.frame.toggle"));
+    assert!(field(&key, "reason").as_str().unwrap().contains("F8"), "{}", key.canonical());
+    assert_eq!(of("changes"), []);
+}
+
+/// The state that is asked for while a posted undo is being routed waits for it, as every call that reads the session
+/// does: its step is in force and told of at once, and not when some later call happens to come.
+#[test]
+fn the_state_waits_for_a_posted_undo() {
+    let (run, _) = scripted("c2-in-flight");
+    run.apply(&studio(), None).unwrap();
+    let mut ticket = 0;
+    // SAFETY: a live handle, readable bytes and a writable ticket.
+    run.ok(unsafe { m6h_key_post(run.host, UNDO.as_ptr(), UNDO.len(), 0, 0, 0, 0, &mut ticket) });
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("in-use"), "{}", state.canonical());
+    assert_eq!((field(&state, "applied/look").get("density"), run.f8()), (None, false));
+    assert_eq!(Overlay::parse(&run.file().unwrap()), Ok(Overlay::default()));
+}
+
+/// Two presses of undo or redo before the window asks: the second one waits, so that the layout which the first one
+/// brings back is not lost. The layout, the keys, the file and the journal then agree.
+#[test]
+fn a_second_layout_step_waits_until_the_first_is_in_force() {
+    let (run, _) = scripted("c2-two");
+    run.apply(&studio(), None).unwrap();
+    let show = script(r#"{"op": "use_layout", "id": "learn", "version": 1}"#);
+    run.apply(&show, None).unwrap();
+    // The file names the one before it, so its settings are compared and not its bytes.
+    let held = |run: &Run| Overlay::parse(&run.file().unwrap()).unwrap();
+    let with = held(&run);
+    let shown = |run: &Run| {
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("in-use"));
+        let id = field(&state, "applied/layout");
+        run.confirm(&field(&state, "applied"));
+        id
+    };
+    for posted in [false, true] {
+        let twice = |chord: &str| match posted {
+            true => run.post(&[chord, chord]),
+            false => [chord, chord].into_iter().for_each(|chord| run.press(chord)),
+        };
+        twice(UNDO);
+        assert_eq!((shown(&run), run.f8()), (string("solve"), true), "the first undo alone, {posted}");
+        assert_eq!(held(&run), with);
+        run.press(UNDO);
+        assert_eq!((run.recorded(), run.f8()), (string("in-use"), false));
+        assert_eq!(held(&run), Overlay::default());
+        twice(REDO);
+        assert_eq!((field(&run.state(), "applied/look/density"), run.f8()), (string("comfortable"), true));
+        run.press(REDO);
+        assert_eq!((shown(&run), run.f8()), (string("learn"), true), "the last redo shows its layout, {posted}");
+        assert_eq!(held(&run), with);
+    }
+    let (file, folder) = (run.file(), run.folder.clone());
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("in-use"), file, true));
+}
+
+#[test]
+fn selection_survives_later_settings_and_replay() {
+    for redo in [false, true] {
+        let (run, _) = scripted("c2-direction");
+        run.apply(&use_layout("learn"), None).unwrap();
+        run.press(UNDO);
+        if redo {
+            run.state();
+            run.press(REDO);
+        }
+        run.apply(&density("compact"), None).unwrap();
+        let id = if redo { "learn" } else { "solve" };
+        run.enter("one");
+        for _ in 0..2 {
+            assert_eq!(field(&run.state(), "applied/layout"), string(id));
+        }
+        run.confirm(&field(&run.state(), "applied"));
+        run.enter("one");
+        assert_eq!(field(&run.state(), "applied"), Value::Null);
+    }
+}
+
+#[test]
+fn cancelled_change_at_undo_source_is_pending() {
+    let (run, _) = scripted("c2-cancel");
+    run.apply(&studio(), Some(WriteStep::PublishOverlay)).unwrap_err();
+    run.press(UNDO);
+    assert_eq!(run.file(), None);
+    run.state();
+    run.enter("two");
+    run.apply(&studio(), None).unwrap();
+    run.enter("one");
+    assert_eq!(field(&run.state(), "pending/step"), string("undo"));
+    run.prepared(&density("compact"));
+    run.apply(RETRY, None).unwrap();
+    assert!(!run.f8());
+}
+
+#[test]
+fn eligibility_and_installed_keys_are_both_current() {
+    let (run, _) = scripted("c2-rows");
+    run.register("see", "F7");
+    run.apply(&f8_op(r#""bind", "target": "tool.mine.see""#), None).unwrap();
+    run.enter("two");
+    run.enter("one");
+    assert_eq!(run.recorded(), string("incomplete"));
+    run.lay();
+    run.register("see", "F7");
+    assert_eq!(run.recorded(), string("in-use"));
+    run.refused(RETRY, "no change waits");
+    run.register("other", "F8");
+    assert_eq!(run.recorded(), string("incomplete"));
+    run.lay();
+    assert_eq!(run.recorded(), string("incomplete"));
+}
+
+#[test]
+fn same_name_separate_confirmations() {
+    let (run, _) = scripted("c2-same");
+    run.apply(&use_layout("learn"), None).unwrap();
+    run.enter("two");
+    run.apply(&use_layout("learn"), None).unwrap();
+    assert_ne!(run.journal("one"), run.journal("two"));
+    run.enter("one");
+    run.confirm(&field(&run.state(), "applied"));
+    run.enter("two");
+    for _ in 0..2 {
+        assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
+    }
+    run.confirm(&field(&run.state(), "applied"));
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn retry_rechecks_the_file_after_preview() {
+    let (run, _) = scripted("c2-retry-stale");
+    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    let id = run.prepared(RETRY);
+    let mut b = c600_overlay::Store::open(&run.user(), false);
+    b.commit(b.prepare(Overlay::parse(FULL.as_bytes()).unwrap()).unwrap()).unwrap();
+    let after = run.file();
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert_eq!(field(&run.answer(), "code"), string("stale"));
+    assert_eq!(run.file(), after);
+    assert_eq!(run.recorded(), string("other"));
+}
+
+#[test]
+fn selection_over_duplicates_keeps_the_original_bytes() {
+    let (run, _) = scripted("c2-twice-layout");
+    let twice =
+        F8.replace(r#""keymap": ["#, r#""keymap": [{"key":"F8","context":"global","command":"display.frame.toggle"},"#);
+    std::fs::create_dir_all(run.user()).unwrap();
+    std::fs::write(run.user().join(FILE), &twice).unwrap();
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    let applied = run.apply(&use_layout("learn"), None).unwrap();
+    assert_eq!(left(&applied), [("keymap[1]".to_owned(), "duplicate".to_owned())]);
+    run.confirm(&applied);
+    for (key, id) in [(UNDO, "solve"), (REDO, "learn")] {
+        run.press(key);
+        let applied = field(&run.state(), "applied");
+        assert_eq!(field(&applied, "layout"), string(id));
+        run.confirm(&applied);
+    }
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+    assert_eq!(run.file(), Some(twice.into_bytes()));
+}
+
+#[test]
+fn inverse_exempts_only_the_restored_entry() {
+    let (run, _) = scripted("c2-inactive");
+    let dormant = F8.replace("F8", "F7").replace("display.frame.toggle", "tool.gone.see");
+    run.apply(&dormant, None).unwrap();
+    run.apply(&script(r#"{"op":"key_defaults","version":1}"#), None).unwrap();
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!(left(&field(&state, "applied")), [("keymap[0]".to_owned(), "unknown-row".to_owned())]);
+    assert_eq!(field(&state, "no_effect"), Value::Array(vec![]));
+    for _ in 0..2 {
+        run.refused(RETRY, "no change waits");
+    }
+}
+
+#[test]
+fn delayed_learn_cannot_confirm_a_redo() {
+    let (run, _) = scripted("c2-token");
+    let first = run.apply(&use_layout("learn"), None).unwrap();
+    run.press(UNDO);
+    run.state();
+    run.press(REDO);
+    let latest = field(&run.state(), "applied");
+    assert_ne!(first.get("token"), latest.get("token"));
+    run.confirm(&first);
+    run.enter("one");
+    let current = field(&run.state(), "applied");
+    assert_eq!(field(&current, "layout"), string("learn"));
+    run.confirm(&latest);
+    assert_eq!(field(&run.state(), "applied"), current);
+    run.confirm(&current);
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn identical_mixed_endpoints_ignore_old_notes() {
+    let (run, _) = scripted("c2-image");
+    let request =
+        script(r#"{"op":"use_layout","id":"learn","version":1},{"op":"density","preset":"compact","version":1}"#);
+    let user = run.user();
+    let folder = run.folder.clone();
+    run.apply(&request, Some(WriteStep::PublishOverlay)).unwrap_err();
+    let expected = field(&run.state(), "pending");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+    // Orphaned notes from the old writer cannot influence this answer.
+    std::fs::create_dir_all(user.join("notes")).unwrap();
+    std::fs::write(user.join("notes").join(format!("{}.json", "a".repeat(64))), b"{").unwrap();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!(field(&run.state(), "pending"), expected);
+    assert_eq!(run.file(), None);
+    let shown = run.apply(RETRY, None).unwrap();
+    assert_eq!(field(&shown, "layout"), string("learn"));
+    let destination = run.file().unwrap();
+    drop(run);
+    std::fs::remove_file(user.join(FILE)).unwrap();
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "pending"), expected);
+    assert_eq!(field(&state, "applied"), Value::Null);
+    assert_eq!(run.file(), None);
+    std::fs::write(user.join(FILE), &destination).unwrap();
+    let selected = field(&run.state(), "applied");
+    assert_eq!(field(&selected, "layout"), string("learn"));
+    run.confirm(&selected);
+    assert_eq!(run.file(), Some(destination));
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn late_writer_after_journal_refuses_settings_publication() {
+    for request in [studio(), mixed("comfortable")] {
+        let (run, _) = scripted("c2-race");
+        let id = run.prepared(&request);
+        let before = run.journal("one");
+        let mut b = c600_overlay::Store::open(&run.user(), false);
+        // SAFETY: the host belongs to this fixture. B touches only the file.
+        let failure = commit_with_hook(unsafe { &mut *run.host }, id, &mut |at| {
+            if at == WriteStep::LockFolder {
+                b.commit(b.prepare(Overlay::parse(FULL.as_bytes()).unwrap()).unwrap()).unwrap();
+            }
+            Ok(())
+        });
+        assert!(failure.is_err());
+        assert_eq!(field(&run.answer(), "code"), string("stale"));
+        assert_ne!(run.journal("one"), before);
+        assert!(!run.f8());
+        assert_eq!(Overlay::parse(&run.file().unwrap()).unwrap(), *b.overlay());
+    }
+}
+
+#[test]
+fn copied_journal_does_not_inherit_the_window_confirmation() {
+    let (run, _) = scripted("c2-copy");
+    let shown = run.apply(&use_layout("learn"), None).unwrap();
+    run.confirm(&shown);
+    run.enter("another");
+    let copy = run.folder.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    for name in [JOURNAL, "lock", "layout.shown"] {
+        std::fs::copy(run.folder.join("one").join(name), copy.join(name)).unwrap();
+    }
+    let objects = copy.join("objects");
+    std::fs::create_dir(&objects).unwrap();
+    for object in std::fs::read_dir(run.folder.join("one").join("objects")).unwrap() {
+        let object = object.unwrap();
+        std::fs::copy(object.path(), objects.join(object.file_name())).unwrap();
+    }
+    run.enter("copy");
+    let current = field(&run.state(), "applied");
+    assert_eq!(field(&current, "layout"), string("learn"));
+    run.confirm(&shown);
+    assert_eq!(field(&run.state(), "applied"), current);
+    run.confirm(&current);
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+// Orders from the C2 read, exercised through the same host as the window.
+
+fn external(run: &Run, file: Overlay) {
+    let mut store = Store::open(&run.user(), false);
+    store.commit(store.prepare(file).unwrap()).unwrap();
+}
+
+fn mixed(preset: &str) -> String {
+    script(&format!(
+        r#"{{"op":"use_layout","id":"learn","version":1}},{{"op":"density","preset":"{preset}","version":1}}"#
+    ))
+}
+
+#[test]
+fn agc01_another_window_finishes_a_theme_or_mixed_change() {
+    for (name, request, selection) in
+        [("agc01-theme", density("compact"), false), ("agc01-mixed", mixed("compact"), true)]
+    {
+        let (run, _) = scripted(name);
+        let before = field(&run.state(), "digest");
+        run.apply(&request, Some(WriteStep::PublishOverlay)).unwrap_err();
+        assert_eq!(run.recorded(), string("pending"));
+        let mut target = Overlay::default();
+        target.theme.density = Some("compact".into());
+        external(&run, target);
+        let state = run.state();
+        assert_eq!(field(&state, "applied/look/density"), string("compact"));
+        assert_ne!(field(&state, "digest"), before);
+        assert_eq!(field(&state, "digest"), field(&state, "applied/digest"));
+        if selection {
+            assert_eq!(field(&state, "recorded"), string("unconfirmed"));
+            assert_eq!(field(&state, "applied/layout"), string("learn"));
+            run.confirm(&field(&state, "applied"));
+        }
+        assert_eq!(run.recorded(), string("in-use"));
+        assert_eq!(field(&run.state(), "applied"), Value::Null);
+        assert_eq!(run.preview(RETRY).0, M6H_E_HOST);
+    }
+}
+
+#[test]
+fn agc01_removed_layout_is_never_handed_over() {
+    let (run, _) = scripted("agc01-mine");
+    run.apply(FULL, None).unwrap();
+    run.apply(&use_layout("mine"), None).unwrap();
+    run.enter("one");
+    external(&run, Overlay::default());
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("incomplete"));
+    assert_eq!(field(&state, "applied").get("layout"), None);
+    assert_eq!(left(&field(&state, "applied")), [("layout".to_owned(), "unknown-layout".to_owned())]);
+}
+
+#[test]
+fn agc02_undo_layout_then_pending_settings() {
+    let (run, _) = scripted("agc02-ready");
+    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    assert_eq!(run.recorded(), string("pending"));
+    run.apply(&use_layout("learn"), None).unwrap();
+    assert_eq!(run.recorded(), string("pending"));
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!(field(&state, "applied/layout"), string("solve"));
+    assert_eq!(field(&state, "recorded"), string("pending"));
+    let before = run.journal("one").len();
+    run.press(UNDO);
+    assert!(run.journal("one").len() > before);
+    assert_eq!(run.recorded(), string("in-use"));
+    assert_eq!(run.file(), None);
+}
+
+#[test]
+fn agc03_mixed_choice_survives_later_settings_and_reopen() {
+    let (run, _) = scripted("agc03-mixed");
+    let applied = run.apply(&mixed("comfortable"), None).unwrap();
+    assert_eq!(field(&applied, "layout"), string("learn"));
+    run.apply(&density("compact"), None).unwrap();
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("unconfirmed"));
+    assert_eq!(field(&state, "applied/layout"), string("learn"));
+    run.confirm(&field(&state, "applied"));
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn agc04_locked_damage_lays_defaults_and_keeps_the_bytes() {
+    let run = Run::create("agc04-lay", &checkout().join("assets"));
+    std::fs::create_dir_all(run.user()).unwrap();
+    let damaged = br#"{"format":"magic600-overlay""#;
+    std::fs::write(run.user().join(FILE), damaged).unwrap();
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(run.user().join(LOCK)).unwrap();
+    lock.lock().unwrap();
+    let opened = run.open(0);
+    drop(lock);
+    assert_eq!(field(&run.lay(), "look"), json::object([]));
+    assert_eq!(field(&opened, "file"), string("unreadable"));
+    assert_eq!(field(&run.state(), "file"), string("unreadable"));
+    assert_eq!(run.file().unwrap(), damaged);
+    std::fs::remove_file(run.user().join(FILE)).unwrap();
+    assert_eq!(field(&run.state(), "file"), string("none"), "the damaged file is gone");
+}
+
+#[test]
+fn agc04_damage_between_open_and_lay_has_no_applied_fallback_yet() {
+    let run = Run::create("agc04-after-open", &checkout().join("assets"));
+    external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+    run.open(0);
+    let path = run.user().join(FILE);
+    std::fs::write(&path, b"{").unwrap();
+    assert_eq!(field(&run.lay(), "look"), json::object([]));
+    std::fs::write(&path, F8).unwrap();
+    run.enter("one");
+    let current = run.state();
+    assert!(run.f8());
+    std::fs::write(&path, b"{").unwrap();
+    assert_eq!(field(&run.lay(), "digest"), field(&current, "digest"));
+    assert!(run.f8());
+    assert_eq!(run.file().unwrap(), b"{");
+}
+
+#[test]
+fn agc05_layout_only_does_not_publish_or_lock_the_file() {
+    let (run, _) = scripted("agc05-late");
+    let id = run.prepared(&use_layout("learn"));
+    let mut b = Store::open(&run.user(), false);
+    let mut writes = Vec::new();
+    // SAFETY: the fixture owns the host. The second store only touches the file.
+    commit_with_hook(unsafe { &mut *run.host }, id, &mut |at| {
+        writes.push(at);
+        if at == WriteStep::LockFolder {
+            b.commit(b.prepare(Overlay::parse(FULL.as_bytes()).unwrap()).unwrap()).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(writes.is_empty());
+    assert_eq!(field(&run.answer(), "layout"), string("learn"));
+    assert_eq!(run.recorded(), string("in-use"));
+    assert_eq!(run.file(), None);
+}
+
+#[test]
+fn agc05_layout_only_checks_existence_before_journalling() {
+    let (run, _) = scripted("agc05-base");
+    run.apply(FULL, None).unwrap();
+    let id = run.prepared(&use_layout("mine"));
+    let before = run.journal("one");
+    external(&run, Overlay::default());
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert_eq!(field(&run.answer(), "recorded"), string("no"));
+    assert_eq!(run.journal("one"), before);
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), Value::Null);
+    assert_eq!(field(&state, "applied").get("layout"), None);
+
+    let id = run.prepared(&use_layout("learn"));
+    external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+    let file = run.file();
+    run.ok(run.commit(id));
+    assert_eq!(field(&run.answer(), "layout"), string("learn"));
+    assert_eq!(field(&run.answer(), "look/density"), string("compact"));
+    assert_eq!(run.file(), file);
+}
+
+#[test]
+fn agc06_bare_id_cannot_confirm_a_redo() {
+    let (run, _) = scripted("agc06-bare");
+    let first = run.apply(&use_layout("learn"), None).unwrap();
+    run.confirm(&first);
+    run.press(UNDO);
+    run.state();
+    run.press(REDO);
+    assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
+    for bad in ["learn", r#"{"layout":"learn"}"#, r#"{"layout":"learn","token":"t","extra":1}"#] {
+        // SAFETY: a live host and readable bytes.
+        assert_ne!(unsafe { m6h_overlay_shown(run.host, bad.as_ptr(), bad.len()) }, M6H_OK);
+        assert!(run.error().contains("token"));
+    }
+    run.confirm(&first);
+    run.enter("one");
+    let current = field(&run.state(), "applied");
+    assert_eq!(field(&current, "layout"), string("learn"));
+    run.confirm(&current);
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn agc07_unreachable_redo_does_not_block_a_layout() {
+    let (run, _) = scripted("agc07-other");
+    run.apply(&density("compact"), None).unwrap();
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("in-use"));
+    external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+    assert_eq!(run.recorded(), string("other"));
+    assert_eq!(run.preview(RETRY).0, M6H_E_HOST);
+    assert_eq!(field(&run.apply(&use_layout("learn"), None).unwrap(), "layout"), string("learn"));
+    assert_eq!(run.recorded(), string("other"));
+}
+
+#[test]
+fn agc08_external_undo_destination_is_already_in_force() {
+    let (run, _) = scripted("agc08-settle");
+    let original = field(&run.state(), "digest");
+    run.apply(&density("compact"), None).unwrap();
+    external(&run, Overlay::default());
+    let before = run.file();
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!(field(&state, "fault"), Value::Null);
+    assert_eq!(field(&state, "recorded"), string("in-use"));
+    assert_eq!(field(&state, "digest"), original);
+    assert_eq!(field(&state, "applied/look"), json::object([]));
+    assert_eq!(run.file(), before);
+}
+
+#[test]
+fn agc09_no_customisation_has_no_status() {
+    let run = Run::create("agc09-safe", &checkout().join("assets"));
+    run.open(1);
+    run.lay();
+    run.enter("one");
+    assert_eq!(run.recorded(), Value::Null);
+    assert_eq!(field(&run.state(), "file"), string("safe-mode"));
+
+    let run = Run::create("agc09-prelay", &checkout().join("assets"));
+    run.open(0);
+    run.enter("one");
+    assert_eq!(run.recorded(), Value::Null);
+    std::fs::create_dir_all(run.user()).unwrap();
+    std::fs::write(run.user().join(FILE), b"{").unwrap();
+    let state = run.state();
+    assert_eq!(field(&state, "file"), string("unreadable"));
+    assert_eq!(field(&state, "recorded"), Value::Null);
+}
+
+#[test]
+fn agc09_unreadable_confirmation_preserves_pending_settings() {
+    let (run, _) = scripted("agc09-receipt");
+    run.apply(&use_layout("learn"), None).unwrap();
+    std::fs::create_dir(run.folder.join("one/layout.shown")).unwrap();
+    assert_eq!(run.recorded(), string("unconfirmed"));
+    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("pending"));
+    assert_eq!(field(&state, "applied/layout"), string("learn"));
+}
+
+#[cfg(windows)]
+#[test]
+fn agc10_read_only_overlay_and_journal() {
+    let (run, _) = scripted("ro-overlay");
+    run.apply(&density("compact"), None).unwrap();
+    let path = run.user().join(FILE);
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut perms = original.clone();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+
+    // Writing over read-only overlay.json fails cleanly at PublishOverlay -> pending, file intact.
+    let res = run.apply(&density("comfortable"), None);
+    assert!(res.is_err());
+    assert_eq!(field(&run.answer(), "code"), string("not-written"));
+    assert_eq!(field(&run.state(), "recorded"), string("pending"));
+
+    std::fs::set_permissions(&path, original).unwrap();
+
+    // Read-only journal file: script preview succeeds, commit returns unknown fate, overlay.json untouched.
+    let (run2, _) = scripted("ro-journal-v2");
+    let jpath = run2.folder.join("one").join(JOURNAL);
+    let original = std::fs::metadata(&jpath).unwrap().permissions();
+    let mut jperms = original.clone();
+    jperms.set_readonly(true);
+    std::fs::set_permissions(&jpath, jperms).unwrap();
+
+    let id = run2.prepared(&density("compact"));
+    let committed = run2.commit_failing(id, None);
+    let code = field(&run2.answer(), "code");
+    let rec = field(&run2.state(), "recorded");
+    let exists = run2.user().join(FILE).exists();
+
+    std::fs::set_permissions(&jpath, original).unwrap();
+
+    assert!(committed.is_err());
+    assert_eq!(code, string("unknown"));
+    assert_eq!(rec, string("unknown"));
+    assert!(!exists);
+}
+
+// The journal, current file (even its previous link) and absence of a receipt
+// coincide before a retry and after another window undoes that retry.
+#[test]
+fn agc03_external_file_undo_erases_the_only_evidence_of_publication() {
+    let (run, _) = scripted("agc03-external-undo");
+    run.apply(F8, None).unwrap();
+    run.apply(&mixed("comfortable"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    let before = (run.journal("one"), run.file());
+    assert_eq!(run.recorded(), string("pending"));
+    let answer = run.apply(RETRY, None).unwrap();
+    assert_eq!(field(&answer, "layout"), string("learn"));
+    let mut b = Store::open(&run.user(), false);
+    b.commit(b.undo().unwrap()).unwrap();
+    assert_eq!((run.journal("one"), run.file()), before);
+    assert!(!run.folder.join("one/layout.shown").exists());
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("pending"));
+    assert_eq!(field(&state, "applied").get("layout"), None);
+}
+
+// Orders from the second C2 read.
+
+/// Nothing steps the customisations while they are not in use: in safe mode, before the first lay and with a file that
+/// cannot be read. A layout alone is refused as the settings are, and the journal, the file and the state stay.
+#[test]
+fn no_step_is_made_while_the_customisations_are_not_in_use() {
+    let from_learn = use_layout("solve").replace(r#""layout": "solve""#, r#""layout": "learn""#);
+    let kinds =
+        [("settings", [density("compact"), density("comfortable")]), ("layout", [use_layout("learn"), from_learn])];
+    let [settings, layout] = kinds.map(|(kind, requests)| {
+        // One change to take back, and one to make again.
+        let (run, _) = scripted(&format!("c2-out-{kind}"));
+        for request in &requests {
+            run.apply(request, None).unwrap();
+        }
+        run.press(UNDO);
+        run.state();
+        let folder = run.folder.clone();
+        drop(run);
+        ["safe-mode", "not-laid", "unreadable"].map(|case| {
+            let mut run = Run::create(&format!("c2-out-{kind}-{case}"), &checkout().join("assets"));
+            run.folder = folder.clone();
+            run.open(u32::from(case == "safe-mode"));
+            if case != "not-laid" {
+                run.lay();
+            }
+            run.enter("one");
+            let mut early = None;
+            if case == "unreadable" {
+                early = Some(run.prepared(&requests[1]));
+                std::fs::create_dir_all(run.user()).unwrap();
+                std::fs::write(run.user().join(FILE), b"{").unwrap();
+            }
+            let (state, file, journal) = (run.state(), run.file(), run.journal("one"));
+            let kept = |what: &str| {
+                let now = run.journal("one");
+                assert_eq!(now.len(), journal.len(), "{kind} {case} {what}");
+                assert!(now == journal, "{kind} {case} {what}");
+                assert_eq!((run.state(), run.file()), (state.clone(), file.clone()), "{kind} {case} {what}");
+            };
+            let mut told = Vec::new();
+            if let Some(id) = early {
+                assert_eq!(run.commit(id), M6H_E_HOST);
+                told.push(run.error());
+                kept("commit");
+            }
+            assert_eq!(run.preview(&requests[1]).0, M6H_E_HOST);
+            told.push(run.error());
+            kept("preview");
+            for (chord, row) in [(UNDO, "layout.undo"), (REDO, "layout.redo")] {
+                let press = run.pressed(chord);
+                kept(row);
+                told.push(format!("{press} {}", field(&run.palette_entry(row), "unavailable").canonical()));
+            }
+            told
+        })
+    });
+    assert_eq!(layout, settings);
+}
+
+/// Another window's write made an undo stale. The fault is told once, whatever call comes before the state: a lay, or a
+/// confirmation that is refused.
+#[test]
+fn no_call_before_the_state_loses_a_fault() {
+    let lay = |run: &Run| assert_eq!(field(&run.lay(), "look/scale"), string("1.25"), "the lay is what the file says");
+    let refused = |run: &Run| {
+        // SAFETY: a live host and readable bytes.
+        assert_ne!(unsafe { m6h_overlay_shown(run.host, "learn".as_ptr(), 5) }, M6H_OK);
+    };
+    let calls: [(&str, &dyn Fn(&Run)); 2] = [("lay", &lay), ("shown", &refused)];
+    for (name, call) in calls {
+        let (run, _) = scripted(&format!("c2-fault-{name}"));
+        run.apply(&density("compact"), None).unwrap();
+        external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+        let file = run.file();
+        run.press(UNDO);
+        call(&run);
+        let state = run.state();
+        let fault = field(&state, "fault");
+        assert!(fault.as_str().is_some_and(|fault| fault.contains("changed")), "{name}: {}", fault.canonical());
+        assert_eq!((field(&state, "recorded"), run.file()), (string("other"), file), "{name}");
+        assert_eq!(field(&run.state(), "fault"), Value::Null, "{name}: once");
+    }
+}
+
+// Orders drive the host's CommandLayer, journal, Store and window acknowledgements.
+// Each row states the expected answer directly, independent of the host's digest tests.
+mod orders {
+    use super::*;
+    use std::time::Instant;
+    use Op::*;
+
+    #[derive(Debug, Copy, Clone)]
+    enum Op {
+        Settings,
+        Layout,
+        Both,
+        BackToSolve,
+        Undo,
+        Redo,
+        Reopen,
+        Same,
+        Start,
+        Other,
+        Remove,
+        Crash,
+        CrashOther,
+        CrashBoth,
+        Retry,
+        Damage,
+        Held,
+        Repair,
+        Old,
+        Foreign,
+        Right,
+        Mine,
+        Preview,
+        CommitStale,
+        ScriptPreview,
+        #[cfg(windows)]
+        ReadOnly,
+    }
+
+    /// The step, then what the state and the window have after it: `recorded`, the layout handed over, `file`, and the
+    /// settings that are laid, by their name in [`settings`].
+    type Row = (Op, &'static str, &'static str, &'static str, &'static str);
+    const HISTORY: &[Row] = &[
+        (Settings, "in-use", "", "used", "compact"),
+        (Layout, "in-use", "learn", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (BackToSolve, "in-use", "solve", "used", "comfortable"),
+        (Undo, "in-use", "learn", "used", "compact"),
+        (Undo, "in-use", "solve", "used", "compact"),
+        (Undo, "in-use", "", "used", ""),
+        (Redo, "in-use", "", "used", "compact"),
+        (Redo, "in-use", "learn", "used", "compact"),
+        (Redo, "in-use", "solve", "used", "comfortable"),
+        (Reopen, "unconfirmed", "solve", "used", "comfortable"),
+        (Old, "unconfirmed", "solve", "used", "comfortable"),
+        (Foreign, "unconfirmed", "solve", "used", "comfortable"),
+        (Right, "in-use", "", "used", "comfortable"),
+        (Reopen, "in-use", "", "used", "comfortable"),
+    ];
+    const WRITERS: &[Row] = &[
+        (Crash, "pending", "", "none", ""),
+        (Reopen, "pending", "", "none", ""),
+        (Layout, "pending", "learn", "none", ""),
+        (Undo, "pending", "solve", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Redo, "in-use", "", "used", "compact"),
+        (Same, "in-use", "", "used", "compact"),
+        (Start, "pending", "", "used", ""),
+        (Other, "other", "", "used", "full"),
+        (Mine, "other", "mine", "used", "full"),
+        (Remove, "pending", "", "used", ""),
+        (Reopen, "pending", "", "used", ""),
+    ];
+    const DAMAGED: &[Row] = &[
+        (Preview, "", "", "none", ""),
+        (Other, "", "", "used", "full"),
+        (CommitStale, "", "", "used", "full"),
+        (ScriptPreview, "", "", "used", "full"),
+        (Start, "", "", "used", ""),
+        (CommitStale, "", "", "used", ""),
+        (Other, "", "", "used", "full"),
+        (Mine, "in-use", "mine", "used", "full"),
+        (Damage, "unknown", "", "unreadable", "full"),
+        (Held, "unknown", "", "unreadable", "full"),
+        (Repair, "in-use", "", "used", "full"),
+        (Reopen, "unconfirmed", "mine", "used", "full"),
+        (Remove, "incomplete", "", "used", ""),
+        (Reopen, "incomplete", "", "used", ""),
+    ];
+    const CHOICE: &[Row] = &[
+        (Both, "in-use", "learn", "used", "comfortable"),
+        (Settings, "in-use", "", "used", "compact"),
+        (Reopen, "unconfirmed", "learn", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
+        #[cfg(windows)]
+        (ReadOnly, "pending", "", "used", "compact"),
+        #[cfg(windows)]
+        (Reopen, "pending", "", "used", "compact"),
+    ];
+    // Neither change reached the file, so the undo of the second one says nothing of the first one's layout.
+    const UNPUBLISHED: &[Row] = &[
+        (CrashBoth, "pending", "", "none", ""),
+        (Crash, "pending", "", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Reopen, "in-use", "", "none", ""),
+        (Undo, "in-use", "solve", "none", ""),
+        (Redo, "in-use", "learn", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (Redo, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
+    ];
+    // One publication after the other fails; the retry of the last one puts the first one's settings in the file.
+    const FAILING: &[Row] = &[
+        (CrashBoth, "pending", "", "none", ""),
+        (CrashOther, "pending", "", "none", ""),
+        (Crash, "pending", "", "none", ""),
+        (Reopen, "pending", "", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Reopen, "in-use", "", "none", ""),
+        (Crash, "pending", "", "none", ""),
+        (Retry, "in-use", "learn", "used", "compact"),
+        (CrashOther, "pending", "", "used", "compact"),
+        (Reopen, "pending", "learn", "used", "compact"),
+        (Retry, "in-use", "learn", "used", "comfortable"),
+        (Reopen, "unconfirmed", "learn", "used", "comfortable"),
+        (Right, "in-use", "", "used", "comfortable"),
+    ];
+    // A redo may start from either end of its change, so it is no evidence of the unconfirmed choice before it.
+    const REDONE: &[Row] = &[
+        (Both, "in-use", "learn", "used", "comfortable"),
+        (Settings, "in-use", "", "used", "compact"),
+        (Undo, "in-use", "", "used", "comfortable"),
+        (Undo, "in-use", "solve", "used", ""),
+        (Redo, "in-use", "learn", "used", "comfortable"),
+        (Redo, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
+        (Undo, "in-use", "learn", "used", "comfortable"),
+    ];
+    const ORDERS: [(&str, &[Row]); 7] = [
+        ("history", HISTORY),
+        ("writers", WRITERS),
+        ("file", DAMAGED),
+        ("choice", CHOICE),
+        ("unpublished", UNPUBLISHED),
+        ("failing", FAILING),
+        ("redone", REDONE),
+    ];
+
+    fn themed(preset: &str) -> Overlay {
+        let mut file = Overlay::default();
+        file.theme.density = Some(preset.into());
+        file
+    }
+
+    /// The settings of the rows by their names: the file's, and the digest and the look that a program without a
+    /// session has over that file.
+    fn settings() -> BTreeMap<&'static str, [Value; 3]> {
+        let run = Run::create("agc10-settings", &checkout().join("assets"));
+        run.open(0);
+        let files = [
+            ("", Overlay::default()),
+            ("compact", themed("compact")),
+            ("comfortable", themed("comfortable")),
+            ("full", Overlay::parse(FULL.as_bytes()).unwrap()),
+        ];
+        let said = |(name, file): (_, Overlay)| {
+            external(&run, file.clone());
+            let laid = run.lay();
+            (name, [file.json(), field(&laid, "digest"), field(&laid, "look")])
+        };
+        let settings = BTreeMap::from(files.map(said));
+        for (name, density) in [("", None), ("compact", Some("compact")), ("comfortable", Some("comfortable"))] {
+            assert_eq!(settings[name][2].get("density").and_then(Value::as_str), density);
+        }
+        let digests: std::collections::BTreeSet<String> = settings.values().map(|[_, d, _]| d.canonical()).collect();
+        assert_eq!(digests.len(), settings.len());
+        settings
+    }
+
+    fn exercise(name: &str, rows: &[Row], settings: &BTreeMap<&'static str, [Value; 3]>, cut: Option<(usize, &str)>) {
+        let (mut run, _) = scripted(name);
+        let mut delivered = Value::Null;
+        let mut old = Value::Null;
+        let mut saved = None;
+        let mut preview = 0;
+        // The look that the window has: it takes over the one of each answer.
+        let mut look = settings[""][2].clone();
+        for (index, &(op, status, layout, file, held)) in rows.iter().enumerate() {
+            let at = format!("{name} {index} {op:?}");
+            let mut reply = None;
+            let mut state = None;
+            let before = run.journal("one").len();
+            let crash = |request: &str| {
+                let bytes = run.file();
+                run.apply(request, Some(WriteStep::PublishOverlay)).unwrap_err();
+                assert_eq!(run.file(), bytes);
+            };
+            match op {
+                Settings => reply = Some(run.apply(&density("compact"), None).unwrap()),
+                Layout => reply = Some(run.apply(&use_layout("learn"), None).unwrap()),
+                Mine => reply = Some(run.apply(&use_layout("mine"), None).unwrap()),
+                Both => reply = Some(run.apply(&mixed("comfortable"), None).unwrap()),
+                Retry => reply = Some(run.apply(RETRY, None).unwrap()),
+                BackToSolve => {
+                    let request = mixed("comfortable")
+                        .replace(r#""id":"learn""#, r#""id":"solve""#)
+                        .replace(r#""layout": "solve""#, r#""layout": "learn""#);
+                    reply = Some(run.apply(&request, None).unwrap());
+                }
+                #[cfg(windows)]
+                ReadOnly => {
+                    let path = run.user().join(FILE);
+                    let original = std::fs::metadata(&path).unwrap().permissions();
+                    let mut ro = original.clone();
+                    ro.set_readonly(true);
+                    std::fs::set_permissions(&path, ro).unwrap();
+                    let bytes = run.file();
+                    let result = run.apply(&density("comfortable"), None);
+                    std::fs::set_permissions(&path, original).unwrap();
+                    assert!(result.is_err());
+                    assert_eq!(run.file(), bytes);
+                }
+                Crash => crash(&density("compact")),
+                CrashOther => crash(&density("comfortable")),
+                CrashBoth => crash(&mixed("compact")),
+                Undo => run.press(UNDO),
+                Redo => run.press(REDO),
+                Held => {
+                    for chord in [UNDO, REDO] {
+                        assert_ne!(run.pressed(chord), M6H_PRESS_COMMITTED, "{at}");
+                    }
+                    assert_eq!(run.journal("one").len(), before, "{at}");
+                }
+                Reopen => {
+                    let folder = run.folder.clone();
+                    drop(run);
+                    run = Run::again(&folder, 0);
+                    look = field(&run.answer(), "look");
+                    run.enter("one");
+                }
+                Same => external(&run, themed("compact")),
+                Start | Remove => external(&run, Overlay::default()),
+                Other => external(&run, Overlay::parse(FULL.as_bytes()).unwrap()),
+                Damage => {
+                    saved = run.file();
+                    std::fs::write(run.user().join(FILE), b"{").unwrap();
+                }
+                Repair => std::fs::write(run.user().join(FILE), saved.take().unwrap()).unwrap(),
+                Old => state = Some(run.confirm(&old)),
+                Foreign => state = Some(run.shown(r#"{"layout":"solve","token":"foreign"}"#)),
+                Right => state = Some(run.confirm(&delivered)),
+                Preview => preview = run.prepared(F8),
+                ScriptPreview => preview = run.prepared(&density("comfortable")),
+                CommitStale => {
+                    assert_eq!(run.told(preview, None), "stale false no");
+                    assert_eq!(run.journal("one").len(), before);
+                }
+            }
+            if matches!(
+                op,
+                Settings | Layout | Both | BackToSolve | Mine | Undo | Redo | Crash | CrashOther | CrashBoth
+            ) {
+                assert!(run.journal("one").len() > before, "{at}");
+            }
+            let bytes = run.file();
+            let state = state.unwrap_or_else(|| run.state());
+            if !matches!(op, Undo | Redo) {
+                assert_eq!(run.file(), bytes, "{at} wrote on observation");
+            }
+            let applied = field(&state, "applied");
+            for answer in reply.iter().chain([&applied]) {
+                look = answer.get("look").cloned().unwrap_or(look);
+            }
+            let [overlay, digest, expected_look] = &settings[held];
+            assert_eq!(field(&state, "file"), string(file), "{at}");
+            assert_eq!(field(&state, "digest"), *digest, "{at}");
+            assert_eq!(look, *expected_look, "{at}");
+            let overlay = if file == "unreadable" { &Value::Null } else { overlay };
+            assert_eq!(field(&state, "overlay"), *overlay, "{at}");
+
+            let answer = reply.unwrap_or(applied);
+            let expected = if status.is_empty() { Value::Null } else { string(status) };
+            assert_eq!(field(&state, "recorded"), expected, "{at}");
+            assert_eq!(answer.get("layout").and_then(Value::as_str).unwrap_or(""), layout, "{at}");
+            if !layout.is_empty() {
+                assert!(answer.get("token").is_some());
+                if delivered.get("token") != answer.get("token") {
+                    old = std::mem::replace(&mut delivered, answer);
+                }
+            }
+            if let Some((_, expected_layout)) = cut.filter(|(after, _)| *after == index) {
+                run.enter("one");
+                let again = run.state();
+                if !expected_layout.is_empty() {
+                    assert_eq!(field(&again, "recorded"), string("unconfirmed"));
+                    assert_eq!(field(&again, "applied/layout"), string(expected_layout));
+                    old = std::mem::replace(&mut delivered, field(&again, "applied"));
+                    if !matches!(rows[index + 1].0, Reopen | Right) {
+                        run.confirm(&delivered);
+                    }
+                } else {
+                    assert_eq!(field(&again, "recorded"), string("in-use"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agc10_fast() {
+        let (start, settings) = (Instant::now(), settings());
+        for (name, rows) in ORDERS {
+            exercise(&format!("agc10-{name}"), rows, &settings, None);
+        }
+        eprintln!("{} orders, maximum depth 15 in {:?}", ORDERS.len(), start.elapsed());
+    }
+
+    #[test]
+    #[ignore = "full tier: reopen after each prefix of three changes and their undo and redo"]
+    fn agc10_prefixes() {
+        let (start, settings) = (Instant::now(), settings());
+        // Undo and redo of settings alone (6, 7) still owe the selection from 5.
+        for cut in [
+            (0, ""),
+            (1, "learn"),
+            (3, "solve"),
+            (4, "learn"),
+            (5, "solve"),
+            (6, "solve"),
+            (7, "solve"),
+            (8, "learn"),
+            (9, "solve"),
+        ] {
+            exercise("agc10-full", HISTORY, &settings, Some(cut));
+        }
+        eprintln!("9 orders with an extra reopen in {:?}", start.elapsed());
+    }
 }

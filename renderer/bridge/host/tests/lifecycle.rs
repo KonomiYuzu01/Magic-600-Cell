@@ -1953,6 +1953,7 @@ fn a_solve_whose_journal_has_another_name_is_not_opened() {
 #[test]
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
+    const OVERLAY: &str = "d192cdb4035979d847a49c39e8f3ee06e0c60e08fdbf1fc1fcdd1e5060f06ae9";
     let now = answers::answers();
     let before: Fields = include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
     let mut now: Fields = now.iter().map(|line| line.split_once(" = ").unwrap()).collect();
@@ -1977,6 +1978,12 @@ fn a_caller_gets_what_it_got_before() {
         ("reset/recovery_folder", "<varies>"),
         ("reset by a row/recovery_folder", "<varies>"),
         ("close/recovery_folder", "<varies>"),
+        // The state of the customisations says more than it did (K2 C2).
+        ("direct overlay", OVERLAY),
+        ("direct jumble overlay", OVERLAY),
+        ("new overlay", OVERLAY),
+        ("new after another overlay", OVERLAY),
+        ("practice overlay", OVERLAY),
     ];
     for (field, value) in opened {
         assert_eq!(now.remove(field), Some(value), "{field}");
@@ -1985,8 +1992,10 @@ fn a_caller_gets_what_it_got_before() {
     for (field, value) in now {
         let ours = field.starts_with("direct ") || field.starts_with("research/");
         let epoch = ours && ["epoch", "command", "request"].iter().any(|end| field.ends_with(end));
+        // A solve has a name of its own, where every one had the same.
+        let name = ours && field.ends_with("/session") && before.get(field) == Some(&"\"c9-shell\"");
         let same = before.get(field) == Some(&value);
-        assert!(same || epoch && value == "<varies>", "{field}: {:?}, now {value}", before.get(field));
+        assert!(same || (epoch || name) && value == "<varies>", "{field}: {:?}, now {value}", before.get(field));
     }
 }
 

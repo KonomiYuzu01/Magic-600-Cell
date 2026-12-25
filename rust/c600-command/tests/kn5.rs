@@ -732,6 +732,14 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // KN5.1's `invoke` with the host's blocks for the arguments (BND.22), beside the envelope.
         ("invoke_with_inputs", false),
         ("run_jobs", false),
+        // K2's C2 (`src/customisation.rs`): what the host prepares for the solver's press. None of them writes or changes
+        // session state; the change itself is an ordinary `invoke`, which a stage without an approval does not pass, and
+        // no run, row or recording reaches one (`tests/layout_history.rs`).
+        ("set_overlay", false),
+        ("stage_customisation", false),
+        ("drop_customisation", false),
+        ("approve_customisation", false),
+        ("take_overlay_step", false),
         ("take_program_job", false),
         ("finish_program_job", false),
         ("finish_program_job_with", false),

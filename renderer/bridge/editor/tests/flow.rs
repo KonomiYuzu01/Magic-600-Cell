@@ -9,6 +9,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
+mod sample;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -16,6 +18,7 @@ use std::ptr;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_editor::*;
+use c600_shell_host::overlay::*;
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -523,6 +526,228 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     let live = control.get("live").and_then(Value::as_str).expect("a live head");
     assert_eq!(control.get("reopened").and_then(Value::as_str), Some(live), "{}", control.canonical());
     assert_eq!(control.get("replayed").and_then(Value::as_str), Some(live), "{}", control.canonical());
+}
+
+/// Checks and activates `entry` of the customisation module `source`; the check's answer.
+fn activate_entry(editor: &Editor, source: &str, entry: &str) -> Value {
+    editor.set_text(source);
+    let (code, checked) = editor.check(entry);
+    assert_eq!(code, M6E_OK, "{entry}: {checked}");
+    let checked = parse(&checked);
+    let (candidate, reference) = (unhex(field(&checked, "candidate")), unhex(field(&checked, "reference")));
+    let active = checked.get("active").and_then(Value::as_str).map(unhex);
+    assert_eq!(editor.activate("customise", active, candidate, reference), M6E_OK, "{}", editor.error());
+    checked
+}
+
+/// A job for `entry` of the module `customise`, as the host queues one.
+fn customise_job(entry: &str) -> String {
+    format!(
+        r#"{{"job":4,"row":"tool.customise.{entry}","module":"customise","entry":"{entry}","run":"job-4","base":"b",
+            "inputs":[],"identity":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
+            "mode":"jumble_off","limits":{{"steps":"100000","kernel_cost":"100000","memory":"1000000",
+            "output":"100000"}}}}"#
+    )
+}
+
+/// The template with one more command whose body is `body`.
+fn with_command(body: &str) -> String {
+    format!("{}\nexport command tried() -> Unit effects [view] {{\n    {body}\n}}\n", customisation::TEMPLATE)
+}
+
+/// The operations a completed run staged, in order.
+fn operations(record: &Value) -> Vec<String> {
+    assert_eq!(field(record, "status"), "completed", "{}", record.canonical());
+    let staged = record.get("customisation").unwrap_or_else(|| panic!("no preview in {}", record.canonical()));
+    staged.get("operations").and_then(Value::as_array).expect("operations").iter().map(Value::canonical).collect()
+}
+
+const STUDIO: [&str; 3] = [
+    r#"{"direction":"stacked","op":"pair","share_permille":600,"version":1}"#,
+    r#"{"op":"density","preset":"comfortable","version":1}"#,
+    r#"{"chord":"Ctrl+F10","context":"global","op":"bind","target":"tool.customise.studio","version":1}"#,
+];
+
+#[test]
+fn customisation_template_checks_and_runs_in_child() {
+    let editor = Editor::new();
+    editor.set_text(customisation::TEMPLATE);
+    let diagnosis = editor.diagnose();
+    assert_eq!(field(&diagnosis, "verdict"), "checked", "{}", diagnosis.canonical());
+    let exports = ["side_by_side", "stacked", "studio"].map(|e| Value::String(e.into())).to_vec();
+    assert_eq!(diagnosis.get("exports"), Some(&Value::Array(exports)), "the helpers stay private");
+    // Every helper, with both ends of each number.
+    let calls = [
+        (r#"arrange("side", 200)"#, r#"{"direction":"side","op":"pair","share_permille":200,"version":1}"#),
+        (r#"arrange("side", 800)"#, r#"{"direction":"side","op":"pair","share_permille":800,"version":1}"#),
+        (r#"use_layout("studio")"#, r#"{"id":"studio","op":"use_layout","version":1}"#),
+        (r#"reset_layout("studio")"#, r#"{"id":"studio","op":"reset_layout","version":1}"#),
+        (r#"density("compact")"#, r#"{"op":"density","preset":"compact","version":1}"#),
+        (
+            r#"bind("global", "F8", "filter.open")"#,
+            r#"{"chord":"F8","context":"global","op":"bind","target":"filter.open","version":1}"#,
+        ),
+        (r#"unbind("global", "F8")"#, r#"{"chord":"F8","context":"global","op":"unbind","version":1}"#),
+        ("key_defaults()", r#"{"op":"key_defaults","version":1}"#),
+        (r#"key_name("Mine")"#, r#"{"name":"Mine","op":"key_name","version":1}"#),
+        (r#"theme_select("dark")"#, r#"{"family":"dark","op":"theme_select","version":1}"#),
+        ("theme_system()", r#"{"op":"theme_system","version":1}"#),
+        (
+            r#"theme_tune("dark", "k", 0)"#,
+            r#"{"family":"dark","knob":"k","millionths":0,"op":"theme_tune","version":1}"#,
+        ),
+        (
+            r#"theme_tune("dark", "k", -9000000)"#,
+            r#"{"family":"dark","knob":"k","millionths":-9000000,"op":"theme_tune","version":1}"#,
+        ),
+    ];
+    let steps: Vec<String> = calls.iter().enumerate().map(|(i, (call, _))| format!("let s{i} = {call};")).collect();
+    let body = format!("{}\n    return key_defaults();", steps.join("\n    "));
+    activate_entry(&editor, &with_command(&body), "tried");
+    let mut expected: Vec<&str> = calls.iter().map(|(_, record)| *record).collect();
+    expected.push(calls[7].1);
+    let here = editor.run(&customise_job("tried"));
+    assert_eq!(field(&here, "host"), "in-process");
+    assert_eq!(operations(&here), expected);
+    assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
+    let child = editor.run(&customise_job("tried"));
+    assert_eq!(field(&child, "host"), "process");
+    assert_eq!(operations(&child), expected, "the child stages what this process stages");
+}
+
+#[test]
+fn studio_produces_one_preview_and_no_word() {
+    let editor = Editor::new();
+    let checked = activate_entry(&editor, customisation::TEMPLATE, "studio");
+    assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
+    let ran = editor.run(&customise_job("studio"));
+    assert_eq!(operations(&ran), STUDIO);
+    assert_eq!(ran.get("word"), Some(&Value::Null), "a customisation is no word");
+    let staged = ran.get("customisation").expect("a preview");
+    assert_eq!(field(staged, "module"), "customise");
+    assert_eq!(field(staged, "entry"), "studio");
+    assert_eq!(field(staged, "author"), "own");
+    assert_eq!(field(staged, "closure"), field(&checked, "candidate"));
+    assert_eq!(field(staged, "source"), field(&checked, "source"));
+}
+
+/// The template as it is shipped, in a clean session and over settings that nobody has changed: checked, approved,
+/// activated, run as a job, previewed and applied. The key that it binds then runs the entry that was approved, and the
+/// layout history takes the whole change back.
+#[test]
+fn the_shipped_template_goes_the_whole_way() {
+    let editor = Editor::new();
+    assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
+    let checked = activate_entry(&editor, customisation::TEMPLATE, "studio");
+    let host = Host::open("c2-template");
+    let user = fresh("c2-template-user");
+    // SAFETY: a live handle and readable bytes.
+    unsafe {
+        host.ok(m6h_overlay_open(host.host, user.as_ptr(), user.len(), 0), "open the overlay");
+        host.ok(m6h_overlay_lay(host.host, sample::PRODUCT.as_ptr(), sample::PRODUCT.len()), "lay the overlay");
+    }
+    // What an activation does: the approved entry's row, and the version that is in use.
+    assert_eq!(host.register("customise", "studio", "Studio", ""), M6H_OK, "{}", host.error());
+    let reference = field(&checked, "reference");
+    // SAFETY: a live handle, used on this thread only and between calls.
+    activated(unsafe { &mut *host.host }, "customise", field(&checked, "candidate"), reference);
+
+    let (receipt, id) = host.invoke("tool.customise.studio");
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (job, text) = host.take_job().expect("a program job");
+    assert_eq!(job, id);
+    // SAFETY: this is the host's outstanding job, before the child runs.
+    let launch = launched(unsafe { &mut *host.host }, reference).unwrap();
+    let ran = editor.run(&text);
+    assert_eq!(operations(&ran), STUDIO);
+    assert_eq!(status(&host.finish(job, &ran)), "completed");
+    // SAFETY: as above.
+    let run = completed(unsafe { &mut *host.host }, ran.get("customisation").unwrap(), launch);
+    let request = format!(r#"{{"run": {}, "layout": "solve"}}"#, run.expect("the run is taken"));
+    let mut preview = 0;
+    // SAFETY: a live handle, readable bytes and a writable id.
+    host.ok(
+        unsafe { m6h_overlay_preview(host.host, request.as_ptr(), request.len(), &mut preview) },
+        "the template's change is previewed",
+    );
+    assert_eq!(host.answer().get("dropped"), Some(&Value::Array(Vec::new())));
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_overlay_commit(host.host, preview) }, "apply");
+    let applied = host.answer();
+    // The router has no built-in binding of a tool's row, so the key is the window's: it looks the key up in the key map
+    // of its last answer and invokes that row.
+    let row = |answer: &Value| {
+        let keys = answer.get("keymap").and_then(|keymap| keymap.get("bindings")).and_then(Value::as_array).unwrap();
+        keys.iter().find(|held| field(held, "key") == "Ctrl+F10").map(|held| field(held, "command").to_owned())
+    };
+    let state = || {
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_overlay_state(host.host) }, "state");
+        host.answer()
+    };
+    assert_eq!(field(&state(), "recorded"), "in-use");
+    host.focus(M6H_FOCUS_PUZZLE);
+    host.press("Ctrl+F10");
+    assert!(host.take_job().is_none(), "the router leaves the key to the window");
+    let (receipt, id) = host.invoke(&row(&applied).expect("the new key is in the window's key map"));
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (job, text) = host.take_job().expect("the new key runs the approved entry");
+    assert_eq!(job, id);
+    assert_eq!(operations(&editor.run(&text)), STUDIO);
+
+    host.press("Ctrl+Alt+KeyZ");
+    let undone = state();
+    assert_eq!(field(&undone, "recorded"), "in-use");
+    assert_eq!(row(undone.get("applied").expect("the window is told")), None, "the undo takes the key back");
+}
+#[test]
+fn late_failure_discards_all_operations() {
+    let editor = Editor::new();
+    assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
+    let refused = |entry: &str, body: &str, code: &str| {
+        activate_entry(&editor, &with_command(body), entry);
+        let ran = editor.run(&customise_job(entry));
+        assert_eq!(field(&ran, "status"), "refused", "{body}: {}", ran.canonical());
+        assert_eq!(field(&ran, "code"), code, "{body}: {}", ran.canonical());
+        assert!(ran.get("customisation").is_none(), "{body}: a stopped run stages nothing");
+    };
+    // Two valid changes, then a value that is no change: the run stops and its first two go with it.
+    refused(
+        "tried",
+        r#"let one = arrange("side", 500);
+    let two = density("compact");
+    return publish_view("not a change");"#,
+        "KN5:input.argument_form",
+    );
+    // One more change than a run may stage.
+    let many = "let one = key_defaults();\n    ".replace("one", "s");
+    let many: String = (0..64).map(|i| many.replace("let s", &format!("let s{i}"))).collect();
+    refused("tried", &format!("{many}return key_defaults();"), "KN7:resource_limit.host_exhausted");
+}
+
+/// A program that stages a change does nothing else: one that reads the session, writes a record or returns a value
+/// stages nothing.
+#[test]
+fn a_mixed_customisation_stages_nothing() {
+    let editor = Editor::new();
+    for (signature, body) in [
+        (
+            "Unit effects [snapshot, view]",
+            "let staged = density(\"compact\");\n    let n = read_snapshot<Int>(\"probe\");\n    return key_defaults();",
+        ),
+        (
+            "Unit effects [view, workspace]",
+            "let staged = density(\"compact\");\n    return write_workspace<Text>(\"design/density\", \"compact\");",
+        ),
+        ("Word effects [view]", "let staged = density(\"compact\");\n    return word[1, -2];"),
+    ] {
+        let source = format!("{}\nexport command tried() -> {signature} {{\n    {body}\n}}\n", customisation::TEMPLATE);
+        activate_entry(&editor, &source, "tried");
+        let ran = editor.run(&customise_job("tried"));
+        assert_eq!(field(&ran, "status"), "refused", "{signature}: {}", ran.canonical());
+        assert_eq!(field(&ran, "code"), "LG3:capability.not_granted", "{signature}: {}", ran.canonical());
+        assert!(ran.get("customisation").is_none(), "{signature}");
+    }
 }
 
 #[test]

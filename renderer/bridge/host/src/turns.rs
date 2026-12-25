@@ -96,8 +96,6 @@ use crate::{lifecycle, overlay, ENGINE_REVISION};
 /// The layer's and the shell's token secret until the lifecycle package gives one ([`lifecycle::secret`]): a fixed draft
 /// value, as LX-2's sessions use.
 const SECRET: [u8; 32] = [7; 32];
-/// The session's name in its journal.
-const SESSION: &str = "c9-shell";
 /// The active keyboard layout of the router's draft default map.
 const LAYOUT: &str = "us-qwerty";
 /// The default cap of the router's grip slot.
@@ -326,7 +324,7 @@ pub fn keymap(puzzle: Puzzle) -> Result<KeyMap, String> {
 }
 
 /// The key map of `specs` under the active layout, or why it is refused.
-fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
+pub(super) fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
     KeyMap::apply(specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))
 }
 
@@ -558,20 +556,22 @@ impl Begun {
         folder: &Path,
         menu_file: &Path,
         gate: &overlay::Gate,
+        session: &str,
         store: impl FnOnce() -> Result<JournalStore, c600_command::Error>,
     ) -> Result<Begun, String> {
         let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file, gate)?;
         let secret = secret(folder)?;
         let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let (solved, none) = (kernel.solved(), ProtectedSet::none());
-        let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret.clone(), store, SESSION, solved, none);
+        let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret.clone(), store, session, solved, none);
         recovered(&layer)?;
         layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
         Ok(Begun { layer, exact, record, pin, secret })
     }
 }
 
-/// Refuses a layer whose session did not start or did not read whole: it serves reads, and commits nothing.
+/// Refuses the layer of a new session that did not start or did not read whole. [`Turns::resume`] opens
+/// an older session with such a journal: its reads go on in read-only recovery, and it commits nothing (ONE.70).
 fn recovered(layer: &CommandLayer<JournalStore>) -> Result<(), String> {
     layer.recovery().map_or(Ok(()), |error| Err(format!("the journal: {}: {}", error.code, error.detail)))
 }
@@ -709,15 +709,15 @@ impl Turns {
     /// its folder, published in one step and then opened as every other one. A failure before that step takes back what
     /// was made; after it the error says that the session is there.
     pub fn create(mut opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
-        own_gate(opening.gate, opening.overlay)?;
+        let session = lifecycle::id().map_err(|(_, reason)| reason)?;
         if let Some(disk) = opening.disk.take() {
-            admitted(opening.folder)?;
-            return Turns::create_on(opening, puzzle, disk);
+            return Turns::create_on(opening, puzzle, disk, &session);
         }
+        own_gate(opening.gate, opening.overlay)?;
         let place = |error: String| format!("the session folder: {error}");
         let fresh = Fresh::start(opening.folder, crate::research::SOLVE).map_err(|error| place(error.to_string()))?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
-        let begun = Begun::new(&kernel, exact, folder, menu_file, gate, || JournalStore::fresh(&fresh));
+        let begun = Begun::new(&kernel, exact, folder, menu_file, gate, &session, || JournalStore::fresh(&fresh));
         let begun = begun.and_then(|mut begun| {
             if puzzle == Puzzle::JumbleOn {
                 enter(&mut Shell::new(begun.secret, "shell"), &mut begun.layer)?;
@@ -740,18 +740,30 @@ impl Turns {
             if (&pinned.pin.set, &pinned.pin.order) != (&pin.set, &pin.order) {
                 return Err("the twist menu file changed".to_owned());
             }
-            Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || JournalStore::open(Box::new(disk)))
+            let turns =
+                Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || JournalStore::open(Box::new(disk)))?;
+            recovered(turns.layer.as_ref().ok_or("the session is closed")?)?;
+            Ok(turns)
         };
         let mut turns = open().map_err(|why| built.not_open(why).to_string())?;
         turns.opened = Some(0);
         Ok(turns)
     }
 
-    /// [`Turns::create`] on the caller's own disk, which holds nothing yet.
-    fn create_on(opening: Opening<'_>, puzzle: Puzzle, disk: Box<dyn Disk>) -> Result<Turns, String> {
+    /// [`Turns::create`] on the caller's own disk, which holds nothing yet, as the session `session`. A session's name is
+    /// drawn at random, so that no two share one. Only the start state of a solver run is named by its maker: it has to
+    /// come out the same twice.
+    pub fn create_on(
+        opening: Opening<'_>,
+        puzzle: Puzzle,
+        disk: Box<dyn Disk>,
+        session: &str,
+    ) -> Result<Turns, String> {
+        own_gate(opening.gate, opening.overlay)?;
+        admitted(opening.folder)?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
         let Begun { layer, exact, record, pin, secret } =
-            Begun::new(&kernel, exact, folder, menu_file, gate, || JournalStore::create(disk))?;
+            Begun::new(&kernel, exact, folder, menu_file, gate, session, || JournalStore::create(disk))?;
         let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
         let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
@@ -852,7 +864,6 @@ impl Turns {
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
-        recovered(&layer)?;
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel, exact: &exact, folder, puzzle, reopened: true };
@@ -908,6 +919,10 @@ impl Turns {
             steps: None,
             services: services.unwrap_or_default(),
         })
+    }
+
+    pub(super) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {
