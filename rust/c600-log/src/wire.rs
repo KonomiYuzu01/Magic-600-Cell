@@ -152,11 +152,23 @@ fn check_numbers_and_depth(value: &Value, depth: usize) -> Result<(), Problem> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedSize {
+    pub attempted: usize,
+    pub limit: usize,
+}
+
 /// The stored record bytes of a value: its FP.5 bytes, or FP.7's stored gzip of them when they pass 250,000 bytes.
 pub fn encode(value: &Value) -> Result<Vec<u8>, Problem> {
     let bytes = json_bytes(value)?;
     if bytes.len() > RECORD_DECODED {
-        return Err(size("record", "the record has more than 67,108,864 decoded bytes"));
+        let attempted = bytes.len();
+        let limit = RECORD_DECODED;
+        let mut problem = size("record", &format!(
+            "The log needs {attempted} decoded bytes. The limit is {limit}. Nothing changed. Use a session backup to keep the whole solve."
+        ));
+        problem.decoded_bytes = Some(DecodedSize { attempted, limit });
+        return Err(problem);
     }
     Ok(if bytes.len() > GZIP_THRESHOLD { gzip_stored(&bytes) } else { bytes })
 }

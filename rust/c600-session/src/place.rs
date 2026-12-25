@@ -18,12 +18,8 @@ impl Input for fs::File {
         c600_platform::legacy::handle_metadata(self).map(Some)
     }
 }
-impl Input for io::Cursor<&[u8]> {
-    fn stamp(&self) -> io::Result<Option<EntryMetadata>> {
-        // A given slice is immutable for the lifetime of the meter.
-        Ok(Some(EntryMetadata { size: self.get_ref().len() as u64, ..Default::default() }))
-    }
-}
+// A new snapshot can replace a slice with different bytes of exactly the same length.
+impl Input for io::Cursor<&[u8]> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
 

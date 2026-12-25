@@ -72,13 +72,15 @@ pub struct Problem {
     pub gate: Gate,
     /// Where: a field path such as `payload.log.history.moves.entries[3].post`, an entry or script name, or a line.
     pub at: String,
+    /// Exact FP.5 byte counts for an oversized native export.
+    pub decoded_bytes: Option<crate::wire::DecodedSize>,
     /// For display only.
     pub message: String,
 }
 
 impl Problem {
     pub fn new(code: &'static str, gate: Gate, at: impl Into<String>, message: impl Into<String>) -> Problem {
-        Problem { code, gate, at: at.into(), message: message.into() }
+        Problem { code, gate, at: at.into(), message: message.into(), decoded_bytes: None }
     }
 
     pub(crate) fn format(at: impl Into<String>, message: impl Into<String>) -> Problem {
