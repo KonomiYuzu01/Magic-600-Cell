@@ -74,27 +74,28 @@ The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a mil
 **How the three numbers are counted (draft).** The integrator's reading, after the design of the checker. Where two readings were possible, the
 stricter one stands.
 
-1. A factor is what the reference counts: one conjugated three-cycle, also one that sets its frames, or one frame correction (a pair, a triple
-   or the end of the buffers). Applied words do not say how many they hold: the shortest one with two readings has 52 turns. The checker therefore
-   does not count factors. It bounds the handwork from above and the whole from below, with numbers that no solver can improve.
-2. The shortest factor has 24 turns, the shortest seed of the reference. A commit by hand of t turns has a part in at most (t - 2) / 24 + 2 factors,
-   rounded down, and a single turn in one. A factor brings at most three pieces home, so 176,499 pieces need at least 58,833 factors. The 95%
-   hold when all commits by hand together reach at most a twentieth of that, 2,941. If they reach more, the answer is "not provable", which is not
-   a pass. That leaves room for 900 direct twists, or for 326 corrections by hand of the average length of 178 turns.
-3. A commit is a script's when its whole word lies in the output of a program of the solver's own, and the record ties that run, its output, the
-   preview and the commit together. A fork of a built-in tool counts within the first point of the boundary and is listed apart. A word that
-   was typed, recorded or imported, or whose origin is not known, is handwork.
-4. Every commit counts, those of given-up branches included. Script work that is discarded or cancels itself does not raise the lower bound, so it
-   cannot dilute handwork.
-5. A commit is every new step that the history of moves stores after the start: a batch, a correction, a direct twist, a partial undo, and also
-   one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
-6. A direct twist has no preview before it: the input itself names the grip and the turn, and the window shows the state after it. The same holds
-   for the key that applies a saved macro at once. Both are commits by hand.
-7. The time is a sum of charges from a table ([time_charges.json](../../../renderer/shell/k2_reference/time_charges.json)), and no prediction. Typing, pointing,
-   reading and the like take the upper end of a published range. Thinking, and what has no published range, takes the owner's own number for each
-   time that it happens. The owner approves the whole table before the run, by its digest. A class without a number makes the answer "not
-   provable". The owner's stretch checks the table: no single step in it may have taken longer than its charge. The host's own counts of commits,
-   script starts and previews say what must be in the record, and every preview is charged one reading. Real waits count as measured.
+1. A commit keeps its recipe of 1 to 256 steps. A step is a factor if its exact effect on an orbit is one three-cycle of pieces, with or without
+   their frames, or one frame correction for a pair, a triple or the end of the buffers. Its effect on other orbits can be anything the rules allow.
+2. A hand commit counts one unit per turn, regardless of its step boundaries. The model tables show that turn 2 is a three-cycle on O00,
+   so the count must allow a factor of one turn. The share holds on an exactly solved run with at least one credited step and at least
+   19 credited steps per hand unit. Otherwise the share is "not provable".
+3. A commit counts as scripted when the evidence ties its entire recipe to the solver's own script run and output, the preview and the commit.
+   The report counts eligible forks of built-in tools separately. A typed, recorded or imported word and any commit of unknown origin count as handwork.
+4. A scripted step earns one credit if a piece of an orbit on which it is a factor comes home in position and frame in that step and stays home
+   through the end of the chronological replay. A step can earn only one credit and a piece can supply only one permanent homecoming. A step
+   that could have been left out still earns its credit if it meets this rule. The rule counts who prepared the factor. The report lists credited
+   steps with a qualifying piece that had been home earlier and lists the commits of given-up branches.
+5. Each new entry in the move history counts toward 900, including a batch, correction, direct twist, partial undo and every commit on a given-up
+   branch. Undo, redo and returning to a checkpoint cost time. Replay includes them when checking whether pieces stayed home and which commits
+   were undone or discarded.
+6. A direct twist or a key that applies a saved macro at once counts as handwork. The input names the action and the window shows its result.
+7. The time judge prices each key press, button press, drag, scroll, character inserted or removed between accepted text versions, and one
+   reading of each preview. It charges a plan for the solve and one for each of the 35 orbits, a decision per commit, a check per script start,
+   a design or correction per distinct started script text, and a diagnosis per commit that was undone or discarded. It adds the full duration
+   of every job, including overlaps with other jobs and thinking. The owner approves the table and the owner's stretch together before play.
+   A used class needs a charge and at least five stretch rows, or one for a thinking class. Every used-class row must fit its charge. Measured
+   waits need no stretch rows. Missing support gives "not provable". This is the time of the fixed-charge model. The evidence format and charge
+   table are in the [owner stretch guide](../../../renderer/shell/k2_reference/owner_stretch.md).
 
 - For comparison: factor by factor, the owner's upper bound of 3,000 hours leaves 122 seconds for each of 88,352 factors.
 - How the 100 hours are made up, as a calculation and not a measurement: 900 commits at 90 seconds are 22.5 hours; plan, scripts and the ends

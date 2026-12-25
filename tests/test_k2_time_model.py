@@ -1,312 +1,156 @@
-"""Packet acceptance tests for K2's fixed-charge time judge."""
+"""K2 time counts, evidence integrity, and the CLI's private-input boundary."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from fractions import Fraction
-from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
-import sys
 import unittest
-from uuid import uuid4
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-FOLDER = ROOT / "renderer" / "shell" / "k2_reference"
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(FOLDER))
+from test_k2_share import EFFECT, HAND, JOURNAL, SCRIPT, commit, digest, dump, replay, step
 import time_model as tm
 
-TABLE = (FOLDER / "time_charges.json").read_bytes()
+
+def event(kind, **fields):
+    return dict(kind=kind, **fields)
 
 
-def digest(raw):
-    return sha256(raw).hexdigest()
+def numbered(rows):
+    return [dict(row, n=n) for n, row in enumerate(rows, 1)]
 
 
-def dump(obj):
-    return json.dumps(obj, separators=(",", ":")).encode("ascii")
+def charges(**rates):
+    return dump(dict.fromkeys(tm.CLASSES, 1) | rates)
 
 
-def row(name, units=1, **extra):
-    return {"class": name, "units": units, **extra}
+def stretch(**by_class):
+    rows = [event(kind, units=1, seconds=s) for kind, times in by_class.items() for s in times]
+    return dump(dict(version=1, rows=numbered(rows)))
 
 
-def seal(body, count, newline=b"\n"):
-    return body + dump({"rows": count, "sha256": digest(body)}) + newline
+def host(*rows):
+    return dump(dict(version=1, journal_sha256=JOURNAL, events=numbered(rows)))
 
 
-def record(*rows, newline=b"\n"):
-    body = b"".join(dump({"n": n, **event}) + newline for n, event in enumerate(rows, 1))
-    return seal(body, len(rows), newline)
+REPLAY = dump(replay(commit(HAND, step(1))))
+KEY = event("key")
+OWNER = dict(solve_plan=[1], orbit_plan=[1], decision=[1], key=[1] * 5)
 
 
-def repetitions(name, seconds, count=5):
-    return [row(name, seconds=seconds) for _ in range(count)]
+def judge(events, samples=None, table=None, played=REPLAY, **kwargs):
+    samples = stretch(**OWNER) if samples is None else samples
+    table = charges() if table is None else table
+    pins = dict(host_sha256=digest(events), replay_sha256=digest(played),
+                approved_sha256=tm.approval_digest(table, samples))
+    return tm.judge(events, played, samples, table, **(pins | kwargs))
 
 
-def priced(**values):
-    table = json.loads(TABLE)
-    for name, value in values.items():
-        table[name]["seconds"] = value
-    return dump(table)
+class TimeTests(unittest.TestCase):
+    def test_j28_equal_length_replacement_and_revert_charge_every_character(self):
+        edit = event("edit", inserted=2, removed=2)
+        samples = stretch(**OWNER, edit=[1] * 5)
+        table = charges(edit=60_000)
+        original = host(KEY, edit, edit)
+        self.assertEqual(judge(original, samples, table)["verdict"], "above")
+        result = judge(host(KEY, edit), samples, table)
+        self.assertEqual(result["verdict"], "within 100 hours")
+        self.assertEqual(result["host_counts"]["edit"], 4)
+        self.assertEqual(result["hours_by_class"]["edit"], Fraction(200, 3))
+        with self.assertRaisesRegex(ValueError, "host: SHA-256"):
+            judge(host(KEY, edit), samples, table, host_sha256=digest(original))
 
+    def test_j29_sum_overlapping_jobs_and_charge_all_thinking(self):
+        a, b = event("job_start", id=1, ns=0), event("job_start", id=2, ns=10**9)
+        starts = (event("script_start", id=1, source_sha256=EFFECT),
+                  event("script_start", id=2, source_sha256=EFFECT))
+        end_a, end_b = event("job_end", id=1, ns=2 * 10**9), event("job_end", id=2, ns=4 * 10**9)
+        previews = (event("preview", id=1), event("preview", id=2))
+        countable = host(KEY, a, starts[0], KEY, b, starts[1], end_a, *previews, end_b, KEY)
+        played = dump(replay(commit(SCRIPT, step(8, [(0, "cycle")], [(0, 0, False)]),
+                                    undone=True, discarded=True)))
+        samples = stretch(**OWNER, script_check=[1], script_design=[1], diagnosis=[1], preview=[1] * 5)
+        report = judge(countable, samples, played=played)
+        self.assertEqual(report["host_counts"], {"key": 3, "solve_plan": 1, "orbit_plan": 35,
+                                                 "decision": 1, "diagnosis": 1, "preview": 2,
+                                                 "script_check": 2, "script_design": 1})
+        self.assertEqual(report["hours_by_class"]["wait"], Fraction(5, 3600))
+        self.assertEqual(report["total_hours"], Fraction(51, 3600))
+        self.assertEqual(judge(countable, samples, charges(solve_plan=None), played)["verdict"], "not provable")
+        with self.assertRaisesRegex(ValueError, "job start has no end"):
+            judge(host(KEY, a))
+        with self.assertRaisesRegex(ValueError, "job end has no start"):
+            judge(host(KEY, end_a))
 
-def judge(run, stretch, charges=TABLE, **kwargs):
-    args = dict(run_sha256=digest(run), charges_sha256=digest(charges),
-                commits=0, previews=0, script_starts=0)
-    return tm.judge(run, stretch, charges, **(args | kwargs))
+    def test_j30_approval_binds_exact_stretch_and_table_bytes(self):
+        long = stretch(**(OWNER | {"key": [1] * 5 + [2]}))
+        short = stretch(**OWNER)
+        approved = tm.approval_digest(charges(), long)
+        self.assertEqual(judge(host(KEY), long, approved_sha256=approved)["verdict"], "not provable")
+        with self.assertRaisesRegex(ValueError, "owner approval"):
+            judge(host(KEY), short, approved_sha256=approved)
+        with self.assertRaisesRegex(ValueError, "owner approval"):
+            judge(host(KEY), long, charges(key=2), approved_sha256=approved)
 
+    def test_j31_only_used_classes_need_coverage_and_fit(self):
+        unused_slow = stretch(**OWNER, button=[99])
+        self.assertEqual(judge(host(KEY), unused_slow)["verdict"], "within 100 hours")
+        samples = stretch(**(OWNER | {"key": [1] * 4, "orbit_plan": []}))
+        self.assertEqual(judge(host(KEY), samples)["reasons"],
+                         ["key: insufficient stretch rows", "orbit_plan: insufficient stretch rows"])
+        self.assertEqual(judge(host(KEY), stretch(**(OWNER | {"key": [1] * 4 + [2]})))["reasons"],
+                         ["key: a stretch row exceeded its charge"])
+        self.assertEqual(judge(host(KEY), table=Path(tm.CHARGES_PATH).read_bytes())["verdict"], "not provable")
 
-class TimeJudgeTest(unittest.TestCase):
-    def test_j18_omissions_refused_against_drivers_digest(self):
-        events = [row("point"), row("key_code", 300_001), row("wait", seconds=6), row("point")]
-        run = record(*events)
-        stretch = record(*repetitions("point", 1), *repetitions("key_code", 1), *repetitions("wait", 1))
-        self.assertEqual(judge(run, stretch)["verdict"], "above")
-        for index in (1, 3):
-            with self.subTest(omitted_row=index):
-                shortened = events[:index] + events[index + 1:]
-                with self.assertRaisesRegex(ValueError, "run: SHA-256 mismatch"):
-                    judge(record(*shortened), stretch, run_sha256=digest(run))
-        hidden_beneath_wait = record(events[0], row("wait", seconds=7), events[3])
-        with self.assertRaisesRegex(ValueError, "run: SHA-256 mismatch"):
-            judge(hidden_beneath_wait, stretch, run_sha256=digest(run))
-        with self.assertRaisesRegex(ValueError, "unknown class"):
-            judge(record(row("excluded", reason="driver_pause")), stretch)
+    def test_all_input_classes_and_exact_hour_boundary(self):
+        keys = ["button", "drag", "scroll"]
+        report = judge(host(KEY, *(event(k) for k in keys)), stretch(**OWNER, **dict.fromkeys(keys, [1] * 5)))
+        self.assertEqual(report["total_hours"], Fraction(41, 3600))
+        self.assertEqual(judge(host(KEY), table=charges(solve_plan=359_963))["total_hours"], 100)
+        self.assertEqual(judge(host(KEY), table=charges(solve_plan=359_963))["verdict"], "within 100 hours")
+        self.assertEqual(judge(host(KEY), table=charges(solve_plan=359_964))["verdict"], "above")
 
-    def test_j19_drag_is_checked_per_individual_episode(self):
-        charges = priced(drag=5)
-        run = record(row("drag"))
-        short = repetitions("drag", 1)
-        individual = record(*short, row("drag", seconds=6))
-        report = judge(run, individual, charges)
-        self.assertEqual(report["verdict"], "not provable")
-        self.assertIn("drag: a stretch row exceeded its charge", report["reasons"])
-        self.assertEqual(report["stretch_longest_seconds"]["drag"], 6)
-        grouped = record(*short[:4], row("drag", 2, seconds=7))
-        with self.assertRaisesRegex(ValueError, "one unit per episode"):
-            judge(run, grouped, charges)
+    def test_bad_records_raise_and_do_not_repeat_private_data(self):
+        original = json.loads(host(KEY))
+        invalid = [host(), host(event("private payload")), host(dict(KEY, text="private payload")),
+                   host(KEY, event("edit", removed=-1, inserted=1)),
+                   host(KEY, event("preview", id=1), event("preview", id=1)),
+                   host(KEY, event("script_start", id=1, source_sha256=EFFECT)),
+                   host(KEY, event("job_start", id=1, ns=9), event("job_end", id=1, ns=8)),
+                   dump(dict(original, journal_sha256=EFFECT)),
+                   dump(dict(original, events=[dict(KEY, n=2)])),
+                   host(KEY).replace(b'"n":1', b'"n":1,"n":1')]
+        for raw in invalid:
+            with self.subTest(raw=raw), self.assertRaises(ValueError) as error:
+                judge(raw)
+            self.assertNotIn("private payload", str(error.exception))
+        for table in (charges(key=-1), charges(key=True), charges(key="private payload"),
+                      charges(extra=1), charges().replace(b'"edit":1', b'"edit":1e100000')):
+            with self.assertRaises(ValueError):
+                judge(host(KEY), table=table)
 
-    def test_j20_adjacent_thinking_rows_are_never_joined(self):
-        charges = priced(debugging=3)
-        run = record(row("debugging"), row("debugging"))
-        individual = record(row("debugging", seconds=3), row("debugging", seconds=3))
-        report = judge(run, individual, charges)
-        self.assertEqual(report["verdict"], "within 100 hours")
-        self.assertEqual(report["hours_by_class"]["debugging"], Fraction(6, 3600))
-        self.assertEqual(report["stretch_longest_seconds"]["debugging"], 3)
-        too_long = record(row("debugging", seconds=3), row("debugging", seconds=3),
-                          row("debugging", seconds=5))
-        self.assertEqual(judge(run, too_long, charges)["verdict"], "not provable")
-        for event in (row("debugging", 2), row("debugging", orbit="O02", branch="failed"),
-                      row("debugging", fragment=1), row("debugging", seconds=3)):
-            with self.subTest(event=event), self.assertRaises(ValueError):
-                judge(record(event), individual, charges)
-
-    def test_j21_complete_table_needs_the_approved_digest(self):
-        run = record(row("planning"))
-        stretch = record(row("planning", seconds=5))
-        report = judge(run, stretch)
-        self.assertEqual(report["verdict"], "not provable")
-        self.assertIn("planning: charge is unset", report["reasons"])
-        self.assertIsNone(report["owner_hours"])
-        filled = priced(planning=10)
-        with self.assertRaisesRegex(ValueError, "charges: SHA-256 mismatch"):
-            judge(run, stretch, filled, charges_sha256=digest(TABLE))
-        with self.assertRaisesRegex(ValueError, "charges: SHA-256 mismatch"):
-            judge(run, stretch, TABLE + b"\n", charges_sha256=digest(TABLE))
-        self.assertEqual(judge(run, stretch, filled)["owner_hours"], Fraction(10, 3600))
-        with self.assertRaisesRegex(ValueError, "wrong published charge"):
-            judge(run, stretch, priced(key_prose=1))
-
-    def test_j22_stretch_evidence_depends_only_on_used_classes(self):
-        charges = priced(drag=5)
-        short = record(*repetitions("point", 1, count=4), *repetitions("drag", 1))
-        for events in ([row("point")], [row("point"), row("drag")]):
-            report = judge(record(*events), short, charges)
-            self.assertEqual(report["verdict"], "not provable")
-            self.assertEqual(report["reasons"], ["point: stretch needs at least 5 rows"])
-        points_only = record(*repetitions("point", 1))
-        self.assertEqual(judge(record(row("point")), points_only, charges)["verdict"], "within 100 hours")
-        with_drag = judge(record(row("point"), row("drag")), points_only, charges)
-        self.assertEqual(with_drag["reasons"], ["drag: stretch needs at least 5 rows"])
-        self.assertEqual(with_drag["verdict"], "not provable")
-
-    def test_j23_fixed_charges_and_no_prediction(self):
-        charges = priced(planning=180_000)
-        stretch = record(row("planning", seconds=2), row("planning", seconds=9))
-        report = judge(record(row("planning"), row("planning")), stretch, charges)
-        self.assertEqual(report["verdict"], "within 100 hours")
-        self.assertEqual(report["total_hours"], 100)
-        self.assertEqual(report["owner_hours"], 100)
-        self.assertEqual(report["label"], "played by an agent, timed by a model of a person")
-        self.assertEqual(report["statement"], "This is a sum of charges with no predictive claim.")
-        above = judge(record(row("planning"), row("planning"), row("planning")), stretch, charges)
-        self.assertEqual(above["verdict"], "above")
-
-    def test_journal_actions_count_rows_and_host_previews_are_charged_once(self):
-        run = record(row("key_code", 4))
-        stretch = record(*repetitions("key_code", 1), *repetitions("press", 1),
-                         row(tm.PREVIEW, seconds=10))
-        charges = priced(press=2, complicated_preview_inspection=12)
-        with self.assertRaisesRegex(ValueError, "too few press or key rows"):
-            judge(run, stretch, charges, commits=1, script_starts=1)
-        for mentioned in (0, 3, 5):
-            with self.subTest(preview_rows=mentioned):
-                run = record(row("key_code", 4), row("press"), *[row(tm.PREVIEW) for _ in range(mentioned)])
-                report = judge(run, stretch, charges, commits=1, previews=3, script_starts=1)
-                self.assertEqual(report["verdict"], "within 100 hours")
-                self.assertEqual(report["hours_by_class"][tm.PREVIEW], Fraction(36, 3600))
-                self.assertEqual(report["owner_hours"], Fraction(38, 3600))
-                self.assertEqual(report["host_counts"], {"commits": 1, "previews": 3, "script_starts": 1})
-                self.assertEqual(report["input_digests"], {
-                    "run": digest(run), "stretch": digest(stretch), "charges": digest(charges),
-                    "host_counts": digest(b'{"commits":1,"previews":3,"script_starts":1}'),
-                })
-        unpriced_preview = judge(record(), stretch, previews=1)
-        self.assertEqual(unpriced_preview["verdict"], "not provable")
-        self.assertIn(f"{tm.PREVIEW}: charge is unset", unpriced_preview["reasons"])
-        missing_preview = judge(record(), record(), charges, previews=1)
-        self.assertIn(f"{tm.PREVIEW}: stretch needs at least 1 row", missing_preview["reasons"])
-
-    def test_fraction_charges_and_lexical_wait_boundary(self):
-        stretch = record(*repetitions("key_prose", 1.2), *repetitions("wait", 1))
-        typing = b'{"n":1,"class":"key_prose","units":299999}\n'
-        for seconds, verdict in ((b"1.2", "within 100 hours"), (b"1.200000000000000000001", "above")):
-            run = seal(typing + b'{"n":2,"class":"wait","units":1,"seconds":' + seconds + b"}\n", 2)
-            self.assertEqual(judge(run, stretch)["verdict"], verdict)
-        run = record(row("read_prose", 35), newline=b"\r\n")
-        stretch = record(*[row("read_prose", 35, seconds=12) for _ in range(5)], newline=b"\r\n")
-        self.assertEqual(judge(run, stretch)["hours_by_class"]["read_prose"], Fraction(12, 3600))
-        slow = b'{"n":1,"class":"key_prose","units":1,"seconds":1.200000000000000000001}\n'
-        stretch = seal(slow + b"".join(
-            dump({"n": n, **row("key_prose", seconds=1)}) + b"\n" for n in range(2, 6)
-        ), 5)
-        self.assertEqual(judge(record(row("key_prose")), stretch)["verdict"], "not provable")
-
-    def test_measured_waits_need_no_evidence_from_the_stretch(self):
-        report = judge(record(row("point"), row("wait", seconds=7200)), record(*repetitions("point", 1)))
-        self.assertEqual((report["verdict"], report["reasons"]), ("within 100 hours", []))
-        self.assertEqual(report["hours_by_class"]["wait"], 2)
-
-    def test_record_footer_sequences_counts_and_closed_types(self):
-        a = dump({"n": 1, **row("point")}) + b"\n"
-        b = dump({"n": 2, **row("point")}) + b"\n"
-        trials = [
-            (b"", "missing footer"),
-            (a, "wrong fields"),
-            (seal(a + b, 1), "wrong row count"),
-            (seal(a, True), "wrong row count"),
-            (seal(a + a, 2), "wrong sequence number"),
-            (seal(b + a, 2), "wrong sequence number"),
-            (seal(b, 1), "wrong sequence number"),
-            (seal(a + b, 2).replace(b'"n":2', b'"n":3'), "footer digest mismatch"),
-            (record(row("point", n=True)), "wrong sequence number"),
-            (record(row("point", True)), "positive integer units"),
-            (record(row("point", 1.0)), "positive integer units"),
-            (record(row("point", 0)), "positive integer units"),
-            (record(row("wait")), "wrong fields"),
-            (record(row("wait", seconds=True)), "nonnegative seconds"),
-            (record(row("wait", seconds=-1)), "nonnegative seconds"),
-            (record(row("wait", seconds="1")), "nonnegative seconds"),
-            (seal(b'{"n":1,"class":"wait","units":1,"seconds":NaN}\n', 1), "invalid JSON"),
-            (seal(b'{"n":1,"class":"wait","units":1,"seconds":1e99999999}\n', 1), "invalid JSON"),
-            (seal(b'{"n":1,"class":"point","units":1,"units":1}\n', 1), "invalid JSON"),
-            (seal(b'\xff\n', 1), "invalid JSON"),
-        ]
-        for malformed, error in trials:
-            with self.subTest(malformed=malformed), self.assertRaisesRegex(ValueError, error):
-                judge(malformed, record())
-        for counter in ("commits", "previews", "script_starts"):
-            for malformed in (True, -1, "1", []):
-                with self.subTest(counter=counter, malformed=malformed), self.assertRaisesRegex(ValueError, counter):
-                    judge(record(), record(), **{counter: malformed})
-        with self.assertRaisesRegex(ValueError, "stretch: footer digest mismatch"):
-            stretch = seal(a, 1).replace(b'"n":1', b'"n":2')
-            judge(record(row("point")), stretch)
-
-    def test_driver_digest_does_not_verify_original_classification(self):
-        stretch = record(*repetitions("key_code", 1))
-        actual = record(row("key_code", 300_001))
-        false_original_record = record(row("key_code", 1))
-        self.assertEqual(judge(actual, stretch)["verdict"], "above")
-        self.assertEqual(judge(false_original_record, stretch)["verdict"], "within 100 hours")
-
-
-class CliTest(unittest.TestCase):
-    def setUp(self):
-        self.root = ROOT / f"k2-test-{uuid4().hex}"
-        self.root.mkdir()
-        self.addCleanup(self.root.rmdir)
-        self.run = self.root / "run.jsonl"
-        self.stretch = self.root / "stretch.jsonl"
-        self.charges = self.root / "table.json"
-        self.output = self.root / "report.json"
-        for path in (self.run, self.stretch, self.charges, self.output):
-            self.addCleanup(path.unlink, missing_ok=True)
-        self.run.write_bytes(record(row("point")))
-        self.stretch.write_bytes(record(*repetitions("point", 1)))
-        self.charges.write_bytes(TABLE)
-
-    def argv(self, output=None):
-        return [
-            str(self.run), str(self.stretch), "--charges", str(self.charges),
-            "--run-sha256", digest(self.run.read_bytes()), "--charges-sha256", digest(TABLE),
-            "--commits", "0", "--previews", "0", "--script-starts", "0",
-            "-o", str(self.output if output is None else output),
-        ]
-
-    def invoke(self, output=None):
-        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
-            code = tm.main(self.argv(output))
-        return code, stdout.getvalue(), stderr.getvalue()
-
-    def test_j24_exclusive_report_creation_preserves_existing_files(self):
-        code, _, stderr = self.invoke()
-        self.assertEqual(code, 0, stderr)
-        report = json.loads(self.output.read_bytes())
-        self.assertEqual(report["hours_by_class"], {"point": "1/2400"})
-        paths = (self.run, self.stretch, self.charges, self.output)
-        original = [digest(path.read_bytes()) for path in paths]
-        subdirectory = self.root / "subdir"
-        subdirectory.mkdir()
-        self.addCleanup(subdirectory.rmdir)
-        for path in (*paths, subdirectory / ".." / self.run.name):
-            with self.subTest(path=path.name):
-                code, _, stderr = self.invoke(path)
-                self.assertEqual(code, 2)
-                self.assertIn("output already exists", stderr)
-                self.assertEqual([digest(path.read_bytes()) for path in paths], original)
-
-    def test_j25_containers_and_private_fields_exit_cleanly(self):
-        private = "sensitive-input-string"
-        trials = [row([private]), row({"name": private}), row("wait", seconds=[private])]
-        for field in ("panel", "function", "orbit", "branch", "key", "path", "title", "file_name"):
-            for value in ([private], {"value": private}):
-                trials.append(row("point", **{field: value}))
-        trials.append(row("excluded", reason={"value": private}))
-        for event in trials:
-            with self.subTest(event=event):
-                self.run.write_bytes(record(event))
-                code, stdout, stderr = self.invoke()
-                self.assertEqual(code, 2)
-                self.assertIn("run row 1:", stderr)
-                self.assertNotIn("Traceback", stderr)
-                self.assertNotIn(private, stderr + stdout)
-                self.assertFalse(self.output.exists())
-
-    def test_cli_requires_digests_and_writes_not_provable_to_a_new_path(self):
-        for flag in ("--run-sha256", "--charges-sha256"):
-            args = self.argv()
-            index = args.index(flag)
-            del args[index:index + 2]
-            with self.subTest(flag=flag), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as err:
-                tm.main(args)
-            self.assertEqual(err.exception.code, 2)
-        self.run.write_bytes(record(row("planning")))
-        code, _, stderr = self.invoke()
-        self.assertEqual(code, 1, stderr)
-        self.assertEqual(json.loads(self.output.read_bytes())["verdict"], "not provable")
+    def test_cli_uses_an_exclusive_output_and_rejects_private_fields(self):
+        paths = dict(host=host(KEY), replay=REPLAY, stretch=stretch(**OWNER), charges=charges())
+        argv = ["host", "replay", "stretch", "--charges", "charges", "--host-sha256", digest(paths["host"]),
+                "--replay-sha256", digest(REPLAY), "--approved-sha256",
+                tm.approval_digest(paths["charges"], paths["stretch"]), "-o", "output"]
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=lambda p: paths[str(p)]):
+            with patch.object(Path, "open", side_effect=FileExistsError) as output, redirect_stderr(StringIO()):
+                self.assertEqual(tm.main(argv), 2)
+                output.assert_called_once_with("x", encoding="utf-8")
+            class Report(StringIO):
+                def __exit__(self, *args):
+                    return False
+            report = Report()
+            with patch.object(Path, "open", return_value=report), redirect_stdout(StringIO()):
+                self.assertEqual(tm.main(argv), 0)
+            self.assertEqual(json.loads(report.getvalue())["verdict"], "within 100 hours")
+            paths["host"] = host(dict(KEY, text="private payload"))
+            argv[6] = digest(paths["host"])
+            with patch.object(Path, "open") as output, redirect_stderr(StringIO()) as err:
+                self.assertEqual(tm.main(argv), 2)
+                output.assert_not_called()
+                self.assertNotIn("private payload", err.getvalue())
 
 
 if __name__ == "__main__":

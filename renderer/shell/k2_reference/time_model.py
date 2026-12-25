@@ -1,4 +1,4 @@
-"""K2's fixed-charge time judge. The owner and driver supply the trusted digests."""
+"""Price complete host evidence with the owner's preapproved charges and stretch."""
 
 import argparse
 from collections import Counter
@@ -6,191 +6,130 @@ from fractions import Fraction
 from hashlib import sha256
 import json
 from pathlib import Path
-import re
 import sys
 
+from share import FORKED, SCRIPT, digest, fields_of, integer, is_digest, load, numbered, require, share
+
 LABEL = "played by an agent, timed by a model of a person"
-THRESHOLD_HOURS = 100
 CHARGES_PATH = Path(__file__).with_name("time_charges.json")
-PREVIEW = "complicated_preview_inspection"
-ACTION_CLASSES = {"key_prose", "key_code", "press"}
-THINKING = {
-    "planning", "original_script_design", "debugging", "new_orbit_adaptation",
-    "buffer_end_reasoning", "geometric_comparison", PREVIEW,
-}
-PUBLISHED = {
-    "key_prose": Fraction("1.20"), "key_code": Fraction("1.20"), "point": Fraction("1.50"),
-    "device_change": Fraction("0.40"), "routine_prep": Fraction(2), "read_prose": Fraction(12, 35),
-}
-OWNER = THINKING | {"press", "drag", "scroll"}
-UNITS = {name: "episode" for name in OWNER | PUBLISHED.keys()}
-UNITS.update(key_prose="character", key_code="character", read_prose="word")
+INPUTS = ("key", "button", "drag", "scroll")
+THINKING = ("solve_plan", "orbit_plan", "decision", "script_check", "script_design", "diagnosis")
+CLASSES = (*INPUTS, "edit", "preview", *THINKING)
+EVENTS = {**dict.fromkeys(INPUTS, ""), "edit": " inserted removed", "preview": " id",
+          "job_start": " id ns", "job_end": " id ns", "script_start": " id source_sha256"}
 
 
-def _require(condition, message):
-    if not condition:
-        raise ValueError(message)
+def approval_digest(charges, stretch):
+    return digest(sha256(charges).digest() + sha256(stretch).digest())
 
 
-def _digest(raw):
-    return sha256(raw).hexdigest()
-
-
-def _decimal(token):
-    exponent = token.lower().partition("e")[2]
-    _require(not exponent or abs(int(exponent)) <= 4300, "decimal exponent out of range")
-    return Fraction(token)
-
-
-def _object(pairs):
-    result = dict(pairs)
-    _require(len(result) == len(pairs), "duplicate JSON field")
-    return result
-
-
-def _load(raw, where):
-    try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
-                          parse_float=_decimal, parse_constant=Fraction)
-    except (ValueError, RecursionError) as exc:
-        raise ValueError(f"{where}: invalid JSON number, encoding, or object") from exc
-
-
-def _fields(obj, fields, where):
-    _require(type(obj) is dict and obj.keys() == fields, f"{where}: wrong fields")
-
-
-def _seconds(value, where):
-    _require(type(value) in (int, Fraction) and value >= 0, f"{where}: expected nonnegative seconds")
+def seconds(value):
+    require(type(value) in (int, Fraction) and value >= 0, "invalid seconds")
     return Fraction(value)
 
 
-def _charges(raw):
-    table = _load(raw, "charges")
-    _fields(table, UNITS.keys(), "charges")
-    charges = {}
-    for name, entry in table.items():
-        _fields(entry, {"unit", "seconds", "source"}, name)
-        _require(entry["unit"] == UNITS[name], f"{name}: wrong unit")
-        source, value = entry["source"], entry["seconds"]
-        _require(type(source) is str and source.strip(), f"{name}: missing source")
-        if type(value) is str and re.fullmatch(r"[0-9]+/[1-9][0-9]*", value):
-            value = Fraction(value)
-        charge = None if value is None else _seconds(value, name)
-        if name in PUBLISHED:
-            _require(charge == PUBLISHED[name], f"{name}: wrong published charge")
-        elif charge is not None:
-            _require(charge > 0, f"{name}: expected a positive charge")
-        charges[name] = charge
-    return charges
+def host_counts(raw, host_sha256, result):
+    require(digest(raw) == host_sha256, "host: SHA-256 mismatch")
+    host = load(raw, "version journal_sha256 events", "host")
+    integer(host["version"], 1, 1)
+    require(host["journal_sha256"] == result["journal_sha256"], "host and replay journal mismatch")
+    counts = Counter(solve_plan=1, orbit_plan=35, decision=result["commit_count"], diagnosis=result["diagnoses"])
+    jobs, sources, previews, seen = {}, set(), set(), set()
+    clock = wait = 0
+    for _, event in numbered(host["events"]):
+        kind = event.get("kind")
+        require(type(kind) is str and kind in EVENTS, "unknown host event")
+        fields_of(event, "n kind" + EVENTS[kind])
+        if kind in INPUTS:
+            counts[kind] += 1
+        elif kind == "edit":
+            counts["edit"] += integer(integer(event["inserted"]) + integer(event["removed"]), 1)
+        elif kind == "preview":
+            ident = integer(event["id"], 1)
+            require(ident not in previews, "duplicate preview")
+            previews.add(ident)
+        else:
+            ident = integer(event["id"], 1)
+            require((ident, kind) not in seen, "duplicate job event")
+            seen.add((ident, kind))
+            if kind == "script_start":
+                source = event["source_sha256"]
+                require(ident in jobs and is_digest(source), "script start has no live job or exact text digest")
+                sources.add(source)
+                counts["script_check"] += 1
+            else:
+                clock = integer(event["ns"], clock)
+                if kind == "job_start":
+                    jobs[ident] = clock
+                else:
+                    require(ident in jobs, "job end has no start")
+                    wait += clock - jobs.pop(ident)
+    require(not jobs, "job start has no end")
+    counts.update(preview=len(previews), script_design=len(sources))
+    scripted = sum(result["commits_by_origin"].get(k, 0) for k in (SCRIPT, FORKED))
+    require(len(previews) >= scripted and (not scripted or sources), "host is missing script or preview evidence")
+    require(sum(counts[k] for k in INPUTS) >= counts["decision"] + counts["script_check"], "host is missing inputs")
+    return +counts, Fraction(wait, 10**9)
 
 
-def _record(raw, role):
-    lines = raw.splitlines(keepends=True)
-    _require(lines, f"{role}: missing footer")
-    body, footer = lines[:-1], _load(lines[-1], f"{role} footer")
-    _fields(footer, {"rows", "sha256"}, f"{role} footer")
-    _require(type(footer["rows"]) is int and footer["rows"] == len(body), f"{role}: wrong row count")
-    _require(footer["sha256"] == _digest(b"".join(body)), f"{role}: footer digest mismatch")
-    for n, line in enumerate(body, 1):
-        where = f"{role} row {n}"
-        row = _load(line, where)
-        _require(type(row) is dict, f"{where}: expected an object")
-        name = row.get("class")
-        _require(type(name) is str and (name in UNITS or name == "wait"), f"{where}: unknown class")
-        measured = role == "stretch" or name == "wait"
-        fields = {"n", "class", "units"}
-        _fields(row, fields | {"seconds"} if measured else fields, where)
-        _require(type(row["n"]) is int and row["n"] == n, f"{where}: wrong sequence number")
-        units = row["units"]
-        _require(type(units) is int and units > 0, f"{where}: expected positive integer units")
-        if name == "wait" or UNITS[name] == "episode":
-            _require(units == 1, f"{where}: expected one unit per episode")
-        yield name, units, _seconds(row["seconds"], where) if measured else None
-
-
-def judge(run, stretch, charges, *, run_sha256, charges_sha256, commits, previews, script_starts):
-    """Score sealed bytes against the counts obtained independently from the host."""
-    host = {"commits": commits, "previews": previews, "script_starts": script_starts}
-    for name, count in host.items():
-        _require(type(count) is int and count >= 0, f"{name}: expected a nonnegative integer")
-    digests = {
-        "run": _digest(run), "stretch": _digest(stretch), "charges": _digest(charges),
-        "host_counts": _digest(json.dumps(host, sort_keys=True, separators=(",", ":")).encode("ascii")),
-    }
-    for role, approved in (("charges", charges_sha256), ("run", run_sha256)):
-        _require(type(approved) is str and digests[role] == approved.lower(), f"{role}: SHA-256 mismatch")
-    charges = _charges(charges)
-    totals, actions = {}, 0
-    for name, units, seconds in _record(run, "run"):
-        actions += name in ACTION_CLASSES
-        if name == PREVIEW:
-            continue
-        charge = seconds if name == "wait" else charges[name]
-        totals[name] = None if charge is None else totals.get(name, 0) + charge * units
-    _require(actions >= commits + script_starts, "run: too few press or key rows for commits and script starts")
-    if previews:
-        charge = charges[PREVIEW]
-        totals[PREVIEW] = None if charge is None else charge * previews
-
-    counts, longest, over = Counter(), {}, set()
-    for name, units, seconds in _record(stretch, "stretch"):
-        counts[name] += 1
-        longest[name] = max(longest.get(name, 0), seconds)
-        charge = seconds if name == "wait" else charges[name]
-        if charge is not None and seconds > charge * units:
-            over.add(name)
-
-    reasons = []
-    for name, total in sorted(totals.items()):
-        if total is None:
-            reasons.append(f"{name}: charge is unset")
-        minimum = 0 if name == "wait" else 1 if name in THINKING else 5
-        if counts[name] < minimum:
-            reasons.append(f"{name}: stretch needs at least {minimum} " + ("row" if minimum == 1 else "rows"))
-        if name in over:
-            reasons.append(f"{name}: a stretch row exceeded its charge")
-    hours = {name: None if total is None else total / 3600 for name, total in sorted(totals.items())}
-    owner = [value for name, value in hours.items() if name in OWNER]
-    owner_hours = None if None in owner else sum(owner, Fraction())
-    total_hours = None if None in hours.values() else sum(hours.values(), Fraction())
-    verdict = "not provable"
-    if not reasons:
-        verdict = "within 100 hours" if total_hours <= THRESHOLD_HOURS else "above"
-    return {
-        "label": LABEL, "verdict": verdict, "threshold_hours": THRESHOLD_HOURS, "reasons": reasons,
-        "statement": "This is a sum of charges with no predictive claim.",
-        "hours_by_class": hours, "owner_hours": owner_hours, "total_hours": total_hours,
-        "input_digests": digests, "host_counts": host, "stretch_longest_seconds": longest,
-    }
+def judge(host, replay, stretch, charges, *, host_sha256, replay_sha256, approved_sha256):
+    require(approval_digest(charges, stretch) == approved_sha256, "owner approval: SHA-256 mismatch")
+    rates = load(charges, " ".join(CLASSES), "charges")
+    for key, rate in rates.items():
+        if rate is not None:
+            rates[key] = seconds(rate)
+            require(rates[key] > 0, "nonpositive charge")
+    result = share(replay, replay_sha256=replay_sha256)
+    counts, wait = host_counts(host, host_sha256, result)
+    samples, over = Counter(), set()
+    evidence = load(stretch, "version rows", "stretch")
+    integer(evidence["version"], 1, 1)
+    for _, row in numbered(evidence["rows"]):
+        fields_of(row, "n kind units seconds")
+        key = row["kind"]
+        require(key in CLASSES, "unknown stretch class")
+        units = integer(row["units"], 1, 2**63 - 1 if key == "edit" else 1)
+        measured = seconds(row["seconds"])
+        samples[key] += 1
+        if rates[key] is not None and measured > units * rates[key]:
+            over.add(key)
+    reasons = [] if result["solved"] else ["exact solve missing"]
+    billed = {"wait": wait}
+    for key, count in sorted(counts.items()):
+        rate = rates[key]
+        billed[key] = None if rate is None else rate * count
+        if rate is None:
+            reasons.append(f"{key}: charge is unset")
+        if samples[key] < (1 if key in THINKING else 5):
+            reasons.append(f"{key}: insufficient stretch rows")
+        if key in over:
+            reasons.append(f"{key}: a stretch row exceeded its charge")
+    total = None if None in billed.values() else sum(billed.values()) / 3600
+    verdict = "not provable" if reasons else "within 100 hours" if total <= 100 else "above"
+    return {"label": LABEL, "verdict": verdict, "reasons": reasons, "total_hours": total,
+            "hours_by_class": {k: None if v is None else v / 3600 for k, v in billed.items()},
+            "host_counts": dict(counts), "stretch_rows": dict(samples), "share": result,
+            "input_digests": {"host": host_sha256, "replay": replay_sha256, "approval": approved_sha256}}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", type=Path)
-    parser.add_argument("stretch", type=Path)
+    for name in ("host", "replay", "stretch"):
+        parser.add_argument(name, type=Path)
     parser.add_argument("--charges", type=Path, default=CHARGES_PATH)
-    for flag in ("--run-sha256", "--charges-sha256"):
-        parser.add_argument(flag, required=True)
-    for flag in ("--commits", "--previews", "--script-starts"):
-        parser.add_argument(flag, type=int, required=True)
+    for name in ("host-sha256", "replay-sha256", "approved-sha256"):
+        parser.add_argument("--" + name, required=True)
     parser.add_argument("-o", "--output", type=Path, required=True)
-    args = parser.parse_args(argv)
+    args = vars(parser.parse_args(argv))
+    output = args.pop("output")
     try:
-        report = judge(args.run.read_bytes(), args.stretch.read_bytes(), args.charges.read_bytes(),
-                       run_sha256=args.run_sha256, charges_sha256=args.charges_sha256,
-                       commits=args.commits, previews=args.previews, script_starts=args.script_starts)
-        encoded = json.dumps(report, default=str, indent=2, sort_keys=True) + "\n"
-        with args.output.open("x", encoding="utf-8", newline="\n") as output:
-            output.write(encoded)
-    except FileExistsError:
-        print("error: output already exists", file=sys.stderr)
-        return 2
-    except OSError as exc:
-        print(f"error: file access failed ({exc.strerror})", file=sys.stderr)
-        return 2
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        report = judge(**{key: value.read_bytes() if isinstance(value, Path) else value for key, value in args.items()})
+        encoded = json.dumps(report, default=str, indent=2, sort_keys=True)
+        with output.open("x", encoding="utf-8") as stream:
+            stream.write(encoded + "\n")
+    except (OSError, ValueError) as exc:
+        print("error: file read or exclusive report write failed" if isinstance(exc, OSError) else f"error: {exc}",
+              file=sys.stderr)
         return 2
     print(f"{LABEL}\nVerdict: {report['verdict']}")
     return 0 if report["verdict"] == "within 100 hours" else 1
