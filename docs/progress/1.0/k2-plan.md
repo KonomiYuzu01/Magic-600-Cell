@@ -46,6 +46,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.md)). Icons, layout, look and wording wait for the picks.
 - What the owner picks goes into the program in step 5, after run 1 and together with the art round and the suggestions that the run gives;
   it is not part of wiring round 1 (owner, later the same day). Wiring round 1 therefore keeps the look that the program has now.
+- A small part of the wiring follows the picks and comes before run 1 (owner, the same evening): it prepares for the new tools and programs
+  that later steps use, and it lets the solver agent run properly. The integrator reads the first as the command rows, data and slots that the
+  picked controls need, without their look, and the second as the driver, its tools, the fixture generator, the level cards and the
+  checker's private route.
 - The round holds two to three times the content of ADR-D01's A1 to A4: [scope](k2-planning-scope.md).
 - The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
   core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.

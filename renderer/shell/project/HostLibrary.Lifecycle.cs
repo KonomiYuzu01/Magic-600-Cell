@@ -10,5 +10,7 @@ public sealed unsafe partial class HostLibrary
 {
     private static readonly IReadOnlyList<string> LifecycleExports = new string[]
     {
+        "m6h_lifecycle",
+        "m6h_session_inventory",
     };
 }
