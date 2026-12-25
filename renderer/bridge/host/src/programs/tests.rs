@@ -181,7 +181,7 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
         ("text", text(SOURCE)),
     ]);
     bench.lock().document.tell(Some(&sha256_hex(SOURCE.as_bytes())), Author::Own, Vec::new());
-    turns.programs.install(&bundle, runtime).expect("the program is installed");
+    turns.programs.install(&bundle, runtime, None).expect("the program is installed");
     (turns, bench)
 }
 
@@ -261,15 +261,21 @@ fn a_fenced_run_is_reported_once_and_its_replacement_runs() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// The blocks of the session's word commits in order, and the summary that its journal and the blocks it keeps give.
-fn origins(turns: &mut Turns) -> (Vec<Option<String>>, Vec<u8>) {
+/// The blocks of the session's word commits in order, the summary that its journal and the blocks it keeps give, and what
+/// the solver's history says of where each turn came from.
+fn origins(turns: &mut Turns) -> (Vec<Option<String>>, Vec<u8>, Vec<Json>) {
     let layer = turns.layer().unwrap();
     let history = layer.store().history_reader().history().expect("the journal reads");
     let (genesis, rows) = (&history.genesis, journal_rows(&history.transactions));
     let admitted = ["forked_built_in", "own"].map(str::to_owned).into();
     let summary = summary_under(&genesis.session, genesis.epoch, &rows, &[], "policy", &admitted, layer.blocks());
     let commits = history.transactions.iter().filter(|action| action.commits_word());
-    (commits.map(|action| action.block.clone()).collect(), summary)
+    let request = [("history", text("moves")), ("limit", Json::Int(200)), ("before", Json::Null), ("at", Json::Null)];
+    let page = layer.history_page(&json::object(request)).expect("the history's page");
+    let entries = page.get("entries").and_then(Json::as_array).expect("the entries");
+    let mut told: Vec<_> = entries.iter().map(|entry| entry.get("origin").cloned().unwrap_or(Json::Null)).collect();
+    told.reverse();
+    (commits.map(|action| action.block.clone()).collect(), summary, told)
 }
 
 /// The programs keep a run's blocks in the reader that the session's layer asks, in a created session as in one that is
@@ -300,6 +306,7 @@ fn a_session_admits_a_word_by_the_blocks_that_its_run_kept() {
             profile: layer.profile(),
             letters: vec![1, 3],
             block: whole.to_owned(),
+            document: Some("mine.6cs".to_owned()),
         };
         turns.finish_run(job.job, Json::Null, word).expect("the run's end").preview
     };
@@ -329,6 +336,9 @@ fn a_session_admits_a_word_by_the_blocks_that_its_run_kept() {
         words.push(Some(whole));
         let written = origins(&mut turns);
         assert_eq!(written.0, words);
+        let source = text(hex(&sha256(SOURCE.as_bytes())));
+        let script = [("kind", text("script")), ("document", text("mine.6cs")), ("source", source)];
+        assert_eq!(written.2, vec![json::object(script); words.len()], "the note names the script and its source");
         drop(turns);
         turns = begun(session(&folder, |opening| Turns::resume(opening).expect("the reopened session"))).0;
         assert_eq!(origins(&mut turns), written);
@@ -410,8 +420,14 @@ fn program_initial_start_requires_checked_runtime() {
 fn program_restart_requires_checked_runtime() {
     let (mut turns, bench, runtime, build) = open_packaged("restart");
     let first = invoke(&mut turns).0;
-    // Windows keeps the binary of a running child from being written.
-    until(&mut turns, "the first child", |_| std::fs::OpenOptions::new().append(true).open(&runtime).is_err());
+    // Windows keeps the binary of a running child from being written. It lets one be opened for appending, except in the
+    // moment of the start. The start in turn fails while somebody has the binary open for writing, so this looks seldom.
+    until(&mut turns, "the first child", |turns| {
+        thread::sleep(Duration::from_millis(100));
+        let run = turns.programs.run.as_ref();
+        assert!(run.is_none_or(|run| run.status == "running"), "the first run ended: {:?}", run.map(|run| &run.error));
+        std::fs::OpenOptions::new().write(true).open(&runtime).is_err()
+    });
     cancel(&mut turns, first);
     until(&mut turns, "the cancelled run", |turns| turns.programs.flight.is_none());
     assert_eq!(turns.programs.run.as_ref().map(|run| run.status), Some("cancelled"));

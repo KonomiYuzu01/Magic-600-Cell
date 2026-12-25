@@ -9,8 +9,9 @@
 //!   started a job gets its receipt when the job ends. The handle keeps the newest [`RECEIPTS`].
 //! - **The jobs** ([`m6h_jobs`]): each has one owner and one id. A completed job's typed result stays readable by its
 //!   command, request and digest ([`m6h_job_result`]), `stale` once the session's state is not the one it was made for,
-//!   and in every other session and epoch.
-//!   A cancelled or failed job writes no result, so an earlier one stays.
+//!   and in every other session and epoch; a preview's also once the protection or a record it read changed.
+//!   A cancelled or failed job writes no result, so an earlier one stays; only a menu word that a blocked cap refuses
+//!   writes its reason (`preview_refused`).
 //! - **The checker's record** ([`m6h_record`]) is off by default. While it is on, each receipt also makes one line for
 //!   the shell's event log once a confirmed frame shows it: no message, no argument, no path.
 //!
@@ -45,10 +46,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use c600_command::{CancelReason, Error as LayerError, HistoryPosition, Position, Receipt, Revision, Status};
+use c600_command::{
+    CancelReason, Error as LayerError, HistoryPosition, Position, Receipt, ResolvedDraft, Revision, Status,
+};
 use c600_kernel::json::{self, Value};
 
-use crate::turns::{letters, twists, Head};
+use crate::turns::{letters, twists, Head, Turns};
 use crate::{hex_bytes, utf8, with_host, Failure, M6hFrame, M6hPresented, ShellHost, VIEW};
 use crate::{M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_VIEW_KIND_RUN, M6H_VIEW_STATUS_PUBLISHED};
 
@@ -172,13 +175,25 @@ pub struct KeyInput {
 /// A completed job's typed result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed {
-    /// `program_value`, `preview`, `comparison`, `repair_list` or `document`; `view` for a view job's.
+    /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
+    /// job's.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,
     pub value: Value,
-    /// The mechanical digest of the state it was made for.
-    pub state: String,
+    /// The revision it was made for.
+    pub made: Revision,
+    /// The records a preview's draft read.
+    pub reads: Option<ResolvedDraft>,
+    /// What a preview's word moves (`Preview::effect_json`).
+    pub effect: Option<Value>,
+}
+
+impl Typed {
+    /// A result that names no effect and reads no record.
+    pub fn of(kind: &'static str, digest: String, value: Value, made: Revision) -> Typed {
+        Typed { kind, digest, value, made, reads: None, effect: None }
+    }
 }
 
 /// One command's outcome, as the session's reconciliation found it. See the module's documentation.
@@ -367,6 +382,7 @@ fn history_json(before: Option<&Position>, after: &Position) -> Value {
 
 /// A receipt the handle keeps: the step, and what the display did for it.
 pub(crate) struct Entry {
+    opening: String,
     sequence: u64,
     step: Step,
     /// The first engine revision whose frames show the state after the command.
@@ -390,6 +406,7 @@ impl Entry {
         json::object([
             ("version", Value::Int(RESULTS_VERSION)),
             ("sequence", number(self.sequence)),
+            ("opening", text(Some(&self.opening))),
             ("source", text(Some(step.source.name()))),
             ("ticket", count(step.input.as_ref().and_then(|input| input.ticket))),
             ("command", text(step.command.as_deref())),
@@ -476,6 +493,15 @@ pub struct JobRow {
 }
 
 impl JobRow {
+    /// The row with the solve's opening that the job runs in; a research job runs in none.
+    fn stamped(&self, opening: &str) -> Value {
+        let mut row = self.json();
+        if let Value::Object(fields) = &mut row {
+            fields.insert("opening".to_owned(), text((self.owner != M6H_JOB_RESEARCH).then_some(opening)));
+        }
+        row
+    }
+
     fn json(&self) -> Value {
         json::object([
             ("owner", text(Some(OWNERS[self.owner as usize]))),
@@ -491,6 +517,8 @@ impl JobRow {
 /// A finished job's typed result, as [`m6h_job_result`] answers it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
+    /// The solve's opening that it was made in; empty for a research job's, which no solve has.
+    pub opening: String,
     pub owner: u32,
     pub job: u64,
     pub command: String,
@@ -498,22 +526,51 @@ pub struct ResultRow {
     pub row: Option<String>,
     pub kind: &'static str,
     pub digest: String,
-    /// The mechanical digest of the state it was made for.
+    /// A research completion has a revision as well as its data digest.
+    pub revision: Option<c600_command::Revision>,
+    /// The mechanical state digest or the research data digest.
     pub state: String,
-    /// The session and the epoch it was made in; `None` for a view job's of a session that ended.
-    pub made: Option<(String, u64)>,
+    /// The revision it was made for, of a session's job; of a view job's only the session and the epoch count, and it is
+    /// `None` when its session ended.
+    pub made: Option<Revision>,
+    /// The records a preview's draft read, and what its word moves; see [`Typed`].
+    pub reads: Option<ResolvedDraft>,
+    pub effect: Option<Value>,
     /// The value; `None` once the handle dropped it ([`VALUES`]), or for a view job's, which has only its digest.
     pub value: Option<Value>,
 }
 
+/// What is open now: the solve's opening and the solve, and the research session's data digest and revision.
+struct Now<'a> {
+    opening: &'a str,
+    solve: Option<&'a Turns>,
+    data: Option<String>,
+    research: Option<&'a Revision>,
+}
+
 impl ResultRow {
-    /// The row at the open session's revision `now`.
-    fn json(&self, now: Option<&Revision>, value: bool) -> Value {
-        let (session, epoch) = self.made.clone().unzip();
-        let current = now.is_some_and(|now| {
-            now.digest == self.state && Some(&now.session) == session.as_ref() && Some(now.epoch) == epoch
-        });
+    /// Whether the result speaks of what is open `now`. A solve's does while its opening, its session and its state are
+    /// open, a preview's only under the same protection and records. A research job's belongs to no opening of a solve and
+    /// is judged against the research session's data.
+    fn current(&self, now: &Now<'_>) -> bool {
+        if self.owner == M6H_JOB_RESEARCH {
+            return now.data.as_deref() == Some(&self.state) && self.revision.as_ref() == now.research;
+        }
+        let (Some(turns), Some(made)) = (now.solve, &self.made) else { return false };
+        let at = &turns.position().revision;
+        now.opening == self.opening
+            && at.digest == self.state
+            && (&at.session, at.epoch) == (&made.session, made.epoch)
+            && (!self.kind.starts_with("preview") || at.protection == made.protection)
+            && self.reads.as_ref().is_none_or(|reads| turns.reads_current(reads))
+    }
+
+    /// The row beside what is open `now`.
+    fn json(&self, now: &Now<'_>, value: bool) -> Value {
+        let research = self.owner == M6H_JOB_RESEARCH;
+        let made = self.made.as_ref();
         let mut row = json::object([
+            ("opening", text((!research).then_some(self.opening.as_str()))),
             ("owner", text(Some(OWNERS[self.owner as usize]))),
             ("job", number(self.job)),
             ("command", text(Some(&self.command))),
@@ -522,13 +579,14 @@ impl ResultRow {
             ("type", text(Some(self.kind))),
             ("digest", text(Some(&self.digest))),
             ("state_digest", text(Some(&self.state))),
-            ("session", text(session.as_deref())),
-            ("epoch", epoch.map_or(Value::Null, number)),
-            ("stale", Value::Bool(!current)),
+            ("session", text(made.map(|made| made.session.as_str()))),
+            ("epoch", made.map_or(Value::Null, |made| number(made.epoch))),
+            ("stale", Value::Bool(!self.current(now))),
             ("dropped", Value::Bool(self.value.is_none())),
         ]);
         if let (Value::Object(fields), true) = (&mut row, value) {
             fields.insert("value".to_owned(), self.value.clone().unwrap_or(Value::Null));
+            fields.insert("effect".to_owned(), self.effect.clone().unwrap_or(Value::Null));
         }
         row
     }
@@ -545,6 +603,7 @@ impl ResultRow {
 /// A handle's receipts, typed results and checker's record.
 #[derive(Default)]
 pub(crate) struct Results {
+    pub(super) view_openings: std::collections::BTreeMap<u64, String>,
     latest: u64,
     entries: VecDeque<Entry>,
     /// The typed results, oldest first.
@@ -568,7 +627,7 @@ impl Results {
         }
         if self.kept.len() > VALUES {
             let old = self.kept.len() - VALUES;
-            self.kept[old - 1].value = None;
+            (self.kept[old - 1].value, self.kept[old - 1].effect) = (None, None);
         }
     }
 
@@ -666,6 +725,7 @@ impl ShellHost {
     pub(crate) fn receive(&mut self, step: Step, engine_revision: u64) {
         if let (Some(typed), Some(job)) = (&step.result, step.job) {
             self.results.keep(ResultRow {
+                opening: self.opening.clone(),
                 owner: M6H_JOB_SESSION,
                 job,
                 command: step.command.clone().unwrap_or_default(),
@@ -673,8 +733,11 @@ impl ShellHost {
                 row: step.row.clone(),
                 kind: typed.kind,
                 digest: typed.digest.clone(),
-                state: typed.state.clone(),
-                made: Some((step.after.revision.session.clone(), step.after.revision.epoch)),
+                revision: None,
+                state: typed.made.digest.clone(),
+                made: Some(typed.made.clone()),
+                reads: typed.reads.clone(),
+                effect: typed.effect.clone(),
                 value: Some(typed.value.clone()),
             });
         }
@@ -686,7 +749,14 @@ impl ShellHost {
         if self.results.record && step.row.is_some() {
             self.results.waiting.push_back(sequence);
         }
-        self.results.entries.push_back(Entry { sequence, step, engine_revision, after_frame, adopted });
+        self.results.entries.push_back(Entry {
+            opening: self.opening.clone(),
+            sequence,
+            step,
+            engine_revision,
+            after_frame,
+            adopted,
+        });
         if self.results.entries.len() > RECEIPTS {
             if self.results.waiting.front() == self.results.entries.front().map(|entry| &entry.sequence) {
                 self.write_unshown();
@@ -745,17 +815,20 @@ impl ShellHost {
             .records
             .iter()
             .filter(|(_, record)| record.kind == M6H_VIEW_KIND_RUN && record.status == M6H_VIEW_STATUS_PUBLISHED);
-        let now = self.revision_now().map(|now| (now.session.clone(), now.epoch));
         rows.extend(views.map(|(&ticket, record)| ResultRow {
+            opening: self.results.view_openings.get(&ticket).cloned().unwrap_or_else(|| self.opening.clone()),
             owner: M6H_JOB_VIEW,
             job: ticket,
             command: view_command(ticket),
             request: hex_bytes(&record.digest),
             row: None,
             kind: "view",
+            revision: None,
             digest: record.value.map(|digest| hex_bytes(&digest)).unwrap_or_default(),
             state: self.digests.get(&record.revision).cloned().unwrap_or_default(),
-            made: now.clone().filter(|_| record.revision >= self.start),
+            made: self.revision_now().filter(|_| record.revision >= self.start).cloned(),
+            reads: None,
+            effect: None,
             value: None,
         }));
         if let Some(research) = Refusal::optional(crate::research::results(&self.research)).map_err(refused)? {
@@ -764,20 +837,33 @@ impl ShellHost {
         Ok(rows)
     }
 
-    /// The open session's revision, which results are judged against.
+    /// The solve and the research session's data and revision, which results are judged against.
+    fn now(&self) -> Now<'_> {
+        Now {
+            opening: &self.opening,
+            solve: self.turns.as_ref(),
+            data: crate::research::current(&self.research),
+            research: crate::research::revision(&self.research),
+        }
+    }
+
+    /// The open solve's revision.
     fn revision_now(&self) -> Option<&Revision> {
         self.turns.as_ref().map(|turns| &turns.position().revision)
     }
-
     fn cancel(&mut self, owner: u32, job: u64) -> Result<(bool, Option<Refusal>), Failure> {
         let live = |jobs: Vec<JobRow>| jobs.iter().any(|row| (row.owner, row.job) == (owner, job));
+        if owner == M6H_JOB_RESEARCH {
+            return Ok(match crate::research::cancel(&mut self.research, job) {
+                Ok(()) => (true, None),
+                Err(why) => (false, Some(why)),
+            });
+        }
         if !live(self.jobs()?) {
             let name = OWNERS
                 .get(owner as usize)
                 .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("{owner} is not a job owner of this interface")))?;
-            let absent = (owner == M6H_JOB_RESEARCH).then(|| crate::research::jobs(&self.research).err()).flatten();
-            let not_live = || Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live"));
-            return Ok((false, Some(absent.unwrap_or_else(not_live))));
+            return Ok((false, Some(Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live")))));
         }
         match owner {
             M6H_JOB_SESSION => {
@@ -793,11 +879,7 @@ impl ShellHost {
                 self.host.cancel(c600_display::plan::CommandId(job));
                 self.settle_views();
             }
-            _ => {
-                if let Err(refusal) = crate::research::cancel(&mut self.research, job) {
-                    return Ok((false, Some(refusal)));
-                }
-            }
+            _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))
     }
@@ -862,12 +944,13 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            crate::research::pump(&mut shell.research).map_err(refused)?;
             let jobs = shell.jobs()?;
             let results = shell.finished()?;
-            let results = results.iter().map(|row| row.json(shell.revision_now(), false)).collect();
+            let results = results.iter().map(|row| row.json(&shell.now(), false)).collect();
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
-                ("jobs", Value::Array(jobs.iter().map(JobRow::json).collect())),
+                ("jobs", Value::Array(jobs.iter().map(|row| row.stamped(&shell.opening)).collect())),
                 ("results", Value::Array(results)),
             ])
             .canonical();
@@ -877,9 +960,11 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
 }
 
 /// The newest typed result of the command `command`, with the request `request` and the digest `digest` when they are
-/// not empty (all UTF-8 with their lengths): [`crate::m6h_answer`] gives [`m6h_jobs`]'s result object with `version` and
-/// `value`, or `null` when the handle has none. `stale` is true once the session's state is not the one the result was
-/// made for, and in every other session and epoch; `dropped` when only its digest is left.
+/// not empty (all UTF-8 with their lengths): [`crate::m6h_answer`] gives [`m6h_jobs`]'s result object with `version`,
+/// `value` and `effect`, or `null` when the handle has none. `effect` is what a preview's word moves
+/// (`c600_command::Preview::effect_json`), and null for every other result. `stale` is true once the session's state is
+/// not the one the result was made for, and in every other session and epoch, and for a preview also once the protection
+/// or a record it read changed; `dropped` when only its digest is left.
 ///
 /// # Safety
 ///
@@ -906,11 +991,12 @@ pub unsafe extern "C" fn m6h_job_result(
             let request = text(request, request_len, "request digest")?;
             let digest = text(digest, digest_len, "result digest")?;
             shell.settle_keys(true)?;
+            crate::research::pump(&mut shell.research).map_err(refused)?;
             let found = shell.finished()?.into_iter().rev().find(|row| row.named(command, request, digest));
             shell.answer = found.map_or_else(
                 || "null".to_owned(),
                 |row| {
-                    let mut answer = row.json(shell.revision_now(), true);
+                    let mut answer = row.json(&shell.now(), true);
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }
@@ -925,7 +1011,11 @@ pub unsafe extern "C" fn m6h_job_result(
 /// Cancels the live job `job` of `owner` ([`M6H_JOB_SESSION`], [`M6H_JOB_VIEW`] or [`M6H_JOB_RESEARCH`]). A job that is
 /// cancelled publishes nothing, and an earlier result stays. `*out_cancelled`, when not null, gets 1 when the job
 /// ended by this call and 0 otherwise; [`crate::m6h_answer`] gives `{"version", "cancelled", "code", "message"}`, the
-/// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel.
+/// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel. A
+/// research job that has published its result answers `m6h:job.too_late`, and one that is being published just now
+/// `m6h:job.publishing`: its status or receipt then tells the outcome. The opening of a new research session of which
+/// nobody can say whether it was made answers `m6h:job.uncertain`. One that was cancelled before, or failed, answers
+/// `m6h:job.not_live`, as an unknown one does.
 ///
 /// # Safety
 ///

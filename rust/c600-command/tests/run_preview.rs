@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use c600_command::{
     code, draft_args, Caller, CommandLayer, CompletionKind, Direction, Error, HeadlessFrames, Kind, MemoryRecorder,
-    MemoryStore, Overlay, PreviewState, Profile, Provenance, Receipt, RunEnd, RunWord, Secret, Shell, Status, Table,
-    JOB_STOP_ROW, JUMBLE_OFF_ROW, POLICY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
+    MemoryStore, Origin, Overlay, PreviewState, Profile, Provenance, Receipt, RunEnd, RunWord, Secret, Shell, Status,
+    Table, JOB_STOP_ROW, JUMBLE_OFF_ROW, POLICY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -108,6 +108,7 @@ impl F {
             profile: self.layer.profile(),
             letters: letters.to_vec(),
             block: block(row, "own"),
+            document: Some("mine.6cs".to_owned()),
         };
         (job.job, word)
     }
@@ -159,7 +160,10 @@ fn a_runs_word_is_the_pending_preview_and_nothing_is_written() {
     let preview = f.layer.preview().expect("the pending preview").clone();
     assert_eq!((preview.id, &preview.command, preview.state), (id, &word.command, PreviewState::Ready));
     assert_eq!(preview.caller, Caller::Runtime { run: format!("job-{job}") });
-    assert_eq!((preview.origin.as_ref(), preview.resolved.is_none()), (Some(&word.block), true));
+    assert_eq!((preview.block.as_ref(), preview.resolved.is_none()), (Some(&word.block), true));
+    // The block of these tests names no program, so no source is known (`commit_block.rs` has a real one).
+    let origin = Origin::Script { document: word.document.clone(), source: None };
+    assert_eq!(preview.origin, Some(origin));
     assert_eq!(preview.recipe, kernel().word(&[1, 3]).unwrap());
     // It has the end that the typed word's preview has.
     let mut typed = fixture();
@@ -167,7 +171,7 @@ fn a_runs_word_is_the_pending_preview_and_nothing_is_written() {
     typed.layer.run_jobs();
     let typed = typed.layer.preview().expect("the typed word's preview").clone();
     let end = |preview: &c600_command::Preview| preview.end.as_ref().map(|end| end.digest().to_owned());
-    assert_eq!((end(&preview), &typed.origin), (end(&typed), &None));
+    assert_eq!((end(&preview), &typed.origin, &typed.block), (end(&typed), &Some(Origin::Typed), &None));
     assert!(end(&preview).is_some());
 
     let committed = f.execute();
@@ -334,7 +338,7 @@ fn each_preview_and_a_recorded_commit_keep_the_words_block() {
         let (job, word) = f.run(row, &[1, 3]);
         assert!(f.finish(job, word).preview.is_ok());
         let preview = f.layer.preview().unwrap();
-        assert_eq!(preview.origin, Some(block(row, "own")));
+        assert_eq!(preview.block, Some(block(row, "own")));
         literals.insert(preview.deps.draft.clone(), row);
         assert!(matches!(f.execute().status, Status::Committed(_)));
     }

@@ -429,7 +429,8 @@ namespace Magic600.Shell
 
         internal D02.ShellPreview? AttachPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar,
             Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute) =>
-            _session && _hostLibrary is { } library
+            // K2 P2: a window that starts without a solve can open one later, and the preview attaches only here.
+            (_session || ShellAdapters.Lifecycle.Missing is null) && _hostLibrary is { } library
                 ? repairPreview = new D02.ShellPreview(frame, jumble, bar, library, _host, () => _adoptedRevision, motion, committed, execute)
                 : null;
 

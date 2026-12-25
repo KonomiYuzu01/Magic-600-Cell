@@ -152,7 +152,7 @@ public sealed class CutSlice
         if (angle is not double a)
         {
             Previewing = null;
-            Refusal = unavailable ?? $"Cap {cap} is blocked: no turn preview, only its straddlers.";
+            Refusal = unavailable ?? $"Cap {CapNaming.Cell(cap)} is blocked: no turn preview, only its straddlers.";
             return false;
         }
         Previewing = new NamedTwist(cap, Item, a);
@@ -170,6 +170,9 @@ public sealed class CutSlice
 
     public void Cancel() => Previewing = null;
     public void Refuse(string reason) => Refusal = reason;
+
+    // K2 P2: another solve is open, in which no turn has been previewed, named or refused.
+    public void Forget() { Cancel(); Named = null; Refusal = null; }
 
     // The ghost is drawn only while a preview is held at an admissible cap.
     public bool Ghost => Previewing is not null;
@@ -194,10 +197,11 @@ public sealed class CutSlice
         var shell = $"shell {Shell.Min:0.00}–{Shell.Max:0.00} rad";
         if (cap is not int c) return "";
         var keys = Split ? "outside | inside (release " + SplitKey + " to join)" : "hold " + SplitKey + " to split";
-        if (!named) return $"Cut slice at cap {c}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
-        if (blocked) return $"Cut slice at cap {c} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
-        var twist = Named is { } n && n.Cap == c ? $" · named: cap {n.Cap} twist {n.Item}" : "";
-        return $"Cut slice at cap {c}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
+        string cell = CapNaming.Cell(c);
+        if (!named) return $"Cut slice at cap {cell}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
+        if (blocked) return $"Cut slice at cap {cell} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
+        var twist = Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
+        return $"Cut slice at cap {cell}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
             + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
     }
 }

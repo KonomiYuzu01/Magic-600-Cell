@@ -40,6 +40,9 @@ namespace Magic600.Shell;
 ///
 /// Modules (C9 U8, a draft): the run row also carries window, the shell's HWND as an integer, and puzzle, the puzzle the
 /// shell runs (<see cref="Puzzles"/>, from M600_PUZZLE). A module writes its own rows through <see cref="Append"/>.
+///
+/// Opening (K2 P2): opened is the puzzle of the session that the window's start opened, as the host says it, or null when
+/// it opened none. An existing solve runs its own puzzle, whatever M600_PUZZLE asked for, and puzzle is then that one.
 /// </remarks>
 public sealed class EventLog : IDisposable
 {
@@ -69,6 +72,7 @@ public sealed class EventLog : IDisposable
     private string? _detail;
     private long? _window;
     private string _puzzle = Puzzles[0];
+    private string? _opened;
 
     private EventLog(string directory, string runId, string buildIdentity)
     {
@@ -134,6 +138,9 @@ public sealed class EventLog : IDisposable
         _window = (long)window;
         _puzzle = puzzle;
     }
+
+    /// <summary>The window's start opened a session of <paramref name="puzzle"/>.</summary>
+    public void Opened(string puzzle) => _puzzle = _opened = puzzle;
 
     /// <summary>Records that the window was not the foreground window at some point of the run.</summary>
     public void LostForeground() => _foreground = false;
@@ -369,6 +376,7 @@ public sealed class EventLog : IDisposable
                 json.WriteNull("window");
             }
             json.WriteString("puzzle", _puzzle);
+            json.WriteString("opened", _opened);
         }));
     }
 

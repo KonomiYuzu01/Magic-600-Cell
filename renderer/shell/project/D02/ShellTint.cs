@@ -20,37 +20,15 @@ public static class ShellTint
 {
     private static JumbleHost? _host;
     private static ChromeFrame? _frame;
+    private static SolveClasses? _classes;
 
     /// <summary>Follows the host from now on; the host's focus layers are set before this.</summary>
     public static void Attach(JumbleHost host, ChromeFrame frame)
     {
         _host = host;
         _frame = frame;
-        if (System.Environment.GetEnvironmentVariable("M600_SESSION_DIR") is { Length: > 0 } session)
-        {
-            var path = Path.Combine(session, "jumble-contact-classes.json");
-            try
-            {
-                if (File.Exists(path)) host.LoadClasses(File.ReadAllText(path));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-            {
-                Safe.Report(error);
-            }
-            host.Settings.Changed += key =>
-            {
-                if (key != JumbleTint.MemoryKey || host.Settings.Get(key) is not { } saved) return;
-                try
-                {
-                    File.WriteAllText(path + ".part", saved);
-                    File.Move(path + ".part", path, overwrite: true);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    Safe.Report(error);
-                }
-            };
-        }
+        _classes = new SolveClasses(host.Settings);
+        host.TakeClasses(_classes.Open(ShellAdapters.Lifecycle.Folder));
         ShellJumble.BindingChanged += () => ShellJumble.Timed("tint", Bind);
         host.TintChanged += Draw;
         host.OverlayChanged += Draw;
@@ -65,6 +43,18 @@ public static class ShellTint
         // B30: a knob recolours the frame in place; the core gets the new palette, so the tinted pieces follow.
         frame.Recoloured += Draw;
         Bind();
+    }
+
+    /// <summary>K2 P2: the solve in this folder is open now, or none (null). The earlier one's state is unbound first: its domains
+    /// get no class in the memory of the next one, which its next head then binds.</summary>
+    internal static void Switched(string? folder)
+    {
+        if (_host is not { } host || _classes is not { } classes)
+        {
+            return;
+        }
+        ShellJumble.Unbind();
+        host.TakeClasses(classes.Open(folder));
     }
 
     // The bound state's contact graph and pose ids (the host has its pose rows already); a file that does not read

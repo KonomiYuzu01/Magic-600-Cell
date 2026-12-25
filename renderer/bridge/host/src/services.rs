@@ -10,15 +10,17 @@
 //! The documents lie in the folders the solver opened ([`m6h_open_folder`]) and nowhere else. The live session's log and
 //! its recovery checkpoints lie in [`SAVES`] in the session's own folder, which no document names. All sessions of the
 //! program share one table of the files that a document, a save, an export or a session's log has ([`Places`]), and the
-//! unsaved documents that a session's last exit kept in its log are open again when the session is.
+//! unsaved documents that a session's last exit kept in its log are open again when the session is. An export has its file
+//! from the moment that its row is admitted, so one whose file is another's is refused at once, and no job begins.
 //!
 //! ## A document in an answer
 //!
 //! Every answer names a document by the same object, `{"document", "number", "kind", "file", "sha256", "edit", "dirty",
 //! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script` or `log`; its
 //! file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its text (`edit`, new
-//! with every change of the text); whether no file holds that text; and whether the text is UTF-8. What is not known is null.
-//! [`m6h_documents`] lists one for each open document, [`m6h_document`] adds the text, and [`m6h_edit_document`] answers the
+//! with every change of the text); whether no file holds that text for certain, which is so while a save of it is under
+//! way; and whether the text is UTF-8. What is not known is null.
+//! [`m6h_documents`] lists one for each open document, [`m6h_document`] adds the text, and [`m6h_edit_document_on`] answers the
 //! new one.
 //!
 //! The receipt of `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and of `app.exit` has it as `document`
@@ -28,6 +30,21 @@
 //! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). For the live session,
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
+//!
+//! ## An expectation
+//!
+//! A window sends a row with what it shows ([`m6h_invoke_on`]), and the row runs only while that is so: `{"opening"}` for most
+//! rows; `{"opening", "document": {"document", "number", "edit", "sha256", "file"}}` for a row of one document; and
+//! `{"opening", "unsaved": [{"document", "number", "edit"}, ...]}`, every unsaved document by its id, for `app.exit`. When it
+//! is not so, nothing runs and the answer is `{"code": "KN5:stale.revision_changed", "opening", "current"}`: the opening now,
+//! and in `current` what the expectation would say now, the `document` object (null when it is not open), the `unsaved` list
+//! (empty when nothing is), or null for a row that names neither.
+//!
+//! A Save As and an export that a window sends write over no file by themselves. When the file is there and is not the
+//! document's own, nothing is written, and the answer is the refused receipt with `KN5:input.confirmation_required` in
+//! `status` and `"exists": true` beside it. The window asks the solver, and sends the row again with `"replace": true` in the
+//! expectation, which only these two rows know. A file that another document or operation has is refused in every case, with
+//! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -35,8 +52,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
-    DOCUMENT_CLOSE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
-    SESSION_DOCUMENT,
+    DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
 use c600_jumble::Context as Exact;
@@ -65,8 +82,9 @@ const NAMES: [&str; 5] = ["documents", "modules", "provenance", "recording", "vi
 /// every host: the thread of an ended session keeps the file that it writes from the next session, until it has ended.
 static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
 
-/// The active version of each user module, by its closure digest in hex: the editor library activates the modules, and the
-/// shell says here what is active ([`m6h_active_module`]).
+/// The active version of each user module, by its closure digest in hex: that of a program which the host installed
+/// ([`crate::programs::m6h_set_program`]), and what the shell says of a module whose rows it runs itself
+/// ([`m6h_active_module`]).
 #[derive(Clone, Default)]
 struct Versions(Arc<Mutex<BTreeMap<String, String>>>);
 
@@ -86,6 +104,8 @@ impl ModuleVersions for Versions {
 /// documents read the session's journal, so a session that closes gives this up with its layer.
 #[derive(Default)]
 pub struct Services {
+    pub(super) opening: String,
+    key_target: Option<Value>,
     reader: Option<Reader>,
     versions: Versions,
     documents: Option<(Folders, SharedDocuments)>,
@@ -95,13 +115,23 @@ pub struct Services {
 }
 
 impl Services {
+    /// Called only for an admitted job, still inside the host call that submitted it.
+    pub(super) fn admit(&self, row: &str, args: &Value) {
+        let Some((_, documents)) = &self.documents else { return };
+        if row == DOCUMENT_COMPILE_ROW {
+            if let Some(id) = args.get("document").and_then(Value::as_str) {
+                documents.admit(id);
+            }
+        }
+    }
+
     /// The reader that admits previews by their provenance, or `None` when the session is closed. A host that ran a program
     /// hands it the run's blocks and pick records (`Reader::keep_run`).
     pub fn reader(&self) -> Option<&Reader> {
         self.reader.as_ref()
     }
 
-    /// How many open documents have changes that no file holds. They go with these services.
+    /// How many open documents have changes that no file holds for certain. They go with these services.
     pub fn unsaved(&self) -> usize {
         self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.unsaved()))
     }
@@ -148,6 +178,34 @@ impl Services {
             fields.insert("made".to_owned(), Value::Bool(false));
         }
         Some(told)
+    }
+
+    /// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one. The
+    /// text is compared with plain line ends, as the editor's field has it.
+    pub(crate) fn script_with(&self, digest: &str) -> Option<String> {
+        let (_, documents) = self.documents.as_ref()?;
+        documents.with(|store| {
+            let holds = |id: &str| {
+                let told = store.document(id).ok()?;
+                let script = told.get("kind").and_then(Value::as_str)
+                    == Some(c600_command::documents::DocumentKind::Script.name());
+                let contents = told.get("contents").and_then(Value::as_str).filter(|_| script)?;
+                (c600_digest::sha256_hex(contents.replace("\r\n", "\n").as_bytes()) == digest).then(|| id.to_owned())
+            };
+            if let Some(active) = store.active().and_then(holds) {
+                return Some(active);
+            }
+            let mut held = store.open_documents().into_iter().filter_map(holds);
+            held.next().filter(|_| held.next().is_none())
+        })
+    }
+
+    /// The name of the open document `id`: the last part of its file, never its path. `None` while it is untitled.
+    pub(crate) fn document_name(&self, id: &str) -> Option<String> {
+        let (_, documents) = self.documents.as_ref()?;
+        let told = documents.with(|store| store.told(Some(id), None));
+        let file = told.get("file").and_then(Value::as_str)?;
+        file.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).map(str::to_owned)
     }
 
     fn documents(&self) -> Result<&(Folders, SharedDocuments), Failure> {
@@ -336,10 +394,12 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
 }
 
 /// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
-/// "recordings"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
+/// "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
 /// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
-/// closed; each document is the module's object; `drafts` is [`Services::drafts`]. `recordings` are the session's, by name:
+/// closed; each document is the module's object; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
+/// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
 /// not (`{"code", "message"}`); null while recording is absent, which [`m6h_services`] explains.
 ///
@@ -368,10 +428,11 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
                     ("active", store.active().map_or(Value::Null, text)),
                     ("documents", Value::Array(rows)),
                     ("drafts", store.drafts()),
+                    ("moved", store.moved()),
                     ("recordings", recordings.unwrap_or(Value::Null)),
                 ])
             });
-            shell.answer = versioned(fields);
+            shell.answer = versioned(stamped(fields, &shell.opening));
             Ok(())
         })
     }
@@ -391,50 +452,448 @@ pub unsafe extern "C" fn m6h_document(handle: *mut ShellHost, document: *const u
         with_host(handle, |shell| {
             let document = utf8(document, document_len, "document")?;
             let fields = open(shell)?.documents()?.1.with(|store| store.document(document)).map_err(failed)?;
-            shell.answer = versioned(fields);
+            shell.answer = versioned(stamped(fields, &shell.opening));
             Ok(())
         })
     }
 }
 
-/// Makes `contents` (UTF-8, `contents_len` bytes, null with 0 for none) the contents of the open document `document`
-/// (UTF-8, `document_len` bytes): it is dirty until `file.document.save`. Nothing is written to a file. The answer is the
-/// module's object of the document as it is now, with `version`.
-///
+/// Explicit coverage of H-08. A new row has no implicit permission. New/open have no existing
+/// document target. A user module's registered tool rows are outside H-08.
+const OPENING_ROWS: &str = "
+session.new session.resume session.timer.start session.timer.stop session.scramble session.reset session.undo
+session.redo session.checkpoint.save session.checkpoint.restore session.report file.log.export file.log.check
+file.log.import file.keymap.export file.keymap.check file.keymap.apply solve.open operation.phase.select
+operation.phase.edit operation.cleanup.from_prepare operation.check operation.preview operation.execute
+operation.preview.cancel job.stop operation.new operation.reuse view.forecast.select view.cycle.mode
+view.effect.scope view.local view.global target.next.activate target.next.set object.inspect object.actions
+object.inspect.clear view.entry_slots buffer.assign buffer.analyse block.add_current block.add_home intent.set
+view.residuals view.findings orbit.switch view.recommendations view.names macro.base.open macro.select macro.add
+worksheet.save worksheet.load macro.compare endgame.configure macro.save macro.variant.create
+protection.policy.set protection.position.protect protection.position.release protection.orbit.unlock
+keyboard.toggle grip.select twist.apply twist.inverse.toggle input.destination.set grip.anchor.set grip.rebind
+keymap.edit command.find camera.rotate filter.open filter.preview filter.apply display.frame.toggle
+display.adaptive.toggle display.adjust view.reset structure.find structure.compare structure.layer view.cell_views
+camera.center set.save operation.phase.append_twist workspace.reset session.branch.select session.history
+session.completion session.practice file.session.backup file.proof.export file.certificate.export
+file.macro.export file.macro.check file.macro.import app.reconnect help.open work.surface.show work.surface.close
+work.layout.set work.layout.reset work.fullscreen.toggle transient.close list.move list.row.copy camera.zoom
+view.preview.scrub view.local.configure display.references.set display.mode.set object.copy object.locate
+target.current.set target.next.clear target.frame.set block.reference.set block.remove protection.orbit.set
+grip.behavior.set grip.frames grip.rotations grip.members keymap.defaults keymap.save keymap.name
+keyboard.disclosure.set filter.edit filter.preset filter.save filter.load structure.select structure.adjacency
+structure.vertex structure.filter.compose macro.replace macro.metadata.set macro.filter macro.library.check
+macro.compose macro.operand.set macro.reference.check endgame.choices endgame.check reference.set
+worksheet.compare view.cycle.select view.cycle.page view.reason view.journal.delta jumble.on jumble.off
+jumble.twist.menu jumble.twist.append jumble.survey jumble.observe jumble.straddlers jumble.certificate.inspect
+jumble.release.check jumble.covers jumble.repair.list jumble.nu jumble.corrections.check jumble.correction.lookup
+jumble.checkpoint.check jumble.scramble view.open view.close recording.start recording.stop recording.play
+recording.convert workspace.set theme.select theme.tune token.override.set token.override.reset density.preset.set
+type.scale.set motion.preset.set motion.reduced.set panel.mount panel.unmount radial.edit palette.pin
+palette.alias explore.set view.preview.open view.pin view.compare.wipe history.dock.mode layout.undo layout.redo
+session.undo.partial operation.preview.commit session.rollback research.archive.inventory research.claims
+research.check.report evidence.word research.runs research.obligations research.archive.import research.check.run
+research.run.reproduce research.bundle.export research.obligation.export file.document.new file.document.open
+jumble.word.commit";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    Opening,
+    Document,
+    Unsaved,
+}
+
+pub fn needs(row: &str) -> Option<Needs> {
+    match row {
+        DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW | DOCUMENT_COMPILE_ROW | DOCUMENT_CLOSE_ROW => Some(Needs::Document),
+        EXIT_ROW => Some(Needs::Unsaved),
+        _ if row.starts_with("tool.") || OPENING_ROWS.split_ascii_whitespace().any(|name| name == row) => {
+            Some(Needs::Opening)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn fresh_opening() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)).expect("opening exhausted");
+    format!("o{id}")
+}
+
+pub(super) fn stamped(mut value: Value, opening: &str) -> Value {
+    if let Value::Object(fields) = &mut value {
+        fields.insert("opening".to_owned(), text(opening));
+    }
+    value
+}
+
+fn invalid() -> Failure {
+    (M6H_E_INVALID_ARGUMENT, "invalid or incomplete expectation for this command".to_owned())
+}
+
+fn exact(value: &Value, names: &[&str]) -> bool {
+    value.as_object().is_some_and(|o| o.len() == names.len() && names.iter().all(|n| o.contains_key(*n)))
+}
+
+fn name<'a>(value: &'a Value, key: &str) -> Result<&'a str, Failure> {
+    value.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(invalid)
+}
+
+fn numbered(d: &Value) -> bool {
+    ["number", "edit"].iter().all(|key| d.get(key).and_then(Value::as_i64).is_some_and(|n| n > 0))
+}
+
+/// Whether `row` writes to a file that it names, so that its expectation may say `replace` (the module's words).
+fn replaces(row: &str) -> bool {
+    matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW)
+}
+
+fn expectation(bytes: &str, need: Needs, replaces: bool) -> Result<Value, Failure> {
+    let v = json::parse(bytes.as_bytes()).map_err(|_| invalid())?;
+    name(&v, "opening")?;
+    let whole = |mut names: Vec<&str>| {
+        names.extend((replaces && v.get("replace") == Some(&Value::Bool(true))).then_some("replace"));
+        exact(&v, &names)
+    };
+    let valid = match need {
+        Needs::Opening => whole(vec!["opening"]),
+        Needs::Document => {
+            let d = v.get("document").ok_or_else(invalid)?;
+            let live = name(d, "document")? == SESSION_DOCUMENT;
+            let file = name(d, "file").is_ok();
+            let identity = if live {
+                file && ["number", "edit", "sha256"].iter().all(|key| d.get(key) == Some(&Value::Null))
+            } else {
+                numbered(d)
+                    && (file || d.get("file") == Some(&Value::Null))
+                    && name(d, "sha256")?.len() == 64
+                    && name(d, "sha256")?.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            };
+            whole(vec!["opening", "document"])
+                && exact(d, &["document", "number", "edit", "sha256", "file"])
+                && identity
+        }
+        Needs::Unsaved => {
+            let list = v.get("unsaved").and_then(Value::as_array).ok_or_else(invalid)?;
+            let mut previous = "";
+            for d in list {
+                let id = name(d, "document")?;
+                if !exact(d, &["document", "number", "edit"])
+                    || !numbered(d)
+                    || id <= previous
+                    || id == SESSION_DOCUMENT
+                {
+                    return Err(invalid());
+                }
+                previous = id;
+            }
+            whole(vec!["opening", "unsaved"])
+        }
+    };
+    valid.then_some(v).ok_or_else(invalid)
+}
+
+/// The only comparison: what the expectation says of the documents, one or all that are unsaved, with the same said now.
+/// The host owns the admission from the last drain through the effect.
+/// Workers read inputs, publish results and release places. None can edit or rebind a document.
+fn compare(opening: &str, store: Option<&DocumentStore>, expect: &Value) -> Option<Value> {
+    let (document, unsaved) = (expect.get("document"), expect.get("unsaved"));
+    let current = match unsaved {
+        Some(_) => Some(store.map_or_else(|| Value::Array(Vec::new()), DocumentStore::unsaved_marks)),
+        None => document.and_then(|d| d.get("document")?.as_str()).and_then(|id| store?.mark(id)),
+    };
+    let matches =
+        expect.get("opening").and_then(Value::as_str) == Some(opening) && unsaved.or(document) == current.as_ref();
+    (!matches).then(|| {
+        json::object([
+            ("code", text(c600_command::code::REVISION_CHANGED)),
+            ("opening", text(opening)),
+            ("current", current.unwrap_or(Value::Null)),
+        ])
+    })
+}
+
+fn difference(opening: &str, services: Option<&Services>, expect: &Value) -> Option<Value> {
+    match services.and_then(|s| s.documents.as_ref()) {
+        Some((_, docs)) => docs.with(|store| compare(opening, Some(store), expect)),
+        None => compare(opening, None, expect),
+    }
+}
+
+// Only these new calls can overlap: an edit while invoke_on is in progress must never borrow
+// that call's &mut ShellHost or wait for its disk. The registry holds no handles or documents.
+// No entry lock spans a host call. Ordinary FFI calls keep their exclusive-handle contract.
+static ACTIVE: LazyLock<Mutex<BTreeMap<usize, String>>> = LazyLock::new(Mutex::default);
+struct Admission(usize);
+
+impl Admission {
+    /// SAFETY: a non-null live handle. All concurrent users must enter here first.
+    unsafe fn enter(handle: *mut ShellHost) -> Result<Self, String> {
+        let key = handle as usize;
+        let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(opening) = active.get(&key) {
+            return Err(opening.clone());
+        }
+        // SAFETY: the registry excludes all competing borrows before the first dereference.
+        active.insert(key, unsafe { (*handle).opening.clone() });
+        Ok(Self(key))
+    }
+
+    fn after_drain(&self, opening: &str) {
+        ACTIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(self.0, opening.to_owned());
+    }
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        ACTIVE.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+/// Replace one readable text. A null or short buffer only sizes the answer, including its NUL.
+/// A stale or busy answer is JSON in this buffer. A busy answer leaves the typed text with the field.
 /// # Safety
-///
-/// `handle` is a live handle that no other thread is using; `document` points to its readable bytes, and `contents` is null
-/// with length 0 or points to its own.
+/// Live handle, exclusive except that an edit may attempt admission during invoke_on. Inputs
+/// readable (null contents of length zero means empty), outputs disjoint and writable.
 #[no_mangle]
-pub unsafe extern "C" fn m6h_edit_document(
+pub unsafe extern "C" fn m6h_edit_document_on(
     handle: *mut ShellHost,
-    document: *const u8,
-    document_len: usize,
+    expect: *const u8,
+    expect_len: usize,
     contents: *const u8,
     contents_len: usize,
+    buffer: *mut u8,
+    capacity: u32,
+    out_size: *mut u32,
 ) -> i32 {
-    // SAFETY: the contract.
+    if handle.is_null() || out_size.is_null() {
+        return M6H_E_INVALID_ARGUMENT;
+    }
+    // SAFETY: the caller supplies the input slices and the output buffer.
     unsafe {
-        with_host(handle, |shell| {
-            let document = utf8(document, document_len, "document")?;
+        out_size.write(0);
+        let copy = |answer: &str| crate::copy_text(answer, buffer, capacity, out_size);
+        let busy = |opening: &str| {
+            copy(&json::object([("code", text(c600_command::code::LANE_FULL)), ("opening", text(opening))]).canonical())
+        };
+        let _admission = match Admission::enter(handle) {
+            Ok(guard) => guard,
+            Err(opening) => return busy(&opening),
+        };
+        let mut copied = crate::M6H_OK;
+        let code = with_host(handle, |shell| {
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, false)?;
+            let id = name(expect.get("document").ok_or_else(invalid)?, "document")?;
             let contents = match (contents.is_null(), contents_len) {
                 (true, 0) => "",
                 _ => utf8(contents, contents_len, "contents")?,
             };
-            let edited = open(shell)?.documents()?.1.with(|store| {
-                store.edit(document, contents.as_bytes())?;
-                Ok(store.told(Some(document), None))
-            });
-            shell.answer = versioned(edited.map_err(failed)?);
+            // An earlier key may itself be doing disk work or may switch solves. Never overtake it.
+            if shell.keys.busy() {
+                copied = busy(&shell.opening);
+                return Ok(());
+            }
+            let opening = &shell.opening;
+            let docs = shell.turns.as_mut().and_then(|t| t.services().documents.as_ref());
+            let Some((_, docs)) = docs else {
+                if let Some(stale) = compare(opening, None, &expect) {
+                    shell.answer = stale.canonical();
+                    copied = copy(&shell.answer);
+                    return Ok(());
+                }
+                return Err(invalid());
+            };
+            docs.with(|store| {
+                if let Some(stale) = compare(opening, Some(store), &expect) {
+                    shell.answer = stale.canonical();
+                    copied = copy(&shell.answer);
+                    return Ok(());
+                }
+                if store.told(Some(id), None).get("readable") != Some(&Value::Bool(true)) {
+                    return Err(invalid());
+                }
+                store
+                    .edit_if(id, contents.as_bytes(), |answer| {
+                        let answer = versioned(stamped(answer, opening));
+                        copied = copy(&answer);
+                        if copied != crate::M6H_OK {
+                            return false;
+                        }
+                        shell.answer = answer;
+                        true
+                    })
+                    .map_err(failed)
+            })
+        });
+        if code == crate::M6H_OK {
+            copied
+        } else {
+            code
+        }
+    }
+}
+
+/// Invoke a row against the window's picture. The answer is read through m6h_answer: the row's receipt, or what is current
+/// when the picture is stale (for `app.exit` the list of what is unsaved now), or the refused receipt with `"exists": true`
+/// for a Save As or an export onto a file that is there. The module says each form, under "An expectation".
+/// # Safety
+/// Same as m6h_invoke, with readable expectation bytes. Concurrent edit attempts return busy.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_invoke_on(
+    handle: *mut ShellHost,
+    expect: *const u8,
+    expect_len: usize,
+    row: *const u8,
+    row_len: usize,
+    args: *const u8,
+    args_len: usize,
+    out_job: *mut u64,
+) -> i32 {
+    // SAFETY: the contract above.
+    unsafe { invoke(handle, Some((expect, expect_len)), row, row_len, args, args_len, out_job) }
+}
+
+pub(super) unsafe fn invoke(
+    handle: *mut ShellHost,
+    expect: Option<(*const u8, usize)>,
+    row: *const u8,
+    row_len: usize,
+    args: *const u8,
+    args_len: usize,
+    out_job: *mut u64,
+) -> i32 {
+    if handle.is_null() || out_job.is_null() {
+        return M6H_E_INVALID_ARGUMENT;
+    }
+    // SAFETY: both callers require a live handle, readable inputs and writable job output.
+    unsafe {
+        out_job.write(0);
+        let Ok(admission) = Admission::enter(handle) else { return M6H_E_SESSION };
+        with_host(handle, |shell| {
+            let row = utf8(row, row_len, "row")?;
+            let args = match (args.is_null(), args_len) {
+                (true, 0) => json::object([]),
+                _ => json::parse(utf8(args, args_len, "arguments")?.as_bytes())
+                    .ok()
+                    .filter(|v| v.as_object().is_some())
+                    .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the arguments are no JSON object".to_owned()))?,
+            };
+            let need = needs(row);
+            let expected = match expect {
+                Some((ptr, len)) => {
+                    let expected = expectation(utf8(ptr, len, "expect")?, need.ok_or_else(invalid)?, replaces(row))?;
+                    if let Some(d) = expected.get("document") {
+                        if args.get("document") != d.get("document") {
+                            return Err(invalid());
+                        }
+                    }
+                    Some(expected)
+                }
+                None => None,
+            };
+            let asks = replaces(row) && expected.as_ref().is_some_and(|e| e.get("replace").is_none());
+            shell.drain_keys()?;
+            admission.after_drain(&shell.opening);
+            let services = shell.turns.as_mut().map(|turns| turns.services());
+            if let Some(expected) = expected {
+                if let Some(stale) = difference(&shell.opening, services.as_deref(), &expected) {
+                    shell.answer = stale.canonical();
+                    return Ok(());
+                }
+            } else if matches!(need, Some(Needs::Document | Needs::Unsaved))
+                && services.is_some_and(|s| s.documents.is_some())
+            {
+                return Err(invalid());
+            }
+            if crate::lifecycle::routed(shell, row, &args) {
+                return crate::lifecycle::route(shell, row, &args);
+            }
+            let turns = shell.turns()?;
+            let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
+            let receipt = match asking {
+                Some(docs) => docs.asking(|| turns.invoke(row, args)),
+                None => turns.invoke(row, args),
+            };
+            shell.reconcile();
+            let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
+            if let Status::Running(job) = receipt.status {
+                out_job.write(job);
+            }
+            let mut answer = stamped(receipt.to_json(), &shell.opening);
+            if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
+                fields.insert("document".to_owned(), document.clone());
+            }
+            let exists = |e: &Error| asks && e.code == c600_command::code::CONFIRMATION_REQUIRED;
+            if let (Value::Object(fields), Status::Refused(error)) = (&mut answer, &receipt.status) {
+                fields.extend(exists(error).then(|| ("exists".to_owned(), Value::Bool(true))));
+            }
+            shell.answer = answer.canonical();
+            let _ = shell.sync_preview();
             Ok(())
         })
+    }
+}
+
+/// Bind a document mark for subsequently posted keys. Drain before changing the binding, so no
+/// older key can inherit it. The mark expires on a session switch. No mark authorizes app.exit.
+/// The router takes a key first: only one that would send a document's row is compared with the mark.
+/// # Safety
+/// The handle is exclusive and live, and expect points to readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_bind_document_on(handle: *mut ShellHost, expect: *const u8, expect_len: usize) -> i32 {
+    // SAFETY: the contract above.
+    unsafe {
+        with_host(handle, |shell| {
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, false)?;
+            shell.drain_keys()?;
+            let services = shell.turns.as_mut().map(|t| t.services());
+            if let Some(stale) = difference(&shell.opening, services.as_deref(), &expect) {
+                shell.answer = stale.canonical();
+                return Ok(());
+            }
+            shell.answer = expect.canonical();
+            services.ok_or_else(invalid)?.key_target = Some(expect);
+            Ok(())
+        })
+    }
+}
+
+impl Services {
+    /// The host activated the closure `closure` of the user module `module`.
+    pub(crate) fn activated(&self, module: &str, closure: &str) {
+        self.versions.held().insert(module.to_owned(), closure.to_owned());
+    }
+
+    /// Whether the binding that a key is about to send may be sent: a document's row only on the document that the window
+    /// bound, while it is as the window showed it. The error is the answer of the key's call.
+    pub(super) fn key(&self, row: &str, args: &[(String, c600_input::Arg)]) -> Result<(), String> {
+        if self.reader.is_none() || !matches!(needs(row), Some(Needs::Document | Needs::Unsaved)) {
+            return Ok(());
+        }
+        let Some(expect) = self.key_target.as_ref().filter(|_| row != EXIT_ROW) else {
+            return Err(invalid().1);
+        };
+        let target = args.iter().find(|(key, _)| key == "document").map(|(_, arg)| arg);
+        if !matches!(target, Some(c600_input::Arg::Fixed(id)) if Some(id) == expect.get("document").and_then(|d| d.get("document")))
+        {
+            return Err(invalid().1);
+        }
+        match difference(&self.opening, Some(self), expect) {
+            Some(stale) => Err(stale.canonical()),
+            None => Ok(()),
+        }
     }
 }
 
 /// Says that the active version of the user module `module` (UTF-8, `module_len` bytes) is the closure `digest` (64
 /// lowercase hexadecimal digits, `digest_len` 64), as the editor library's activation answers it, or none (`digest_len`
 /// 0). A recording names the version with each step of the module, and a playback checks it. The versions are the open
-/// session's: another session starts with none.
+/// session's: another session starts with none. [`crate::programs::m6h_set_program`] says it of the programs that it
+/// installs, so this call is for a module whose rows the shell runs itself.
+///
+/// [`m6h_answer`](crate::m6h_answer) gives `{"version", "module", "closure"}`: the closure that is active now, null for
+/// none.
 ///
 /// # Safety
 ///
@@ -462,6 +921,9 @@ pub unsafe extern "C" fn m6h_active_module(
                 "" => held.remove(module),
                 _ => held.insert(module.to_owned(), digest.to_owned()),
             };
+            let closure = held.get(module).map_or(Value::Null, |closure| text(closure));
+            drop(held);
+            shell.answer = versioned(json::object([("module", text(module)), ("closure", closure)]));
             Ok(())
         })
     }

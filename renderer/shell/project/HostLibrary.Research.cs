@@ -10,5 +10,13 @@ public sealed unsafe partial class HostLibrary
 {
     private static readonly IReadOnlyList<string> ResearchExports = new string[]
     {
+        "m6h_research_open",
+        "m6h_research_close",
+        "m6h_research_grant_read",
+        "m6h_research_grant_write",
+        "m6h_research_palette",
+        "m6h_research_invoke",
+        "m6h_research_read",
+        "m6h_research_status",
     };
 }

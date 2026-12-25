@@ -87,8 +87,26 @@ public static class ShellLocal
     /// <see cref="Magic600.Chrome.LocalPlan"/>. The base puzzle (M600_PUZZLE jumble-off) draws cell 0's turning region
     /// with no D02 state; the jumbled puzzle follows the named cap or the Jumble host's.
     /// </summary>
-    public static Magic600.Chrome.LocalPlan Plan { get; } =
+    public static Magic600.Chrome.LocalPlan Plan { get; private set; } =
         new(System.Environment.GetEnvironmentVariable("M600_PUZZLE") == EventLog.Puzzles[1]);
+
+    /// <summary>
+    /// K2 P2: the puzzle of the head that is shown, which M600_PUZZLE names only for the window's first session. True
+    /// where it is the other one: Local starts over by that puzzle's rule, and auto-framing stays as the solver has it.
+    /// </summary>
+    internal static bool Runs(bool jumble)
+    {
+        if (Plan.Jumble == jumble)
+        {
+            return false;
+        }
+        Plan = new(jumble) { AutoFrame = Plan.AutoFrame };
+        PuzzleChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary><see cref="Runs"/> took the other puzzle.</summary>
+    internal static event Action? PuzzleChanged;
 
     /// <summary>
     /// ADR-D01.41: Local re-frames on a selection change by default. Auto-framing can be turned off for Local (a

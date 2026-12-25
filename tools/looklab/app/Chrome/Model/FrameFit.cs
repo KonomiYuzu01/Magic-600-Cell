@@ -124,6 +124,14 @@ public static class FrameFit
         return right > x && bottom > y ? new PaneRect(x - slot.X, y - slot.Y, right - x, bottom - y) : null;
     }
 
+    /// <summary>A sheet over the frame, from `top` of the window's height down: it moves up where it needs more room, and it is never
+    /// higher than the window. What does not fit scrolls inside it.</summary>
+    public static (int Y, int Height) Sheet(int window, int natural, double top)
+    {
+        int height = Math.Clamp(natural, 0, Math.Max(0, window));
+        return (Math.Min((int)(Math.Max(0, window) * top), Math.Max(0, window) - height), height);
+    }
+
     // A free pane's drawn opening clipped to the part of the pane that is shown (its scroll's visible rectangle), so
     // the frame's ground never opens outside the pane; null when nothing of it is shown.
     public static PaneRect? Clip(PaneRect opening, PaneRect shown)

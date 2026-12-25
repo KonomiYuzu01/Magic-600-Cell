@@ -233,7 +233,7 @@ public sealed partial class KeyMapPanel : PanelContainer
         IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();
         (bool ctrl, bool alt, bool shift) = ModifiersOverride ?? (Input.IsKeyPressed(Key.Ctrl), Input.IsKeyPressed(Key.Alt), Input.IsKeyPressed(Key.Shift) && !Shown.Held);
         string gripNow = grip is { Ready: true } g ? $"{g.Cap}:{g.Frame}:{string.Join(",", g.KeyMeanings.Select(k => k.Item))}" : "-";
-        string now = string.Join("/", contexts) + $"|{ctrl}{alt}{shift}|{string.Join(",", down.OrderBy(k => k, StringComparer.Ordinal))}|{keySet}|{keys.Bindings.Count}|{frame.Tokens.GetHashCode()}|{gripNow}|{Disclosure.Version}|{StopArmed?.Invoke() == true}";
+        string now = string.Join("/", contexts) + $"|{ctrl}{alt}{shift}|{string.Join(",", down.OrderBy(k => k, StringComparer.Ordinal))}|{keySet}|{keys.Bindings.Count}|{Host.Count}|{frame.Tokens.GetHashCode()}|{gripNow}|{Disclosure.Version}|{StopArmed?.Invoke() == true}";
         Vector2 room = GetParent() is Control parent ? parent.Size : new Vector2(1600, 900);
         if (now != seen || Caps.Count == 0)
         {

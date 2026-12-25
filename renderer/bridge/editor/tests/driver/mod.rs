@@ -18,17 +18,21 @@ use c600_kernel::Kernel;
 use c600_render::FakeCore;
 use c600_shell_editor::*;
 use c600_shell_host::preload::load_exact;
+use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::programs::*;
 use c600_shell_host::results::*;
+use c600_shell_host::services::m6h_open_folder;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
-use common::{functions, Shim};
+use common::{functions, previews, Shim};
 
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
-pub const PREVIEW_KEY: &str = "Ctrl+Enter";
-pub const COMMIT_KEY: &str = "Ctrl+Shift+Enter";
+/// The commit's key outside the code field ([`M6H_FOCUS_PUZZLE`]). In the code field the same key asks for a preview of the
+/// draft, and the commit is [`EDITOR_COMMIT_KEY`] (ADR-D03.32).
+pub const COMMIT_KEY: &str = "Ctrl+Enter";
+pub const EDITOR_COMMIT_KEY: &str = "Ctrl+Shift+Enter";
 pub const UNDO_KEY: &str = "Ctrl+KeyZ";
 /// The runtime's child, which the host starts for a run.
 pub const RUNTIME: &str = env!("CARGO_BIN_EXE_c600-shell-editor-runtime");
@@ -42,7 +46,7 @@ fn path_text(path: PathBuf) -> String {
 }
 
 /// A session folder that does not exist yet, under the build's own temporary folder (never %TEMP%).
-fn fresh(name: &str) -> String {
+pub fn fresh(name: &str) -> String {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lp4-3-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     path_text(path)
@@ -102,14 +106,17 @@ impl Host {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path_text(checkout().join("assets"));
         let mut host = ptr::null_mut();
+        let mut table = functions();
+        table.frame_submit_panes = previews::submit_panes;
         // SAFETY: the table is the shim's, the context a live shim, the path's bytes are readable.
-        let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+        let code = unsafe { m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         let run = Host { shim, host, folder: RefCell::default(), job: Cell::default() };
         run.fake().complete();
         // SAFETY: a live handle and a readable matrix.
         unsafe {
             assert_eq!(m6h_pump(host), M6H_OK);
+            assert_eq!(m6h_preview_bind(host, Some(previews::poses), Some(previews::transform)), M6H_OK);
             assert_eq!(m6h_set_viewport(host, SIZE.0, SIZE.1), M6H_OK);
             assert_eq!(m6h_set_camera(host, CAMERA.as_ptr()), M6H_OK);
         }
@@ -226,11 +233,21 @@ impl Host {
     }
 
     /// Submits a frame, confirms every submitted frame and reads the confirmations, which the host reports to the
-    /// command layer.
+    /// command layer. The frame draws the state after the preview, if there is a preview.
     pub fn present(&self) -> Vec<M6hPresented> {
         let mut submitted = M6hFrame::default();
-        // SAFETY: a live handle and a writable row.
-        self.ok(unsafe { m6h_frame(self.host, &mut submitted) }, "frame");
+        // A frame of panes is held until every pane shows the adopted head, whose picture a thread builds: the first pump
+        // waits for that build, the core then makes its set ready, and the second pump takes it in.
+        // SAFETY: a live handle and a writable row. The flag (2, after) is refused, and stays off, with no preview.
+        unsafe {
+            self.ok(m6h_pump(self.host), "pump");
+            self.fake().complete();
+            self.ok(m6h_pump(self.host), "pump");
+            self.ok(m6h_set_pane(self.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0), "pane");
+            let _ = m6h_set_pane_flags(self.host, 0, 2);
+            self.ok(m6h_frame(self.host, &mut submitted), "frame");
+        }
+        assert_eq!(submitted.held, 0, "the frame was held");
         self.fake().complete();
         let last = self.fake().submitted.len() as u64;
         assert!(self.fake().show(last));
@@ -388,6 +405,29 @@ impl Host {
         // SAFETY: a live handle.
         self.ok(unsafe { m6h_state_digest(self.host) }, "state digest");
         field(&self.answer(), "digest").to_owned()
+    }
+
+    /// The pending preview as the command layer has it.
+    pub fn preview(&self) -> Value {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_preview_state(self.host) }, "preview state");
+        self.answer()
+    }
+
+    /// Opens the folder `folder` to the documents, and the script `name` in it.
+    pub fn open_script(&self, folder: &str, name: &str) {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_open_folder(self.host, folder.as_ptr(), folder.len()) }, "open the folder");
+        let file = format!("{}/{name}", field(&self.answer(), "folder"));
+        let (receipt, _) = self.invoke_with("file.document.open", &format!(r#"{{"file":"{file}"}}"#));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while field(&self.receipt(), "command") != field(&receipt, "command") {
+            assert!(Instant::now() < deadline, "the script does not open");
+            std::thread::sleep(Duration::from_millis(2));
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) }, "pump");
+        }
+        assert_eq!(self.receipt().get("code"), Some(&Value::Null), "{}", self.receipt().canonical());
     }
 
     /// Closes the session and gives its control record.

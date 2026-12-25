@@ -3,8 +3,9 @@
 //! only as a preview that names its source and that the solver commits.
 //!
 //! - **Document** ([`m6h_program_text`]): the host keeps how the editor's text came, as the route that brought it says:
-//!   typed, imported, or forked with its lineage. The author class follows from that and only gets less trusted until
-//!   the document is emptied ([`Document`]). It outlives a session switch, since the text does.
+//!   typed, imported, forked with its lineage, or opened with a script of the session. The author class follows from that
+//!   and only gets less trusted until the document is emptied or another script is opened ([`Document`]). It outlives a
+//!   session switch, since what the host knows of a text does.
 //! - **Install** ([`m6h_set_program`]): the editor's library hands over the active version as JSON, since the libraries
 //!   share no Rust object. The host checks the same bytes again in its own module set, under policy table version 1, for
 //!   the document's class and the module's own exported commands, and activates them only at the same closure digest. A
@@ -20,6 +21,8 @@
 //! - **End:** the word becomes the pending preview, with its block, inside the command that started the run (ADR-D01.58),
 //!   when the layer takes it (`CommandLayer::finish_run`). A run writes nothing: no record, no draft, no action in a
 //!   history; a program's row is a query row. The solver commits the preview or ends it.
+//! - **Changes of the shell** ([`customisation`]): a program that publishes changes instead of a word stages them. They
+//!   reach the overlay as one proposal ([`crate::overlay::completed`]), which the solver previews and applies.
 //! - **Void:** a run counts only for the document, session, mode, state, protection and profile that it started on. A
 //!   change of one while it runs voids it, with the reason in words, also when the solver takes the change back. A run
 //!   that fails, is void or is cancelled leaves the last valid result and the puzzle as they were.
@@ -69,6 +72,10 @@ use c600_tools::workspace::Reader;
 
 use crate::turns::{row_id, Turns};
 use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
+
+mod customisation;
+
+use customisation::Collector;
 
 /// The version of this module's answers.
 pub const PROGRAMS_VERSION: i64 = 1;
@@ -191,12 +198,14 @@ struct Document {
     /// Each text that was not the solver's own, by its digest: it keeps its class when it comes back after the document
     /// was emptied, as an undo brings it.
     known: BTreeMap<String, (Author, Vec<String>)>,
+    /// Each text that was the solver's own here, by its digest: it is theirs when the session gives it again.
+    own: BTreeSet<String>,
 }
 
 impl Default for Document {
     fn default() -> Document {
-        let (class, known) = (Author::Own, BTreeMap::new());
-        Document { digest: None, changes: 0, class, lineage: Vec::new(), known }
+        let (class, known, own) = (Author::Own, BTreeMap::new(), BTreeSet::new());
+        Document { digest: None, changes: 0, class, lineage: Vec::new(), known, own }
     }
 }
 
@@ -216,9 +225,19 @@ impl Document {
         if let Some((class, lineage)) = self.known.get(digest).cloned() {
             self.worsen(class, lineage);
         }
-        if self.class != Author::Own {
+        if self.class == Author::Own {
+            self.own.insert(digest.to_owned());
+        } else {
             self.known.insert(digest.to_owned(), (self.class, self.lineage.clone()));
         }
+    }
+
+    /// The session gave the text with `digest`, or an unknown one, with a script that it opened, so the class starts anew.
+    /// Nothing says who wrote a text that was not in the editor before: it counts as imported, as from a file (BND.18).
+    fn open(&mut self, digest: Option<&str>) {
+        let here = digest.is_some_and(|digest| self.own.contains(digest) || self.known.contains_key(digest));
+        (self.class, self.lineage) = (Author::Own, Vec::new());
+        self.tell(digest, if here { Author::Own } else { Author::Imported }, Vec::new());
     }
 
     /// Takes the less trusted of the two classes; a text forked from two tools has no lineage that the policy reads.
@@ -241,7 +260,8 @@ fn rank(class: Author) -> u8 {
     }
 }
 
-/// The class of a text that came by `route` ([`m6h_program_text`]); a route that is not one of these is unknown.
+/// The class of a text that came by `route` ([`m6h_program_text`]); a route that is not one of these is unknown. An opened
+/// text has the class that it is known by ([`Document::open`]).
 fn class_of(route: &str) -> Author {
     match route {
         "typed" => Author::Own,
@@ -259,6 +279,10 @@ struct Installed {
     author: String,
     closure: String,
     source: String,
+    /// The reference of the check that approved it.
+    reference: String,
+    /// The id of the open script that its text came from, when one held it at the activation.
+    document: Option<String>,
 }
 
 /// What a run started on; a change of any of these voids it.
@@ -302,6 +326,8 @@ struct Flight {
     basis: Basis,
     /// The runtime's program that the run started with.
     path: PathBuf,
+    /// The opening of the session that the run started in, for the changes of the shell that it may stage.
+    launch: Option<overlay::Launch>,
     /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
     over: bool,
     messages: Receiver<Message>,
@@ -348,6 +374,8 @@ struct Ran {
     offer: Option<(Vec<i32>, [u8; 32])>,
     /// Why a returned word is no preview: the boundary's refusal.
     withheld: Option<LayerError>,
+    /// The changes of the shell that the run staged ([`Collector::finish`]).
+    staged: Option<Json>,
     store: RunStore,
 }
 
@@ -364,6 +392,9 @@ struct Run {
 enum Stage {
     /// A value, or a word that is no preview: another run gives the next one.
     Value,
+    /// Changes of the shell. They stand on no state of the puzzle, so no later change of it voids them; the overlay
+    /// decides about them.
+    Staged,
     /// The word is the pending preview.
     Preview,
     /// The solver committed the preview.
@@ -376,6 +407,7 @@ impl Stage {
     fn name(self) -> &'static str {
         match self {
             Stage::Value => "value",
+            Stage::Staged => "staged",
             Stage::Preview => "preview",
             Stage::Committed => "committed",
             Stage::Void => "void",
@@ -399,8 +431,18 @@ struct Found {
     /// The label that the preview shows of its word's source (OV-5).
     label: Option<Json>,
     commit: Option<String>,
+    /// The changes of the shell that the run staged, and the number that the overlay knows the run by.
+    operations: Option<Json>,
+    change: Option<u64>,
     /// Why the word is no preview, or why the result is void.
     why: Option<LayerError>,
+}
+
+/// The changes of a completed run on their way to the overlay ([`deliver`]).
+struct Staged {
+    job: u64,
+    answer: Json,
+    launch: overlay::Launch,
 }
 
 /// A session's programs: the module set, the run in progress and the last results. The session holds it, so a session
@@ -421,6 +463,7 @@ pub struct Programs {
     flight: Option<Flight>,
     run: Option<Run>,
     result: Option<Found>,
+    staged: Option<Staged>,
     /// The session's provenance reader, which finds a run's blocks and picks there (BND.24); `None` in a session without
     /// one, whose layer takes no word of a run.
     reader: Option<Reader>,
@@ -452,8 +495,19 @@ impl Programs {
             flight: None,
             run: None,
             result: None,
+            staged: None,
             reader: reader.cloned(),
         }
+    }
+
+    /// Keeps a thread that the session started for work that ends by itself, so that the host's end joins it.
+    pub(crate) fn hold(&self, thread: JoinHandle<()>) {
+        self.bench.hold(None, thread);
+    }
+
+    /// The threads that have returned, for the next thread to join: its own work drops them at its end.
+    pub(crate) fn past(&self) -> impl Send + 'static {
+        self.bench.past()
     }
 
     /// The session begins in the host that holds `bench`.
@@ -468,8 +522,9 @@ impl Programs {
         }
     }
 
-    /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]).
-    fn install(&mut self, bundle: &Json, runtime: &str) -> Result<Json, Failure> {
+    /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]), whose text the open script
+    /// `document` holds. Its answer, and the reference of its check.
+    fn install(&mut self, bundle: &Json, runtime: &str, document: Option<String>) -> Result<(Json, String), Failure> {
         let field = |key: &str| {
             let text = bundle.get(key).and_then(Json::as_str);
             text.ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("the program has no `{key}`")))
@@ -527,6 +582,7 @@ impl Programs {
             .map_err(refused)?;
         // An entry that the new version does not export has no program any more.
         self.installed.retain(|_, program| program.module != module);
+        let reference = hex(&candidate.reference.0);
         for entry in &entries {
             let program = Installed {
                 module: module.to_owned(),
@@ -534,6 +590,8 @@ impl Programs {
                 author: class.name().to_owned(),
                 closure: closure.clone(),
                 source: hex(&candidate.source),
+                reference: reference.clone(),
+                document: document.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
         }
@@ -543,13 +601,14 @@ impl Programs {
             self.runtime = runtime;
         }
         let previous = activation.previous.map_or(Json::Null, |digest| text(hex(&digest)));
-        Ok(json::object([
+        let answer = json::object([
             ("version", Json::Int(PROGRAMS_VERSION)),
             ("module", text(module)),
             ("rows", Json::Array(entries.iter().map(|entry| text(row_id(module, entry))).collect())),
             ("closure", text(closure)),
             ("previous", previous),
-        ]))
+        ]);
+        Ok((answer, reference))
     }
 
     /// The newest run and the last valid result, as [`m6h_program_result`] answers them.
@@ -585,6 +644,10 @@ impl Found {
         let optional = |value: Option<String>| value.map_or(Json::Null, Json::String);
         let parts = self.block.as_deref().and_then(|block| provenance::read(block.as_bytes()).ok());
         let parts = parts.map(|block| field::parts(&block)).unwrap_or_default();
+        let change = self.operations.as_ref().map_or(Json::Null, |operations| {
+            let run = self.change.map_or(Json::Null, |run| Json::Int(run as i64));
+            json::object([("operations", operations.clone()), ("run", run)])
+        });
         json::object([
             ("job", Json::Int(self.job as i64)),
             ("module", text(self.program.module.clone())),
@@ -602,6 +665,7 @@ impl Found {
             ("preview", self.preview.map_or(Json::Null, |id| Json::Int(id as i64))),
             ("label", self.label.clone().unwrap_or(Json::Null)),
             ("commit", optional(self.commit.clone())),
+            ("customisation", change),
             ("code", code),
             ("detail", detail),
         ])
@@ -702,7 +766,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
 }
 
 /// Reports the ended run to the layer, with its word when it has one. The result counts only when the layer took it.
-fn finish(turns: &mut Turns, flight: Flight, ran: Result<Box<Ran>, LayerError>) -> Result<(), String> {
+fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerError>) -> Result<(), String> {
     let stale = flight.basis.changed(&Basis::of(turns)?, true);
     let ran = match stale.map_or(ran, Err) {
         Ok(ran) => *ran,
@@ -720,12 +784,15 @@ fn finish(turns: &mut Turns, flight: Flight, ran: Result<Box<Ran>, LayerError>) 
     let value = Json::String(ran.output.clone());
     let (receipt, preview) = match (&ran.offer, &block) {
         (Some((letters, _)), Some(block)) => {
+            // Only a name that the script has now: it may have been saved since the activation, or closed.
+            let document = flight.program.document.as_deref().and_then(|id| turns.services().document_name(id));
             let word = RunWord {
                 command: flight.command.clone(),
                 revision: flight.basis.revision.clone(),
                 profile: flight.basis.profile,
                 letters: letters.iter().map(|&letter| i64::from(letter)).collect(),
                 block: block.clone(),
+                document,
             };
             let end = turns.finish_run(flight.job, value, word);
             end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)))
@@ -745,6 +812,11 @@ fn finish(turns: &mut Turns, flight: Flight, ran: Result<Box<Ran>, LayerError>) 
     let shown = turns.layer()?.preview().filter(|shown| Some(shown.id) == preview);
     let label = shown.and_then(|shown| shown.source.clone());
     let document = turns.programs.bench.lock().document.digest.clone();
+    let operations = ran.staged.as_ref().and_then(|staged| staged.get("operations")).cloned();
+    turns.programs.staged = ran.staged.zip(flight.launch.take()).map(|(answer, launch)| {
+        // One proposal waits: a newer run's takes its place, as its result does.
+        Staged { job: flight.job, answer, launch }
+    });
     turns.programs.result = Some(Found {
         job: flight.job,
         program: flight.program.clone(),
@@ -753,12 +825,35 @@ fn finish(turns: &mut Turns, flight: Flight, ran: Result<Box<Ran>, LayerError>) 
         output: ran.output,
         word: ran.offer.map(|(word, _)| word).or(ran.word),
         block,
-        stage: if preview.is_some() { Stage::Preview } else { Stage::Value },
+        stage: match (preview, &operations) {
+            (Some(_), _) => Stage::Preview,
+            (None, Some(_)) => Stage::Staged,
+            (None, None) => Stage::Value,
+        },
         preview,
         label,
         commit: None,
+        operations,
+        change: None,
         why,
     });
+    Ok(())
+}
+
+/// Hands the changes that the last completed run staged to the overlay, once, and keeps the number that it gives the run,
+/// or why it takes none of them ([`overlay::completed`]).
+fn deliver(shell: &mut ShellHost) -> Result<(), Failure> {
+    let Some(Staged { job, answer, launch }) = shell.turns()?.programs.staged.take() else { return Ok(()) };
+    let taken = overlay::completed(shell, &answer, launch);
+    let result = shell.turns()?.programs.result.as_mut();
+    if let Some(result) = result.filter(|result| result.job == job) {
+        match taken {
+            Ok(run) => result.change = Some(run),
+            Err((_, reason)) => {
+                (result.stage, result.why) = (Stage::Void, Some(LayerError::new(code::REVISION_CHANGED, reason)));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -810,13 +905,14 @@ pub(crate) fn take(turns: &mut Turns, ours: bool) -> Option<ProgramJob> {
     for job in over {
         turns.finish_job(job.job, Err(cancelled()));
     }
+    let counts = turns.typed_counts();
     loop {
         let programs = &mut turns.programs;
         let installed = |job: &ProgramJob| programs.installed.contains_key(&job.row) == ours;
         if let Some(at) = programs.taken.iter().position(installed) {
             return programs.taken.remove(at);
         }
-        let job = turns.layer().ok()?.take_program_job()?;
+        let job = turns.layer().ok()?.take_program_job_where(|job| !counts.contains(&job.job))?;
         turns.programs.taken.push_back(job);
     }
 }
@@ -884,6 +980,7 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
     let basis = Basis::of(turns).map_err(closed)?;
     let layer = turns.layer().map_err(closed)?;
+    let launch = Some(overlay::Launch::of(layer, &program.reference));
     let copy = Copied {
         kernel: layer.kernel().clone(),
         revision: layer.revision().clone(),
@@ -925,7 +1022,7 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
         .map_err(|error| closed(format!("the run's thread did not start: {error}")))?;
     bench.hold(Some(stop.clone()), thread);
     let (job, command) = (job.job, job.command.clone());
-    Ok(Flight { job, command, request, program, basis, path, over: false, messages, stop, bench })
+    Ok(Flight { job, command, request, program, basis, path, launch, over: false, messages, stop, bench })
 }
 
 /// How a run is stopped from outside its thread.
@@ -1043,9 +1140,11 @@ impl Copied {
 }
 
 /// The run's engine side: the bridge on the reading copy, except for what the copy cannot answer. A proposal goes no
-/// further than here: its word and block wait in the run's boundary for the frame thread.
+/// further than here: its word and block wait in the run's boundary for the frame thread, and so do the changes of the
+/// shell that it publishes.
 struct Desk<'a> {
     bridge: Bridge<'a>,
+    changes: Collector,
     copied: &'a Copied,
     frame: &'a Sender<Message>,
     stop: &'a Stop,
@@ -1093,8 +1192,8 @@ impl Host for Desk<'_> {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.bridge.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+        self.changes.sink(sink, bytes)
     }
 
     fn declared(&mut self, request: &Request) -> Option<QTy> {
@@ -1116,7 +1215,7 @@ fn execute(
 ) -> Result<Ran, LayerError> {
     let mut layer = copied.layer()?;
     let bridge = Bridge::new(&mut layer, &run.run).with_budget(budget);
-    let mut desk = Desk { bridge, copied, frame, stop, proposed: false };
+    let mut desk = Desk { bridge, changes: Collector::default(), copied, frame, stop, proposed: false };
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
     if stop.asked() {
@@ -1156,6 +1255,7 @@ fn execute(
         let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
         return Err(LayerError::new(code, format!("the run ended {:?} with no output", ran.summary.outcome)));
     };
+    let staged = std::mem::take(&mut desk.changes).finish(binding, &output)?;
     let approval = binding.approval();
     let class = approval.entry.author;
     if matches!(class, Author::Imported | Author::Unknown) && approval.admitted.separation.reads_state {
@@ -1181,7 +1281,7 @@ fn execute(
         (None, Some((_, error))) => return Err(error),
         _ => None,
     };
-    Ok(Ran { output: String::from_utf8_lossy(&output).into_owned(), word, offer, withheld, store })
+    Ok(Ran { output: String::from_utf8_lossy(&output).into_owned(), word, offer, withheld, staged, store })
 }
 
 /// The error of a run that left no interpreter run.
@@ -1225,11 +1325,14 @@ pub unsafe extern "C" fn m6h_set_program(
             let bundle = json::parse(utf8(program, program_len, "program")?.as_bytes());
             let bundle = bundle.map_err(|_| (M6H_E_INVALID_ARGUMENT, "the program is not JSON".to_owned()))?;
             let runtime = if runtime_len == 0 { "" } else { utf8(runtime, runtime_len, "runtime program path")? };
-            shell.answer = shell.turns()?.programs.install(&bundle, runtime)?.canonical();
-            // Missing until package C2 (branch claude/k2-c2, `crate::overlay`) is in: its call, which goes here. The
-            // program is installed, so it has both fields.
-            //   let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
-            //   crate::overlay::activated(shell, named("module"), named("closure"));
+            let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
+            let turns = shell.turns()?;
+            let document = turns.services().script_with(&sha256_hex(named("text").as_bytes()));
+            let (answer, reference) = turns.programs.install(&bundle, runtime, document)?;
+            // The overlay takes a change of the shell only from a run of the version that is active here.
+            overlay::activated(shell, named("module"), named("closure"), &reference);
+            shell.turns()?.services().activated(named("module"), named("closure"));
+            shell.answer = answer.canonical();
             Ok(())
         })
     }
@@ -1241,7 +1344,10 @@ pub unsafe extern "C" fn m6h_set_program(
 /// no preview. `route` (UTF-8, `route_len` bytes) says how the text came: `typed`, `imported` or `forked`, the last with
 /// `lineage` (UTF-8, `lineage_len` bytes; otherwise empty), a JSON array of module names, the parent first and the
 /// shipped module it started from last. Another route counts as unknown. The document's author class only gets less
-/// trusted by a call, until the digest is the empty text's.
+/// trusted by a call, until the digest is the empty text's. The route `opened` is a text that the session gave with one
+/// of its scripts: its class starts anew, as the one that the host knows the text by, and as `imported` where it knows
+/// none. [`m6h_answer`] gives `{"version", "author", "lineage"}`, the class that the document has then, which the
+/// editor's library takes for its next check (`m6e_set_author`).
 ///
 /// # Safety
 ///
@@ -1262,7 +1368,7 @@ pub unsafe extern "C" fn m6h_program_text(
         with_host(handle, |shell| {
             let text = |text: *const u8, len: usize, what: &str| if len == 0 { Ok("") } else { utf8(text, len, what) };
             let digest = Some(text(digest, digest_len, "document digest")?).filter(|digest| !digest.is_empty());
-            let class = class_of(text(route, route_len, "document route")?);
+            let route = text(route, route_len, "document route")?;
             let lineage = text(lineage, lineage_len, "document lineage")?;
             let names = |value: Json| -> Option<Vec<String>> {
                 value.as_array()?.iter().map(|name| Some(name.as_str()?.to_owned())).collect()
@@ -1273,7 +1379,16 @@ pub unsafe extern "C" fn m6h_program_text(
                 let malformed = || (M6H_E_INVALID_ARGUMENT, "the lineage is no JSON array of names".to_owned());
                 json::parse(lineage.as_bytes()).ok().and_then(names).ok_or_else(malformed)?
             };
-            shell.bench.lock().document.tell(digest, class, lineage);
+            let mut bench = shell.bench.lock();
+            match route {
+                "opened" => bench.document.open(digest),
+                route => bench.document.tell(digest, class_of(route), lineage),
+            }
+            let lineage = bench.document.lineage.iter().cloned().map(Json::String).collect();
+            let author = Json::String(bench.document.class.name().to_owned());
+            drop(bench);
+            let answer = [("version", Json::Int(1)), ("author", author), ("lineage", Json::Array(lineage))];
+            shell.answer = json::object(answer).canonical();
             Ok(())
         })
     }
@@ -1286,10 +1401,13 @@ pub unsafe extern "C" fn m6h_program_text(
 ///   document, session, mode, state, protection or profile changed while it ran), with the code and reason of a failed or
 ///   void one.
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
-///   "parts", "output", "state", "preview", "label", "commit", "code", "detail"}`: the program and the digests of the
-///   version that ran, the word's provenance block and its parts' digests, and how far the word came. `state` is `value`
-///   (no preview), `preview` (with the preview's ID and its label, `source` of the preview's summary), `committed` (with
-///   the commit's event) or `void`; `code` and `detail` say why a word is no preview or why the result is void.
+///   "parts", "output", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
+///   digests of the version that ran, the word's provenance block and its parts' digests, and how far the word came.
+///   `state` is `value` (no preview), `preview` (with the preview's ID and its label, `source` of the preview's summary),
+///   `committed` (with the commit's event), `staged` or `void`; `code` and `detail` say why a word is no preview or why
+///   the result is void. A `staged` result is a program's changes of the shell: `customisation` is
+///   `{"operations", "run"}`, what it asks for and the number by which [`overlay::m6h_overlay_preview`] is asked for it;
+///   it is null for every other result.
 ///
 /// # Safety
 ///
@@ -1299,8 +1417,8 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let turns = shell.turns()?;
-            track(turns).map_err(|e| (M6H_E_HOST, e))?;
+            track(shell.turns()?).map_err(|e| (M6H_E_HOST, e))?;
+            deliver(shell)?;
             shell.answer = shell.turns()?.programs.answer().canonical();
             Ok(())
         })

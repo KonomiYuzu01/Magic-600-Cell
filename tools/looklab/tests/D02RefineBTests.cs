@@ -44,12 +44,13 @@ internal static partial class Program
         Sequence(reopened.Assign(graph, ids), new[] { 1, 2, 1 });
         Sequence(new ContactClasses().Assign(graph, ids), new[] { 2, 1, 2 });
 
-        string tint = RefineShell("project/D02/ShellTint.cs");
+        // K2 P2, P2-14: the folder is the open solve's, asked for at each opening (K2P2TheClassMemoryIsTheOpenSolves runs it).
+        string tint = RefineShell("project/D02/ShellTint.cs"), store = RefineShell("project/D02/SolveClasses.cs");
         string view = Read("app/Chrome/Ui/JumbleLegend.cs");
-        int load = tint.IndexOf("host.LoadClasses(File.ReadAllText(path))", StringComparison.Ordinal);
+        int load = tint.IndexOf("host.TakeClasses(_classes.Open(ShellAdapters.Lifecycle.Folder));", StringComparison.Ordinal);
         Check(load >= 0 && load < tint.IndexOf("        Bind();", StringComparison.Ordinal), "class memory loads before the first bind");
-        Check(tint.Contains("M600_SESSION_DIR") && tint.Contains("File.Move(path + \".part\", path, overwrite: true)")
-            && view.Contains("Settings.Set(JumbleTint.MemoryKey, ClassMemory.Save())"), "the class memory is kept with the session's view state");
+        Check(!tint.Contains("GetEnvironmentVariable") && !store.Contains("GetEnvironmentVariable") && store.Contains("File.Move(file + \".part\", file, overwrite: true)")
+            && view.Contains("Settings.Set(JumbleTint.MemoryKey, ClassMemory.Save())"), "the class memory is kept with the open solve");
     }
 
     private static void D02PieceInspectorShowsStableDomainId()
@@ -116,9 +117,9 @@ internal static partial class Program
         var undefined = covers.UndefinedLines().Single();
         Equal(undefined.Direction, "covers");
         Check(covers.CoveredBy.Contains(8) && undefined.Caps.Contains(8), "cap 8 has different answers by direction");
-        var row = covers.Table().Single(r => r[0] == "8");
-        Sequence(row, new[] { "8", "yes", "undefined" });
-        Check(covers.Lines()[3].StartsWith("undefined · 77 (blocked): covers · 8 ", StringComparison.Ordinal), "the summary names the undefined direction");
+        var row = covers.Table().Single(r => r[0] == "C9");
+        Sequence(row, new[] { "C9", "yes", "undefined" });
+        Check(covers.Lines()[3].StartsWith("undefined · 77 (blocked): covers · C9 ", StringComparison.Ordinal), "the summary names the undefined direction");
 
         var data = JsonNode.Parse(RefineCap(150))!;
         var answer = data["covers"]!["answers"]!.AsArray().Single(a => (int)a!["cap"]! == 8)!;
@@ -260,7 +261,7 @@ internal static partial class Program
                 assert track.style_expected(tables, state, mode, 150, "hidden") == (tint["outline_sha256"], tint["fill_sha256"])
             want = run.overlay_expected(tables, state, 150, None, "hidden", None, None)
             assert want["trace_candidates"] == 1909 and want["kept"] == 0
-            line = "Cut of cap 150 \u00b7 surface trace"
+            line = "Cut of cap C151 \u00b7 surface trace"
             tint = {key: want.pop(key) for key in ("outline_sha256", "fill_sha256", "modes")}
             tint["mode"] = "contact"
             dump = {"overlay": dict(want, line=line, global_line=line, local_line=line), "tint": tint}

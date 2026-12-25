@@ -20,6 +20,9 @@ fn runtime_build() -> &'static (PathBuf, Vec<String>) {
         command.current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."));
         command.args(["build", "--locked", "--offline", "-p", "c600-runtime", "--bin", "c600-runtime"]);
         command.arg("--message-format=json");
+        // A folder of its own: in the folder of the running test, this build with other features replaces libraries that
+        // cargo still needs for the doc tests (E0463).
+        command.arg("--target-dir").arg(concat!(env!("CARGO_TARGET_TMPDIR"), "/runtime"));
         if !cfg!(debug_assertions) {
             command.arg("--release");
         }

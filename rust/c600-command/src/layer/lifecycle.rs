@@ -3,6 +3,13 @@
 use super::*;
 use c600_kernel::request::{menu_request, Binding as Rotation, MenuPin, Operation};
 
+/// An opening's range holds 2^32 job IDs.
+const RANGE_BITS: u32 = 32;
+
+fn no_job_range() -> Error {
+    Error::new(code::ARGUMENT_FORM, "no job ID range remains for this opening")
+}
+
 pub(super) fn commit_row(row: &str) -> bool {
     matches!(row, "session.new" | "session.practice" | "session.reset")
 }
@@ -110,6 +117,8 @@ impl<S: Store> CommandLayer<S> {
             Fate::Durable => {
                 for t in &transactions {
                     self.replay(t)?;
+                    self.ledger.noting = self.note(t.order, t.target.and_then(|target| self.origin_at(target)));
+                    self.write_note();
                 }
                 transactions.last().expect("opening action").receipt().status
             }
@@ -163,6 +172,36 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// Gives this opening a range of job IDs of its own, once. The host reports a program job, and a `FilterRef` names
+    /// one, by number alone, so a late result, a preview's ID or a filter's reference must never bind to a job of a
+    /// replacement solve. The range is above every replayed job ID and disjoint from every other opening's in this
+    /// process, without a change to the record format or the headless adapter.
+    fn reserve_opening_range(&mut self) -> Result<u64, Error> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if let Some(range) = self.opening_range {
+            return Ok(range);
+        }
+        NEXT.fetch_max(1 + (self.jobs_issued >> RANGE_BITS), Ordering::Relaxed);
+        let range = NEXT.fetch_add(1, Ordering::Relaxed);
+        // A job ID is a signed JSON integer in the journal and in every reference.
+        if range > i64::MAX.unsigned_abs() >> RANGE_BITS {
+            return Err(no_job_range());
+        }
+        self.jobs_issued = range << RANGE_BITS;
+        self.opening_range = Some(range);
+        Ok(range)
+    }
+
+    /// The next job ID of this opening's own range, for a job that a reference will name.
+    pub(super) fn next_opening_job(&mut self) -> Result<u64, Error> {
+        let range = self.reserve_opening_range()?;
+        if (self.jobs_issued + 1) >> RANGE_BITS != range {
+            return Err(no_job_range());
+        }
+        Ok(self.next_job())
+    }
+
     pub(super) fn lifecycle_row(
         &mut self,
         caller: &Caller,
@@ -171,6 +210,11 @@ impl<S: Store> CommandLayer<S> {
         row: &Row,
     ) -> Result<(Option<u64>, Status), Error> {
         self.lifecycle_gate(row)?;
+        // The host reads the puzzle of a new solve, makes the solve with it, and hands the row on without it. A layer
+        // holds one puzzle already, so a caller that names one here is told, and gets no other puzzle in silence.
+        if row.id == "session.new" && invocation.args.get("puzzle").is_some() {
+            return refused(code::ARGUMENT_FORM, "the host makes a new solve with its puzzle");
+        }
         let text = |key| invocation.args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
         let Some(session) = text("session") else {
             return refused(code::ARGUMENT_FORM, "a session reference is required");
@@ -180,18 +224,7 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::REVISION_CHANGED, "another session is open");
         }
         if row.id == "session.resume" {
-            // The host reports a program job by number alone. A late result (or a
-            // preview ID) must never bind to the first job of a replacement solve.
-            // Reserve disjoint ranges for openings in this process, above replayed
-            // job IDs, without changing the record format or the headless adapter.
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            NEXT.fetch_max(1 + (self.jobs_issued >> 32), Ordering::Relaxed);
-            let range = NEXT.fetch_add(1, Ordering::Relaxed);
-            if range >= 1 << 31 {
-                return refused(code::ARGUMENT_FORM, "no job ID range remains for this opening");
-            }
-            self.jobs_issued = range << 32;
+            self.reserve_opening_range()?;
             return Ok((None, Status::Accepted));
         }
         if row.id == "session.practice" && text("fixture").is_none() {

@@ -237,8 +237,10 @@ fn to_the_commit(host: &Host, program: &Value, document: &str) {
     assert_eq!(host.journaled(block).len(), journaled + 1, "the commit keeps the word's block");
     let after = host.digest();
     assert_ne!(after, head);
-    // Nothing is left to preview or to commit.
-    host.press(PREVIEW_KEY);
+    // Nothing is left to preview or to commit: neither key of the code field finds anything.
+    host.focus(M6H_FOCUS_EDITOR);
+    assert_eq!([COMMIT_KEY, EDITOR_COMMIT_KEY].map(|key| host.press(key).press), [M6H_PRESS_NONE; 2]);
+    host.focus(M6H_FOCUS_PUZZLE);
     assert_eq!((host.commit(), host.digest()), (M6H_PRESS_NONE, after), "one press, one commit");
 }
 
@@ -263,6 +265,43 @@ fn an_own_tool_goes_from_source_to_a_committed_twist_with_its_origin() {
     }
     let control = host.close();
     assert_eq!(control.get("other_changes"), Some(&Value::Int(1)), "{}", control.canonical());
+}
+
+/// The preview of a script's word, and the note beside the journal after its commit, name the open script and the source
+/// that ran. The document's name is that of its file, never the file's path, and a text that no open script holds has none.
+#[test]
+fn a_scripts_word_names_its_document_and_its_source() {
+    let (host, editor) = (Host::open("document"), Editor::new());
+    let folder = fresh("document-scripts");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    std::fs::write(Path::new(&folder).join("mine.6cs"), TRY.replace('\n', "\r\n")).expect("the script's file");
+    let source = sha256_hex(TRY.as_bytes());
+    let named = |document: Value| {
+        let parts = [("kind", text("script")), ("document", document), ("source", text(&source))];
+        Value::Object(parts.map(|(key, value)| (key.to_owned(), value)).into_iter().collect())
+    };
+    let notes = |origin: &Value| {
+        let written = format!("\"origin\":{}", origin.canonical()).into_bytes();
+        let files = host.files();
+        files.iter().filter(|(_, bytes)| bytes.windows(written.len()).any(|window| window == written)).count()
+    };
+    // No open script holds the text yet.
+    let (_, program) = install(&host, &editor, TRY);
+    start(&host, TRY_ROW);
+    host.ran();
+    assert_eq!(host.preview().get("origin"), Some(&named(Value::Null)));
+
+    host.open_script(&folder, "mine.6cs");
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    start(&host, TRY_ROW);
+    host.ran();
+    let origin = named(text("mine.6cs"));
+    assert_eq!(host.preview().get("origin"), Some(&origin));
+    assert_eq!(notes(&origin), 0, "nothing is written before the solver's commit");
+    assert_eq!(host.commit(), M6H_PRESS_OTHER);
+    assert_eq!(notes(&origin), 1, "the note beside the journal");
+    host.reopen();
+    assert_eq!(notes(&origin), 1);
 }
 
 /// Two tools whose names differ give the same word from the same state. The journal keeps each commit's own tool, in the
@@ -360,6 +399,58 @@ fn the_host_owns_the_class_of_a_document() {
     host.came(&next_document, "pasted", "");
     refused(&host, &next, &class("own", "unknown"));
     refused(&host, &with(&next, "author", None), "author `unknown` is never approved");
+}
+
+/// A text that the session gives with one of its scripts was not typed there. It has the class that it had in this run of
+/// the program; one that nobody told the host of counts as imported, as from a file, and so does what is typed into it. The
+/// class starts anew with each script that is opened, and the host answers it, for the check in the editor.
+#[test]
+fn an_opened_script_has_the_class_that_its_text_had() {
+    let (host, editor) = (Host::open("opened"), Editor::new());
+    let ((own_document, own), (shown_document, shown)) = (editor.program(TRY), editor.program(SHOWN));
+    let (typed_document, typed) = editor.program(&SHOWN.replace("word[1, 3]", "word[1]"));
+    let empty = sha256_hex(b"");
+    let told = |document: &str, route: &str| {
+        host.came(document, route, "");
+        field(&host.answer(), "author").to_owned()
+    };
+
+    // A script from a file, and a change of it.
+    assert_eq!(told(&shown_document, "opened"), "imported");
+    refused(&host, &shown, "names the author class `own`, and its text is `imported`");
+    assert_eq!(told(&typed_document, "typed"), "imported");
+    refused(&host, &typed, "names the author class `own`, and its text is `imported`");
+
+    // A new script is empty, and what the solver types into it is theirs, also when its tab comes back.
+    assert_eq!(told(&empty, "opened"), "own");
+    assert_eq!(told(&own_document, "typed"), "own");
+    give(&host, &own);
+    for (document, class) in [(&typed_document, "imported"), (&own_document, "own"), (&shown_document, "imported")] {
+        assert_eq!(told(document, "opened"), class);
+    }
+    assert_eq!(told(&own_document, "opened"), "own");
+    give(&host, &own);
+
+    // A text whose digest has not come yet is nobody's own, and a run of the text before it is void.
+    start(&host, TRY_ROW);
+    assert_eq!(told("", "opened"), "imported");
+    let (run, _) = host.ran();
+    assert_eq!((field(&run, "status"), field(&run, "detail")), ("void", &*void("document")), "{run:?}");
+    assert_eq!(told(&own_document, "typed"), "imported");
+
+    // The same text from another person is not the solver's any more, and a fork keeps its lineage.
+    assert_eq!(told(&own_document, "imported"), "imported");
+    assert_eq!(told(&empty, "typed"), "own");
+    assert_eq!(told(&own_document, "opened"), "imported");
+    assert_eq!(told(&empty, "typed"), "own");
+    host.came(&sha256_hex(b"fork"), "forked", "[\"mine\",\"std\"]");
+    for route in ["forked", "opened"] {
+        let answer = host.answer();
+        let lineage = answer.get("lineage").expect("a lineage").canonical();
+        assert_eq!((field(&answer, "author"), &*lineage), ("forked_built_in", "[\"mine\",\"std\"]"), "{route}");
+        assert_eq!(told(&own_document, "opened"), "imported");
+        host.came(&sha256_hex(b"fork"), "opened", "");
+    }
 }
 
 /// The check of another person's proposing tool already refuses it, with the same reason as the host.

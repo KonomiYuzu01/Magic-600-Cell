@@ -6,10 +6,11 @@
 //! The report's code by stage (LP6-22): assets, `KN1:input.unknown_model`; watch,
 //! `PS3:input.source_preservation_unverified`; source, that code, `PS3:busy.legacy_session_locked` and
 //! `PS1:input.persistence_format`; conversion and package, the converter's and package writer's refusal codes; lock,
-//! `KN4:busy.session_locked` for a held destination and `KN4:resource_limit.disk_full` for a destination storage
-//! error; publication, the validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result
-//! `not_published` (exit 1), and `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage
-//! error (exit 2) writes no report and prints `PS1:input.persistence_format`. A panic in the publication stage reports
+//! `KN4:busy.session_locked` for a held destination, `KN4:resource_limit.disk_full` for a destination storage
+//! error, `LG3:capability.grant_mismatch` for one that is, holds or lies inside research, and
+//! `PS1:input.persistence_format` for one that was not finished or in which a folder is a link; publication, the
+//! validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result `not_published` (exit 1), and
+//! `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage error (exit 2) writes no report and prints `PS1:input.persistence_format`. A panic in the publication stage reports
 //! `PS3:unknown_outcome.import_publication` (exit 3); one before it, a refusal with no code (exit 1); one while writing
 //! the report, a failed report write (exit 4 after publication). The panic message itself is never printed.
 
@@ -33,9 +34,9 @@ use c600_migrate::report::{ImportResult, PackageInfo, Report, Stage};
 use c600_migrate::source::{self, Refusal, SourceRequest, Staged};
 use c600_migrate::sqlite::{Database, Value};
 use c600_platform::legacy::{directory_watch, entry_metadata, DirectoryWatch};
-use c600_session::code;
 use c600_session::disk::{Disk, FsDisk, LOCK};
 use c600_session::persist::{codes::FORMAT, migrate::Publisher};
+use c600_session::{admission, code};
 
 const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
 const USAGE: &str = "Usage: c600-import --source <folder> --destination <folder> --assets <folder> \
@@ -312,6 +313,23 @@ fn import(
     report.package = Some(PackageInfo { size: bytes.len(), sha256: sha256.clone() });
 
     report.stage = Stage::Lock;
+    // The destination is no new session: it is a store that takes one import after another, under its lock. What is new
+    // in it is a generation, which `Publisher` writes under names of its own and publishes in one append to `active`
+    // when all of it is durable. So it is not built beside its folder; but it is admitted where a solve is.
+    let admitted = || {
+        admission::solve(&args.destination).map_err(|error| {
+            // The report names no path.
+            let reason = match error.code {
+                code::DISK_FULL => "The destination folder could not be read.",
+                FORMAT => {
+                    "The creation of a session in the destination folder was not finished, or a folder of it is a link."
+                }
+                _ => "The destination folder is, holds or lies inside a research session.",
+            };
+            refusal(error.code, reason)
+        })
+    };
+    admitted()?;
     let mut disk = FsDisk::new(&args.destination)
         .map_err(|error| refusal(code::DISK_FULL, &storage_reason("Opening the destination store", &error)))?;
     disk.lock().map_err(|error| match error.kind() {
@@ -320,6 +338,7 @@ fn import(
         }
         _ => refusal(code::DISK_FULL, &storage_reason("Acquiring the destination session lock", &error)),
     })?;
+    admitted()?;
 
     report.stage = Stage::Publication;
     let compact = created_utc.replace(['-', ':', '.'], "");

@@ -752,6 +752,14 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // KN5.1's `invoke` with the host's blocks for the arguments (BND.22), beside the envelope.
         ("invoke_with_inputs", false),
         ("run_jobs", false),
+        // K2's C2 (`src/customisation.rs`): what the host prepares for the solver's press. None of them writes or changes
+        // session state; the change itself is an ordinary `invoke`, which a stage without an approval does not pass, and
+        // no run, row or recording reaches one (`tests/layout_history.rs`).
+        ("set_overlay", false),
+        ("stage_customisation", false),
+        ("drop_customisation", false),
+        ("approve_customisation", false),
+        ("take_overlay_step", false),
         ("take_program_job", false),
         ("finish_program_job", false),
         ("finish_program_job_with", false),
@@ -759,6 +767,26 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P3: the host's document services, and the end of their jobs with a session.
     let documents =
         ["set_documents", "set_document_worker", "end_document_jobs", "refuse_documents"].map(|name| (name, false));
+    // K2 P5: what the host gives the filters to read against, how it takes and answers their counts, and the solver's one-use
+    // word that a saved filter is replaced. None of them writes a record: the filter rows do, through the store.
+    let filter_preview = [
+        "prepare_filter",
+        "prepare_filter_rules",
+        "retire_filter_transients",
+        "finish_filter_preview",
+        "run_filter_preview",
+    ]
+    .map(|name| (name, false));
+    let filter_writes = [("approve_filter_save_replace", false)];
+    let filters = [
+        "set_filter_context",
+        "set_filter_evaluator",
+        "set_filter_working_orbit",
+        "set_selected_piece",
+        "set_filter_display_policy",
+        "take_program_job_where",
+    ]
+    .map(|name| (name, false));
     // K2 P2: the host arms the undo of a session's opening for one input at a time, whose own row then runs it, and lets a
     // session exit with its journal alone. None of them changes the puzzle, the history or the workspace itself.
     let lifecycle = ["arm_opening_undo", "disarm_opening_undo", "enable_journal_exit"].map(|name| (name, false));
@@ -766,17 +794,36 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // the session.
     let names = ["set_exact_context", "set_working_orbit"].map(|name| (name, false));
     // LP4-9: the host's recorder and module versions, and EV4.20's step action.
-    let playback = ["set_recorder", "set_module_versions", "begin_step"].map(|name| (name, false));
+    // `step_draft` reads the step's draft and remembers its word as proposed, for the note of its commit (P4).
+    let playback = ["set_recorder", "set_module_versions", "step_draft", "begin_step"].map(|name| (name, false));
     // K2 P6: the end of a run with its word, inside the command that started the run (ADR-D01.58). It prepares the word's
     // preview and commits nothing.
     let runs = [("finish_run", false)];
+    // K2 P4: the page of the history and the state of an earlier entry. A page's action answers a row with its arguments
+    // and remembers a word that it hands out as proposed; the state is replayed beside the head. The clock is a test's.
+    let (earlier, history) = ([("history_state", false)], [("history_action", false)]);
+    let notes = [("set_wall_clock", false)];
+    // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
+    let solving = [("set_picked_target", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("documents.rs", &documents),
+        ("earlier.rs", &earlier),
+        ("filter_check.rs", &[]),
+        ("filter_eval.rs", &[]),
+        ("filter_preview.rs", &filter_preview),
+        ("filter_writes.rs", &filter_writes),
+        ("filters.rs", &filters),
+        ("history.rs", &history),
+        ("library.rs", &[]),
         ("lifecycle.rs", &lifecycle),
         ("names.rs", &names),
+        ("notes.rs", &notes),
+        ("origins.rs", &[]),
         ("playback.rs", &playback),
+        ("preview.rs", &[]),
         ("run_preview.rs", &runs),
+        ("solving.rs", &solving),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));

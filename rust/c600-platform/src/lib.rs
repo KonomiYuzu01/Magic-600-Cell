@@ -28,9 +28,7 @@ use std::process::Command;
 
 #[cfg(any(not(windows), test))]
 fn resolve_xdg(xdg: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    xdg.map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| home.map(|home| home.join(".local/share")))
+    xdg.map(PathBuf::from).filter(|path| path.is_absolute()).or_else(|| home.map(|home| home.join(".local/share")))
 }
 
 /// Per-user storage. Resolving the default never creates or opens a session.
@@ -152,6 +150,14 @@ pub fn sync_directory(path: &Path) -> io::Result<()> {
     options.open(path)?.sync_all()
 }
 
+/// Whether `error`, an answer of [`sync_directory`], says that the file system has no such barrier, as a Windows network
+/// share has none, and not that the barrier failed. What this means for a caller's promise is the caller's to decide.
+pub fn no_directory_barrier(error: &io::Error) -> bool {
+    // `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`; elsewhere `EINVAL`, which `fsync` gives for it.
+    let codes: &[i32] = if cfg!(windows) { &[1, 50] } else { &[22] };
+    error.raw_os_error().is_some_and(|code| codes.contains(&code))
+}
+
 #[cfg(windows)]
 fn flushable_directory(options: &mut OpenOptions) {
     use std::os::windows::fs::OpenOptionsExt;
@@ -189,6 +195,14 @@ fn hide_console_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_barrier_is_no_failed_one() {
+        let of = |code| super::no_directory_barrier(&std::io::Error::from_raw_os_error(code));
+        let (none, failed) = if cfg!(windows) { (vec![1, 50], [5, 19, 112]) } else { (vec![22], [5, 13, 28]) };
+        assert!(none.into_iter().all(of) && !failed.into_iter().any(of));
+        assert!(!super::no_directory_barrier(&std::io::Error::other("a test's own")));
+    }
+
     #[test]
     fn launch_material_is_fresh_and_sessions_have_a_user_root() {
         #[cfg(windows)]

@@ -76,6 +76,12 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "RevisionRef" => revision(value),
         "FilterRef" => crate::filter::filter_ref(value).is_some(),
         "FilterPreviewRef" => crate::filter::filter_preview_ref(value).is_some(),
+        "PresetId" => crate::filter::preset_id(value).is_some(),
+        "SavedFilterRef" => crate::filter::saved_filter_ref(value).is_some(),
+        "CanonicalObjectRef" => {
+            crate::layer::CanonicalObjectRef::from_json(value).map_or_else(|e| e.code != code::ARGUMENT_FORM, |_| true)
+        }
+        "MacroRevisionRef" => crate::layer::library::MacroRevisionRef::from_json(value).is_some(),
         "ViewId" => crate::view::view_id(value),
         "ViewSourceRef" => crate::view::ViewSourceRef::from_json(value).is_some(),
         "CanonicalObjectRefs" => value.as_array().is_some_and(|members| members.iter().all(piece)),
@@ -85,6 +91,9 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "LogFormat" => value.as_str().and_then(crate::documents::LogFormat::named).is_some(),
         "JournalRangeRef" => value.as_str() == Some(crate::documents::WHOLE_SESSION),
         _ => {
+            if let Some(formed) = crate::customisation::form(ty, value) {
+                return Some(formed);
+            }
             let words = choice(ty)?;
             value.as_str().is_some_and(|given| words.contains(&given))
         }
@@ -113,6 +122,8 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   the forms.
 /// - `FilterRef` is a result reference `{"job": Nat, "digest": Text}` and `FilterPreviewRef` `{"epoch": Nat, "job":
 ///   Nat}`, a job and the epoch it ran in ([`crate::filter`]; draft). What they name is checked after the forms.
+/// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
+///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
 /// - `JobId` is a `Nat`, and `RecordingRef` a recording's name, a nonempty text (LP4-9; draft).
 /// - `CanonicalObjectRefs` is a list of pieces or positions, as `set.save`'s `kind` names them, each an integer from 0
 ///   to 177,119 ([`c600_kernel::PIECES`]). An empty list and a repeated member pass, as they do in
@@ -122,6 +133,9 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   `FileDigestRef` (the file a check reads) and `DocumentRef` are nonempty texts the host's service resolves;
 ///   `CheckedFileRef` is `{"file": FileRef, "sha256": 64 hexadecimal digits}`; `LogFormat` is `c600log`, `c600` or
 ///   `mpult`; `JournalRangeRef` is `session`, the live session's whole journal.
+/// - The types of the rows that change the customisations (`LayoutRef`, `CheckedBindingsRef`, `KeymapRevisionRef`,
+///   `DensityPresetId`, `ThemeFamilyId`, `ThemeSeedKnobs`, `BindingEdits`; K2's C2; draft):
+///   [`crate::customisation`].
 /// - A type whose form the layer does not know yet passes unchecked.
 /// - A malformed argument is refused with `KN5:input.argument_form`.
 pub(crate) fn check_forms(row: &Row, args: &BTreeMap<String, Value>) -> Result<(), Error> {

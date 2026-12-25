@@ -83,6 +83,9 @@ pub fn runtime() -> PathBuf {
         command.current_dir(repository().join("rust"));
         command.args(["build", "--locked", "--offline", "-p", "c600-runtime", "--bin", RUNTIME_BINARY]);
         command.arg("--message-format=json");
+        // A folder of its own: in the folder of the running test, this build with other features replaces libraries that
+        // cargo still needs for the doc tests (E0463).
+        command.arg("--target-dir").arg(concat!(env!("CARGO_TARGET_TMPDIR"), "/runtime"));
         if !cfg!(debug_assertions) {
             command.arg("--release");
         }

@@ -6,10 +6,12 @@ import importlib.util
 import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -50,7 +52,8 @@ class SelectChecksTests(unittest.TestCase):
                 mode, reason, checks = self.mode(changed)
                 self.assertEqual(mode, "pr")
                 self.assertEqual(checks, light)
-                self.assertIn(f"{len(rh.HEAVY_AREAS)} heavy check(s)", reason)
+                heavy = [check for check in rh.CHECKS if check[0] in rh.HEAVY_AREAS]
+                self.assertIn(f"{len(heavy)} heavy check(s)", reason)
 
     def test_heavy_checks_follow_their_area(self):
         def heavy(changed):
@@ -60,9 +63,12 @@ class SelectChecksTests(unittest.TestCase):
         k2 = "tests/test_k2_fixtures.py"
         rust = {"tests/test_language_rust.py", ffi, path_b, build, k2}
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
+        cuts = "tests/test_ci_rust_cuts.py"
+        rust.remove(cuts)
         j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab, path_b, build, k2}
+                                    looklab, path_b, build, k2, cuts}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
+        self.assertEqual(heavy(["rust/c600-checkers/tests/kn6_s14.rs"]), rust | {cuts})
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
         self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
         self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b, k2})
@@ -144,7 +150,7 @@ class ShardTests(unittest.TestCase):
                 self.assertEqual(parts, rh.shards(rh.CHECKS, count))
 
     def test_full_shards_are_balanced(self):
-        weight = lambda part: sum(rh.SECONDS.get(c[0], rh.DEFAULT_SECONDS) for c in part)
+        weight = lambda part: sum(map(rh.seconds_of, part))
         parts = rh.shards(rh.CHECKS, rh.FULL_SHARDS)
         total = sum(weight(part) for part in parts)
         longest = max(rh.SECONDS.values())
@@ -204,10 +210,13 @@ class ShardTests(unittest.TestCase):
         comparisons = [c[0][len("tests/test_jumbling_rust_"):-3] for c in rh.CHECKS
                        if c[0].startswith("tests/test_jumbling_rust_")]
         self.assertEqual(len(comparisons), 6)
+        expected_rust_shards = json.dumps(rh.rust_shards(None))
         self.assertEqual(result.stdout.splitlines(),
                          ["mode=full", f"count={rh.FULL_SHARDS}",
                           "shards=" + json.dumps(list(range(1, rh.FULL_SHARDS + 1))),
-                          "rust=true", "packages=--workspace", "j1=" + json.dumps(comparisons)])
+                          "rust=true", "packages=--workspace",
+                          "rust_shards=" + expected_rust_shards,
+                          "j1=" + json.dumps(comparisons)])
         self.assertIn("Mode: full", result.stderr)
         self.assertNotIn("Deferred", result.stderr)
 
@@ -294,10 +303,9 @@ class FastTierTests(unittest.TestCase):
         self.assertLessEqual(rh.PER_CHANGE_CHECKS, listed)
         slow = {path: 10 * rh.FAST_BUDGET_SECONDS for path in rh.PER_CHANGE_CHECKS}
         with mock.patch.dict(rh.SECONDS, slow):
-            _, _, checks, deferred = self.plan(["session.py"])
+            _, _, checks, deferred = self.plan(["session.py", "renderer/bridge/host/src/lib.rs"])
         self.assertEqual([c for c in deferred if c[0] in rh.PER_CHANGE_CHECKS], [])
-        for path in rh.PER_CHANGE_CHECKS:
-            self.assertIn([path], checks)
+        self.assertEqual([c for c in rh.CHECKS if c[0] in rh.PER_CHANGE_CHECKS and c not in checks], [])
         for path in ("tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py",
                      "tests/test_engine_lifecycle.py", "tests/test_agent_rules_sync.py", "tests/test_codex_review.py",
                      "tests/test_stop_gate.py", "tests/test_bootstrap.py", "tests/test_wiki_lint.py",
@@ -333,8 +341,46 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        self.assertIn(["tests/test_render_ffi.py"], checks)
+        for part in ("lifecycle", "independent_audit", "rest"):
+            self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
+
+
+class BridgePartsTests(unittest.TestCase):
+    """The bridge's tests run in parts: together they are the whole run, and each has a shard of its own."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("render_ffi", rh.ROOT / "tests/test_render_ffi.py")
+        self.ffi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ffi)
+
+    def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
+        listed = [check for check in rh.CHECKS if check[0] == "tests/test_render_ffi.py"]
+        self.assertEqual(sorted(check[1:] for check in listed),
+                         sorted(["--part", part] for part in (*self.ffi.PARTS, self.ffi.REST)))
+        for check in listed:
+            self.assertIn(" ".join(check), rh.SECONDS)
+            self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+        changed = rh.plan(["renderer/bridge/host/src/lib.rs"], set())[2]
+        for checks in (rh.CHECKS, changed):
+            homes = [part for part in rh.shards(checks, rh.FULL_SHARDS) if any(check in part for check in listed)]
+            self.assertEqual(len(homes), len(listed))
+
+    def test_the_parts_hold_every_test_program_once(self):
+        programs = sorted([*self.ffi.PARTS, "a_new_one", "turns"])
+        runs = [run for part in (*self.ffi.PARTS, self.ffi.REST) for run in self.ffi.commands(part, programs)]
+        named = [run[n + 1] for run in runs for n, word in enumerate(run) if word == "--test"]
+        self.assertEqual(sorted(named), programs)
+        for kind in ("--lib", "--bins", "--examples", "--doc"):
+            self.assertEqual(sum(run.count(kind) for run in runs), 1)
+        self.assertEqual(self.ffi.commands(None, programs), [[]])
+        with self.assertRaises(ValueError):
+            self.ffi.commands(self.ffi.REST, ["turns"])
+
+    def test_the_programs_are_those_of_the_metadata(self):
+        metadata = {"packages": [{"targets": [{"name": "a", "kind": ["lib"]}, {"name": "c_api", "kind": ["test"]}]},
+                                 {"targets": [{"name": "c_api", "kind": ["test"]}, {"name": "b", "kind": ["test"]}]}]}
+        self.assertEqual(self.ffi.test_programs(metadata), ["b", "c_api"])
 
 
 class RustPackagesTests(unittest.TestCase):
@@ -361,16 +407,19 @@ class RustPackagesTests(unittest.TestCase):
                 self.assertEqual(rh.rust_packages(changed), [])
 
     def test_members_are_read_from_the_manifests(self):
-        members = rh.rust_members()
+        members = rh.rust_workspace()
         self.assertIsNotNone(members)
         self.assertIn("rust/c600-kernel/", members)
-        for directory, name in members.items():
+        for directory, package in members.items():
             self.assertTrue((ROOT / directory / "Cargo.toml").is_file(), directory)
-            self.assertIn(f'name = "{name}"', (ROOT / directory / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertIn(f'name = "{package["name"]}"', (ROOT / directory / "Cargo.toml").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "rust" / "crates" / "alpha").mkdir(parents=True)
             (root / "rust" / "beta").mkdir()
+            for crate in ("crates/alpha", "beta"):
+                (root / "rust" / crate / "src").mkdir()
+                (root / "rust" / crate / "src" / "lib.rs").write_text("", encoding="utf-8")
             (root / "rust" / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/alpha", "beta"]\n',
                                                       encoding="utf-8")
             (root / "rust" / "crates" / "alpha" / "Cargo.toml").write_text('[package]\nname = "alpha-pkg"\n',
@@ -390,19 +439,27 @@ class RustPackagesTests(unittest.TestCase):
         fast = [name for name in everything if rh.SECONDS.get(f"tests/test_jumbling_rust_{name}.py", 0) <= budget]
         self.assertTrue(fast)
         self.assertLess(len(fast), len(everything))
+        full_shards = json.dumps(rh.rust_shards(None))
         self.assertEqual(rh.linux_jobs("full", None, rh.CHECKS),
-                         {"rust": "true", "packages": "--workspace", "j1": json.dumps(everything)})
-        for changed, rust, packages, j1 in (
-                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-kernel", fast),
-                (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true", "-p c600-ir -p c600-kernel", fast),
-                (["rust/Cargo.lock"], "true", "--workspace", fast),
-                (["core.py"], "false", "", fast),
-                (["session.py"], "false", "", []),
-                (["docs/wiki/log.md"], "false", "", [])):
+                         {"rust": "true", "packages": "--workspace", "rust_shards": full_shards,
+                          "j1": json.dumps(everything)})
+        for changed, rust, packages, expected_pkgs, j1 in (
+                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-kernel", ["c600-kernel"], fast),
+                (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true", "-p c600-ir -p c600-kernel",
+                 ["c600-ir", "c600-kernel"], fast),
+                (["rust/Cargo.lock"], "true", "--workspace", None, fast),
+                (["core.py"], "false", "", [], fast),
+                (["session.py"], "false", "", [], []),
+                (["docs/wiki/log.md"], "false", "", [], [])):
             with self.subTest(changed=changed):
                 mode, _, checks, _ = rh.plan(changed, set())
                 self.assertEqual(rh.linux_jobs(mode, changed, checks),
-                                 {"rust": rust, "packages": packages, "j1": json.dumps(j1)})
+                                 {"rust": rust, "packages": packages,
+                                  "rust_shards": json.dumps(rh.rust_shards(expected_pkgs)),
+                                  "j1": json.dumps(j1)})
+        # The full tier runs the exact same Rust shards as the fast tier's whole-workspace run.
+        mode, _, checks, _ = rh.plan(["rust/Cargo.lock"], set())
+        self.assertEqual(rh.linux_jobs(mode, ["rust/Cargo.lock"], checks)["rust_shards"], full_shards)
 
 
 class DispatchTierTests(unittest.TestCase):
@@ -603,6 +660,454 @@ class TranscriptTests(unittest.TestCase):
                              ["no transcript on either system"])
             self.assertEqual(self.main(["compare", str(a)]), 2)
             self.assertEqual(self.main(["compare", str(a), str(Path(temporary) / "missing")]), 2)
+
+
+def _discover_workspace_targets(root: Path) -> dict[str, set[str]]:
+    """Every crate's test targets, read from the folders and manifests under rust/ and not through Cargo, so that a crate
+    or a target which the planner loses is missed here. A target behind a feature counts too: only a run of the whole
+    crate covers it."""
+    by_pkg: dict[str, set[str]] = {}
+    for file in sorted((root / "rust").rglob("Cargo.toml")):
+        crate_dir = file.parent
+        if crate_dir == root / "rust" or {"vendor", "target"} & set(file.relative_to(root / "rust").parts):
+            continue
+        manifest = tomllib.loads(file.read_text(encoding="utf-8"))
+        targets: set[str] = set()
+        if "lib" in manifest or (crate_dir / "src" / "lib.rs").is_file():
+            targets |= {"lib", "doc"} if manifest.get("lib", {}).get("doctest", True) else {"lib"}
+        programs = [*(crate_dir / "src" / "bin").glob("*.rs"), *(crate_dir / "src" / "bin").glob("*/main.rs")]
+        if manifest.get("bin") or programs or (crate_dir / "src" / "main.rs").is_file():
+            targets.add("bins")
+        explicit = manifest.get("test", [])
+        targets |= {f"test:{entry['name']}" for entry in explicit}
+        paths = {entry.get("path") for entry in explicit}
+        targets |= {f"test:{p.stem}" for p in (crate_dir / "tests").glob("*.rs") if f"tests/{p.name}" not in paths}
+        targets |= {f"test:{p.parent.name}" for p in (crate_dir / "tests").glob("*/main.rs")
+                    if f"tests/{p.parent.name}/main.rs" not in paths}
+        for kind, folder in (("example", "examples"), ("bench", "benches")):
+            targets |= {f"{kind}:{p.stem}" for p in (crate_dir / folder).glob("*.rs")}
+        by_pkg[manifest["package"]["name"]] = targets
+    return by_pkg
+
+
+def _write_workspace(root: Path, files: dict[str, str]) -> None:
+    for name, content in files.items():
+        file = root / "rust" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+
+
+class LinuxRustShardTests(unittest.TestCase):
+    """Completeness, non-duplication, resilience and workflow gating for Linux Rust shards."""
+
+    def assert_exact_partition(
+        self,
+        shards: list[dict],
+        expected_pkgs: list[str],
+        root: Path = ROOT,
+        discovered: dict[str, set[str]] | None = None,
+    ):
+        if discovered is None:
+            discovered = _discover_workspace_targets(root)
+        expected = {(pkg, target) for pkg in expected_pkgs for target in discovered[pkg]}
+        seen: list[tuple[str, str]] = []
+        cuts: dict[tuple[str, str], list[list[str]]] = {}
+        names: list[str] = []
+        for shard in shards:
+            self.assertTrue(shard["name"], shard)
+            names.append(shard["name"])
+            self.assertTrue(shard["commands"], shard)
+            shard_pkgs: set[str] = set()
+            is_split_shard = False
+            for cmd in shard["commands"]:
+                if "--" in cmd:
+                    sep = cmd.index("--")
+                    cargo_args, harness_args = cmd[:sep], cmd[sep + 1:]
+                else:
+                    cargo_args, harness_args = cmd, []
+                pkgs: list[str] = []
+                tests: list[str] = []
+                has_lib = has_bins = has_doc = has_workspace = False
+                i = 0
+                while i < len(cargo_args):
+                    tok = cargo_args[i]
+                    if tok == "-p":
+                        pkgs.append(cargo_args[i + 1])
+                        i += 2
+                    elif tok == "--test":
+                        tests.append(cargo_args[i + 1])
+                        i += 2
+                    elif tok == "--lib":
+                        has_lib = True
+                        i += 1
+                    elif tok == "--bins":
+                        has_bins = True
+                        i += 1
+                    elif tok == "--doc":
+                        has_doc = True
+                        i += 1
+                    elif tok == "--workspace":
+                        has_workspace = True
+                        i += 1
+                    else:
+                        self.fail(f"unexpected cargo argument {tok!r} in {cmd}")
+                # Cargo forbids mixing --doc with other target selectors.
+                if has_doc:
+                    self.assertFalse(has_lib or has_bins or tests, cmd)
+                if has_workspace:
+                    for pkg, targets in discovered.items():
+                        shard_pkgs.add(pkg)
+                        for target in targets:
+                            seen.append((pkg, target))
+                    continue
+                self.assertTrue(pkgs, cmd)
+                shard_pkgs.update(pkgs)
+                if not (has_lib or has_bins or has_doc or tests):
+                    self.assertFalse(harness_args, cmd)
+                    for pkg in pkgs:
+                        for target in discovered[pkg]:
+                            seen.append((pkg, target))
+                else:
+                    is_split_shard = True
+                    self.assertEqual(len(pkgs), 1, cmd)
+                    pkg = pkgs[0]
+                    if harness_args:
+                        self.assertEqual(len(tests), 1, cmd)
+                        self.assertFalse(has_lib or has_bins or has_doc, cmd)
+                        cuts.setdefault((pkg, f"test:{tests[0]}"), []).append(harness_args)
+                    else:
+                        if has_lib:
+                            seen.append((pkg, "lib"))
+                        if has_bins:
+                            seen.append((pkg, "bins"))
+                        if has_doc:
+                            seen.append((pkg, "doc"))
+                        for t in tests:
+                            seen.append((pkg, f"test:{t}"))
+            if is_split_shard:
+                self.assertEqual(len(shard_pkgs), 1, shard)
+        self.assertEqual(len(names), len(set(names)), f"duplicate shard names: {names}")
+        # Every cut program must appear as an exact filter / --skip complement pair.
+        for key, halves in cuts.items():
+            self.assertEqual(len(halves), 2, f"{key}: expected 2 complementary halves, got {halves}")
+            pos = [h for h in halves if "--skip" not in h]
+            neg = [h for h in halves if "--skip" in h]
+            self.assertEqual((len(pos), len(neg)), (1, 1), f"{key}: {halves}")
+            filters = pos[0]
+            self.assertTrue(filters)
+            self.assertEqual(neg[0], [arg for f in filters for arg in ("--skip", f)])
+            seen.append(key)
+        # No target may run twice, and the union must be exact.
+        self.assertEqual(len(seen), len(set(seen)), f"duplicate targets: {len(seen)} vs {len(set(seen))}")
+        self.assertEqual(set(seen), expected)
+
+    def test_whole_workspace_single_crates_and_random_selections_partition_exactly(self):
+        discovered = _discover_workspace_targets(ROOT)
+        members = rh.rust_workspace()
+        self.assertEqual({package["name"] for package in members.values()}, set(discovered))
+        all_pkgs = sorted(discovered)
+        rng = random.Random(20261225)
+        samples = [sorted(rng.sample(all_pkgs, rng.randint(1, min(20, len(all_pkgs))))) for _ in range(10)]
+        recorded = rh.load_linux_rust_timings()
+        # The recorded times decide the balance alone: without them the same tests run.
+        for timings in (recorded, {}):
+            for chosen in (None, *([pkg] for pkg in all_pkgs), *samples):
+                for budget in (rh.RUST_SHARD_BUDGET_SECONDS, 12.0):
+                    with self.subTest(chosen=chosen, budget=budget, recorded=bool(timings)):
+                        parts = rh.rust_shards(chosen, timings=timings, budget=budget, members=members)
+                        self.assert_exact_partition(parts, chosen or all_pkgs, discovered=discovered)
+
+    def test_a_long_crate_is_cut_by_its_targets_and_a_long_program_by_its_tests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["long", "short", "tiny"]\n',
+                "long/Cargo.toml": '[package]\nname = "long"\n',
+                "long/src/lib.rs": "", "long/src/main.rs": "", "long/tests/slow.rs": "", "long/tests/quick.rs": "",
+                "short/Cargo.toml": '[package]\nname = "short"\n', "short/src/lib.rs": "",
+                "tiny/Cargo.toml": '[package]\nname = "tiny"\n', "tiny/src/lib.rs": "",
+            })
+            timings = {
+                "crates": {"long": 900.0, "short": 300.0, "tiny": 5.0},
+                "programs": {"long": {"unit": 30.0, "doc": 10.0, "test:slow": 800.0, "test:quick": 60.0}},
+                "splits": {"long": {"slow": {"filters": ["alpha", "beta::"], "match_fraction": 0.5}}},
+            }
+            parts = rh.rust_shards(None, root=root, timings=timings)
+            self.assert_exact_partition(parts, ["long", "short", "tiny"], root=root)
+            self.assertLessEqual(max(part["seconds"] for part in parts), rh.RUST_SHARD_BUDGET_SECONDS + 100)
+            cut = ["-p", "long", "--test", "slow", "--"]
+            commands = [command for part in parts for command in part["commands"]]
+            self.assertIn([*cut, "alpha", "beta::"], commands)
+            self.assertIn([*cut, "--skip", "alpha", "--skip", "beta::"], commands)
+            # One or two small crates get one runner.
+            self.assertEqual(len(rh.rust_shards(["short", "tiny"], root=root, timings=timings)), 1)
+            # A filter that the test program would read as an option, or that no test's name can hold, cuts nothing.
+            for bad in ("--exact", "-q", "a-b", "", "a b", "a;b", 3, None):
+                timings["splits"]["long"]["slow"]["filters"] = ["alpha", bad]
+                with self.subTest(filter=bad):
+                    parts = rh.rust_shards(None, root=root, timings=timings)
+                    self.assert_exact_partition(parts, ["long", "short", "tiny"], root=root)
+                    self.assertFalse([c for part in parts for c in part["commands"] if "--" in c])
+            timings["splits"]["long"]["slow"]["filters"] = ["alpha"]
+            for bad in (0, 1, -1, 10 ** 400, float("nan"), "0.5", None, [0.5]):
+                timings["splits"]["long"]["slow"]["match_fraction"] = bad
+                with self.subTest(fraction=str(bad)[:20]):
+                    parts = rh.rust_shards(None, root=root, timings=timings)
+                    self.assert_exact_partition(parts, ["long", "short", "tiny"], root=root)
+                    self.assertFalse([c for part in parts for c in part["commands"] if "--" in c])
+
+    def test_a_crate_that_only_cargo_can_select_stays_whole(self):
+        lib = {"big/src/lib.rs": "", "big/tests/a.rs": "", "big/tests/b.rs": ""}
+        package = '[package]\nname = "big"\n'
+        gate = '[features]\ndefault = ["on"]\non = []\noff = []\n'
+        cases = {
+            "a test behind a default feature":
+                {"big/Cargo.toml": f'{package}{gate}[[test]]\nname = "a"\nrequired-features = ["on"]\n'},
+            "a test behind another feature":
+                {"big/Cargo.toml": f'{package}{gate}[[test]]\nname = "a"\nrequired-features = ["off"]\n'},
+            "a program behind a feature":
+                {"big/Cargo.toml": f'{package}{gate}[[bin]]\nname = "p"\npath = "src/p.rs"\n'
+                                   'required-features = ["on"]\n', "big/src/p.rs": "fn main() {}"},
+            "an example": {"big/Cargo.toml": package, "big/examples/shown.rs": "fn main() {}"},
+            "a benchmark": {"big/Cargo.toml": package, "big/benches/speed.rs": "fn main() {}"},
+            "a library without tests": {"big/Cargo.toml": f"{package}[lib]\ntest = false\n"},
+            "a program without tests": {"big/Cargo.toml": f'{package}[[bin]]\nname = "p"\npath = "src/p.rs"\n'
+                                                          "test = false\n", "big/src/p.rs": "fn main() {}"},
+        }
+        timings = {"crates": {"big": 5000.0}, "programs": {"big": {"test:a": 2000.0, "test:b": 2000.0}}}
+        for name, files in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _write_workspace(root, {"Cargo.toml": '[workspace]\nmembers = ["big"]\n', **lib, **files})
+                self.assertIsNotNone(rh.rust_workspace(root))
+                commands = [c for part in rh.rust_shards(None, root=root, timings=timings) for c in part["commands"]]
+                self.assertEqual(commands, [["-p", "big"]])
+
+    def test_a_crate_stays_in_one_call_with_those_that_turn_on_more_of_its_features(self):
+        asked = '[package]\nname = "asked"\n[features]\ndefault = ["on"]\non = []\nmore = []\n'
+        path = 'asked = { path = "../asked"'
+        cases = {
+            "nothing": (f"[dependencies]\n{path} }}\n", asked, False),
+            "a default feature": (f'[dependencies]\n{path}, features = ["on"] }}\n', asked, False),
+            "another feature": (f'[dependencies]\n{path}, features = ["more"] }}\n', asked, True),
+            "another feature for tests": (f'[dev-dependencies]\n{path}, features = ["more"] }}\n', asked, True),
+            "through a feature": (f'[dependencies]\n{path} }}\n[features]\nall = ["asked/more"]\n', asked, True),
+            "through a renamed crate": ('[dependencies]\nother = { path = "../asked", package = "asked", optional = true '
+                                        '}\n[features]\nall = ["other?/more"]\n', asked, True),
+            "a feature of its own tests on one system": (
+                f'[dependencies]\n{path}, features = ["more"] }}\n', asked + "[target.'cfg(windows)'.dev-dependencies]\n"
+                'asked = { path = ".", features = ["more"] }\n', True),
+            "a feature of its own tests": (f'[dependencies]\n{path}, features = ["more"] }}\n',
+                                           asked + '[dev-dependencies]\nasked = { path = ".", features = ["more"] }\n',
+                                           False),
+        }
+        timings = {"crates": {"asked": 900.0, "asking": 900.0, "third": 900.0}}
+        for name, (asking, asked_manifest, joined) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _write_workspace(root, {
+                    "Cargo.toml": '[workspace]\nmembers = ["asked", "asking", "third"]\n',
+                    "asked/Cargo.toml": asked_manifest, "asked/src/lib.rs": "", "asked/tests/a.rs": "",
+                    "asking/Cargo.toml": f'[package]\nname = "asking"\n{asking}', "asking/src/lib.rs": "",
+                    "third/Cargo.toml": '[package]\nname = "third"\n', "third/src/lib.rs": "",
+                })
+                self.assertIsNotNone(rh.rust_workspace(root))
+                parts = rh.rust_shards(None, root=root, timings=timings)
+                self.assert_exact_partition(parts, ["asked", "asking", "third"], root=root)
+                commands = [command for part in parts for command in part["commands"]]
+                self.assertEqual(["-p", "asked", "-p", "asking"] in commands, joined, commands)
+                # Alone, the crate has the features of its own run, as before.
+                self.assert_exact_partition(rh.rust_shards(["asked"], root=root, timings=timings), ["asked"], root=root)
+
+    def test_a_feature_asked_for_by_a_crate_in_between_keeps_its_ends_together(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["asked", "between", "outer", "third"]\n',
+                "asked/Cargo.toml": '[package]\nname = "asked"\n[features]\nmore = []\n', "asked/src/lib.rs": "",
+                "between/Cargo.toml": '[package]\nname = "between"\n[dependencies]\nasked = { path = "../asked" }\n'
+                                      '[features]\nall = ["asked/more"]\n', "between/src/lib.rs": "",
+                "outer/Cargo.toml": '[package]\nname = "outer"\n[dependencies]\nbetween = { path = "../between", '
+                                    'features = ["all"] }\n', "outer/src/lib.rs": "",
+                "third/Cargo.toml": '[package]\nname = "third"\n', "third/src/lib.rs": "",
+            })
+            timings = {"crates": {name: 900.0 for name in ("asked", "between", "outer", "third")}}
+            for selected in (["asked", "outer", "third"], ["asked", "between", "outer", "third"]):
+                with self.subTest(selected=selected):
+                    parts = rh.rust_shards(selected, root=root, timings=timings)
+                    self.assert_exact_partition(parts, selected, root=root)
+                    commands = [command for part in parts for command in part["commands"]]
+                    together = [arg for name in selected if name != "third" for arg in ("-p", name)]
+                    self.assertIn(together, commands)
+                    self.assertFalse([command for command in commands if "third" in command and "asked" in command])
+
+    def test_a_local_crate_outside_the_workspace_keeps_the_selection_in_one_call(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            asks = '[package]\nname = "asks"\n[dependencies]\noutside = { path = "../../outside" }\n'
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["asks", "asked"]\n', "asks/Cargo.toml": asks, "asks/src/lib.rs": "",
+                "asked/Cargo.toml": '[package]\nname = "asked"\n[features]\nmore = []\n', "asked/src/lib.rs": "",
+            })
+            (root / "outside/src").mkdir(parents=True)
+            (root / "outside/Cargo.toml").write_text('[package]\nname = "outside"\nversion = "0.1.0"\n', encoding="utf-8")
+            (root / "outside/src/lib.rs").write_text("", encoding="utf-8")
+            timings = {"crates": {"asks": 900.0, "asked": 900.0}}
+            members = rh.rust_workspace(root)
+            self.assertEqual(sorted(package["name"] for package in members.values()), ["asked", "asks"])
+            parts = rh.rust_shards(None, root=root, timings=timings)
+            self.assertEqual([part["commands"] for part in parts], [[["-p", "asked", "-p", "asks"]]])
+
+    def test_features_that_cannot_be_read_keep_the_selection_in_one_call(self):
+        members = {name: dict(package) for name, package in rh.rust_workspace().items()}
+        members["rust/c600-kernel/"]["dependencies"] = None
+        parts = rh.rust_shards(None, members=members)
+        self.assertEqual(len(parts), 1)
+        self.assert_exact_partition(parts, sorted(package["name"] for package in members.values()))
+
+    def test_a_change_in_a_nested_crate_tests_the_crate_around_it_too(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["outer"]\n',
+                "outer/Cargo.toml": '[package]\nname = "outer"\n[dependencies]\ninner = { path = "inner" }\n',
+                "outer/src/lib.rs": "", "outer/inner/Cargo.toml": '[package]\nname = "inner"\n',
+                "outer/inner/src/lib.rs": "",
+            })
+            self.assertEqual(rh.rust_packages(["rust/outer/inner/src/lib.rs"], root), ["inner", "outer"])
+            self.assertEqual(rh.rust_packages(["rust/outer/src/lib.rs"], root), ["outer"])
+
+    def test_a_crate_that_cargo_adds_to_the_workspace_by_itself_is_tested(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["named"]\n',
+                "named/Cargo.toml": '[package]\nname = "named"\n[dependencies]\nadded = { path = "../added" }\n',
+                "named/src/lib.rs": "", "added/Cargo.toml": '[package]\nname = "added"\n', "added/src/lib.rs": "",
+            })
+            self.assertEqual(rh.rust_packages(["rust/added/src/lib.rs"], root), ["added"])
+            self.assert_exact_partition(rh.rust_shards(None, root=root, timings={}), ["added", "named"], root=root)
+
+    def test_without_cargo_s_list_the_whole_workspace_runs_as_before(self):
+        whole = [{"name": "workspace", "seconds": 0.0, "commands": [["--workspace"]]}]
+        failures = (OSError("no cargo"), subprocess.TimeoutExpired("cargo", 120))
+        answers = [subprocess.CompletedProcess([], code, stdout=out) for code, out in (
+            (101, b""), (0, b"not json"), (0, b"\xff"), (0, b"[]"), (0, b'{"packages": [], "workspace_root": "/r"}'),
+            (0, b'{"packages": [{"name": "--all", "manifest_path": "/r/a/Cargo.toml"}], "workspace_root": "/r"}'),
+            (0, b'{"packages": [{"name": "a", "manifest_path": "/other/Cargo.toml"}], "workspace_root": "/r"}'))]
+        for outcome in (*failures, *answers):
+            with self.subTest(outcome=str(outcome)), mock.patch.object(rh.subprocess, "run", side_effect=[outcome] * 2):
+                self.assertEqual(rh.rust_shards(None), whole)
+                self.assertIsNone(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]))
+        with mock.patch.object(rh, "rust_workspace", return_value=None):
+            jobs = rh.linux_jobs("pr", ["rust/c600-kernel/src/lib.rs"], [])
+            self.assertEqual((jobs["rust"], jobs["packages"], json.loads(jobs["rust_shards"])),
+                             ("true", "--workspace", whole))
+        with mock.patch.object(rh, "rust_workspace", side_effect=AssertionError("asked without a Rust change")):
+            self.assertEqual(rh.linux_jobs("pr", ["core.py"], [])["rust"], "false")
+            self.assertEqual(rh.linux_jobs("docs-only", ["docs/wiki/log.md"], [])["rust_shards"], "[]")
+
+    def test_timings_that_are_not_numbers_are_put_aside(self):
+        whole = rh.rust_shards(None, timings={})
+        for bad in (None, "fast", -1, True, float("nan"), float("inf"), 10 ** 400, [], {}):
+            for data in ({"crates": {"c600-kernel": bad}}, {"programs": {"c600-kernel": {"unit": bad}}},
+                         {"compile_seconds": bad}):
+                with self.subTest(data=str(data)[:60]):
+                    self.assertEqual(rh.checked_timings(data), {})
+        for data in ({"crates": {"c600-kernel": None}}, {"crates": []}, {"programs": {"c600-kernel": 3}}, [], None, 7):
+            with self.subTest(data=data):
+                self.assertEqual(rh.checked_timings(data), {})
+                if data is not None:
+                    self.assertEqual(rh.rust_shards(None, timings=data), whole)
+        with tempfile.TemporaryDirectory() as temporary:
+            file = Path(temporary) / "times.json"
+            self.assertEqual(rh.load_linux_rust_timings(file), {})
+            for content in (b"", b"{", b"\xff\xfe", b"[1]", b'{"crates": {"a": "1"}}', b"[" * 100_000):
+                file.write_bytes(content)
+                with self.subTest(content=content[:20]):
+                    self.assertEqual(rh.load_linux_rust_timings(file), {})
+            file.write_bytes(b'{"crates": {"a": 1}}')
+            self.assertEqual(rh.load_linux_rust_timings(file), {"crates": {"a": 1}})
+
+    def test_unrecorded_crate_renamed_program_and_empty_timings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "rust" / "big" / "src").mkdir(parents=True)
+            (root / "rust" / "big" / "tests").mkdir()
+            (root / "rust" / "small" / "src").mkdir(parents=True)
+            (root / "rust" / "brand-new" / "src").mkdir(parents=True)
+            (root / "rust" / "brand-new" / "tests").mkdir()
+            (root / "rust" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["big", "small", "brand-new"]\n', encoding="utf-8",
+            )
+            (root / "rust" / "big" / "Cargo.toml").write_text('[package]\nname = "big"\n', encoding="utf-8")
+            (root / "rust" / "big" / "src" / "lib.rs").write_text("", encoding="utf-8")
+            (root / "rust" / "big" / "tests" / "renamed_prog.rs").write_text("", encoding="utf-8")
+            (root / "rust" / "big" / "tests" / "kept.rs").write_text("", encoding="utf-8")
+            (root / "rust" / "small" / "Cargo.toml").write_text('[package]\nname = "small"\n', encoding="utf-8")
+            (root / "rust" / "small" / "src" / "lib.rs").write_text("", encoding="utf-8")
+            (root / "rust" / "brand-new" / "Cargo.toml").write_text('[package]\nname = "brand-new"\n', encoding="utf-8")
+            (root / "rust" / "brand-new" / "src" / "lib.rs").write_text("", encoding="utf-8")
+            (root / "rust" / "brand-new" / "tests" / "smoke.rs").write_text("", encoding="utf-8")
+
+            # Stale timings naming a deleted/renamed program (and split for it), and omitting brand-new.
+            timings = {
+                "crates": {"big": 900.0, "small": 20.0},
+                "programs": {"big": {"test:old_prog": 700.0, "test:kept": 200.0}},
+                "splits": {"big": {"old_prog": {"filters": ["a"], "match_fraction": 0.5}}},
+            }
+            all_pkgs = ["big", "brand-new", "small"]
+            parts = rh.rust_shards(None, root=root, timings=timings)
+            self.assert_exact_partition(parts, all_pkgs, root=root)
+            rendered = json.dumps(parts)
+            self.assertNotIn("old_prog", rendered)
+            self.assertIn("renamed_prog", rendered)
+            self.assertIn("brand-new", rendered)
+
+            # Empty data file (both {} and 0-byte file on disk).
+            empty_file = root / "empty.json"
+            empty_file.write_text("", encoding="utf-8")
+            self.assertEqual(rh.load_linux_rust_timings(empty_file), {})
+            empty_shards = rh.rust_shards(None, root=root, timings={})
+            self.assert_exact_partition(empty_shards, all_pkgs, root=root)
+            # Even if forced to split via a small budget with empty timings, all crates still partition cleanly.
+            self.assert_exact_partition(rh.rust_shards(None, root=root, timings={}, budget=20.0), all_pkgs, root=root)
+
+    def test_linux_workflow_summary_and_limits(self):
+        workflow = (ROOT / ".github/workflows/linux-rust.yml").read_text(encoding="utf-8")
+        # Permissions, pinned actions, --no-fail-fast and fail-fast: false.
+        self.assertIn("permissions:\n  contents: read\n", workflow)
+        for match in re.finditer(r"uses:\s*(\S+)", workflow):
+            self.assertRegex(match.group(1), r"@[0-9a-f]{40}$", match.group(1))
+        self.assertIn('"--no-fail-fast"', workflow)
+        self.assertIn("fail-fast: false", workflow)
+        self.assertIn("name: cargo test (ubuntu-24.04)", workflow)
+        self.assertIn("needs: [plan, cargo-test-shard]", workflow)
+        summary_if = (
+            "if: ${{ always() && !(needs.plan.result == 'success' && needs.plan.outputs.rust == 'false' "
+            "&& needs.cargo-test-shard.result == 'skipped') }}"
+        )
+        self.assertIn(summary_if, workflow)
+        self.assertIn('test "$PLAN" = success && test "$SHARDS" = success', workflow)
+
+        # Evaluate the summary job's condition across the full (plan, rust, shards) table.
+        def summary_outcome(plan_res: str, rust_out: str, shards_res: str) -> str:
+            runs = not (plan_res == "success" and rust_out == "false" and shards_res == "skipped")
+            if not runs:
+                return "skipped"
+            return "success" if (plan_res == "success" and shards_res == "success") else "failure"
+
+        statuses = ("success", "failure", "cancelled", "skipped")
+        for plan_res in statuses:
+            for rust_out in ("true", "false", ""):
+                for shards_res in statuses:
+                    got = summary_outcome(plan_res, rust_out, shards_res)
+                    if plan_res == "success" and rust_out == "false" and shards_res == "skipped":
+                        self.assertEqual(got, "skipped", (plan_res, rust_out, shards_res))
+                    elif plan_res == "success" and shards_res == "success":
+                        self.assertEqual(got, "success", (plan_res, rust_out, shards_res))
+                    else:
+                        self.assertEqual(got, "failure", (plan_res, rust_out, shards_res))
 
 
 if __name__ == "__main__":

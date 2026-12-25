@@ -330,6 +330,14 @@ public sealed class LearnLadder
         return true;
     }
 
+    /// <summary>K2 P2: the practice copy was left, so no level's fixture is open. What was passed stays.</summary>
+    public void Leave()
+    {
+        if (OpenFixture == null) return;
+        OpenFixture = null;
+        Changed?.Invoke();
+    }
+
     /// <summary>The fixture that blocks Try on this level, or null when Try can run (a built fixture, or none).</summary>
     public LearnFixture? Blocked(string id) =>
         byId.TryGetValue(id, out LearnLevel? level) && level.Fixture is { } named && !fixtures[named].Built ? fixtures[named] : null;

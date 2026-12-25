@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::keys::{Place, Pressed};
 use c600_command::{
     code, draft_args, identity_json, word_draft, Caller, Clock, CommandLayer, Error, FrameChain, HeadlessFrames,
     Invocation, Kind, MemoryRecorder, MemoryStore, Overlay, PlayStatus, PreviewState, Provenance, Receipt, Recorded,
@@ -154,7 +155,8 @@ impl Fixture {
     /// it yet. Returns its ID.
     fn solver_preview(&mut self, moves: &[i64]) -> u64 {
         self.shell.draft = Some(word_draft(&word(moves)));
-        let receipt = self.shell.press(&mut self.layer, "Ctrl+Enter", false).unwrap().unwrap();
+        let receipt =
+            self.shell.press_at(&mut self.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap();
         let Status::Running(id) = receipt.status else { panic!("not admitted: {:?}", receipt.status) };
         assert_eq!(self.layer.run_jobs(), 1);
         id
@@ -174,7 +176,7 @@ impl Fixture {
 
     /// The solver's commit chord, pressed for the preview the shell holds as presented.
     fn chord(&mut self) -> Receipt {
-        self.shell.press(&mut self.layer, "Ctrl+Shift+Enter", false).unwrap().unwrap()
+        self.shell.press(&mut self.layer, "Ctrl+Enter", false).unwrap().unwrap()
     }
 
     fn execute(&mut self, id: u64) -> Receipt {

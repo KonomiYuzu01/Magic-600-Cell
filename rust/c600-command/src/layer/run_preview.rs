@@ -1,8 +1,8 @@
 //! A run's word as a preview (ADR-D01.58; the owner's reading of 18 November 2026, items 1 and 4): the word that a program
 //! gave becomes a preview inside the command that started its run, with its provenance block. The host offers the word with
 //! what the run stood on, and the layer decides. Nothing is written on the way: no record, no draft and no history entry.
+use super::notes::script;
 use super::*;
-use crate::recording::RecordedStep;
 
 /// A finished run's word, as its host offers it for a preview ([`CommandLayer::finish_run`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +15,10 @@ pub struct RunWord {
     pub letters: Vec<i64>,
     /// The word's provenance block, as the run's boundary built it.
     pub block: String,
+    /// The name, and never a path, of the document that holds the program's text, as the host knows it; `None` when it has
+    /// none. The block says which program it was; it has no place for a name, so only the note of the commit keeps it
+    /// ([`Origin::Script`]).
+    pub document: Option<String>,
 }
 
 /// How a run with a word ended.
@@ -104,7 +108,7 @@ impl<S: Store> CommandLayer<S> {
         }
         self.retained_mode()?;
         // A preview that the solver saw stays until they end it, also while no frame shows it.
-        let seen = |p: &&Preview| p.state == PreviewState::Presented || self.last_seen == Some(p.id);
+        let seen = |slot: &&Slot| slot.state == PreviewState::Presented || self.last_seen == Some(slot.id);
         if let Some(open) = self.slot.as_ref().filter(seen) {
             return Err(Error::new(code::PREVIEW_SHOWN, format!("preview {} is open", open.id)));
         }
@@ -116,53 +120,40 @@ impl<S: Store> CommandLayer<S> {
             ("letters", Value::Array(word.letters.iter().map(|&letter| Value::Int(letter)).collect())),
             ("provenance", Value::String(word.block.clone())),
         ]));
-        let (caller, origin) = (Caller::Runtime { run }, Some(word.block.clone()));
-        match self.build_preview(id, &program.command, recipe, &draft, None, caller, origin) {
+        // The note's origin is read from the block's own label, so the two name one program.
+        let label = self.block_source(&word.block).map_or(Value::Null, |(label, _)| label);
+        let origin = Some(script(&label, word.document.clone()));
+        let block = Some(word.block.clone());
+        let drafted = Drafted { digest: draft, resolved: None, origin, whole: None, prepared: true, block };
+        match self.build_preview(id, &program.command, recipe, drafted, Caller::Runtime { run }) {
             Status::Failed(error) => Err(error),
             _ => Ok(id),
         }
     }
 
-    /// The provenance block that a commit of `p` journals with its word (BND.35, PS1.32): a run's word brought its own,
-    /// and a record's word has the record's, which is unchanged since the draft read it ([`Self::recheck`]). The host's
-    /// reader checks it again before the commit is staged (PS1.16), and one that the journal form would not read back
-    /// ([`crate::store::block_reads`]) is refused the same way. `None`, which reads `unknown` (BND.21), for a recipe
-    /// that a draft spells out, which says nothing of its origin, and without a reader, which only a session outside
-    /// the solving profile commits a record's word in.
-    pub(super) fn word_block(&self, p: &Preview) -> Result<Option<String>, Error> {
-        let record = || {
-            let read = p.resolved.as_ref()?.reads.first()?;
-            Some(&self.records.get(&read.record)?.value.as_ref()?.provenance)
-        };
-        let (Some(block), Some(reader)) = (p.origin.as_ref().or_else(record), &self.provenance) else {
+    /// The provenance block that a commit of `p` journals with its word (BND.35, PS1.32), which a recording keeps too: a
+    /// run's word brought its own, and a record's word has the one of its records ([`Self::word_block`]), which are
+    /// unchanged since the draft read them ([`Self::recheck`]). The host's reader checks it again before the commit is
+    /// staged (PS1.16), and one that the journal form would not read back ([`crate::store::block_reads`]) is refused the
+    /// same way. `None`, which reads `unknown` (BND.21), for the solver's own turns and a recipe that a draft spells out,
+    /// which say nothing of their origin, for a word of several records that the host gives no block for, and without a
+    /// reader, which only a session outside the solving profile commits a record's word in.
+    pub(super) fn commit_block(&self, p: &Preview) -> Result<Option<String>, Error> {
+        let block = self.preview_block(p).filter(|block| !block.is_empty());
+        let (Some(block), Some(reader)) = (block, &self.provenance) else {
             return Ok(None);
         };
         reader.check(block.as_bytes())?;
-        if !crate::store::block_reads(block) {
+        if !crate::store::block_reads(&block) {
             let detail = "the word's provenance block is not canonical JSON within the size of a record (FP.5, FP.9)";
             return Err(Error::new(code::PROVENANCE_INCOMPATIBLE, detail));
         }
-        Ok(Some(block.clone()))
+        Ok(Some(block))
     }
 
-    /// OV-5's label of a run's word (ADR-D01.8), read through the parts that the session keeps and those that the
-    /// host's reader still holds: nothing kept them yet.
-    pub(super) fn origin_label(&self, block: &str) -> Option<Value> {
-        let mut kept = self.blocks.clone();
-        for part in self.provenance.iter().flat_map(|reader| reader.parts(block.as_bytes())) {
-            kept.entry(sha256_hex(part.as_bytes())).or_insert(part);
-        }
-        json::parse(crate::assistance::label(block.as_bytes(), &kept).as_bytes()).ok()
-    }
-
-    /// A captured commit step of a run's preview with the preview's block, which no record holds: the step never reads
-    /// as a word that the solver typed (EV4.23, BND.21).
-    pub(super) fn with_origin(&self, mut step: RecordedStep, invocation: &Invocation) -> RecordedStep {
-        let preview = nat(invocation.args.get("preview")).filter(|_| step.row == "operation.execute");
-        let origin = self.slot.as_ref().filter(|p| Some(p.id) == preview).and_then(|p| p.origin.clone());
-        if let (Some(Value::Object(word)), Some(origin)) = (&mut step.word, origin) {
-            word.insert("provenance".to_owned(), Value::String(origin));
-        }
-        step
+    /// The block of `p`'s word as a captured commit step keeps it (EV4.10, EV4.23), so that the step never reads as a word
+    /// that the solver typed (BND.21).
+    pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
+        p.block.clone().or_else(|| self.word_block(p.resolved.as_ref()?))
     }
 }

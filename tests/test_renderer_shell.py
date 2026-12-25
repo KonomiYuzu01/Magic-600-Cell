@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import solve_state
 from test_d02_drawing import fixture_folder, workspace_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,7 +149,8 @@ class ShellProject(unittest.TestCase):
         preview = text(ROOT / "renderer" / "bridge" / "host" / "src" / "preview.rs")
         preview_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_preview_[a-z_]+)\(', preview)
         self.assertEqual(preview_exports, ["m6h_preview_bind", "m6h_preview_build", "m6h_preview_scrub", "m6h_preview_clear",
-                                           "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report"])
+                                           "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report",
+                                           "m6h_preview_state"])
         results = text(ROOT / "renderer" / "bridge" / "host" / "src" / "results.rs")
         results_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_[a-z_]+)\(', results)
         self.assertEqual(results_exports, ["m6h_receipts", "m6h_jobs", "m6h_job_result", "m6h_job_cancel", "m6h_record",
@@ -158,6 +160,9 @@ class ShellProject(unittest.TestCase):
         self.assertIn("m6h_create", exports)
         self.assertIn("m6h_slice_check", exports)
         self.assertTrue({"m6h_grip_report", "m6h_grip_set"}.issubset(exports))
+        # The key queue's calls; P4-02 adds the facts of a press and the post that takes them.
+        queue = ["m6h_key_post", "m6h_press_facts", "m6h_key_post_as", "m6h_key_poll", "m6h_key_row", "m6h_key_drain"]
+        self.assertEqual(exports[exports.index("m6h_key_post"):][:len(queue)], queue)
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
@@ -250,11 +255,28 @@ class ShellProject(unittest.TestCase):
                                            "KIND_DRAFT"})
         self.assertEqual({f"{group.upper()}_{name.upper()}": value for group, name, value in csharp_views},
                          rust_views)
+        # P4-02: the facts of a press, the same 16 bytes on both sides; the chrome's model holds the C# row, so that a
+        # queued key carries it.
+        rust_row = re.search(r"#\[repr\(C\)\][^{]*?pub struct M6hPressFacts \{(.*?)\}", source, re.S)
+        motion = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "MotionQueue.cs")
+        csharp_row = re.search(r"\[StructLayout\(LayoutKind\.Sequential\)\]\s*public readonly record struct PressFacts\((.*?)\)",
+                               motion)
+        self.assertTrue(rust_row and csharp_row)
+        self.assertEqual(re.findall(r"pub (\w+): (u\d+),", rust_row.group(1)),
+                         [("place", "u32"), ("screen", "u32"), ("preview", "u64")])
+        self.assertEqual(csharp_row.group(1), "uint Place, uint Screen, ulong Preview")
+        self.assertIn("size_of::<M6hPressFacts>() == 16", source)
+        self.assertIn("sizeof(PressFacts) != 16", csharp)
+        rust_screens = dict(re.findall(r"pub const M6H_SCREEN_([A-Z]+): u32 = (\d+);", source))
+        csharp_screens = dict(re.findall(r"public const uint Screen(\w+) = (\d+);", csharp))
+        self.assertEqual(rust_screens, {"NOTHING": "0", "PREVIEW": "1", "SETTLING": "2"})
+        self.assertEqual({name.upper(): value for name, value in csharp_screens.items()}, rust_screens)
         # LP4-3: the focus codes of m6h_set_focus.
         rust_focus = dict(re.findall(r"pub const M6H_FOCUS_([A-Z]+): u32 = (\d+);", source))
         csharp_focus = dict(re.findall(r"public const uint Focus(\w+) = (\d+);", csharp))
-        self.assertEqual(rust_focus, {"PUZZLE": "0", "TEXT": "1"})
+        self.assertEqual(rust_focus, {"PUZZLE": "0", "TEXT": "1", "EDITOR": "2", "VIEW": "3", "PANEL": "4"})
         self.assertEqual({name.upper(): value for name, value in csharp_focus.items()}, rust_focus)
+        self.assertIn(f"public const uint Editor = {rust_focus['EDITOR']};", motion)
 
     def test_the_editor_library_calls_match_its_rust_source(self):
         """LP4-3: the editor library's exports, version and codes, the same on both sides."""
@@ -312,17 +334,36 @@ class ShellProject(unittest.TestCase):
         key = re.search(r'public const string Key = "([A-Za-z+]+)";', panel)
         self.assertTrue(key)
         self.assertNotIn(f'"{key.group(1)}"', text(ROOT / "rust" / "c600-command" / "src" / "keys" / "keymap.rs"))
+        # The host checks the activated program again and runs it, so it gets it before its first row (SetProgram), and it is
+        # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
+        # checks for the author class that the host answers.
+        self.assertEqual(panel.count(".SetProgram("), 1)
+        self.assertLess(activate.index("_library.Activate("), activate.index("Context.Host.SetProgram("))
+        self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
+        changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
+        self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
+        self.assertIn("_code.TextChanged += Changed;", panel)
+        sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
+        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, _document, route, string.Empty)"),
+                        sync.index("_library.SetAuthor(_editor, "))
+        show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
+        self.assertIn("Sync(Opened);", show)
+        self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)
+        self.assertNotIn("Typed", show)
+        routes = text(ROOT / "renderer" / "bridge" / "host" / "src" / "programs.rs")
+        for route in re.search(r'private const string Typed = "(\w+)", Opened = "(\w+)";', panel).groups():
+            self.assertIn(f'"{route}" => ', routes)
         # A run commits nothing: the panel invokes rows only through the palette route and routes no key itself. The host
-        # runs the program and makes its word the draft, which the solver previews by key.
+        # runs the program and makes its word the open preview, which the solver commits by key.
         for absent in ("KeyDown(", "operation.execute", "operation.preview\"", "Invoke(Context.HostHandle, \"operation"):
             self.assertNotIn(absent, panel)
         self.assertEqual(panel.count("SetDraftWord("), 0)
         pump = panel[panel.index("private void Pump()"):panel.index("private void Shown(")]
         for needle in ("host.TakeJob(", "host.FinishJob(", "host.ProgramResult("):
             self.assertIn(needle, pump)
-        # The code field's focus is the router's text focus.
+        # The code field's focus is the editor's, whose own preview and commit keys act there (ADR-D03.32).
         self.assertIn("_code.FocusEntered += () => Focus(true);", panel)
-        self.assertIn("HostLibrary.FocusText : HostLibrary.FocusPuzzle", panel)
+        self.assertIn("HostLibrary.FocusEditor : HostLibrary.FocusPuzzle", panel)
         # The library counts positions in scalars, as Godot's columns do.
         self.assertIn("_library.Create(EditorLibrary.UnitsScalar, out _editor)", panel)
 
@@ -524,7 +565,12 @@ class ShellProject(unittest.TestCase):
                       '"Alt+" : "")', source)
         shell = text(PROJECT / "Shell.cs")
         self.assertIn("KeyChord.Code(key.PhysicalKeycode)", shell)
-        self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, out var ticket)", shell)
+        # P4-02: the facts of a press are taken when the key goes down, before the motion queue can hold it back, and the
+        # key is posted with them.
+        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc)"):shell.index("private void SendTurn(")]
+        self.assertLess(turn.index("library.KeyFacts(_host, out facts)"), turn.index("D02.ShellMotion.TryQueue(input, SendTurn)"))
+        self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket)", shell)
+        self.assertEqual(shell.count("library.KeyPost("), 1)
         self.assertIn("library.FocusLost(_host);", shell)
         close = shell[shell.index("private void Close()"):shell.index("private void CloseSession()")]
         self.assertLess(close.index("CloseSession();"), close.index("CloseCore();"),
@@ -904,7 +950,7 @@ class ProductBuild(unittest.TestCase):
             names = {line.split("=", 1)[0][len("env: "):] for line in lines if line.startswith("env: ")}
             expected = ({"M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS_DIR", "M600_BUILD_IDENTITY",
                          "M600_RUN_ID", "M600_SESSION_DIR", "M600_TWIST_MENU", "M600_PUZZLE", "M600_SESSION_FIXTURE",
-                         "M600_RUNTIME"}
+                         "M600_RUNTIME", "M600_MEASURED"}
                         | ({"M600_INPUT_ECHO"} if "--echo" in flags else set())
                         | ({"M600_LX4", "M600_LX4_DLL", "M600_LX4_FIXTURES"} if "--lx4" in flags else set())
                         | ({"M600_LX2"} if "--lx2-injection" in flags else set())
@@ -2003,7 +2049,12 @@ class D02Fixtures(unittest.TestCase):
         # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
         self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
-        self.assertEqual(shell.count("StateDigest("), 1)
+        # One read binds. The other is K2 P2's, which binds nothing: the run row takes from it the puzzle of the solve that
+        # the window's start opened.
+        note = shell[shell.index("private void NoteSolve()"):shell.index("private void OpenChrome()")]
+        self.assertEqual((shell.count("StateDigest("), note.count("StateDigest(")), (2, 1))
+        self.assertNotIn("Bind", note)
+        self.assertNotIn("_boundRevision", note)
 
 
 class D02Shape(unittest.TestCase):
@@ -2234,11 +2285,11 @@ class D02NameCap(unittest.TestCase):
         blocked = sum(1 for r in rows if r["status"] == "blocked")
         counts = f"members {members} · non-members {len(admissible) - members} · blocked {blocked} · pending 0"
         panel = "panel:jumble.cap_map"
-        steps = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name 30", "chord Enter", "wait 1500 ms", "chord F1",
+        steps = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name C31", "chord Enter", "wait 1500 ms", "chord F1",
                  "text > jumble.capmap.threshold.set N_c >= 50", "chord Enter", "wait 3000 ms"]
-        # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap 0 and says so.
+        # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap C1 and says so.
         unnamed = [[panel, "no cap named"], ["view:Local", "▸ Named cap · 0"], ["view:Local", run.LOCAL_DEFAULT]]
-        tier1 = [[panel, f"cap 30 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
+        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
         tier1 += [["view:Local", str(row[key])] for key in ("In_c", "Out_c", "A_c", "N_c")]
 
         def dumps(count=counts, empty=False, kept=30):
@@ -2259,7 +2310,7 @@ class D02NameCap(unittest.TestCase):
 
 
 class D02CapPrompt(unittest.TestCase):
-    """The owner's bug report of 26 November 2026: jumble.cap.name without a number opens the cap prompt, its caps in
+    """The owner's bug report of 26 November 2026: jumble.cap.name without a cap opens the cap prompt, its caps in
     cap-id order with nothing highlighted, and the run's expectation sees each part it checks."""
 
     def test_the_row_without_a_number_opens_the_prompt(self):
@@ -2284,35 +2335,35 @@ class D02CapPrompt(unittest.TestCase):
                             "click_control": f"click {value}"}[kind])
         self.assertEqual(["start"] + written, run.CAP_PROMPT_STEPS)
         rows = {row["cap"]: row for row in json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "ia-40" / "rim.json"))["rows"]}
-        self.assertEqual(run.prompt_label(rows[0]), "cap 0 · blocked · N_c undefined")
-        self.assertEqual(run.prompt_label(rows[1]), "cap 1 · closed · N_c 0")
+        self.assertEqual(run.prompt_label(rows[0]), "cap C1 · blocked · N_c undefined")
+        self.assertEqual(run.prompt_label(rows[1]), "cap C2 · closed · N_c 0")
         panel = "panel:jumble.cap_map"
 
         def dumps(first=None, window=None):
             out = []
             for index, do in enumerate(run.CAP_PROMPT_STEPS):
-                prompt = {"open": index in (4, 5, 6, 7, 12, 17), "rows": 600, "highlighted": -1, "window": list(range(12))}
+                prompt = {"open": index in (4, 5, 6, 7, 8, 13, 18), "rows": 600, "highlighted": -1, "window": list(range(12))}
                 named, lines = -1, []
-                if index in (4, 12, 17):
+                if index in (4, 13, 18):
                     lines = [["overlay:CapPrompt", run.prompt_label(rows[cap])] for cap in range(12)]
-                    lines.append(["overlay:CapPrompt", "Name a cap · cap 150 is named now" if index == 12 else "Name a cap"])
+                    lines.append(["overlay:CapPrompt", "Name a cap · cap C151 is named now" if index == 13 else "Name a cap"])
                 if index == 4 and first is not None:
                     prompt["highlighted"] = first
                 if index == 5:
-                    prompt.update(rows=11, window=window or [15] + list(range(150, 160)))
-                if index in (6, 7):
-                    prompt.update(rows=11, window=[15] + list(range(150, 160)), highlighted=15 if index == 6 else 150)
-                if 8 <= index < 13:
+                    prompt.update(rows=11, window=window or [14] + list(range(149, 159)))
+                if index in (6, 7, 8):
+                    prompt.update(rows=11, window=[14] + list(range(149, 159)), highlighted={6: 14, 7: 149, 8: 150}[index])
+                if 9 <= index < 14:
                     named = 150
-                    lines.append([panel, "cap 150 · N_c 0 · floor 0 · u 0 · 80 meeting caps"])
-                if index >= 13:
+                    lines.append([panel, "cap C151 · N_c 0 · floor 0 · u 0 · 80 meeting caps"])
+                if index >= 14:
                     named = 7
                 out.append({"do": do, "lines": lines, "cap_prompt": prompt, "named": named})
             return out
         self.assertEqual(run.expect_cap_prompt(dumps(), {}, "ia-40"), [])
         self.assertEqual(len(run.expect_cap_prompt(dumps(first=0), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_cap_prompt(dumps(window=list(range(150, 160)) + [15]), {}, "ia-40")), 1)
-        self.assertTrue(run.expect_cap_prompt(dumps()[:8], {}, "ia-40"))
+        self.assertEqual(len(run.expect_cap_prompt(dumps(window=list(range(149, 159)) + [14]), {}, "ia-40")), 1)
+        self.assertTrue(run.expect_cap_prompt(dumps()[:9], {}, "ia-40"))
         self.assertTrue(run.expect_cap_prompt(dumps(), {}, "on-zero"))
 
 
@@ -2353,7 +2404,7 @@ class D02CapHover(unittest.TestCase):
             (kind, value), = step.items()
             written.append({"wait_ms": f"wait {value} ms", "cap_hover": f"cap hover {value}", "cap_click": f"cap click {value}"}[kind])
         self.assertEqual(["start"] + written, run.CAP_HOVER_STEPS)
-        refused = "cap 1 is already named; F1 › jumble.cap.unname un-names it"
+        refused = "cap C2 is already named; F1 › jumble.cap.unname un-names it"
         panel = "panel:jumble.cap_map"
 
         def dumps(cursor="PointingHand", said=True, tip=run.HINT):
@@ -2363,10 +2414,10 @@ class D02CapHover(unittest.TestCase):
                 named = {3: 1, 4: 1, 5: 1, 6: 0}.get(index, -1)
                 first = refused if index == 4 else tip
                 cell = {"hovered": hovered, "cursor": cursor if hovered >= 0 else "Arrow",
-                        "tooltip": f"{first}\ncap {hovered} · ring 1" if hovered >= 0 else ""}
-                lines = [[panel, "no cap named"]] if named < 0 else [[panel, f"cap {named} · N_c 0"]]
+                        "tooltip": f"{first}\ncap C{hovered + 1} · ring 1" if hovered >= 0 else ""}
+                lines = [[panel, "no cap named"]] if named < 0 else [[panel, f"cap C{named + 1} · N_c 0"]]
                 if index == 6:
-                    lines = [[panel, "cap 0 · N_c undefined · floor undefined · u 231 · 80 meeting caps"],
+                    lines = [[panel, "cap C1 · N_c undefined · floor undefined · u 231 · 80 meeting caps"],
                              ["view:Local", "231"]]
                     lines += [["view:Local", f"▸ {section} · unavailable"] for section in ("Twist check", "Cap covers", "Repair list")]
                 if index == 4 and said:
@@ -2441,6 +2492,40 @@ class D02Documents(unittest.TestCase):
         self.assertIn("frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right)", documents)
         self.assertIn("ShellDocuments.Dump(json);", text(PROJECT / "D02" / "ShellJumble.cs"))
 
+    def test_the_services_exports_are_called_with_the_hosts_arguments(self):
+        # K2 P3: each export of services.rs has one call, whose form has as many arguments as the Rust function.
+        module = text(ROOT / "renderer" / "bridge" / "host" / "src" / "services.rs")
+        partial = text(PROJECT / "HostLibrary.Services.cs")
+        rust = {name: given.count(":") for name, given in
+                re.findall(r'extern "C" fn (m6h_[a-z_]+)\(\s*(.*?)\s*\) -> i32', module, re.S)}
+        self.assertEqual(set(rust), set(csharp_list("ServicesExports", "HostLibrary.Services.cs")))
+        forms = {**{name: types.count(",") + 1 for types, name in re.findall(r'<([^<>]*), int>\)_exports\["(m6h_[a-z_]+)"\]', partial)},
+                 **{name: 3 for name in re.findall(r'=> Named\(host, "(m6h_[a-z_]+)"', partial)}}
+        self.assertEqual(forms, rust)
+
+    def test_the_session_owns_the_documents_outside_sample_mode(self):
+        # K2 P3: the services' adapter answers for the rows, keeps the documents and says which are unsaved.
+        adapter = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("public string? Missing => null;", adapter)
+        self.assertIn("Solve = new SolveTexts(services);", adapter)
+        self.assertIn("if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)", adapter)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", documents)
+        # A change of the documents that no row of the solver's made leaves the panes where they are.
+        refresh = documents[documents.index("internal static void Refresh(bool forward)"):documents.index("internal static void Search(")]
+        self.assertLess(refresh.index("if (forward || PaneOf(set.Active) != shownPane)"), refresh.index("ShowActive(frame, set);"))
+        # A closed document's pane goes before the document shown is, and a switch of the tab waits for a text that the session refused.
+        self.assertLess(refresh.index("forward |= DropClosed(frame, set);"), refresh.index("if (forward || "))
+        switch = documents[documents.index("tabs.Activated += "):documents.index("tabs.TabMade = ")]
+        self.assertIn("if (sampleOn && !set.Activate(id)) return;", switch)
+        self.assertLess(switch.index("ShellAdapters.Services.Select(id) is { } why"), switch.index("ShowActive(frame, set);"))
+        self.assertIn("public string? Held() => _services?.Field.Held();", adapter)
+        # The session has each change of the field in the same event.
+        editor = text(PROJECT / "Editor" / "EditorPanel.cs")
+        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
+        self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
+        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
+
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
         self.assertIs(run.EXPECT["documents"], run.expect_documents)
@@ -2468,7 +2553,9 @@ class D02Session(unittest.TestCase):
         self.assertIn("_ when ShellSession.Handles(command) => ShellSession.Unavailable(command)", chrome)
         self.assertIn("case var session when ShellSession.Handles(session):", chrome)
         self.assertIn("ShellSession.Execute(frame, command, argument);", chrome)
-        self.assertIn("ShellSession.Describe(_live && _shown <= int.MaxValue ? (int)_shown : null);", chrome)
+        # K2 P2: the cell's revision is the open solve's, or none.
+        self.assertIn("ShellSession.Describe(Revision is { } known && known <= int.MaxValue ? (int)known : null);", chrome)
+        self.assertIn("private ulong? Revision => Feed.Shows(_shown);", chrome)
         # ADR-D03 A1: the History dock's one subscriber runs every row it raises, session.completion among them, through
         # ExecuteAt as the dock's press (tests/test_d03_a.py, class A1).
         history = chrome[chrome.index("history.Command += (command, argument)"):chrome.index("var find =")]
@@ -2527,7 +2614,7 @@ class D02Q3b(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         kept = run.q3b_kept(record)
         self.assertEqual([line.startswith("not checked:") for line in kept], [True, False, True, False, True, False, True, False])
-        self.assertEqual(kept[0], "not checked: 150·1 150·2")
+        self.assertEqual(kept[0], "not checked: C151·1 C151·2")
         lines = [["view:Local", f"▾ Twist check · {len(kept)}"]] + [["view:Local", line] for line in kept if line.startswith("not")]
 
         closed = [["view:Local", f"▸ Twist check · {len(kept)}"]]
@@ -2579,10 +2666,10 @@ class D02Covers(unittest.TestCase):
         samples = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300"
         record = json.loads(text(samples / "cap-150.json"))
         lines = run.covers_lines(record)
-        self.assertEqual(lines[0], "The 80 caps that meet cap 150 · at least 10 aligned face pieces a side")
-        self.assertTrue(lines[1].startswith("covered by · 36 of 80 answered: 8 10 14 "))
+        self.assertEqual(lines[0], "The 80 caps that meet cap C151 · at least 10 aligned face pieces a side")
+        self.assertTrue(lines[1].startswith("covered by · 36 of 80 answered: C9 C11 C15 "))
         self.assertEqual(lines[2], "covers · 0 of 3 answered")
-        self.assertTrue(lines[3].startswith("undefined · 77 (blocked): covers · 8 10 14 "))
+        self.assertTrue(lines[3].startswith("undefined · 77 (blocked): covers · C9 C11 C15 "))
         style = json.loads(text(samples / "style.json"))
         lattice = style["lattice_domain"]
         n4 = sum(r["count"] for r in style["rows"] if r["heights"][0] >= 4)
@@ -2592,7 +2679,7 @@ class D02Covers(unittest.TestCase):
         def dumps(hover_marks=marks, straddlers="Straddlers · 0"):
             out = [{"do": do, "lines": []} for do in run.COVERS_STEPS]
             out[7].update(covers=lines, map_marks=marks, lines=[["view:Local", "▾ Cap covers · 80"], ["view:Local", lines[0]]])
-            out[9].update(inspect="cap 8 · blocked · N_c undefined", map_marks=hover_marks)
+            out[9].update(inspect="cap C9 · blocked · N_c undefined", map_marks=hover_marks)
             for step, key, focused in ((13, f"Height ≥ 4 · {n4:,}", "jumble.height"),
                                        (17, f"Domain {lattice} (lattice) · {nd:,}", "jumble.domain"),
                                        (21, straddlers, "jumble.straddlers")):
@@ -2628,13 +2715,14 @@ class D02Repair(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         rows = record["repair_list"]["completed"]["rows"]
         moving = {s["row"]: s for s in record["repair_steps"]}[2]["moving_sets"][1]["count"]
-        first = rows[0]
         local = [["view:Local", f"▾ Repair list · {len(rows)}"]] + [["view:Local", c] for c in
-                 ("#", "x d", "y z", "ΔN", f"{first[0]} {first[1]}", f"{first[2]} {first[3]}", str(first[4]))]
+                 ("#", "first turn", "neighbour's turn", "last turn", "ΔN", "1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434")]
 
-        staged = "[" + " ".join(f"{c}·{i}" for c, i in {s["row"]: s for s in record["repair_steps"]}[2]["letters"]) + "]"
+        letters = {s["row"]: s for s in record["repair_steps"]}[2]["letters"]
+        # The dump's word holds the caps' IDs; Local shows the same letters by their cells.
+        staged, shown = ("[" + " ".join(f"{c}·{i}" for c, i in ((write(cap), item) for cap, item in letters)) + "]" for write in (str, run.cell_name))
 
-        def dumps(picks=(2,), opened_focus=0, unasked=0):
+        def dumps(picks=(2,), opened_focus=0, unasked=0, said=shown):
             out = [{"do": do, "lines": []} for do in run.REPAIR_STEPS]
             out[7].update(lines=local, repair={"rows": len(rows), "focused": opened_focus, "step": "", "picks": []},
                           stage={"word": "", "bar": "", "spans": 0, "records": 0, "asked": 0, "unasked": 0})
@@ -2643,7 +2731,7 @@ class D02Repair(unittest.TestCase):
                            lines=[["view:Local", f"Repair 2 of 3 · moving {moving:,}"]])
             out[16]["repair"] = {"rows": len(rows), "focused": 2, "step": "Repair 2 of 3", "picks": list(picks)}
             out[16]["stage"] = {"word": staged, "bar": "Whole repair only", "spans": 1, "records": 1, "asked": 3, "unasked": unasked}
-            out[16]["lines"] = [["view:Local", "Whole repair only"], ["view:Local", "Staged: " + staged]]
+            out[16]["lines"] = [["view:Local", "Whole repair only"], ["view:Local", "Staged: " + said]]
             out[16]["status_patterns"] = {"sample": False, "statuses": {"preview": {"source": "fed", "count": moving}}}
             out[run.REPAIR_STEPS.index("wait 801 ms")].update(
                 repair={"focused": 10, "step": "Repair 2 of 3"}, overlay={"layer": "None", "outline_entries": 0},
@@ -2659,20 +2747,26 @@ class D02Repair(unittest.TestCase):
         wrong = dumps()
         wrong[run.REPAIR_STEPS.index("wait 801 ms")]["overlay"]["trace_cap"] = 150
         self.assertEqual(len(run.expect_repair(wrong, {}, "wj-ia-300")), 1)
-        self.assertEqual(staged, "[150·1 215·21 150·1]")
+        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151·1 C216·21 C151·1]"))
+        self.assertEqual(len(run.expect_repair(dumps(said=staged), {}, "wj-ia-300")), 1)
 
     def test_the_repair_key_route_expectation(self):
         """B32 findings: repair-keys opens the list by its palette row, with the keys and no row focused or staged."""
         run = shell_module("d02_run")
         self.assertIn("repair-keys", run.ON_FIXTURE)
-        rows = json.loads(text(run.SAMPLES / "wj-ia-300" / "cap-150.json"))["repair_list"]["completed"]["rows"]
+        result = json.loads(text(run.SAMPLES / "wj-ia-300" / "cap-150.json"))["repair_list"]["completed"]
+        rows, cells = result["rows"], run.repair_cells(result)
+        # A menu that is not the pinned one, or its items in another order, keeps the items' numbers.
+        self.assertEqual(cells[0], ["1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434"])
+        other = {**result, "parameters": {**result["parameters"], "order_digest": "0" * 64}}
+        self.assertEqual(run.repair_cells(other)[0], ["1", "C151 item 1", "C92 item 50", "C151 item 1", "-434"])
         script = json.loads(text(SHELL / "d02_scripts" / "repair-keys.json"))
         self.assertEqual(len(script["steps"]), max(run.REPAIR_KEYS_AT.values()))
 
         def dumps(key_focus="LocalBody_repair_list", picks_early=()):
             out = [{"lines": [], "repair": {}, "stage": {"spans": 0, "unasked": 0}} for _ in range(len(script["steps"]) + 1)]
             at = run.REPAIR_KEYS_AT
-            local = [["view:Local", f"▾ Repair list · {len(rows)}"]] + [["view:Local", f"{r[0]} {r[1]}"] for r in rows]
+            local = [["view:Local", f"▾ Repair list · {len(rows)}"]] + [["view:Local", cell] for row in cells for cell in row]
             out[at["opened"]].update(lines=local, repair={"rows": len(rows), "focused": 0, "key_focus": key_focus,
                                                           "picks": list(picks_early)})
             out[at["arrowed"]]["repair"] = {"rows": len(rows), "focused": 2, "picks": []}
@@ -2957,7 +3051,7 @@ class D02FocusLayer(unittest.TestCase):
                     {"do": "wait 806 ms", "lines": palette, "focus_layer": layer()},
                     {"do": "wait 807 ms", "focus_layer": layer(f"{inside:,} of {total:,} pieces")},
                     {"do": "wait 808 ms", "focus_layer": layer(f"{inside:,} of {total:,} pieces")},
-                    {"do": "wait 809 ms", "focus_layer": layer("rim 150 unavailable for this sample")}]
+                    {"do": "wait 809 ms", "focus_layer": layer("rim C151 unavailable for this sample")}]
         self.assertEqual(run.expect_focus_layer(dumps(), {}, "wj-ia-300"), [])
         self.assertEqual(len(run.expect_focus_layer(dumps(first_line="120,000 of 177,120 pieces"), {}, "wj-ia-300")), 1)
         self.assertEqual(len(run.expect_focus_layer(dumps(final="= height >= 4 · 3,128"), {}, "wj-ia-300")), 1)
@@ -3196,11 +3290,13 @@ class D02TrackJ0(unittest.TestCase):
         start one cell later; read past it, and still read no rows behind anything else."""
         track = shell_module("track_j")
         want = track.repair_record("wj-ia-300", 150)
+        self.assertEqual(want[0], (("C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)"), -434))
+        self.assertEqual(len({turns for turns, _ in want}), len(want), "the shown turns tell the rows apart")
 
         def dump(after_columns):
-            lines = ["▾ Repair list · %d" % len(want), "#", "x d", "y z", "ΔN", *after_columns]
-            for n, ((x, d), (y, z), dn) in enumerate(want, 1):
-                lines += [str(n), f"{x} {d}", f"{y} {z}", str(dn)]
+            lines = ["▾ Repair list · %d" % len(want), "#", "first turn", "neighbour's turn", "last turn", "ΔN", *after_columns]
+            for n, (turns, dn) in enumerate(want, 1):
+                lines += [str(n), *turns, str(dn)]
             return {"lines": [["view:Local", text] for text in lines], "repair": {"rows": len(want), "focused": 0}}
 
         for glyph in ("", "ok", "~", "x", "r", None):
@@ -3598,7 +3694,7 @@ class D02TrackJ0Reach(unittest.TestCase):
     def test_a_key_script_takes_key_steps_only(self):
         track = shell_module("track_j")
         names = {"state": "wj-ia-300"}
-        good = [{"chord": "Space"}, {"text": "> jumble.cap.name 150"}, {"chord": "Enter"}, {"wait_ms": 500},
+        good = [{"chord": "Space"}, {"text": "> jumble.cap.name C151"}, {"chord": "Enter"}, {"wait_ms": 500},
                 {"hold": "Down"}, {"release": "Down"}]
         with workspace_fixture("d02-j0-script-") as temp:
             path = Path(temp) / "script.json"
@@ -3620,13 +3716,13 @@ class D02TrackJ0Reach(unittest.TestCase):
 
     def test_a_name_counts_only_when_the_palette_lists_its_row_alone(self):
         track = shell_module("track_j")
-        steps = [{"chord": "Space"}, {"text": "> jumble.cap.name 150"}, {"chord": "Enter"},
+        steps = [{"chord": "Space"}, {"text": "> jumble.cap.name C151"}, {"chord": "Enter"},
                  {"chord": "Space"}, {"text": "tint"}, {"chord": "Enter"},
                  {"chord": "Space"}, {"text": "> jumble.cap.unname"}, {"chord": "Enter"}, {"chord": "Escape"},
                  {"chord": "Space"}, {"text": "> view.preset.global.hopf_rings"}, {"chord": "Enter"},
                  {"chord": "Space"}, {"text": "> research.runs"}, {"chord": "Enter"}, {"wait_ms": 100}]
         all_rows = self.palette_lines(track, "", ["Undo", "Redo"])
-        screens = {1: all_rows, 2: self.palette_lines(track, "> jumble.cap.name 150", ["Name a cap: 150"]),
+        screens = {1: all_rows, 2: self.palette_lines(track, "> jumble.cap.name C151", ["Name a cap: C151"]),
                    4: all_rows, 5: self.palette_lines(track, "tint", ["Tint mode", "Cap map: set threshold"]),
                    7: all_rows,
                    8: self.palette_lines(track, "> jumble.cap.unname", ["Un-name the cap"],
@@ -3658,14 +3754,14 @@ class D02TrackJ0Reach(unittest.TestCase):
         reached, _ = track.reach_names(played(), steps, names, set())
         self.assertIn("Global chart", reached, "without the known labels the Hopf rings row reads as Global chart")
         # A typed line with "(" runs as a script line (CommandPalette.Accept), even with one row listed.
-        call = {2: {"lines": self.palette_lines(track, "> jumble.cap.name 150 (", ["Name a cap: 150 ("])}}
-        called = [steps[0], {"text": "> jumble.cap.name 150 ("}] + steps[2:]
+        call = {2: {"lines": self.palette_lines(track, "> jumble.cap.name C151 (", ["Name a cap: C151 ("])}}
+        called = [steps[0], {"text": "> jumble.cap.name C151 ("}] + steps[2:]
         self.assertEqual(track.reach_names(played(call), called, names, known)[1]["Name a cap"],
                          "step 3: a typed line with \"(\" runs as a script line, not as the row")
         with self.assertRaises(ValueError):
             track.reach_names(played()[:-1], steps, names, known)
         # The query line must be what the script typed after opening the palette with a key, and Enter must close it.
-        typo = {2: {"lines": self.palette_lines(track, "> jumble.cap.nam 150", ["Name a cap: 150"])}}
+        typo = {2: {"lines": self.palette_lines(track, "> jumble.cap.nam C151", ["Name a cap: C151"])}}
         self.assertIn("not the typed", track.reach_names(played(typo), steps, names, known)[1]["Name a cap"])
         stays = {3: {"lines": screens[2]}}
         self.assertEqual(track.reach_names(played(stays), steps, names, known)[1]["Name a cap"],
@@ -3691,10 +3787,10 @@ class D02TrackJ0Reach(unittest.TestCase):
             return []
 
         def rows_for(query):
-            if query == "> jumble.cap.name 150":
-                return ["Name a cap: 150"], None
+            if query == "> jumble.cap.name C151":
+                return ["Name a cap: C151"], None
             if query == "> jumble.cap.name":
-                return ["Name a cap"], "name a cap by its number"
+                return ["Name a cap"], "name a cap by its cell"
             return ["Undo", "Redo"], None
 
         def broken(names, steps, out, build):
@@ -3728,14 +3824,14 @@ class D02TrackJ0Reach(unittest.TestCase):
                 mode = mode or ("--j0", str(out / j0))
                 return track.main(["--reach", script(argument), "--names", str(names), "--out", str(out / folder),
                                    *mode])
-            self.assertEqual(reach("150", "neither", "--build", str(out)), 2, "--j0 or --trial")
-            self.assertEqual(reach("150", "both", "--trial", "--j0", str(out / "j")), 2)
-            self.assertEqual(reach("150", "trial", "--trial"), 0, "a trial runs on its own and counts for no J0")
+            self.assertEqual(reach("C151", "neither", "--build", str(out)), 2, "--j0 or --trial")
+            self.assertEqual(reach("C151", "both", "--trial", "--j0", str(out / "j")), 2)
+            self.assertEqual(reach("C151", "trial", "--trial"), 0, "a trial runs on its own and counts for no J0")
             trial = json.loads((out / "trial" / track.REACH_RECORD).read_text(encoding="utf-8"))
             self.assertEqual((trial["passed"], trial["trial"], trial["reached_at"], trial["names_sha256"]),
                              (True, True, {"Name a cap": 3}, sha))
             self.assertTrue(track.line_reach(trial).endswith(" trial"))
-            self.assertEqual(reach("150", "undrawn"), 2, "J0 takes a result only for names drawn for it")
+            self.assertEqual(reach("C151", "undrawn"), 2, "J0 takes a result only for names drawn for it")
             self.assertFalse((out / "undrawn").exists(), "refused before the run")
             track.record_names(out / "j", names.name, sha, 1)
             with self.assertRaises(ValueError):
@@ -3753,9 +3849,9 @@ class D02TrackJ0Reach(unittest.TestCase):
             record = track.load_j0_record(out / "j")
             self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], record["reach"]["missed"],
                               record["reach"]["revision_open"]),
-                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its number"}, True))
+                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its cell"}, True))
             self.assertIn(" reach=revision ", track.line_j0(record), "a failed first script leaves its revision open")
-            self.assertEqual(reach("150", "second"), 0)
+            self.assertEqual(reach("C151", "second"), 0)
             record = track.load_j0_record(out / "j")
             self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], len(record["reach_attempts"])),
                              (True, 2, 2))
@@ -3763,22 +3859,22 @@ class D02TrackJ0Reach(unittest.TestCase):
             report = (out / "j" / "j0" / track.J0_REPORT).read_text(encoding="utf-8")
             self.assertIn("Attempt 2 of 2 (second, build unknown): pass, 1 of 1 names reached", report)
             self.assertIsNone(record["reach"]["build"], "the fake player writes no launch record")
-            self.assertEqual(reach("150", "third"), 2, "nothing to revise after a pass")
+            self.assertEqual(reach("C151", "third"), 2, "nothing to revise after a pass")
             with self.assertRaisesRegex(ValueError, "not the ones drawn"):
                 track.reach_attempt(out / "j", "0" * 64)
             # An attempt is opened before the window: a run that ends without a result still spends it.
             track.record_names(out / "k", names.name, sha, 1)
             with unittest.mock.patch.object(track, "play_reach", broken):
-                self.assertEqual(reach("150", "k1", j0="k"), 2)
+                self.assertEqual(reach("C151", "k1", j0="k"), 2)
                 record = track.load_j0_record(out / "k")
                 self.assertEqual((record["reach"]["attempt"], record["reach"]["passed"], record["reach"]["problems"]),
                                  (1, False, ["the run did not finish: no result was attached"]))
                 self.assertIn(" reach=revision ", track.line_j0(record))
-                self.assertEqual(reach("150", "k2", j0="k"), 2)
+                self.assertEqual(reach("C151", "k2", j0="k"), 2)
             record = track.load_j0_record(out / "k")
             self.assertEqual((record["reach"]["attempt"], record["reach"]["revision_open"]), (2, False))
             self.assertIn(" reach=fail ", track.line_j0(record))
-            self.assertEqual(reach("150", "k3", j0="k"), 2, "one script and one revision")
+            self.assertEqual(reach("C151", "k3", j0="k"), 2, "one script and one revision")
             self.assertFalse((out / "k3").exists())
             for result, folder in ((trial, "late"), (trial, "k2"), (dict(trial, trial=False), "late")):
                 with self.assertRaises(ValueError, msg=folder):
@@ -3862,9 +3958,9 @@ class D02TrackJ(unittest.TestCase):
 
     def test_an_op_is_typed_in_the_palette_and_a_refusal_is_closed(self):
         track = shell_module("track_j")
-        script, ops = track.expand([{"wait_ms": 100}, {"op": "jumble.cap.name", "argument": "150", "wait_ms": 500},
+        script, ops = track.expand([{"wait_ms": 100}, {"op": "jumble.cap.name", "argument": "C151", "wait_ms": 500},
                                     {"op": "jumble.on"}], {"jumble.on": {"palette": "not in this build yet"}})
-        self.assertEqual(script, [{"wait_ms": 100}, {"chord": "Space"}, {"text": "> jumble.cap.name 150"},
+        self.assertEqual(script, [{"wait_ms": 100}, {"chord": "Space"}, {"text": "> jumble.cap.name C151"},
                                   {"chord": "Enter"}, {"wait_ms": 500}, {"chord": "Space"}, {"text": "> jumble.on"},
                                   {"chord": "Enter"}, {"chord": "Escape"}])
         self.assertEqual([(op["open"], op["text"], op["enter"], op["last"], op["refused"]) for op in ops],
@@ -3876,7 +3972,7 @@ class D02TrackJ(unittest.TestCase):
     def test_reach_tells_a_run_from_a_refusal_and_a_miss(self):
         track = shell_module("track_j")
         named = {"jumble.cap.name": "Name a cap", "jumble.on": "Jumble on"}
-        script, ops = track.expand([{"op": "jumble.cap.name", "argument": "150"}, {"op": "jumble.on"}],
+        script, ops = track.expand([{"op": "jumble.cap.name", "argument": "C151"}, {"op": "jumble.on"}],
                                    {"jumble.on": {"palette": "not in this build yet"}})
         dumps = self.screens(track, script, ops, {"jumble.on": "not in this build yet"}, named)
         until = ops[1]["open"] - 1
@@ -3884,10 +3980,10 @@ class D02TrackJ(unittest.TestCase):
         self.assertEqual(track.reach(dumps, ops[1], named["jumble.on"], len(dumps) - 1),
                          ("refused", "not in this build yet"))
         self.assertIn("does not list", track.reach(dumps, ops[0], "Another label", until)[1])
-        other = self.screens(track, script, ops, {"jumble.cap.name": "no cap is numbered 150", "jumble.on": "Jumble is off"},
+        other = self.screens(track, script, ops, {"jumble.cap.name": "no cap is named C151", "jumble.on": "Jumble is off"},
                              named)
         self.assertEqual(track.reach(other, ops[0], named["jumble.cap.name"], until),
-                         ("missed", "the palette refuses it: no cap is numbered 150"))
+                         ("missed", "the palette refuses it: no cap is named C151"))
         self.assertIn("not 'not in this build yet'", track.reach(other, ops[1], named["jumble.on"], len(dumps) - 1)[1])
         ran = self.screens(track, script, ops, {}, named)
         self.assertEqual(track.reach(ran, ops[1], named["jumble.on"], len(dumps) - 1), ("ran", None),
@@ -4057,7 +4153,8 @@ class D02TwistStallSF3(unittest.TestCase):
     def test_the_bind_holds_the_host_and_names_its_parts(self):
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
         bind = jumble[jumble.index("public static void Bind(string digests, long revision)"):jumble.index("private static void Rebind(")]
-        self.assertEqual(bind.count("_host?.Hold();"), 2)
+        self.assertEqual(bind.count("_host?.Hold();"), 3)  # Bind, Unknown and, at a switch of the solve (K2 P2), Unbind
+        self.assertEqual(bind.count("_host?.Release()"), 3)
         self.assertIn('Timed("flush", () => _host?.Release());', bind)
         self.assertLess(bind.index("_host?.Hold();"), bind.index("Feed.Adopt(JumbleFeed.Read(digests, revision));"))
         self.assertIn('return Kept(path, text => text, "record");', jumble)
@@ -4087,6 +4184,360 @@ class D02TwistStallSF3(unittest.TestCase):
         handler = chrome[start:chrome.index("};", start)]
         self.assertIn("history.Update();", handler)
         self.assertNotIn("history.Refresh();", handler)
+
+
+class K2P2Lifecycle(unittest.TestCase):
+    """K2 P2, the shell's half: the solve's lifecycle reaches the host through one file, with the arguments that
+    lifecycle.rs takes, and a measured run opens and closes its session as it did. The rules themselves run in
+    tools/looklab/tests/K2P2Tests.cs."""
+
+    def setUp(self):
+        self.rust = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lifecycle.rs")
+        self.model = text(PROJECT / "SessionLifecycle.cs")
+        self.adapter = text(PROJECT / "ShellAdapters.Lifecycle.cs")
+        self.shell = text(PROJECT / "Shell.cs")
+
+    def test_each_row_sends_only_arguments_the_host_takes(self):
+        allowed = {row: set(re.findall(r'"([a-z]+)"', fields)) for row, fields in
+                   re.findall(r'"(session\.(?:new|resume|practice|reset))" => &\[(.*?)\]', self.rust)}
+        self.assertEqual(set(allowed), {"session.new", "session.resume", "session.practice", "session.reset"})
+        names = dict(re.findall(r'(New|Resume|Reset|Practice) = "(session\.[a-z]+)"', self.model))
+        request = self.model[self.model.index("private string Request("):self.model.index("private static string PracticeFolder(")]
+        sent = {row: set() for row in allowed}
+        for name, line in re.findall(r"case (New|Resume|Reset|Practice)\b[^\n]*?: (json[^\n]*)", request):
+            sent[names[name]].update(re.findall(r'WriteString\("([a-z]+)"', line))
+        for row in sent:
+            self.assertTrue(sent[row], row)
+            if row != "session.reset":
+                sent[row].add("menu")
+            if row != "session.resume":
+                sent[row].add("confirm")
+            self.assertLessEqual(sent[row], allowed[row], row)
+        self.assertIn('if (menu != null && command != Reset) json.WriteString("menu", menu);', request)
+        self.assertIn('if (command != Resume) json.WriteBoolean("confirm", true);', request)
+
+    def test_the_confirmation_is_the_solver_s_press(self):
+        # The one place that writes the confirmation is the request, and a request of a row that needs one is built only
+        # behind the press of the question's own button.
+        self.assertEqual(self.model.count('"confirm", true'), 1)
+        run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
+        self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
+                      'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
+        # Without that press only the row that needs none is sent: session.resume, and the solve that the start names.
+        self.assertIn("if (command is Resume or Exit)", run)
+        self.assertEqual(run.count("Send("), 1)
+        self.assertLess(run.index("Confirmed("), run.index("Send(command, given)"))
+        self.assertEqual(self.model.count(" Confirmed("), 2)
+        # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
+        confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
+        self.assertEqual(confirmed.count("Send("), 2)
+        self.assertEqual(self.model.count("Send("), 5)
+        self.assertIn("return Send(Resume, folder);", self.model)
+        self.assertEqual(self.model.count(".Choose("), 1)
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given)"))
+        # Each of the two sheets makes the press's event where its own yes is pressed.
+        self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
+        self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
+        self.assertIn("button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));", self.adapter)
+        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, "
+                      "UserEvent.Click(SessionLifecycle.QuestionInput))),", self.adapter)
+        asks = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("new(question.Answers[0], yes), left);", asks[asks.index("public void Asks("):asks.index("public void Switched()")])
+
+    def test_only_the_adapter_calls_the_lifecycle(self):
+        # The window writes no inventory of its own: the texts of a solve have one source, the host's documents, and the tabs of
+        # workspace.json could bring the same text back beside it (SessionLifecycle.cs).
+        for path in sorted(PROJECT.rglob("*.cs")):
+            if ".godot" in path.parts or path.name == "HostLibrary.Lifecycle.cs":
+                continue
+            source = text(path)
+            self.assertNotIn(".SessionInventory(", source, path.name)
+            if path.name != "ShellAdapters.Lifecycle.cs":
+                self.assertNotIn("ibrary.Lifecycle(", source, path.name)
+
+    def test_a_measured_run_keeps_its_start_and_its_close(self):
+        start = self.shell[self.shell.index("if (ShellAdapters.Lifecycle.Start(hostLibrary, _host) is { } started)"):]
+        self.assertLess(start.index("else if (withSession)"), start.index("hostLibrary.OpenSession(_host, puzzleCode, session!, menu!,"))
+        self.assertIn('var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";', self.adapter)
+        begins = self.model[self.model.index("public void Begins("):]
+        self.assertIn("if (measured) Runs = menu != null ? folder : null;", begins[:begins.index("\n    }")])
+        self.assertIn("public bool Durable => _lifecycle?.Open.IsOpen == true;", self.adapter)
+        # The switch is the launcher's, for every run that brings a session of its own: no folder and no file decides it.
+        launch = shell_module("launch")
+        self.assertIn("M600_MEASURED", launch.SHELL_VARIABLES)
+        self.assertNotIn("File.Exists(", begins[:begins.index("\n    }")])
+        disk = text(ROOT / "rust" / "c600-session" / "src" / "store.rs")
+        self.assertIn('const JOURNAL: &str = "journal";', disk)
+
+    def test_a_launch_opens_an_existing_solve_itself(self):
+        # The build, the launcher and the machine of ProductBuild's launches.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        started, lines = {}, []
+
+        class Process:
+            def wait(self):
+                return 0
+
+        def popen(arguments, cwd, env):
+            started.update(env=env)
+            return Process()
+
+        def run(*flags, start=popen):
+            return launch.main(["--out", str(temp / "run"), "--build", str(build), "--run-id", "r5", *flags],
+                               popen=start, out_stream=lines.append, machine=FakeMachine(),
+                               state=temp / "last-exit.json")
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("a refused launch started a process")
+        solve = temp / "my solve"
+        solve.mkdir()
+        # A folder without a journal is no solve, and a launch that brings a session of its own opens none.
+        self.assertEqual(run("--session", str(solve), start=refuse), 2)
+        self.assertEqual(lines[-1], "launch: --session: no solve in my solve (a solve's folder holds a journal)")
+        (solve / "journal").write_bytes(b"the solver's journal")
+        for flags in (["--cold-start"], launches.lx4, ["--sample", "--frame"]):
+            self.assertEqual(run("--session", str(solve), *flags, start=refuse), 2)
+            self.assertIn(f"{flags[0]} runs on a session of its own", lines[-1])
+        self.assertEqual(run("--session", str(build / "session-fixture" / "session"), start=refuse), 2)
+        self.assertIn("the build's own fixture", lines[-1])
+        self.assertFalse((temp / "run").exists())
+        # The shell gets the folder itself and no fixture, and nothing is copied.
+        self.assertEqual(run("--session", str(solve)), 0, lines)
+        self.assertEqual(started["env"]["M600_SESSION_DIR"], str(solve.resolve()))
+        self.assertNotIn("M600_SESSION_FIXTURE", started["env"])
+        self.assertTrue(started["env"]["M600_TWIST_MENU"])
+        # P2-03: only the frame can show what the host says about the solve, so the solve brings it.
+        self.assertEqual(started["env"]["M600_CHROME"], "1")
+        self.assertFalse((temp / "run" / "session").exists())
+        self.assertEqual((solve / "journal").read_bytes(), b"the solver's journal")
+        record = text(temp / "run" / "launch.json")
+        self.assertIs(json.loads(record)["existing_solve"], True)
+        self.assertNotIn("my solve", record)
+        self.assertIs(json.loads(text(temp / "run" / "startup.jsonl").splitlines()[0])["cold"]["fresh_session_copy"], False)
+        plain = launches.run_plain()
+        self.assertIs(json.loads(text(plain / "launch.json"))["existing_solve"], False)
+        self.assertTrue((plain / "session" / "journal").is_file())
+
+    def test_a_solver_s_start_brings_no_session(self):
+        # P2-16: the first solve is made in the window. The start gives the frame and the twist menu, which the host needs for a
+        # solve of either puzzle, and no folder and no fixture; every start with a session of its own says that it has one.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        started, lines = {}, []
+
+        class Process:
+            def wait(self):
+                return 0
+
+        def popen(arguments, cwd, env):
+            started.update(env=env)
+            return Process()
+
+        def run(name, *flags, start=popen):
+            return launch.main(["--out", str(temp / name), "--build", str(build), "--run-id", name, *flags],
+                               popen=start, out_stream=lines.append, machine=FakeMachine(), state=temp / "last-exit.json")
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("a refused launch started a process")
+        self.assertEqual(run("solver", "--solve"), 0, lines)
+        env = started["env"]
+        self.assertEqual((env["M600_CHROME"], env["M600_TWIST_MENU"]), ("1", str(build.resolve() / "menu" / "wj-I_a.json")))
+        for name in ("M600_SESSION_DIR", "M600_SESSION_FIXTURE", "M600_MEASURED", "M600_SAMPLE"):
+            self.assertNotIn(name, env)
+        self.assertFalse((temp / "solver" / "session").exists())
+        record = json.loads(text(temp / "solver" / "launch.json"))
+        self.assertEqual((record["solver_start"], record["existing_solve"], record["opened"]), (True, False, None))
+        self.assertIs(json.loads(text(temp / "solver" / "startup.jsonl").splitlines()[0])["cold"]["fresh_session_copy"], False)
+        # An existing solve is the solver's too, and any other start is a run that brings its own session.
+        solve = temp / "my solve"
+        solve.mkdir()
+        (solve / "journal").write_bytes(b"the solver's journal")
+        self.assertEqual(run("named", "--session", str(solve)), 0, lines)
+        self.assertNotIn("M600_MEASURED", started["env"])
+        for name, flags in (("plain", []), ("frame", ["--frame"]), ("jumble", ["--frame", "--puzzle", "jumble-on"]),
+                            ("sample", ["--frame", "--sample"]), ("d02", ["--frame", "--d02"])):
+            started.clear()
+            self.assertEqual(launch.main(["--out", str(temp / name), "--build", str(build), "--run-id", name, *flags],
+                                         popen=lambda arguments, cwd, env, **options: popen(arguments, cwd, env),
+                                         out_stream=lines.append, machine=FakeMachine(), state=temp / "last-exit.json"), 0, lines)
+            self.assertEqual((name, started["env"].get("M600_MEASURED")), (name, "1"))
+            self.assertEqual(started["env"]["M600_SESSION_DIR"], str((temp / name).resolve() / "session"))
+            self.assertIs(json.loads(text(temp / name / "launch.json"))["solver_start"], False)
+        # It goes with nothing that brings a session, and the puzzle is chosen where a solve is made.
+        for flags, says in ((["--session", str(solve)], "--session"), (["--cold-start"], "--cold-start"), (launches.lx4, "--lx4"),
+                            (["--sample", "--frame"], "--sample"), (["--puzzle", "jumble-on"], "when a solve is made")):
+            self.assertEqual(run("refused", "--solve", *flags, start=refuse), 2)
+            self.assertIn(says, lines[-1])
+            self.assertFalse((temp / "refused").exists())
+
+    def test_a_launch_records_what_was_opened(self):
+        # P2-06: the puzzle that a solve runs and whether it opened are the shell's to say, from the host's answer. The
+        # options are recorded as what the launch asked for, and the solve's folder is recorded nowhere.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        solve = temp / "my solve"
+        solve.mkdir()
+        (solve / "journal").write_bytes(b"the solver's journal")
+
+        def record(name, asked, row):
+            out = temp / name
+
+            class Process:
+                def wait(self):
+                    if row is not None:
+                        (out / "events.jsonl").write_text(json.dumps(row) + '\n{"t": "key"}\n', encoding="utf-8")
+                    return 0
+            self.assertEqual(launch.main(["--out", str(out), "--build", str(build), "--run-id", name, "--puzzle", asked,
+                                          "--session", str(solve)], popen=lambda arguments, cwd, env: Process(),
+                                         out_stream=lambda line: None, machine=FakeMachine(),
+                                         state=temp / "last-exit.json"), 0)
+            body = text(out / "launch.json")
+            self.assertNotIn("my solve", body)
+            return {key: json.loads(body)[key] for key in ("puzzle", "existing_solve", "opened")}
+
+        for ran, asked in (launch.PUZZLES, launch.PUZZLES[::-1]):
+            self.assertEqual(record("ran-" + ran, asked, {"t": "run", "puzzle": ran, "opened": ran}),
+                             {"puzzle": asked, "existing_solve": True, "opened": ran})
+        refused = {"puzzle": "jumble-on", "existing_solve": True, "opened": None}
+        self.assertEqual(record("refused", "jumble-on", {"t": "run", "puzzle": "jumble-on", "opened": None}), refused)
+        self.assertEqual(record("no-log", "jumble-on", None), refused)
+        self.assertEqual(record("other", "jumble-on", {"t": "run", "opened": str(solve)}), refused)
+        # The shell writes the row's field when a session is open and from the host's own answer.
+        log = text(PROJECT / "EventLog.cs")
+        self.assertIn('json.WriteString("opened", _opened);', log)
+        self.assertEqual(launch.EVENTS, re.search(r'const string FileName = "(.*?)";', log).group(1))
+        note = self.shell[self.shell.index("private void NoteSolve()"):]
+        note = note[:note.index("\n    }")]
+        self.assertIn("if (!_session || !ShellAdapters.Lifecycle.Durable ||", note)
+        self.assertLess(note.index("library.StateDigest(_host) == HostLibrary.Ok"), note.index("log.Opened("))
+        ready = self.shell[self.shell.index("public override void _Ready()"):self.shell.index("private void NoteSolve()")]
+        self.assertLess(ready.index("OpenChrome();"), ready.index("NoteSolve();"))
+
+    def test_a_solve_is_never_opened_without_the_frame(self):
+        # P2-03: the launcher says that the solve brings the frame, and a start without it leaves the solve closed.
+        help_line = re.search(r'"--session".*?help="(.*?)"\)', re.sub(r'"\s*\n\s*"', "", text(SHELL / "launch.py")), re.S)
+        self.assertTrue(help_line.group(1).endswith("; opens the frame too"), help_line.group(1))
+        start = self.adapter[self.adapter.index("public OpenedSession? Start("):self.adapter.index("public void Attach(")]
+        self.assertLess(start.index('if (folder != null && Named("M600_CHROME") != "1")'), start.index("GD.PushWarning("))
+        self.assertNotIn(".Start(", start)
+
+    def test_a_bad_close_is_told_before_the_quit(self):
+        begin = self.shell[self.shell.index("private void BeginClose()"):self.shell.index("private void FinishClose(bool answered)")]
+        self.assertLess(begin.index("if (!ShellAdapters.Services.Leaves(BeginClose))"), begin.index("HideWindow();"))
+        finish = self.shell[self.shell.index("private void FinishClose(bool answered)"):self.shell.index("private bool TellClose(")]
+        self.assertLess(finish.index("_log?.Correctness("), finish.index("if (TellClose(closed))"))
+        self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit("))
+        self.assertIn("var stays = closed.Code == HostLibrary.SessionRefused;", self.shell)
+
+
+class SolveState(unittest.TestCase):
+    """K2 P2, read 1: twice a surface kept something of the solve that was left. Each member of the window's classes that
+    could is named in renderer/shell/solve-state.json with what a switch does with it (tests/solve_state.py)."""
+
+    VERDICTS = ("cleared", "follows", "window", "texts", "sample", "value")
+
+    def setUp(self):
+        self.ledger = json.loads(text(SHELL / "solve-state.json"))
+        self.cleared = {path: entry.split(": ") for path, entry in self.ledger["cleared"].items()}
+
+    def unnamed(self, members):
+        """What the ledger does not name, and what it names that is not there."""
+        named = [(owner, name) for owner, names in self.cleared.values() for name in names.split()]
+        named += [(owner, name) for verdict in self.VERDICTS[1:]
+                  for owner, names in self.ledger[verdict].items() for name in names.split()]
+        self.assertEqual(sorted({one for one in named if named.count(one) > 1}), [], "named with two verdicts")
+        found = {(owner, name) for owner, names in members.items() for name in names}
+        return sorted(found - set(named)), sorted(set(named) - found)
+
+    def test_every_member_that_can_keep_a_solve_is_named(self):
+        self.assertEqual(tuple(self.ledger)[2:], self.VERDICTS)
+        new, gone = self.unnamed(solve_state.members())
+        self.assertEqual(new, [], "does the next solve still see these? Clear them, or name them as kept, in "
+                                  "renderer/shell/solve-state.json (the verdicts are in tests/solve_state.py)")
+        self.assertEqual(gone, [], "renderer/shell/solve-state.json names members that are gone")
+
+    def test_a_new_member_is_found(self):
+        head = "public static class ShellPick\n{"
+        source = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertEqual(source.count(head), 1)
+        added = """
+            private static (int Piece, ulong At)? _earlier;   // a field
+            private static readonly Dictionary<int, string> Kept = new() { [1] = "};" };
+            internal static string? Last { get; private set; } = $"{(true ? "a;" : "b")}";
+            private int one = 1, two;
+            private static readonly string[] Words = { "a" };
+            private static readonly int[] Selected = new int[4];
+            private const int Three = 3;
+            private static Func<int>? _asks;
+            private static Label? _label;
+            public static int Sum => Kept.Count + (Last == null ? 1 : 2);
+            public static event Action? Told;
+            private static int Twice(int value) { int local = value; return local * 2; }
+            private sealed class Inner { public List<int> Held { get; } = new(); }
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> Shared = new();
+            private static readonly PriorityQueue<int, long> Ranked = new();
+            private static readonly ImmutableArray<int> Fixed = ImmutableArray<int>.Empty;
+            private static readonly ConditionalWeakTable<object, string> Tagged = new();
+            private static readonly ObservableCollection<int> Watched = new();
+            private sealed class Captured(List<int> given, int turn = 0, string only = "", string unused = "")
+            {
+                public int Next() => given.Count + only.Length + turn++;
+            }
+        """
+        code = solve_state.blank(source.replace(head, head + added))
+        before = solve_state.blank(source)
+        new, _ = self.unnamed(solve_state.members(tuple(code if one == before else one for one in solve_state.project())))
+        self.assertEqual(new, [("ShellPick", name) for name in ("Fixed", "Kept", "Last", "Ranked", "Selected", "Shared", "Tagged",
+                                                                "Watched", "Words", "_earlier", "one", "two")]
+                         + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
+
+    def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
+                                                                      "code does not do")
+
+    def test_a_wrong_entry_is_found(self):
+        # P2-19. An entry of the list that the code does not bear out: what the method only reads, what another one clears, and
+        # what a switch clears although it is named as kept.
+        def said(change):
+            ledger = json.loads(json.dumps(self.ledger))
+            change(ledger)
+            return solve_state.Reader().wrong(ledger)
+        forget = "JumbleHost.ForgetSolve > LocalCap.Forget"
+        self.assertEqual(said(lambda ledger: ledger["cleared"].update({forget: "LocalCap: Last Named Shown"})),
+                         [f"{forget}: LocalCap.Forget does not clear LocalCap.Named"])
+        marks = "ShellStatus.Switched > SolveMarks.Open"
+        self.assertEqual(said(lambda ledger: ledger["cleared"].update({marks: "SolveMarks: PositionsAt solve suspended"})),
+                         [f"{marks}: SolveMarks.Open does not clear SolveMarks.PositionsAt"])
+        self.assertEqual(said(lambda ledger: ledger["window"].update({"ShellCards": "_locations"})),
+                         ["ShellCards.Clear: ShellCards.Clear clears ShellCards._locations, which is named as window"])
+        self.assertEqual(said(lambda ledger: ledger["cleared"].update({"ShellPick.Retire > ShellSlice.Forget": "ShellSlice: Restyle"}))[0],
+                         "ShellPick.Retire > ShellSlice.Forget: ShellPick.Retire does not call ShellSlice.Forget")
+
+    def test_a_method_that_only_names_a_member_clears_nothing(self):
+        # P2-19. The same list over a source that keeps the member: read, compared, given back to itself, cleared on another
+        # object, or left to a method of the same name on another class.
+        def said(name, old, new):
+            source = text(next(PROJECT.rglob(name)))
+            self.assertEqual(source.count(old), 1, old)
+            before, after = solve_state.blank(source), solve_state.blank(source.replace(old, new))
+            return solve_state.Reader(tuple(after if one == before else one for one in solve_state.project())).wrong(self.ledger)
+        retire = ["ShellPick.Retire: ShellPick.Retire does not clear ShellPick._pickedHoverAt"]
+        for kept in ("Told(_pickedHoverAt);", "if (_pickedHoverAt == null) return;", "_pickedHoverAt = Later(_pickedHoverAt);",
+                     "_pickedHoverAt ??= null;", "Pending._pickedHoverAt = null;", ""):
+            with self.subTest(kept=kept):
+                old = "        _pickedHoverAt = null;\n        Clear();"
+                self.assertEqual(said("ShellPick.cs", old, f"        {kept}\n        Clear();"), retire)
+        self.assertEqual(said("ShellStatus.cs", "        Solve.Open(folder, practiceOf);", "        ShellTint.Open(folder, practiceOf);"),
+                         ["ShellStatus.Switched > SolveMarks.Open: ShellStatus.Switched does not call SolveMarks.Open",
+                          "ShellStatus.Switched > SolveMarks.Open > SolveMarks.Clear: ShellStatus.Switched does not call SolveMarks.Open"])
 
 
 if __name__ == "__main__":

@@ -9,15 +9,16 @@ use c600_command::{code, Error};
 use c600_evidence::word::{word, Claim};
 use c600_evidence::{DigestRole, Edition, Form, Graph, Key, Scope, StatementId};
 use c600_session::persist::codec::Json;
-use c600_session::persist::run::Reproduction;
+use c600_session::persist::record::identity_json;
+use c600_session::persist::run::{Record, Reproduction};
 
-use super::host::{ExportEntry, Host, RunEntry};
+use super::host::{Evidence, ExportEntry, Host, RunEntry};
 use super::rows;
 use super::wire::{arg_nat, arg_opt_nat, arg_opt_text, arg_sha, arg_text, int, list, object, opt_text, sha, texts};
 use crate::archived::archived_runs;
 use crate::evidence::{admit, covered};
 use crate::job::Det30;
-use crate::record::{kind_token, report_json};
+use crate::record::{certificate_name, kind_token, report_json};
 
 /// The restoration stage a corpus path names (`.../restoration/15-lowering-machine/...`), if any.
 fn stage_of(path: &str) -> Option<u64> {
@@ -69,14 +70,23 @@ fn claim(claim: Claim) -> Json {
     })
 }
 
-fn reading(run: &crate::job::CheckRun) -> Json {
+fn open(code: &str) -> Json {
+    object(vec![("kind", Json::text("open")), ("code", Json::text(code))])
+}
+
+/// A run's DET.30 reading. A recorded run, which this host has not run, reads open with what is not there.
+fn reading(entry: &RunEntry) -> Json {
+    let run = match &entry.run {
+        Evidence::Live(run) => run,
+        Evidence::Recorded { code, .. } => return open(code),
+    };
     match run.reading() {
         Det30::Complete => object(vec![("kind", Json::text("complete"))]),
         Det30::NotRun => object(vec![("kind", Json::text("not_run"))]),
         Det30::CutOff { covered } => {
             object(vec![("kind", Json::text("cut_off")), ("covered", c600_session::persist::codec::nat_text(covered))])
         }
-        Det30::Open(code) => object(vec![("kind", Json::text("open")), ("code", Json::text(&code))]),
+        Det30::Open(code) => open(&code),
     }
 }
 
@@ -108,30 +118,63 @@ pub(super) fn export_json(export: &ExportEntry) -> Json {
     ])
 }
 
+/// A recorded run's checks, from its record: its checkers by the names its key has, and its ledger. The record is no
+/// evidence, so each verdict is null.
+fn recorded_checks(record: &Record) -> Vec<Json> {
+    let parameters = &record.key.parameters;
+    let children = match record.result.get("children") {
+        Some(Json::List(children)) => children.as_slice(),
+        _ => &[],
+    };
+    let check = |(i, child): (usize, &Json)| {
+        let field = |name: &str| child.get(name).cloned().unwrap_or(Json::Null);
+        let arg = |name: &str| parameters.args.get(i).and_then(|arg| arg.get(name)).and_then(Json::as_text);
+        let certificate = certificate_name(i);
+        let certificate = parameters.captured.iter().find(|captured| captured.name == certificate);
+        object(vec![
+            ("at", field("at")),
+            ("kind", opt_text(arg("kind"))),
+            ("checker", object(vec![("id", opt_text(arg("archive").or(arg("kind")))), ("source", Json::Null)])),
+            ("certificate", opt_text(certificate.map(|captured| captured.sha256.as_str()))),
+            ("outcome", field("outcome")),
+            ("code", field("code")),
+            ("stop", child.get("stop").and_then(|stop| stop.get("at")).cloned().unwrap_or(Json::Null)),
+            ("verdict", Json::Null),
+        ])
+    };
+    children.iter().enumerate().map(check).collect()
+}
+
 /// One run as `research.runs` and `research.check.run` show it: its branch (the pinned input), key, outcome, DET.30
 /// reading, each check's ledger entry with its verdict, its reports by digest and its latest reproduction.
 pub(super) fn run_json(host: &Host<'_>, entry: &RunEntry) -> Json {
-    let run = &entry.run;
-    let input = run.input();
-    let checks = run.children().iter().map(|child| {
-        let (token, archive) = kind_token(child.kind);
-        object(vec![
-            ("at", Json::text(&child.at)),
-            ("kind", Json::text(token)),
-            (
-                "checker",
+    let record = entry.record();
+    let key = &record.key;
+    let ran = |run: &crate::job::CheckRun| {
+        run.children()
+            .iter()
+            .map(|child| {
+                let (token, archive) = kind_token(child.kind);
                 object(vec![
-                    ("id", opt_text(archive.or(Some(child.checker.id)))),
-                    ("source", Json::text(&child.checker.source)),
-                ]),
-            ),
-            ("certificate", Json::text(&child.certificate)),
-            ("outcome", Json::text(child.outcome)),
-            ("code", opt_text(child.code)),
-            ("stop", opt_text(child.stop.as_deref())),
-            ("verdict", verdict(child.report.as_ref())),
-        ])
-    });
+                    ("at", Json::text(&child.at)),
+                    ("kind", Json::text(token)),
+                    (
+                        "checker",
+                        object(vec![
+                            ("id", opt_text(archive.or(Some(child.checker.id)))),
+                            ("source", Json::text(&child.checker.source)),
+                        ]),
+                    ),
+                    ("certificate", Json::text(&child.certificate)),
+                    ("outcome", Json::text(child.outcome)),
+                    ("code", opt_text(child.code)),
+                    ("stop", opt_text(child.stop.as_deref())),
+                    ("verdict", verdict(child.report.as_ref())),
+                ])
+            })
+            .collect()
+    };
+    let checks = entry.live().map_or_else(|| recorded_checks(record), ran);
     let reproduction = host
         .reproductions
         .iter()
@@ -145,17 +188,17 @@ pub(super) fn run_json(host: &Host<'_>, entry: &RunEntry) -> Json {
         (
             "branch",
             object(vec![
-                ("level", Json::text(&input.level)),
-                ("digest", Json::text(&input.digest)),
-                ("identity", Json::text(&sha(&input.identity))),
+                ("level", Json::text(&key.level)),
+                ("digest", Json::text(&key.input)),
+                ("identity", Json::text(&sha(&identity_json(&key.identity)))),
             ]),
         ),
-        ("key", Json::text(&run.key().digest())),
-        ("outcome", Json::text(run.outcome())),
-        ("code", opt_text(run.code())),
-        ("reading", reading(run)),
+        ("key", Json::text(&key.digest())),
+        ("outcome", Json::text(record.outcome())),
+        ("code", opt_text(record.code())),
+        ("reading", reading(entry)),
         ("checks", list(checks)),
-        ("outputs", list(run.outputs().iter().map(|bytes| Json::text(&c600_digest::sha256_hex(bytes))))),
+        ("outputs", list(record.outputs().into_iter().map(Json::text))),
         ("reproduction", reproduction),
     ])
 }
@@ -303,19 +346,19 @@ impl Host<'_> {
     pub(super) fn claims(&self, args: &Json) -> Result<Json, Error> {
         let rows = selected(self, arg_opt_text(args, "group")?, arg_opt_nat(args, "stage")?)?;
         let rows = rows.into_iter().map(|row| {
-            let latest =
-                self.runs.iter().rev().find(|entry| entry.group.as_deref() == Some(row.group.as_str())).map_or(
-                    Json::Null,
-                    |entry| {
-                        let verdicts = entry.run.children().iter().map(|child| verdict(child.report.as_ref()));
-                        object(vec![
-                            ("run", Json::text(&entry.sha)),
-                            ("outcome", Json::text(entry.run.outcome())),
-                            ("reading", reading(&entry.run)),
-                            ("verdicts", list(verdicts)),
-                        ])
-                    },
-                );
+            let latest = self.shown().rev().find(|entry| entry.group.as_deref() == Some(row.group.as_str())).map_or(
+                Json::Null,
+                |entry| {
+                    let checks = entry.live().map(|run| run.children()).unwrap_or_default();
+                    let verdicts = checks.iter().map(|child| verdict(child.report.as_ref()));
+                    object(vec![
+                        ("run", Json::text(&entry.sha)),
+                        ("outcome", Json::text(entry.record().outcome())),
+                        ("reading", reading(entry)),
+                        ("verdicts", list(verdicts)),
+                    ])
+                },
+            );
             object(vec![
                 ("group", Json::text(&row.group)),
                 ("family", Json::text(&row.family)),
@@ -340,17 +383,22 @@ impl Host<'_> {
         Ok(object(vec![("bindings", Json::text(&self.bindings.sha256)), ("rows", list(rows))]))
     }
 
-    /// `research.check.report`: check `check` of run `run`, with its KN6 report when it reached one (KN6.4).
+    /// `research.check.report`: check `check` of run `run`, with its KN6 report when it reached one (KN6.4). A recorded
+    /// run has no report until it is reproduced.
     pub(super) fn report(&self, args: &Json) -> Result<Json, Error> {
         let run = arg_sha(args, "run")?;
-        let entry =
-            self.runs.iter().find(|entry| entry.sha == run).ok_or_else(|| {
-                Error::new(code::NAMED_OBJECT_INVALID, format!("the research host holds no run `{run}`"))
-            })?;
+        let held = match &self.runs[self.held_run(run)?].run {
+            Evidence::Live(run) => run,
+            Evidence::Recorded { code, .. } => {
+                let detail =
+                    format!("run `{run}` was recorded in an earlier launch and has not been reproduced in this one");
+                return Err(Error::new(code, detail));
+            }
+        };
         let index = arg_nat(args, "check")?;
         let child = usize::try_from(index)
             .ok()
-            .and_then(|i| entry.run.children().get(i))
+            .and_then(|i| held.children().get(i))
             .ok_or_else(|| Error::new(code::ARGUMENT_FORM, format!("run `{run}` has no check {index}")))?;
         let (token, _) = kind_token(child.kind);
         Ok(object(vec![
@@ -378,17 +426,18 @@ impl Host<'_> {
         let key = self.bindings.key(row);
         graph.root(&key);
         let mut keys = vec![(Json::Null, key, Json::Null)];
-        for entry in self.runs.iter().filter(|entry| entry.group.as_deref() == Some(row.group.as_str())) {
-            let covered = covered(&entry.run);
+        let runs = self.runs.iter().filter(|entry| entry.group.as_deref() == Some(row.group.as_str()));
+        for (entry, run) in runs.filter_map(|entry| Some((entry, entry.live()?))) {
+            let covered = covered(run);
             let scope = Scope::new(
                 covered.covers.clone(),
-                &entry.run.input().identity_text(),
+                &run.input().identity_text(),
                 &self.bindings.contract,
                 covered.input.clone(),
             );
             let key = Key::new(StatementId::typed(&row.statement.id), scope);
             graph.root(&key);
-            let admitted = match admit(&mut graph, &key, &entry.run) {
+            let admitted = match admit(&mut graph, &key, run) {
                 Ok(leaves) => object(vec![("leaves", int(leaves.iter().flatten().count()))]),
                 Err(error) => object(vec![("code", Json::text(error.code))]),
             };
@@ -437,7 +486,8 @@ impl Host<'_> {
         ]))
     }
 
-    /// `research.runs`: the host's runs in the order they ran, and the archive's runs as recorded, which supply no new
+    /// `research.runs`: the host's runs in the order they ran, those its session recorded in an earlier launch among them
+    /// with an open reading and no verdict, and the archive's runs as recorded, which supply no new
     /// run (DET.48), each reproducing as `not run`.
     pub(super) fn runs_answer(&self, args: &Json) -> Result<Json, Error> {
         let group = match arg_opt_text(args, "group")? {
@@ -446,8 +496,7 @@ impl Host<'_> {
         };
         let source = group.map(|row| self.bindings.file(row.source).path.as_str());
         let runs = self
-            .runs
-            .iter()
+            .shown()
             .filter(|entry| group.is_none_or(|row| entry.group.as_deref() == Some(row.group.as_str())))
             .map(|entry| run_json(self, entry));
         let archived = self

@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use c600_command::assistance::{journal_rows, summary_under, ADMITTED_CLASS, SOLVER_PICK};
 use c600_command::{
-    code, draft_args, CommandLayer, Direction, Error, HeadlessFrames, History, Kind, MemoryStore, Overlay,
-    PreviewState, Provenance, Receipt, Reopen, RunWord, Secret, Shell, Status, Table, Transaction, TransactionKind,
-    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW,
+    code, draft_args, CommandLayer, Direction, Error, HeadlessFrames, History, Kind, MemoryRecorder, MemoryStore,
+    Origin, Overlay, PreviewState, Provenance, Receipt, Reopen, RunWord, Secret, Shell, Status, Table, Transaction,
+    TransactionKind, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW,
+    RECORDING_STOP_ROW, RECORD_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::json::{self, Value};
@@ -25,6 +26,8 @@ const SECRET: [u8; 32] = [7; 32];
 /// Two tools' rows.
 const FIRST: &str = "tool.first.go";
 const SECOND: &str = "tool.second.again";
+/// The document that the host names with every run.
+const DOCUMENT: &str = "mine.6cs";
 /// The word that every commit here applies.
 const WORD: [i64; 2] = [1, 3];
 /// FP.9's `record_decoded`, the size of a record's value and so of its block.
@@ -241,6 +244,7 @@ impl F {
             profile: self.layer.profile(),
             letters: WORD.to_vec(),
             block: block.to_owned(),
+            document: Some(DOCUMENT.to_owned()),
         };
         self.layer.finish_run(job.job, Value::Null, word).expect("the job runs").preview.expect("a preview");
     }
@@ -306,6 +310,33 @@ impl F {
         })
         .collect()
     }
+}
+
+impl F {
+    /// Entry `order` of the moves as the history's page lists it, with the page's reading.
+    fn entry(&self, order: u64) -> (Value, Value) {
+        let request =
+            [("at", Value::Null), ("before", Value::Null), ("history", text("moves")), ("limit", Value::Int(200))];
+        let page = self.layer.history_page(&json::object(request)).unwrap();
+        let entries = page.get("entries").and_then(Value::as_array).unwrap();
+        let entry = entries.iter().find(|entry| entry.get("entry") == Some(&Value::Int(order as i64)));
+        (entry.expect("a listed entry").clone(), page.get("reading").unwrap().clone())
+    }
+
+    /// Presses the entry's own preview and presents nothing: the word is handed out again as an inline draft.
+    fn again(&mut self, order: u64) {
+        let (_, at) = self.entry(order);
+        let request =
+            [("action", text("preview")), ("at", at), ("entry", Value::Int(order as i64)), ("history", text("moves"))];
+        let action = self.layer.history_action(&json::object(request)).unwrap();
+        self.preview(action.get("args").expect("a press").clone());
+    }
+}
+
+/// The program that `block` names, by the digest of its source.
+fn source(block: &str) -> Option<String> {
+    let block = json::parse(block.as_bytes()).unwrap();
+    Some(block.get("producer")?.get("module")?.get("sha256")?.as_str()?.to_owned())
 }
 
 fn record(name: &str) -> Value {
@@ -415,6 +446,92 @@ fn equal_words_keep_their_own_origins_across_a_reopen() {
     committed(&again.execute());
     assert_eq!(again.last().block.as_ref(), Some(&first));
     assert_eq!(origins(&again.history())[..live.transactions.len()], origins(&live));
+}
+
+/// A script's word has one origin. The preview, the note beside the journal and the history's entry name its document and
+/// its source, and the source is the program of the one block that the committed row has. A resumed session reads the same,
+/// and one whose notes are lost still knows the program from the journal; only the document's name is gone. A step back, a
+/// part of the word and the word handed out again stay the script's, with its block.
+#[test]
+fn a_scripts_word_has_one_origin_live_and_after_a_resume() {
+    let block = tool(&producer("first", "go", Author::Own), &[]);
+    let script = |document: Option<&str>| {
+        let source = source(&block);
+        assert_eq!(source.as_deref(), Some(&*sha256_hex(b"first")));
+        Origin::Script { document: document.map(str::to_owned), source }
+    };
+    let whole = script(Some(DOCUMENT));
+    let noted = |f: &F, order: u64| f.layer.store().notes[&order].origin.clone();
+    let listed = |f: &F, order: u64| f.entry(order).0.get("origin").unwrap().canonical();
+
+    let mut f = fixture(Box::new(Reader::default()));
+    f.run(FIRST, &block);
+    let shown = f.layer.preview().unwrap();
+    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&whole), Some(&block)));
+    let label = shown.source.as_ref().and_then(|label| label.get("program")?.get("module")).and_then(Value::as_str);
+    assert_eq!(label, source(&block).as_deref(), "the label names the same program");
+    committed(&f.execute()); // 1
+    assert_eq!((noted(&f, 1), f.last().block.as_ref()), (Some(whole.clone()), Some(&block)));
+    assert_eq!(listed(&f, 1), whole.to_json().canonical());
+
+    let mut resumed = reopened(f.layer.store(), f.log().to_vec());
+    assert_eq!(listed(&resumed, 1), whole.to_json().canonical(), "after a resume");
+    let mut store = f.layer.store().clone();
+    store.notes.clear();
+    let bare = reopened(&store, f.log().to_vec());
+    assert_eq!(listed(&bare, 1), script(None).to_json().canonical(), "the journal alone names the program");
+
+    // Handed out again after the resume, the word is not the solver's: it has the program's label and block.
+    resumed.again(1);
+    let shown = resumed.layer.preview().unwrap();
+    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&script(None)), Some(&block)));
+    assert!(shown.source.is_some(), "the preview names its source");
+    // A part of it is the script's too, and its commit has the block.
+    let part = [("first", Value::Int(1)), ("preview", Value::Int(shown.id as i64))];
+    resumed.preview(json::object([("draft", json::object([("part", json::object(part))]))]));
+    let shown = resumed.layer.preview().unwrap();
+    assert_eq!((shown.origin.clone(), shown.block.as_ref()), (Some(script(None).part(1, 2)), Some(&block)));
+    committed(&resumed.execute()); // 2
+    assert_eq!((noted(&resumed, 2), resumed.last().block.as_ref()), (Some(script(None).part(1, 2)), Some(&block)));
+    resumed.step(Direction::Undo); // 3
+    assert_eq!(noted(&resumed, 3), Some(script(None).part(1, 2)));
+    // The same letters typed in a session that handed nothing out are the solver's.
+    let mut typed = fixture(Box::new(Reader::default()));
+    typed.preview(draft_args(&word()));
+    let shown = typed.layer.preview().unwrap();
+    assert_eq!((shown.origin.as_ref(), shown.block.as_ref()), (Some(&Origin::Typed), None));
+}
+
+/// A playback that proposes a script's word again gives a preview and a commit of the script's, not a word of the solver's
+/// own (EV4.18). The recorded step has the word's block, and the draft has only its letters.
+#[test]
+fn a_scripts_word_that_a_playback_proposed_stays_the_scripts() {
+    let block = tool(&producer("first", "go", Author::Own), &[]);
+    let mut f = fixture(Box::new(Reader::default()));
+    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
+    f.invoke(RECORDING_START_ROW, json::object([("name", text("tape"))]));
+    f.run(FIRST, &block);
+    committed(&f.execute());
+    f.invoke(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
+    let commits = f.log().iter().filter(|t| t.commits_word()).count();
+    assert_eq!(commits, 1);
+    f.invoke(RECORDING_PLAY_ROW, json::object([("recording", text("tape"))]));
+    f.layer.run_jobs();
+    // The tool's own step waits for the solver. This run of it gives no word.
+    f.shell.step(&mut f.layer, "tape", false).unwrap();
+    let job = f.layer.take_program_job().expect("the tool's job");
+    f.layer.finish_program_job(job.job, Ok(Value::Null)).expect("reported");
+    f.layer.run_jobs();
+    let fresh = f.shell.step_preview(&mut f.layer, "tape").unwrap();
+    let Status::Running(id) = fresh.status else { panic!("{:?}", fresh.status) };
+    f.layer.run_jobs();
+    let shown = f.layer.preview().unwrap();
+    let origin = Origin::Script { document: None, source: source(&block) };
+    assert_eq!((shown.id, shown.origin.as_ref(), shown.block.as_ref()), (id, Some(&origin), Some(&block)));
+    f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+    committed(&f.shell.step(&mut f.layer, "tape", false).unwrap());
+    assert_eq!((f.last().block.as_ref(), f.log().len()), (Some(&block), 2));
+    assert_eq!(f.layer.store().notes[&2].origin.as_ref(), Some(&origin));
 }
 
 /// A journal written before commits kept their blocks reads and replays as before, one-key commits included. Its words

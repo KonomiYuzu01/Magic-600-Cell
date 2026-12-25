@@ -35,6 +35,8 @@ use c600_module::code::MODULE_NOT_CHECKED;
 use c600_module::{resolve, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, Modules, Refusal};
 use c600_run::provenance::{Author, Profile};
 
+pub mod customisation;
+
 /// The version of this C interface. The shell refuses a library that answers another. Version 2 runs no program: the
 /// host does (`m6h_set_program`), on the active version that [`m6e_activate`] answers. Version 3 checks every exported
 /// command at once, so [`m6e_check`] names no entry, and [`m6e_set_author`] takes a fork's lineage.

@@ -14,8 +14,9 @@ use std::thread;
 
 use c600_command::layer::{JUMBLE_ON_MODE, MODE};
 use c600_command::{
-    code, draft_args, CommandLayer, Completion, CompletionKind, Direction, Error, HeadlessFrames, Receipt, Secret,
-    Shell, Status, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, POLICY_ROW, TWIST_ROW,
+    code, draft_args, CommandLayer, Completion, CompletionKind, Direction, Error, HeadlessFrames, PreviewState,
+    Receipt, Secret, Shell, Status, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
+    POLICY_ROW, TWIST_ROW,
 };
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
 use c600_jumble::levels::{self, Base};
@@ -255,8 +256,9 @@ impl Fixture {
         self.crossing(JUMBLE_TWIST_ROW, args)
     }
 
-    /// `jumble.word.commit` for `letters` in order (draft; ADR-D01.12), naming the session's protected orbits and the
-    /// final poses the letters reach from the head, as the word's preview shows them.
+    /// `jumble.word.commit` for `letters` in order (draft; ADR-D01.12), after a frame showed the word's preview: it
+    /// names that preview, the session's protected orbits and the final poses the letters reach from the head. A commit
+    /// that failed leaves its preview shown, so the same word sent again names the same one.
     fn word(&mut self, letters: &[Binding]) -> Receipt {
         let ctx = ctx();
         let head = self.layer.jumbled().expect("Jumble is on");
@@ -272,9 +274,20 @@ impl Fixture {
             let cap = letter.remove("cap").expect("a binding has a cap");
             json::object([("cap", cap), ("letter", Value::Object(letter))])
         });
+        let letters = Value::Array(pressed.collect());
+        let shown = self.layer.word_preview().filter(|word| word.state == PreviewState::Presented && word.post == post);
+        let preview = shown.map(|word| word.id).unwrap_or_else(|| {
+            let draft = json::object([("draft", json::object([("letters", letters.clone())]))]);
+            let receipt = self.shell.invoke(&mut self.layer, "operation.preview", draft).unwrap();
+            let Status::Running(id) = receipt.status else { panic!("preview not admitted: {:?}", receipt.status) };
+            assert_eq!(self.layer.run_jobs(), 1);
+            self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+            id
+        });
         let orbits = self.layer.protected().orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect();
         let args = BTreeMap::from([
-            ("letters".to_owned(), Value::Array(pressed.collect())),
+            ("letters".to_owned(), letters),
+            ("preview".to_owned(), Value::Int(preview as i64)),
             ("post".to_owned(), text(&post)),
             ("orbits".to_owned(), Value::Array(orbits)),
         ]);
@@ -506,7 +519,7 @@ fn a_menu_word_journals_as_one_record_and_replays_on_reopen() {
     let writes = disk.writes();
     let receipt = f.word(&letters);
     assert!(committed(&receipt), "{:?}", receipt.status);
-    assert_eq!(disk.writes() - writes, 2, "one append and its sync");
+    assert_eq!(disk.writes() - writes, 3, "one append and its sync, then the note");
     assert_eq!(poses(&f.layer), separate, "the word reaches the poses its letters reach one by one");
     let on = kept(&f.layer);
     drop(f);
@@ -601,7 +614,7 @@ fn clean((what, prefix, step): Step) -> (String, String, usize) {
     assert!(committed(&step(&mut f)), "{what}");
     let after = kept(&f.layer);
     assert_ne!(after, before, "{what}");
-    assert_eq!(disk.writes() - writes, 2, "{what}: one append and its sync");
+    assert_eq!(disk.writes() - writes, 3, "{what}: one append and its sync, then the note");
     (before, after, disk.durable("journal").expect("a journal").len() - length)
 }
 

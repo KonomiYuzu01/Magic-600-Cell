@@ -14,7 +14,7 @@ use c600_input::{
 };
 use c600_kernel::json::{self, Value};
 
-use common::{code_of, fixture, list, pin, rotation, row, sent, text, word, TOOL, TOOL_KEY};
+use common::{code_of, fixture, list, pin, rotation, row, sent, text, word, PREVIEW_KEY, TOOL, TOOL_KEY};
 
 fn chords(texts: &[&str]) -> Vec<Chord> {
     texts.iter().map(|t| Chord::parse(t).unwrap()).collect()
@@ -116,7 +116,7 @@ fn a_character_typed_into_text_input_never_reaches_a_puzzle_or_workspace_row() {
                 assert!(matches!(f.tap(chord), Routed::Text), "{chord} left the text field");
             }
             // DT-M1 C4: the commit works from any focus outside a text field, so the field keeps the commit chord.
-            assert!(matches!(f.tap("Ctrl+Shift+Enter"), Routed::Text));
+            assert!(matches!(f.tap("Ctrl+Enter"), Routed::Text));
         }
         assert_eq!(f.reached(), before, "nothing typed reached the layer under {layout}");
         assert!(f.router.log().iter().all(|d| d.binding.command == "operation.preview"));
@@ -171,7 +171,7 @@ fn a_focused_list_takes_arrows_enter_tab_and_number_keys_and_nothing_else() {
         }
         other => panic!("{other:?}"),
     }
-    match f.tap("Ctrl+Shift+Enter") {
+    match f.tap("Ctrl+Enter") {
         Routed::Refused { row, error } => {
             assert_eq!((row.as_str(), error.code), ("operation.execute", code::NO_FRESH_PREVIEW))
         }
@@ -193,7 +193,7 @@ fn a_global_key_reaches_its_row_whatever_has_focus() {
         f.router.set_focus(focus.clone());
         assert_eq!(row(&f.tap("F9")), "keyboard.toggle", "{focus:?}");
         assert_eq!(row(&f.tap("Escape")), "transient.close", "{focus:?}");
-        let preview = f.tap("Ctrl+Enter");
+        let preview = f.tap(PREVIEW_KEY);
         assert_eq!(sent(&preview), ("operation.preview".into(), draft_args(&word(&[1]))), "{focus:?}");
         assert!(matches!(preview.receipt().unwrap().status, Status::Running(_)));
         assert_eq!(f.layer.run_jobs(), 1);
@@ -262,7 +262,7 @@ fn resolved_arguments_survive_later_camera_focus_hover_and_filter_changes() {
     // The draft a preview press resolved is the one the preview is built from, whatever the editor holds later.
     f.router.set_focus(Focus::Puzzle);
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let preview = f.tap("Ctrl+Enter");
+    let preview = f.tap(PREVIEW_KEY);
     f.shell.draft = Some(word_draft(&word(&[2, 2])));
     f.router.context.camera = Value::Null;
     f.build_and_present(preview.receipt().unwrap());
@@ -281,8 +281,8 @@ fn the_key_route_and_the_command_route_give_the_same_receipts() {
     keys.router.context.grip = Some(2);
     keys.shell.draft = Some(word_draft(&word(&[1, 3])));
     let mut pairs: Vec<(Receipt, Receipt)> = Vec::new();
-    for chord in ["Ctrl+Enter", "Ctrl+Shift+Enter", "Ctrl+KeyZ", "Ctrl+KeyY", "F9", "KeyJ", TOOL_KEY] {
-        if chord == "Ctrl+Shift+Enter" {
+    for chord in [PREVIEW_KEY, "Ctrl+Enter", "Ctrl+KeyZ", "Ctrl+KeyY", "F9", "KeyJ", TOOL_KEY] {
+        if chord == "Ctrl+Enter" {
             // The preview job runs on both layers; its settled receipts agree as well.
             let (key, cmd) = pairs[0].clone();
             let id = keys.build_and_present(&key);
@@ -478,13 +478,13 @@ fn a_completed_preview_is_no_permission_to_commit_until_it_is_presented() {
     let mut f = fixture("key", "us-qwerty");
     let start = f.layer.snapshot().digest().to_owned();
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let preview = f.tap("Ctrl+Enter").receipt().expect("the preview reached the layer").clone();
+    let preview = f.tap(PREVIEW_KEY).receipt().expect("the preview reached the layer").clone();
     let Status::Running(job) = preview.status else { panic!("{:?}", preview.status) };
     assert_eq!(f.layer.run_jobs(), 1);
     let built = f.layer.outcome(&preview.command, &preview.request).unwrap();
     assert!(matches!(built.status, Status::Completed(_)), "{:?}", built.status);
 
-    match f.tap("Ctrl+Shift+Enter") {
+    match f.tap("Ctrl+Enter") {
         Routed::Refused { row, error } => {
             assert_eq!((row.as_str(), error.code), ("operation.execute", code::NO_FRESH_PREVIEW))
         }
@@ -494,7 +494,7 @@ fn a_completed_preview_is_no_permission_to_commit_until_it_is_presented() {
     assert!(f.layer.store().log.is_empty());
 
     f.frames.present(&mut f.shell, &mut f.layer, job).unwrap();
-    let commit = f.tap("Ctrl+Shift+Enter");
+    let commit = f.tap("Ctrl+Enter");
     assert!(matches!(commit.receipt().unwrap().status, Status::Committed(_)), "{commit:?}");
     assert_ne!(f.layer.snapshot().digest(), start);
     assert_eq!(f.layer.store().log.len(), 1);

@@ -8,11 +8,18 @@
 //! frame a fake core's; none of this is Windows, input or GPU evidence.
 
 mod driver;
+#[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
+mod sample;
 
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use c600_kernel::json::Value;
 use c600_shell_editor::*;
+use c600_shell_host::overlay::{
+    m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
+};
+use c600_shell_host::services::m6h_documents;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -130,8 +137,8 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     assert_eq!(field(&result, "output"), "[1,-2,3]\n");
     assert_eq!((result.get("word"), field(&result, "state")), (Some(&word(&WORD)), "preview"), "{result:?}");
 
-    // Run by its key: the same word. While the editor's text field has the focus, a twist key types and reaches no row.
-    host.focus(M6H_FOCUS_TEXT);
+    // Run by its key: the same word. While the code field has the focus, a twist key types and reaches no row.
+    host.focus(M6H_FOCUS_EDITOR);
     let typed = host.press("KeyJ");
     assert_eq!(typed.press, M6H_PRESS_NONE);
     assert_eq!(host.programs().1, result);
@@ -151,8 +158,10 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
 
     // Commit by the key route's token, once the solver has had the preview before them for the settle interval, then
     // undo: both adopt a new head.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let committed = host.press(COMMIT_KEY);
+    std::thread::sleep(Duration::from_millis(300));
+    host.focus(M6H_FOCUS_EDITOR);
+    let committed = host.press(EDITOR_COMMIT_KEY);
+    host.focus(M6H_FOCUS_PUZZLE);
     assert_eq!(committed.press, M6H_PRESS_OTHER, "the commit changed the head");
     assert_eq!(committed.engine_revision, before.engine_revision + 1);
     host.present();
@@ -175,6 +184,268 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     let live = control.get("live").and_then(Value::as_str).expect("a live head");
     assert_eq!(control.get("reopened").and_then(Value::as_str), Some(live), "{}", control.canonical());
     assert_eq!(control.get("replayed").and_then(Value::as_str), Some(live), "{}", control.canonical());
+}
+
+/// A host with a session and the overlay over the product, whose settings nobody has changed.
+fn customisable(name: &str) -> Host {
+    let host = Host::open(name);
+    let user = fresh(&format!("{name}-user"));
+    // SAFETY: a live handle and readable bytes.
+    unsafe {
+        host.ok(m6h_overlay_open(host.host, user.as_ptr(), user.len(), 0), "open the overlay");
+        host.ok(m6h_overlay_lay(host.host, sample::PRODUCT.as_ptr(), sample::PRODUCT.len()), "lay the overlay");
+    }
+    host
+}
+
+/// Checks and activates the customisation module `source`, gives it to the host and runs `entry` from the palette; the
+/// active program, the run and the last result.
+fn customise(host: &Host, editor: &Editor, source: &str, entry: &str) -> (Value, Value, Value) {
+    let (document, program) = editor.program(source);
+    host.text(&document);
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    // The row stays when a new version of the module is activated.
+    let _ = host.register("customise", entry, entry, "");
+    let (receipt, _) = host.invoke(&format!("tool.customise.{entry}"));
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (ran, result) = host.ran();
+    (program, ran, result)
+}
+
+/// The template with one more command whose body is `body`.
+fn with_command(body: &str) -> String {
+    format!("{}\nexport command tried() -> Unit effects [view] {{\n    {body}\n}}\n", customisation::TEMPLATE)
+}
+
+/// The operations that a completed run staged, in order.
+fn operations(result: &Value) -> Vec<String> {
+    assert_eq!(field(result, "state"), "staged", "{}", result.canonical());
+    let staged = result.get("customisation").and_then(|staged| staged.get("operations")).and_then(Value::as_array);
+    staged.expect("the operations").iter().map(Value::canonical).collect()
+}
+
+/// The number by which the overlay knows the run of `result`.
+fn number(result: &Value) -> i64 {
+    let run = result.get("customisation").and_then(|staged| staged.get("run")).and_then(Value::as_i64);
+    run.unwrap_or_else(|| panic!("no number in {}", result.canonical()))
+}
+
+const STUDIO: [&str; 3] = [
+    r#"{"direction":"stacked","op":"pair","share_permille":600,"version":1}"#,
+    r#"{"op":"density","preset":"comfortable","version":1}"#,
+    r#"{"chord":"Ctrl+F10","context":"global","op":"bind","target":"tool.customise.studio","version":1}"#,
+];
+
+#[test]
+fn customisation_template_checks_and_runs_in_the_host() {
+    let (host, editor) = (customisable("c2-helpers"), Editor::new());
+    editor.set_text(customisation::TEMPLATE);
+    let diagnosis = editor.diagnose();
+    assert_eq!(field(&diagnosis, "verdict"), "checked", "{}", diagnosis.canonical());
+    let exports = ["side_by_side", "stacked", "studio"].map(|e| Value::String(e.into())).to_vec();
+    assert_eq!(diagnosis.get("exports"), Some(&Value::Array(exports)), "the helpers stay private");
+    // Every helper, with both ends of each number.
+    let calls = [
+        (r#"arrange("side", 200)"#, r#"{"direction":"side","op":"pair","share_permille":200,"version":1}"#),
+        (r#"arrange("side", 800)"#, r#"{"direction":"side","op":"pair","share_permille":800,"version":1}"#),
+        (r#"use_layout("studio")"#, r#"{"id":"studio","op":"use_layout","version":1}"#),
+        (r#"reset_layout("studio")"#, r#"{"id":"studio","op":"reset_layout","version":1}"#),
+        (r#"density("compact")"#, r#"{"op":"density","preset":"compact","version":1}"#),
+        (
+            r#"bind("global", "F8", "filter.open")"#,
+            r#"{"chord":"F8","context":"global","op":"bind","target":"filter.open","version":1}"#,
+        ),
+        (r#"unbind("global", "F8")"#, r#"{"chord":"F8","context":"global","op":"unbind","version":1}"#),
+        ("key_defaults()", r#"{"op":"key_defaults","version":1}"#),
+        (r#"key_name("Mine")"#, r#"{"name":"Mine","op":"key_name","version":1}"#),
+        (r#"theme_select("dark")"#, r#"{"family":"dark","op":"theme_select","version":1}"#),
+        ("theme_system()", r#"{"op":"theme_system","version":1}"#),
+        (
+            r#"theme_tune("dark", "k", 0)"#,
+            r#"{"family":"dark","knob":"k","millionths":0,"op":"theme_tune","version":1}"#,
+        ),
+        (
+            r#"theme_tune("dark", "k", -9000000)"#,
+            r#"{"family":"dark","knob":"k","millionths":-9000000,"op":"theme_tune","version":1}"#,
+        ),
+    ];
+    let steps: Vec<String> = calls.iter().enumerate().map(|(i, (call, _))| format!("let s{i} = {call};")).collect();
+    let body = format!("{}\n    return key_defaults();", steps.join("\n    "));
+    let (_, ran, result) = customise(&host, &editor, &with_command(&body), "tried");
+    assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
+    let mut expected: Vec<&str> = calls.iter().map(|(_, record)| *record).collect();
+    expected.push(calls[7].1);
+    assert_eq!(operations(&result), expected);
+}
+
+/// A run that stages changes is one proposal and no word: it makes no preview of the puzzle, it writes nothing, and the
+/// overlay gives it one number, however often the result is read. A turn afterwards does not void it.
+#[test]
+fn studio_produces_one_proposal_and_no_word() {
+    let (host, editor) = (customisable("c2-studio"), Editor::new());
+    let (head, written) = (host.digest(), host.files());
+    let (program, ran, result) = customise(&host, &editor, customisation::TEMPLATE, "studio");
+    assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
+    assert_eq!(operations(&result), STUDIO);
+    let nothing = ["word", "block", "preview", "label", "commit"].map(|key| result.get(key));
+    assert_eq!(nothing, [Some(&Value::Null); 5], "a customisation is no word");
+    assert_eq!((field(&result, "entry"), field(&result, "author")), ("studio", "own"));
+    for key in ["module", "closure", "source"] {
+        assert_eq!(result.get(key), program.get(key), "{key}");
+    }
+    assert_eq!((host.digest(), host.files()), (head, written), "a run changes nothing");
+    assert_eq!(host.preview().get("preview"), Some(&Value::Null));
+    let run = number(&result);
+    host.press("KeyJ");
+    let later = host.programs().1;
+    assert_eq!((number(&later), operations(&later)), (run, operations(&result)));
+}
+
+/// A proposal of a version that is no longer in use when the window asks for it is void, and the result says why.
+#[test]
+fn a_change_of_a_replaced_version_is_void_in_words() {
+    let (host, editor) = (customisable("c2-replaced"), Editor::new());
+    customise(&host, &editor, customisation::TEMPLATE, "studio");
+    let (receipt, _) = host.invoke("tool.customise.studio");
+    // The run ends, and nobody has read its result yet.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while field(&host.receipt(), "command") != field(&receipt, "command") {
+        assert!(Instant::now() < deadline, "the run did not end");
+        std::thread::sleep(Duration::from_millis(5));
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_pump(host.host) }, "pump");
+    }
+    let (document, program) = editor.program(&with_command("return key_defaults();"));
+    host.text(&document);
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    let result = host.programs().1;
+    assert_eq!(field(&result, "state"), "void", "{}", result.canonical());
+    assert!(field(&result, "detail").contains("run it again"), "{}", result.canonical());
+    assert_eq!(result.get("customisation").and_then(|staged| staged.get("run")), Some(&Value::Null));
+}
+
+/// The template as it is shipped, in a clean session and over settings that nobody has changed: checked, approved,
+/// activated, run by the host, previewed and applied. The key that it binds then runs the entry that was approved, and the
+/// layout history takes the whole change back.
+#[test]
+fn the_shipped_template_goes_the_whole_way() {
+    let (host, editor) = (customisable("c2-template"), Editor::new());
+    let (_, _, result) = customise(&host, &editor, customisation::TEMPLATE, "studio");
+    assert_eq!(operations(&result), STUDIO);
+    let request = format!(r#"{{"run": {}, "layout": "solve"}}"#, number(&result));
+    let mut preview = 0;
+    // SAFETY: a live handle, readable bytes and a writable id.
+    host.ok(
+        unsafe { m6h_overlay_preview(host.host, request.as_ptr(), request.len(), &mut preview) },
+        "the template's change is previewed",
+    );
+    assert_eq!(host.answer().get("dropped"), Some(&Value::Array(Vec::new())));
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_overlay_commit(host.host, preview) }, "apply");
+    let applied = host.answer();
+    // The router has no built-in binding of a tool's row, so the key is the window's: it looks the key up in the key map
+    // of its last answer and invokes that row.
+    let row = |answer: &Value| {
+        let keys = answer.get("keymap").and_then(|keymap| keymap.get("bindings")).and_then(Value::as_array).unwrap();
+        keys.iter().find(|held| field(held, "key") == "Ctrl+F10").map(|held| field(held, "command").to_owned())
+    };
+    let state = || {
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_overlay_state(host.host) }, "state");
+        host.answer()
+    };
+    assert_eq!(field(&state(), "recorded"), "in-use");
+    host.focus(M6H_FOCUS_PUZZLE);
+    host.press("Ctrl+F10");
+    assert_eq!(host.programs().1, result, "the router leaves the key to the window");
+    let (receipt, _) = host.invoke(&row(&applied).expect("the new key is in the window's key map"));
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (_, again) = host.ran();
+    assert_eq!(operations(&again), STUDIO, "the new key runs the approved entry");
+    assert_ne!(number(&again), number(&result), "another run is another proposal");
+
+    host.press("Ctrl+Alt+KeyZ");
+    let undone = state();
+    assert_eq!(field(&undone, "recorded"), "in-use");
+    assert_eq!(row(undone.get("applied").expect("the window is told")), None, "the undo takes the key back");
+}
+
+#[test]
+fn late_failure_discards_all_operations() {
+    let (host, editor) = (customisable("c2-late"), Editor::new());
+    let refused = |body: &str, code: &str| {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        assert_eq!((field(&ran, "status"), field(&ran, "code")), ("failed", code), "{body}: {}", ran.canonical());
+        assert_eq!(result, Value::Null, "{body}: a stopped run stages nothing");
+    };
+    // Two valid changes, then a value that is no change: the run stops and its first two go with it.
+    refused(
+        r#"let one = arrange("side", 500);
+    let two = density("compact");
+    return publish_view("not a change");"#,
+        "KN5:input.argument_form",
+    );
+    // One more change than a run may stage.
+    let many: String = (0..64).map(|i| format!("let s{i} = key_defaults();\n    ")).collect();
+    refused(&format!("{many}return key_defaults();"), "KN7:resource_limit.host_exhausted");
+}
+
+/// A program that stages a change does nothing else: one that reads the session, writes a record or returns a value
+/// stages nothing.
+#[test]
+fn a_mixed_customisation_stages_nothing() {
+    let (host, editor) = (customisable("c2-mixed"), Editor::new());
+    for (signature, body) in [
+        (
+            "Unit effects [snapshot, view]",
+            "let staged = density(\"compact\");\n    let n = read_snapshot<Int>(\"probe\");\n    return key_defaults();",
+        ),
+        (
+            "Unit effects [view, workspace]",
+            "let staged = density(\"compact\");\n    return write_workspace<Text>(\"design/density\", \"compact\");",
+        ),
+        ("Word effects [view]", "let staged = density(\"compact\");\n    return word[1, -2];"),
+    ] {
+        let source = format!("{}\nexport command tried() -> {signature} {{\n    {body}\n}}\n", customisation::TEMPLATE);
+        let (_, ran, result) = customise(&host, &editor, &source, "tried");
+        assert_eq!(field(&ran, "status"), "failed", "{signature}: {}", ran.canonical());
+        assert_eq!(field(&ran, "code"), "LG3:capability.not_granted", "{signature}: {}", ran.canonical());
+        assert_eq!(result, Value::Null, "{signature}");
+    }
+}
+
+/// A recording names the version of an own tool that its step ran, which the host knows from the activation itself: the
+/// window says nothing. The recording plays while that version is active, and no longer once another one is.
+#[test]
+fn a_recorded_step_names_the_version_that_the_host_activated() {
+    let (host, editor) = (Host::open("recorded"), Editor::new());
+    let macro_of = |word: &str| BROKEN.replace("true", word);
+    let give = |source: &str| {
+        let (document, program) = editor.program(source);
+        host.text(&document);
+        assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+        program
+    };
+    let program = give(&macro_of(FIX));
+    assert_eq!(host.register("flow", "shown", "Shown", ""), M6H_OK, "{}", host.error());
+    let sent = |row: &str, args: &str| host.invoke_with(row, args).0;
+    assert_ne!(status(&sent("recording.start", r#"{"name":"r"}"#)), "refused");
+    host.invoke(ROW);
+    assert_eq!(field(&host.ran().0, "status"), "completed");
+    assert_ne!(status(&sent("recording.stop", r#"{"recording":"r"}"#)), "refused");
+    let playable = || {
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_documents(host.host) }, "documents");
+        let held = host.answer();
+        let recordings = held.get("recordings").and_then(Value::as_array).expect("the recordings");
+        recordings[0].get("playable").cloned()
+    };
+    assert_eq!(playable(), Some(Value::Bool(true)));
+    let other = give(&macro_of("word[+2]"));
+    assert_ne!(other.get("closure"), program.get("closure"));
+    assert_eq!(playable(), Some(Value::Bool(false)), "the step ran another version");
+    give(&macro_of(FIX));
+    assert_eq!(playable(), Some(Value::Bool(true)));
 }
 
 #[test]

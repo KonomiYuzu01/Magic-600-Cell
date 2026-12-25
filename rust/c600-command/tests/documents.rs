@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use c600_command::{
     code, draft_args, ActionEntry, Caller, CancelReason, CheckedFile, CommandLayer, CompletionKind, Direction,
     DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, JobEnd, LogFormat, MemoryRecorder, MemoryStore,
-    PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Secret, Shell, Status, Stop, Table,
+    PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Reserved, Secret, Shell, Status, Stop, Table,
     TransactionKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS,
     DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
     WHOLE_SESSION,
@@ -75,6 +75,22 @@ struct Calls {
     /// Whether the checked file's bytes changed since its check.
     changed: bool,
     checkpoint_fails: bool,
+    /// How many destinations its exports have, and whether another one has the next.
+    owned: usize,
+    occupied: bool,
+}
+
+/// The destination that an export of the fake service has.
+struct Owned(Fake, LogFormat, String);
+
+fn admission(reserved: &Reserved) -> Result<(LogFormat, String), Error> {
+    reserved.inspect(|o: &Owned| (o.1, o.2.clone())).ok_or_else(|| Error::new(code::BY_USER, "cancelled"))
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.0.calls().owned -= 1;
+    }
 }
 
 /// A document service that keeps no documents: it answers each row with a small record of what it was asked.
@@ -132,6 +148,19 @@ impl Documents for Fake {
 
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.answer("export", vec![("format", text(format.name())), ("file", text(destination))])
+    }
+
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        if self.calls().occupied {
+            return Err(Error::new(code::ARGUMENT_FORM, "the destination is another's"));
+        }
+        self.calls().owned += 1;
+        Ok(Reserved::new(Owned(self.clone(), format, destination.to_owned())))
+    }
+
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
+        let (format, destination) = admission(reserved)?;
+        self.export(format, &destination)
     }
 
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
@@ -370,6 +399,7 @@ fn an_import_commits_one_undoable_entry_after_its_recovery_checkpoint() {
     let entry = f.layer.store().log.last().unwrap();
     assert_eq!((entry.kind, entry.row.as_str()), (TransactionKind::Commit, LOG_IMPORT_ROW));
     assert_eq!((entry.pre.as_str(), entry.post.as_str()), (before.as_str(), reached(&[1, 2]).as_str()));
+    assert_eq!(f.layer.store().notes[&entry.order].origin, Some(c600_command::Origin::Import));
 
     let reopened = CommandLayer::open(kernel(), Table::h08(), Secret::fixed(SECRET), f.layer.store().clone()).unwrap();
     assert_eq!(reopened.snapshot().digest(), reached(&[1, 2]), "a reopen replays the import");
@@ -490,7 +520,11 @@ impl Documents for Slow {
         self.fake.check(file)
     }
 
-    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        self.fake.reserve(format, destination)
+    }
+
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
         self.go.recv().expect("the test's word");
         if !self.end.decide() {
             self.fake.calls().asked.push("cancelled".to_owned());
@@ -500,7 +534,8 @@ impl Documents for Slow {
             writes.send(()).expect("the test listens");
             self.go.recv().expect("the test's word");
         }
-        let answer = self.fake.export(format, destination)?;
+        let answer = self.fake.export_reserved(reserved)?;
+        drop(reserved.take());
         if self.tells {
             self.end.tell(answer.clone());
             self.go.recv().expect("the test's word");
@@ -538,7 +573,7 @@ fn settled(f: &mut Fixture, started: &Receipt) -> Receipt {
 /// K2 P3: with a second handle of the service a document job leaves the caller's thread. `run_jobs` comes back while the
 /// job works; the job is live and holds the exclusive lane; the other document rows answer meanwhile; a stop ends it at
 /// once and what it was making is not written; the next job waits for the thread and gets its own answer; and a service
-/// that breaks fails its job alone.
+/// that breaks fails its job alone. An export has its destination from its admission until it ends or is stopped (R3-01).
 #[test]
 fn a_document_job_works_off_the_callers_thread_and_a_stop_ends_it() {
     let mut f = fixture(&[], true);
@@ -560,14 +595,24 @@ fn a_document_job_works_off_the_callers_thread_and_a_stop_ends_it() {
     let created = f.press(DOCUMENT_NEW_ROW, args_of(DOCUMENT_NEW_ROW));
     assert_eq!(f.answer(&created).1.get("asked"), Some(&text("create")));
 
+    assert_eq!(f.fake.calls().owned, 1);
     let stop = f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
     assert!(matches!(stop.status, Status::Completed(_)), "{:?}", stop.status);
     let ended = f.layer.kernel_outcome(&Caller::Shell, &first.command, &first.request);
     assert_eq!(ended.status, Status::Cancelled(CancelReason::ByUser));
     assert!(f.layer.live_jobs().is_empty());
+    assert_eq!(f.fake.calls().owned, 0, "its destination is free, though its thread still works");
+
+    // An export whose destination is another's is refused at once, and no job begins.
+    f.fake.calls().occupied = true;
+    let refused = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+    assert!(matches!(&refused.status, Status::Refused(e) if e.code == code::ARGUMENT_FORM), "{:?}", refused.status);
+    assert!(f.layer.live_jobs().is_empty());
+    f.fake.calls().occupied = false;
 
     // The lane is free at once; the next export starts when the stopped one's thread is back.
     let second = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+    assert_eq!(f.fake.calls().owned, 1, "it has its destination before it starts");
     f.layer.run_jobs();
     word.send(()).unwrap();
     word.send(()).unwrap();
@@ -575,6 +620,7 @@ fn a_document_job_works_off_the_callers_thread_and_a_stop_ends_it() {
     let (kind, answer) = f.answer(&receipt);
     assert_eq!((kind, answer.get("asked")), (CompletionKind::File, Some(&text("export"))));
     assert_eq!(exports(&f), 1, "the stopped export wrote nothing");
+    assert_eq!(f.fake.calls().owned, 0);
     let ended = f.layer.kernel_outcome(&Caller::Shell, &first.command, &first.request);
     assert_eq!(ended.status, Status::Cancelled(CancelReason::ByUser), "its receipt stays");
 
@@ -707,12 +753,56 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
                     assert_eq!(ended.status, Status::UnknownOutcome);
                     word.send(()).unwrap();
                     until(&f, &["export"]);
+                    let end = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        let late = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
+                        if matches!(late.status, Status::Completed(_)) {
+                            assert_eq!(f.answer(&late).0, CompletionKind::File);
+                            break;
+                        }
+                        assert!(Instant::now() < end);
+                        std::thread::yield_now();
+                    }
                 }
             }
         }
     }
 }
 
+/// The rulings on the read of 6f44c51f, 1 and 3: a job whose thread breaks while it has its destination gives it back before
+/// its failure is told, also when its epoch ended before.
+#[test]
+fn a_document_job_that_breaks_frees_its_destination_before_it_is_told() {
+    for ended in [false, true] {
+        let mut f = fixture(&[], true);
+        let ((word, go), (writes, begun)) = (channel(), channel());
+        let end = Arc::new(JobEnd::default());
+        let slow = Slow { fake: f.fake.clone(), go, writes: Some(writes), end: end.clone(), tells: false };
+        f.layer.set_document_worker(Box::new(slow), end);
+        let export = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+        f.layer.run_jobs();
+        word.send(()).unwrap();
+        begun.recv().unwrap();
+        if ended {
+            f.layer.restart(Secret::fixed([7; 32]));
+            f.layer.restart(Secret::fixed([7; 32]));
+        }
+        assert_eq!(f.fake.calls().owned, 1);
+        drop(word);
+        let limit = Instant::now() + Duration::from_secs(30);
+        let failed = loop {
+            f.layer.run_jobs();
+            let receipt = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
+            if !matches!(receipt.status, Status::Running(_) | Status::UnknownOutcome) {
+                break receipt;
+            }
+            assert!(Instant::now() < limit, "the job does not end (ended: {ended})");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(f.fake.calls().owned, 0, "ended: {ended}");
+        assert_eq!(code_of(&failed), code::ENGINE_LOST, "ended: {ended}");
+    }
+}
 /// K2 P3, P3-07: a layer that goes does not wait for a document job's thread.
 #[test]
 fn a_layer_goes_without_waiting_for_its_document_job() {

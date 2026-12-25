@@ -216,10 +216,12 @@
 //!     ([`layer::JUMBLE_ON_MODE`]), its state revision advances and its digest is the pose digest
 //!     ([`CommandLayer::jumbled`] is the head's value). Like a commit, it answers `committed`, ends the pending preview
 //!     and cancels the jobs that read the replaced revision, except file jobs.
-//!   - With Jumble on, `operation.preview`, `operation.execute` and `twist.apply` are refused with
+//!   - With Jumble on, a retained draft of `operation.preview`, `operation.execute` and `twist.apply` are refused with
 //!     `KN5:input.retained_tool_needs_jumble_off` (LG2.8): a preview before its draft is read, a commit after its token's
-//!     binding. `jumble.twist.menu` and the protection, policy and record rows stay; their `pre` and `post` are the
-//!     pose digest. A program job's revision names the mode, so a built-in tool decides for itself.
+//!     binding. A preview of a menu word (`letters` or `repair`), `jumble.twist.menu` and the protection, policy and
+//!     record rows stay; the `pre` and `post` of these actions are the pose digest. So `operation.preview` is available
+//!     in both modes, a binding of it answers for its draft, and a tool that needs it waits for Jumble off, since a run
+//!     previews no menu word. A program job's revision names the mode, so a built-in tool decides for itself.
 //!   - An undo of the entry returns to the exact Jumble off state before it, after any retained suffix and not at the
 //!     exit's labels (JI.29), and a redo makes the same entry again from the same witness, which must reach the
 //!     entry's poses and record, under a pinned menu with the identity block the entry was made under
@@ -322,24 +324,31 @@
 //!     in the order the word applies them. `revision` is KN0.2's `RevisionRef` of the head the word's preview was built
 //!     at. `post`, a `Digest<poses>`, is the final pose digest the preview showed: the jumbling engine's digest of the
 //!     derived value, the revision's digest after the commit. `orbits` is the protected set the preview was judged
-//!     under, as a list. The token binds all four.
+//!     under, as a list. `preview` is the number of that preview (K2 P4), which the table's row does not name yet. The
+//!     token binds all five.
 //!   - Every check comes before any write, in this order: the pinned menu (`KN5:input.row_not_built`); the forms
 //!     (`KN5:input.argument_form`); each letter's binding and its resolution at its cap, exactly as `jumble.twist.menu`
 //!     resolves its `letter` (`KN2:input.rotation_request_malformed`, `KN2:input.*`), never the menu's identity
-//!     (`KN2:input.recipe_shape`); Jumble on (`KN5:input.menu_word_needs_jumble_on`); the token, the commit lane and
-//!     the token's binding; the named revision and the token's revisions (`KN5:stale.revision_changed`); `orbits`
-//!     against the protected set, as sets (`KN5:stale.revision_changed`); the head hash
-//!     (`KN5:consistency.state_hash_mismatch`); the word's derivation, one `levels::derive_flat` of the whole word
-//!     from the head's value under the policy in force with the protected orbits' pieces pose-protected, as each
-//!     `jumble.twist.menu` move is derived (`KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`); and
-//!     the final pose digest against `post` (`KN5:consistency.state_hash_mismatch`). A refusal leaves the state, the
-//!     journal and the revision unchanged.
+//!     (`KN2:input.recipe_shape`); Jumble on (`KN5:input.menu_word_needs_jumble_on`); the settle interval of the named
+//!     preview (`KN5:busy.preview_settling`, which leaves the token unspent); the token, the commit lane and the token's
+//!     binding; the named revision and the token's revisions (`KN5:stale.revision_changed`); `orbits` against the
+//!     protected set, as sets (`KN5:stale.revision_changed`); the head hash (`KN5:consistency.state_hash_mismatch`);
+//!     the named preview, as `operation.execute` checks its own: it is the pending one, holds these letters, and the
+//!     frame that the token binds shows it (`KN5:stale.no_fresh_preview`); the word's derivation, one
+//!     `levels::derive_flat` of the whole word from the head's value under the policy in force with the protected
+//!     orbits' pieces pose-protected, as each `jumble.twist.menu` move is derived (`KN2:protection.piece_would_move`,
+//!     `KN2:input.word_blocked_prefix`); and the final pose digest against `post`
+//!     (`KN5:consistency.state_hash_mismatch`). A refusal leaves the state, the journal and the revision unchanged.
 //!   - One durable transaction of the draft kind `jumble_word` ([`TransactionKind::JumbleWord`]), which carries the
 //!     letters' rotation records in order under `rotations`, a key only it has, and no `rotation`. Its literal is the
 //!     engine's `Digest<literal word>` of the whole word. Its node holds the word, so one undo applies the exact
 //!     inverses in reverse order and one redo the word again, each derived in one derivation when the menu holds
 //!     every step and replayed from solved otherwise; a reopen with [`CommandLayer::open_with_menu`] replays the
 //!     records in order and must reach the recorded poses. The journal query names the entry `pose`.
+//!   - The word's preview is `operation.preview` with the draft `{"letters": [{"cap", "letter"}]}`, or `{"repair": ...}`
+//!     with the same list for a repair (K2 P4; [`WordPreview`]). It is judged under the policy in force, names the first
+//!     refused prefix and answers `commit_args`, this row's arguments. A word with an inadmissible prefix builds no
+//!     preview: its job fails, and [`CommandLayer::refused_preview`] gives the reason with the pieces in the way.
 //!   - The row runs only on the solver's action, through a user-action token; the runtime is refused it as every
 //!     commit row (KN5.15). It never picks, ranks or completes a word: the solver names every letter.
 //!   - Drafts for the next amendment list: the row and its argument types, the journal kind `jumble_word` and its
@@ -562,7 +571,8 @@
 //!   provenance block. [`CommandLayer::finish_program_job`] reports a value alone, as before.
 //!   - The completion's result reference carries [`JobOutput::digest`]: the value's own digest when the job published
 //!     no view and wrote no record, so a value alone keeps its digest, and otherwise the digest of the records, the
-//!     value and the views together. The layer keeps no view or value; the host keeps the output.
+//!     value and the views together. The layer keeps no view or value; the host keeps the output. A filter row's
+//!     completion carries the digest of the filter record that the layer writes for it (filter previews, below).
 //!   - Only a workspace row's job writes records. A record from any other row's job fails the job with
 //!     `LG3:capability.not_granted`. Views pass from every row.
 //!   - The host's provenance reader checks every record's block, as for `workspace.set` (PS1.16). A block it refuses
@@ -609,24 +619,44 @@
 //!   - Another row runs no program and reads no budget. [`Shell::prepare`] declares the shell's budget on an
 //!     invocation of a row an entry serves ([`Shell::budget`], [`Budget::CEILING`] by default) and none on another.
 //! - Filter previews (KN0.9, H15.4, LI.41; LP3's C6, [`filter`]). Draft choices:
-//!   - A `FilterRef` names a completed job of a row that prepares a predicate (`structure.layer`) by its result
-//!     reference. It resolves while every record that job wrote still holds the job's write, to those records, each
-//!     read with its content digest and version; otherwise it is refused with `KN2:input.named_object_invalid` when a
-//!     job is admitted, and [`CommandLayer::availability_for`] answers the same. A reopen rebuilds the predicates from
-//!     the journal's workspace completions.
+//!   - A `FilterRef` names the filter that the editor prepared last ([`CommandLayer::prepare_filter_rules`]), or the
+//!     action that wrote a predicate (`structure.layer`) or the filter draft, by its job and its result's digest. The
+//!     second kind resolves while the record's present value is the one that action wrote, an undo that gives it back
+//!     and a reopen included. Otherwise it is refused with `KN2:input.named_object_invalid` when a job is admitted,
+//!     and [`CommandLayer::availability_for`] answers the same. A canonical layer predicate needs no names; any other
+//!     filter is refused with `KN5:input.row_not_built` until the host gives the exact model
+//!     ([`CommandLayer::set_filter_context`]).
 //!   - A completed `filter.preview` job's result is a filter preview, kept by its job ID
-//!     ([`CommandLayer::filter_preview`]) with KN0.9's dependencies ([`FilterPreviewDeps`]): the epoch, identity, mode
-//!     and state of the revision the job read, and the resolved filter's digest. The protection and workspace
-//!     revisions are not dependencies. The layer keeps fresh filter previews only, and none across a reopen.
+//!     ([`CommandLayer::filter_preview`]): the checked count, the definition it counted, and what both were captured
+//!     from ([`FilterPreviewBasis`], [`FilterPreviewDeps`]): the epoch, identity, mode and state, the applied filter,
+//!     every record it read and the display policy, and the working orbit, the selected piece, the protected orbits and
+//!     the open operation preview when the filter reads them. The workspace revision is no dependency. As it keeps a new
+//!     filter preview, the layer drops the stale ones, one of the same definition on the same basis, and those asked
+//!     for first when over eight are left. It keeps none across a reopen.
+//!   - The host evaluates a request ([`CommandLayer::filter_preview_request`]) with a [`FilterEvaluator`] and reports
+//!     it with [`CommandLayer::finish_filter_preview`]. The report carries the request's identity ([`RequestId`]), so
+//!     one that does not answer the running request changes nothing. `structure.layer`'s predicate alone may be
+//!     counted by an entry, whose output [`CommandLayer::finish_program_job_with`] takes: the entry publishes the
+//!     kernel's four numbers and the layer counts the rest itself. An output given that way for another running count
+//!     fails it.
+//!   - The filter editor's newest preparation counts ([`EditorStamp`]). `filter.preset`, `filter.load` and a
+//!     `filter.edit` of the standing layer predicate take their stamp when their job is admitted. One that completes
+//!     when a newer preparation is in force, or a newer one of these waits, fails with `KN5:stale.filter_preview` and
+//!     writes nothing.
 //!   - A `FilterPreviewRef` names a filter preview by its job and the epoch it was made in ([`filter::preview_ref`],
-//!     [`FilterPreview::reference`]). Job IDs start again after a reopen and no epoch comes back, so a reference from
-//!     before a reopen never names a later filter preview with the same job ID.
+//!     [`FilterPreview::reference`]). A job that such a reference names has its ID from the opening's own range, above
+//!     every ID the journal holds, so a reference from before a reopen names nothing of the later opening.
 //!   - `filter.apply`'s gate `fresh_filter_preview` holds while the filter preview its `FilterPreviewRef` names is
-//!     kept, made in the reference's epoch, and fresh ([`CommandLayer::filter_fresh`]): its records are read again, so
-//!     a write of one, its undo included, makes it stale, and an edit of another record does not. It reads neither the
-//!     word-preview slot nor a presentation. Missing or stale, the row is refused with `KN5:stale.filter_preview` when
-//!     the job is admitted; a preview that goes stale while the job runs fails the job with that code when its output
-//!     is published, and nothing is written.
+//!     kept, made in the reference's epoch, and fresh ([`CommandLayer::filter_fresh`]): everything the count was
+//!     captured from is compared again, so a write of a record it read, its undo included, makes it stale, and an edit
+//!     of another record does not. Presentation is no part of it. Missing or stale, the row is refused with
+//!     `KN5:stale.filter_preview` when the job is admitted; a preview that goes stale while the job runs fails the job
+//!     with that code when its output is published, and nothing is written.
+//!   - The records `filter.apply`, `filter/draft` and `filter/saved/<name>` hold definitions ([`StoredFilter`]). Each
+//!     has its own rows, a row writes exactly its one record, and no other row writes one. A completion and a replay
+//!     check the same contract, and a journal action that breaks it stops the replay before that action with
+//!     `KN5:consistency.unadmitted_journal_action`. A definition that is well formed but does not agree with the model
+//!     or with the sets it names stays in the session and is unavailable ([`CommandLayer::applied_filter_state`]).
 //!   - A workspace completion of a row whose undo class is `workspace` is one undoable action: a language-defined
 //!     workspace row's (LG3.5, LB7.2; LP2's reading 18), `filter.apply`'s, and since the command table's freeze
 //!     `set.save`'s, `filter.save`'s and `structure.layer`'s too (LB7.2, CM.17). `session.undo` and `session.redo`
@@ -650,6 +680,7 @@
 pub mod assistance;
 pub mod availability;
 pub mod budget;
+pub mod customisation;
 pub mod disclosure;
 pub mod documents;
 pub mod filter;
@@ -680,22 +711,37 @@ pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, DOCUMENT_CLOSE_ROW,
+    document_row, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, DOCUMENT_CLOSE_ROW,
     DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW,
     EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
-pub use filter::{FilterPreview, FilterPreviewDeps, ResolvedFilter, FILTER_PREVIEW_ROW, FRESH_FILTER_PREVIEW};
+pub use filter::{
+    decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
+    is_reserved_filter_record, legacy_layer_text, saved_filter_record, AppliedFilterState, AppliedMembership,
+    CheckedEvaluation, CountPair, DraftFilter, EditorStamp, FilterAtomDeps, FilterBinding, FilterComposition,
+    FilterCounts, FilterDisplayPolicy, FilterEvaluator, FilterKind, FilterPreview, FilterPreviewBasis,
+    FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterReport, FilterRule, FilterSetProvider, FilterUnavailable,
+    MemberSets, OpenPreviewBasis, ReportHandle, RequestId, RequestOrigin, ResolvedFilter, RuleScope, SavedFilter,
+    SavedFilterRef, StoredFilter, StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
+    FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS,
+    FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW,
+    MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES,
+    STRUCTURE_LAYER_ROW,
+};
 pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPreview};
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::library::{LibraryMacro, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
+pub use layer::notes::{Note, Origin, NOTE_BYTES};
+pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
-    NameReason, Object, Played, Position, Preview, PreviewState, ProgramJob, ResolvedObject, Rollback, RunEnd, RunWord,
-    TowerAtHead, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW,
-    PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    NameReason, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob, ResolvedObject, Rollback,
+    RunEnd, RunWord, TowerAtHead, WordPreview, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
+    OBJECT_COPY_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -710,7 +756,7 @@ pub use recording::{
     RECORDING_STOP_ROW,
 };
 pub use repair::REPAIR_LIST_ROW;
-pub use sets::{saved_set_record, SavedSet, REPLACE, SAVED_SET_PREFIX, SET_SAVE_RECORD, SET_SAVE_ROW};
+pub use sets::{saved_set_record, SavedSet, StoredSavedSet, REPLACE, SAVED_SET_PREFIX, SET_SAVE_RECORD, SET_SAVE_ROW};
 pub use shell::{
     draft_args, refresh_display, report, word_draft, DisplayStatus, Refresh, Report, Shell, DISPLAY_OUT_OF_DATE,
 };
@@ -741,6 +787,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
     ("c600-command/src/bin/c600-lp3-oracle.rs", include_bytes!("bin/c600-lp3-oracle.rs")),
     ("c600-command/src/budget.rs", include_bytes!("budget.rs")),
+    ("c600-command/src/customisation.rs", include_bytes!("customisation.rs")),
     ("c600-command/src/disclosure.rs", include_bytes!("disclosure.rs")),
     ("c600-command/src/documents.rs", include_bytes!("documents.rs")),
     ("c600-command/src/filter.rs", include_bytes!("filter.rs")),
@@ -751,15 +798,28 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/jumble.rs", include_bytes!("jumble.rs")),
     ("c600-command/src/keys/binding.rs", include_bytes!("keys/binding.rs")),
     ("c600-command/src/keys/chord.rs", include_bytes!("keys/chord.rs")),
+    ("c600-command/src/keys/context.rs", include_bytes!("keys/context.rs")),
     ("c600-command/src/keys/keymap.rs", include_bytes!("keys/keymap.rs")),
     ("c600-command/src/keys/layout.rs", include_bytes!("keys/layout.rs")),
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
+    ("c600-command/src/layer/earlier.rs", include_bytes!("layer/earlier.rs")),
+    ("c600-command/src/layer/filter_check.rs", include_bytes!("layer/filter_check.rs")),
+    ("c600-command/src/layer/filter_eval.rs", include_bytes!("layer/filter_eval.rs")),
+    ("c600-command/src/layer/filter_preview.rs", include_bytes!("layer/filter_preview.rs")),
+    ("c600-command/src/layer/filter_writes.rs", include_bytes!("layer/filter_writes.rs")),
+    ("c600-command/src/layer/filters.rs", include_bytes!("layer/filters.rs")),
+    ("c600-command/src/layer/history.rs", include_bytes!("layer/history.rs")),
+    ("c600-command/src/layer/library.rs", include_bytes!("layer/library.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
+    ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
+    ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
+    ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
+    ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),

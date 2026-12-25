@@ -8,7 +8,7 @@ mod support;
 use c600_check::Grant;
 use c600_digest::sha256;
 use c600_module::code::NOT_GRANTED;
-use c600_module::{Entry, HostPolicy, Identity, Modules, Refusal, RunRequest};
+use c600_module::{verify, Entry, HostPolicy, Identity, Modules, Refusal, RunRequest};
 use c600_run::boundary::{Answer, Store};
 use c600_run::interp::Options;
 use c600_run::provenance::{self, hex, Author, Producer, Profile};
@@ -172,6 +172,28 @@ fn lp6_04_shipped_modules_are_judged_by_the_base_tier() {
     assert!(refused.detail.contains("research_ranks.lex_less"), "{refused:?}");
 }
 
+/// The customisation helpers are the solver's own source, not a shipped module's (C2): under a shipped name the base
+/// tier has no row for one and refuses it, in the solver's own module it is admitted, and the policy stays version 1.
+#[test]
+fn shipped_customisation_export_needs_tier_admission() {
+    let helper = "fn density(preset: Text) -> Unit effects [view] {\n    \
+                  return publish_view(record { op = \"density\", preset = preset, version = 1 });\n}\n";
+    let shipped = module("linalg", &[], &[], &format!("export {helper}"));
+    let calls = "export fn go() -> Unit effects [view] {\n    return linalg.density(\"compact\");\n}\n";
+    let root = module("m", &[], &[("linalg", &shipped)], calls);
+    let refused = install(&modules(), &package(&root, &[&shipped]), &[solving("go", Author::Own)]).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("shipped module's name"), "{refused:?}");
+
+    let own = format!("{helper}\nexport fn go() -> Unit effects [view] {{\n    return density(\"compact\");\n}}\n");
+    let host = modules();
+    install(&host, &package(&module("m", &[], &[], &own), &[]), &[solving("go", Author::Own)]).unwrap();
+    let approval = host.bind("m", "go").unwrap().approval().clone();
+    assert!(approval.entry.grant.capabilities.is_empty() && approval.admitted.open_cells.is_empty(), "{approval:?}");
+    let table = c600_check::PolicyTable::v1().unwrap();
+    assert_eq!(approval.policy.as_ref().map(HostPolicy::identity), Some(table.identity()));
+}
+
 /// The word's own block decides at the ordinary host's preview point: an own tool's output passes; an imported 0.4
 /// macro, an unknown author's output and a research run's output are refused (OV-5, BND.84, BND.85).
 #[test]
@@ -263,6 +285,22 @@ fn lp6_04_a_built_in_entry_must_be_a_shipped_module() {
     let refused = install(&host, &other, &built_in).unwrap_err();
     assert_eq!(refused.code, NOT_GRANTED);
     assert!(refused.detail.contains("not its shipped bytes"), "{refused:?}");
+}
+
+/// A host learns from the policy which modules of a closure are shipped. The solver's own module is none of them, and other
+/// bytes under a shipped name are refused.
+#[test]
+fn a_host_reads_which_modules_of_a_closure_are_shipped() {
+    let source = module("m", &[], &[], BODY);
+    let shipped_in = |policy: &HostPolicy, package: &Package| {
+        let closure = verify(&package.manifest, &package.lock, &package.files, &Identity::full()).unwrap();
+        policy.shipped_in(&closure)
+    };
+    let own = package(&source, &[]);
+    assert!(shipped_in(&HostPolicy::v1(), &own).unwrap().is_empty(), "the solver's own module is not shipped");
+    let policy = HostPolicy::v1().with_shipped("m", source.as_bytes());
+    assert!(shipped_in(&policy, &own).unwrap().into_iter().eq(["m".to_owned()]));
+    assert_eq!(code(shipped_in(&policy, &package_of_other_bytes())), NOT_GRANTED);
 }
 
 fn package_of_other_bytes() -> Package {

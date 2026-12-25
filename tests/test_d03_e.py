@@ -627,10 +627,10 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(PRESSES, 5)
 
     def test_f11_no_command_without_its_argument_and_no_key_run_names_the_named_cap(self):
-        # E-F11: lj1-cap is about naming, not twisting. The prompt that jumble.cap.name opens without its number lists
+        # E-F11: lj1-cap is about naming, not twisting. The prompt that jumble.cap.name opens without its cap lists
         # every cap in cap order with none highlighted; a run of up to five presses of Down or Up and Enter names one
-        # of the first or last five caps. A click, a typed number and the prompt's Enter are the only ways to name.
-        cap = int(re.search(r"\bcap (\d+)\b", next(row["task"] for row in self.rows if row["id"] == "lj1-cap")).group(1))
+        # of the first or last five caps. A click, a typed cell and the prompt's Enter are the only ways to name.
+        cap = int(re.search(r"\bcap C(\d+)\b", next(row["task"] for row in self.rows if row["id"] == "lj1-cap")).group(1)) - 1
         self.assertNotIn(cap, prompt_reach())
         prompt = text(LAB / "app" / "Chrome" / "Model" / "CapPrompt.cs")
         self.assertIn('public void Open() => Type("");', prompt)
@@ -644,7 +644,7 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(host.count("Naming.Name("), 1)
         self.assertIn("CapMap.Map.Picked += cap => Click(cap);", host)
         self.assertIn("Prompt.Picked += cap => Click(cap);", host)
-        cells = text(LAB / "app" / "Chrome" / "Ui" / "CapMapControl.cs")  # the map's keys name only a typed number
+        cells = text(LAB / "app" / "Chrome" / "Ui" / "CapMapControl.cs")  # the map's keys name only a typed cell
         self.assertIn("else if (key.Keycode is Key.Enter or Key.KpEnter && CapNaming.Typed(Typed) is int typed)", cells)
         self.assertEqual(cells.count("Picked?.Invoke("), 2)
         self.assertEqual(len(re.findall(r"(?<![\w.])Name\((?!\))", host)), 3, "Name's definition, Click and the typed number")
@@ -839,7 +839,7 @@ class E12StarCycle(unittest.TestCase):
         self.assertIsNotNone(d03_e.STAR_WORD.match(bound))
         line = text(LAB / "app" / "Chrome" / "Ui" / "DraftLine.cs")
         self.assertIn('Text = (active ? "\\u25b8 " : "") + name + (draft ? "  " + PhaseText(i) : ""),', line)
-        self.assertIn('public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase));', line)
+        self.assertIn('public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase).Select(CapNaming.Beside));', line)
         self.assertEqual(d03_e.draft_cells(self.draft(self.WORD, True)),
                          {"Prepare": ["c517.3+", "c292.1+"], "Core": self.WORD.split("; "), "Cleanup": ["c292.1-", "c517.3-"]})
         self.assertIsNone(d03_e.draft_cells(["Prepare", "Core", "Cleanup"]))

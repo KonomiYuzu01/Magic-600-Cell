@@ -3,7 +3,7 @@
 
 mod common;
 
-use c600_command::keys::{default_specs, BindingSpec, KeyMap, Layout, RoutingClass, DRAFT_LAYOUT};
+use c600_command::keys::{default_specs, Arg, BindingSpec, KeyMap, Layout, RoutingClass, DRAFT_LAYOUT};
 use c600_kernel::json::Value;
 use c600_overlay::{changes, lay, Binding, Laid, Overlay, Product, Reason};
 use common::{FULL, PRODUCT};
@@ -227,7 +227,7 @@ fn a_conflict_drops_its_binding_alone() {
         dropped(&after),
         [
             ("keymap[1]", "conflict"),
-            ("keymap[2]", "conflict"),
+            ("keymap[2]", "duplicate"),
             ("keymap[4]", "conflict"),
             ("keymap[5]", "unknown-key"),
             ("keymap[6]", "unknown-key"),
@@ -242,6 +242,37 @@ fn a_conflict_drops_its_binding_alone() {
     assert!(routed(&after, "F6").is_empty());
 }
 
+/// A place holds one entry. With two in the file the one that fits first counts, or the first when none fits, and it
+/// keeps its own reason; every other is told as a duplicate, with what is wrong with it besides.
+#[test]
+fn one_entry_counts_for_a_place_and_the_others_are_duplicates() {
+    let overlay = Overlay {
+        keymap: vec![
+            bound("F8", "global", "macro.run"),
+            bound("F8", "global", "help.open"),
+            bound("F8", "global", "help.open"),
+            bound("F7", "global", "macro.run"),
+            bound("F7", "global", "macro.run"),
+            bound("F8", "editor", "help.open"),
+        ],
+        ..Overlay::default()
+    };
+    let after = lay(&product(), &overlay);
+    assert_eq!(
+        dropped(&after),
+        [
+            ("keymap[0]", "duplicate"),
+            ("keymap[2]", "duplicate"),
+            ("keymap[3]", "unknown-row"),
+            ("keymap[4]", "duplicate"),
+        ]
+    );
+    let message = |i: usize| after.dropped[i].message.as_str();
+    assert_eq!(message(0), "F8 is bound twice in global; this binding does not hold: there is no command macro.run");
+    assert_eq!(message(1), "F8 is bound twice in global; the first binding holds");
+    assert_eq!(message(3), "F7 is bound twice in global; the first binding counts");
+    assert_eq!(after.keymap, [overlay.keymap[1].clone(), overlay.keymap[5].clone()]);
+}
 #[test]
 fn registered_tool_bindings_drop_only_the_conflicting_overlay_binding() {
     let mut product = product();
@@ -267,6 +298,34 @@ fn a_key_that_gets_a_window_row_leaves_the_router() {
     assert!(after.dropped.is_empty() && routed(&after, "F8").is_empty());
     // A view's own key does not touch the router's.
     assert_eq!(routed(&laid(vec![bound("Q", "global-view", "help.open")]), "KeyQ"), ["grip.select"]);
+}
+
+/// A row that ships with a key in the editor alone still runs from a key that an overlay gives it for the whole window,
+/// with the arguments of its shipped binding.
+#[test]
+fn a_row_with_a_key_in_the_editor_alone_can_have_one_for_the_whole_window() {
+    let mut product = product();
+    for row in ["operation.preview", "list.move", "object.inspect"] {
+        product.commands.insert(row.into(), "view".into());
+    }
+    let laid = |binding: Binding| lay(&product, &Overlay { keymap: vec![binding], ..Overlay::default() });
+    let after = laid(bound("F8", "global", "operation.preview"));
+    assert!(after.dropped.is_empty());
+    assert_eq!(routed(&after, "F8"), ["operation.preview"]);
+    let runs = |spec: &&BindingSpec| spec.context == RoutingClass::Global && spec.command == "operation.preview";
+    let args: Vec<_> = after.router[0].iter().filter(runs).map(|spec| spec.args.clone()).collect();
+    assert_eq!(args, [vec![("draft".to_owned(), Arg::Draft)]]);
+    // The editor's own key stays, and in the editor's context the overlay's key is the window's.
+    let texts = |laid: &Laid| laid.router[0].iter().filter(|spec| spec.context == RoutingClass::Text).count();
+    assert_eq!(texts(&after), texts(&laid(bound("F8", "editor", "operation.preview"))));
+    assert!(routed(&laid(bound("F8", "editor", "operation.preview")), "F8").is_empty());
+    // The router cannot tell which arguments are meant where the key names one or the shipped bindings disagree, and
+    // outside a list it has none for a row that ships with the selected entry's.
+    let named = Binding { argument: Some("draft".into()), ..bound("F8", "global", "operation.preview") };
+    for binding in [named, bound("F8", "global", "list.move"), bound("F8", "global", "object.inspect")] {
+        let after = laid(binding);
+        assert!(after.dropped.is_empty() && routed(&after, "F8").is_empty());
+    }
 }
 
 #[test]

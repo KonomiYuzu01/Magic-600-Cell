@@ -34,15 +34,32 @@ internal sealed class ShellCards
         {
             ShellPick.Changed -= ObservePicks;
             ShellJumble.BindingChanged -= Bind;
+            if (_shown == this) _shown = null;
         };
+        _shown = this;
         ObservePicks();
+    }
+
+    private static ShellCards? _shown;
+
+    /// <summary>K2 P2: another solve is open. The pinned cards, the reference state and the places of the picked pieces were
+    /// the earlier one's; the cap on the cards is the solver's setting and stays.</summary>
+    public static void Clear()
+    {
+        if (_shown is not { } cards) return;
+        cards._locations.Clear();
+        (cards._selection, cards._hover) = (null, null);
+        cards._cards.ClearReference();
+        cards._cards.UnpinAll();
+        cards._panel.Refresh();
     }
 
     public static bool Handles(string command) => command is
         "card.pin" or "card.unpin" or "card.track" or "card.reference.set" or "card.reference.clear";
 
-    // A typed number names the subject (a cap 0 to 599, a piece 0 to 177,119); without one the selection names it.
-    private int? PickedCap(string? argument) => Typed(argument, CapLayout.Caps) ?? ShellPick.Selection?.Cell ?? _host.Naming.Named;
+    // A typed cell name names a cap (C1 to C600); a piece is numbered 0 to 177,119. Without one, the selection names it.
+    private int? PickedCap(string? argument) => string.IsNullOrWhiteSpace(argument) ? Picked : CapNaming.Typed(argument);
+    private int? Picked => ShellPick.Selection?.Cell ?? _host.Naming.Named;
     private int? PickedPiece(string? argument) => Typed(argument, ShellStyle.PieceCount)
         ?? (ShellPick.Selection is { } pick ? (int)pick.Piece : null);
 
@@ -54,7 +71,7 @@ internal sealed class ShellCards
 
     public string? Unavailable(string command, string? argument) => command switch
     {
-        "card.pin" => _cards.PinReason(PinnedCardKind.Card, PickedCap(argument)),
+        "card.pin" => _cards.CapReason(argument, Picked),
         "card.track" => _cards.PinReason(PinnedCardKind.TrackedPiece, PickedPiece(argument)),
         "card.unpin" when ToUnpin(argument) == null => string.IsNullOrWhiteSpace(argument) ? "no pinned cards" : "no pinned card with that id",
         "card.reference.set" when ShellJumble.Bound == null => "no state is bound",
@@ -119,8 +136,8 @@ internal sealed class ShellCards
         var fields = readout.Slots(_unit).Select(slot => new CardField(slot.Label, slot.Value.Kind switch
         {
             NumeralKind.Pending => Waiting,
-            NumeralKind.Value when slot.Unit is { } unit => slot.Value.Word + " " + unit,
-            _ => slot.Value.Word,
+            NumeralKind.Value when slot.Unit is { } unit => slot.Shown + " " + unit,
+            _ => slot.Shown,
         })).ToList();
         CapCovers? covers = record == null ? null : CapCovers.FromRecord(record);
         fields.Add(new CardField("covered by", CapIds(covers?.CoveredBy)));
@@ -130,7 +147,7 @@ internal sealed class ShellCards
     }
 
     private static string CapIds(IReadOnlyList<int>? caps) => caps == null ? Waiting : caps.Count == 0 ? "none"
-        : string.Join(" ", caps.Select(c => c.ToString(CultureInfo.InvariantCulture)));
+        : string.Join(" ", caps.Select(CapNaming.Cell));
 
     private sealed class Reader(string name, Func<int, IReadOnlyList<CardField>> cap, PoseStyle? style,
         IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations) : ICardReader
@@ -154,7 +171,7 @@ internal sealed class ShellCards
             return new CardField[]
             {
                 new("Piece", Number(piece)),
-                new("Cell", pick?.Cell is int cell ? Number(cell) : Waiting),
+                new("Cell", pick?.Cell is int cell ? CapNaming.Cell(cell) : Waiting),
                 new("Slot", pick?.Slot is uint slot ? Number(slot) : Waiting),
                 new("Pick revision", pick?.Revision.ToString(CultureInfo.InvariantCulture) ?? Waiting),
                 new("Domain", row is int domain ? Number(style!.RowDomain(domain)) : Waiting),

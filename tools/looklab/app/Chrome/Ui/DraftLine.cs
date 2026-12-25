@@ -17,7 +17,7 @@ public sealed partial class DraftLine : PanelContainer
     public Button GoalSlot { get; private set; } = null!;
     public Button CheckChip { get; private set; } = null!;
     public bool Settling => Time.GetTicksMsec() / 1000.0 < settleUntil;
-    public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase));
+    public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase).Select(CapNaming.Beside));
 
     public DraftLine(OperationDraft draft, Func<TokenSet> tokens)
     {

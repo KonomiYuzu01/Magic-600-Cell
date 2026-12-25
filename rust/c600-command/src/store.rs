@@ -21,7 +21,7 @@
 //! carries that word's provenance block ([`Transaction::block`]), and only a word's commit names `block` (draft), so a
 //! journal written before commits kept their blocks reads unchanged.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -29,6 +29,7 @@ use c600_kernel::{IdentityBlock, ProtectionMode, Puzzle};
 
 use crate::budget::Budget;
 use crate::jumble::{crossing_reads, exit_reads, JUMBLE_TWIST_ROW};
+use crate::layer::notes::Note;
 use crate::layer::{Caller, PARTIAL_UNDO_ROW};
 use crate::receipt::{CommitRecord, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::twist::{record_reads, TWIST_ROW};
@@ -598,6 +599,17 @@ pub trait Store {
     fn begin_epoch(&mut self, _epoch: u64) -> Fate {
         Fate::Durable
     }
+
+    /// Keeps the time and the origin of an action that is durable, and answers whether it did. Nothing is decided by it.
+    fn note(&mut self, _note: &Note) -> bool {
+        true
+    }
+
+    /// The notes of the durable actions by their order, read at a reopen after the history. An action without one is an
+    /// action whose time and origin are not known.
+    fn notes(&mut self) -> BTreeMap<u64, Note> {
+        BTreeMap::new()
+    }
 }
 
 /// A store a session can be reopened from.
@@ -616,6 +628,10 @@ pub struct MemoryStore {
     pub unknown_writes: bool,
     pub genesis: Option<Genesis>,
     pub epochs: Vec<u64>,
+    /// The notes of the durable transactions, by their order.
+    pub notes: BTreeMap<u64, Note>,
+    /// Whether the store fails to write a note, as a full disk would.
+    pub refuse_notes: bool,
 }
 
 impl Store for MemoryStore {
@@ -642,6 +658,17 @@ impl Store for MemoryStore {
     fn begin_epoch(&mut self, epoch: u64) -> Fate {
         self.epochs.push(epoch);
         Fate::Durable
+    }
+
+    fn note(&mut self, note: &Note) -> bool {
+        if !self.refuse_notes {
+            self.notes.insert(note.order, note.clone());
+        }
+        !self.refuse_notes
+    }
+
+    fn notes(&mut self) -> BTreeMap<u64, Note> {
+        self.notes.clone()
     }
 }
 

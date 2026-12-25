@@ -16,9 +16,9 @@
 //! the initial state. In a chain case, after the last step, every committed step is undone and then redone, and each
 //! must land on the state the trace recorded for it, which `tools/oracle/compare.py` checks against the oracle.
 //!
-//! `--route command` invokes the rows with absolute arguments. `--route key` presses the draft key map's chords
-//! (`Ctrl+Enter`, `Ctrl+Shift+Enter`, `Ctrl+KeyZ`, `Ctrl+KeyY`), which the shell resolves to rows and absolute
-//! arguments at the press. `--receipts` writes every receipt in order, so the two routes can be compared byte for byte.
+//! `--route command` invokes the rows with absolute arguments. `--route key` presses the draft key map's chords, the
+//! editor's `Ctrl+Enter` and `Ctrl+Shift+Enter` and, outside it, `Ctrl+KeyZ` and `Ctrl+KeyY`, which the shell resolves
+//! to rows and absolute arguments at the press. `--receipts` writes every receipt in order, so the two routes can be compared byte for byte.
 //! A malformed case or a model mismatch exits with 2 and writes no trace for that case; any answer of the command layer
 //! the loop does not expect exits with 1. Both commands print one line to stdout: the build string, or a JSON summary
 //! with timings, which are informational.
@@ -29,6 +29,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use c600_command::keys::{Place, Pressed};
 use c600_command::{
     code, draft_args, word_draft, CommandLayer, Completion, CompletionKind, Direction, HeadlessFrames, Receipt, Secret,
     Shell, Status, Table,
@@ -287,11 +288,15 @@ struct Session {
 }
 
 impl Session {
-    /// One user action: `row` with absolute arguments on the command route, `chord` on the key route.
+    /// One user action: `row` with absolute arguments on the command route, `chord` on the key route, pressed in the
+    /// editor for the preview and its commit.
     fn act(&mut self, row: &str, args: Value, chord: &str) -> Result<Receipt, Failure> {
         let answer = match self.route {
             Route::Command => self.shell.invoke(&mut self.layer, row, args).map(Some),
-            Route::Key => self.shell.press(&mut self.layer, chord, false),
+            Route::Key => {
+                let place = if row.starts_with("operation.") { Place::Editor } else { Place::View };
+                self.shell.press_at(&mut self.layer, chord, false, Pressed::at(place))
+            }
         };
         let receipt = match answer {
             Ok(Some(receipt)) => receipt,
