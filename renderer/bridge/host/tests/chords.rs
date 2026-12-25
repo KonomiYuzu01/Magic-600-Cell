@@ -244,7 +244,7 @@ impl Drop for Run {
 #[test]
 fn the_editor_has_its_own_preview_and_commit_keys() {
     let run = Run::open("editor");
-    run.draft(&[1, 2]);
+    run.draft(&[1]);
     run.focus(M6H_FOCUS_EDITOR);
     assert_eq!(run.press(PREVIEW), M6H_PRESS_NONE);
     run.show();
@@ -286,7 +286,7 @@ fn a_posted_key_commits_the_preview_it_saw_or_nothing() {
     for (focus, commit) in [(M6H_FOCUS_EDITOR, IN_EDITOR), (M6H_FOCUS_PUZZLE, COMMIT)] {
         let run = Run::open(if focus == M6H_FOCUS_EDITOR { "posted-editor" } else { "posted-view" });
         run.focus(focus);
-        run.draft(&[1, 2]);
+        run.draft(&[1]);
         // Outside the editor no key previews: Escape only goes ahead of the early key.
         let first = run.post(if focus == M6H_FOCUS_EDITOR { PREVIEW } else { "Escape" });
         let early = run.post(commit);
@@ -351,7 +351,7 @@ fn a_key_held_back_by_the_window_keeps_the_facts_of_its_press() {
 #[test]
 fn a_key_held_back_by_the_window_acts_where_it_was_pressed() {
     let run = Run::open("moved");
-    run.draft(&[1, 2]);
+    run.draft(&[1]);
     run.click_preview(3);
     run.show();
     let outside = run.facts();
