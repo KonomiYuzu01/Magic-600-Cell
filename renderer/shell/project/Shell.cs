@@ -125,7 +125,8 @@ public partial class Shell : Control
     /// <summary>The frame (A5): the chrome library over the window. Null unless M600_CHROME is 1.</summary>
     private ShellChrome? _chrome;
     private bool _contextMenuPress;
-    /// <summary>True while the context menu holds the pointer: Turn and ViewAt then answer nothing.</summary>
+    /// <summary>True while the context menu or a solve's question holds the pointer: Turn and ViewAt then answer nothing.
+    /// </summary>
     private bool _menuPointer;
     /// <summary>The window rectangle the core's surface has, the one the frame's opening asks for, and for how many
     /// process steps it has asked for it.</summary>
@@ -190,9 +191,34 @@ public partial class Shell : Control
         catch (Exception error)
         {
             GD.PushError($"the core did not open: {error.Message}");
-            CloseCore();
+            // K2 P2: a session may be open already. Its unsaved text is asked about before the host goes, as at every end;
+            // the frame that opens next asks, and the answer closes the window.
+            if (ShellAdapters.Lifecycle.Holds(BeginClose))
+            {
+                GetTree().AutoAcceptQuit = false;
+            }
+            else
+            {
+                CloseCore();
+            }
         }
         OpenChrome();
+        NoteSolve();
+    }
+
+    /// <summary>K2 P2: the solve that the window's start named opens with the frame, and the run's logs take its opening and
+    /// its puzzle from the host, not from the options. A solve that was refused leaves no opening in them.</summary>
+    private void NoteSolve()
+    {
+        if (!_session || !ShellAdapters.Lifecycle.Durable || _hostLibrary is not { } library)
+        {
+            return;
+        }
+        _startup?.SessionOpened(EventLog.Now());
+        if (_log is { } log && library.StateDigest(_host) == HostLibrary.Ok)
+        {
+            log.Opened(EventLog.Puzzles[Magic600.Chrome.JumbleFeed.Read(library.Answer(_host), (long)_openRevision).Mode ? 1 : 0]);
+        }
     }
 
     /// <summary>
@@ -478,6 +504,7 @@ public partial class Shell : Control
             Require(hostLibrary, "m6h_open_session", opened);
             _startup?.SessionOpened(EventLog.Now());
             _session = true;
+            _log?.Opened(puzzle);
         }
         var runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME");
         if (!string.IsNullOrEmpty(runtime))
@@ -689,7 +716,8 @@ public partial class Shell : Control
             return;
         }
         var qpc = EventLog.Now();
-        bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay;
+        // K2 P2: the question about a solve holds the pointer as the menu does, so its buttons pick nothing under them.
+        bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet;
         bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;
         // A click that closes the menu on press belongs to the menu through release as well.
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
@@ -1723,7 +1751,8 @@ public partial class Shell : Control
     /// Drains posted keys before close. The measurement logs require the session's correctness control; otherwise
     /// CloseCore releases the session with the host. D02-CU-01: a close of the window has run the control on a worker
     /// already (<see cref="BeginClose"/>); a quit the shell itself asks for (a script's end, d02-quit, the first correct
-    /// frame of a cold start) still runs it here, on this thread.
+    /// frame of a cold start) still runs it here, on this thread. K2 P2: those are a test's own flags. Every other quit has
+    /// asked about unsaved text by now, since nothing here can ask any more.
     /// </summary>
     private void CloseSession()
     {
@@ -1864,9 +1893,9 @@ public partial class Shell : Control
         GetTree().Quit();
     }
 
-    /// <summary>K2 P2: a solve that did not close whole, or whose end is unknown, is told before the window goes. The window
-    /// comes back with the lifecycle's sheet, and the solver's answer quits. A solve that the host kept open runs on behind
-    /// the sheet.</summary>
+    /// <summary>K2 P2: a solve that did not close whole, or whose end is unknown, is told before the window goes, and so is a
+    /// session that the host refused to close. The window comes back with the lifecycle's sheet, and the solver's answer
+    /// quits. A session that the host kept open runs on behind the sheet.</summary>
     private bool TellClose(ClosedSession closed)
     {
         var stays = closed.Code == HostLibrary.SessionRefused;
@@ -1879,9 +1908,13 @@ public partial class Shell : Control
         }
         catch (Exception error)
         {
-            // The window is hidden: a sheet that cannot open must not keep the process.
+            // The window is hidden: a sheet that cannot open must not keep the process. A session that the host kept open
+            // keeps the window all the same, since its unsaved text would go with the quit.
             GD.PushError($"the close was not told: {error.Message}");
-            return false;
+            if (!stays)
+            {
+                return false;
+            }
         }
         _closing = null;
         _closeBegun = false;
@@ -1974,11 +2007,10 @@ public partial class Shell : Control
         _startup = null;
         _log?.Dispose();
         _log = null;
-        if (_attached)
-        {
-            _attached = false;
-            ShellAdapters.Each(adapter => adapter.Detach());
-        }
+        // K2 P2: on every teardown. A start that failed after the lifecycle began has not attached it yet, and the frame that
+        // opens next must not find the host it began with.
+        _attached = false;
+        ShellAdapters.Each(adapter => adapter.Detach());
         if (_host != IntPtr.Zero && _hostLibrary is { } library)
         {
             library.Destroy(_host);

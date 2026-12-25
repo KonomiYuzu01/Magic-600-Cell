@@ -458,6 +458,20 @@ public sealed partial class JumbleHost
         PublishErrorReadouts(readout, record);
     }
 
+    // K2 P2: another solve is open. What the solver named, picked, staged and marked was for the earlier one's state; the
+    // threshold, the layers and the filter are the window's own and stay. Local follows at once, since neither the naming
+    // nor the binding need change with the solve.
+    public void ForgetSolve()
+    {
+        Naming.Unname();
+        LocalCap.Forget();
+        picks.Clear();
+        Stage.Forget();
+        Corrections.Model?.Forget();
+        FollowLocal();
+        Place();
+    }
+
     // The shell says whether a state is bound; Local draws the default cap while one is.
     public void SetStateBound(Func<bool> bound)
     {

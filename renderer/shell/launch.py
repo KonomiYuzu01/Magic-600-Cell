@@ -51,10 +51,12 @@ read as "this boot").
 
 K2 P2: `--session DIR` opens the existing solve in DIR itself, a folder with the host's `journal`, where every other
 launch opens a fresh copy of a fixture: `M600_SESSION_DIR` is DIR, `M600_SESSION_FIXTURE` is not set, so the shell
-resumes the solve (SessionLifecycle.Names), and what is turned stays in it. The solve runs its own puzzle, whatever
-`--puzzle` says. It is refused with `--cold-start`, `--lx4` and `--lx2-injection`, which measure a fixture's copy, with
-`--sample`, and with `--d02-fixture` and `--d02-script`, which bring a session of their own. `launch.json` records that
-a solve was opened, never its folder.
+resumes the solve (SessionLifecycle.Names), and what is turned stays in it. It opens the frame, as `--frame` does: only
+the frame can show what the host says about the solve. The solve runs its own puzzle, whatever `--puzzle` says. It is
+refused with `--cold-start`, `--lx4` and `--lx2-injection`, which measure a fixture's copy, with `--sample`, and with
+`--d02-fixture` and `--d02-script`, which bring a session of their own. In `launch.json` `puzzle` and `existing_solve`
+are what the launch asked for and `opened` is what came of it: the puzzle of the session that the shell's start opened,
+from the shell's run row, or null when it opened none or left no log. The solve's folder is never recorded.
 
 Sample mode (B4a): `--sample` (with `--frame` only) adds `M600_SAMPLE=1`, which mounts ADR-D01's whole frame on sample
 data, marked by a "sample" chip: the strip, the rail, the draft line, the Library, the inspector's tiers, Problems,
@@ -104,6 +106,8 @@ import build_product  # noqa: E402
 
 FORMAT = "magic600-c9-launch-v1"
 RECORD = "launch.json"
+# The shell's event log (EventLog.FileName).
+EVENTS = "events.jsonl"
 SHELL_VARIABLES = ("M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS_DIR", "M600_BUILD_IDENTITY",
                    "M600_RUN_ID", "M600_INPUT_ECHO", "M600_SESSION_DIR", "M600_TWIST_MENU", "M600_PUZZLE", "M600_LX4",
                    "M600_LX4_DLL", "M600_LX4_FIXTURES", "M600_SESSION_FIXTURE", "M600_RUNTIME",
@@ -380,6 +384,16 @@ def seal(out: Path, run: dict, process_start: int) -> None:
     body.unlink(missing_ok=True)
 
 
+def opened(out: Path) -> str | None:
+    """The puzzle of the session that the shell's start opened (its run row, EventLog.cs), or None when it says none."""
+    try:
+        with (out / EVENTS).open(encoding="utf-8") as stream:
+            puzzle = json.loads(stream.readline()).get("opened")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return puzzle if puzzle in PUZZLES else None
+
+
 def position_ok(position: str) -> bool:
     parts = position.split(",")
     return len(parts) == 2 and all(part.lstrip("-").isdigit() for part in parts)
@@ -436,9 +450,11 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
     parser.add_argument("--d02-data", type=Path, metavar="DIR",
                         help="the data folder a data-only reload reads (the watch command's); needs --d02")
     parser.add_argument("--session", type=Path, metavar="DIR",
-                        help="open the existing solve in this folder, not a copy of the build's session fixture")
+                        help="open the existing solve in this folder, not a copy of the build's session fixture; "
+                             "opens the frame too")
     parser.add_argument("--dry-run", action="store_true", help="check and print; create and start nothing")
     args = parser.parse_args(argv)
+    args.frame = args.frame or args.session is not None
     try:
         build = args.build.resolve() if args.build else build_product.newest()
         if build is None:
@@ -551,7 +567,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                                          "sha256": injection_record(d02_fixture / D02_FIXTURE)["sha256"]},
                                      "script": None if script is None else injection_record(script),
                                      "data_reload": args.d02_data is not None},
-                                 "existing_solve": solve is not None,
+                                 "existing_solve": solve is not None, "opened": opened(out),
                                  "cold_start": args.cold_start, "command": sanitized(arguments, build, out),
                                  "started_utc": started.strftime("%Y-%m-%dT%H:%M:%SZ"), "seconds": seconds,
                                  "exit_code": code}, indent=2) + "\n")

@@ -159,6 +159,13 @@ public sealed class RowsE : IShellRows
         GodotObject.IsInstanceValid(view) && view.Marks.GetChildren().Any(mark =>
             mark.HasMeta("slot") && mark.GetMeta("slot").AsString() == PracticeMark.Slot));
 
+    /// <summary>K2 P2: no practice copy is open, so the task of the level that one was made for goes from the screen.</summary>
+    internal static void Leave()
+    {
+        Find<ChromeFrame>()?.ShowTask(null);
+        FindPane()?.Ladder?.Leave();
+    }
+
     private static LearnPane? FindPane() => Find<ChromeFrame>()?.PaneContent(Learn) as LearnPane;
 
     private static T? Find<T>() where T : Node

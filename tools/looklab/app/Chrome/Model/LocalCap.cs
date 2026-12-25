@@ -26,8 +26,9 @@ public sealed class LocalCap
         return Shown;
     }
 
-    // K2 P2: another solve is open, in which no cap has been named yet.
-    public void Forget() => Last = null;
+    // K2 P2: another solve is open, in which no cap has been named yet. A Local that draws goes back to the default at once,
+    // since neither the naming nor the binding need change with the solve.
+    public void Forget() { Last = null; if (Shown != null) Shown = Named ?? Default; }
 
     // Local's readout while it draws a cap that is not named, with the hint that says how to name one; none while it
     // draws the named cap or draws nothing.

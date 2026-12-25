@@ -236,7 +236,8 @@ public partial class Shell : ISessionHost
         // The retired session's last receipts, the ends of its jobs among them.
         TakeReceipts();
         _posted.Clear();
-        D02.ShellMotion.KeysAnswered(0, false);
+        D02.ShellMotion.Forget();
+        _editor?.Forget();
         _openRevision = revision;
         _session = revision != 0;
         _boundRevision = null;

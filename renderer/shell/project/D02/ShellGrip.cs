@@ -54,6 +54,8 @@ public static partial class ShellGrip
     {
         Disconnect();
         Model.Clear();
+        // The layer asks for its drawing only while the model is ready, so the last marks are taken away here.
+        _layer?.QueueRedraw();
     }
 
     public static void Attach(JumbleHost host, ChromeFrame frame)

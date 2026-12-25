@@ -91,5 +91,13 @@ public sealed class MotionQueue
         lastQueuedSeconds = null;
     }
 
+    // K2 P2: another solve is open. The keys that wait were pressed in the earlier one, so none is sent.
+    public void Forget()
+    {
+        pending.Clear();
+        lastQueuedSeconds = null;
+        Waiting = false;
+    }
+
     public void ReleaseHeldKeys() => held.Clear();
 }

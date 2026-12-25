@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import solve_state
 from test_d02_drawing import fixture_folder, workspace_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1838,7 +1839,12 @@ class D02Fixtures(unittest.TestCase):
         # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
         self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
-        self.assertEqual(shell.count("StateDigest("), 1)
+        # One read binds. The other is K2 P2's, which binds nothing: the run row takes from it the puzzle of the solve that
+        # the window's start opened.
+        note = shell[shell.index("private void NoteSolve()"):shell.index("private void OpenChrome()")]
+        self.assertEqual((shell.count("StateDigest("), note.count("StateDigest(")), (2, 1))
+        self.assertNotIn("Bind", note)
+        self.assertNotIn("_boundRevision", note)
 
 
 class D02Shape(unittest.TestCase):
@@ -3963,6 +3969,11 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertIn(guard, run)
         self.assertLess(run.index(guard), run.index("return Send(command, of);"))
         self.assertEqual(run.count("Send("), 2)
+        # The question of a row that would leave unsaved texts has two such buttons, and they stand behind the same press.
+        answer = self.model[self.model.index("public SolveCall AnswerUnsaved("):self.model.index("public SolveQuestion? Closed(")]
+        self.assertLess(answer.index(guard), answer.index("Send(row, given)"))
+        self.assertLess(answer.index(guard), answer.index("texts.Save(text, asked)"))
+        self.assertEqual(answer.count("Send("), 1)
         self.assertEqual(self.adapter.count("UserEvent.Click("), 1)
 
     def test_only_the_adapter_calls_the_lifecycle(self):
@@ -4026,6 +4037,8 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(started["env"]["M600_SESSION_DIR"], str(solve.resolve()))
         self.assertNotIn("M600_SESSION_FIXTURE", started["env"])
         self.assertTrue(started["env"]["M600_TWIST_MENU"])
+        # P2-03: only the frame can show what the host says about the solve, so the solve brings it.
+        self.assertEqual(started["env"]["M600_CHROME"], "1")
         self.assertFalse((temp / "run" / "session").exists())
         self.assertEqual((solve / "journal").read_bytes(), b"the solver's journal")
         record = text(temp / "run" / "launch.json")
@@ -4036,6 +4049,59 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertIs(json.loads(text(plain / "launch.json"))["existing_solve"], False)
         self.assertTrue((plain / "session" / "journal").is_file())
 
+    def test_a_launch_records_what_was_opened(self):
+        # P2-06: the puzzle that a solve runs and whether it opened are the shell's to say, from the host's answer. The
+        # options are recorded as what the launch asked for, and the solve's folder is recorded nowhere.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        solve = temp / "my solve"
+        solve.mkdir()
+        (solve / "journal").write_bytes(b"the solver's journal")
+
+        def record(name, asked, row):
+            out = temp / name
+
+            class Process:
+                def wait(self):
+                    if row is not None:
+                        (out / "events.jsonl").write_text(json.dumps(row) + '\n{"t": "key"}\n', encoding="utf-8")
+                    return 0
+            self.assertEqual(launch.main(["--out", str(out), "--build", str(build), "--run-id", name, "--puzzle", asked,
+                                          "--session", str(solve)], popen=lambda arguments, cwd, env: Process(),
+                                         out_stream=lambda line: None, machine=FakeMachine(),
+                                         state=temp / "last-exit.json"), 0)
+            body = text(out / "launch.json")
+            self.assertNotIn("my solve", body)
+            return {key: json.loads(body)[key] for key in ("puzzle", "existing_solve", "opened")}
+
+        for ran, asked in (launch.PUZZLES, launch.PUZZLES[::-1]):
+            self.assertEqual(record("ran-" + ran, asked, {"t": "run", "puzzle": ran, "opened": ran}),
+                             {"puzzle": asked, "existing_solve": True, "opened": ran})
+        refused = {"puzzle": "jumble-on", "existing_solve": True, "opened": None}
+        self.assertEqual(record("refused", "jumble-on", {"t": "run", "puzzle": "jumble-on", "opened": None}), refused)
+        self.assertEqual(record("no-log", "jumble-on", None), refused)
+        self.assertEqual(record("other", "jumble-on", {"t": "run", "opened": str(solve)}), refused)
+        # The shell writes the row's field when a session is open and from the host's own answer.
+        log = text(PROJECT / "EventLog.cs")
+        self.assertIn('json.WriteString("opened", _opened);', log)
+        self.assertEqual(launch.EVENTS, re.search(r'const string FileName = "(.*?)";', log).group(1))
+        note = self.shell[self.shell.index("private void NoteSolve()"):]
+        note = note[:note.index("\n    }")]
+        self.assertIn("if (!_session || !ShellAdapters.Lifecycle.Durable ||", note)
+        self.assertLess(note.index("library.StateDigest(_host) == HostLibrary.Ok"), note.index("log.Opened("))
+        ready = self.shell[self.shell.index("public override void _Ready()"):self.shell.index("private void NoteSolve()")]
+        self.assertLess(ready.index("OpenChrome();"), ready.index("NoteSolve();"))
+
+    def test_a_solve_is_never_opened_without_the_frame(self):
+        # P2-03: the launcher says that the solve brings the frame, and a start without it leaves the solve closed.
+        help_line = re.search(r'"--session".*?help="(.*?)"\)', re.sub(r'"\s*\n\s*"', "", text(SHELL / "launch.py")), re.S)
+        self.assertTrue(help_line.group(1).endswith("; opens the frame too"), help_line.group(1))
+        start = self.adapter[self.adapter.index("public OpenedSession? Start("):self.adapter.index("public void Attach(")]
+        self.assertLess(start.index('if (Named("M600_CHROME") != "1")'), start.index("GD.PushWarning("))
+        self.assertNotIn(".Start(", start)
+
     def test_a_bad_close_is_told_before_the_quit(self):
         begin = self.shell[self.shell.index("private void BeginClose()"):self.shell.index("private void FinishClose(bool answered)")]
         self.assertLess(begin.index("ShellAdapters.Lifecycle.Holds(BeginClose)"), begin.index("HideWindow();"))
@@ -4043,6 +4109,73 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertLess(finish.index("_log?.Correctness("), finish.index("if (TellClose(closed))"))
         self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit();"))
         self.assertIn("var stays = closed.Code == HostLibrary.SessionRefused;", self.shell)
+
+
+class SolveState(unittest.TestCase):
+    """K2 P2, read 1: twice a surface kept something of the solve that was left. Each member of the window's classes that
+    could is named in renderer/shell/solve-state.json with what a switch does with it (tests/solve_state.py)."""
+
+    VERDICTS = ("cleared", "follows", "window", "texts", "sample", "value")
+
+    def setUp(self):
+        self.ledger = json.loads(text(SHELL / "solve-state.json"))
+        self.cleared = {path: entry.split(": ") for path, entry in self.ledger["cleared"].items()}
+
+    def unnamed(self, members):
+        """What the ledger does not name, and what it names that is not there."""
+        named = [(owner, name) for owner, names in self.cleared.values() for name in names.split()]
+        named += [(owner, name) for verdict in self.VERDICTS[1:]
+                  for owner, names in self.ledger[verdict].items() for name in names.split()]
+        self.assertEqual(sorted({one for one in named if named.count(one) > 1}), [], "named with two verdicts")
+        found = {(owner, name) for owner, names in members.items() for name in names}
+        return sorted(found - set(named)), sorted(set(named) - found)
+
+    def test_every_member_that_can_keep_a_solve_is_named(self):
+        self.assertEqual(tuple(self.ledger)[2:], self.VERDICTS)
+        new, gone = self.unnamed(solve_state.members())
+        self.assertEqual(new, [], "does the next solve still see these? Clear them, or name them as kept, in "
+                                  "renderer/shell/solve-state.json (the verdicts are in tests/solve_state.py)")
+        self.assertEqual(gone, [], "renderer/shell/solve-state.json names members that are gone")
+
+    def test_a_new_member_is_found(self):
+        head = "public static class ShellPick\n{"
+        source = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertEqual(source.count(head), 1)
+        added = """
+            private static (int Piece, ulong At)? _earlier;   // a field
+            private static readonly Dictionary<int, string> Kept = new() { [1] = "};" };
+            internal static string? Last { get; private set; } = $"{(true ? "a;" : "b")}";
+            private int one = 1, two;
+            private static readonly string[] Words = { "a" };
+            private const int Three = 3;
+            private static Func<int>? _asks;
+            private static Label? _label;
+            public static int Sum => Kept.Count + (Last == null ? 1 : 2);
+            public static event Action? Told;
+            private static int Twice(int value) { int local = value; return local * 2; }
+            private sealed class Inner { public List<int> Held { get; } = new(); }
+        """
+        code = solve_state.blank(source.replace(head, head + added))
+        before = solve_state.blank(source)
+        new, _ = self.unnamed(solve_state.members(tuple(code if one == before else one for one in solve_state.project())))
+        self.assertEqual(new, [("ShellPick", name) for name in ("Kept", "Last", "_earlier", "one", "two")]
+                         + [("ShellPick.Inner", "Held")])
+
+    def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
+        roots = solve_state.method("LifecycleAdapter.Clear") + solve_state.method("Shell.Switched")
+        self.assertIn("seat.Switched(", solve_state.method("LifecycleAdapter.Switched"))
+        self.assertIn("Clear(lifecycle);", solve_state.method("LifecycleAdapter.Switched"))
+        for path, (owner, names) in self.cleared.items():
+            with self.subTest(path=path):
+                steps = path.split(" > ")
+                self.assertEqual(steps[-1].split(".")[0], owner)
+                body = "Switched(" if steps[0] == "Shell.Switched" else roots
+                for step in steps:
+                    self.assertRegex(body, rf"\b{step.split('.')[1]}\(")
+                    body = solve_state.method(step)
+                    self.assertTrue(body, f"no source has {step}")
+                for name in names.split():
+                    self.assertRegex(body, rf"\b{name}\b")
 
 
 if __name__ == "__main__":

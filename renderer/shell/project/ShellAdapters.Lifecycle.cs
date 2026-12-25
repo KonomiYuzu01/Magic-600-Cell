@@ -15,6 +15,7 @@ internal interface ILifecycleAdapter : IShellAdapter
 {
     /// <summary>The session at the window's start, before the frame stands. Null leaves the start to the shell, which opens
     /// the session the environment names (M600_SESSION_DIR and M600_TWIST_MENU, as every measured run does), or none.
+    /// Revision 0: the lifecycle opens the solve itself, once the frame stands and can show what the host says about it.
     /// </summary>
     OpenedSession? Start(HostLibrary library, IntPtr host) => null;
 
@@ -22,27 +23,33 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// runs it off the main thread and hands its answer to <see cref="Tells"/>.</summary>
     bool Durable => false;
 
-    /// <summary>Gives the lifecycle the window's open documents, whose unsaved text a close asks about and a switch keeps in
-    /// the solve it leaves. The part that holds the documents calls it once.</summary>
-    void Texts(Func<DocumentSet?> open) { }
+    /// <summary>The solve that is open, whose session and epoch the window's documents carry (<see cref="SolveText"/>).
+    /// </summary>
+    OpenSolve Open => OpenSolve.None;
+
+    /// <summary>Gives the lifecycle the window's texts: a close and a switch ask about the unsaved ones and carry the answer out
+    /// through them. The part that holds the documents calls it when it is attached.</summary>
+    void Texts(ISolveTexts texts) { }
 
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open.</summary>
     string? Fixture => null;
 
     /// <summary>Asks for a practice copy of <paramref name="fixture"/> as session.practice does. <paramref name="opened"/>
-    /// runs once the solver has confirmed that question and the copy is open; any other answer drops it.</summary>
+    /// runs once the solver's answer has opened the copy; an answer that opens none drops it.</summary>
     void Practise(string fixture, Action opened) { }
 
-    /// <summary>The window was asked to close and nothing has ended yet. True while the solver is asked about unsaved text:
-    /// the window stays, and <paramref name="close"/> asks for the close again once the solver chose to go on.</summary>
+    /// <summary>The window was asked to close and nothing has ended yet. True while the solver is asked about unsaved text, or
+    /// the answer is carried out: the window stays, and <paramref name="close"/> asks for the close again once the solver chose
+    /// to go on.</summary>
     bool Holds(Action close) => false;
 
     /// <summary>The window closes: every posted key is answered and the session is still open. Its correctness control, where
     /// a run asks for one, follows on a worker thread.</summary>
     void Closing(HostLibrary library, IntPtr host) { }
 
-    /// <summary>The close of a <see cref="Durable"/> solve ended. True when the solver must be told how, because it was not
-    /// whole or nobody knows: the window comes back, and <paramref name="quit"/> ends it at the solver's answer.
+    /// <summary>The close of the session ended. True when the solver must be told how, because the host kept it open, over
+    /// unsaved text for one, or a <see cref="Durable"/> solve was not whole or nobody knows: the window comes back, and
+    /// <paramref name="quit"/> ends it at the solver's answer.
     /// <paramref name="answered"/>: the host gave the record <paramref name="check"/>, else <paramref name="error"/> says why
     /// not, and <paramref name="stays"/> that the solve is still open.</summary>
     bool Tells(bool answered, bool stays, string error, string check, Action quit) => false;
@@ -62,17 +69,17 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private AdapterSeat? _seat;
     private SessionLifecycle? _lifecycle;
     private SolveQuestionSheet? _sheet;
-    // Why the solve the window started with did not open, or the host's notice about it, until the frame stands and says it.
-    private string? _notice;
     // A receipt opened a session: after the adapter's own calls the switch is done already, after any other it is not.
     private bool _opened;
     private Action? _close, _quit;
-    private Func<DocumentSet?>? _texts;
+    // Given by the part that holds the documents, which outlives a host.
+    private ISolveTexts _texts = NoTexts.Only;
     // What follows a practice copy, with the question that asks for the copy.
     private (SolveQuestion Question, Action Opened)? _practises;
 
     public string? Missing => null;
     public bool Durable => _lifecycle?.Open.IsOpen == true;
+    public OpenSolve Open => _lifecycle?.Open ?? OpenSolve.None;
     public string? Fixture => _lifecycle?.Fixture;
 
     public bool Handles(string command, string? argument) => SessionLifecycle.Handles(command);
@@ -84,21 +91,30 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         static string? Named(string name) => System.Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Documents = () => _texts?.Invoke() };
+        LetGo();
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Texts = () => _texts };
         if (ShellChrome.SampleOn || !SessionLifecycle.Names(folder, Named("M600_SESSION_FIXTURE")))
         {
             lifecycle.Measured = folder != null && menu != null;
             return null;
         }
-        // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
-        // development name (RowWords.Plain), so the adapter says it. A solve that did not open has revision 0.
-        _notice = lifecycle.Start(folder!).Words;
-        return new OpenedSession(lifecycle.Open.EngineRevision);
+        // The host forgets its notice about a cut last step once it was read, and only the frame can show it: Attach opens
+        // the solve. A window without the frame leaves it closed.
+        lifecycle.Named = folder;
+        if (Named("M600_CHROME") != "1")
+        {
+            GD.PushWarning("the solve stays closed: a window without the frame cannot show how it opened");
+        }
+        return new OpenedSession(0);
     }
 
     public void Attach(AdapterSeat seat)
     {
         _seat = seat;
+        if (_lifecycle?.StartedWith(seat.Library, seat.Host) != true)
+        {
+            LetGo();
+        }
         if (_lifecycle is not { } lifecycle || ShellChrome.SampleOn)
         {
             return;
@@ -109,20 +125,34 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         seat.Frame.Overlays.AddChild(_sheet);
         seat.Feed.Received += receipt => _opened |= receipt.Opens;
         D02.ShellSession.Practice(lifecycle.Open.Practice);
-        if (_notice is { } notice)
+        if (lifecycle.Start() is { } started)
         {
-            _notice = null;
-            seat.Frame.Say(notice, true);
+            // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
+            // development name (RowWords.Plain), so the adapter says it.
+            Ended(seat, lifecycle, started);
+        }
+        if (lifecycle.Question is { Asks: SolveAsks.Unsaved } standing)
+        {
+            _sheet.Ask(standing);
         }
     }
 
-    public void Texts(Func<DocumentSet?> open) => _texts = open;
+    public void Texts(ISolveTexts texts) => _texts = texts;
 
     public void Detach()
     {
+        LetGo();
         _seat = null;
-        _lifecycle = null;
         _sheet = null;
+    }
+
+    // The host ends, or it is not the one that this lifecycle started with: nothing here reaches it or answers for it.
+    private void LetGo()
+    {
+        _lifecycle?.LetGo();
+        _lifecycle = null;
+        _opened = false;
+        (_close, _quit, _practises) = (null, null, null);
     }
 
     public void Execute(string command, string? argument, UserEvent? asked)
@@ -136,24 +166,26 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             Leave(seat);
             return;
         }
-        var call = lifecycle.Run(command, argument, asked);
+        Went(seat, lifecycle, command, lifecycle.Run(command, argument, asked), () => Leave(seat));
+    }
+
+    // How a row went, or the answer to its question about unsaved texts: what it says is shown, and it goes on from there.
+    private void Went(AdapterSeat seat, SessionLifecycle lifecycle, string command, SolveCall call, Action leaves)
+    {
+        if (call is { End: SolveEnd.Asked or SolveEnd.Refused, Words: { } why })
+        {
+            Refuse(seat, command, why);
+        }
         switch (call.End)
         {
             case SolveEnd.Asked:
                 _sheet?.Ask(lifecycle.Question!);
                 break;
             case SolveEnd.Leaves:
-                Leave(seat);
+                leaves();
                 break;
             case SolveEnd.Switched:
-                Switched(seat, lifecycle);
-                if (call.Words is { } notice)
-                {
-                    seat.Frame.Say(notice, true);
-                }
-                break;
-            default:
-                Refuse(seat, command, call.Words!);
+                Ended(seat, lifecycle, call);
                 break;
         }
     }
@@ -166,7 +198,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         var before = lifecycle.Question;
         seat.Run(SessionLifecycle.Practice, fixture, null);
-        _practises = lifecycle.Question is { Asks: SolveAsks.Row, Row: SessionLifecycle.Practice } asked && !ReferenceEquals(asked, before)
+        _practises = lifecycle.Question is { Row: SessionLifecycle.Practice } asked && !ReferenceEquals(asked, before)
             ? (asked, opened) : null;
     }
 
@@ -186,18 +218,29 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
 
     public bool Holds(Action close)
     {
-        if (_sheet is not { } sheet || _lifecycle?.AskUnsaved() is not { } question)
+        // The sample's texts are no work of the solver's, and its window has no sheet.
+        if (ShellChrome.SampleOn || _lifecycle is not { } lifecycle)
+        {
+            return false;
+        }
+        // An answer that is being carried out goes on to its own end.
+        if (lifecycle.Answering)
+        {
+            return true;
+        }
+        if (lifecycle.AskUnsaved() is not { } question)
         {
             return false;
         }
         _close = close;
-        sheet.Ask(question);
+        // Before the frame stands there is no sheet: Attach asks then.
+        _sheet?.Ask(question);
         return true;
     }
 
     public bool Tells(bool answered, bool stays, string error, string check, Action quit)
     {
-        if (_lifecycle is not { Open.IsOpen: true } lifecycle || lifecycle.Closed(answered, stays, error, check) is not { } question)
+        if (_lifecycle is not { } lifecycle || lifecycle.Closed(answered, stays, error, check) is not { } question)
         {
             return false;
         }
@@ -241,21 +284,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         {
             case SolveAsks.Row when word == SessionLifecycle.ConfirmWord:
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
-                if (lifecycle.Fixture != null)
-                {
-                    opened?.Invoke();
-                }
+                Practised(lifecycle, opened);
                 break;
             case SolveAsks.Unsaved:
-                var (closes, why) = lifecycle.AnswerUnsaved(word);
-                if (why != null)
-                {
-                    Refuse(seat, question.Row, why);
-                }
-                else if (closes)
-                {
-                    _close?.Invoke();
-                }
+                Went(seat, lifecycle, question.Row, lifecycle.AnswerUnsaved(word, pressed), () => _close?.Invoke());
+                Practised(lifecycle, opened);
                 break;
             case SolveAsks.Ended when word == SessionLifecycle.CloseWord:
                 _quit?.Invoke();
@@ -266,8 +299,38 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
     }
 
+    // What follows a practice copy runs once the copy is open, and waits on where the row asks again.
+    private void Practised(SessionLifecycle lifecycle, Action? opened)
+    {
+        if (opened == null)
+        {
+            return;
+        }
+        if (lifecycle.Fixture != null)
+        {
+            opened();
+        }
+        else if (lifecycle.Question is { Row: SessionLifecycle.Practice } asked)
+        {
+            _practises = (asked, opened);
+        }
+    }
+
     private static void Refuse(AdapterSeat seat, string command, string why) =>
         seat.Frame.Say($"{seat.Registry.Commands[command].Label}: {why}", true);
+
+    // The host opened a solve or refused to: the window follows it, and what the host says is shown.
+    private void Ended(AdapterSeat seat, SessionLifecycle lifecycle, SolveCall call)
+    {
+        if (call.End == SolveEnd.Switched)
+        {
+            Switched(seat, lifecycle);
+        }
+        if (call.Words is { } words)
+        {
+            seat.Frame.Say(words, true);
+        }
+    }
 
     // The shell forgets the earlier session's preview, keys, jobs and history (AdapterSeat.Switched); the rest goes here.
     private void Switched(AdapterSeat seat, SessionLifecycle lifecycle)
@@ -281,16 +344,19 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private void Clear(SessionLifecycle lifecycle)
     {
         _sheet?.Close();
-        D02.ShellPick.Clear();
-        D02.ShellPick.Point(null);
+        D02.ShellPick.Retire();
+        D02.ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);
         D02.ShellCards.Clear();
         D02.ShellGrip.Drop();
-        D02.ShellSlice.FocusLost();
+        D02.ShellSlice.Forget();
         D02.ShellExplore.State.Set(false);
-        D02.ShellJumble.Host?.Naming.Unname();
-        D02.ShellJumble.Host?.LocalCap.Forget();
+        D02.ShellJumble.Host?.ForgetSolve();
         D02.ShellSession.Restart();
         D02.ShellSession.Practice(lifecycle.Open.Practice);
+        if (!lifecycle.Open.Practice)
+        {
+            D03.RowsE.Leave();
+        }
     }
 
     /// <summary>The host's two calls. Every refusal goes to the log whole, with the host's code.</summary>
@@ -304,6 +370,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             _library = library;
             _host = host;
         }
+
+        public bool Is(object? library, IntPtr handle) => ReferenceEquals(library, _library) && handle == _host;
 
         public (bool Taken, string Answer, string Why) Lifecycle(string request) => Take("m6h_lifecycle", _library.Lifecycle(_host, request));
 
@@ -324,8 +392,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
 }
 
 /// <summary>A question of <see cref="SessionLifecycle"/>: a sheet inside the window in the form of the consent sheet, its title,
-/// its lines and one button for each answer. The first button takes the keyboard. Leaving the sheet (Escape, or a click
-/// beside it) gives the last answer.</summary>
+/// its lines and one button for each answer. The first button takes the keyboard, or the last where the first would drop a text.
+/// Leaving the sheet (Escape, or a click beside it) gives the last answer.</summary>
 internal sealed partial class SolveQuestionSheet : ChromeOverlay
 {
     private SolveQuestion? _question;
@@ -370,7 +438,8 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         }
         _question = question;
         Open();
-        row.GetChildren().OfType<Button>().First().GrabFocus();
+        var buttons = row.GetChildren().OfType<Button>().ToArray();
+        buttons[question.Answers[0] == SessionLifecycle.DiscardWord ? ^1 : 0].GrabFocus();
     }
 
     public override bool Key(string key)

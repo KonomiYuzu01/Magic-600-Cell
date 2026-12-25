@@ -55,7 +55,8 @@ internal interface IShellAdapter
     /// <summary>One process step after its 3D frame; <paramref name="adopted"/> is the engine revision the frame drew.</summary>
     void Step(ulong adopted) { }
 
-    /// <summary>The window closes: no host call after this one.</summary>
+    /// <summary>The host ends, at the window's close or after a start that failed: no host call after this one, and nothing
+    /// of its session is kept. Every teardown calls it, whether or not <see cref="Attach"/> came before.</summary>
     void Detach() { }
 }
 

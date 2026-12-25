@@ -385,6 +385,17 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
+    /// <summary>K2 P2: the host runs another session, whose jobs these are not: a run of the earlier one ends no job of this
+    /// one and gives it no draft. The rows and the focus were the earlier session's as well: Activate registers its row
+    /// again, and the new router learns whether a text field has the keys.</summary>
+    public void Forget()
+    {
+        _runs.Clear();
+        _registered.Clear();
+        RefreshPalette();
+        Focus(_focused);
+    }
+
     /// <summary>A completed run: its word becomes the draft, which only the solver's preview key previews.</summary>
     private void Shown(JsonElement run)
     {
