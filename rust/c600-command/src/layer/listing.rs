@@ -180,7 +180,8 @@ impl<S: Store> CommandLayer<S> {
         let key = (self.jobs[at].scope.clone(), self.jobs[at].command.clone());
         // Whatever changes the state ends the list at once; a result of another one is never taken in all the same.
         self.end_outdated();
-        if self.jobs.get(at).is_some_and(of) {
+        // The place is looked up again: an outdated preview that stood before the list has gone.
+        if let Some(at) = self.jobs.iter().position(of) {
             let job = self.jobs.remove(at)?;
             self.land_list(&job, built.made);
         }
