@@ -217,9 +217,14 @@ fn with_command(body: &str) -> String {
     format!("{}\nexport command tried() -> Unit effects [view] {{\n    {body}\n}}\n", customisation::TEMPLATE)
 }
 
-/// The operations that a completed run staged, in order.
+/// The operations that a completed run staged, in order. The window names its preview by the script and the entry that
+/// stand beside them.
 fn operations(result: &Value) -> Vec<String> {
     assert_eq!(field(result, "state"), "staged", "{}", result.canonical());
+    for name in ["module", "entry"] {
+        let named = result.get("customisation").and_then(|staged| staged.get(name)).and_then(Value::as_str);
+        assert_eq!(named, Some(field(result, name).as_str()), "{}", result.canonical());
+    }
     let staged = result.get("customisation").and_then(|staged| staged.get("operations")).and_then(Value::as_array);
     staged.expect("the operations").iter().map(Value::canonical).collect()
 }

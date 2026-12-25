@@ -604,7 +604,13 @@ impl Found {
         let parts = parts.map(|block| field::parts(&block)).unwrap_or_default();
         let change = self.operations.as_ref().map_or(Json::Null, |operations| {
             let run = self.change.map_or(Json::Null, |run| Json::Int(run as i64));
-            json::object([("operations", operations.clone()), ("run", run)])
+            // The window names its preview by the script that asks for it.
+            json::object([
+                ("operations", operations.clone()),
+                ("run", run),
+                ("module", text(self.program.module.clone())),
+                ("entry", text(self.program.entry.clone())),
+            ])
         });
         json::object([
             ("job", Json::Int(self.job as i64)),
@@ -1411,8 +1417,8 @@ pub unsafe extern "C" fn m6h_program_text(
 ///   `state` is `value` (no preview), `preview` (with the preview's ID and its label, `source` of the preview's summary),
 ///   `committed` (with the commit's event), `staged` or `void`; `code` and `detail` say why a word is no preview or why
 ///   the result is void. A `staged` result is a program's changes of the shell: `customisation` is
-///   `{"operations", "run"}`, what it asks for and the number by which [`overlay::m6h_overlay_preview`] is asked for it;
-///   it is null for every other result.
+///   `{"operations", "run", "module", "entry"}`, what it asks for, the number by which
+///   [`overlay::m6h_overlay_preview`] is asked for it and the script that asks; it is null for every other result.
 ///
 /// # Safety
 ///
