@@ -713,6 +713,39 @@ fn create_and_resume_read_the_menu_through_the_proof() {
     let _ = std::fs::remove_dir_all(&build);
 }
 
+/// A new session's first step is made with the very menu that was checked, so a changed menu is refused before anything
+/// is written: here even before the taken folder is found out.
+#[test]
+fn a_new_session_checks_the_menu_before_it_writes() {
+    let build = built("c1-02-new-session-menu");
+    let run = Run::create("c1-02-new-session", &build.join("assets"));
+    run.open(0);
+    while field(&run.state(), "kernel/state") == string("checking") {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let menu = build.join("menu/wj-I_a.json");
+    let mut changed = std::fs::read(&menu).unwrap();
+    changed.push(b' ');
+    std::fs::write(&menu, changed).unwrap();
+    for puzzle in ["jumble-off", "jumble-on"] {
+        let folder = run.folder.join(puzzle);
+        std::fs::create_dir(&folder).unwrap();
+        let args = json::object([
+            ("session", string(path(&folder))),
+            ("menu", string(path(&menu))),
+            ("puzzle", string(puzzle)),
+            ("confirm", Value::Bool(true)),
+        ]);
+        let request = json::object([("row", string("session.new")), ("args", args)]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { lifecycle::m6h_lifecycle(run.host, request.as_ptr(), request.len()) };
+        assert_ne!(code, M6H_OK, "{puzzle}");
+        assert!(run.error().contains("a file of the program changed"), "{puzzle}: {}", run.error());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "{puzzle}");
+    }
+    let _ = std::fs::remove_dir_all(&build);
+}
+
 #[test]
 fn preview_compares_against_the_really_applied_state_after_tool_registration() {
     let run = Run::create("c1-20-preview-baseline", &checkout().join("assets"));

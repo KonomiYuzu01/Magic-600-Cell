@@ -372,6 +372,11 @@ impl Pinned {
     }
 }
 
+/// The twist menu of `menu_file`, read through the host's proof as a session's opening reads it.
+pub(super) fn checked_menu(exact: Arc<Exact>, menu_file: &Path, gate: &overlay::Gate) -> Result<Menu, String> {
+    Pinned::read(move || Ok(exact), menu_file, gate).map(|pinned| pinned.menu)
+}
+
 /// Refuses a proof that another overlay's check gave.
 fn own_gate(gate: &overlay::Gate, overlay: Option<&overlay::Overlay>) -> Result<(), String> {
     match overlay {

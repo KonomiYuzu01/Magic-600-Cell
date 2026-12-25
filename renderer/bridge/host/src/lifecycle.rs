@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 
 use c600_command::{CommandLayer, Fate, History, Profile, Receipt, Secret, Shell, Status, Table};
 use c600_digest::sha256_hex;
-use c600_jumble::twist::Menu;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -20,7 +19,7 @@ use c600_session::disk::FsDisk;
 use c600_session::{sessions_root, sync_directory, JournalStore};
 
 use crate::results::{Refusal, Step};
-use crate::turns::{Head, Opening, Puzzle, Turns};
+use crate::turns::{checked_menu, Head, Opening, Puzzle, Turns};
 use crate::{fixture, preload, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 const INVENTORY: &str = "workspace.json";
@@ -734,6 +733,9 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
     } else {
         None
     };
+    // Checked before anything is written, so that a first `jumble.on` is made with the very menu that was checked.
+    let exact = load_exact(shell)?;
+    let first_menu = checked_menu(exact.clone(), menu, &shell.gate()?).map_err(fail)?;
     let press = action(&session, fixture.as_ref().map(|f| f.digest.as_str()));
     if source.is_some() {
         invoke(shell, row, press.clone())?;
@@ -764,12 +766,7 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
     let mut trusted = Shell::new(launch, "start");
     let receipt = checked(trusted.invoke(&mut layer, row, press).map_err(store_error)?)?;
     if row == "session.new" && puzzle == Puzzle::JumbleOn {
-        let exact = load_exact(shell)?;
-        let menu_bytes = fs::read(menu).map_err(fail)?;
-        let menu_json = json::parse(&menu_bytes).map_err(|e| fail(format!("the twist menu file is not JSON: {e:?}")))?;
-        let record = menu_json.get("menu").ok_or_else(|| fail("the twist menu file has no `menu` record"))?;
-        let pinned = Menu::from_record(&exact, record).map_err(|e| fail(format!("the twist menu does not read: {e}")))?;
-        layer.pin_menu(exact, pinned).map_err(store_error)?;
+        layer.pin_menu(exact, first_menu).map_err(store_error)?;
         let revision = layer.revision().to_json();
         checked(trusted.invoke(&mut layer, "jumble.on", json::object([("revision", revision)])).map_err(store_error)?)?;
     }
