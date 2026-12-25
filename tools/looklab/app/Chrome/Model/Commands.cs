@@ -320,6 +320,9 @@ public sealed class PaletteModel
         this.registry = registry; this.keymap = keymap; this.unavailable = unavailable;
     }
 
+    // K2 P4-02: why a row that the list shows cannot run now. The list keeps the reason of the moment in which it was made.
+    public string? Why(PaletteRow row) => unavailable(row.Command, row.Argument);
+
     private PaletteRow Row(string command, string? argument, string? label)
     {
         ChromeCommand c = registry.Commands[command];

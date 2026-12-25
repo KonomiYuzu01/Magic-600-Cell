@@ -34,6 +34,19 @@ public static class WordCommit
                 && row.GetString() == Row);
     }
 
+    // K2 P4-02: why the session did not commit the word, by the receipt of its one call, or null when it did.
+    public const string NotOpen = "no session takes the word now", Lost = "the session gave no answer, so nobody can say whether the word was committed; the history shows it",
+        Runs = "the session still works on the word; the history shows it once it is committed", Refusal = "the session did not commit the word";
+    public static string? Refused(SentCall? sent) => sent switch
+    {
+        null => NotOpen,
+        { State: SentState.NotSent } => RowWords.Plain(sent.Why) ?? Refusal,
+        { State: SentState.Running } => Runs,
+        { Receipt: null } => Lost,
+        { Receipt.Outcome: CommandOutcome.Committed } => null,
+        _ => RowWords.Plain(sent.Receipt!.Message) ?? Refusal,
+    };
+
     // The row's arguments, assembled here only: each letter as `jumble.twist.menu`'s `cap` and `letter` (the menu row's
     // letter the preview step carries), the command layer's revision the preview was built at, the word's final pose
     // digest (`post`), the protected orbits it was judged under (`orbits`), and the number of the preview that shows the

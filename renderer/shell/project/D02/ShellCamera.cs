@@ -118,6 +118,23 @@ public sealed class ShellCamera
         }
     }
 
+    /// <summary>K2 P4-09: ends the gesture where it stands, for the window lost the focus or the view was reset. The
+    /// button's release is no click then (Shell._held).</summary>
+    public void LetGo()
+    {
+        Armed = DragKind.None;
+        Dragging = false;
+        _pending = Vector2.Zero;
+    }
+
+    /// <summary>K2 P4-09: the opening picture's 4D rotation and 3D spin, at once.</summary>
+    public void Reset()
+    {
+        Identity().CopyTo(Q, 0);
+        Identity().CopyTo(Spin, 0);
+        Dirty = true;
+    }
+
     private static MouseButtonMask Mask(MouseButton button) =>
         button == MouseButton.Right ? MouseButtonMask.Right : MouseButtonMask.Left;
 

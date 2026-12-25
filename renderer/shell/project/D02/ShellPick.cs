@@ -44,6 +44,10 @@ public static class ShellPick
     /// <summary>ADR-D02 B17: raised when a click sets a different inspector selection.</summary>
     public static event Action? SelectionChanged;
 
+    /// <summary>K2 P4-02: raised when a click picked nothing because the picture had changed before its answer came: the
+    /// revision, or the views' places. It names the view that was clicked.</summary>
+    public static event Action<ulong?>? ClickLost;
+
     /// <summary>Clicks asked, answered with a hit, answered with none, and dropped as stale (for the run's dump).</summary>
     public static (int Asked, int Hits, int Misses, int Stale) Counts => (_asked, _hits, _misses, _stale);
 
@@ -161,6 +165,7 @@ public static class ShellPick
                 if (isClick)
                 {
                     _stale++;
+                    ClickLost?.Invoke(clicked);
                 }
                 continue;
             }
@@ -169,6 +174,7 @@ public static class ShellPick
             if (isClick && clicked is { } view && !Magic600.Chrome.ViewPanes.Takes(Name(view), Name(pick.View)))
             {
                 _dropped++;
+                ClickLost?.Invoke(view);
                 continue;
             }
             var picked = pick.Hit == 1
