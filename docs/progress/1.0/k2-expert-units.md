@@ -1,0 +1,133 @@
+# K2: the two expert units of the solver runs
+
+Status: the requirements are the owner's ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md), 24 December
+2026), and so are ES's three thresholds. Everything marked **draft** is the integrator's proposal. The short tasks M1 to M11 of the
+benchmark stay as they are. The expert units are two more, long ones: **ES** on the standard puzzle and **EJ** on the jumbling puzzle.
+
+## 1. What both units share
+
+- **A person uses the program.** The agent has the window, the keyboard, the pointer and what a person can read on the screen; no file, no
+  engine and no outside calculation. A script is typed, run and corrected in the program's own editor. Time is counted as a person's:
+  reading, thinking, typing, pointing and waiting.
+- **Think first.** Before its first action on the puzzle the agent writes a plan and saves it as a document in the program. It compares at
+  least three ways, estimates the time of each, says what the program does and what the person does at every step, and names what could prove
+  the chosen way wrong. The report compares the plan with what happened. An attempt without a plan is not scored.
+- **The boundary holds** ([solving aids](../../wiki/decisions/owner-decisions-2026-12-06-solving-aid-boundary.md)). The solver's own script
+  may search, rank and combine; it reaches the puzzle only as a preview, and every commit is one action of the solver. The number of boundary
+  findings must be zero.
+- **The program is under test, not only the solver.** Each unit reports, panel by panel and function by function, where time went, what was
+  missing and what a change would save. These rows feed the round of changes after run 1.
+- Run 1 plays both units at small scale, run 2 in full (draft).
+
+## 2. ES: the standard puzzle
+
+**Question.** How far do the present layout and the real functions let a person automate an orbit-first block-building solve, inside the
+human-solve boundary, and how short does the solve become?
+
+**Start.** The package's own scramble of 1,000 twists. The agent knows the [method](solving-workflow.md) and the program's own library and
+cards. It gets no recorded solution.
+
+**Reference.** The shortest complete restoration of a fully scrambled standard state in the repository is the round 11 schedule of the
+[lattice restorer](../../../research/jumbling/restoration/09-general-method/METHOD.md) (section 6.4). It restored two synthetic states with
+176,499 and 176,492 displaced pieces in 15,761,436 and 15,760,112 twists, by 88,352 and 88,350 factors: conjugated three-cycles and frame
+corrections. The stage 03 checker replayed both to the identity on all 259,800 stickers.
+
+- That is about 178 twists a factor. The longest orbit stays below 3,000,000 twists, the most that one recipe may hold.
+- A program chose those factors, so the count is a target for a person with scripts, not a person's record.
+- The older count in `renderer/shell/d03_estimate/star-counts.json` (194,020,462 twists, 174,138 stars) is that of 0.4's own planner. The
+  owner said that it is not the base.
+- That this restoration is the one the owner means is the integrator's reading. A lower count of 8,701,310 twists belongs to a state after 20
+  random twists, which is not fully scrambled.
+
+**What must be used**, each where it is the best tool, with the reason in the report:
+
+- direct twists, and where they beat a script;
+- the advanced piece filter: to choose a batch, to check it and to find what is left;
+- different macros for different cases: position cycles, cycles that also set the frame, frames in pairs and triples, the buffers' end;
+- the solver's own scripts, as many as help, with one tool that carries over from orbit to orbit;
+- protection of finished orbits, checked on the complete effect of every preview.
+
+**How the whole solve is measured (draft).**
+
+1. The agent itself plays one orbit of each frame group from scrambled to exactly solved, and the longest one: for instance O33 (no frame),
+   O25 (two), O17 (five), O06 (ten), O34 (sixty) and O10.
+2. For the other orbits the driver repeats the inputs that the agent has shown, with the agent's own scripts. Every start and every commit
+   stays an input of its own. When anything differs from what was shown, it stops and the agent takes over.
+3. The run ends with the whole puzzle exactly solved, checked on all 259,800 stickers.
+4. The total time is a person's time for every input, for reading every preview once, for the plan and for writing and correcting the
+   scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person".
+
+**Pass (owner, 24 December 2026).** All three, on one played solve:
+
+| Measure | Threshold |
+| --- | --- |
+| Factors that the solver's own scripts prepared, of all | at least 95% |
+| Commits for the whole solve | at most 900 (about 100 factors each) |
+| Total time of a person, thinking and scripting included | at most 100 hours |
+
+The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a milder one (90%, 4,500 commits, 300 hours).
+
+- For comparison: factor by factor, the owner's upper bound of 3,000 hours leaves 122 seconds for each of 88,352 factors.
+- How the 100 hours are made up, as a calculation and not a measurement: 900 commits at 90 seconds are 22.5 hours; plan, scripts and the ends
+  of 35 orbits at one hour each on average are 35 hours; the rest is reserve for waits, wrong turns and reading.
+- The twists are reported against the reference and do not decide.
+
+**Needed first.** A test on the real host that one script can prepare a preview with 100 and with 500 factors inside the step, memory and
+recipe limits, with its time; and that a session with a whole solve can be saved, resumed and exported. The legacy log form ends at 2,000,000
+twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists. Until that test, the thresholds
+are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes a threshold.
+
+## 3. EJ: the jumbling puzzle
+
+**Question.** With the present research framework, how far can a person observe a fully scrambled state in the program, put the object of study
+into mathematics with 600 Cell Script and views drawn from it, and reach a result that holds beyond the one state?
+
+**Start states (draft)**, all exact and replayable:
+
+| State | Made by | What it holds |
+| --- | --- | --- |
+| Height 4 | seed 7301, 500 random twists | 122,499 pieces off, 755 of them at height 4, none higher |
+| Height 6 | seed 7303, 500 random twists | 120,259 pieces off, 189 at height 4 and 87 at height 6 |
+| Height 8 | a constructed word of 727 twists that takes seven pieces to height 8, then random twists that keep them there | not built yet |
+
+- The first two rows are records of the [scramble census](../../../research/jumbling/restoration/11-scramble-census/README.md). After about 200
+  random twists the number of pieces off hardly grows, so both are fully scrambled. No recorded random scramble of up to 3,000 twists passed
+  height 6, so height 8 needs a constructed start (`SENIOR-REVIEW.md` of the general method, T15-01).
+- For every height the checker holds at least three more states that the agent never sees.
+
+**What must be used.**
+
+- The program's own observation first: height and domain layers, cap map, cut slice, raw view, both charts, filters, and direct twists tried
+  on a copy.
+- 600 Cell Script for the mathematics: poses, trees, heights, domains, words, exact numbers and linear algebra from the library, and the
+  solver's own functions.
+- The canvas, heavily, for views that the solver defines: what is drawn, where, and which exact quantity gives position, colour and size. Each
+  such view is saved with the question it was made for and the statement it led to or refuted.
+
+**Pass (draft).** At least one result at a named height that
+
+1. is stated exactly, with its conditions and the class of states that it speaks about;
+2. says something about more than the state at hand: a rule, an invariant, a bound, a procedure with a guarantee, or a counterexample that
+   ends a plausible rule. For instance, the record has no rule that always takes height 4 to height 2;
+3. was written down before the checker's hidden states were opened, and holds on all of them where its conditions are met, at least three;
+4. has a proof, or an exact check with its coverage; "found nothing" is never reported as "there is none";
+5. came out of the program: the chain from view to conjecture to check can be repeated in the window;
+6. is judged by two models that did not find it, each on its own first. A computation settles a difference.
+
+A result that is already in the repository's research record is reported as found again and passes only with something added to it. The unit
+also reports how far the program carried the work: which step the program did, which the person did, and which was not possible.
+
+This is research inside the solver runs only. The owner stopped the research line itself on 20 October 2026, and it stays stopped.
+
+## 4. What this changes in K2
+
+- **Views drawn by scripts become a requirement.** Package C4 as designed lets a script show one whole number in a panel. EJ needs points,
+  lines, labels, colour by an exact quantity, and a link from a mark to its piece or cap. This is a new package, **V1**, designed next and
+  built before run 1. It adds to C4 and does not replace it.
+- **The driver gets long units**: a planning phase, many hours, a pause and a continuation, and the repeating of shown inputs. Its present
+  limits of 15 to 60 minutes fit M1 to M11 only.
+- **Three small tests come before more is built on them**: how many factors one preview can hold, a script that draws points and lines on
+  the canvas, and the driver on the real window for one short task.
+- **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
+- **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes.
+- The checker needs the hidden states, the height 8 start and the time model.

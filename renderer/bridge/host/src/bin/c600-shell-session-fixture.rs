@@ -213,7 +213,8 @@ fn run(args: &Args) -> Result<(), String> {
         println!("reopen_ms: {elapsed}");
     }
     if let Some(program) = &args.runtime {
-        let mut runtime = c600_shell_host::start_runtime(program)?;
+        let gate = c600_shell_host::overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let mut runtime = c600_shell_host::start_runtime(program, &gate)?;
         println!("runtime: started (process {})", runtime.child_id().map_or("unknown".to_owned(), |id| id.to_string()));
         runtime.stop();
     }

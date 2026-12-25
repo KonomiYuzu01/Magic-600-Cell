@@ -104,8 +104,8 @@ about 10,000 lines with tests. Each part starts as soon as the wiring it stands 
 | C4 | The solver's own view in a panel slot, with the second batch of script customisation | P6 | about 1,000 |
 | C5 | ADR-D01.4 held against overlays, the overlay's digest in run records, the tests and one product-window script | C1 to C4 | about 2,500 |
 
-C1 and C2 touch the layout and keymap code that P4 and P5 use, so P1 also fixes who writes those files. If the round runs late, C4 and
-then C3 are the first parts proposed for after 1.0, as that decision says.
+C1 and C2 touch the layout and keymap code that P4 and P5 use, so P1 also fixes who writes those files. No part
+moves behind 1.0 to meet a date ([24 December](../../wiki/decisions/owner-decisions-2026-12-24-no-deadline.md)), so C3 and C4 stay in this round.
 
 ## Left out of this round
 

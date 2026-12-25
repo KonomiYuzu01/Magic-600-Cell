@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::Ordering;
 
 use c600_jumble::model::{CELL_SLOTS, POLES};
 use c600_jumble::q5::Q5;
 
-use crate::read::{Kind, MAX_NAME_BYTES};
+use crate::read::{header, Kind, MAX_NAME_BYTES};
 use crate::{fail, sorted, Names, NamesError, Object};
 
 /// The 0.4 naming edition (`work/experiments/magic600-04/mathematical_names.py`).
@@ -62,6 +63,17 @@ impl std::error::Error for OldAddressRefusal {}
 pub(crate) struct OldAddresses {
     cell_addresses: HashMap<String, usize>,
     address_regions: HashMap<(String, String), usize>,
+}
+
+impl OldAddresses {
+    /// An estimate of the heap bytes that the tables own, from the capacities of the maps and of their keys.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let cell_buckets = self.cell_addresses.capacity() * (std::mem::size_of::<(String, usize)>() + 1);
+        let cell_strings: usize = self.cell_addresses.keys().map(String::capacity).sum();
+        let region_buckets = self.address_regions.capacity() * (std::mem::size_of::<((String, String), usize)>() + 1);
+        let region_strings: usize = self.address_regions.keys().map(|(a, b)| a.capacity() + b.capacity()).sum();
+        cell_buckets + cell_strings + region_buckets + region_strings
+    }
 }
 
 /// 0.4 pole coordinate spelling (`φ−1`, `−(φ−1)`, `−(φ+2)`, etc., matching `mathematical_names.py`).
@@ -317,22 +329,22 @@ impl Names {
         if text.is_empty() {
             return Err(OldAddressRefusal::Empty);
         }
+        // The header first: another edition writes its payload by its own rules.
+        let kind = match header(text) {
+            Some((None, _)) => return Err(OldAddressRefusal::AddressKind),
+            Some((_, edition)) if edition != OLD_EDITION && !edition.chars().any(char::is_control) => {
+                return Err(OldAddressRefusal::OtherEdition(edition.to_owned()));
+            }
+            named => named.and_then(|(kind, _)| kind),
+        };
         if text.chars().any(char::is_control) {
             return Err(OldAddressRefusal::ControlChar);
         }
         let fields: Vec<&str> = text.split('|').collect();
-        let &[kind, edition, model, payload] = fields.as_slice() else {
+        let &[_, _, model, payload] = fields.as_slice() else {
             return Err(OldAddressRefusal::AddressParts);
         };
-        let kind = match kind {
-            "Magic600.Piece" => Kind::Piece,
-            "Magic600.Position" => Kind::Position,
-            "Magic600.Slot" => Kind::Slot,
-            _ => return Err(OldAddressRefusal::AddressKind),
-        };
-        if edition != OLD_EDITION {
-            return Err(OldAddressRefusal::OtherEdition(edition.to_owned()));
-        }
+        let kind = kind.ok_or(OldAddressRefusal::AddressKind)?;
         if model != self.model_id() {
             return Err(OldAddressRefusal::OtherModel);
         }
@@ -342,7 +354,10 @@ impl Names {
         };
         let tables = self
             .old_addresses
-            .get_or_init(|| OldAddresses::build(self))
+            .get_or_init(|| {
+                self.old_builds.fetch_add(1, Ordering::Relaxed);
+                OldAddresses::build(self)
+            })
             .as_ref()
             .map_err(|e| OldAddressRefusal::Table(e.clone()))?;
         let &cell = tables.cell_addresses.get(pole).ok_or(OldAddressRefusal::UnknownPole)?;

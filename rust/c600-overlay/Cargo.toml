@@ -1,0 +1,13 @@
+[package]
+name = "c600-overlay"
+description = "The solver's customisation overlay (K2, C1): its one versioned file, what it lays over the product, its writes behind a preview, and the digest check of the kernel zone's files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The one key map that the router and the shell share (`c600_command::keys`), which an overlay's keys are checked with.
+c600-command = { path = "../c600-command" }
+c600-digest = { path = "../c600-digest" }
+c600-kernel = { path = "../c600-kernel" }
+c600-platform = { path = "../c600-platform" }
