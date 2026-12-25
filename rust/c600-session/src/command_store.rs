@@ -81,6 +81,7 @@ pub struct JournalStore(Arc<Mutex<Inner>>, Option<SessionDisk>);
 
 pub(crate) struct Inner {
     journal: journal::Store,
+    source: Option<crate::disk::BackupFiles>,
     held: Held,
     /// An append whose fate was unknown: the journal is read again before anything relies on what it holds.
     unsettled: bool,
@@ -92,6 +93,7 @@ pub(crate) struct Inner {
 /// What the journal holds, in order.
 #[derive(Default)]
 struct Held {
+    prefix: Prefix,
     genesis: Option<Genesis>,
     epochs: Vec<u64>,
     transactions: Vec<Transaction>,
@@ -103,7 +105,24 @@ struct Held {
     kept: Recorded,
 }
 
-enum Record {
+/// A fixed-size commitment to the sequence of whole frames. The backup reader can release
+/// the store mutex before doing any I/O, even when given a separately opened file handle.
+#[derive(Default, Clone)]
+pub(crate) struct Prefix {
+    pub end: u64,
+    pub digests: c600_digest::Sha256,
+    pub notes_revision: u64,
+    pub pending_note: Option<u64>,
+}
+
+impl Prefix {
+    pub(crate) fn include(&mut self, payload: &[u8]) {
+        self.end += (payload.len() + crate::journal::FRAMING) as u64;
+        self.digests.update(&c600_digest::sha256(payload));
+    }
+}
+
+pub(crate) enum Record {
     Session {
         session: String,
         identity: c600_kernel::IdentityBlock,
@@ -185,12 +204,12 @@ fn charged(bytes: &[u8]) -> Result<(), Error> {
 
 /// Whether a cited name can be an object's: 64 lowercase hexadecimal digits, so it never names a file outside
 /// `objects/`.
-fn object_name(name: &str) -> bool {
+pub(crate) fn object_name(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The record values a transaction's journal form carries: `record`'s `value` and each of `records`'.
-fn record_values(transaction: &mut Value) -> Vec<&mut Value> {
+pub(crate) fn record_values(transaction: &mut Value) -> Vec<&mut Value> {
     let Value::Object(fields) = transaction else { return Vec::new() };
     let mut values = Vec::new();
     for (field, value) in fields.iter_mut() {
@@ -277,7 +296,7 @@ fn session_record(genesis: &Genesis) -> Value {
 }
 
 /// Reads one record strictly: canonical bytes, a known record name, every field and no other.
-fn read_record(payload: &[u8]) -> Option<Record> {
+pub(crate) fn read_record(payload: &[u8]) -> Option<Record> {
     let value = json::parse(payload).ok()?;
     (value.canonical().as_bytes() == payload).then_some(())?;
     let fields = value.as_object()?.len();
@@ -325,6 +344,7 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
     let Some(Record::Session { session, identity, epoch, start, orbits, profile }) = read_record(&first) else {
         return Err(Error::new(code::UNKNOWN_SESSION, "the disk holds no command-layer session"));
     };
+    held.prefix.include(&first);
     let bytes = store.get_object(&start).map_err(io)?;
     let labels = bytes.filter(|bytes| sha256_hex(bytes) == start).and_then(|bytes| object_labels(&bytes));
     let Some(labels) = labels else {
@@ -332,6 +352,7 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
     };
     held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
     for (index, payload) in records.enumerate() {
+        held.prefix.include(&payload);
         let read = match read_record(&payload) {
             Some(Record::Epoch(epoch)) => {
                 held.epochs.push(epoch);
@@ -391,13 +412,14 @@ impl JournalStore {
     /// the torn remnant of a first record whose append did not finish is cut off (as M6's `Session::create`). A disk
     /// whose session lock another opener holds is refused first, with `KN4:busy.session_locked` (draft, KN4.1).
     pub fn create(disk: Box<dyn Disk>) -> Result<JournalStore, Error> {
+        let source = disk.backup_files();
         let mut opened = journal::Store::read_journal(disk).map_err(open_io)?;
         if !opened.records.is_empty() || opened.damaged.is_some() {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "the disk already holds a journal"));
         }
         opened.settle().map_err(io)?;
         let (held, synced, notes) = (Held::default(), BTreeSet::new(), notes::End::Whole);
-        let inner = Inner { journal: opened.store, held, unsettled: false, synced, notes };
+        let inner = Inner { journal: opened.store, source, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -409,7 +431,7 @@ impl JournalStore {
         let disk = SessionDisk::lock_disk(fresh.disk())?;
         let journal = journal::Store::fresh(Box::new(disk));
         let (held, synced, notes) = (Held::default(), BTreeSet::new(), notes::End::Held(Vec::new()));
-        let inner = Inner { journal, held, unsettled: false, synced, notes };
+        let inner = Inner { journal, source: None, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -418,11 +440,12 @@ impl JournalStore {
     /// its history is refused with `KN4:input.unknown_session`. A session whose lock another opener holds is refused
     /// with `KN4:busy.session_locked` (draft) before its journal is read (KN4.1).
     pub fn open(disk: Box<dyn Disk>) -> Result<JournalStore, Error> {
+        let source = disk.backup_files();
         let opened = journal::Store::open(disk).map_err(open_io)?;
         let mut store = opened.store;
         let held = load(&mut store, opened.records, opened.damaged)?;
         let (synced, notes) = (BTreeSet::new(), notes::End::Open);
-        let inner = Inner { journal: store, held, unsettled: false, synced, notes };
+        let inner = Inner { journal: store, source, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -501,7 +524,9 @@ impl Inner {
             return;
         }
         let Ok((records, damaged)) = self.journal.reread() else { return };
-        if let Ok(held) = load(&mut self.journal, records, damaged) {
+        if let Ok(mut held) = load(&mut self.journal, records, damaged) {
+            held.prefix.notes_revision = self.held.prefix.notes_revision;
+            held.prefix.pending_note = self.held.prefix.pending_note.filter(|&n| n == held.transactions.len() as u64);
             self.held = held;
             self.unsettled = false;
         }
@@ -514,6 +539,9 @@ impl Inner {
             Err(error) => return Fate::RolledBack(error),
         };
         let fate = self.append(&record, &objects);
+        if matches!(fate, Fate::Durable | Fate::Unknown) {
+            self.held.prefix.pending_note = Some(action.order);
+        }
         if fate == Fate::Durable {
             self.held.transactions.push(action.clone());
             self.held.digests.push(sha256_hex(record.canonical().as_bytes()));
@@ -553,7 +581,10 @@ impl Inner {
             self.synced.insert(name.clone());
         }
         match self.journal.append(&bytes) {
-            Ok(()) => Fate::Durable,
+            Ok(()) => {
+                self.held.prefix.include(&bytes);
+                Fate::Durable
+            }
             Err(Written::RolledBack) => Fate::RolledBack(Error::new(code::DISK_FULL, "the record was not written")),
             Err(Written::Unknown) => {
                 self.unsettled = true;
@@ -654,7 +685,12 @@ impl Store for JournalStore {
     }
 
     fn note(&mut self, note: &Note) -> bool {
-        self.inner().note(note)
+        let mut inner = self.inner();
+        inner.held.prefix.notes_revision += 1;
+        if inner.held.prefix.pending_note == Some(note.order) {
+            inner.held.prefix.pending_note = None;
+        }
+        inner.note(note)
     }
 
     fn notes(&mut self) -> BTreeMap<u64, Note> {
@@ -674,6 +710,31 @@ impl Store for JournalStore {
 pub struct HistoryReader(Arc<Mutex<Inner>>);
 
 impl HistoryReader {
+    pub(crate) fn source(&self) -> Result<crate::disk::BackupFiles, Error> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .source
+            .clone()
+            .ok_or_else(|| Error::new(code::PERSISTENCE_FORMAT, "disk has no backup reader"))
+    }
+
+    /// Never settle an uncertain append here. That can entail re-reading the entire journal
+    /// under the lock. A caller can retry once the normal outcome lookup has settled it.
+    pub(crate) fn prefix(&self) -> Result<Prefix, Error> {
+        let inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.unsettled {
+            return Err(Error::new(c600_command::code::COMMIT_FATE, "unsettled journal append"));
+        }
+        if let Some(error) = &inner.held.damaged {
+            return Err(error.clone());
+        }
+        if inner.held.genesis.is_none() || matches!(inner.notes, notes::End::Held(_)) {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, "session creation is not finished"));
+        }
+        Ok(inner.held.prefix.clone())
+    }
+
     /// The genesis, the epochs and every durable transaction in order, as a reopen reads them.
     pub fn history(&self) -> Result<History, Error> {
         history(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
@@ -856,6 +917,9 @@ pub fn fail_journal_sync(append: usize, rollback: bool) {
 }
 
 impl Disk for SessionDisk {
+    fn backup_files(&self) -> Option<crate::disk::BackupFiles> {
+        self.disk().backup_files()
+    }
     fn lock(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -957,6 +1021,9 @@ impl PendingOpen {
 }
 
 impl Disk for PendingOpen {
+    fn backup_files(&self) -> Option<crate::disk::BackupFiles> {
+        self.disk.backup_files()
+    }
     fn lock(&mut self) -> io::Result<()> {
         Ok(())
     }

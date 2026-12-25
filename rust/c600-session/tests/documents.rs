@@ -438,6 +438,31 @@ fn a_file_is_created_only_under_a_name_that_nothing_has() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A folder that the solver opens is judged by where it is: beside a person's own folder called "Journal" and behind a
+/// link that leads to a person's folder it opens, behind one that leads to a session it does not.
+#[test]
+fn a_persons_own_folder_opens_wherever_it_lies() {
+    let root = empty("own-folders");
+    let [session, diary] = ["one", "diary"].map(|name| root.join(name));
+    std::fs::create_dir(&session).unwrap();
+    std::fs::write(session.join("journal"), b"j").unwrap();
+    for own in ["journal", "scripts"] {
+        std::fs::create_dir_all(diary.join(own)).unwrap();
+    }
+    let folders = Folders::new(&session).unwrap();
+    assert_eq!(folders.grant(&diary.join("scripts")).unwrap(), "scripts");
+    let (own, held) = (root.join("own-link"), root.join("held-link"));
+    common::link_folder(&own, &diary);
+    common::link_folder(&held, &session);
+    assert_eq!(folders.grant(&own).unwrap(), "diary");
+    assert_eq!(refusal(folders.grant(&held)), c600_command::code::ARGUMENT_FORM);
+    drop(folders);
+    for link in [own, held] {
+        std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link)).unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// K2 P3, granted folders: a document lies in a folder the solver opened, under one name; no name leaves the folder; and
 /// neither this session's folder nor another's is reached, by a folder or through one.
 #[test]

@@ -17,11 +17,17 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "mem-disk")]
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::place::{self, Input};
 use crate::store::JOURNAL;
 
 /// The operations a store needs. Every call but [`Disk::read`], [`Disk::read_start`] and [`Disk::lock`] is a write and
 /// counts toward the write index of a `MemDisk`.
 pub trait Disk: Send {
+    /// A cheap read handle for a settled prefix. Cloning it neither takes another
+    /// session lock nor reads any bytes. Unsupported disks fail closed.
+    fn backup_files(&self) -> Option<BackupFiles> {
+        None
+    }
     /// The whole file, or `None` if it does not exist.
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>>;
     /// The first `limit` bytes of the file, or all of a shorter one, or `None` if it does not exist. This default reads
@@ -167,6 +173,9 @@ impl FsDisk {
 }
 
 impl Disk for FsDisk {
+    fn backup_files(&self) -> Option<BackupFiles> {
+        Some(BackupFiles(Backing::Folder(self.root.clone(), self.single)))
+    }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         match fs::read(self.path(name)) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -477,6 +486,9 @@ fn injected() -> io::Error {
 
 #[cfg(feature = "mem-disk")]
 impl Disk for MemDisk {
+    fn backup_files(&self) -> Option<BackupFiles> {
+        Some(BackupFiles(Backing::Memory(self.clone())))
+    }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         let mut s = self.state();
         s.reads += 1;
@@ -569,5 +581,95 @@ impl Disk for MemDisk {
         drop(s);
         self.ticket = Some(ticket);
         Ok(())
+    }
+}
+
+#[cfg(feature = "mem-disk")]
+impl Input for MemoryInput {}
+
+/// Read-only capability issued by the locked store. No archive-supplied path crosses it.
+#[derive(Clone)]
+pub struct BackupFiles(Backing);
+#[derive(Clone)]
+enum Backing {
+    Folder(PathBuf, place::Single),
+    #[cfg(feature = "mem-disk")]
+    Memory(MemDisk),
+}
+impl BackupFiles {
+    pub(crate) fn root(&self) -> Option<&Path> {
+        match &self.0 {
+            Backing::Folder(root, _) => Some(root),
+            #[cfg(feature = "mem-disk")]
+            Backing::Memory(_) => None,
+        }
+    }
+    pub(crate) fn open(&self, name: &str, guard: place::Single) -> io::Result<Box<dyn Input>> {
+        match &self.0 {
+            Backing::Folder(root, single) => {
+                let path = name.split('/').fold(root.clone(), |p, s| p.join(s));
+                let f = place::open(&path, *single)?;
+                guard(&f)?;
+                Ok(Box::new(f))
+            }
+            #[cfg(feature = "mem-disk")]
+            Backing::Memory(mem) => {
+                let len =
+                    mem.state().files.get(name).and_then(|f| f.current.as_ref()).ok_or(io::ErrorKind::NotFound)?.len()
+                        as u64;
+                Ok(Box::new(MemoryInput { mem: mem.clone(), name: name.into(), pos: 0, len }))
+            }
+        }
+    }
+    pub(crate) fn names(&self, sub: &str) -> io::Result<Vec<String>> {
+        match &self.0 {
+            Backing::Folder(root, _) => fs::read_dir(root.join(sub))?
+                .map(|entry| {
+                    entry?.file_name().into_string().map_err(|_| io::Error::other("unnamed non-Unicode session entry"))
+                })
+                .collect(),
+            #[cfg(feature = "mem-disk")]
+            Backing::Memory(mem) => {
+                let prefix = if sub.is_empty() { String::new() } else { format!("{sub}/") };
+                let names = mem
+                    .state()
+                    .files
+                    .keys()
+                    .filter_map(|n| n.strip_prefix(&prefix)?.split('/').next().map(str::to_owned))
+                    .collect::<std::collections::BTreeSet<_>>();
+                Ok(names.into_iter().collect())
+            }
+        }
+    }
+}
+
+#[cfg(feature = "mem-disk")]
+struct MemoryInput {
+    mem: MemDisk,
+    name: String,
+    pos: u64,
+    len: u64,
+}
+#[cfg(feature = "mem-disk")]
+impl Read for MemoryInput {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut state = self.mem.state();
+        state.reads += 1;
+        let bytes = state.files.get(&self.name).and_then(|f| f.current.as_ref()).ok_or(io::ErrorKind::NotFound)?;
+        let n = bytes.get(self.pos as usize..).unwrap_or_default().read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+#[cfg(feature = "mem-disk")]
+impl io::Seek for MemoryInput {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            io::SeekFrom::Start(pos) => Some(pos),
+            io::SeekFrom::Current(by) => self.pos.checked_add_signed(by),
+            io::SeekFrom::End(by) => self.len.checked_add_signed(by),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
     }
 }
