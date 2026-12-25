@@ -210,6 +210,11 @@ impl<S: Store> CommandLayer<S> {
         row: &Row,
     ) -> Result<(Option<u64>, Status), Error> {
         self.lifecycle_gate(row)?;
+        // The host reads the puzzle of a new solve, makes the solve with it, and hands the row on without it. A layer
+        // holds one puzzle already, so a caller that names one here is told, and gets no other puzzle in silence.
+        if row.id == "session.new" && invocation.args.get("puzzle").is_some() {
+            return refused(code::ARGUMENT_FORM, "the host makes a new solve with its puzzle");
+        }
         let text = |key| invocation.args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
         let Some(session) = text("session") else {
             return refused(code::ARGUMENT_FORM, "a session reference is required");
