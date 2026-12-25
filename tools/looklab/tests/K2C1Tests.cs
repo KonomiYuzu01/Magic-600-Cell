@@ -29,7 +29,9 @@ internal static partial class Program
         ("K2C2CommitByCodeNeverBySentence", K2C2CommitByCodeNeverBySentence),
         ("K2C2PublishedIsNotAllInUse", K2C2PublishedIsNotAllInUse),
         ("K2C2LayoutIsConfirmedOnceItIsShown", K2C2LayoutIsConfirmedOnceItIsShown),
+        ("K2C2ConfirmationIsAChangeOfTheState", K2C2ConfirmationIsAChangeOfTheState),
         ("K2C2FaultsAreSaidAndNothingIsTakenSilently", K2C2FaultsAreSaidAndNothingIsTakenSilently),
+        ("K2C2WordsOfTheRealHost", K2C2WordsOfTheRealHost),
         ("K2C2OnePreviewAtATime", K2C2OnePreviewAtATime),
         ("K2C2UndoRedoAndRollReachTheSession", K2C2UndoRedoAndRollReachTheSession),
         ("K2C2UndoAfterARestart", K2C2UndoAfterARestart),
@@ -40,11 +42,18 @@ internal static partial class Program
         ("K2C2LayoutsTakenOver", K2C2LayoutsTakenOver),
         ("K2C2LookKeepsTheSolversOwn", K2C2LookKeepsTheSolversOwn),
         ("K2C2OwnChangesAreOneList", K2C2OwnChangesAreOneList),
+        ("K2C2NotKeptIsWhole", K2C2NotKeptIsWhole),
         ("K2C2ByHandIsWrittenOnlyOnKeep", K2C2ByHandIsWrittenOnlyOnKeep),
         ("K2C2UndoTakesBackWhatWasWritten", K2C2UndoTakesBackWhatWasWritten),
+        ("K2C2UndoLeavesWhatNoStepMade", K2C2UndoLeavesWhatNoStepMade),
         ("K2C2KeptUnderAScriptsChange", K2C2KeptUnderAScriptsChange),
+        ("K2C2KeptWhenTheSecondWriteFails", K2C2KeptWhenTheSecondWriteFails),
+        ("K2C2KeptWhileTheUndoRuns", K2C2KeptWhileTheUndoRuns),
+        ("K2C2KeptWhenTheUndoIsRefused", K2C2KeptWhenTheUndoIsRefused),
+        ("K2C2InUseIsTheSessionsLastChange", K2C2InUseIsTheSessionsLastChange),
         ("K2C2PutBackIsOneStep", K2C2PutBackIsOneStep),
         ("K2C2KeepThatCannotBe", K2C2KeepThatCannotBe),
+        ("K2C2KeptFileMeetsTheRealParser", K2C2KeptFileMeetsTheRealParser),
         ("K2C2DraggedLayoutIsOneLine", K2C2DraggedLayoutIsOneLine),
         ("K2C1ShiftFromTheStart", K2C1ShiftFromTheStart),
     };
@@ -140,9 +149,10 @@ internal static partial class Program
         public readonly List<(string Place, string Reason)> NoEffect = new();
         public (string Code, bool Published, string Recorded)? CommitFails;
         public bool Safe;
-        public Action? KeyOnItsWay, BeforePreview, BeforeShown;
+        public Action? KeyOnItsWay, BeforePreview, BeforeShown, BeforeCommit;
         /// <summary>Another word in an answer of the state.</summary>
         public Action<JsonObject>? Tells;
+        public Action? AfterCommit;
         public SessionFeed? Feed;
         /// <summary>The layout of the session's last change that no window has confirmed. It is owed once the file has had the
         /// settings of that change.</summary>
@@ -152,6 +162,21 @@ internal static partial class Program
         private readonly List<string> receipts = new();
         private readonly SortedDictionary<string, JsonNode> keys = new(StringComparer.Ordinal);
         private WorkspaceSet? layouts;
+        // c600_overlay::lay: the kinds of the rows, and the keys that no entry of a file gets, each with the row that keeps it.
+        private readonly Dictionary<string, string> kinds = new(), keepers = new();
+        private static bool KeepsKeys(string row) => row is "command.find" or "settings.show";
+        private (string Code, string Message)? Refused(JsonObject bound)
+        {
+            string key = (string)bound["key"]!, row = (string)bound["command"]!;
+            return keepers.TryGetValue(key, out string? keeper) ? ("kept-key", key + " stays with " + keeper) : kinds.GetValueOrDefault(row) == "commit" ? ("commit-row", row + " commits, so it keeps its shipped keys")
+                : KeepsKeys(row) ? ("kept-row", row + " keeps its shipped keys") : null;
+        }
+        private JsonArray LeftOut(K2C1Custom of)
+        {
+            var left = JsonNode.Parse(Dropped)!.AsArray(); int at = 0;
+            foreach (var (key, row) in of.Keys) { if (Refused(K2C1Bound(key, row)) is { } why) left.Add(new JsonObject { ["place"] = "keymap[" + at + "]", ["code"] = why.Code, ["message"] = why.Message }); at++; }
+            return left;
+        }
         private int sequence;
         // What the file had before each step of the history; and the last step's start and goal.
         private readonly Dictionary<int, K2C1Custom> before = new();
@@ -168,7 +193,7 @@ internal static partial class Program
         public K2C1Host(K2C1Custom? earlier = null)
         {
             if (earlier != null) { Steps.Add(earlier); At = 1; before[1] = Steps[0]; }
-            (start, goal, File) = (Steps[0], Steps[At], Steps[At]);
+            (start, goal, File, found) = (Steps[0], Steps[At], Steps[At], earlier == null ? "none" : "used");
         }
 
         public string Answer() => answer;
@@ -184,7 +209,7 @@ internal static partial class Program
         }
 
         int IOverlayHost.Open(string folder, bool safeMode) { Calls.Add(safeMode ? "open safe" : "open"); (Folder, Safe) = (folder, Safe || safeMode); return Tell("open", () => Standing(null, false)); }
-        int IOverlayHost.State() { Calls.Add("state"); return Tell("state", () => Standing(Settle(), true)); }
+        int IOverlayHost.State() { Calls.Add("state"); return Tell("state", () => Standing(Settle()?.Message, true)); }
 
         // m6h_overlay_shown: exactly the two fields; a token that is not the delivery's confirms nothing.
         public int Shown(string confirmation)
@@ -192,7 +217,7 @@ internal static partial class Program
             Calls.Add("shown " + confirmation); BeforeShown?.Invoke(); BeforeShown = null;
             JsonObject? asked = null; try { asked = JsonNode.Parse(confirmation) as JsonObject; } catch (JsonException) { }
             if (asked is not { Count: 2 } || asked["layout"] is not JsonValue || asked["token"] is not JsonValue) return Fail("confirm the layout with both its layout id and the token delivered with it");
-            string? fault = Settle();
+            string? fault = Settle()?.Message;
             if ((string?)asked["layout"] == Owed && (string?)asked["token"] == token && token != null)
             {
                 if (Refuses.TryGetValue("shown", out string? why)) return Fail("cannot confirm this layout: " + why);
@@ -206,18 +231,27 @@ internal static partial class Program
             Calls.Add("lay"); Product = product;
             JsonNode shipped = JsonNode.Parse(product)!;
             layouts = K2C1Layouts((JsonArray)shipped["layouts"]!.DeepClone());
-            foreach (JsonNode? binding in shipped["keymap"]!.AsArray()) keys["keymap." + binding!["context"] + "." + binding["key"]] = binding;
+            foreach (var (row, kind) in shipped["commands"]!.AsObject()) kinds[row] = (string)kind!;
+            foreach (JsonNode? binding in shipped["keymap"]!.AsArray())
+            {
+                keys["keymap." + binding!["context"] + "." + binding["key"]] = binding; string row = (string)binding["command"]!;
+                if (KeepsKeys(row) || kinds.GetValueOrDefault(row) == "commit") keepers[(string)binding["key"]!] = row;
+            }
+            JsonNode seats = JsonNode.Parse(System.IO.File.ReadAllText(FileAt("data/design/keymap.json")))!["seats"]!;
+            foreach (JsonNode? seat in seats["held"]!.AsArray().Concat(seats["retained"]!.AsArray())) keepers.TryAdd((string)seat!["key"]!, "twist.apply");
             (held, unseen) = (null, "again");
             // An unreadable file is no answer: the product's own settings are laid, and the file's once it can be read.
             if (Unreadable != null) (readable, File) = (File, Steps[0]);
             string? word = Recorded().Word; return Tell("lay", () => Take(ref word)!);
         }
         private K2C1Custom? readable;
+        // What the host found: no file until one was written, and "set-aside" stands until then too.
+        private string found;
 
         int IOverlayHost.Preview(string request, out ulong id)
         {
             Calls.Add("preview"); (Request, id) = (request, 0); BeforePreview?.Invoke(); BeforePreview = null;
-            if (Settle() is { } fault) return Fail(fault);
+            if (Settle() is { } fault) return Fail(fault.Message);
             if (Unreadable != null) return Fail(Unreadable);
             JsonObject asked = JsonNode.Parse(request)!.AsObject(); K2C1Custom after; string how, layout = ""; bool shows;
             if (asked.ContainsKey("customisation")) return Fail(NoRun);
@@ -246,20 +280,22 @@ internal static partial class Program
                 (previews, held) = (next, (next, after, how, File.Text, layout));
                 JsonArray changes = Changes(File, after);
                 foreach (JsonNode? more in JsonNode.Parse(Extra)!.AsArray()) changes.Add(more!.DeepClone());
-                var json = new JsonObject { ["version"] = 1, ["id"] = next, ["digest"] = Digest(after), ["changes"] = changes, ["stored"] = JsonNode.Parse(Stored), ["look"] = Texts(after.Look), ["dropped"] = JsonNode.Parse(Dropped) };
+                var json = new JsonObject { ["version"] = 1, ["id"] = next, ["digest"] = Digest(after), ["changes"] = changes, ["stored"] = JsonNode.Parse(Stored), ["look"] = Texts(after.Look), ["dropped"] = LeftOut(after) };
                 return Showing(json, shows ? after.Shown : null);
             });
             if (code == OverlaySession.Ok) id = next;
             return code;
         }
 
-        int IOverlayHost.Commit(ulong id)
+        int IOverlayHost.Commit(ulong id) { int code = Commits(id); AfterCommit?.Invoke(); return code; }
+        private int Commits(ulong id)
         {
-            Calls.Add("commit " + id);
+            Calls.Add("commit " + id); BeforeCommit?.Invoke(); BeforeCommit = null;
             var shown = held is { } last && last.Id == id ? held : null; if (shown != null) held = null;
-            if (Settle() is { } fault) return Failed("not-written", false, "pending", fault);
-            if (Unreadable != null) return Failed("not-written", false, "no");
-            if (shown is not { } it || it.Base != File.Text) return Failed("stale", false, "no");
+            if (Settle() is { } fault) return Failed(fault.Code, false, fault.Recorded, fault.Message);
+            if (Unreadable != null) return Failed("not-written", false, "no", Unreadable);
+            if (shown is not { } it) return Failed("stale", false, "no");
+            if (it.Base != File.Text) return Failed("stale", false, it.Way == "retry" && Recorded().Word is "pending" or "incomplete" ? Recorded().Word! : "no");
             if (CommitFails is { Published: false } refusal)
             {
                 if (refusal.Code == "not-recorded") held = it;
@@ -274,6 +310,7 @@ internal static partial class Program
                 way = "change"; Receipt("work.layout.set", "step");
             }
             if (WriteFails != null && it.After.Text != File.Text) return it.Way == "file" ? Failed("not-written", false, "no", WriteFails) : Failed("not-written", false, "pending", "the step is in this session's history: " + WriteFails);
+            if (it.Way == "file" || it.After.Text != File.Text) found = "used";
             (File, unseen) = (it.After, it.Way == "file" ? unseen ?? "again" : "live");
             string? word = Recorded().Word;
             return CommitFails is { } late ? Failed(late.Code, true, late.Recorded) : Tell("commit", () => Take(ref word)!);
@@ -290,17 +327,17 @@ internal static partial class Program
         }
 
         // Every call that prepares or tells settles first: a step back or forth of this opening goes to the file once. What
-        // keeps it out of the file is told once, too.
-        private string? Settle()
+        // keeps it out of the file is told once, too, with the code and the word that a commit gives it.
+        private (string Code, string Recorded, string Message)? Settle()
         {
             if (readable is { } file && Unreadable == null) (File, readable, unseen) = (file, null, "again");
-            if (!follows || Safe || layouts == null) return null;
+            if (!follows || Safe || layouts == null || FateUnknown != null) return null;
             follows = false;
-            if (Unreadable != null) return Unreadable;
+            if (Unreadable != null) return ("not-written", "unknown", Unreadable);
             bool only = start.Text == goal.Text;
-            if (!only && Recorded().Word == "other") return "your customisations changed since this step";
-            if (!only && WriteFails != null && goal.Text != File.Text) return "the step is in this session's history: " + WriteFails;
-            if (!only) File = goal;
+            if (!only && Recorded().Word == "other") return ("stale", "other", "your customisations changed since this step");
+            if (!only && WriteFails != null && goal.Text != File.Text) return ("not-written", Recorded().Word!, "the step is in this session's history: " + WriteFails);
+            if (!only && goal.Text != File.Text) (File, found) = (goal, "used");
             unseen = "live";
             return null;
         }
@@ -309,6 +346,7 @@ internal static partial class Program
         private (string? Word, string? Reason) Recorded()
         {
             if (Steps.Count == 1) return (null, null);
+            if (Safe) return ("unknown", "safe mode does not read your customisations");
             if ((FateUnknown ?? Unreadable) is { } why) return ("unknown", why);
             if (File.Text == goal.Text) return NoEffect.Count == 0 ? ("in-use", null) : ("incomplete", string.Join("; ", NoEffect.Select(entry => entry.Reason)));
             return File.Text == start.Text ? ("pending", Fits ?? Starts) : ("other", null);
@@ -335,15 +373,16 @@ internal static partial class Program
 
         private JsonObject Standing(string? fault, bool taking)
         {
-            string? line = Safe ? null : Line; Line = null;
-            (string? word, string? reason) = Safe ? (null, null) : Recorded();
+            string? line = Safe ? null : Line; Line = null; if (line != null) found = "set-aside";
+            // The file is opened before the session: there is no change to tell of then.
+            (string? word, string? reason) = taking ? Recorded() : (null, null);
             JsonObject? pending = word != "pending" ? null
                 : Showing(new JsonObject { ["name"] = "studio", ["source"] = "customise", ["step"] = way, ["changes"] = Changes(File, goal), ["stored"] = new JsonArray() }, goal.Shown == start.Shown ? null : goal.Shown);
             JsonObject? applied = taking && !Safe ? Take(ref word) : null;
             if (word == "unconfirmed") reason = Unshown;
             var state = new JsonObject
             {
-                ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : line != null ? "set-aside" : "used", ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File),
+                ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : found, ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File),
                 ["digest"] = layouts == null ? null : Digest(File), ["kernel"] = new JsonObject { ["state"] = "unlisted", ["part"] = null }, ["recorded"] = word, ["reason"] = reason,
                 ["no_effect"] = new JsonArray(word == "incomplete" ? NoEffect.Select(entry => new JsonObject { ["place"] = entry.Place, ["reason"] = entry.Reason }).ToArray() : Array.Empty<JsonNode>()),
                 ["pending"] = pending, ["applied"] = applied, ["fault"] = fault,
@@ -362,8 +401,8 @@ internal static partial class Program
         {
             ["version"] = 1, ["digest"] = Digest(File),
             ["layouts"] = new JsonObject { ["format"] = "magic600-design-workspaces", ["version"] = 1, ["workspaces"] = new JsonArray(Layouts(File).ToArray()) },
-            ["keymap"] = new JsonObject { ["format"] = "magic600-design-keymap", ["version"] = 1, ["radials"] = new JsonObject(), ["bindings"] = new JsonArray(File.Keys.Select(key => K2C1Bound(key.Key, key.Value)).ToArray()) },
-            ["look"] = Texts(File.Look), ["dropped"] = JsonNode.Parse(Dropped),
+            ["keymap"] = new JsonObject { ["format"] = "magic600-design-keymap", ["version"] = 1, ["radials"] = new JsonObject(), ["bindings"] = new JsonArray(File.Keys.Select(key => K2C1Bound(key.Key, key.Value)).Where(bound => Refused(bound) == null).ToArray()) },
+            ["look"] = Texts(File.Look), ["dropped"] = LeftOut(File),
         };
 
         // c600_overlay::changes: every place in force that is another one after, the shipped keys among them.
@@ -376,7 +415,7 @@ internal static partial class Program
                 places["layouts.#order"] = new JsonArray(Layouts(of).Select(layout => layout["id"]!.DeepClone()).ToArray());
                 foreach (var (key, row) in of.Keys)
                 {
-                    JsonObject bound = K2C1Bound(key, row); string place = "keymap." + bound["context"] + "." + bound["key"];
+                    JsonObject bound = K2C1Bound(key, row); if (Refused(bound) != null) continue; string place = "keymap." + bound["context"] + "." + bound["key"];
                     if (row == "") places.Remove(place); else places[place] = places["router[0]." + place] = bound;
                 }
                 foreach (var (name, value) in of.Look) places["theme." + name] = value;
@@ -397,21 +436,35 @@ internal static partial class Program
         {
             Calls.Add(row); int by = row == OverlaySession.UndoRow ? -1 : 1;
             Equal(args, "{\"hint\":" + Hint(At + by) + "}", "a step of the session's history does not go with the session's hint");
-            Step(by);
+            if (StepFails != null) return (false, 0, StepFails);
+            if (StepRuns != 0) { running = by; return (true, StepRuns, null); }
+            if (StepEnds != "committed") Receipt(row, null, StepEnds); else Step(by);
             return (true, 0, null);
+        }
+        /// <summary>What becomes of a step that the window asks for: the call fails, the receipt has another outcome, or the step
+        /// runs on under this number until <see cref="Ends"/>.</summary>
+        public string? StepFails;
+        public string StepEnds = "committed";
+        public ulong StepRuns;
+        private int running;
+        public void Ends(string outcome)
+        {
+            ulong job = StepRuns; StepRuns = 0;
+            if (outcome == "committed") Step(running, job); else Receipt(running < 0 ? OverlaySession.UndoRow : OverlaySession.RedoRow, null, outcome, job);
+            Read();
         }
 
         /// <summary>One step back or forth of the session's layout history, whoever asked for it.</summary>
-        public void Step(int by)
+        public void Step(int by, ulong job = 0)
         {
             (start, goal) = by < 0 ? (Steps[At], before[At]) : (before[At + 1], Steps[At + 1]); At += by;
             (way, follows) = (by < 0 ? "undo" : "redo", true);
             Selects();
-            Receipt(by < 0 ? OverlaySession.UndoRow : OverlaySession.RedoRow, way);
+            Receipt(by < 0 ? OverlaySession.UndoRow : OverlaySession.RedoRow, way, job: job);
         }
 
         /// <summary>Another program writes the file.</summary>
-        public void Foreign(K2C1Custom file) => (File, unseen) = (file, "again");
+        public void Foreign(K2C1Custom file) => (File, found, unseen) = (file, "used", "again");
 
         /// <summary>The session is opened again, by this window or the next one: every delivery is made anew.</summary>
         public K2C1Host Reopened() { (token, repeat, unseen, follows, held) = (null, true, null, false, null); return this; }
@@ -425,12 +478,12 @@ internal static partial class Program
 
         private string Hint(int to) => to >= 0 && to < Steps.Count ? "{\"to\":" + to + "}" : "null";
         /// <summary>A receipt of the layout history as it stands; without a row, the session's opening.</summary>
-        public void Receipt(string? row, string? how)
+        public void Receipt(string? row, string? how, string outcome = "committed", ulong job = 0)
         {
             const string revision = "{\"session\":\"s\",\"mode\":\"full\",\"digest\":\"d\",\"epoch\":1}", none = "{\"cursor\":0,\"length\":0}";
             static string Text(string? text) => text == null ? "null" : "\"" + text + "\"";
-            receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":\"committed\",\"code\":null,\"message\":null,\"preview\":null,\"job\":null,\"before\":" + (row == null ? "null" : revision)
-                + ",\"after\":" + revision + ",\"display\":{\"state\":\"current\",\"engine_revision\":" + sequence + "},\"history\":{\"changed\":" + Text(row == null ? "none" : "workspace") + ",\"how\":" + Text(how) + ",\"steps\":1,\"mechanical\":{\"before\":null,\"after\":" + none + ",\"undo\":null,\"redo\":null},"
+            receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":" + Text(outcome) + ",\"code\":null,\"message\":null,\"preview\":null,\"job\":" + (job == 0 ? "null" : job) + ",\"before\":" + (row == null ? "null" : revision)
+                + ",\"after\":" + revision + ",\"display\":{\"state\":\"current\",\"engine_revision\":" + sequence + "},\"history\":{\"changed\":" + Text(row == null || outcome != "committed" ? "none" : "workspace") + ",\"how\":" + Text(how) + ",\"steps\":1,\"mechanical\":{\"before\":null,\"after\":" + none + ",\"undo\":null,\"redo\":null},"
                 + "\"workspace\":{\"before\":null,\"after\":{\"cursor\":" + At + ",\"length\":" + (Steps.Count - 1) + "},\"undo\":" + Hint(At - 1) + ",\"redo\":" + Hint(At + 1) + "}}}");
         }
     }
@@ -456,24 +509,28 @@ internal static partial class Program
         private readonly SessionGate gate;
         private Keymap keys;
 
-        public K2C1Window(K2C1Host host, bool safeMode = false, bool previews = true)
+        /// <summary><paramref name="keySteps"/>: a key set is a step of the layout history (KeySets.LayoutPart), as it is with
+        /// --d02 alone.</summary>
+        public K2C1Window(K2C1Host host, bool safeMode = false, bool previews = true, bool keySteps = true)
         {
             Host = host; Overlay = new OverlaySession(host);
             Overlay.Open("user", safeMode);
             (Layouts, keys, CommandRegistry registry, Look) = K2C1Product();
-            over = laidKeys => Magic600.Chrome.KeySets.Load(FileAt("data/design/keymaps"), registry, laidKeys);
+            // The shipped key set, and one whose keys the host gives away.
+            over = laidKeys => new KeySets(laidKeys, new[] { ("left-hand", File.ReadAllText(FileAt("data/design/keymaps/left-hand.json"))), ("own-keys", K2C1OwnKeys) }, registry);
             KeySets = over(keys).Presets;
             foreach (var (side, panel) in new[] { (DockSide.Left, "library"), (DockSide.Left, "scripts"), (DockSide.Right, "history"), (DockSide.Right, "inspector"), (DockSide.Bottom, "problems") }) Model.AddDockPanel(side, panel);
             if (Overlay.Lay(Layouts, keys, registry, Look) is { } laid) { (keys, Layouts, Layout) = (laid.Keys, laid.Layouts, laid.Show ?? Layout); Look.Restore(Overlay.Look); }
             sets = over(keys);
             Model.Apply(Layouts.Stored[Layout]);
             Previews = previews ? new LayoutPreviews(Model) { Rest = () => Layout + Look.Density } : null;
-            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", sets.Name, "" };
-            Action<IReadOnlyList<string>> put = parts => { Look.Restore(parts[0]); if (Layouts.Stored.ContainsKey(parts[1])) Pick(parts[1]); Model.Apply(parts[2]); if (parts[4] != sets.Name) UseKeySet(parts[4]); };
+            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), "" };
+            Action<IReadOnlyList<string>> put = parts => { Look.Restore(parts[0]); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); Model.Apply(parts[2]); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
             gate = new SessionGate(registry, Feed, host);
             Feed.Received += Overlay.Received;
+            Overlay.Changed += () => Told = (Overlay.State, Overlay.Own().Count);
             host.Receipt(null, null); host.Read();
             Overlay.Attach(this);
         }
@@ -495,8 +552,18 @@ internal static partial class Program
         private Magic600.Chrome.KeySets sets;
         private readonly Func<Keymap, KeySets> over;
         public void UseKeySet(string name) => keys = sets.Choose(name);
-        public void ResetLayout(string id) => Keeps!.Reset(id == Layout ? Model : null, id, Layouts.Stored[id]);
+        public void ResetLayout(string id) => Keeps!.Reset(id == Layout ? Model : null, id, OwnArrangement(id)!);
+        private string? OwnArrangement(string id) => Layouts.Stored.GetValueOrDefault(id) ?? Keeps!.Stored(id);
+        private string Framed(string own) => LayoutPreviews.CopyOf(Model) is var probe && probe.Apply(own) ? probe.Store() : own;
+        /// <summary>"Save as" (ChromeFrame.SaveWorkspace): the layout in use has a name of its own, and the one that it was keeps
+        /// its edits.</summary>
+        public void SaveAs(string name) { Equal(LayoutKeeps.NameReason(name, Layouts.Order.Concat(Layouts.Names.Values)), null); Layout = Keeps!.SaveAs(Model, Layout, Framed(OwnArrangement(Layout)!), name); Tracker.Record(); }
+        /// <summary>The tabs of the bar, as ChromeFrame shows them.</summary>
+        public string Tabs => string.Join(", ", Layouts.Order.Select(id => Layouts.Names[id]).Concat(Keeps!.Alone(Layouts).Select(id => Keeps.Name(id)! + "*")));
         public int Lists;
+        /// <summary>What the number, its tooltip and an open list go by (ShellAdapters.Overlay.Count), as of the last word that
+        /// something changed.</summary>
+        public (string? State, int Own) Told;
         public void ShowOwn() => Lists++;
         /// <summary>The frame's picture is on the screen, as it was last built.</summary>
         public void Frame() => Overlay.Drawn();
@@ -526,8 +593,8 @@ internal static partial class Program
         public void Pick(string layout)
         {
             if (layout == Layout) return;
-            if (Layouts.Stored.TryGetValue(Layout, out string? own)) Keeps!.Keep(Layout, Model.Store(), LayoutPreviews.CopyOf(Model) is var probe && probe.Apply(own) ? probe.Store() : own);
-            Layout = layout; Model.Apply(Keeps!.Working(layout) ?? Layouts.Stored[layout]);
+            if (OwnArrangement(Layout) is { } own) Keeps!.Keep(Layout, Model.Store(), Framed(own));
+            Layout = layout; Model.Apply(Keeps!.Working(layout) ?? OwnArrangement(layout)!);
         }
         public string? Row(string key) => keys.Resolve(key, new[] { "global" })?.Command;
         public string? LastCommit => Host.Calls.LastOrDefault(call => call.StartsWith("commit "));
@@ -557,6 +624,7 @@ internal static partial class Program
 
     // What the window is told of a run that customises: its number, and what it was. The host has the changes themselves.
     private static readonly string K2C1Run = "{\"run\":7,\"operations\":[{\"op\":\"density\",\"preset\":\"comfortable\",\"version\":1}],\"module\":\"customise\",\"entry\":\"studio\",\"author\":\"own\",\"closure\":\"" + new string('c', 64) + "\",\"source\":\"" + new string('5', 64) + "\",\"policy\":null}";
+    private const string K2C1OwnKeys = """{"format":"magic600-design-keymap","version":1,"radials":{},"bindings":[{"key":"F9","context":"global","command":"help.open"},{"key":"Ctrl+F9","context":"global","command":"theme.select","argument":"next","label":"Next theme"},{"key":"F7","context":"global-view","command":"display.frame.toggle"},{"key":"Shift+Slash","context":"global","command":""}]}""";
     private const string K2C1Stacked = """{"docks":{"left":"library","right":"history","bottom":null},"pair":{"arrangement":"stacked","ratio":0.6},"focus":false,"centre":{"tabs":["pair"],"active":0}}""";
     private const string K2C1Shipped = "solve | - | graphite | compact", K2C1InStudio = "reference | display.frame.toggle | paper | comfortable";
     private const string K2C1Undo = OverlaySession.UndoRow, K2C1Redo = OverlaySession.RedoRow, K2C1Roll = OverlaySession.RollRow;
@@ -857,6 +925,17 @@ internal static partial class Program
         host = new K2C1Host(K2C1Studio) { Owed = "gone" }.Reopened(); window = new K2C1Window(host); Equal(window.Said[0], ("Not in use: layout: there is no layout gone", true)); window.Frame(); Equal(window.Called("shown"), 0);
     }
 
+    private static void K2C2ConfirmationIsAChangeOfTheState()
+    {
+        var host = new K2C1Host(); var window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); Equal(window.Told, (OverlaySession.Unconfirmed, 4)); window.Frame(); Equal(window.Told, (OverlaySession.InUse, 4), "the number still says that the layout is not confirmed");
+        // The confirmation's answer has a step of the host's own key: what it put in force is told with it.
+        host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); host.BeforeShown = () => host.Step(-1); window.Frame(); Equal(window.Told, (window.State, 0), "what a confirmation takes over is not told");
+        // One that the host refuses, and a state that cannot be had: what the window says is what it tells.
+        host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); window.Told = default; host.Refuses["shown"] = "storage full"; window.Frame(); Equal(window.Told, (OverlaySession.Unconfirmed, 4), "a refused confirmation");
+        host.Refuses.Clear(); window.Overlay.SessionChanged(); window.Frame(); Equal(window.Told, (OverlaySession.InUse, 4)); host.Refuses["state"] = "the journal is busy"; window.Overlay.SessionChanged(); Equal((window.Told, window.State), ((OverlaySession.Unknown, 4), OverlaySession.Unknown), "a state that cannot be had");
+        host.Refuses.Clear(); window.Overlay.SessionChanged(); Equal(window.Told, (OverlaySession.InUse, 4));
+    }
+
     private static void K2C2FaultsAreSaidAndNothingIsTakenSilently()
     {
         const string full = "the step is in this session's history: the disk is full", waits = "The undo of studio is not in use yet: " + full + "; run Apply waiting change or Redo layout change";
@@ -877,6 +956,40 @@ internal static partial class Program
         // A step that the file has gone past: the host says why, and nothing moves.
         host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); host.Foreign(K2C1Dense); window.Overlay.SessionChanged(); string shows = window.Shows; window.Press(K2C1Undo);
         Equal(window.Said[^1], ("your customisations changed since this step", true)); Equal((window.Shows, window.State), (shows, OverlaySession.Other));
+    }
+
+    private static void K2C2WordsOfTheRealHost()
+    {
+        // The words of renderer/bridge/host/src/overlay.rs where a window meets them seldom, and what it makes of each.
+        static string Says(K2C1Host host, params string[] fields) { ((IOverlayHost)host).State(); JsonNode json = JsonNode.Parse(host.Answer())!; return string.Join(" | ", fields.Select(field => (string?)json[field] ?? "-")); }
+        // No file until one is written, and one that was set aside is that until then.
+        var host = new K2C1Host(); var window = new K2C1Window(host); Equal(Says(host, "file", "recorded"), "none | -"); Equal((window.State, window.Said.Count, window.Overlay.Own().Count), (null, 0, 0), "a start without a file");
+        window.Tune(a => a.SetDisplayScale(1.25)); Equal(window.Overlay.NotKept.Single().CanKeep, true); window.Keep(); Equal((Says(host, "file", "recorded"), window.Notice, window.Overlay.NotKept.Count), ("used | -", "Kept: Display scale", 0), "the first file");
+        host = new K2C1Host { Line = "a line" }; window = new K2C1Window(host); Equal(Says(host, "file", "line"), "set-aside | -"); window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); Equal((Says(host, "file"), window.Overlay.NotKept.Count), ("used", 0), "a file after the one that was set aside");
+        // Safe mode reads no file, so it cannot say how the session's change stands. The window has said what it is, and says no more.
+        host = new K2C1Host(K2C1Studio) { Safe = true }; window = new K2C1Window(host); Equal(Says(host, "file", "recorded", "reason"), "safe-mode | unknown | safe mode does not read your customisations"); window.Overlay.SessionChanged(); Equal((window.Said.Count, window.Notice, window.State, window.Shows), (1, OverlaySession.SafeModeLine, null, K2C1Shipped));
+        // A key steps back just before the commit, which has to settle that step first, and cannot: the change of the press is not made, and its fields say how the step stands.
+        const string changed = "your customisations changed since this step", denied = "overlay.json: access is denied", full = "the step is in this session's history: the disk is full";
+        foreach (var (breaks, code, recorded, message, state) in new (Action<K2C1Host>, string, string, string, string)[]
+        {
+            (h => h.Foreign(new K2C1Custom('o') { Keys = new() { ["F8"] = "help.open" } }), "stale", "other", changed, OverlaySession.Other),
+            (h => h.Unreadable = denied, "not-written", "unknown", denied, OverlaySession.Unknown), (h => h.WriteFails = "the disk is full", "not-written", "pending", full, OverlaySession.NotYet),
+        })
+            foreach (bool keeps in new[] { false, true })
+            {
+                string of = code + ", recorded " + recorded + (keeps ? ", keep" : ", apply"), answer = "";
+                host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); window.Frame(); window.Tune(a => a.SetDisplayScale(1.25));
+                if (!keeps) window.Script(K2C1Dense);
+                host.BeforeCommit = () => { breaks(host); host.Step(-1); }; host.AfterCommit = () => answer = host.Answer(); int commits = window.Called("commit"); window.Said.Clear();
+                if (keeps) window.Keep(); else window.Apply();
+                JsonNode told = JsonNode.Parse(answer)!; Equal(((string?)told["code"], (string?)told["recorded"], (bool?)told["published"], (string?)told["message"]), (code, recorded, false, message), of);
+                Check(window.Said.Any(said => said.Text.Contains(message) && said.Warns) && window.Warned && !window.Said.Any(said => said.Text.StartsWith("Kept") || LayoutPreviews.IsApplied(said.Text)), of + ": what is said: " + string.Join("; ", window.Said));
+                host.Read(); Equal((window.Called("commit") - commits, window.State, window.Previews!.Current == null, window.Look.DisplayScale), (1, state, true, 1.25), of);
+                Check(window.Overlay.NotKept.Any(change => change.Place == "theme.scale"), of + ": the solver's own change is not in the list: " + string.Join("; ", window.Own));
+                // What was in the way is gone: the solver's press works.
+                (host.Unreadable, host.WriteFails) = (null, null); window.Overlay.SessionChanged(); if (window.Overlay.Waiting != null) { window.Press(OverlaySession.RetryRow); window.Apply(); }
+                window.Keep(); Equal((window.Overlay.NotKept.Count, window.Look.DisplayScale, host.File.Look["scale"]), (0, 1.25, "1.25"), of + ": kept later: " + window.Notice);
+            }
     }
 
     private static void K2C2OnePreviewAtATime()
@@ -1016,8 +1129,8 @@ internal static partial class Program
         var window = new K2C1Window(new K2C1Host()); Sequence(window.Own, Array.Empty<string>(), "a window as the program ships it has own changes: " + string.Join("; ", window.Own));
         window.Press(OwnChanges.OpenRow); Equal((window.Notice, window.Lists), (OwnChanges.NoChange, 0));
         // By hand, in this window: a layout, a key set, the density, a knob, and what the file has no place for.
-        window.Arrange(.7); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => a.SetKnob("blackLevel", a.Family.Knobs["blackLevel"].Default)); window.UseKeySet("left-hand"); window.Tracker.Record(); window.Tune(a => a.HighContrast = true);
-        Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped | Not kept", "keys.left-hand | left-hand | default | Not kept", "theme.density | Comfortable | Compact | Not kept", "theme.contrast | on | off | Cannot be kept yet" }, "the list by hand: " + string.Join("; ", window.Own));
+        window.Arrange(.7); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => a.SetKnob("blackLevel", a.Family.Knobs["blackLevel"].Default)); window.UseKeySet("own-keys"); window.Tracker.Record(); window.Tune(a => a.HighContrast = true);
+        Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped | Not kept", "keys.own-keys | own-keys | default | Not kept", "theme.density | Comfortable | Compact | Not kept", "theme.contrast | on | off | Cannot be kept yet" }, "the list by hand: " + string.Join("; ", window.Own));
         Equal(OwnChanges.Tip(window.Overlay.Own(), window.State), "4 own changes, 3 not kept"); window.Press(OwnChanges.OpenRow); Equal(window.Lists, 1, "the list does not open");
         // Focus mode is no change of a layout; a change taken back by hand is none.
         window.Model.SetFocusMode(true); Check(window.Own.Contains("layouts.solve | panes rearranged | as shipped | Not kept"), "focus mode"); window.Model.SetFocusMode(false); window.Arrange(.5); window.Tune(a => { a.SetDensity("compact"); a.HighContrast = false; });
@@ -1035,6 +1148,42 @@ internal static partial class Program
         Equal(own[^1].Split(' ')[0], "tools.residuals", "the list's order");
     }
 
+    private static void K2C2NotKeptIsWhole()
+    {
+        // One of each: a layout of the program's, one that was saved under a name, a value of the look, and the three that the file has no place for.
+        const string rearranged = "layouts.solve | panes rearranged | as shipped | Not kept", saved = "layouts.my-blocks | new | none | Not kept";
+        var host = new K2C1Host(); var window = new K2C1Window(host); string shipped = window.Tabs; double ratio = window.Model.PairRatio;
+        window.Arrange(.7); window.SaveAs("My Blocks"); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => { a.HighContrast = true; a.ReducedMotion = true; a.Rewards = !a.Rewards; });
+        string[] Lines(IEnumerable<OwnChange> own) => own.Select(change => change.Place + (change.CanKeep ? "" : " | " + change.Note)).ToArray();
+        string[] without = { "theme.contrast | Cannot be kept yet", "theme.motion | Cannot be kept yet", "theme.rewards | Cannot be kept yet" };
+        Sequence(Lines(window.Overlay.NotKept), new[] { "layouts.my-blocks", "layouts.solve", "theme.density" }.Concat(without), "what closing lets go: " + string.Join("; ", window.Own));
+        Check(window.Own.Contains(rearranged) && window.Own.Contains(saved), "the two layouts: " + string.Join("; ", window.Own));
+        // Kept, it is a layout of the file: one tab, nothing moves, no step, and what cannot be kept is still said.
+        (string arranged, int steps) = (window.Model.Store(), window.Steps.Length); window.Keep(); Equal(window.Said[^1], ("Kept: 3 changes", false));
+        Sequence(Lines(window.Overlay.NotKept), without, "after keep: " + string.Join("; ", window.Own)); Check(window.Overlay.NotKept.All(change => !change.CanKeep), "one of them can be kept");
+        Sequence(host.File.Layouts.Select(own => own.Key + " " + own.Value.Name).OrderBy(id => id, StringComparer.Ordinal), new[] { "my-blocks My Blocks", "solve " + window.Layouts.Names["solve"] }, "the file's layouts");
+        Equal((window.Layout, window.Tabs, window.Model.Store(), window.Steps.Length), ("my-blocks", shipped + ", My Blocks", arranged, steps), "the layout after keep"); window.Tracker.Record(); Equal(window.Steps.Length, steps, "keep is a step");
+        // "Save as" is a step, the layout itself is none: its undo leaves the layout that was saved, in the file too.
+        string kept = host.File.Text; window.Press(K2C1Undo); window.Press(K2C1Undo); window.Press(K2C1Undo); Equal(window.Layout, "solve"); Check(host.File.Layouts.ContainsKey("my-blocks") && window.Tabs == shipped + ", My Blocks", "the undo of save as: " + window.Tabs);
+        window.Press(K2C1Redo); window.Press(K2C1Redo); window.Press(K2C1Redo); Equal((window.Layout, host.File.Text), ("my-blocks", kept), "its redo");
+        // Rearranged and kept again: the undo gives back the arrangement that was kept before.
+        window.Arrange(.3); Sequence(window.Own.Where(own => own.EndsWith("Not kept")), new[] { saved }, "rearranged: " + string.Join("; ", window.Own)); window.Keep(); Check(host.File.Text != kept, "it is not kept again"); window.Press(K2C1Undo); Equal((window.Model.PairRatio, host.File.Text), (.7, kept), "the undo of the second keep"); window.Press(K2C1Redo); window.Press(K2C1Undo);
+        // Put back: the layout is gone, in the file too, and one undo brings back both.
+        window.Back("layouts.my-blocks"); Equal((window.Layout, window.Tabs, host.File.Layouts.Count), ("solve", shipped, 1), "put back: " + window.Notice); Check(window.Own.All(own => !own.StartsWith("layouts.my")), "the list after it: " + string.Join("; ", window.Own));
+        window.Press(K2C1Undo); Equal((window.Layout, window.Tabs, host.File.Text), ("my-blocks", shipped + ", My Blocks", kept), "the undo of put back"); window.Press(K2C1Redo); Equal((window.Tabs, host.File.Layouts.Count), (shipped, 1), "its redo");
+        Equal(new K2C1Window(host.Reopened()).Tabs, shipped); window.Press(K2C1Undo); Equal(new K2C1Window(host.Reopened()).Tabs, shipped + ", My Blocks", "the next start");
+
+        // Never kept: put back and its undo write nothing. Names that make the same id, or one that is there, stay apart.
+        host = new K2C1Host(new K2C1Custom('m') { Layouts = new() { ["mine"] = ("Mine", K2C1Stacked) } }); window = new K2C1Window(host); shipped = window.Tabs;
+        window.Arrange(.7); window.SaveAs("A b"); window.SaveAs("a-B"); window.Arrange(.35); window.SaveAs("\u7a4d\u6728"); window.SaveAs("Mine-"); window.Pick("solve"); window.Tracker.Record(); string[] own = window.Own;
+        Sequence(Lines(window.Overlay.NotKept), new[] { "layouts.a-b", "layouts.a-b-2", "layouts.layout", "layouts.mine-2", "layouts.solve" }, "the ids: " + string.Join("; ", own));
+        window.Pick("user:a-B"); window.Tracker.Record(); window.Back("layouts.a-b-2"); Equal((window.Layout, window.Tabs), ("solve", shipped + ", A b*, \u7a4d\u6728*, Mine-*"), "a saved layout that is put back"); window.Press(K2C1Undo); Equal((window.Layout, window.Tabs, window.Model.PairRatio), ("user:a-B", shipped + ", A b*, a-B*, \u7a4d\u6728*, Mine-*", .35), "its undo"); Sequence(window.Own, own, "the list after it: " + string.Join("; ", window.Own)); Equal(window.Called("commit"), 0);
+        // One of them alone; the undo of the arrangement that was kept leaves the saved layout, not kept as it was before.
+        window.Keep("layouts.a-b-2"); Equal((window.Layout, window.Tabs), ("a-b-2", shipped + ", a-B, A b*, \u7a4d\u6728*, Mine-*")); Check(host.File.Layouts.ContainsKey("mine"), "keep loses a layout of the file");
+        // Another program takes it out of the file: the solver's layout is still here, and it is not kept.
+        host.Foreign(new K2C1Custom('n')); window.Overlay.SessionChanged(); Check(window.Overlay.NotKept.Any(change => change.Place == "layouts.a-b-2") && window.Tabs.Contains("a-B*"), "a layout is lost without a word: " + window.Tabs);
+    }
+
     private static void K2C2ByHandIsWrittenOnlyOnKeep()
     {
         var host = new K2C1Host(); var window = new K2C1Window(host); host.Calls.Clear();
@@ -1050,10 +1199,10 @@ internal static partial class Program
         Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped | Not kept", "theme.density | Comfortable | Compact" }, "after keep: " + string.Join("; ", window.Own)); Equal(window.Steps.Length, 3, "keep is a step of its own"); Equal(window.Model.PairRatio, .7, "keep moves a pane");
         window.Press(OwnChanges.KeepRow, "theme.density"); Equal(window.Notice, OwnChanges.NothingToKeep); window.Press(OwnChanges.KeepRow, "theme.scale"); Equal(window.Notice, "nothing is changed at theme.scale");
         // All that is left, the key set too. The next start has it.
-        window.UseKeySet("left-hand"); window.Tracker.Record(); window.Arrange(.65); window.Keep(); Equal(window.Said[^1], ("Kept: 2 changes", false)); Equal(window.Overlay.NotKept.Count, 0);
-        int bound = window.Keys.Bindings.Except(new K2C1Window(new K2C1Host()).Keys.Bindings).Count(); Check(bound > 0 && host.File.Keys.Count == bound, "the key set's keys: " + host.File.Keys.Count);
+        window.UseKeySet("own-keys"); window.Tracker.Record(); window.Arrange(.65); window.Keep(); Equal(window.Said[^1], ("Kept: 2 changes", false)); Equal(window.Overlay.NotKept.Count, 0);
+        Sequence(host.File.Keys.Select(key => key.Key + " " + key.Value), new[] { "global-view|F7 display.frame.toggle", "Ctrl+F9 theme.select|next|Next theme", "F9 help.open", "Shift+Slash " }, "the key set's keys: " + host.File.Text);
         window = new K2C1Window(host.Reopened()); Equal((window.Look.Density, window.Model.PairRatio, window.KeySet), ("comfortable", .65, "default"));
-        Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped", "keys.left-hand | left-hand | default", "theme.density | Comfortable | Compact" }, "the next start: " + string.Join("; ", window.Own));
+        Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped", "keys.own-keys | own-keys | default", "theme.density | Comfortable | Compact" }, "the next start: " + string.Join("; ", window.Own));
         // What the file has beside it stays as it is: a tool of the solver's, a layout of theirs.
         host = new K2C1Host(new K2C1Custom('t') { Tools = new[] { "residuals" }, Layouts = new() { ["mine"] = ("Mine", K2C1Stacked) } }); window = new K2C1Window(host); window.Tune(a => a.SetKnob("blackLevel", a.Family.Knobs["blackLevel"].Max)); window.Keep();
         Check(host.File.Tools.Length == 1 && host.File.Layouts.ContainsKey("mine") && host.File.Look.Count == 1, "keep loses an entry of the file: " + host.File.Text);
@@ -1082,6 +1231,21 @@ internal static partial class Program
         window = new K2C1Window(host = new K2C1Host()); window.Tune(a => a.SetDensity("comfortable")); window.Keep(); host.WriteFails = "the disk is full"; window.Press(K2C1Undo); Equal(window.Look.Density, "compact"); Equal(window.Said[^1], ("the disk is full", true)); Equal(window.Overlay.NotKept.Count, 1);
     }
 
+    private static void K2C2UndoLeavesWhatNoStepMade()
+    {
+        // Without --d02 a key set is no step of the layout history, so no step made the kept keys, and no undo takes them.
+        var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); window.Tune(a => a.SetDensity("comfortable")); window.UseKeySet("own-keys"); window.Tracker.Record(); Equal(window.Steps.Length, 2, "a key set is a step");
+        window.Keep("keys.own-keys"); string kept = host.File.Text; Check(host.File.Keys.Count > 0, "the keys are not kept: " + window.Notice);
+        window.Press(K2C1Undo); Equal(window.Look.Density, "compact"); Equal(host.File.Text, kept, "the undo of another change takes the kept keys"); window.Press(K2C1Redo); Equal(host.File.Text, kept, "and its redo");
+        // The change that a step did make still goes with it.
+        window.Keep(); window.Press(K2C1Undo); Equal(host.File.Text, kept, "the undo of the density: " + host.File.Text); window.Press(K2C1Redo);
+        // Put back is the way out, and a step: its undo gives back the keys and what the file had, and so for a key set that was never kept.
+        string all = host.File.Text; window.Back("keys.own-keys"); Equal((window.KeySet, host.File.Keys.Count), ("default", 0), "put back: " + window.Notice); window.Press(K2C1Undo); Equal((window.KeySet, host.File.Text), ("own-keys", all), "the undo of put back"); window.Press(K2C1Redo); Equal((window.KeySet, host.File.Keys.Count), ("default", 0), "its redo");
+        host = new K2C1Host(); window = new K2C1Window(host, keySteps: false); window.UseKeySet("own-keys"); window.Back("keys.own-keys"); Equal(window.KeySet, "default"); window.Press(K2C1Undo); Equal(window.KeySet, "own-keys", "the undo of a key set that was never kept"); Equal(window.Called("commit"), 0);
+        // An undo down to the first step leaves what the file had before it.
+        host = new K2C1Host(K2C1Dense); window = new K2C1Window(host); window.Arrange(.7); window.Keep(); window.Arrange(.4); window.Press(K2C1Undo); window.Press(K2C1Undo); Equal(host.File.Text, K2C1Dense.Text, "an undo past the first step");
+    }
+
     private static void K2C2KeptUnderAScriptsChange()
     {
         // A change by hand, then a script's, then keep: the session's undo still finds the file that its step left.
@@ -1096,6 +1260,103 @@ internal static partial class Program
         // The session refuses its undo: what was written is written again.
         host = new K2C1Host(); window = new K2C1Window(host); window.Tune(a => a.SetDisplayScale(1.25)); window.Script(K2C1Dense); window.Apply(); window.Keep(); string both = host.File.Text;
         window.Press(K2C1Undo, solver: false); Equal(host.File.Text, both, "a refused undo loses what was kept"); Equal(window.Look.DisplayScale, 1.25);
+    }
+
+    private const string K2C1Scaled = "theme.scale | 1.25x | 1.00x | Not kept";
+    /// <summary>A script's change with kept changes over it: a value of the look alone, or one of every kind.</summary>
+    private static (K2C1Host Host, K2C1Window Window) K2C1Under(bool every = false)
+    {
+        var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); window.Tune(a => a.SetDisplayScale(1.25));
+        if (every) { window.Arrange(.7); window.SaveAs("Blocks"); window.Pick("reference"); window.Arrange(.6); }
+        window.Script(every ? K2C1Dense with { Shown = "reference" } : K2C1Dense); window.Apply(); if (every) window.UseKeySet("own-keys"); window.Keep(); Equal((window.Overlay.NotKept.Count, window.Warned), (0, false), window.Notice);
+        // The kept keys stand by the file alone: the solver chose the default set since.
+        if (every) window.UseKeySet("default");
+        return (host, window);
+    }
+
+    private static void K2C2KeptWhenTheSecondWriteFails()
+    {
+        const string full = "the disk is full"; string before = new K2C1Host().File.Text;
+        void UndoFails(K2C1Host host, K2C1Window window) { void Fails(CommandReceipt _) => host.WriteFails = full; window.Feed.Received += Fails; window.Press(K2C1Undo); window.Feed.Received -= Fails; host.WriteFails = null; }
+        // The step is made, and the second write fails: what was kept stands here with its values, not kept, and the window says so.
+        foreach (var (every, back) in new[] { (false, false), (false, true), (true, false), (true, true) })
+        {
+            var (host, window) = K2C1Under(every); K2C1Custom had = host.File; string[] own = window.Own.Where(line => !line.StartsWith("theme.density")).ToArray(); string tabs = window.Tabs; double ratio = window.Model.PairRatio; string? key = window.Row("F9");
+            UndoFails(host, window);
+            Equal((host.At, window.Look.Density, host.File.Text), (0, "compact", before), "one press takes the script's change back: " + window.Notice); Equal(window.Said[^1], ("Not kept: " + (every ? "5 changes" : "Display scale") + "; " + full, true));
+            Sequence(window.Own, own.Select(line => line + " | Not kept"), "what was kept: " + string.Join("; ", window.Own)); Check(window.Own.Contains(K2C1Scaled), "its value: " + string.Join("; ", window.Own));
+            Equal((window.Look.DisplayScale, window.Model.PairRatio, window.Tabs, window.Row("F9")), (1.25, ratio, tabs, key), "what was kept is gone from the window");
+            // Each can be put back here, with its undo, and no write goes with it: the file has none of them.
+            int commits = window.Called("commit"); own = window.Own;
+            foreach (string place in back ? own.Select(line => line.Split(' ')[0]).ToArray() : Array.Empty<string>())
+            {
+                window.Back(place); Check(window.Own.All(line => !line.StartsWith(place + " ")), place + " is not put back: " + string.Join("; ", window.Own));
+                window.Press(K2C1Undo); Sequence(window.Own, own, "the undo of " + place + ": " + string.Join("; ", window.Own));
+            }
+            Equal((window.Called("commit"), host.File.Text), (commits, before), "putting back what the file has not writes it");
+            // Keep writes them again; the session's redo and undo go on from there, where no other step came after it.
+            window.Keep(); Equal((window.Overlay.NotKept.Count, host.File.Look.Count, host.File.Layouts.Count, host.File.Keys.Count), (0, 1, had.Layouts.Count, had.Keys.Count), "keep: " + window.Notice); if (back) continue;
+            window.Press(K2C1Redo); Equal((host.At, window.Look.Density, host.File.Look.Count, host.File.Layouts.Count, host.File.Keys.Count, window.Overlay.NotKept.Count), (1, "comfortable", 2, had.Layouts.Count, had.Keys.Count, 0), "the redo: " + window.Notice);
+            window.Press(K2C1Undo); Equal((host.At, window.Look.Density, host.File.Look.Count, window.Overlay.NotKept.Count, window.Warned), (0, "compact", 1, 0, false), "the undo after it: " + window.Notice);
+        }
+        // The undo of the step that made the change takes it back here and writes nothing. What another program writes at that place is the file's.
+        {
+            var (host, window) = K2C1Under(); UndoFails(host, window); int commits = window.Called("commit"); window.Press(K2C1Undo); Equal((window.Look.DisplayScale, window.Own.Length, window.Called("commit"), host.File.Text), (1.0, 0, commits, before), "the undo of what is not kept: " + window.Notice);
+            (host, window) = K2C1Under(); UndoFails(host, window); host.Foreign(new K2C1Custom('o') { Look = new() { ["scale"] = "1.5" } }); window.Overlay.SessionChanged(); Equal((window.Look.DisplayScale, window.Overlay.NotKept.Count), (1.5, 0), "another program's value: " + string.Join("; ", window.Own));
+        }
+    }
+
+    private static void K2C2KeptWhileTheUndoRuns()
+    {
+        // The step runs on: nothing further is written before its own receipt has come, and what came of it decides.
+        const string still = "Undo layout change is still running", running = "{\"version\":1,\"jobs\":[{\"owner\":\"session\",\"job\":5,\"command\":\"layout.undo\",\"request\":\"r\",\"row\":\"layout.undo\",\"state\":\"running\"}],\"results\":[]}", none = "{\"version\":1,\"jobs\":[],\"results\":[]}";
+        foreach (string end in new[] { "committed", "refused", "unknown", "never", "another session" })
+        {
+            var (host, window) = K2C1Under(); string kept = host.File.Text; int commits = window.Called("commit"); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(running);
+            Equal((host.At, window.Look.Density, window.Look.DisplayScale, host.File.Text, window.Called("commit")), (1, "comfortable", 1.25, K2C1Dense.Text, commits + 1), "an undo that runs: " + window.Notice);
+            Equal(window.Said[^1], ("Not kept: Display scale; " + still, true)); Check(window.Own.Contains(K2C1Scaled), "its value: " + string.Join("; ", window.Own));
+            host.Receipt(K2C1Undo, null, "refused", 4); host.Read(); window.Keep(); Equal((window.Notice, window.Called("commit")), (still, commits + 1), "something is written before the undo has ended");
+            if (end == "never") window.Feed.Jobs.Take(none); else if (end == "another session") { window.Overlay.SessionChanged(); window.Feed.Jobs.Take(none); } else host.Ends(end);
+            if (end is "committed" or "refused")
+            {
+                Equal((host.At, window.Look.Density, window.Look.DisplayScale), end == "refused" ? (1, "comfortable", 1.25) : (0, "compact", 1.25)); Equal((window.Called("commit"), window.Overlay.NotKept.Count, window.Said[^1]), (commits + 2, 0, ("Kept: Display scale", false)), end);
+                Equal(host.File.Text, end == "refused" ? kept : new K2C1Custom('x') { Look = new() { ["scale"] = "1.25" } }.Text, end); continue;
+            }
+            Equal(window.Called("commit"), commits + 1, end + ": something is written"); Check(window.Own.Contains(K2C1Scaled) && window.Warned, end + ": " + window.Notice + "; " + string.Join("; ", window.Own));
+            window.Keep(); Equal((host.File.Text, window.Overlay.NotKept.Count, window.Notice), (kept, 0, "Kept: Display scale"), end + ", and keep");
+        }
+    }
+
+    private static void K2C2KeptWhenTheUndoIsRefused()
+    {
+        // The session refuses the undo, by its call or by its receipt: nothing has moved, and the file is as it was.
+        foreach (bool call in new[] { true, false })
+        {
+            var (host, window) = K2C1Under(); string kept = host.File.Text; if (call) host.StepFails = "another step came first"; else host.StepEnds = "refused"; window.Press(K2C1Undo);
+            Equal((host.At, window.Look.Density, window.Look.DisplayScale, host.File.Text, window.Overlay.NotKept.Count), (1, "comfortable", 1.25, kept, 0), "a refused undo: " + window.Notice); if (call) Equal(window.Said[^1], ("another step came first", true));
+        }
+    }
+
+    private static void K2C2InUseIsTheSessionsLastChange()
+    {
+        // What is kept beside a script's change leaves it in use; what takes a part of it away does not.
+        var host = new K2C1Host(); var window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); window.Frame(); Equal(window.State, OverlaySession.InUse);
+        window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); Equal((host.File.Look.Count, window.State), (3, OverlaySession.InUse), "a change that is kept beside it");
+        window.Back("theme.density"); Equal((window.State, window.Warned), (OverlaySession.Other, false), "a part of it is put back: " + window.Notice); window.Press(K2C1Undo); Equal(window.State, OverlaySession.InUse, "the undo of put back");
+        window.Tune(a => a.SetTheme("graphite")); Equal(window.State, OverlaySession.InUse, "a change that is not kept"); window.Keep(); Equal(window.State, OverlaySession.Other, "another value is kept at its place"); window.Press(K2C1Undo); Equal(window.State, OverlaySession.InUse);
+        // The way back is the session's last change then; and a new window does not know which places it was.
+        window.Press(K2C1Undo); Equal(window.Look.DisplayScale, 1.0); window.Press(K2C1Redo); Equal(window.State, OverlaySession.InUse); Equal(new K2C1Window(host.Reopened()).State, OverlaySession.Other, "after a restart");
+        // The whole of it is put back: the file is as before the change, and the host calls that a change that waits. It waits for nothing.
+        host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Dense); window.Apply(); string dense = host.File.Text; window.Back("theme.density");
+        Equal((window.State, window.Overlay.Waiting, window.Warned, window.Look.Density), (OverlaySession.Other, null, false, "compact"), "all of it is put back: " + window.Notice); window.Press(OverlaySession.RetryRow); Equal(window.Notice, OverlaySession.NoneWaits);
+        window.Press(K2C1Undo); Equal((window.State, window.Look.Density, host.File.Text, window.Called(K2C1Undo), host.At), (OverlaySession.InUse, "comfortable", dense, 0, 1), "one undo takes back put back alone: " + window.Notice); window.Press(K2C1Redo); Equal(window.State, OverlaySession.Other);
+        window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); Equal((window.Notice, window.State, window.Overlay.NotKept.Count), ("Kept: Display scale", OverlaySession.Other, 0), "keep after it");
+        // An undo that found another program's file: what the solver keeps after it does not make it the one in use.
+        host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Dense); window.Apply(); host.Foreign(new K2C1Custom('o') { Look = new() { ["scale"] = "1.5" } }); window.Press(K2C1Undo); Equal((host.At, window.State, window.Look.DisplayScale), (0, OverlaySession.Other, 1.5), "an undo over another program's file: " + window.Notice);
+        window.Tune(a => a.SetTheme("paper")); window.Keep(); Equal((window.State, host.File.Look.Count), (OverlaySession.Other, 2), "keep after it: " + window.Notice);
+        // A script's change that the file never got does wait, also where the solver's hand wrote the file last before it.
+        host = new K2C1Host(); window = new K2C1Window(host); window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); host.WriteFails = "the disk is full"; window.Script(K2C1Dense with { Look = new() { ["density"] = "comfortable", ["scale"] = "1.25" } }); window.Apply(); host.WriteFails = null;
+        Check(window.State == OverlaySession.NotYet && window.Overlay.Waiting != null, "a change that waits: " + window.State); window.Press(OverlaySession.RetryRow); window.Apply(); Equal((window.State, window.Look.Density), (OverlaySession.InUse, "comfortable"));
     }
 
     private static void K2C2PutBackIsOneStep()
@@ -1114,12 +1375,15 @@ internal static partial class Program
             window.Press(K2C1Redo); Equal(entries(), had - 1, "the redo of " + place); window.Press(K2C1Undo);
         }
         // What was never kept goes back without a write: a layout that is not in use too.
-        host = new K2C1Host(); window = new K2C1Window(host); window.Arrange(.7); window.Pick("reference"); window.Tracker.Record(); window.UseKeySet("left-hand"); window.Tracker.Record(); host.Calls.Clear();
-        window.Back("layouts.solve"); Sequence(window.Own, new[] { "keys.left-hand | left-hand | default | Not kept" }, "a layout that is not in use: " + string.Join("; ", window.Own)); window.Press(K2C1Undo); Equal(window.Own.Length, 2, "its undo"); Equal(window.Layout, "reference"); window.Press(K2C1Redo); Equal(window.Own.Length, 1, "its redo");
-        window.Back("keys.left-hand"); Equal((window.KeySet, window.Own.Length), ("default", 0)); window.Press(K2C1Undo); Equal(window.KeySet, "left-hand"); Check(window.Called("commit") == 0, "putting back what was never kept writes: " + string.Join("; ", host.Calls));
+        host = new K2C1Host(); window = new K2C1Window(host); window.Arrange(.7); window.Pick("reference"); window.Tracker.Record(); window.UseKeySet("own-keys"); window.Tracker.Record(); host.Calls.Clear();
+        window.Back("layouts.solve"); Sequence(window.Own, new[] { "keys.own-keys | own-keys | default | Not kept" }, "a layout that is not in use: " + string.Join("; ", window.Own)); window.Press(K2C1Undo); Equal(window.Own.Length, 2, "its undo"); Equal(window.Layout, "reference"); window.Press(K2C1Redo); Equal(window.Own.Length, 1, "its redo");
+        window.Back("keys.own-keys"); Equal((window.KeySet, window.Own.Length), ("default", 0)); window.Press(K2C1Undo); Equal(window.KeySet, "own-keys"); Check(window.Called("commit") == 0, "putting back what was never kept writes: " + string.Join("; ", host.Calls));
         // The layout in use, kept, and another change after it.
         host = new K2C1Host(); window = new K2C1Window(host); double shipped = window.Model.PairRatio; window.Arrange(.7); window.Keep(); window.Tune(a => a.SetDensity("comfortable")); window.Back("layouts.solve"); Equal((window.Model.PairRatio, host.File.Layouts.Count, window.Look.Density), (shipped, 0, "comfortable"));
         window.Press(K2C1Undo); Equal((window.Model.PairRatio, host.File.Layouts.Count), (.7, 1)); Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped", "theme.density | Comfortable | Compact | Not kept" }, "after its undo: " + string.Join("; ", window.Own));
+        // A key of the file beside the key set in use: the set stays.
+        host = new K2C1Host(new K2C1Custom('k') { Look = new() { ["density"] = "comfortable" }, Keys = new() { ["F8"] = "display.frame.toggle" } }); window = new K2C1Window(host); window.UseKeySet("own-keys"); window.Tracker.Record();
+        window.Back("keymap.global.F8"); Equal((window.KeySet, window.Row("F8"), host.File.Keys.Count), ("own-keys", null, 0), "one key that is put back takes the key set with it"); window.Press(K2C1Undo); Equal((window.KeySet, window.Row("F8")), ("own-keys", "display.frame.toggle"));
         // Nothing there, and what the file has no place for.
         window.Back("theme.scale"); Equal(window.Notice, "nothing is changed at theme.scale"); window.Press(OwnChanges.BackRow); Equal(window.Notice, OwnChanges.NeedsPlace); window.Tune(a => a.HighContrast = true); window.Back("theme.contrast"); Check(!window.Look.HighContrast, "high contrast is not put back");
     }
@@ -1140,13 +1404,48 @@ internal static partial class Program
         // A script's change that waits goes first: the file must stay as its step found it.
         host = new K2C1Host { WriteFails = "the disk is full" }; window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); host.WriteFails = null; window.Tune(a => a.SetDisplayScale(1.25)); int commits = window.Called("commit"); window.Keep();
         Check(window.Notice.StartsWith("studio is not in use yet") && window.Called("commit") == commits && window.Overlay.Waiting != null, "keep takes a waiting change's way: " + window.Notice);
-        // The host keeps one of the keys: the window says so, and it cannot be kept.
-        host = new K2C1Host(); window = new K2C1Window(host); window.UseKeySet("left-hand"); window.Tracker.Record(); host.Dropped = "[{\"place\":\"keymap[0]\",\"code\":\"kept-key\",\"message\":\"it stays with another row\"}]"; window.Keep();
-        Check(window.Warned && window.Notice.Contains("not in use: keymap[0]: it stays with another row"), "a key that the host keeps: " + window.Notice); Equal(window.Own[0], "keys.left-hand | left-hand | default | Cannot be kept: it stays with another row"); Equal(window.Overlay.NotKept.Count, 0);
+        // The host leaves out keys of the shipped key set. Nothing of that change is written, the window says why, and the list has it as one that cannot be kept; it stands here all the same.
+        const string stays = "command.find keeps its shipped keys", cannot = "keys.left-hand | left-hand | default | Cannot be kept: " + stays;
+        host = new K2C1Host(); window = new K2C1Window(host); window.UseKeySet("left-hand"); window.Tracker.Record(); string none = host.File.Text; window.Keep(); Equal((window.Said[^1], host.File.Text, window.Called("commit")), (("Not kept: Key set; " + stays, true), none, 0), "a key set that the host leaves out");
+        Sequence(window.Own, new[] { cannot }, "the list after it: " + string.Join("; ", window.Own)); Equal((window.Overlay.NotKept.Single().CanKeep, window.KeySet, window.Row("E")), (false, "left-hand", "help.open")); window.Keep(); Equal(window.Notice, "Cannot be kept: " + stays);
+        // What can be kept beside it is kept, and its undo is its own. Another session may have other keys: then it can be asked again.
+        window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); Equal((window.Said[^1], host.File.Look.Count, host.File.Keys.Count), (("Kept: Display scale", false), 1, 0)); Sequence(window.Own, new[] { cannot, "theme.scale | 1.25x | 1.00x" }, "beside it: " + string.Join("; ", window.Own)); window.Press(K2C1Undo); Equal(host.File.Text, none);
+        window.Overlay.SessionChanged(); Equal(window.Overlay.NotKept.Single().CanKeep, true, "another session"); window.Tune(a => a.SetDisplayScale(1.5)); window.Keep(); Equal((window.Said[^1], host.File.Look.Count, host.File.Keys.Count), (("Kept: Display scale; Not kept: Key set; " + stays, true), 1, 0), "both at once"); window.Back("keys.left-hand"); Equal((window.KeySet, window.Overlay.NotKept.Count), ("default", 0));
+        // An entry that the file has and that goes out of use later is named by the host.
+        host = new K2C1Host(); window = new K2C1Window(host); window.UseKeySet("own-keys"); window.Tracker.Record(); window.Keep(); host.Dropped = "[{\"place\":\"keymap[0]\",\"code\":\"kept-key\",\"message\":\"it stays with another row\"}]"; window.Tune(a => a.SetDisplayScale(1.25)); window.Keep();
+        Check(window.Warned && window.Notice.Contains("not in use: keymap[0]: it stays with another row"), "a key that the host keeps: " + window.Notice); Equal(window.Own[0], "keys.own-keys | own-keys | default | Cannot be kept: it stays with another row"); Equal(window.Overlay.NotKept.Single().CanKeep, false);
         // A script's prepared change is over: the host holds one preview.
         host = new K2C1Host(); window = new K2C1Window(host); window.Script(K2C1Studio); window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); Equal(window.Previews!.Current, null, "a preview that the host no longer holds");
         // In safe mode there is no list, and nothing to keep.
         window = new K2C1Window(new K2C1Host(K2C1Studio), safeMode: true); window.Tune(a => a.SetDensity("comfortable")); Equal((window.Own.Length, window.Press(OwnChanges.KeepRow)), (0, false));
+    }
+
+    // Every kind of change that Keep writes, as one file. The host's tests (renderer/bridge/host/tests/overlay.rs) open the same file
+    // with the real parser and lay it over the shipped product.
+    private static void K2C2KeptFileMeetsTheRealParser()
+    {
+        var host = new K2C1Host(); var window = new K2C1Window(host); FrameModel model = window.Model;
+        // A collapsed dock, another panel in a dock, a pane that is closed and one that is moved; the sizes at their limits, and one that a drag gives.
+        window.Pick("analyse"); Check(model.ToggleDock(DockSide.Left, "library") && model.ShowDock(DockSide.Right, "history") && model.Close("canvas") && model.MoveToEdge("research", DropZone.Left), "a panel stays: " + model.Refusal);
+        Check(model.Resize(model.Centre, 0) && model.Resize(model.Centre.B!, 1) && model.SetPairArrangement("stacked", .2), "a size stays: " + model.Refusal); window.Tracker.Record();
+        window.Pick("gallery"); Check(model.Drop("history", "gallery", DropZone.Tab) && model.SetPairArrangement("side", .8) && model.Resize(model.Centre, 1 / 3.0), "a drag: " + model.Refusal); window.Tracker.Record();
+        window.Pick("script"); window.SaveAs("Bl\u00f6cke 4D"); window.UseKeySet("own-keys"); window.Tracker.Record();
+        window.Tune(a =>
+        {
+            a.SetDensity("comfortable"); a.SetDisplayScale(4); a.SetSceneLook("inspecting"); a.OtherCharacter = true;
+            foreach (string family in new[] { "graphite", "paper" })
+            {
+                a.SetTheme(family); int side = family == "paper" ? 1 : 0;
+                foreach (var (knob, range) in a.Family.Knobs) a.SetKnob(knob, side == 1 ? range.Max : range.Min);
+                a.SetOverride("text.primary", new Oklch(side, side * .4, side * 360)); a.SetOverride("border.subtle", new Oklch(1 / 3.0, .1, 7));
+            }
+        });
+        window.Keep(); Check(!window.Warned && window.Overlay.NotKept.Count == 0, "not everything is kept: " + window.Notice + "; " + string.Join("; ", window.Own));
+        JsonNode file = JsonNode.Parse(host.Request)!; Equal((file["layouts"]!.AsArray().Count, file["keymap"]!.AsArray().Count, file["theme"]!.AsObject().Count), (3, 4, 7), "the kinds in the file");
+        const string kept = "renderer/bridge/host/tests/data/window-kept.json"; string path = Path.Combine(Root, kept), now = file.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }).Replace("\r\n", "\n") + "\n";
+        if (File.Exists(path) && File.ReadAllText(path) == now) return;
+        string other = Path.Combine(Path.GetTempPath(), "window-kept.json"); File.WriteAllText(other, now);
+        Check(false, "Keep writes another file than " + kept + ", which the host's tests read: it is at " + other);
     }
 
     private static void K2C2DraggedLayoutIsOneLine()

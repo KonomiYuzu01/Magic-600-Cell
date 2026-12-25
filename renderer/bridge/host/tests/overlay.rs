@@ -471,6 +471,96 @@ fn the_lay_answer_matches_the_window_document_shape() {
     assert_eq!(field(&run.state(), "digest"), field(&laid, "digest"));
 }
 
+/// The product as the window describes it, from the design files that the window reads.
+fn shipped_product() -> String {
+    let read = |path: &str| json::parse(&std::fs::read(checkout().join(path)).unwrap()).expect("a design file");
+    let design = |name: &str| read(&format!("tools/looklab/data/design/{name}.json"));
+    let id = |of: &Value| field(of, "id").as_str().unwrap().to_owned();
+    let names = |of: &Value| Value::Array(of.as_object().unwrap().keys().map(|name| string(name)).collect());
+    let range = |knob: &Value| Value::Array(vec![field(knob, "min"), field(knob, "max")]);
+    let family = |name: &str| {
+        let theme = design(&format!("themes/{name}"));
+        let knobs = field(&theme, "knobs");
+        let knobs = knobs.as_object().unwrap().iter().map(|(name, knob)| (name.clone(), range(knob)));
+        (id(&theme), Value::Object(knobs.collect()))
+    };
+    let table = field(&read("docs/progress/1.0/command-table.json"), "commands");
+    let commands = table.as_array().unwrap().iter().map(|row| (id(row), field(row, "kind")));
+    let (system, theme) = (design("system"), design("themes/graphite"));
+    let theme = json::object([
+        ("families", Value::Object(["graphite", "paper"].into_iter().map(family).collect())),
+        ("densities", field(&system, "density/presets")),
+        ("scenes", names(&field(&theme, "sceneLooks"))),
+        ("roles", names(&field(&system, "roles"))),
+        ("scale", json::parse(b"[0.5, 4]").unwrap()),
+    ]);
+    json::object([
+        ("format", string("magic600-overlay-product")),
+        ("version", Value::Int(1)),
+        ("layouts", field(&design("workspaces"), "workspaces")),
+        ("keymap", field(&design("keymap"), "bindings")),
+        ("commands", Value::Object(commands.collect())),
+        ("theme", theme),
+    ])
+    .canonical()
+}
+
+/// `data/window-kept.json` is what the window's Keep writes: LookLab's test K2C2KeptFileMeetsTheRealParser makes it with
+/// one change of every kind, and fails where the window would write another file.
+#[test]
+fn a_file_that_the_window_kept_is_in_use_whole() {
+    let kept = include_str!("data/window-kept.json");
+    let file = json::parse(kept.as_bytes()).unwrap();
+    let run = Run::create("c2-window-kept", &checkout().join("assets"));
+    std::fs::create_dir(run.user()).unwrap();
+    std::fs::write(run.user().join(FILE), kept).unwrap();
+    let state = run.open(0);
+    assert_eq!((field(&state, "file"), field(&state, "line")), (string("used"), Value::Null));
+    assert_eq!(field(&state, "overlay"), file, "the parser reads another file");
+
+    let product = shipped_product();
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_overlay_lay(run.host, product.as_ptr(), product.len()) });
+    let laid = run.answer();
+    assert_eq!(field(&laid, "dropped"), Value::Array(Vec::new()));
+    let list = |value: &Value, at: &str| field(value, at).as_array().unwrap().to_vec();
+    let layouts = list(&laid, "layouts/workspaces");
+    assert!(list(&file, "layouts").iter().all(|layout| layouts.contains(layout)));
+    assert_eq!(field(&laid, "keymap/bindings"), field(&file, "keymap"));
+    // Each value of the theme, by the name that the window has for it.
+    let values = |of: &Value| of.as_object().unwrap().clone();
+    let plain = |value: &Value| match value {
+        Value::String(word) => word.clone(),
+        Value::Array(parts) => parts.iter().map(Value::canonical).collect::<Vec<_>>().join(" "),
+        number => number.canonical(),
+    };
+    let mut look = BTreeMap::new();
+    for (name, value) in values(&field(&file, "theme")) {
+        let group = match name.as_str() {
+            "knobs" => "knob",
+            "colours" => "override",
+            _ => {
+                look.insert(if name == "family" { "theme".to_owned() } else { name }, string(&plain(&value)));
+                continue;
+            }
+        };
+        for (family, named) in values(&value) {
+            for (name, value) in values(&named) {
+                look.insert(format!("{group}.{family}.{name}"), string(&plain(&value)));
+            }
+        }
+    }
+    assert_eq!(field(&laid, "look"), Value::Object(look));
+
+    // The same with a session, whose router and tools have a word in the keys.
+    run.ok(run.session());
+    let state = run.state();
+    assert_eq!((field(&state, "file"), field(&state, "overlay")), (string("used"), file));
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_overlay_lay(run.host, product.as_ptr(), product.len()) });
+    assert_eq!(field(&run.answer(), "dropped"), Value::Array(Vec::new()));
+}
+
 #[test]
 fn a_session_opens_only_on_the_kernel_files_that_were_built() {
     let build = built("c1-build-files");

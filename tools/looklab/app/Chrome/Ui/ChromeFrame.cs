@@ -1129,6 +1129,8 @@ public sealed partial class ChromeFrame : Control
         // C19: the layouts the user saved follow the presets, by their names.
         foreach (string id in keeps?.Saved ?? Array.Empty<string>())
         {
+            // K2 C2: one that the solver's file has is among the layouts above.
+            if (keeps!.Filed(id, Workspaces) != null) continue;
             bool modified = id == Workspace && WorkspaceModified; string name = WorkspaceName(id);
             Button tab = ChromeWidgets.Tool(name + (modified ? " •" : ""), "Saved layout: " + name + (modified ? " (rearranged)" : ""), true, "TabButton");
             tab.Name = SavedTab(name); tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);

@@ -48,6 +48,7 @@ public static class OwnChanges
         return Count(all.Count) + (waits == 0 ? "" : ", " + waits + " not kept") + (state == null ? "" : ". " + state);
     }
     public static string KeptLine(IReadOnlyList<OwnChange> kept) => "Kept: " + (kept.Count == 1 ? kept[0].Name : kept.Count + " changes");
+    public static string NotKeptLine(IReadOnlyList<OwnChange> lost, string? why) => NotKept + ": " + (lost.Count == 1 ? lost[0].Name : lost.Count + " changes") + (why == null ? "" : "; " + why);
     public static string BackLine(OwnChange change) => Back + ": " + LayoutPreviews.ChangeLine(new PreviewChange(change.Name, change.Now, change.Before));
     public static string StepName(OwnChange change) => Back + ": " + change.Name;
 }
