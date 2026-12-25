@@ -2,19 +2,24 @@
 //! host's service are in [`crate::documents`].
 //!
 //! - Without the host's document service every row here, `app.exit` included, is `KN5:input.row_not_built`, as it was
-//!   before LP4-14, and writes nothing.
+//!   before LP4-14, or the host's own reason ([`CommandLayer::refuse_documents`]; K2 P3), and writes nothing.
 //! - `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and `app.exit` are answered at once from the
 //!   service: a transient `completed(app)` or `completed(file)` whose result digests the service's answer
 //!   ([`CommandLayer::document_result`]). They take no action number and change no live state.
 //! - `file.document.compile`, `file.log.check` and `file.log.export` queue a job on the exclusive lane, which
 //!   [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and files,
-//!   not the state the commit replaced (LI.25's file jobs finish).
+//!   not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
+//!   ([`CommandLayer::set_document_worker`]) the job runs on a thread of its own and each `run_jobs` looks after it; until
+//!   it ends it is a live job, which `job.stop` ends (K2 P3).
 //! - `file.log.import` is the explicit commit (ADR-D01.82): its confirm gate and its file check come before the token
 //!   is spent, then the commit steps run as `twist.apply`'s do. Before the commit the recovery checkpoint is written
 //!   and every playback state is stopped; the commit is one retained move whose word is the legal witness from the
 //!   head back to the session's start and along the log's line.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use c600_kernel::json::Value;
 use c600_kernel::Derivation;
@@ -39,10 +44,93 @@ const BRANCH_PATH_UNPROVED: &str = "KN4:input.branch_path_unproved";
 #[derive(Default)]
 pub(super) struct Docs {
     service: Option<Box<dyn Documents>>,
+    /// Why there is no service, when the host says so.
+    absent: Option<Error>,
+    worker: Option<Worker>,
+    /// The job the worker still runs, while [`CommandLayer::run_jobs`] goes through the queue.
+    held: Option<Job>,
     /// Each answer by the digest its receipt's result names (draft): transient, as a comparison is.
     results: BTreeMap<String, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
+}
+
+type Answer = (CompletionKind, Result<Value, Error>);
+
+/// The host's second handle of its service and the job that runs on it, one at a time.
+struct Worker {
+    service: Arc<Mutex<Box<dyn Documents>>>,
+    /// Who ends the run ([`CommandLayer::set_document_worker`]): the layer, whose job was stopped, or the handle.
+    ending: Arc<AtomicBool>,
+    run: Option<Run>,
+}
+
+struct Run {
+    job: u64,
+    thread: JoinHandle<Answer>,
+}
+
+impl Worker {
+    /// The answer of job `id` once its thread has ended. A first call starts the thread, after the run of a stopped job
+    /// that is still under way has ended. Where no thread starts, the job runs here.
+    fn answer(&mut self, id: u64, row: &str, args: &Value) -> Option<Answer> {
+        if let Some(run) = self.run.take_if(|run| run.thread.is_finished()) {
+            let lost = |_| (CompletionKind::App, Err(Error::new(code::ENGINE_LOST, "the document job's thread ended")));
+            let answer = run.thread.join().unwrap_or_else(lost);
+            if run.job == id {
+                return Some(answer);
+            }
+        }
+        if self.run.is_some() {
+            return None;
+        }
+        self.ending.store(false, Ordering::SeqCst);
+        let (service, name, given) = (self.service.clone(), row.to_owned(), args.clone());
+        let work = move || answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given);
+        match std::thread::Builder::new().name("document-job".to_owned()).spawn(work) {
+            Ok(thread) => {
+                self.run = Some(Run { job: id, thread });
+                None
+            }
+            Err(_) => Some(answer(self.service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), row, args)),
+        }
+    }
+
+    /// Cancels the run unless `live` holds for its job.
+    fn keep(&self, live: impl Fn(u64) -> bool) {
+        if self.run.as_ref().is_some_and(|run| !live(run.job)) {
+            self.ending.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether job `id` can still be stopped, and stops its run if so; it cannot once the handle began to write or keep
+    /// what it made.
+    fn stop(&self, id: u64) -> bool {
+        self.run.as_ref().is_none_or(|run| run.job != id) || !self.ending.swap(true, Ordering::SeqCst)
+    }
+}
+
+impl Drop for Worker {
+    /// The thread reads the session's journal and files, so it ends before the layer is gone.
+    fn drop(&mut self) {
+        self.keep(|_| false);
+        if let Some(run) = self.run.take() {
+            let _ = run.thread.join();
+        }
+    }
+}
+
+/// What `service` answers a document job.
+fn answer(service: &mut dyn Documents, row: &str, args: &Value) -> Answer {
+    let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default();
+    match row {
+        DOCUMENT_COMPILE_ROW => (CompletionKind::Query, service.compile(field("document"))),
+        LOG_CHECK_ROW => (CompletionKind::Query, service.check(field("file"))),
+        _ => match LogFormat::named(field("format")) {
+            Some(format) => (CompletionKind::File, service.export(format, field("destination"))),
+            None => (CompletionKind::File, Err(Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))),
+        },
+    }
 }
 
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
@@ -58,10 +146,39 @@ impl<S: Store> CommandLayer<S> {
     // ----- the host's interface -----
 
     /// Installs the host's document service (ADR-D01.79 to .84; LP4-14). Without one, the document rows, the log rows
-    /// and `app.exit` are refused with `KN5:input.row_not_built`.
+    /// and `app.exit` are refused with `KN5:input.row_not_built`, or as [`CommandLayer::refuse_documents`] says.
     pub fn set_documents(&mut self, documents: Box<dyn Documents>) {
         self.docs.service = Some(documents);
+        self.docs.absent = None;
         self.generation += 1;
+    }
+
+    /// Runs the document jobs on a thread of their own, through `worker`, another handle of the service that
+    /// [`CommandLayer::set_documents`] took (K2 P3). Whoever sets `ending` first decides how the job ends, so that it is
+    /// stopped or it writes, never both: the layer sets it when the job is stopped, and `worker` before it writes a file
+    /// or keeps a check. A `worker` that finds it set does neither, so what an earlier job left stands; a stop that finds
+    /// it set comes too late, and the job completes.
+    pub fn set_document_worker(&mut self, worker: Box<dyn Documents>, ending: Arc<AtomicBool>) {
+        self.docs.worker = Some(Worker { service: Arc::new(Mutex::new(worker)), ending, run: None });
+    }
+
+    /// Whether job `id` can still be stopped: every job but a document job that already writes.
+    pub(super) fn stop_document_job(&self, id: u64) -> bool {
+        self.docs.worker.as_ref().is_none_or(|worker| worker.stop(id))
+    }
+
+    /// Records why the host has no document service: the rows that need it are refused with `reason` (K2 P3).
+    pub fn refuse_documents(&mut self, reason: Error) {
+        self.docs.absent = Some(reason);
+        self.generation += 1;
+    }
+
+    fn documents_needed(&self, row: &str) -> Result<(), Error> {
+        match (&self.docs.service, &self.docs.absent) {
+            (Some(_), _) => Ok(()),
+            (None, Some(reason)) => Err(reason.clone()),
+            (None, None) => Err(Error::new(code::ROW_NOT_BUILT, format!("`{row}` needs the host's document service"))),
+        }
     }
 
     /// The service's answer that a document or log row's result digest names, while this layer runs (draft).
@@ -79,9 +196,7 @@ impl<S: Store> CommandLayer<S> {
     /// The argument-independent gates of a document or log row: the host's service, the exclusive lane for a job, and
     /// for the import the commit lane and Jumble off.
     pub(super) fn document_gates(&self, row: &Row) -> Result<(), Error> {
-        if self.docs.service.is_none() {
-            return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's document service", row.id)));
-        }
+        self.documents_needed(&row.id)?;
         if document_job(&row.id) {
             return self.exclusive_free();
         }
@@ -105,9 +220,7 @@ impl<S: Store> CommandLayer<S> {
         row: &Row,
         args: &BTreeMap<String, Value>,
     ) -> Result<(Option<u64>, Status), Error> {
-        if self.docs.service.is_none() {
-            return refused(code::ROW_NOT_BUILT, format!("`{}` needs the host's document service", row.id));
-        }
+        self.documents_needed(&row.id)?;
         forms::check_forms(row, args)?;
         if row.id == LOG_IMPORT_ROW {
             return self.import(caller, invocation, request);
@@ -152,21 +265,22 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Runs a document job and settles its receipt: `completed(query)` for a compile or a check, `completed(file)` for
-    /// an export, or `failed` with the service's error.
+    /// an export, or `failed` with the service's error. A job that the worker still runs stays in the queue
+    /// ([`CommandLayer::keep_document_job`]).
     pub(super) fn run_document_job(&mut self, id: u64, key: &Key, row: &str, args: &Value) {
-        let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let Some(service) = self.docs.service.as_mut() else {
-            let error = Error::new(code::ROW_NOT_BUILT, format!("`{row}` needs the host's document service"));
+        if let Err(error) = self.documents_needed(row) {
             self.settle(key, Status::Failed(error));
             return;
+        }
+        let answered = match (&mut self.docs.worker, &mut self.docs.service) {
+            (Some(worker), _) => worker.answer(id, row, args),
+            (None, service) => service.as_mut().map(|service| answer(service.as_mut(), row, args)),
         };
-        let (kind, answer) = match row {
-            DOCUMENT_COMPILE_ROW => (CompletionKind::Query, service.compile(&field("document"))),
-            LOG_CHECK_ROW => (CompletionKind::Query, service.check(&field("file"))),
-            _ => match LogFormat::named(&field("format")) {
-                Some(format) => (CompletionKind::File, service.export(format, &field("destination"))),
-                None => (CompletionKind::File, Err(Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))),
-            },
+        let Some((kind, answer)) = answered else {
+            let kind = JobKind::Document { row: row.to_owned(), args: args.clone() };
+            let (scope, command) = key.clone();
+            self.docs.held = Some(Job { id, command, scope, lane: Lane::Exclusive, kind });
+            return;
         };
         let status = match answer {
             Ok(answer) => self.document_answer(kind, Some(id), answer),
@@ -174,6 +288,17 @@ impl<S: Store> CommandLayer<S> {
         };
         self.settle(key, status);
         self.generation += 1;
+    }
+
+    /// Puts the job the worker still runs back at the head of the queue, and cancels a run whose job is live no more:
+    /// one that was stopped, or whose queue a reopen cleared.
+    pub(super) fn keep_document_job(&mut self) {
+        if let Some(job) = self.docs.held.take() {
+            self.jobs.push_front(job);
+        }
+        if let Some(worker) = &self.docs.worker {
+            worker.keep(|id| self.jobs.iter().any(|job| job.id == id));
+        }
     }
 
     // ----- file.log.import -----

@@ -1408,6 +1408,11 @@ impl Turns {
         Ok(())
     }
 
+    /// The session's services, for the exports of [`services`].
+    pub(crate) fn services(&mut self) -> &mut Services {
+        &mut self.services
+    }
+
     /// The pending preview while it is fresh, built and not yet ended (`ready` or `presented`) at the layer's state
     /// revision: what the host's view shows.
     pub fn pending(&self) -> Option<Pending> {
@@ -1452,6 +1457,7 @@ impl Turns {
     /// and each press that changed the head adds one. The answer is the run row's `correctness_detail` object.
     pub fn close(&mut self, shown: Option<Shown>) -> Value {
         let live = self.layer.take().map(|layer| head_digest(&layer));
+        self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
         let replayed = match (strict, self.puzzle) {

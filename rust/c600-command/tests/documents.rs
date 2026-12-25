@@ -6,14 +6,18 @@
 //! that a reopen replays; and an import that would move a protected orbit, or that names another model, another start
 //! or another state, is refused and changes nothing.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use c600_command::{
-    code, draft_args, ActionEntry, Caller, CheckedFile, CommandLayer, CompletionKind, Direction, DocumentKind,
-    Documents, Error, HeadlessFrames, ImportPlan, LogFormat, MemoryRecorder, MemoryStore, PlayStatus, PlaybackState,
-    Receipt, Recorded, Secret, Shell, Status, Stop, Table, TransactionKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
-    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    code, draft_args, ActionEntry, Caller, CancelReason, CheckedFile, CommandLayer, CompletionKind, Direction,
+    DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, LogFormat, MemoryRecorder, MemoryStore,
+    PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Secret, Shell, Status, Stop, Table,
+    TransactionKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
+    WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ORBITS};
@@ -445,4 +449,206 @@ fn an_import_stops_every_playback_and_empties_its_action_map() {
     // A finished playback stays finished; only its map, which names pre-import actions, is emptied.
     let emptied = PlaybackState { actions: Vec::new(), ..finished };
     assert_eq!(recorder.held().playbacks.get("f"), Some(&emptied));
+}
+
+/// The worker's handle of the fake service: an export waits for the test's word, then writes unless its job was stopped.
+/// With `writes`, it says there that it is about to write and waits for a second word.
+struct Slow {
+    fake: Fake,
+    go: Receiver<()>,
+    writes: Option<Sender<()>>,
+    ending: Arc<AtomicBool>,
+}
+
+impl Documents for Slow {
+    fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> {
+        self.fake.create(kind)
+    }
+
+    fn open(&mut self, file: &str) -> Result<Value, Error> {
+        self.fake.open(file)
+    }
+
+    fn save(&mut self, document: &str) -> Result<Value, Error> {
+        self.fake.save(document)
+    }
+
+    fn save_as(&mut self, document: &str, destination: &str) -> Result<Value, Error> {
+        self.fake.save_as(document, destination)
+    }
+
+    fn compile(&mut self, _document: &str) -> Result<Value, Error> {
+        panic!("the service broke")
+    }
+
+    fn close(&mut self, document: &str, discard: bool) -> Result<Value, Error> {
+        self.fake.close(document, discard)
+    }
+
+    fn check(&mut self, file: &str) -> Result<Value, Error> {
+        self.fake.check(file)
+    }
+
+    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
+        self.go.recv().expect("the test's word");
+        if self.ending.swap(true, Ordering::SeqCst) {
+            return Err(Error::new(code::BY_USER, "the job was cancelled"));
+        }
+        if let Some(writes) = &self.writes {
+            writes.send(()).expect("the test listens");
+            self.go.recv().expect("the test's word");
+        }
+        self.fake.export(format, destination)
+    }
+
+    fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
+        self.fake.import_plan(checked)
+    }
+
+    fn checkpoint(&mut self) -> Result<String, Error> {
+        self.fake.checkpoint()
+    }
+
+    fn exit(&mut self) -> Result<Value, Error> {
+        self.fake.exit()
+    }
+}
+
+/// The outcome of `started`, once the layer's `run_jobs`, called again and again as a host's frames do, settled it.
+fn settled(f: &mut Fixture, started: &Receipt) -> Receipt {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        f.layer.run_jobs();
+        let receipt = f.layer.kernel_outcome(&Caller::Shell, &started.command, &started.request);
+        if !matches!(receipt.status, Status::Running(_)) {
+            return receipt;
+        }
+        assert!(Instant::now() < end, "the job does not end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// K2 P3: with a second handle of the service a document job leaves the caller's thread. `run_jobs` comes back while the
+/// job works; the job is live and holds the exclusive lane; the other document rows answer meanwhile; a stop ends it at
+/// once and what it was making is not written; the next job waits for the thread and gets its own answer; and a service
+/// that breaks fails its job alone.
+#[test]
+fn a_document_job_works_off_the_callers_thread_and_a_stop_ends_it() {
+    let mut f = fixture(&[], true);
+    let (word, go) = channel();
+    let ending = Arc::new(AtomicBool::new(false));
+    let slow = Slow { fake: f.fake.clone(), go, writes: None, ending: ending.clone() };
+    f.layer.set_document_worker(Box::new(slow), ending);
+    let before = f.live();
+    let exports = |f: &Fixture| f.fake.asked().iter().filter(|asked| *asked == "export").count();
+
+    let first = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+    let Status::Running(job) = first.status else { panic!("{:?}", first.status) };
+    for _ in 0..3 {
+        f.layer.run_jobs();
+        let live: Vec<(u64, String)> = f.layer.live_jobs().into_iter().map(|live| (live.id, live.row)).collect();
+        assert_eq!(live, [(job, LOG_EXPORT_ROW.to_owned())]);
+    }
+    assert_eq!(f.layer.availability(LOG_CHECK_ROW).unwrap_err().code, code::LANE_FULL);
+    let created = f.press(DOCUMENT_NEW_ROW, args_of(DOCUMENT_NEW_ROW));
+    assert_eq!(f.answer(&created).1.get("asked"), Some(&text("create")));
+
+    let stop = f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
+    assert!(matches!(stop.status, Status::Completed(_)), "{:?}", stop.status);
+    let ended = f.layer.kernel_outcome(&Caller::Shell, &first.command, &first.request);
+    assert_eq!(ended.status, Status::Cancelled(CancelReason::ByUser));
+    assert!(f.layer.live_jobs().is_empty());
+
+    // The lane is free at once; the next export starts when the stopped one's thread is back.
+    let second = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+    f.layer.run_jobs();
+    word.send(()).unwrap();
+    word.send(()).unwrap();
+    let receipt = settled(&mut f, &second);
+    let (kind, answer) = f.answer(&receipt);
+    assert_eq!((kind, answer.get("asked")), (CompletionKind::File, Some(&text("export"))));
+    assert_eq!(exports(&f), 1, "the stopped export wrote nothing");
+    let ended = f.layer.kernel_outcome(&Caller::Shell, &first.command, &first.request);
+    assert_eq!(ended.status, Status::Cancelled(CancelReason::ByUser), "its receipt stays");
+
+    let broken = f.press(DOCUMENT_COMPILE_ROW, args_of(DOCUMENT_COMPILE_ROW));
+    let receipt = settled(&mut f, &broken);
+    assert_eq!(code_of(&receipt), code::ENGINE_LOST);
+    let checked = f.press(LOG_CHECK_ROW, args_of(LOG_CHECK_ROW));
+    assert!(matches!(settled(&mut f, &checked).status, Status::Completed(_)));
+    assert_eq!(f.live(), before, "no document job changes the live state");
+
+    // A layer that goes while a job works ends the job first.
+    let last = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+    assert!(matches!(last.status, Status::Running(_)));
+    f.layer.run_jobs();
+    word.send(()).unwrap();
+    let fake = f.fake.clone();
+    drop(f);
+    assert!(fake.asked().iter().filter(|asked| *asked == "export").count() <= 2);
+}
+
+/// K2 P3: a job is stopped or it writes, never both. A stop that comes once the job began to write is refused as one of a
+/// job that ended, and the job completes with what it wrote.
+#[test]
+fn a_stop_that_comes_after_a_document_job_began_to_write_does_not_cancel_it() {
+    let mut f = fixture(&[], true);
+    let ((word, go), (writes, begun)) = (channel(), channel());
+    let ending = Arc::new(AtomicBool::new(false));
+    let slow = Slow { fake: f.fake.clone(), go, writes: Some(writes), ending: ending.clone() };
+    f.layer.set_document_worker(Box::new(slow), ending);
+    let export = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+    let Status::Running(job) = export.status else { panic!("{:?}", export.status) };
+    f.layer.run_jobs();
+    word.send(()).unwrap();
+    begun.recv().unwrap();
+    for _ in 0..2 {
+        let stop = f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
+        word.send(()).unwrap();
+        assert_eq!(code_of(&stop), code::ROW_NOT_BUILT);
+    }
+    let receipt = settled(&mut f, &export);
+    let (kind, answer) = f.answer(&receipt);
+    assert_eq!((kind, answer.get("asked")), (CompletionKind::File, Some(&text("export"))));
+}
+
+/// A recorder whose recordings do not read.
+struct Unread;
+
+impl Recorder for Unread {
+    fn save_recording(&mut self, _recording: &Recording) -> Fate {
+        unreachable!("it is not installed")
+    }
+
+    fn save_playback(&mut self, _name: &str, _state: &PlaybackState) -> Fate {
+        unreachable!("it is not installed")
+    }
+
+    fn load(&mut self) -> Result<Recorded, Error> {
+        Err(Error::new(code::COMMIT_FATE, "the recordings do not read"))
+    }
+}
+
+/// K2 P3: a service that the host could not open refuses with the host's own reason, not as a row that is not built.
+#[test]
+fn a_service_that_did_not_open_refuses_with_its_own_reason() {
+    let mut f = fixture(&[], false);
+    let before = f.live();
+    f.layer.refuse_documents(Error::new(code::PERSISTENCE_FORMAT, "the session's files do not open"));
+    assert_eq!(f.layer.set_recorder(Box::new(Unread)).unwrap_err().code, code::COMMIT_FATE);
+    for row in DOCUMENT_ROWS {
+        assert_eq!(f.layer.availability(row).unwrap_err().code, code::PERSISTENCE_FORMAT, "{row}");
+        let Status::Refused(error) = f.press(row, args_of(row)).status else { panic!("{row} is not refused") };
+        assert_eq!((error.code, error.detail.as_str()), (code::PERSISTENCE_FORMAT, "the session's files do not open"));
+    }
+    let start = json::object([("name", text("r"))]);
+    assert_eq!(f.layer.availability("recording.start").unwrap_err().code, code::COMMIT_FATE);
+    assert_eq!(code_of(&f.press("recording.start", start.clone())), code::COMMIT_FATE);
+    assert_eq!(f.live(), before);
+
+    // The service that opens later takes the reason away.
+    f.layer.set_documents(Box::new(f.fake.clone()));
+    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
+    assert_eq!(f.layer.availability(DOCUMENT_NEW_ROW), Ok(()));
+    assert!(matches!(f.press("recording.start", start).status, Status::Completed(_)));
 }

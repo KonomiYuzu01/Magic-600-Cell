@@ -15,7 +15,7 @@ use c600_digest::{sha256, sha256_hex};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_tools::tool::{manifest, BoundaryClass, MODULE};
-use c600_tools::views::{declared, model_revision, ModelViews};
+use c600_tools::views::{self, declared, model_revision, ModelViews, SessionViews, FURTHER_VIEWS};
 use c600_view as view;
 
 const SECRET: [u8; 32] = [7; 32];
@@ -350,4 +350,53 @@ fn the_host_takes_only_hex_digests() {
     let mut head = f.layer.revision().clone();
     head.digest = signed;
     assert!(model_revision(&head).is_err());
+}
+
+/// K2 P3: a session's own views. Global and Local are there from the start; the built-in source opens a further view, and no other source does; the views follow the session's
+/// revision; a closed view is retired at the next look, so the views a session may hold are free again; and a host whose
+/// views did not open refuses with its own reason.
+#[test]
+fn a_sessions_views_open_follow_the_revision_and_retire() {
+    let k = kernel();
+    let (start, protected) = (k.solved(), k.protected_set(&[]).expect("no protected piece"));
+    let mut layer =
+        CommandLayer::new(k, Table::h08(), Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
+    let mut session = SessionViews::install(&mut layer).expect("the views open");
+    // What the host says it draws: Global, and Local hidden.
+    let seen = |session: &SessionViews| session.json(true, false).canonical();
+    let main = r#"[{"drawn":true,"source":null,"status":"empty","view":"global"},{"drawn":false,"source":null,"status":"empty","view":"local"}"#;
+    assert_eq!(seen(&session), format!("{main}]"));
+
+    for round in 0..2 {
+        for n in 0..FURTHER_VIEWS {
+            accepted(&shell.invoke(&mut layer, VIEW_OPEN_ROW, open_args(&format!("v{n}"), &built_in(MODULE))).unwrap());
+        }
+        let over = shell.invoke(&mut layer, VIEW_OPEN_ROW, open_args("over", &built_in(MODULE))).unwrap();
+        assert_eq!(refused(&over).0, "EV3:resource_limit.display_plan_ceiling", "round {round}");
+        session.follow(&layer).expect("the views follow");
+        let row = r#",{"drawn":false,"source":"full_600_cell","status":"empty","view":"v0"}"#;
+        assert!(seen(&session).starts_with(&format!("{main}{row}")), "{}", seen(&session));
+        for n in 0..FURTHER_VIEWS {
+            accepted(&shell.invoke(&mut layer, VIEW_CLOSE_ROW, close_args(&format!("v{n}"))).unwrap());
+        }
+        session.follow(&layer).expect("the views follow");
+        assert_eq!(seen(&session), format!("{main}]"));
+    }
+    for source in [built_in("another"), panel(1)] {
+        let receipt = shell.invoke(&mut layer, VIEW_OPEN_ROW, open_args("x", &source)).unwrap();
+        assert_eq!(refused(&receipt).0, code::ARGUMENT_FORM);
+    }
+
+    let orbits = parse(r#"{"orbits": [0]}"#);
+    accepted(&shell.invoke(&mut layer, VIEW_OPEN_ROW, open_args("chart", &built_in(MODULE))).unwrap());
+    session.follow(&layer).expect("the views follow");
+    let changed = shell.invoke(&mut layer, "protection.orbit.set", orbits).unwrap();
+    assert!(matches!(changed.status, Status::Completed(_)), "{:?}", changed.status);
+    session.follow(&layer).expect("the views follow");
+    assert!(seen(&session).contains(r#""status":"empty","view":"chart""#), "{}", seen(&session));
+
+    views::refuse(&mut layer, CommandError::new(code::ENGINE_LOST, "the views do not open"));
+    let receipt = shell.invoke(&mut layer, VIEW_OPEN_ROW, open_args("y", &built_in(MODULE))).unwrap();
+    assert_eq!(refused(&receipt), (code::ENGINE_LOST, "the views do not open".to_owned()));
 }
