@@ -73,8 +73,8 @@
 //!   [`m6h_answer`] gives the JSON answer of the last of these calls.
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
 //!   recovery ([`turns`]); only a changed mechanical state reaches the adoption worker. The [`results`] module holds what
-//!   it finds: a receipt for each command, the jobs with their typed results, and the checker's record. The modules
-//!   [`services`], [`lifecycle`], [`research`] and [`overlay`] are the later packages' and answer "not installed".
+//!   it finds: a receipt for each command, the jobs with their typed results, and the checker's record. The
+//!   [`lifecycle`] module opens durable solves. Services, research and overlays install separately.
 //!
 //! Calls: a handle is used by one thread at a time, as the core's context is (a `sa2_create` context takes no lock,
 //! and the caller serialises). Every function checks its pointers, catches a panic and answers a status code. A panic
@@ -424,6 +424,8 @@ pub struct ShellHost {
     pub overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
+    /// Whether a text field currently holds keyboard focus (`m6h_set_focus(M6H_FOCUS_TEXT)`).
+    text_focus: bool,
     /// The correctness control's record, once [`m6h_close_session`] made it.
     check: String,
     /// The language runtime's process and its program, once [`m6h_load_runtime`] started it and until the first
@@ -631,6 +633,7 @@ impl ShellHost {
             research: research::Research::default(),
             overlay,
             keys: keys::Keys::default(),
+            text_focus: false,
             check: String::new(),
             runtime: None,
             reference: None,
@@ -870,10 +873,12 @@ impl ShellHost {
     /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
         turns.follow();
-        let opening = Step::session(self.retired.take(), turns.position().clone());
+        let mut opening = Step::session(self.retired.take(), turns.position().clone());
+        self.lifecycle.describe_opening(&mut opening);
         self.start = revision;
         self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
         self.again.clear();
+        self.text_focus = false;
         self.turns = Some(turns);
         self.receive(opening, revision);
     }
@@ -885,16 +890,75 @@ impl ShellHost {
     pub fn retire_session(&mut self) -> Result<(), Failure> {
         self.turns()?;
         Refusal::optional(lifecycle::closing(&mut self.lifecycle)).map_err(refused)?;
+        self.finish_retirement();
+        self.sync_preview()
+    }
+
+    // After a staged switch's final durable write, no fallible operation can reject
+    // the switch. Picture failures use the same recovery path as a committed turn.
+    fn finish_retirement(&mut self) {
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
         self.retired = Some(turns.position().clone());
         drop(turns);
         self.apply(steps);
+        // Clear the pane preview without clobbering `self.error`. If the core clear fails while
+        // `pending.revision == self.revision`, `PreviewDrawing::clear` returns before clearing
+        // `self.pending`; calling it again under a distinct revision clears `self.pending`
+        // unconditionally without calling the core.
+        let saved_error = std::mem::take(&mut self.error);
+        // SAFETY: the handle remains live and this reborrow is exclusive.
+        if unsafe { preview::m6h_preview_clear(self) } != M6H_OK {
+            let saved_revision = self.revision;
+            self.revision = saved_revision.wrapping_add(1);
+            // SAFETY: same as above; revision != pending.revision skips the core call and clears pending.
+            let _ = unsafe { preview::m6h_preview_clear(self) };
+            self.revision = saved_revision;
+        }
+        self.error = saved_error;
+        self.text_focus = false;
+        self.keys.row = None;
         if let Some(run) = &self.views.run {
             self.host.cancel(CommandId(run.ticket));
             self.settle_views();
         }
-        self.sync_preview()
+    }
+
+    /// Refreshes the router's twist bindings when a live mode crossing (`jumble.on`, `jumble.off`,
+    /// or an undo/redo of one) changes `revision.mode` without reopening `Turns`.
+    pub(crate) fn sync_mode_keymap(&mut self) {
+        let Some(turns) = self.turns.as_mut() else { return };
+        let want = if turns.position().revision.mode == c600_command::layer::JUMBLE_ON_MODE {
+            Puzzle::JumbleOn
+        } else {
+            Puzzle::JumbleOff
+        };
+        let want_row = want.twist_row();
+        let other_row = match want {
+            Puzzle::JumbleOn => c600_command::TWIST_ROW,
+            Puzzle::JumbleOff => c600_command::JUMBLE_TWIST_ROW,
+        };
+        if !turns.bindings().iter().any(|b| b.command == other_row) {
+            return;
+        }
+        let mut specs = turns.bindings().to_vec();
+        for spec in specs.iter_mut().filter(|spec| spec.command == other_row) {
+            spec.command = want_row.to_owned();
+            if want == Puzzle::JumbleOn {
+                for arg in spec.args.iter_mut().filter(|arg| arg.0 == "rotation") {
+                    arg.0 = "letter".to_owned();
+                }
+                if !spec.args.iter().any(|arg| arg.0 == "revision") {
+                    spec.args.push(("revision".to_owned(), c600_input::Arg::Revision));
+                }
+            } else {
+                for arg in spec.args.iter_mut().filter(|arg| arg.0 == "letter") {
+                    arg.0 = "rotation".to_owned();
+                }
+                spec.args.retain(|arg| arg.0 != "revision");
+            }
+        }
+        let _ = turns.rebind(specs);
     }
 
     /// Makes `turns` the handle's session after [`ShellHost::retire_session`] and adopts its head at the next engine
@@ -906,6 +970,10 @@ impl ShellHost {
         }
         let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
         Refusal::optional(lifecycle::opened(&mut self.lifecycle, folder, turns.puzzle())).map_err(refused)?;
+        Ok(self.install_session(turns, head))
+    }
+
+    fn install_session(&mut self, turns: Turns, head: Head) -> u64 {
         self.check.clear();
         let _ = self.settle(deferred::Wait::Done);
         self.assigned += 1;
@@ -913,7 +981,7 @@ impl ShellHost {
         self.begin_session(turns, revision);
         let adopted = self.adopt(&head, revision);
         self.picture(revision, adopted);
-        Ok(revision)
+        revision
     }
 
     /// The session's `Turns` for a call that writes the session: every posted key is routed first, in press order.
@@ -944,6 +1012,7 @@ impl ShellHost {
         for outcome in done {
             self.apply_key(outcome);
         }
+        self.sync_mode_keymap();
         if let Some(turns) = self.turns.as_mut() {
             for report in self.keys.reports.drain(..) {
                 let _ = turns.present(&report);
@@ -961,9 +1030,43 @@ impl ShellHost {
             return Ok(());
         }
         while let Some(posted) = self.keys.waiting.pop_front() {
+            let ready = match &posted.input {
+                keys::Input::Down { chord, repeat, .. } => match lifecycle::before_key(self, chord, *repeat) {
+                    Ok(ready) => ready,
+                    Err((code, error)) => {
+                        self.keys.ready.push_back(keys::Answer {
+                            ticket: posted.ticket,
+                            code,
+                            error,
+                            press: M6H_PRESS_NONE,
+                            engine_revision: self.assigned,
+                            row: None,
+                        });
+                        continue;
+                    }
+                },
+                _ => None,
+            };
             let turns = self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let outcome = keys::route(turns, posted);
             self.apply_key(outcome);
+            self.sync_mode_keymap();
+            match lifecycle::after_key(self, ready) {
+                Ok(true) => {
+                    if let Some(answer) = self.keys.ready.back_mut() {
+                        answer.engine_revision = self.assigned;
+                        answer.press = M6H_PRESS_OTHER;
+                        answer.row = None;
+                    }
+                }
+                Ok(false) => {}
+                Err((code, error)) => {
+                    if let Some(answer) = self.keys.ready.back_mut() {
+                        answer.code = code;
+                        answer.error = error;
+                    }
+                }
+            }
         }
         self.sync_preview()
     }
@@ -972,6 +1075,12 @@ impl ShellHost {
     fn launch_keys(&mut self) -> Result<(), Failure> {
         if self.keys.flying() || self.keys.waiting.is_empty() {
             return Ok(());
+        }
+        if self.keys.waiting.iter().any(|key| {
+            matches!(&key.input,
+            keys::Input::Down { chord, .. } if lifecycle::may_restore(self, chord))
+        }) {
+            return self.drain_keys();
         }
         let turns = self.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
         if let Err(turns) = self.keys.launch(turns) {
@@ -2647,8 +2756,12 @@ pub unsafe extern "C" fn m6h_key_down(
     unsafe {
         with_host(handle, |shell| {
             let chord = utf8(chord, chord_len, "chord")?;
+            shell.drain_keys()?;
+            let ready = lifecycle::before_key(shell, chord, repeat != 0)?;
             let press = shell.turns()?.key_down(chord, repeat != 0);
             shell.reconcile();
+            shell.sync_mode_keymap();
+            let press = if lifecycle::after_key(shell, ready)? { Ok(Press::Other) } else { press };
             let press = press_code(press.map_err(|e| (M6H_E_INVALID_ARGUMENT, e))?);
             // The key is answered whatever becomes of the preview: a preview that cannot be shown is the next poll's
             // failure, not the key's.
@@ -2722,6 +2835,7 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
                 other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a focus of this interface"))),
             };
             shell.turns()?.set_focus(text);
+            shell.text_focus = text;
             Ok(())
         })
     }
@@ -2823,8 +2937,14 @@ pub unsafe extern "C" fn m6h_invoke(
                     .filter(|value| value.as_object().is_some())
                     .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the arguments are no JSON object".to_owned()))?,
             };
+            if lifecycle::routed(shell, row, &args) {
+                let receipt = lifecycle::route(shell, row, &args)?;
+                shell.answer = receipt.to_json().canonical();
+                return Ok(());
+            }
             let receipt = shell.turns()?.invoke(row, args);
             shell.reconcile();
+            shell.sync_mode_keymap();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
             if let c600_command::Status::Running(job) = receipt.status {
                 out_job.write(job);
@@ -2999,10 +3119,20 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            // Always zero `*out_pass` and clear any prior check record so an error never leaves stale state.
+            out_pass.write(0);
+            shell.check.clear();
             // A head whose adoption is still pending is not waited for: the control reads only revisions that frames
             // showed, and those were adopted.
             // Brief SF2: every posted key is routed and answered before the session closes.
             shell.drain_keys()?;
+            if shell.lifecycle.durable() {
+                let record = lifecycle::close(shell)?;
+                let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
+                shell.check = record.canonical();
+                out_pass.write(u32::from(pass));
+                return Ok(());
+            }
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();

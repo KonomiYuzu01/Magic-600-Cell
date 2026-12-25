@@ -825,8 +825,8 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// Item 5: the four later packages' modules answer that they are not installed, in one plain sentence, and the host goes
-/// on without them.
+/// Item 5: the later packages not yet installed answer so in one plain sentence, while the installed lifecycle
+/// package succeeds, and the host goes on without the missing ones.
 #[test]
 fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     let run = Run::open("packages", M6H_PUZZLE_JUMBLE_OFF);
@@ -834,10 +834,10 @@ fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     assert_eq!((cancelled, field(&answer, "code")), (0, string(NOT_INSTALLED)));
     assert_eq!(field(&answer, "message"), string("the research session is not installed"));
     let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
+    assert!(lifecycle::secret(Path::new(&run.folder)).is_ok());
+    assert!(lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).is_ok());
+    assert!(lifecycle::closing(&mut Default::default()).is_ok());
     let codes = [
-        lifecycle::secret(Path::new(&run.folder)).err(),
-        lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).err(),
-        lifecycle::closing(&mut Default::default()).err(),
         research::pump(&mut Default::default()).err(),
         research::jobs(&Default::default()).err(),
         research::results(&Default::default()).err(),

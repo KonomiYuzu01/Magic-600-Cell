@@ -161,6 +161,7 @@ use crate::workspace::{
 };
 
 mod documents;
+mod lifecycle;
 mod playback;
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
@@ -945,6 +946,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The session's profile (BND.15, BND.17; draft): the host sets it when it creates the session, the journal keeps
     /// it, and no program or command changes it.
     profile: Profile,
+    /// The host saves open text independently and the journal is authoritative for exit.
+    journal_exit: bool,
     protected: ProtectedSet,
     /// The protection policy in force: Net from a session's start, then what the last policy action left.
     policy: ProtectionMode,
@@ -1085,6 +1088,7 @@ impl<S: Store> CommandLayer<S> {
             secret,
             store,
             profile: Profile::Solving,
+            journal_exit: false,
             protected,
             policy: ProtectionMode::Net,
             epochs: BTreeSet::from([revision.epoch]),
@@ -1313,6 +1317,13 @@ impl<S: Store> CommandLayer<S> {
         }
         let meta = Meta::replay(stored);
         let planned = match stored.kind {
+            _ if lifecycle::commit_row(&stored.row) => {
+                let plan = self.plan_lifecycle(meta)?;
+                if plan.transaction.recipe != stored.recipe || plan.transaction.rotations != stored.rotations {
+                    return Err(unadmitted("the lifecycle action does not carry its exact witness"));
+                }
+                plan
+            }
             // A twist's rotation record is adopted as stored: the replay derives the recorded recipe and runs neither
             // the producer nor the chooser again (KN3.9).
             TransactionKind::Commit => {
@@ -1523,8 +1534,12 @@ impl<S: Store> CommandLayer<S> {
         self.epochs.insert(epoch);
         self.revision.epoch = epoch;
         self.values = ValueStore::new(epoch);
-        let fate = self.store.begin_epoch(epoch);
-        self.settle_fate(fate, "the new epoch");
+        // A recovery reader still needs a fresh command-ID space. Never append
+        // to a session whose replay has already failed.
+        if self.recovery.is_none() {
+            let fate = self.store.begin_epoch(epoch);
+            self.settle_fate(fate, "the new epoch");
+        }
     }
 
     /// Puts the layer into read-only recovery unless a write of `what` was durable.
@@ -2697,6 +2712,8 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::COMMITS_PAUSED, "the explore state pauses commits (ADR-D01.39)"));
         }
         match row.id.as_str() {
+            "session.new" | "session.reset" | "session.practice" | "session.resume" => self.lifecycle_gate(row),
+            "app.exit" if self.journal_exit => self.lifecycle_gate(row),
             "operation.preview" => {
                 self.retained_mode()?;
                 self.exclusive_free()
@@ -3077,6 +3094,20 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::COMMITS_PAUSED, "the explore state pauses commits (ADR-D01.39)");
         }
         match row.id.as_str() {
+            "session.new" | "session.reset" | "session.practice" | "session.resume" => {
+                self.lifecycle_row(caller, invocation, request, &row)
+            }
+            "app.exit" if self.journal_exit => {
+                self.lifecycle_gate(&row)?;
+                Ok((
+                    None,
+                    Status::Completed(Completion {
+                        kind: CompletionKind::App,
+                        revision: self.revision.clone(),
+                        result: None,
+                    }),
+                ))
+            }
             "operation.preview" => self.admit_preview(caller, invocation),
             "operation.execute" => self.execute(caller, invocation, request),
             "operation.preview.cancel" => self.cancel(caller, invocation),
@@ -3809,7 +3840,10 @@ impl<S: Store> CommandLayer<S> {
         let moved = state.is_some() || !matches!(side, Side::Stay);
         match side {
             Side::Stay => {}
-            Side::On(jumbled) => self.jumbled = Some(jumbled),
+            Side::On(jumbled) => {
+                self.journal_exit = true;
+                self.jumbled = Some(jumbled);
+            }
             Side::Off => self.jumbled = None,
         }
         if let Some(state) = state {

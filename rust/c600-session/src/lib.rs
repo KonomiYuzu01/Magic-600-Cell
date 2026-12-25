@@ -31,6 +31,9 @@ mod token;
 mod types;
 mod wire;
 
+#[cfg(not(windows))]
+pub use c600_platform::random_bytes;
+pub use c600_platform::{sessions_root, sync_directory};
 pub use command_store::JournalStore;
 pub use session::{Options, Session, Shell};
 pub use token::{hmac_sha256, Binding, PreviewBinding, Token};

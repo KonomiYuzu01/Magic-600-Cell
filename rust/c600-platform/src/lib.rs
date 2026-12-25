@@ -23,8 +23,37 @@ pub use job::ChildJob;
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[cfg(any(not(windows), test))]
+fn resolve_xdg(xdg: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".local/share")))
+}
+
+/// Per-user storage. Resolving the default never creates or opens a session.
+pub fn sessions_root() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = resolve_xdg(std::env::var_os("XDG_DATA_HOME"), std::env::home_dir());
+    base.filter(|path| path.is_absolute())
+        .map(|path| path.join("Magic 600 Cell").join("Sessions"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no absolute user data directory"))
+}
+
+/// OS random material for one trusted launch on non-Windows platforms. Fail closed on an unavailable
+/// source or a short read. On Windows the host crate calls `BCryptGenRandom` directly so the `rust`
+/// workspace makes no foreign call and starts no helper program.
+#[cfg(not(windows))]
+pub fn random_bytes() -> io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut bytes = [0; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
 
 /// Opens the session lock file at `path` for reading and writing, creating it empty when `create` is set and it is
 /// missing, for the caller to lock with `File::try_lock`.
@@ -106,6 +135,27 @@ fn hide_console_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launch_material_is_fresh_and_sessions_have_a_user_root() {
+        #[cfg(not(windows))]
+        {
+            let first = super::random_bytes().unwrap();
+            assert!(first != super::random_bytes().unwrap());
+        }
+        assert!(super::sessions_root().unwrap().is_absolute());
+    }
+
+    #[test]
+    fn xdg_sessions_root_ignores_empty_and_relative_values() {
+        let home = std::env::temp_dir().join("c600-home");
+        let fallback = home.join(".local/share");
+        assert_eq!(super::resolve_xdg(Some("".into()), Some(home.clone())), Some(fallback.clone()));
+        assert_eq!(super::resolve_xdg(Some("relative/data".into()), Some(home.clone())), Some(fallback.clone()));
+        assert_eq!(super::resolve_xdg(None, Some(home.clone())), Some(fallback));
+        let abs = std::env::temp_dir().join("c600-xdg");
+        assert_eq!(super::resolve_xdg(Some(abs.as_os_str().to_os_string()), Some(home)), Some(abs));
+    }
+
     use super::{no_console_window, open_lock_file, sync_directory};
     use std::fs;
     use std::path::PathBuf;

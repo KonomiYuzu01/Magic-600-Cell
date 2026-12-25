@@ -39,6 +39,8 @@
 //! journal written before record objects holds its values inline, and those still read.
 
 use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
@@ -353,6 +355,28 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
 }
 
 impl JournalStore {
+    /// Read the recoverable prefix under the disk lock. In particular, do not settle a torn
+    /// append, start an epoch or repair anything while inspecting a refused session.
+    pub fn inspect(disk: Box<dyn Disk>) -> Result<History, Error> {
+        let mut opened = journal::Store::read_journal(disk).map_err(open_io)?;
+        if let Some(record) = opened.records.first().and_then(|bytes| json::parse(bytes).ok()) {
+            if record.get("record").and_then(Value::as_str) == Some(SESSION)
+                && record.get("format").and_then(Value::as_str) != Some(FORMAT)
+            {
+                return Err(Error::new(code::PERSISTENCE_FORMAT, "unsupported command session format"));
+            }
+        }
+        let mut held = load(&mut opened.store, opened.records, opened.damaged)?;
+        if held.damaged.is_none() {
+            let bytes = opened.store.read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
+            if crate::journal::scan(&bytes).tail == crate::journal::Tail::Torn {
+                held.damaged = Some(Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail"));
+            }
+        }
+        let genesis = held.genesis.ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
+        Ok(History { genesis, epochs: held.epochs, transactions: held.transactions, damaged: held.damaged })
+    }
+
     /// A store for a new session on an empty disk; [`c600_command::CommandLayer::new`] writes the session's start
     /// through [`Store::begin`]. A disk that holds a whole or a damaged frame is refused before anything is written;
     /// the torn remnant of a first record whose append did not finish is cut off (as M6's `Session::create`). A disk
@@ -581,4 +605,226 @@ fn history(inner: &mut Inner) -> Result<History, Error> {
         transactions: inner.held.transactions.clone(),
         damaged: inner.held.damaged.clone(),
     })
+}
+
+/// Read-only filesystem view for fixtures and session inspection: opens no lock file and refuses every write.
+struct ReadOnlyFsDisk {
+    root: PathBuf,
+}
+
+impl Disk for ReadOnlyFsDisk {
+    fn lock(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let path = name.split('/').fold(self.root.clone(), |path, part| path.join(part));
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn append(&mut self, _name: &str, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only session disk"))
+    }
+    fn create(&mut self, _name: &str, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only session disk"))
+    }
+    fn truncate(&mut self, _name: &str, _len: u64) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only session disk"))
+    }
+    fn sync(&mut self, _name: &str) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only session disk"))
+    }
+}
+
+/// A single lock shared by the active store and its lifecycle owner. A suspended solve
+/// retains the lock, but no layer, job, permission, preview or secret.
+#[derive(Clone)]
+pub struct SessionDisk(Arc<Mutex<Box<dyn Disk>>>);
+
+impl SessionDisk {
+    pub fn lock_disk(mut disk: Box<dyn Disk>) -> Result<Self, Error> {
+        disk.lock().map_err(open_io)?;
+        Ok(Self(Arc::new(Mutex::new(disk))))
+    }
+
+    /// FsDisk::new normally creates missing directories. A resume must never do so.
+    /// A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
+    pub fn existing(folder: &Path) -> Result<Self, Error> {
+        for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
+            let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
+            if !(if dir { ty.is_dir() } else { ty.is_file() }) {
+                return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
+            }
+        }
+        let lock_path = folder.join(crate::disk::LOCK);
+        if lock_path.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_file()) {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, "invalid session entry: lock"));
+        }
+        Self::lock_disk(Box::new(crate::disk::FsDisk::new(folder).map_err(open_io)?))
+    }
+
+    /// Read-only view of a session folder (fixtures and inspection): opens no lock file and writes nothing.
+    pub fn read_only(folder: &Path) -> Result<Self, Error> {
+        for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
+            let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
+            if !(if dir { ty.is_dir() } else { ty.is_file() }) {
+                return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
+            }
+        }
+        Ok(Self(Arc::new(Mutex::new(Box::new(ReadOnlyFsDisk { root: folder.to_path_buf() })))))
+    }
+
+    fn disk(&self) -> MutexGuard<'_, Box<dyn Disk>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn inspect(&self) -> Result<History, Error> {
+        JournalStore::inspect(Box::new(self.clone()))
+    }
+
+    /// Inspects the journal without modifying it, separating a power-cut torn tail from real damage.
+    /// Returns the history (with `damaged == None` when only a torn tail is present) and, if a torn
+    /// tail was found, the raw journal bytes before any truncation.
+    pub fn inspect_for_resume(&self) -> Result<(History, Option<Vec<u8>>), Error> {
+        let mut opened = journal::Store::read_journal(Box::new(self.clone())).map_err(open_io)?;
+        if let Some(record) = opened.records.first().and_then(|bytes| json::parse(bytes).ok()) {
+            if record.get("record").and_then(Value::as_str) == Some(SESSION)
+                && record.get("format").and_then(Value::as_str) != Some(FORMAT)
+            {
+                return Err(Error::new(code::PERSISTENCE_FORMAT, "unsupported command session format"));
+            }
+        }
+        let held = load(&mut opened.store, opened.records, opened.damaged)?;
+        let torn = if held.damaged.is_none() {
+            let bytes = opened.store.read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
+            (crate::journal::scan(&bytes).tail == crate::journal::Tail::Torn).then_some(bytes)
+        } else {
+            None
+        };
+        let genesis = held.genesis.ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
+        Ok((History { genesis, epochs: held.epochs, transactions: held.transactions, damaged: held.damaged }, torn))
+    }
+
+    /// The layer's normal open records a new epoch. Stage exactly that frame until
+    /// the host also accepts the replay, menu, document inventory and head.
+    pub fn prepare(&self) -> PendingOpen {
+        PendingOpen { disk: self.clone(), pending: Arc::new(Mutex::new(Some(Vec::new()))), allow_torn: false }
+    }
+
+    /// Like [`SessionDisk::prepare`], also staging the cut of a torn append until [`PendingOpen::accept`].
+    pub fn prepare_torn(&self) -> PendingOpen {
+        PendingOpen { disk: self.clone(), pending: Arc::new(Mutex::new(Some(Vec::new()))), allow_torn: true }
+    }
+}
+
+impl Disk for SessionDisk {
+    fn lock(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.disk().read(name)
+    }
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.disk().append(name, bytes)
+    }
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.disk().create(name, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.disk().truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.disk().sync(name)
+    }
+}
+
+/// Before acceptance the only permitted write is the opening epoch (and, when `allow_torn` is set,
+/// staging the cut of a torn final append). Dropping an unaccepted opening discards it without touching
+/// the disk. After acceptance this is the locked disk itself.
+#[derive(Clone)]
+pub struct PendingOpen {
+    disk: SessionDisk,
+    pending: Arc<Mutex<Option<Vec<u8>>>>,
+    allow_torn: bool,
+}
+
+impl PendingOpen {
+    fn pending(&self) -> MutexGuard<'_, Option<Vec<u8>>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn accept(self, epoch: u64) -> Result<(), Error> {
+        let mut pending = self.pending();
+        let bad = || Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch");
+        let scan = crate::journal::scan(pending.as_ref().ok_or_else(bad)?);
+        let [frame] = scan.payloads.as_slice() else { return Err(bad()) };
+        if scan.tail != crate::journal::Tail::Clean
+            || !matches!(read_record(frame), Some(Record::Epoch(n)) if n == epoch)
+        {
+            return Err(bad());
+        }
+        // Use the store's own sync and rollback path. The original lock has never been released.
+        // When `allow_torn` is set, settle cuts the torn append as `JournalStore::open` does.
+        let mut opened = if self.allow_torn {
+            journal::Store::open(Box::new(self.disk.clone())).map_err(open_io)?
+        } else {
+            let opened = journal::Store::read_journal(Box::new(self.disk.clone())).map_err(open_io)?;
+            let bytes = self.disk.clone().read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
+            if crate::journal::scan(&bytes).tail == crate::journal::Tail::Torn {
+                return Err(Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail"));
+            }
+            opened
+        };
+        if opened.damaged.is_some() {
+            return Err(bad());
+        }
+        opened.store.append(frame).map_err(|fate| match fate {
+            Written::RolledBack => Error::new(code::DISK_FULL, "the opening epoch was rolled back"),
+            Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
+        })?;
+        *pending = None;
+        Ok(())
+    }
+}
+
+impl Disk for PendingOpen {
+    fn lock(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.disk.read(name)
+    }
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if let Some(buffer) = self.pending().as_mut() {
+            if name != journal::JOURNAL || !buffer.is_empty() {
+                return Err(io::Error::other("unexpected write during replay"));
+            }
+            buffer.extend_from_slice(bytes);
+            return Ok(());
+        }
+        self.disk.append(name, bytes)
+    }
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if self.pending().is_some() {
+            return Err(io::Error::other("object creation during replay"));
+        }
+        self.disk.create(name, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        if self.pending().is_some() {
+            if self.allow_torn && name == journal::JOURNAL {
+                return Ok(());
+            }
+            return Err(io::Error::other("incomplete journal during replay"));
+        }
+        self.disk.truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        if self.pending().is_some() {
+            return Ok(());
+        }
+        self.disk.sync(name)
+    }
 }

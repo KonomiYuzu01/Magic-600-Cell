@@ -1,0 +1,224 @@
+//! Solver actions at a session boundary. The host owns folders and their locks. A switch
+//! is authorized on the source, then journalled only on the staged destination.
+use super::*;
+use c600_kernel::request::{menu_request, Binding as Rotation, MenuPin, Operation};
+
+pub(super) fn commit_row(row: &str) -> bool {
+    matches!(row, "session.new" | "session.practice" | "session.reset")
+}
+
+impl<S: Store> CommandLayer<S> {
+    pub(super) fn lifecycle_gate(&self, row: &Row) -> Result<(), Error> {
+        if let Some(error) = &self.recovery {
+            return Err(error.clone());
+        }
+        if row.id != "app.exit" && self.profile != Profile::Solving {
+            return Err(Error::new(code::NOT_GRANTED, "a solve requires the solving profile"));
+        }
+        if self.state_digest() != self.revision.digest || self.nodes[&self.head].digest != self.revision.digest {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "the session head does not match its revision"));
+        }
+        match row.lane {
+            Lane::Commit => self.commit_lane(),
+            Lane::Exclusive => self.exclusive_free(),
+            Lane::None | Lane::Program | Lane::View | Lane::LatestWins => Ok(()),
+        }
+    }
+
+    pub(super) fn lifecycle_row(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        request: &str,
+        row: &Row,
+    ) -> Result<(Option<u64>, Status), Error> {
+        self.lifecycle_gate(row)?;
+        let text = |key| invocation.args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let Some(session) = text("session") else {
+            return refused(code::ARGUMENT_FORM, "a session reference is required");
+        };
+        let here = session == self.revision.session;
+        if !here && matches!(row.id.as_str(), "session.reset" | "session.resume") {
+            return refused(code::REVISION_CHANGED, "another session is open");
+        }
+        if row.id == "session.resume" {
+            // The host reports a program job by number alone. A late result (or a
+            // preview ID) must never bind to the first job of a replacement solve.
+            // Reserve disjoint ranges for openings in this process, above replayed
+            // job IDs, without changing the record format or the headless adapter.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            NEXT.fetch_max(1 + (self.jobs_issued >> 32), Ordering::Relaxed);
+            let range = NEXT.fetch_add(1, Ordering::Relaxed);
+            if range >= 1 << 31 {
+                return refused(code::ARGUMENT_FORM, "no job ID range remains for this opening");
+            }
+            self.jobs_issued = range << 32;
+            self.journal_exit = true;
+            return Ok((None, Status::Accepted));
+        }
+        if row.id == "session.practice" && text("fixture").is_none() {
+            return refused(code::ARGUMENT_FORM, "a practice fixture is required");
+        }
+        let binding = self.authenticate(invocation)?;
+        self.bound(&binding, invocation)?;
+        if binding.revision != Some((self.revision.state, self.revision.protection)) {
+            return refused(code::REVISION_CHANGED, "the session or protection has changed");
+        }
+        let meta = Meta::of(caller, invocation, request);
+        if !meta.confirm {
+            return refused(code::CONFIRMATION_REQUIRED, "confirm the session action");
+        }
+        if !here {
+            // Including the return from practice. Never put a step on the source's stacks.
+            return Ok((None, Status::Accepted));
+        }
+        let plan = self.plan_lifecycle(meta)?;
+        self.transact(plan)
+    }
+
+    /// The opening action is an undoable workspace record. Reset uses the
+    /// inverse of the active branch, under the live policy, with the usual undo/redo.
+    pub(super) fn plan_lifecycle(&self, meta: Meta) -> Result<Adoption, Error> {
+        let reset = meta.row == "session.reset";
+        if !matches!(meta.caller, Caller::Shell)
+            || self.profile != Profile::Solving
+            || (!reset && (self.order != 0 || !self.protected.orbits().is_empty()))
+        {
+            return Err(Error::new(code::NOT_GRANTED, "invalid session start or caller"));
+        }
+        if reset && self.jumbled.is_some() {
+            let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
+            let solved_poses = jumble::replay_poses(twists, &[])?.1;
+            if self.state_digest() != solved_poses {
+                // The frozen record format (`Transaction::from_json` in `store.rs`) requires
+                // `confirm == false` on `TransactionKind::JumbleWord` (`jumble_word` transactions
+                // reject `confirm: true`), so replay cannot read a confirmation bit from a non-solved
+                // Jumble reset record. Live admission verified the bound token and `confirm: true`;
+                // replay re-derives every inverse step under the pinned menu and active protection.
+                return self.reset_poses(meta, &solved_poses);
+            }
+            // At solved poses, mirror the standard puzzle by checking `confirm` and writing the
+            // `"session/start"` record (which preserves `confirm` on replay).
+        }
+        if !meta.confirm {
+            return Err(Error::new(code::CONFIRMATION_REQUIRED, "unconfirmed session change"));
+        }
+        if !reset || self.jumbled.is_some() || self.current.digest() == self.kernel.solved().digest() {
+            if self.jumbled.is_none() && self.current.digest() != self.kernel.solved().digest() {
+                return Err(Error::new(code::STATE_HASH_MISMATCH, "a solve must start at solved"));
+            }
+            let value = RecordValue {
+                payload: json::object([
+                    ("session", Value::String(self.revision.session.clone())),
+                    ("action", Value::String(meta.row.clone())),
+                ]),
+                provenance: "session".into(),
+            };
+            return Ok(self.plan_record(meta, "session/start".into(), value));
+        }
+        let recipe = self.reset_recipe()?;
+        let result = self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)?;
+        let end = match result {
+            Derivation::Derived(end) => end,
+            Derivation::Refused(r) => return Err(r.refusal.into()),
+        };
+        if end.state.digest() != self.kernel.solved().digest() {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved"));
+        }
+        Ok(self.commit_adoption(meta, recipe, end.state, end.word, None))
+    }
+
+    // A solve often has more than the kernel's 256 recipe steps. Pack its literal
+    // inverse into word steps, stopping at the most recent witnessed solved head.
+    fn reset_recipe(&self) -> Result<Recipe, Error> {
+        let solved = self.kernel.solved();
+        let mut moves = Vec::new();
+        let mut key = self.head;
+        while key != 0 {
+            let node = &self.nodes[&key];
+            if node.digest == solved.digest() {
+                break;
+            }
+            if let Some(recipe) = &node.recipe {
+                moves.extend(self.kernel.letters(recipe)?.into_iter().rev().map(|m| -i64::from(m)));
+            }
+            for twist in node.twists.iter().rev() {
+                let word = twist
+                    .kidx
+                    .and_then(|k| self.twists.as_ref()?.context.kplus.a4_word(twist.grip, k))
+                    .ok_or_else(|| Error::new(code::STATE_HASH_MISMATCH, "the exit has no retained reset witness"))?;
+                moves.extend(word.into_iter().rev().map(|m| -m));
+            }
+            if moves.len() > 3_000_000 {
+                return Err(Error::new(c600_kernel::codes::PRIMITIVE_CEILING, "reset exceeds the single-recipe limit"));
+            }
+            key = node.parent;
+        }
+        let steps = moves
+            .chunks(100_000)
+            .map(|chunk| {
+                json::object([
+                    ("kind", Value::String("word".into())),
+                    ("moves", Value::Array(chunk.iter().copied().map(Value::Int).collect())),
+                ])
+            })
+            .collect();
+        Ok(self.kernel.recipe(&Value::Array(steps))?)
+    }
+
+    /// Walk back only to the most recent solved head (pose or label), inverting each step in reverse
+    /// order so repeated resets stay linear rather than growing exponentially.
+    fn reset_poses(&self, meta: Meta, solved_poses: &str) -> Result<Adoption, Error> {
+        let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
+        let menu = &twists.menu;
+        let solved = self.kernel.solved();
+        let solved_labels = solved.digest();
+        let mut letters = Vec::new();
+        let mut key = self.head;
+        while key != 0 {
+            let node = &self.nodes[&key];
+            if node.digest == solved_poses || node.digest == solved_labels {
+                break;
+            }
+            letters.extend(node.twists.iter().rev().cloned());
+            if let Some(recipe) = &node.recipe {
+                for letter in self.kernel.letters(recipe)?.into_iter().rev() {
+                    let primitive = levels::primitive(&twists.context, i64::from(letter))
+                        .map_err(|e| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {e}")))?;
+                    letters.push(primitive);
+                }
+            }
+            key = node.parent;
+        }
+        let mut word = Vec::new();
+        let mut rotations = Vec::new();
+        for letter in &letters {
+            let inverse = transpose(&letter.matrix);
+            let at_cap = menu
+                .for_cap(&twists.context, letter.grip)
+                .map_err(|e| Error::new(code::STATE_HASH_MISMATCH, e.to_string()))?;
+            let item = at_cap
+                .iter()
+                .position(|t| *t.matrix == inverse)
+                .ok_or_else(|| Error::new(code::STATE_HASH_MISMATCH, "the menu has no exact inverse"))?;
+            let binding = Rotation {
+                request: menu_request(&menu.identity, &menu.order, item as u64),
+                cap: letter.grip as u32,
+                operation: Operation::MenuDirect,
+                menu: Some(MenuPin { set: menu.identity.clone(), order: menu.order.clone() }),
+            };
+            let resolved = rotation::resolve(&twists.context, Some(menu), &binding)?;
+            rotations.push(resolved.to_json());
+            word.push(resolved.twist);
+        }
+        if word.is_empty() {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved poses"));
+        }
+        let plan = self.plan_word(meta, word, rotations)?;
+        if plan.transaction.post != solved_poses {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "the inverse did not reach solved poses"));
+        }
+        Ok(plan)
+    }
+}
