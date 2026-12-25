@@ -1,53 +1,85 @@
 //! Makes the start states of K2's solver-agent benchmark (renderer/shell/k2_reference, packet.md section 8), headless and
 //! from legal turns only. It is a tool of the benchmark and no part of the product:
 //!
-//!     c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--task M3]...
+//!     c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--words FILE] [--task NAME]...
+//!     c600-k2-fixtures words --assets DIR --menu FILE --out FILE [--log FILE]
+//!     c600-k2-fixtures replay --assets DIR --menu FILE [--words FILE]
+//!     c600-k2-fixtures heights --assets DIR --menu FILE --session DIR
 //!
-//! For each task (all of them without `--task`) it makes `EMPTY_DIR/<task>/session`, the folder that the program resumes,
-//! and prints one line of JSON: what the state is, or what main still lacks for it and which package brings that. Before
-//! it prints, it resumes a copy of the session through the host's own `session.resume` and compares the state, both
-//! histories and the locks. It writes the folder of the command line and nothing else, and
-//! `renderer/shell/k2_reference/fixtures.py` turns the lines into the private records.
+//! For each task (M1 to M11 without `--task`; EJ tasks only when named by `--task`) it makes `EMPTY_DIR/<task>/session`,
+//! the folder that the program resumes, and prints one line of JSON: what the state is, or what main still lacks for it
+//! and which package brings that. Before it prints, it resumes a copy of the session through the host's own
+//! `session.resume` and compares the state, both histories and the locks (and for EJ tasks, off-lattice count and left
+//! heights). It writes the folder of the command line and nothing else, and `renderer/shell/k2_reference/fixtures.py`
+//! turns the lines into the private records.
+//!
+//! `heights` reads the last whole transaction of a session. A journal that was cut exactly between two transactions is an
+//! earlier state of the same solve, which the session alone cannot tell: compare the digest with the record, as
+//! `fixtures.py --ej` does.
 //!
 //! Exit 0 when each task was made or found to lack something, 1 on a failure, 2 for a usage error. Nothing here launches a
 //! window or uses a GPU.
 
+mod ej;
+mod heights;
 mod host;
+mod mt19937;
 mod start;
 
 use std::path::{absolute, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use c600_kernel::json::Value;
+use c600_jumble::model::NP;
+use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::disk::LOCK;
 use c600_shell_host::fixture::SESSION;
+use c600_shell_host::overlay;
 use c600_shell_host::preload::load_exact;
+use c600_shell_host::turns::{Head, Opening, Turns};
 
+use ej::EJ_TASKS;
+use heights::{heights_json, LeftHeights, TempDir};
 use host::Host;
-use start::{object, Maker, Start, TASKS};
+use start::{is_ej_task, object, Maker, Start, TASKS};
 
-const USAGE: &str = "usage: c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--task M3]...";
+const USAGE: &str = "\
+usage: c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--words FILE] [--task NAME]...
+       c600-k2-fixtures words --assets DIR --menu FILE --out FILE [--log FILE]
+       c600-k2-fixtures replay --assets DIR --menu FILE [--words FILE]
+       c600-k2-fixtures heights --assets DIR --menu FILE --session DIR";
 
-struct Args {
-    assets: PathBuf,
-    menu: PathBuf,
-    out: PathBuf,
-    tasks: Vec<&'static str>,
+enum Command {
+    Fixtures { assets: PathBuf, menu: PathBuf, out: PathBuf, words: Option<PathBuf>, tasks: Vec<&'static str> },
+    Words { assets: PathBuf, menu: PathBuf, out: PathBuf, log: Option<PathBuf> },
+    Replay { assets: PathBuf, menu: PathBuf, words: Option<PathBuf> },
+    Heights { assets: PathBuf, menu: PathBuf, session: PathBuf },
 }
 
-fn parse() -> Option<Args> {
-    let (mut assets, mut menu, mut out, mut tasks) = (None, None, None, Vec::new());
-    let mut args = std::env::args_os().skip(1);
+fn parse() -> Option<Command> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let sub = args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .filter(|s| matches!(*s, "words" | "replay" | "heights"))
+        .map(str::to_owned);
+    if sub.is_some() {
+        args.next();
+    }
+    let (mut assets, mut menu, mut out, mut words, mut session, mut log, mut tasks) =
+        (None, None, None, None, None, None, Vec::new());
     while let Some(flag) = args.next() {
         let value = args.next()?;
-        let slot = match flag.to_str()? {
-            "--assets" => &mut assets,
-            "--menu" => &mut menu,
-            "--out" => &mut out,
-            "--task" => {
-                let task = TASKS.into_iter().find(|task| value == *task)?;
+        let slot = match (sub.as_deref(), flag.to_str()?) {
+            (_, "--assets") => &mut assets,
+            (_, "--menu") => &mut menu,
+            (None | Some("words"), "--out") => &mut out,
+            (None | Some("replay"), "--words") => &mut words,
+            (Some("words"), "--log") => &mut log,
+            (Some("heights"), "--session") => &mut session,
+            (None, "--task") => {
+                let task = TASKS.into_iter().chain(EJ_TASKS).find(|task| value == *task)?;
                 if tasks.contains(&task) {
                     return None;
                 }
@@ -60,10 +92,17 @@ fn parse() -> Option<Args> {
             return None;
         }
     }
-    if tasks.is_empty() {
-        tasks = TASKS.to_vec();
+    match sub.as_deref() {
+        Some("words") => Some(Command::Words { assets: assets?, menu: menu?, out: out?, log }),
+        Some("replay") => Some(Command::Replay { assets: assets?, menu: menu?, words }),
+        Some("heights") => Some(Command::Heights { assets: assets?, menu: menu?, session: session? }),
+        _ => {
+            if tasks.is_empty() {
+                tasks = TASKS.to_vec();
+            }
+            Some(Command::Fixtures { assets: assets?, menu: menu?, out: out?, words, tasks })
+        }
     }
-    Some(Args { assets: assets?, menu: menu?, out: out?, tasks })
 }
 
 /// Copies a session folder, with an empty `lock` file, as the store makes it.
@@ -83,8 +122,12 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn default_words_path(assets: &Path) -> PathBuf {
+    assets.parent().unwrap_or(assets).join("renderer").join("shell").join("k2_reference").join("ej_words.json")
+}
+
 /// Resumes a copy of `session` in `scratch` as the program does, and compares where it stands with `start`.
-fn check(host: &Host, session: &Path, scratch: &Path, menu: &Path, start: &Start) -> Result<(), String> {
+fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path, start: &Start) -> Result<(), String> {
     copy(session, scratch).map_err(|error| format!("the session's copy: {error}"))?;
     let status = host.resume(scratch, menu).map_err(|error| format!("the resume: {error}"))?;
     let at = |path: &str| path.split('/').try_fold(&status, |value, key| value.get(key)).cloned();
@@ -96,40 +139,80 @@ fn check(host: &Host, session: &Path, scratch: &Path, menu: &Path, start: &Start
         order => object([("order", Value::Int(order)), ("target", Value::Int(order))]),
     };
     if at("revision/digest") != Some(Value::String(start.state.clone())) {
-        return Err(format!("the resumed state is not {}: {}", start.state, status.canonical()));
+        // No digest and no status in the text: the task can be a hidden one.
+        return Err("the resumed state is another than the made one".to_owned());
     }
     if (at("mechanical/cursor"), at("mechanical/length")) != history(start.prepared.len())
         || at("mechanical/undo") != Some(newest)
         || (at("workspace/cursor"), at("workspace/length")) != history(0)
         || at("protection") != Some(Value::Array(locks))
     {
-        return Err(format!("the resumed histories or locks are others: {}", status.canonical()));
+        return Err("the resumed histories or locks are others than the made ones".to_owned());
     }
     host.close()?;
+
+    if let (Some(want_off), Some(want_heights)) = (start.off, start.heights.as_ref()) {
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let exact = maker.exact.clone();
+        let mut turns = Turns::resume(Opening {
+            kernel: maker.kernel.clone(),
+            exact: Box::new(move || Ok(exact)),
+            folder: scratch,
+            menu_file: menu,
+            overlay: None,
+            gate: &gate,
+            disk: None,
+        })?;
+        let Head::Jumbled(exact, state) = turns.head()? else {
+            return Err("the resumed EJ session does not have Jumble on".to_owned());
+        };
+        drop(turns);
+        let digest = state.digest(&exact);
+        let off = state.off_lattice_count();
+        let mut lh = LeftHeights::new()?;
+        let heights = lh.histogram(&state)?;
+        if digest != start.state || off != want_off || &heights != want_heights {
+            return Err("resumed EJ head disagrees with start state".to_owned());
+        }
+    }
+
     std::fs::remove_dir_all(scratch).map_err(|error| format!("the session's copy: {error}"))
 }
 
-fn run(args: &Args) -> Result<(), String> {
-    std::fs::create_dir_all(&args.out).map_err(|error| format!("the output folder: {error}"))?;
-    let mut entries = std::fs::read_dir(&args.out).map_err(|error| format!("the output folder: {error}"))?;
+fn run_fixtures(
+    assets: &Path,
+    menu: &Path,
+    out: &Path,
+    words: Option<PathBuf>,
+    tasks: &[&'static str],
+) -> Result<(), String> {
+    let words = words.unwrap_or_else(|| default_words_path(assets));
+    let exact = load_exact(assets)?;
+    if tasks.iter().any(|&task| is_ej_task(task)) {
+        let (pinned_menu, _) = ej::load_menu_file(&exact, menu)?;
+        ej::load_ej_words(&words, &pinned_menu)?;
+    }
+    std::fs::create_dir_all(out).map_err(|error| format!("the output folder: {error}"))?;
+    let mut entries = std::fs::read_dir(out).map_err(|error| format!("the output folder: {error}"))?;
     if entries.next().is_some() {
         return Err("the output folder is not empty; a fixture is never replaced".to_owned());
     }
-    let kernel = Arc::new(Kernel::load(&args.assets).map_err(|error| format!("the model: {}", error.0))?);
-    let maker = Maker { kernel, exact: load_exact(&args.assets)?, menu: &args.menu };
-    let host = Host::new(&args.assets)?;
-    let scratch = args.out.join("scratch");
-    for &task in &args.tasks {
-        let named = |error: String| format!("{task}: {error}");
+    let kernel = Arc::new(Kernel::load(assets).map_err(|error| format!("the model: {}", error.0))?);
+    let maker = Maker { kernel, exact, menu, words };
+    let host = Host::new(assets)?;
+    let scratch = out.join("scratch");
+    for &task in tasks {
+        let label = if task.contains("-h") { "hidden EJ task" } else { task };
+        let named = |error: String| format!("{label}: {error}");
         let missing = start::missing(&maker, task, &scratch).map_err(named)?;
         let mut line = vec![("task", Value::String(task.to_owned()))];
         if !missing.is_empty() {
             std::fs::remove_dir_all(&scratch).map_err(|error| named(error.to_string()))?;
             line.push(("missing", Value::Array(missing)));
         } else {
-            let folder = args.out.join(task);
+            let folder = out.join(task);
             let start = start::make(&maker, task, &folder).map_err(named)?;
-            check(&host, &folder.join(SESSION), &scratch, &args.menu, &start).map_err(named)?;
+            check(&host, &maker, &folder.join(SESSION), &scratch, menu, &start).map_err(named)?;
             line.extend([
                 ("session", Value::String(format!("{task}/{SESSION}"))),
                 ("puzzle", Value::String(start.puzzle.name().to_owned())),
@@ -141,18 +224,95 @@ fn run(args: &Args) -> Result<(), String> {
                 ("documents", Value::Array(vec![])), // the tasks with documents still wait for theirs
                 ("operands", object(start.operands)),
             ]);
+            if let (Some(off), Some(heights)) = (start.off, start.heights) {
+                line.push(("off", Value::Int(off as i64)));
+                line.push(("heights", heights_json(&heights)));
+            }
         }
         println!("{}", object(line).canonical());
     }
     Ok(())
 }
 
+fn run_words(assets: &Path, menu: &Path, out: &Path, log: Option<&Path>) -> Result<(), String> {
+    let exact = load_exact(assets)?;
+    ej::generate_words(&exact, menu, out, log)
+}
+
+fn run_replay(assets: &Path, menu: &Path, words: Option<PathBuf>) -> Result<(), String> {
+    let exact = load_exact(assets)?;
+    let words = words.unwrap_or_else(|| default_words_path(assets));
+    let summary = ej::replay_words(&exact, menu, &words)?;
+    println!("{}", summary.canonical());
+    Ok(())
+}
+
+fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String> {
+    if !session.is_dir() {
+        return Err("the session folder does not exist".to_owned());
+    }
+    let scratch = TempDir::new("c600-k2-heights")?;
+    copy(session, scratch.path()).map_err(|error| format!("copying session: {error}"))?;
+    // Reuse the ordinary lifecycle resume checks (damage, menu pin, final transaction and digest).
+    let host = Host::new(assets)?;
+    let status = host.resume(scratch.path(), menu).map_err(|error| format!("the resume: {error}"))?;
+    if status.get("unfinished_step_dropped") == Some(&Value::Bool(true)) {
+        return Err("the session journal had an unfinished tail".to_owned());
+    }
+    let resumed_digest = status
+        .get("revision")
+        .and_then(|rev| rev.get("digest"))
+        .and_then(Value::as_str)
+        .ok_or("the resumed session has no digest")?
+        .to_owned();
+    drop(host);
+
+    let kernel = Arc::new(Kernel::load(assets).map_err(|error| format!("the model: {}", error.0))?);
+    let exact = load_exact(assets)?;
+    let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+    let exact_for_open = exact.clone();
+    let mut turns = Turns::resume(Opening {
+        kernel,
+        exact: Box::new(move || Ok(exact_for_open)),
+        folder: scratch.path(),
+        menu_file: menu,
+        overlay: None,
+        gate: &gate,
+        disk: None,
+    })?;
+    let head = turns.head()?;
+    if head.digest() != resumed_digest {
+        return Err("reopened session head disagrees with resumed digest".to_owned());
+    }
+    let summary = match head {
+        Head::Jumbled(exact, state) => {
+            let mut lh = LeftHeights::new()?;
+            lh.summary(&exact, &state)?
+        }
+        Head::Retained(snapshot) => json::object([
+            ("state_digest", Value::String(snapshot.digest().to_owned())),
+            ("off", Value::Int(0)),
+            ("heights", json::object([("0", Value::Int(NP as i64))])),
+        ]),
+    };
+    drop(turns);
+    drop(scratch);
+    println!("{}", summary.canonical());
+    Ok(())
+}
+
 fn main() -> ExitCode {
-    let Some(args) = parse() else {
+    let Some(command) = parse() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match run(&args) {
+    let result = match command {
+        Command::Fixtures { assets, menu, out, words, tasks } => run_fixtures(&assets, &menu, &out, words, &tasks),
+        Command::Words { assets, menu, out, log } => run_words(&assets, &menu, &out, log.as_deref()),
+        Command::Replay { assets, menu, words } => run_replay(&assets, &menu, words),
+        Command::Heights { assets, menu, session } => run_heights(&assets, &menu, &session),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("c600-k2-fixtures: {error}");
