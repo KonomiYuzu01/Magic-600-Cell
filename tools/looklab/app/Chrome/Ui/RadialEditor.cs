@@ -156,6 +156,12 @@ public sealed partial class RadialEditor : ChromeOverlay
         Drop(dragEntry, dragRow, at);
     }
 
+    // K2 P4-09: a drag ends with the window's focus and edits nothing.
+    public override void _Notification(int what)
+    {
+        if (what == NotificationWMWindowFocusOut) { dragEntry = -1; dragRow = null; }
+    }
+
     // What a release at `at` from the hub does with the drag in hand; the drag ends either way.
     public void Drop(int entry, PaletteRow? row, Vector2 at)
     {

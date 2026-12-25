@@ -880,6 +880,13 @@ public sealed partial class ChromeFrame : Control
     // While set, the next key goes to it instead of the keymap: the Scripts dock binds a key this way.
     public Action<string>? KeyCapture { get; set; }
 
+    // K2 P4-09: the window lost the focus. The capture ends as Esc ends it, and binds nothing.
+    public void EndCapture()
+    {
+        if (KeyCapture is not { } capture) return;
+        KeyCapture = null; capture("Escape");
+    }
+
     // Keys of the host itself, outside the command table: a lab uses them for its compare and tour keys.
     // Host keys that also work while an overlay is open (a tour key that closes the overlay itself).
     public ISet<string> HostKeysOverOverlays { get; } = new HashSet<string>(StringComparer.Ordinal);

@@ -139,6 +139,14 @@ public sealed class ShellPan
         }
     }
 
+    /// <summary>K2 P4-09: ends the gesture where it stands (<see cref="ShellCamera.LetGo"/>).</summary>
+    public void LetGo()
+    {
+        _view = null;
+        Dragging = false;
+        _pending = Vector2.Zero;
+    }
+
     /// <summary>Returns a view's picture to the pane's centre (its opening was restored).</summary>
     public void Reset(ulong view) => _offsets.Remove(view);
 }

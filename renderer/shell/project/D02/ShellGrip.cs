@@ -181,6 +181,26 @@ public static partial class ShellGrip
         return ShellTurn.InsideFor(_row, revision);
     }
 
+    /// <summary>K2 P4-03: what the turns of a cap would do at the head that the views show, by the host, or null without a live
+    /// grip. The held cap's turns have the keys of its frame; another cap has none until it is taken, so its turns have their
+    /// numbers of the turn menu. It takes no grip and turns nothing.</summary>
+    internal static CapTurns? TurnsOf(int cap)
+    {
+        if (_library is not { } library || !Model.Ready) return null;
+        var (held, turns) = (Model.Cap, new List<CapTurn>());
+        var asked = cap == held ? Model.KeyMeanings.Where(key => !key.Chord.Contains('+')).Select(key => (Name: KeyMapModel.GripName(key.Chord), key.Item)).ToArray()
+            : ShellTurn.TwistKeys.Select(key => (Name: FormattableString.Invariant($"turn {key.Item}"), key.Item)).ToArray();
+        foreach (var (name, item) in asked)
+        {
+            var code = library.TwistTransform(_host, (uint)cap, item, out var row, out var at);
+            // The call ends the keys on their way: one of them may have opened another solve, or moved the head.
+            if (_follow()) return null;
+            if (code != HostLibrary.Ok || at != _adopted()) return null;
+            turns.Add(new CapTurn(name, row?.Moving.Count(piece => piece != 0), (row?.Angle ?? 0) * 180 / Math.PI));
+        }
+        return new CapTurns(cap, held, turns);
+    }
+
     private static bool HitsGrip(ShellPick.Picked pick, byte[]? moving) =>
         pick.Cell == Model.Cap || (moving != null && pick.Piece < moving.Length && moving[pick.Piece] != 0);
 

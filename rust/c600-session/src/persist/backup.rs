@@ -18,6 +18,7 @@ use crate::place::{self, Input};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -37,7 +38,7 @@ use super::codes::{DIGEST, FORMAT, IDENTITY, SIZE, VERSION};
 use super::zip;
 use crate::command_store::{io as storage, object_name, read_record, record_values, HistoryReader, Prefix, Record};
 use crate::documents::{Files, FsFiles, Places};
-use crate::{journal, NOTES};
+use crate::{journal, Built, Fresh, NotOpen, NOTES};
 
 const KIND: &str = "c600-session-backup";
 const MANIFEST: &str = "manifest.json";
@@ -223,10 +224,7 @@ impl BackupDisk for Fs {
         fs::rename(temp, dest)
     }
     fn barrier(&self, p: &Path) -> io::Result<()> {
-        match c600_platform::sync_directory(p) {
-            Err(e) if c600_platform::no_directory_barrier(&e) => Ok(()),
-            result => result,
-        }
+        c600_platform::sync_directory(p)
     }
 }
 
@@ -268,6 +266,7 @@ pub struct Backup<'a> {
     disk: &'a dyn BackupDisk,
     chunk: usize,
     drafts: Drafts<'a>,
+    workspace: Option<&'a [u8]>,
     complete: bool,
     #[cfg(feature = "test-hooks")]
     limits: BTreeMap<&'static str, u64>,
@@ -280,6 +279,7 @@ impl<'a> Backup<'a> {
             disk,
             chunk: CHUNK,
             drafts: Drafts::Folder,
+            workspace: None,
             complete: false,
             #[cfg(feature = "test-hooks")]
             limits: BTreeMap::new(),
@@ -289,6 +289,12 @@ impl<'a> Backup<'a> {
     pub fn drafts(mut self, drafts: Drafts<'a>, complete: bool) -> Self {
         self.drafts = drafts;
         self.complete = complete;
+        self
+    }
+
+    /// Pin the current workspace envelope in place of the last one saved on disk.
+    pub fn workspace(mut self, bytes: &'a [u8]) -> Self {
+        self.workspace = Some(bytes);
         self
     }
 
@@ -673,7 +679,9 @@ impl Scan {
     }
 
     fn inventory(&self, b: &Backup<'_>, bytes: &[u8]) -> Result<()> {
-        b.charge("json_depth", codec::depth(bytes) as u64)?;
+        if !self.measuring {
+            b.charge("json_depth", codec::depth(bytes) as u64)?;
+        }
         let menu = b.menu.ok_or_else(|| Error::new(IDENTITY, "missing menu pin"))?;
         inventory::read(
             bytes,
@@ -892,7 +900,7 @@ impl Plan {
 }
 struct Source<'a> {
     journal: Box<dyn Input>,
-    inventory: Option<Box<dyn Input>>,
+    inventory: Option<Box<dyn Input + 'a>>,
     drafts: Option<Box<dyn Input + 'a>>,
     notes: Option<Box<dyn Input>>,
     notes_end: u64,
@@ -962,7 +970,10 @@ impl<'a> Source<'a> {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
-            let inventory = optional(INVENTORY)?;
+            let inventory: Option<Box<dyn Input + 'a>> = match b.workspace {
+                Some(bytes) => Some(Box::new(io::Cursor::new(bytes))),
+                None => optional(INVENTORY)?,
+            };
             let mut notes = optional(NOTES)?;
             let notes_end = match &mut notes {
                 Some(f) => f.seek(SeekFrom::End(0)).map_err(storage)?,
@@ -1398,6 +1409,7 @@ impl Plan {
 /// In particular a failure to create a file never makes someone else's file ours.
 struct Stage<'a> {
     disk: &'a dyn BackupDisk,
+    owner: Option<&'a Fresh>,
     root: PathBuf,
     made: Vec<(PathBuf, bool)>,
     journal: Option<Box<dyn Stream>>,
@@ -1409,13 +1421,42 @@ impl<'a> Stage<'a> {
     fn start(disk: &'a dyn BackupDisk, root: &Path) -> Result<Self> {
         let held = vec![disk.hold(root, true).map_err(|e| bad(format!("staging folder: {e}")))?];
         let root = held[0].path().to_owned();
-        Ok(Self { disk, made: vec![(root.clone(), true)], root, journal: None, notes: None, held, first: None })
+        Ok(Self {
+            disk,
+            owner: None,
+            made: vec![(root.clone(), true)],
+            root,
+            journal: None,
+            notes: None,
+            held,
+            first: None,
+        })
+    }
+    fn owned(disk: &'a dyn BackupDisk, fresh: &'a Fresh) -> Result<Self> {
+        fresh.begin_restore().map_err(storage)?;
+        fresh.folder("objects").map_err(storage)?;
+        Ok(Self {
+            disk,
+            owner: Some(fresh),
+            root: fresh.path(),
+            made: vec![],
+            journal: None,
+            notes: None,
+            held: vec![],
+            first: None,
+        })
     }
     fn setup(&mut self) -> Result<()> {
+        // The raw extraction API has no .new sibling. Use the existing
+        // admission mark until all members, checks and barriers are complete.
+        self.write("creating", &[])?;
         self.directory("objects")?;
         self.write(crate::disk::LOCK, &[])
     }
     fn directory(&mut self, name: &str) -> Result<()> {
+        if let Some(fresh) = self.owner {
+            return fresh.folder(name).map_err(storage);
+        }
         let path = self.root.join(name);
         self.disk.mkdir(&path).map_err(storage)?;
         self.made.push((path.clone(), true));
@@ -1423,7 +1464,7 @@ impl<'a> Stage<'a> {
         Ok(())
     }
     fn member(&mut self, name: &str, bytes: &[u8], s: &Scan) -> Result<()> {
-        if name == JOURNAL && self.journal.is_none() {
+        if name == JOURNAL && self.first.is_none() {
             let payload = journal::whole(bytes).ok_or_else(|| bad("missing genesis"))?;
             self.first = Some(bytes[..payload.len() + journal::FRAMING].to_vec());
         }
@@ -1443,6 +1484,13 @@ impl<'a> Stage<'a> {
         self.write(name, bytes)
     }
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+        if let Some(fresh) = self.owner {
+            return match name {
+                JOURNAL | NOTES => fresh.piece(name, bytes),
+                _ => fresh.file(name, bytes),
+            }
+            .map_err(storage);
+        }
         let slot = match name {
             JOURNAL => Some(&mut self.journal),
             NOTES => Some(&mut self.notes),
@@ -1465,6 +1513,9 @@ impl<'a> Stage<'a> {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
+        if let Some(fresh) = self.owner {
+            return fresh.finish_restore().map_err(storage);
+        }
         for f in [self.journal.take(), self.notes.take()].into_iter().flatten() {
             f.sync().map_err(storage)?
         }
@@ -1485,6 +1536,45 @@ impl<'a> Stage<'a> {
         }
         error
     }
+}
+
+/// A verified carrier in its one unfinished sibling. The host must replay the
+/// read-only view, then reopen Built under lock before accepting a fresh epoch.
+pub struct Staged {
+    fresh: Fresh,
+    manifest: Json,
+}
+impl Staged {
+    pub fn manifest(&self) -> &Json {
+        &self.manifest
+    }
+    pub fn view(&self) -> crate::command_store::SessionDisk {
+        self.fresh.view("")
+    }
+    pub fn fail(self, error: Error) -> Error {
+        Error { detail: self.fresh.fail(error.detail), ..error }
+    }
+    pub fn publish(self, decide: impl FnOnce() -> bool) -> std::result::Result<Built, NotOpen> {
+        self.fresh
+            .publish(|| {
+                if decide() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "restore stopped"))
+                }
+            })?
+            .finish_restore()
+    }
+}
+
+/// Only NotPublished permits an ordinary retry. Unknown requires reconciliation.
+#[derive(Debug)]
+#[must_use]
+pub enum Publication {
+    NotPublished(Error),
+    Published(Json),
+    DurabilityUncertain(Json, Error),
+    Unknown(Error),
 }
 
 impl Backup<'_> {
@@ -1524,7 +1614,33 @@ impl Backup<'_> {
         progress: &mut dyn FnMut(Progress),
         stop: &AtomicBool,
     ) -> Result<Json> {
+        match self.write_deciding(reader, folder, destination, progress, stop, || !stop.load(Ordering::Acquire)) {
+            Publication::Published(manifest) => Ok(manifest),
+            Publication::NotPublished(e) | Publication::DurabilityUncertain(_, e) | Publication::Unknown(e) => Err(e),
+        }
+    }
+    /// Supply the job's one stop-or-publish decision. After it wins a later
+    /// stop cannot revoke the rename, even if reporting or the barrier fails.
+    pub fn write_deciding(
+        &self,
+        reader: &HistoryReader,
+        folder: &Path,
+        destination: &Path,
+        progress: &mut dyn FnMut(Progress),
+        stop: &AtomicBool,
+        decide: impl FnOnce() -> bool,
+    ) -> Publication {
         let mut job = Job { progress, stop };
+        self.publish(reader, folder, destination, &mut job, decide).unwrap_or_else(Publication::NotPublished)
+    }
+    fn publish(
+        &self,
+        reader: &HistoryReader,
+        folder: &Path,
+        destination: &Path,
+        job: &mut Job<'_>,
+        decide: impl FnOnce() -> bool,
+    ) -> Result<Publication> {
         self.validate()?;
         job.report(Phase::Capture, 0)?;
         if !folder.as_os_str().is_empty() {
@@ -1533,13 +1649,13 @@ impl Backup<'_> {
         let held = self.disk.reserve(destination)?;
         let parent = held.path();
         let destination = parent.join(destination.file_name().ok_or_else(|| bad("no destination name"))?);
-        let mut source = Source::open(self, reader, folder, &job)?;
+        let mut source = Source::open(self, reader, folder, job)?;
         // Compare the two held, resolved names. A Windows disk's input path
         // need not use the verbatim prefix of the reserved parent.
         if let Some(root) = &source.root {
             check(!parent.starts_with(root.path()), "destination inside session")?;
         }
-        let (plan, manifest) = source.plan(self, &mut job)?;
+        let (plan, manifest) = source.plan(self, job)?;
         job.check()?;
         held.check().map_err(storage)?;
         let (tmp, mut out) = place::temporary(parent, |p| {
@@ -1549,34 +1665,94 @@ impl Backup<'_> {
             self.disk.create(p)
         })
         .map_err(|e| job.check().err().unwrap_or_else(|| storage(e)))?;
-        let write = (|| {
-            source.emit(self, &plan, &manifest, out.as_mut(), &mut job)?;
-            self.read(out.as_mut(), None, &mut job).and_then(|read| digest(read == manifest, "backup readback"))?;
-            job.check()
-        })();
-        drop(out);
-        let done = write.and_then(|()| {
+        let mut decision = Some(decide);
+        let mut attempted = false;
+        let mut replaced = false;
+        // A failed rename may have moved the file and another writer may
+        // already own its old name. Existence alone proves nothing.
+        let stamp = || c600_platform::legacy::entry_metadata(&tmp);
+        let created = stamp().map_err(storage)?;
+        let mut verified = None;
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            source.emit(self, &plan, &manifest, out.as_mut(), job)?;
+            let read = self.read(out.as_mut(), None, job)?;
+            digest(read == manifest, "backup readback")?;
+            drop(out);
+            verified = Some(stamp().map_err(storage)?);
+            job.check()?;
             held.naming(&mut || {
                 held.check().map_err(storage)?;
-                job.check()?;
-                self.disk.replace(&tmp, &destination).map_err(storage)
-            })
-        });
+                let current = stamp().map_err(storage)?;
+                check(
+                    current.regular
+                        && current.id == created.id
+                        && current.created == created.created
+                        && verified.as_ref() == Some(&current),
+                    "backup temporary file changed",
+                )?;
+                let decide = decision.take().ok_or_else(|| bad("repeated naming turn"))?;
+                if !decide() {
+                    return Err(Error::new(code::BY_USER, "session backup stopped"));
+                }
+                attempted = true;
+                self.disk.replace(&tmp, &destination).map_err(storage)?;
+                replaced = true;
+                Ok(())
+            })?;
+            check(replaced, "missing naming turn")?;
+            self.disk.barrier(parent).and_then(|_| held.check()).map_err(storage)
+        }))
+        .unwrap_or_else(|_| Err(bad("backup worker interrupted")));
         if let Err(mut e) = done {
-            if let Err(reason) = self.disk.remove(&tmp, false) {
+            if replaced {
+                return Ok(Publication::DurabilityUncertain(
+                    manifest,
+                    Error::new(crate::types::code::DISK_FULL, "Backup replaced but folder durability is uncertain."),
+                ));
+            }
+            let ours = stamp().is_ok_and(|current| {
+                current.regular
+                    && current.id == created.id
+                    && current.created == created.created
+                    && verified.as_ref().is_none_or(|v| *v == current)
+            });
+            if attempted && !ours {
+                return Ok(Publication::Unknown(Error::new(
+                    code::COMMIT_FATE,
+                    "Backup publication is uncertain. Check the destination before retrying.",
+                )));
+            }
+            if !ours {
+                e.detail.push_str(". The temporary file changed and was left alone.");
+            } else if let Err(reason) = self.disk.remove(&tmp, false) {
                 e.detail.push_str(&format!("; temporary cleanup failed: {reason}"))
             }
             return Err(e);
         }
-        self.disk.barrier(parent).and_then(|_| held.check()).map_err(|e| {
-            Error::new(
-                crate::types::code::DISK_FULL,
-                format!("backup replaced but folder durability is uncertain: {e}"),
-            )
-        })?;
-        Ok(manifest)
+        Ok(Publication::Published(manifest))
     }
-    /// The caller owns publication. On any error after admission, even a stop, discard staging.
+    /// Consume a private builder, never an archive-supplied path or an externally
+    /// chosen empty directory. No writable handle escapes into replay.
+    pub fn stage(
+        &self,
+        path: &Path,
+        fresh: Fresh,
+        progress: &mut dyn FnMut(Progress),
+        stop: &AtomicBool,
+    ) -> Result<Staged> {
+        let result = (|| {
+            let mut job = Job { progress, stop };
+            job.check()?;
+            let mut stage = Stage::owned(self.disk, &fresh)?;
+            let mut file = self.disk.open(path).map_err(storage)?;
+            self.read(file.as_mut(), Some(&mut stage), &mut job)
+        })();
+        match result {
+            Ok(manifest) => Ok(Staged { fresh, manifest }),
+            Err(e) => Err(Error { detail: fresh.fail(e.detail), ..e }),
+        }
+    }
+    /// Raw extraction for inspection. Restore uses stage so exclusion continues through replay.
     pub fn unpack(
         &self,
         path: &Path,
@@ -1590,7 +1766,9 @@ impl Backup<'_> {
             job.check()?;
             stage.setup()?;
             let mut file = self.disk.open(path).map_err(storage)?;
-            self.read(file.as_mut(), Some(&mut stage), &mut job)
+            let manifest = self.read(file.as_mut(), Some(&mut stage), &mut job)?;
+            self.disk.remove(&stage.root.join("creating"), false).map_err(storage)?;
+            Ok(manifest)
         })();
         result.map_err(|e| stage.cleanup(e))
     }
@@ -1603,33 +1781,68 @@ pub struct Usage {
     pub allowed: u64,
 }
 
-/// Keep one per live store. First poll indexes the settled prefix, subsequent polls
-/// read only appended frames and notes, new objects and the replaceable sidecars.
-/// No output, compression, whole-history clone or lock across I/O.
-pub struct Meter<'m, 'a> {
+/// Format capacity only. No disk space is measured or reserved.
+#[derive(Debug)]
+pub enum Capacity {
+    Known(BTreeMap<&'static str, Usage>),
+    Unknown(Error),
+    Stopped,
+}
+
+#[derive(Debug)]
+pub struct Reading {
+    pub generation: u64,
+    pub capacity: Capacity,
+}
+
+/// Move one meter into the worker for each opening. Only the current refresh
+/// borrows a document snapshot. Discard replies for retired openings or generations.
+pub struct Meter {
+    reader: HistoryReader,
+    folder: PathBuf,
+    index: Index,
+}
+impl Meter {
+    pub fn new(reader: HistoryReader, folder: &Path) -> Self {
+        Self { reader, folder: folder.to_owned(), index: Index::new() }
+    }
+    /// The callback sees the cumulative frame count after each newly indexed frame.
+    pub fn refresh(
+        &mut self,
+        snapshot: &Backup<'_>,
+        generation: u64,
+        stop: &AtomicBool,
+        frame: &mut dyn FnMut(u64),
+    ) -> Reading {
+        let mut report = |p: Progress| frame(p.members as u64);
+        let mut job = Job { progress: &mut report, stop };
+        let result = self.index.room(snapshot, &self.reader, &self.folder, &mut job);
+        let capacity = match result {
+            Ok(rows) => Capacity::Known(rows),
+            Err(e) if e.code == code::BY_USER => Capacity::Stopped,
+            Err(e) => Capacity::Unknown(e),
+        };
+        Reading { generation, capacity }
+    }
+}
+
+/// Convenience for callers measuring a single fixed snapshot.
+pub struct SnapshotMeter<'m, 'a> {
     backup: &'m Backup<'a>,
     reader: &'m HistoryReader,
     folder: &'m Path,
-    cache: Option<Index>,
+    index: Index,
 }
 impl<'a> Backup<'a> {
-    pub fn meter<'m>(&'m self, reader: &'m HistoryReader, folder: &'m Path) -> Meter<'m, 'a> {
-        Meter { backup: self, reader, folder, cache: None }
+    pub fn meter<'m>(&'m self, reader: &'m HistoryReader, folder: &'m Path) -> SnapshotMeter<'m, 'a> {
+        SnapshotMeter { backup: self, reader, folder, index: Index::new() }
     }
 }
-impl Meter<'_, '_> {
+impl SnapshotMeter<'_, '_> {
     pub fn room(&mut self) -> Result<BTreeMap<&'static str, Usage>> {
-        self.backup.validate()?;
         let stop = AtomicBool::new(false);
         let mut job = Job { stop: &stop, progress: &mut |_| {} };
-        let mut source = Source::open(self.backup, self.reader, self.folder, &job)?;
-        let mut index = self.cache.take().unwrap_or_else(Index::new);
-        if index.scan.prefix.end > source.prefix.end || index.notes_end > source.notes_end {
-            index = Index::new();
-        }
-        let report = index.advance(self.backup, &mut source, &mut job)?;
-        self.cache = Some(index);
-        Ok(report)
+        self.index.room(self.backup, self.reader, self.folder, &mut job)
     }
 }
 
@@ -1644,6 +1857,15 @@ struct Sizes {
     digits: u64,
 }
 impl Sizes {
+    fn include(&mut self, other: &Self) {
+        self.count += other.count;
+        self.stored += other.stored;
+        self.decoded += other.decoded;
+        self.max_stored = self.max_stored.max(other.max_stored);
+        self.max_decoded = self.max_decoded.max(other.max_decoded);
+        self.rows += other.rows;
+        self.digits = self.digits.max(other.digits);
+    }
     fn add(&mut self, role: &str, index: u64, bytes: u64) {
         let packed = codec::stored_size(bytes);
         self.count += 1;
@@ -1709,6 +1931,9 @@ struct Index {
     sizes: Sizes,
     journal: Tail,
     notes: Tail,
+    note_sizes: Sizes,
+    accounted: usize,
+    reset_notes: bool,
     notes_end: u64,
     noted: u64,
     missing_bytes: u64,
@@ -1723,11 +1948,29 @@ impl Index {
             sizes: Sizes::default(),
             journal: Tail::default(),
             notes: Tail::default(),
+            note_sizes: Sizes::default(),
+            accounted: 0,
+            reset_notes: false,
             notes_end: 0,
             noted: 0,
             missing_bytes: 0,
             extras: BTreeSet::new(),
         }
+    }
+    fn room(
+        &mut self,
+        b: &Backup<'_>,
+        reader: &HistoryReader,
+        folder: &Path,
+        job: &mut Job<'_>,
+    ) -> Result<BTreeMap<&'static str, Usage>> {
+        job.check()?;
+        b.validate()?;
+        let mut source = Source::open(b, reader, folder, job)?;
+        check(self.scan.prefix.end <= source.prefix.end, "settled journal shrank")?;
+        let rows = self.advance(b, &mut source, job)?;
+        job.check()?;
+        Ok(rows)
     }
     fn advance(
         &mut self,
@@ -1736,9 +1979,9 @@ impl Index {
         job: &mut Job<'_>,
     ) -> Result<BTreeMap<&'static str, Usage>> {
         let s = &mut self.scan;
-        let old = s.events.len();
         if s.frames == 0 {
             for name in src.files.names("objects").map_err(storage)? {
+                job.check()?;
                 if !object_name(&name) {
                     self.extras.insert(format!("objects/{name}"));
                 }
@@ -1746,54 +1989,90 @@ impl Index {
         }
         src.journal.seek(SeekFrom::Start(s.prefix.end)).map_err(storage)?;
         while s.prefix.end < src.prefix.end {
+            job.check()?;
             let bytes = journal::member(src.journal.as_mut(), src.prefix.end - s.prefix.end, 1).map_err(storage)?;
-            s.frames(b, &bytes, job)?;
+            if let Err(e) = s.frames(b, &bytes, job) {
+                // Only a malformed frame can leave a partly applied action.
+                if e.code != code::BY_USER {
+                    *self = Self::new();
+                }
+                return Err(e);
+            }
             self.journal.push(
                 &mut self.sizes,
                 JOURNAL,
                 bytes.len() as u64,
                 b.chunk.min(b.limit("record_decoded") as usize) as u64,
             );
+            job.report(Phase::Capture, s.frames as usize)?;
         }
         digest(
             s.prefix.digests.clone().finish() == src.prefix.digests.clone().finish(),
             "source differs from settled journal",
         )?;
-        for name in s.new_objects.drain(..) {
-            let bytes = src.object(b, &name)?;
+        while let Some(name) = s.new_objects.last() {
+            job.check()?;
+            let bytes = src.object(b, name)?;
             self.sizes.add(OBJECT, 0, bytes.len() as u64);
-            if name != s.start {
+            if *name != s.start {
                 s.depth = s.depth.max(codec::depth(&bytes) as u64)
             }
+            s.new_objects.pop();
+        }
+        if self.reset_notes || self.notes_end > src.notes_end {
+            for event in &mut s.events {
+                job.check()?;
+                event.note = None;
+                event.duplicate = false;
+            }
+            self.notes_end = 0;
+            self.reset_notes = false;
+            s.earliest_note = 0;
         }
         if let Some(file) = &mut src.notes {
-            s.earliest_note = u64::MAX;
+            self.reset_notes = true;
             self.notes_end = Source::read_notes(file.as_mut(), self.notes_end, src.notes_end, s, job)?;
-            // A late or duplicate line for an already counted action invalidates
-            // the previous grouping. Rebuild once from the actual notes.
-            if s.earliest_note <= old as u64 {
-                *self = Self::new();
-                return self.advance(b, src, job);
-            }
+            self.reset_notes = false;
         }
-        for (i, event) in s.events.iter().enumerate().skip(old) {
+        // A late or duplicate note changes grouping, never the journal index.
+        if s.earliest_note <= self.accounted as u64 {
+            self.notes = Tail::default();
+            self.note_sizes = Sizes::default();
+            self.accounted = 0;
+            self.noted = 0;
+            self.missing_bytes = 0;
+        }
+        s.earliest_note = u64::MAX;
+        for (i, event) in s.events.iter().enumerate().skip(self.accounted) {
+            job.check()?;
             if let Some((_, len)) = event.note.filter(|_| !event.duplicate) {
                 self.noted += 1;
-                self.notes.push(&mut self.sizes, NOTES, (len + 1) as u64, CHUNK as u64);
+                self.notes.push(&mut self.note_sizes, NOTES, (len + 1) as u64, CHUNK as u64);
             } else {
                 self.missing_bytes += canonical(&number(i as u64 + 1)).len() as u64;
             }
+            self.accounted += 1;
         }
         let mut sizes = self.sizes;
+        sizes.include(&self.note_sizes);
         self.journal.flush(&mut sizes, JOURNAL);
         self.notes.flush(&mut sizes, NOTES);
         let mut depth = s.depth;
+        let mut inventory_bytes = None;
+        job.check()?;
+        check(!s.needs_inventory || src.inventory.is_some(), "missing session inventory")?;
         if let Some(file) = &mut src.inventory {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
-            inventory::size(n as usize)?;
-            depth = depth.max(self.inventory.measure(file.as_mut(), n, |bytes| Ok(codec::depth(bytes) as u64))?);
+            inventory_bytes = Some(n);
+            if n <= inventory::MAX_BYTES as u64 {
+                depth = depth.max(self.inventory.measure(file.as_mut(), n, |bytes| {
+                    s.inventory(b, bytes)?;
+                    Ok(codec::depth(bytes) as u64)
+                })?);
+            }
             sizes.add(INVENTORY, 0, n);
         }
+        job.check()?;
         s.drafts = None;
         if let Some(file) = &mut src.drafts {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
@@ -1807,6 +2086,7 @@ impl Index {
         }
         let mut disclosure = std::mem::take(&mut src.disclosure);
         for extra in &self.extras {
+            job.check()?;
             disclosure.omit(extra.clone());
         }
         let plan = Plan { disclosure, stored: sizes.stored, decoded: sizes.decoded, ..Default::default() };
@@ -1830,12 +2110,16 @@ impl Index {
             ("json_depth", depth.max(codec::depth(&header) as u64).max(6)),
             ("manifest_bytes", manifest),
         ];
-        Ok(usage
+        let mut rows: BTreeMap<_, _> = usage
             .into_iter()
             .map(|(row, used)| {
                 let allowed = if row == "manifest_bytes" { b.manifest_limit() } else { b.limit(row) };
                 (row, Usage { used, allowed })
             })
-            .collect())
+            .collect();
+        if let Some(used) = inventory_bytes {
+            rows.insert("inventory_bytes", Usage { used, allowed: inventory::MAX_BYTES as u64 });
+        }
+        Ok(rows)
     }
 }

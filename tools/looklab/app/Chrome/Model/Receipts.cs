@@ -163,7 +163,7 @@ public sealed class RecoveryLimit
 public static class SessionRows
 {
     public const string Undo = "session.undo", Redo = "session.redo", Stop = "job.stop", Reconnect = "app.reconnect";
-    public const string NoSession = "no session is open", NothingToUndo = "nothing to undo", NothingToRedo = "nothing to redo", NoJob = "no job is running",
+    public const string NoSession = "no session is open", NothingToUndo = "the move history has nothing to undo", NothingToRedo = "the move history has nothing to redo", NoJob = "no job is running",
         NoRecovery = "the picture needs no recovery";
     // K2 P2: the host's own words (renderer/bridge/host/src/lifecycle.rs) for a row that was asked for in another solve.
     public const string OtherSession = "another session is open";
@@ -199,6 +199,9 @@ public sealed class KeyOwners
         if (echo && held.TryGetValue(key, out bool first)) return first;
         return held[key] = takes();
     }
+
+    // K2 P4-09: the window lost the focus; no key that was down has an owner any more.
+    public void LetGo() => held.Clear();
 }
 
 /// <summary>

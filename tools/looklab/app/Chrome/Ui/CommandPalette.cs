@@ -14,6 +14,8 @@ public abstract partial class ChromeOverlay : Control
     public bool IsOpen => Visible;
     public MotionTable? Motions { get; set; }
     public event Action? Closed;
+    // K2 P4-02: raised as it opens.
+    public event Action? Opening;
     private Tween? fade;
 
     protected ChromeOverlay(Func<TokenSet> tokens, float widthShare, float top)
@@ -56,6 +58,7 @@ public abstract partial class ChromeOverlay : Control
         bool opening = !Visible;
         if (GetParent() is { } parent) foreach (ChromeOverlay other in parent.GetChildren().OfType<ChromeOverlay>()) if (other != this) other.Close();
         Visible = true; MoveToFront();
+        if (opening) Safe.Raise(Opening);
         if (!opening || !IsInsideTree()) return;
         TokenSet t = Tokens();
         double seconds = Motions?.Seconds(MotionUses.DockOpen, t.System, t.ReducedMotion)
@@ -233,7 +236,8 @@ public sealed partial class CommandPalette : ChromeOverlay
         PaletteRow row = Rows[Selected];
         // The acceptance run of 8 December 2026 (A7): the reason is said in the palette too, and the query is selected,
         // so that the next typing replaces it.
-        if (row.Unavailable != null) { Describe(); Tell($"{row.Label}: {row.Unavailable}"); Query.SelectAll(); return false; }
+        // K2 P4-02: the reason is asked for anew. The list may stand since before a key on its way ended.
+        if (Model.Why(row) is { } why) { if (why != row.Unavailable) Refresh(); Describe(); Tell($"{row.Label}: {why}"); Query.SelectAll(); return false; }
         // The acceptance run of 8 December 2026 (A1 a, A4): a row that needs its argument and has none enters argument
         // entry, "> <row id> " with the caret at its end, and the help line names the argument. Enter there again, with
         // no argument typed, says what it needs. The row never runs without it. K2 P0 (R5 of ADR-D03's acceptance): the

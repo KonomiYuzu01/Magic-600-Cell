@@ -13,10 +13,22 @@ public readonly record struct PressFacts(uint Place, uint Screen, ulong Preview)
     /// <summary><see cref="Place"/>: the code editor (the host's M6H_FOCUS_EDITOR).</summary>
     public const uint Editor = 2;
     public bool InEditor => Place == Editor;
+    /// <summary><see cref="Screen"/>: no preview, one that was shown for its time, or one that was not yet (the host's
+    /// M6H_SCREEN_*).</summary>
+    public const uint Nothing = 0, Shown = 1, Settling = 2;
+    /// <summary>The preview that a presented frame showed, or 0.</summary>
+    public ulong OnScreen => Screen == Nothing ? 0 : Preview;
 }
 
+/// <summary>K2 P4-02: a key of the preview on the screen, whose row the window runs itself: the key's name, the row that it had
+/// when it went down, and what the solver saw then. Among the session's keys it waits for its turn as they do.</summary>
+public sealed record OwnPress(string Key, Binding Binding, Sight Seen);
+
 /// <summary>One key event for the session. <c>Row</c> is the row that the window's key map gives a press, if any.</summary>
-public readonly record struct MotionKey(string Code, string Chord, bool Pressed, bool Echo, long Qpc, PressFacts Facts = default, string? Row = null);
+public readonly record struct MotionKey(string Code, string Chord, bool Pressed, bool Echo, long Qpc, PressFacts Facts = default, string? Row = null)
+{
+    public OwnPress? Own { get; init; }
+}
 
 public readonly record struct SweepTiming(string RowId, double Seconds, double FromTime = 0, float FromPhase = 0)
 {
@@ -62,8 +74,11 @@ public sealed class MotionQueue
         // A release can arrive after its modifiers were released, and repeats follow the held physical key. A release
         // goes where its press went: its own chord can be a commit key of another place.
         bool headKey = held.Contains(key.Code) || (key.Pressed && ChangesHead(key.Chord, key.Facts.InEditor));
-        // A key that changes the preview would take away what a commit key waiting here saw, so it keeps its place too.
-        headKey |= key.Pressed && PendingPresses > 0 && ChangesPreview(key);
+        // K2 P4-02: the window's own commit key is one too, whichever chord the solver gave it.
+        headKey |= key.Pressed && key.Own is { } own && Presses.Commits(own.Binding.Command);
+        // A key that changes the preview would take away what a commit key waiting here saw, so it keeps its place too. So does
+        // every key of the preview that the window runs itself: a step of the scrub changes what a commit takes.
+        headKey |= key.Pressed && PendingPresses > 0 && (key.Own != null || ChangesPreview(key));
         if (!key.Pressed) held.Remove(key.Code);
         else if (headKey) held.Add(key.Code);
         if (!headKey || (Active is null && !Waiting && Count == 0)) return false;
@@ -112,6 +127,20 @@ public sealed class MotionQueue
         Active = null;
         while (pending.TryDequeue(out var key)) sendStatic(key);
         lastQueuedSeconds = null;
+    }
+
+    /// <summary>K2 P4-09: the window lost the focus or closes. A press that the solver finished and that only waited for a
+    /// running turn stays and is sent (ADR-D01.55). One whose release has not come is dropped with its repeats: the key is
+    /// only held, and its release will not arrive here.</summary>
+    public void DropUnfinished()
+    {
+        MotionKey[] waiting = pending.ToArray();
+        pending.Clear();
+        for (int i = 0; i < waiting.Length; i++)
+        {
+            MotionKey key = waiting[i];
+            if (!key.Pressed || waiting.Skip(i + 1).Any(later => !later.Pressed && later.Code == key.Code)) pending.Enqueue(key);
+        }
     }
 
     // K2 P2: another solve is open. The keys that wait were pressed in the earlier one, so none is sent.

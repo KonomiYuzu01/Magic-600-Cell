@@ -14,6 +14,10 @@ public sealed record UserEvent(string Kind, string Input)
 {
     public static UserEvent Key(string key) => new("key", key);
     public static UserEvent Click(string target) => new("click", target);
+    // K2 P4-02: what the solver saw at the press, where it is older than the moment in which the row runs: an open menu's, or
+    // that of a key which waited for its turn. Queued: the key had its turn, so nothing behind it goes first.
+    public Sight? Saw { get; init; }
+    public bool Queued { get; init; }
 }
 
 // The boundary ledger (build step B13): every staging, focusing, ordering or applying names the user event that asked

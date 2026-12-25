@@ -87,6 +87,12 @@ public sealed class ShellZoom
         return true;
     }
 
+    /// <summary>K2 P4-09: puts a view back to its opening zoom at once; a running easing ends with it.</summary>
+    public void Reset(ulong view)
+    {
+        if (_views.Remove(view)) _dirty.Add(view);
+    }
+
     /// <summary>The views whose zoom changed since the shell last sent it; taking them clears the list.</summary>
     public IReadOnlyList<ulong> TakeDirty()
     {
