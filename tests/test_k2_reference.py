@@ -639,7 +639,7 @@ class Checker(unittest.TestCase):
 
     def test_k2_14_m10_fixed_neutral_log_names_and_distinct_checks(self):
         self.assertEqual({BY_ID["B10"]["operands"][n]["value"] for n in ("good", "damaged")},
-                         {"log-1.c600log", "log-2.c600log"})
+                         {"files/log-1.c600log", "files/log-2.c600log"})
 
         def collapsed(script):
             del script["operands"]["damaged"]
@@ -654,7 +654,9 @@ class Checker(unittest.TestCase):
 
         for good_name, damaged_name in (("ValidLog.c600log", "DamagedLog.c600log"),
                                         ("log_a.c600log", "log_b.c600log"),
-                                        ("log-1.c600log", "log-1.c600log"),
+                                        ("files/log-1.c600log", "files/log-1.c600log"),
+                                        # The program refuses a name without its folder.
+                                        ("log-1.c600log", "log-2.c600log"),
                                         (None, None)):
             def renamed(script, g=good_name, d=damaged_name):
                 script["operands"]["good"] = {"type": "FileRef", "given_by": "fixture", "value": g} | ({"until": "P10"} if g is None else {})

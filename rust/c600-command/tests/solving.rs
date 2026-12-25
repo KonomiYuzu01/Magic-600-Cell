@@ -514,6 +514,20 @@ fn agt03_manual_setup_preserves_a_later_program_label() {
     let tools = source.get("tools").unwrap().as_array().unwrap();
     let entries = tools.iter().map(|tool| tool.get("program").unwrap().get("entry").unwrap().clone());
     assert_eq!(entries.collect::<Vec<_>>(), [text("run"), text("list")]);
+
+    // The labels follow the draft, so the first program's stands for the word. `tools` keeps the order of its bytes.
+    f.write(EDIT, edit("Prepare", reference("picked")));
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    let summary = f.layer.preview().unwrap().summary();
+    let source = summary.get("source").unwrap();
+    let entries = |of: &str| -> Vec<Value> {
+        let listed = source.get(of).unwrap().as_array().unwrap().iter();
+        listed.map(|label| label.get("program").unwrap().get("entry").unwrap().clone()).collect()
+    };
+    assert_eq!(source.get("program").unwrap().get("entry"), Some(&text("list")));
+    assert_eq!(entries("sources"), [text("list"), text("run")]);
+    assert_eq!(entries("tools"), [text("run"), text("list")]);
 }
 
 #[test]
