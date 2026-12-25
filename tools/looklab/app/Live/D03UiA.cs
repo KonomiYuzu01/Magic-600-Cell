@@ -113,8 +113,10 @@ internal static class D03UiA
         {
             Require(cells != null && at >= 0, fault, "the fixture: the rail has no cells, or no orbit with a count of unknown frames");
             rail.SetUndefined(false); rail.Expand(all[at].Orbit);
-            cells!._GuiInput(new InputEventMouseMotion { Position = new Vector2((at + .5f) * cells.Size.X / OrbitAtlas.Count, cells.Size.Y / 2) });
-            Require(rail.Hovered == all[at].Orbit && Opened() && Said() && Up(), fault, "the fixture: the defined rail does not say why the frame is unknown");
+            // A cell is at least one unit wide for the pointer, however narrow the headless rail is (RailCells.At).
+            float step = Math.Max(1, cells!.Size.X / OrbitAtlas.Count);
+            cells._GuiInput(new InputEventMouseMotion { Position = new Vector2((at + .5f) * step, cells.Size.Y / 2) });
+            Require(rail.Hovered == all[at].Orbit && Opened() && Said() && Up(), fault, $"the fixture: the defined rail does not say why the frame is unknown: cell {at} hovered {rail.Hovered == all[at].Orbit}, opened {Opened()}, hover text {Said()}, one that is up {Up()}, size {cells.Size}");
             rail.SetUndefined(true);
             Require(!Opened() && !Said() && !Up(), fault, $"the undefined rail gives the frame's count: opened {Opened()}, hover text {Said()}, one that is up {Up()}");
             rail.SetUndefined(false);
