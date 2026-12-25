@@ -8,15 +8,18 @@ namespace Magic600.Chrome;
 // ADR-D03 C20 (ADR-D03.6; D03-F-12): what a layout preview's chip opens. A schematic of named boxes shows the layout
 // a program prepared, as this frame would show it: each open dock panel, the two main views and each group of panes
 // with its tabs. A box whose pane is not shown now is outlined in the preview's colour. Under the schematic one line
-// names the panes the layout would close, with a cross. Apply and Dismiss are the sheet's two actions: Enter applies
+// names the panes the layout would close, with a cross, and a customisation's preview adds one line for each layout, key and
+// value of the appearance that the same Apply changes (K2 C2). Apply and Dismiss are the sheet's two actions: Enter applies
 // and Delete dismisses; Escape closes the sheet and the chip stays. A stale preview says why and cannot be applied.
 // Nothing of the frame moves while the sheet is open.
 public sealed partial class LayoutPreviewSheet : ChromeOverlay
 {
-    public const string SheetName = "LayoutPreviewSheet", SchematicName = "LayoutSchematic", ClosesName = "LayoutPreviewCloses", StaleName = "LayoutPreviewStale";
+    public const string SheetName = "LayoutPreviewSheet", SchematicName = "LayoutSchematic", ClosesName = "LayoutPreviewCloses", ChangesName = "LayoutPreviewChanges", StaleName = "LayoutPreviewStale";
     public const string ApplyName = "LayoutPreviewApply", DismissName = "LayoutPreviewDismiss";
 
     public LayoutPreview? Preview { get; private set; }
+    // What the preview that is shown next changes beside the arrangement.
+    public IReadOnlyList<PreviewChange> Changes { get; set; } = Array.Empty<PreviewChange>();
     public Button ApplyButton { get; private set; } = null!;
     public Button DismissButton { get; private set; } = null!;
     public event Action<LayoutPreview>? Applied;
@@ -55,6 +58,14 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
             closing.AddChild(cross);
         }
         closing.AddChild(ChromeWidgets.Text(LayoutPreviews.ClosesLine(closes.Select(title).ToArray()), closes.Count > 0 ? "" : "DimLabel", true));
+        if (Changes.Count > 0)
+        {
+            // The list scrolls past six lines, so Apply stays in reach whatever a script changes.
+            var lines = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            foreach (PreviewChange change in Changes) lines.AddChild(ChromeWidgets.Text(LayoutPreviews.ChangeLine(change), "", true));
+            var scroll = new ScrollContainer { Name = ChangesName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, t.Px("control.height") * Math.Min(Changes.Count, 6)) };
+            scroll.AddChild(lines); column.AddChild(scroll);
+        }
         if (stale != null)
         {
             Label warn = ChromeWidgets.Text("Stale: " + stale, "", true); warn.Name = StaleName; warn.AddThemeColorOverride("font_color", t.C("severity.warning"));

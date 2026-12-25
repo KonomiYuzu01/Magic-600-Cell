@@ -494,6 +494,8 @@ public partial class Shell
         {
             lost.Add(new Loss("A change of the appearance that was tried and not saved"));
         }
+        // K2 C2: the solver's changes of the layouts, the keys and the appearance that are not kept.
+        lost.AddRange(ShellAdapters.Overlay.Session.Lost);
         return lost;
     }
 }
