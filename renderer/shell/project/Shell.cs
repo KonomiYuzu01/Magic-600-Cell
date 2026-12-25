@@ -1804,8 +1804,13 @@ public partial class Shell : Control
         var code = library.CloseSession(_host, _shownRevision, out var pass);
         if (code != HostLibrary.Ok)
         {
-            GD.PushError($"m6h_close_session: {code}: {library.LastError(_host)}");
+            var error = library.LastError(_host);
+            GD.PushError($"m6h_close_session: {code}: {error}");
             pass = false;
+            if (ShellAdapters.Lifecycle.Abandons(code == HostLibrary.SessionRefused, error))
+            {
+                GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);
+            }
         }
         else
         {
@@ -1877,7 +1882,7 @@ public partial class Shell : Control
         // Without a control to run, the quit closes the session (CloseSession).
         if (!ControlOnClose || _hostLibrary is not { } library)
         {
-            GetTree().Quit();
+            GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);
             return;
         }
         HideWindow();
@@ -1942,12 +1947,12 @@ public partial class Shell : Control
             _log = null;
             System.Environment.Exit(3);
         }
-        GetTree().Quit();
+        GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);
     }
 
     /// <summary>K2 P2: a solve that did not close whole, or whose end is unknown, is told before the window goes, and so is a
     /// session that the host refused to close. The window comes back with the lifecycle's sheet, and the solver's answer
-    /// quits. A session that the host kept open runs on behind the sheet.</summary>
+    /// quits. A session that the host kept open runs on behind the sheet. A measured run is not told: it ends.</summary>
     private bool TellClose(ClosedSession closed)
     {
         var stays = closed.Code == HostLibrary.SessionRefused;

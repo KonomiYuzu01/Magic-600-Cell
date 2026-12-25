@@ -13,12 +13,22 @@ verdicts:
 - `value`: a part of a value that another member holds and replaces whole.
 
 `members` reads the C# source without a compiler. It lists, for each class of the shell's project and of the chrome, the
-fields and the properties that can change, and the collections that are filled in place. It leaves out what cannot keep a
-solve: constants, delegates and events, Godot's own controls, and the members of structs. An array can be filled in place
-whatever its declaration says, so a table of the program's words is named too.
+fields and the properties that can change, the collections that are filled in place, and the parameters of a class's own
+head that its body uses. It leaves out what cannot keep a solve: constants, delegates and events, Godot's own controls, and
+the members of structs. An array can be filled in place whatever its declaration says, so a table of the program's words is
+named too.
+
+What `members` does not see:
+
+- a local that a lambda or an event handler keeps, and what a delegate, a timer or a task holds;
+- a read-only member of a type that `FILLED` does not name and that keeps things inside itself, such as a StringBuilder or
+  a stream. A type of the project is listed under its own name;
+- the members of a struct, and the parameters in a record's head, which are parts of a value;
+- what is kept outside these classes: a node's metadata, a control's text, a file, the host.
 
 `Reader.wrong` says which entries of `cleared` are not true: a step that is not called on its class or on an object of it,
-and a member that the method only reads. It reads words and runs nothing. What a switch really leaves is run in LookLab, for
+and a member that the method only reads. It reads words and runs nothing, so it does not see a condition or an early return
+before a call or an assignment, nor the order of two of them. What a switch really leaves is run in LookLab, for
 the classes that need no Godot: K2P2NothingOfTheEarlierSolveStays, K2P2MarksBelongToTheirSolve,
 K2P2WhatTheStateListFoundIsCleared and K2P2TheClassMemoryIsTheOpenSolves.
 """
@@ -37,8 +47,8 @@ CONTROLS = set("Node Control Label Button LineEdit TextEdit CodeEdit VBoxContain
                "PopupMenu ItemList ColorRect HSlider VScrollBar Timer Tween Font FontFile ImageTexture ShaderMaterial "
                "SceneTree".split())
 TYPE = re.compile(r"\b(class|struct|record|interface|enum)\b(?:\s+(class|struct)\b)?\s+(\w+)")
-FILLED = re.compile(r"^(?:System\.Collections\.Generic\.)?(?:List|Dictionary|HashSet|Queue|Stack|Sorted\w+|LinkedList|"
-                    r"ISet|IDictionary|IList)<|\[\]$")
+FILLED = re.compile(r"^(?:System\.(?:\w+\.)*)?(?:List|Dictionary|HashSet|Queue|Stack|Sorted\w+|LinkedList|Concurrent\w+|"
+                    r"PriorityQueue|Immutable\w+|ConditionalWeakTable|ObservableCollection|ISet|IDictionary|IList)<|\[\]$")
 CHARACTER = re.compile(r"'(\\.[^']*|[^'\\])'")
 STRING = re.compile(r'(\$*)(@?)(\$*)("+)')
 
@@ -134,6 +144,23 @@ def declared(text: str) -> tuple[set[str], str, str] | None:
     return modifiers, cut[0], cut[1]
 
 
+def captured(head: str, body: str) -> list[tuple[str, str]]:
+    """The parameters in a class's own head that its body uses, as the fields that they are then. One that the body never
+    assigns is as good as read-only."""
+    given = re.search(r"\bclass \w+(?:<[^<>]*>)?\s*\(", head)
+    if not given:
+        return []
+    found = []
+    for one in split(head[given.end():close(head, given.end() - 1) - 1], ","):
+        own = declared(split(re.sub(r"^\s*(?:params|in|ref|scoped)\b", "", one), "=")[0])
+        if not own or not re.search(rf"(?<![\w.]){own[2]}\b", body):
+            continue
+        changes = re.search(rf"(?<![\w.]){own[2]}\s*(?:(?:[-+*/%&|^]|\?\?|<<|>>)?=(?![=>])|\+\+|--)"
+                            rf"|(?:\+\+|--|\b(?:ref|out)\s+){own[2]}\b", body)
+        found.append((f"{'' if changes else 'readonly '}{own[1]} {own[2]}", ""))
+    return found
+
+
 @functools.cache
 def types(code: str) -> dict[str, list[tuple[str, str]]]:
     """Each class and record of a file with its own members' declarations, a property's with its accessors."""
@@ -154,6 +181,8 @@ def types(code: str) -> dict[str, list[tuple[str, str]]]:
                 assigned = len(split(head, "=")) > 1 or "=>" in head
                 kind = None if assigned else TYPE.search(re.sub(r"\([^()]*\)", " ", head))
                 if kind and "enum" not in kind.groups() and "struct" not in kind.groups():
+                    for one in captured(head, code[i:end]):
+                        found.setdefault(f"{owner}.{kind.group(3)}", []).append(one)
                     body(i + 1, f"{owner}.{kind.group(3)}")
                 elif not kind and not assigned:
                     found.setdefault(owner, []).append((head, " ".join(code[i:end].split())))
@@ -175,6 +204,8 @@ def types(code: str) -> dict[str, list[tuple[str, str]]]:
         if mark.group() == "{" and kind:
             i = close(code, mark.start())
             if "enum" not in kind.groups() and "struct" not in kind.groups():
+                for one in captured(head, code[mark.start():i]):
+                    found.setdefault(kind.group(3), []).append(one)
                 body(mark.end(), kind.group(3))
     return found
 

@@ -34,6 +34,8 @@ internal interface IServiceHost
 internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false)
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
+    /// <summary>Whether it is a text of the solver's, and not a job, a preview or a setting of the window.</summary>
+    public bool Text => SaveAs != null || Copies || Saved;
 
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>

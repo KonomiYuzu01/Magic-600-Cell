@@ -30,7 +30,8 @@ internal interface IServicesAdapter : IShellAdapter
 
     /// <summary>The one way out: whether the window may close now. It may once the session keeps every text and nothing else would
     /// be lost, or once the solver decided on exactly what the question named. Until then a question stands in the window, and
-    /// <paramref name="again"/> closes the window anew after that decision. Another close asks anew and decides nothing.</summary>
+    /// <paramref name="again"/> closes the window anew after that decision. Another close asks anew and decides nothing. A
+    /// measured run asks nobody (<see cref="ILifecycleAdapter.Passes"/>).</summary>
     bool Leaves(Action again);
 
     /// <summary>A question of the lifecycle about a row that gives unsaved texts up (<see cref="SolveQuestion.Texts"/>), in the
@@ -186,7 +187,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
         var parting = services.Leave(UserEvent.Click("window close"), _losses!(), _decided);
         _decided = null;
-        if (parting.Goes)
+        if (parting.Goes || ShellAdapters.Lifecycle.Passes(parting))
         {
             return true;
         }

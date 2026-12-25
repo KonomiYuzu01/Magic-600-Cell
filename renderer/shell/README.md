@@ -114,7 +114,10 @@ These window settings are the route-B probe's (`work/experiments/c9-present-prob
   "Status of LP4, LP4-3" in `rust/README.md`), and `launch.json` records the flag. It waits for the shell to exit
   and writes `launch.json` (`magic600-c9-launch-v1`) with the build and run folders written as `<build>` and
   `<out>`. `--solve` is the solver's start (K2 P2): the frame and the twist menu without a session, where a solve is made
-  or resumed; `--session DIR` resumes the solve in DIR at once. `--dry-run` checks and prints and starts nothing. Start it from a PowerShell on the desktop: a window
+  or resumed; `--session DIR` resumes the solve in DIR at once. The shell exits with 0, with 1 when a D02 script stopped,
+  with 3 when the close's correctness control did not answer, and with 4 when a measured run ended over unsaved text
+  (it asks nobody; its log says what). `launch.json` keeps that code as `exit_code`, and the launcher exits with 1 for
+  each of them but 0. `--dry-run` checks and prints and starts nothing. Start it from a PowerShell on the desktop: a window
   started from a background process never gets the foreground.
 - `build_shell.py`: an offline build into `work/build/c9-shell/<stamp>/` (or a folder `build_product.py` names). It uses the harness's offline restore
   (`renderer/acceptance/prepare_host.py`), which takes the packages only from the pinned Godot install, and writes

@@ -34,6 +34,7 @@ internal static partial class Program
         ("K2P2ASwitchTheHostMadeIsFollowed", K2P2ASwitchTheHostMadeIsFollowed),
         ("K2P2OneFunctionFollowsTheHost", K2P2OneFunctionFollowsTheHost),
         ("K2P2TheShellFollowsTheHostFirst", K2P2TheShellFollowsTheHostFirst),
+        ("K2P2AnUnreadSolveIsFollowedLater", K2P2AnUnreadSolveIsFollowedLater),
         ("K2P2ACloseTellsOfTheSolveThatWasOpen", K2P2ACloseTellsOfTheSolveThatWasOpen),
         ("K2P2ThePictureOfTheEarlierSolveTakesNothing", K2P2ThePictureOfTheEarlierSolveTakesNothing),
         ("K2P2CommittedNeedsAnOpenSolve", K2P2CommittedNeedsAnOpenSolve),
@@ -54,6 +55,8 @@ internal static partial class Program
         ("K2P2TheWindowClosesOnlyAfterItsQuestions", K2P2TheWindowClosesOnlyAfterItsQuestions),
         ("K2P2AnExitWithUnsavedTextKeepsTheWindow", K2P2AnExitWithUnsavedTextKeepsTheWindow),
         ("K2P2AnExitTheHostRefusedKeepsTheWindow", K2P2AnExitTheHostRefusedKeepsTheWindow),
+        ("K2P2AMeasuredRunWaitsForNobody", K2P2AMeasuredRunWaitsForNobody),
+        ("K2P2OneQuestionStandsAtATime", K2P2OneQuestionStandsAtATime),
         ("K2P2NoNewSurfaceIsMade", K2P2NoNewSurfaceIsMade),
     };
 
@@ -550,7 +553,7 @@ internal static partial class Program
         host.Opens(before, "sb"); Check(Follows(out why), "the same solve opened anew passes for the same opening"); host.Mode = SessionLifecycle.Jumbling; host.Says(); Check(Follows(out why), "a head of the other puzzle passes for the same one"); Equal(changes.Count, 3);
         // An answer that cannot be read keeps nothing of the solve that the host has left, and says why.
         host.Opens(@"C:\solves\three", "s3"); host.RefusesStatus = "KN4:persistence.io: the folder is gone (os error 3)";
-        Check(Follows(out why) && why == "the folder is gone" && !life.Open.IsOpen, "the window shows a solve that the host has left"); Equal((changes.Count, changes[^1]), (4, null)); Check(!Follows(out why), "a window without a solve follows one");
+        Check(Follows(out why) && why == SessionRows.NoSession + ": the folder is gone" && !life.Open.IsOpen, "the window shows a solve that the host has left"); Equal((changes.Count, changes[^1]), (4, null)); Check(!Follows(out why), "a window without a solve follows one");
         // The next row finds the solve that is open. It was asked for without one, so it does not run in that one.
         host.RefusesStatus = null; Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((life.Open.Folder, host.Rows.Count, changes.Count), (@"C:\solves\three", 0, 5));
         // A key on its way undoes the opening while the question of a row stands: the row is not sent to the other solve.
@@ -595,7 +598,7 @@ internal static partial class Program
         Check(results.Contains("void ISessionHost.SettleKeys() => ((ISessionHost)this).Prepare();", StringComparison.Ordinal), "the keys end in two ways");
         Order(Body(results, "string? ISessionHost.Prepare()"), "the keys' end", "library.KeyDrain(_host)", "PollKeys(library);", "FollowSolve();", "PollKeys(library);", "TakeReceipts();");
         Order(Body(results, "ISessionHost.Invoke(string row, string args)"), "a row", "SettleKeys();", "SessionRows.OtherSession", "library.Invoke(_host", "FollowSolve();");
-        Order(Body(results, "internal string? TakeReceipts()"), "the receipts", "library.Receipts(_host, feed.Latest, out var latest)", "if (ShellAdapters.Lifecycle.Follows(answer))", "feed.Take(answer)");
+        Order(Body(results, "internal string? TakeReceipts()"), "the receipts", "library.Receipts(_host, feed.Latest, out var latest)", "if (ShellAdapters.Lifecycle.Follows(answer) || ShellAdapters.Lifecycle.Unread is not null)", "feed.Take(answer)");
         Order(Body(results, "ISessionHost.Cancel(SessionJob job)"), "a job's stop", "library.CancelJob(", "library.Answer(_host)", "FollowSolve();");
         Order(Body(chrome, "        void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)").Split("// The console's echo of a call")[0], "a row of the frame", "FlushMotion();", "turns?.FollowSolve() == true", "SessionRows.OtherSession", "if (gated(command, argument) is { } why)", "switch (command)", "turns?.FollowSolve();");
         Order(Body(grip, "internal static void Connect("), "the grip", "library.GripReport(host)", "library.Answer(host)", "if (follow())", "Model.Set(");
@@ -647,6 +650,37 @@ internal static partial class Program
         told = life.Closed(true, false, "", """{"whole":false,"reason":"the journal could not be written"}""")!; Equal(told.Lines[^1], @"Recovery copy: C:\solves\a\recovery-2"); Equal((changed, life.Open.IsOpen), (1, false), "the window keeps a solve that closed badly");
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), tells = adapter.Split("public bool Tells(")[1].Split("\n    }")[0];
         Check(tells.Contains("sheet.Ask(question);", StringComparison.Ordinal) && !tells.Contains("Switched(", StringComparison.Ordinal) && !tells.Contains("Clear(", StringComparison.Ordinal), "the change of a bad close has a way of its own, or its question goes with the change");
+    }
+
+    // The host went over to another solve, and the window could not read it. The window has none then. It says why and asks again,
+    // at most once in each frame, until it has the solve that the host has.
+    private static void K2P2AnUnreadSolveIsFollowedLater()
+    {
+        const string three = @"C:\solves\three", gone = "KN4:persistence.io: the folder is gone (os error 3)", said = SessionRows.NoSession + ": the folder is gone";
+        (K2P2Host host, SessionLifecycle life) = K2P2Open(); ulong frame = 1; int reads = 0, changes = 0; life.Frame = () => frame; life.Changed = () => changes++; host.Before = () => reads++;
+        host.Opens(three, "s3"); host.RefusesStatus = gone;
+        Check(life.Follows(host.Receipts(), out string? why), "the window stays with the solve that the host left"); Equal((life.Open.IsOpen, changes, reads), (false, 1, 1)); Check(!life.Follows(null, out _) && reads == 1, "a frame asks twice");
+        // The second read is one of the next frame, and it needs no new receipt.
+        frame++; host.RefusesStatus = null; Check(life.Follows(null, out string? then), "the window never follows the host again"); Equal((life.Open.Folder, life.Open.Session, changes, reads), (three, "s3", 2, 2)); Equal((why, then, life.Unread), (said, (string?)null, (string?)null), "the window does not say that it follows no solve");
+        frame++; Check(!life.Follows(null, out _) && !life.Follows(host.Receipts(), out _) && reads == 2, "the change is made twice, or a solve that is read is asked for");
+        // It fails for good: one read in each frame, and one change. The rows of a solve say why, and the solver can leave.
+        host.Opens(@"C:\solves\four", "s4"); host.RefusesStatus = gone; (changes, reads) = (0, 0); Check(life.Follows(host.Receipts(), out _), "the next switch");
+        for (int n = 1; n <= 20; n++) { frame++; Check(!life.Follows(null, out why) && why == said && !life.Follows(null, out _), "a solve that does not read is followed"); Equal((changes, reads, life.Unread), (1, 1 + n, said)); }
+        Equal((life.Reason(SessionLifecycle.Reset, null), life.Reason(SessionLifecycle.Practice, "f.json"), life.Reason(SessionLifecycle.New, null), life.Reason(SessionLifecycle.Resume, three)), (said, said, null, null)); Equal((life.Reason(SessionLifecycle.Exit, null), life.Run(SessionLifecycle.Exit, null, K2P2Press)), ((string?)null, new SolveCall(SolveEnd.Leaves)), "the solver cannot leave");
+        // Another try does not take a standing question away. The solve that comes does, since the question was asked without it.
+        Equal(life.Run(SessionLifecycle.New, null, K2P2Press).End, SolveEnd.Asked); frame++; life.Follows(null, out _); Check(life.Question != null, "a try takes the solver's question away"); frame++; host.RefusesStatus = null; Check(life.Follows(null, out _) && life.Question == null, "a question that was asked without a solve stands in one"); Equal(host.Rows.Count, 0);
+        // A row that opens a solve ends it, and so does the end of the host.
+        foreach (bool row in new[] { true, false })
+        {
+            host.Opens(three, "s3"); host.RefusesStatus = gone; frame++; Check(life.Follows(host.Receipts(), out _) && life.Unread != null, "a switch"); if (row) Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press).End, SolveEnd.Switched); else life.LetGo(); Equal((life.Unread, life.Open.IsOpen), ((string?)null, row));
+        }
+        // The window asks first in every frame and needs no session for it. No receipt of the solve that did not read is taken: its
+        // opening is there when the window has it.
+        string results = Repo(K2P2Source + "Shell.Results.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), follows = adapter.Split("public bool Follows(string? receipts)")[1].Split("\n    }")[0];
+        Check(Regex.IsMatch(results, @"internal bool FollowSolve\(\)\s*\{\s*(//[^\n]*\n\s*)*if \(ShellAdapters\.Lifecycle\.Unread is not null\)\s*\{\s*return ShellAdapters\.Lifecycle\.Follows\(null\);\s*\}\s*if \(!_session \|\|"), "a window without a session does not ask again");
+        Check(Regex.IsMatch(results, @"if \(ShellAdapters\.Lifecycle\.Follows\(answer\) \|\| ShellAdapters\.Lifecycle\.Unread is not null\)\s*\{\s*return null;"), "the feed takes the receipts of a solve that the window does not have");
+        Check(adapter.Contains("Frame = Engine.GetProcessFrames", StringComparison.Ordinal) && Regex.IsMatch(follows, @"if \(why is not null && \(switched \|\| seat\.Frame\.Message is null\)\)\s*\{\s*seat\.Frame\.Say\(why, true\);"), "the line goes while the window follows no solve");
+        SessionFeed feed = K2P1Feed(); var left = new K2P1Session(); feed.Take(left.Open()); string step = left.Twist(3, 5); K2P1Session next = left.Next("s2"); feed.End(); feed.Take(step); feed.Take(next.Open()); Equal((feed.Last!.Opens, feed.Moves.Entries.Count, feed.Shows(next.Revision)), (true, 0, (ulong?)next.Revision), "the solve that was read later begins with another history");
     }
 
     // Read 2, P2-04 and P2-07: until the open solve's first frame the picture is the earlier one's. No marks are sent for it
@@ -1056,7 +1090,7 @@ internal static partial class Program
         // nothing and is hidden first, as before.
         foreach (string later in new[] { "_closeBegun = true;", "HideWindow();", "EndKeys(library);", "library.CloseSession(" }) Check(holds >= 0 && begin.IndexOf(later, StringComparison.Ordinal) > holds, later + " runs before the question");
         int tells = finish.IndexOf("if (TellClose(closed))", StringComparison.Ordinal);
-        Check(tells > 0 && finish.LastIndexOf("GetTree().Quit();", StringComparison.Ordinal) > tells && finish.IndexOf("GetTree().Quit();", StringComparison.Ordinal) > tells, "the shell quits before it tells");
+        Check(tells > 0 && finish.LastIndexOf("GetTree().Quit(", StringComparison.Ordinal) > tells && finish.IndexOf("GetTree().Quit(", StringComparison.Ordinal) > tells, "the shell quits before it tells");
         Check(shell.Contains("if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null || ShellAdapters.Services.Missing is null)", StringComparison.Ordinal), "a window without a log closes past the question");
         Check(shell.Contains("(_log is not null || _startup is not null || ShellAdapters.Lifecycle.Durable)", StringComparison.Ordinal), "a solve's close is not checked without a log");
         string tell = shell.Split("private bool TellClose(")[1].Split("private void QuitNow()")[0];
@@ -1082,8 +1116,8 @@ internal static partial class Program
         string shell = Repo(K2P2Source + "Shell.cs"), driver = Repo(K2P2Source + "D02/ShellJumble.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
         string Body(string text, string head) => text.Split(head)[1].Split("\n    }")[0];
         var quits = Directory.EnumerateFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(".godot", StringComparison.Ordinal))
-            .Select(file => (Name: Path.GetFileName(file), Count: Regex.Matches(File.ReadAllText(file), @"\bQuit\(\d*\)|Environment\.Exit\(").Count)).Where(file => file.Count > 0).OrderBy(file => file.Name, StringComparer.Ordinal).ToArray();
-        Sequence(quits, new[] { ("Shell.cs", 5), ("ShellAdapters.Lifecycle.cs", 1), ("ShellJumble.cs", 3) }, "a new way out of the window: ask about unsaved text first (IServicesAdapter.Leaves), then name it here");
+            .Select(file => (Name: Path.GetFileName(file), Count: Regex.Matches(File.ReadAllText(file), @"\bQuit\([\w.]*\)|Environment\.Exit\(").Count)).Where(file => file.Count > 0).OrderBy(file => file.Name, StringComparer.Ordinal).ToArray();
+        Sequence(quits, new[] { ("Shell.cs", 6), ("ShellAdapters.Lifecycle.cs", 1), ("ShellJumble.cs", 3) }, "a new way out of the window: ask about unsaved text first (IServicesAdapter.Leaves), then name it here");
         Check(shell.Contains("if (_exitAtFirstFrame)\n                    {\n                        GetTree().Quit();", StringComparison.Ordinal) && shell.Contains("_exitAtFirstFrame = System.Environment.GetEnvironmentVariable(\"M600_EXIT_AT_FIRST_FRAME\") == \"1\";", StringComparison.Ordinal), "a quit at the first frame needs no flag of a test");
         Check(driver.Contains("if (RunFile(\"d02-quit\") is { } quit && File.Exists(quit))\n        {\n            GetTree().Quit();", StringComparison.Ordinal), "a run's quit needs no file of its test");
         Check(Regex.IsMatch(Body(adapter, "private static void Leave(AdapterSeat seat)"), @"PropagateNotification\(\(int\)Node\.NotificationWMCloseRequest\);\s*if \(tree\.AutoAcceptQuit\)"), "the exit row goes round the window's own close");
@@ -1091,7 +1125,7 @@ internal static partial class Program
         Check(Regex.IsMatch(failed, @"if \(!ShellAdapters\.Services\.Leaves\(BeginClose\)\)\s*\{\s*GetTree\(\)\.AutoAcceptQuit = false;\s*\}\s*else\s*\{\s*CloseCore\(\);"), "a failed start ends its session without the question");
         // Before the frame stands there is nothing that a question could be about, and no sheet.
         string leaves = Body(Repo(K2P2Source + "ShellAdapters.Services.cs"), "public bool Leaves(Action again)");
-        Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\)\);\s*return false;\s*\z"), "a window that asks goes on all the same");
+        Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\)\);\s*return false;\s*\z"), "a window that asks goes on all the same");
     }
 
     // The host refused to close the session, whichever it is: the window comes back with the reason and the session.
@@ -1102,13 +1136,59 @@ internal static partial class Program
         Equal(told.Title, "The solve did not close"); Sequence(told.Lines, new[] { plain, @"Solve folder: C:\solves\one" }); Sequence(told.Answers, new[] { "Close", "Cancel" }); Check(life.Open.IsOpen, "the solve that the host kept is gone");
         // The next exit asks again, whatever was answered before.
         var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Jumble = true; string asks = window.Docs.Leaves(); Check(asks != "", "the exit does not ask"); Equal(window.Docs.Decides(), ""); window.Life.Closed(false, true, why, ""); Equal(window.Docs.Leaves(), asks, "a refused close forgets to ask at the next one");
-        // A session without a folder of its own, as an environment's is. One that ended has nothing to tell.
-        var measured = new SessionLifecycle(new K2P2Host(), null) { Runs = "run" }; told = measured.Closed(false, true, why, "")!;
-        Sequence(told.Lines, new[] { plain }); Sequence(told.Answers, new[] { "Close", "Cancel" }); Equal(measured.Closed(true, false, "", """{"pass":false}"""), null); Equal(measured.Closed(false, false, "a call panicked", ""), null);
         string shell = Repo(K2P2Source + "Shell.cs"), tell = shell.Split("private bool TellClose(")[1].Split("\n    }")[0], tells = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("public bool Tells(")[1].Split("\n    }")[0];
         Check(tells.Contains("if (_lifecycle is not { } lifecycle || lifecycle.Closed(answered, stays, error, check) is not { } question)", StringComparison.Ordinal), "only a solve in its own folder is told");
         Check(Regex.IsMatch(tell, @"catch \(Exception error\)[^}]*\}""\);\s*if \(!stays\)\s*\{\s*return false;"), "a sheet that fails drops the session that the host kept");
         Check(tell.IndexOf("ShowWindow(window, 5);", StringComparison.Ordinal) > tell.IndexOf("_session = stays;", StringComparison.Ordinal), "the window does not come back with its session");
+    }
+
+    // A measured run has nobody who answers: it ends past each question. What a solver would be asked about is in its log, and
+    // unsaved text in its exit code too.
+    private static void K2P2AMeasuredRunWaitsForNobody()
+    {
+        const string why = "KN5:input.confirmation_required: this session has unsaved documents (2): save or close them first"; const int code = SessionLifecycle.UnsavedExit;
+        static SessionLifecycle Run() => new(new K2P2Host(), null) { Runs = "run" };
+        // The host's answer to the close. With nothing unsaved the run quits as before.
+        foreach (var (answered, stays, error, check, exit) in new[] { (false, true, why, "", code), (false, true, "no session is open", "", 0), (false, false, "a call panicked", "", 0), (true, false, "", """{"pass":false}""", 0) })
+        {
+            SessionLifecycle run = Run(); Equal((run.Closed(answered, stays, error, check), run.ExitCode), ((SolveQuestion?)null, exit), "a measured run waits for an answer to: " + error + check);
+        }
+        // The question before the close names a text in three ways. A running job and a preview are none.
+        var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Jumble = true; Check(window.Docs.Leaves() != "", "the exit does not ask"); Parting parting = window.Docs.Question!;
+        Equal((window.Life.Passes(parting), window.Life.ExitCode), ((string?)null, 0), "a solver's window goes past its question");
+        foreach (var (loss, exit) in new[] { (parting.Losses[0], code), (new Loss("a.6cs", Saved: true), code), (new Loss("a.6cs: the text that the session did not take", Copies: true), code), (new Loss("A running job: Compile"), 0) })
+        {
+            SessionLifecycle run = Run(); Equal((run.Passes(new Parting(parting.Words, new[] { loss }, "")), run.ExitCode), (parting.Words[0] + "; " + loss.Words, exit), "the end over " + loss.Words);
+        }
+        // The window: the question is passed before its sheet opens, and each end of the run gives the code. A script that stopped (1),
+        // a wrong launch (2, launch.py) and a close without an answer (3) have others.
+        string shell = Repo(K2P2Source + "Shell.cs"), leaves = Repo(K2P2Source + "ShellAdapters.Services.cs").Split("public bool Leaves(Action again)")[1].Split("\n    }")[0];
+        Check(Regex.IsMatch(leaves, @"if \(parting\.Goes \|\| ShellAdapters\.Lifecycle\.Passes\(parting\)\)\s*\{\s*return true;\s*\}\s*Ask\("), "a measured run opens the question's sheet");
+        foreach (var (head, end) in new[] { ("private void BeginClose()", "private void FinishClose("), ("private void FinishClose(bool answered)", "private bool TellClose(") })
+        {
+            string body = shell.Split(head)[1].Split(end)[0]; Equal(Regex.Matches(body, @"GetTree\(\)\.Quit\(").Count, Regex.Matches(body, @"GetTree\(\)\.Quit\(ShellAdapters\.Lifecycle\.ExitCode\);").Count, head + " ends without the run's exit code");
+        }
+        Check(Regex.IsMatch(shell.Split("private void CloseSession()")[1].Split("\n    }")[0], @"if \(ShellAdapters\.Lifecycle\.Abandons\(code == HostLibrary\.SessionRefused, error\)\)\s*\{\s*GetTree\(\)\.Quit\(ShellAdapters\.Lifecycle\.ExitCode\);"), "a run that its script ends over unsaved text passes for a whole one"); Equal(code, 4);
+    }
+
+    // The window is closed while the question of a row stands. No two sheets stand on each other: opening one closes the others, and the
+    // one that is open gets the keys. The later question takes the place of the earlier one, which ends as if the solver had left it.
+    private static void K2P2OneQuestionStandsAtATime()
+    {
+        foreach (var (answered, stays, error, check) in new[] { (false, true, "the durable solve differs from the open solve", ""), (true, false, "", """{"whole":false,"reason":"the journal could not be written"}""") })
+        {
+            (K2P2Host host, SessionLifecycle life) = K2P2Open(); Equal(life.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter")).End, SolveEnd.Asked);
+            Equal((life.Closed(answered, stays, error, check)!.Asks, life.Question), (SolveAsks.Ended, (SolveQuestion?)null), "the question of a row stands behind the one of the close");
+            Equal(life.Run(SessionLifecycle.Reset, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed)); Equal(host.Rows.Count, 0, "a question that nobody sees is confirmed");
+        }
+        string overlay = Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs"), frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), services = Repo(K2P2Source + "ShellAdapters.Services.cs");
+        Check(Regex.IsMatch(overlay, @"public virtual void Open\(\)\s*\{\s*bool opening = !Visible;\s*if \(GetParent\(\) is \{ \} parent\) foreach \(ChromeOverlay other in parent\.GetChildren\(\)\.OfType<ChromeOverlay>\(\)\) if \(other != this\) other\.Close\(\);\s*Visible = true; MoveToFront\(\);"), "two overlays stand on each other");
+        Check(overlay.Contains("public void Close() { if (!Visible) return; FinishOpening(); Visible = false; Safe.Raise(Closed); }", StringComparison.Ordinal), "an overlay that another one closes does not say so");
+        Check(frame.Contains("public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);", StringComparison.Ordinal), "the keys go to another overlay than the open one");
+        // Both sheets are overlays of the frame, open as every overlay does, and take their closing for the answer that changes nothing.
+        Check(adapter.Contains("class SolveQuestionSheet : ChromeOverlay", StringComparison.Ordinal) && adapter.Contains("seat.Frame.Overlays.AddChild(_sheet);", StringComparison.Ordinal) && adapter.Contains("Closed += () => Answer(null, null);", StringComparison.Ordinal), "the sheet of a row is another kind");
+        Check(services.Contains("class QuestionSheet : ChromeOverlay", StringComparison.Ordinal) && services.Contains("seat.Frame.Overlays.AddChild(_sheet = new QuestionSheet(", StringComparison.Ordinal) && services.Contains("Closed += Left;", StringComparison.Ordinal) && Regex.IsMatch(services, @"Way yes, Action\? left = null\)\s*\{\s*//[^\n]*\n\s*Left\(\);"), "the sheet of a close is another kind");
+        Check(!(adapter + services).Contains("override void Open()", StringComparison.Ordinal), "a sheet opens in a way of its own");
     }
 
     // Item 5: the questions use the window's one form for them, with its own label styles, and no icon or colour.

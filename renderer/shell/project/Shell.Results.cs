@@ -72,6 +72,11 @@ public partial class Shell : ISessionHost
     /// every input, and directly after each call that ends the keys on their way. It waits for no key and ends none.</summary>
     internal bool FollowSolve()
     {
+        // The window has no solve because this one did not read: it is asked for again, whether a session is open here or not.
+        if (ShellAdapters.Lifecycle.Unread is not null)
+        {
+            return ShellAdapters.Lifecycle.Follows(null);
+        }
         if (!_session || !ShellAdapters.Lifecycle.Durable || _hostLibrary is not { } library || _chrome?.Feed is not { } feed)
         {
             return false;
@@ -100,8 +105,9 @@ public partial class Shell : ISessionHost
             return null;
         }
         var answer = library.Answer(_host);
-        // K2 P2: the change to another solve reads these itself, so none of them is taken for the solve that was left.
-        if (ShellAdapters.Lifecycle.Follows(answer))
+        // K2 P2: the change to another solve reads these itself, so none of them is taken for the solve that was left. Those of
+        // a solve that the window could not read stay with the host, its opening too, until the window has it.
+        if (ShellAdapters.Lifecycle.Follows(answer) || ShellAdapters.Lifecycle.Unread is not null)
         {
             return null;
         }

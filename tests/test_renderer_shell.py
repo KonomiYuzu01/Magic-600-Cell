@@ -4388,7 +4388,7 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertLess(begin.index("if (!ShellAdapters.Services.Leaves(BeginClose))"), begin.index("HideWindow();"))
         finish = self.shell[self.shell.index("private void FinishClose(bool answered)"):self.shell.index("private bool TellClose(")]
         self.assertLess(finish.index("_log?.Correctness("), finish.index("if (TellClose(closed))"))
-        self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit();"))
+        self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit("))
         self.assertIn("var stays = closed.Code == HostLibrary.SessionRefused;", self.shell)
 
 
@@ -4436,12 +4436,22 @@ class SolveState(unittest.TestCase):
             public static event Action? Told;
             private static int Twice(int value) { int local = value; return local * 2; }
             private sealed class Inner { public List<int> Held { get; } = new(); }
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> Shared = new();
+            private static readonly PriorityQueue<int, long> Ranked = new();
+            private static readonly ImmutableArray<int> Fixed = ImmutableArray<int>.Empty;
+            private static readonly ConditionalWeakTable<object, string> Tagged = new();
+            private static readonly ObservableCollection<int> Watched = new();
+            private sealed class Captured(List<int> given, int turn = 0, string only = "", string unused = "")
+            {
+                public int Next() => given.Count + only.Length + turn++;
+            }
         """
         code = solve_state.blank(source.replace(head, head + added))
         before = solve_state.blank(source)
         new, _ = self.unnamed(solve_state.members(tuple(code if one == before else one for one in solve_state.project())))
-        self.assertEqual(new, [("ShellPick", name) for name in ("Kept", "Last", "Selected", "Words", "_earlier", "one", "two")]
-                         + [("ShellPick.Inner", "Held")])
+        self.assertEqual(new, [("ShellPick", name) for name in ("Fixed", "Kept", "Last", "Ranked", "Selected", "Shared", "Tagged",
+                                                                "Watched", "Words", "_earlier", "one", "two")]
+                         + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
         self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")

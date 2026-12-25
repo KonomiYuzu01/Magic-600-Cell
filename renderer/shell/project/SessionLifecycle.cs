@@ -219,6 +219,9 @@ internal sealed class SessionLifecycle
     public const string NeedsFolder = "a session folder is required", NeedsFixture = "a practice fixture is required",
         NeedsSolve = "practice requires an open solve", InPractice = "leave practice with a confirmed practice action first",
         MeasuredRun = "a measured run cannot switch solves", NoSolve = "no durable solve is open", Puzzles = "puzzle must be `jumble-off` or `jumble-on`";
+    /// <summary>The exit code of a measured run that ended over unsaved text. The others are 0, 1 for a script that stopped
+    /// (ShellJumble.cs) and 3 for a close that did not answer (Shell.cs); 2 is a wrong launch (launch.py).</summary>
+    public const int UnsavedExit = 4;
     private const string UnknownOutcome = "unknown_outcome", CopyWords = ", recovery folder ";
     private static readonly Regex Code = new(@"\A(?:KN\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
     private static readonly Regex SystemNumber = new(@"\s*\(os error \d+\)", RegexOptions.CultureInvariant);
@@ -229,6 +232,8 @@ internal sealed class SessionLifecycle
     private string? questioned, practised, copy;
     // The solver's yes gives texts up right now: no other row begins.
     private bool choosing;
+    // The frame of the last try to read what the host went over to.
+    private ulong tried;
 
     /// <param name="host">The host's calls.</param>
     /// <param name="menu">The twist menu's record file, or null: the host then takes the open solve's, or says it needs one.</param>
@@ -239,6 +244,13 @@ internal sealed class SessionLifecycle
     /// run's does, and the window cannot switch.</summary>
     public string? Runs { get; set; }
     public bool Measured => Runs != null;
+    /// <summary>What the window exits with: 0, or <see cref="UnsavedExit"/>.</summary>
+    public int ExitCode { get; private set; }
+    /// <summary>Why the window has no solve although the host went over to one: that one could not be read. Null at any other
+    /// time. <see cref="Follows"/> asks for it again.</summary>
+    public string? Unread { get; private set; }
+    /// <summary>The number of the window's frame.</summary>
+    public Func<ulong> Frame { get; set; } = () => 0;
     /// <summary>The folder of the solve that is open, or null while none is: what the window keeps with a solve is there.
     /// </summary>
     public string? Folder => host == null ? null : Runs ?? Open.Folder;
@@ -269,17 +281,19 @@ internal sealed class SessionLifecycle
     {
         host = null;
         Open = OpenSolve.None;
-        (practised, copy, Named) = (null, null, null);
+        (practised, copy, Named, Unread) = (null, null, null, null);
         Decline();
     }
 
     // The one place where the open solve changes. Anew: the host went on from the state that the window shows, in this
-    // opening or another.
-    private void Adopt(OpenSolve now, bool anew = false)
+    // opening or another. A standing question is about the solve that was open, or was asked without one.
+    private void Adopt(OpenSolve now, bool anew = false, string? unread = null)
     {
         SolveOpening before = Open.Opening;
-        Open = now;
-        if (now.Opening != before || anew) Changed();
+        (Open, Unread) = (now, unread);
+        if (now.Opening == before && !anew) return;
+        Decline();
+        Changed();
     }
 
     private (bool Taken, string Answer, string Why) Ask(string request) => host?.Lifecycle(request) ?? (false, "", SessionRows.NoSession);
@@ -327,8 +341,8 @@ internal sealed class SessionLifecycle
         {
             Exit => null,
             _ when host == null => SessionRows.NoSession,
-            Practice when Measured || !Open.IsOpen => NeedsSolve,
-            Reset when !Open.IsOpen => Measured ? NoSolve : SessionRows.NoSession,
+            Practice when Measured || !Open.IsOpen => Unread ?? NeedsSolve,
+            Reset when !Open.IsOpen => Measured ? NoSolve : Unread ?? SessionRows.NoSession,
             New or Resume when Measured => MeasuredRun,
             New or Resume when Open.Practice => InPractice,
             New when given != null && PuzzleOf(given) == null => Puzzles,
@@ -418,6 +432,12 @@ internal sealed class SessionLifecycle
     public string? Follow()
     {
         Decline();
+        return Read();
+    }
+
+    // The same, for a try that finds nothing new and leaves a standing question alone.
+    private string? Read()
+    {
         (bool taken, string answer, string why) = Ask("{}");
         if (!taken) return why;
         Adopt(OpenSolve.Read(answer));
@@ -426,29 +446,48 @@ internal sealed class SessionLifecycle
 
     /// <summary>The one switch point. The host may leave the open solve by itself: an undo of session.new, which a key asks for,
     /// goes back to the solve before it. This compares <see cref="Open"/> with what the host has installed, by an answer of
-    /// m6h_receipts, and makes the whole change where they differ (<see cref="Changed"/>). Whether they differed. A solve that
-    /// cannot be read then leaves the window without one, and <paramref name="why"/> says it. A measured run cannot
-    /// switch.</summary>
-    public bool Follows(string receipts, out string? why)
+    /// m6h_receipts, and makes the whole change where they differ (<see cref="Changed"/>). Whether it made one. A solve that
+    /// cannot be read then leaves the window without one, and <paramref name="why"/> says it (<see cref="Unread"/>). It is asked
+    /// for again from then on, whatever <paramref name="receipts"/> are, once in each frame until it is read. A measured run
+    /// cannot switch.</summary>
+    public bool Follows(string? receipts, out string? why)
     {
         why = null;
-        if (Measured || !Open.IsOpen || SolveOpening.Newest(receipts) is not { } installed || installed == Open.Opening) return false;
-        SolveOpening before = Open.Opening;
-        if (Follow() is { } unread)
-        {
-            why = Plain(unread);
-            Adopt(OpenSolve.None);
-        }
+        if (Unread != null ? tried == Frame() : Measured || !Open.IsOpen || receipts == null || SolveOpening.Newest(receipts) is not { } installed || installed == Open.Opening) return false;
+        (SolveOpening before, tried) = (Open.Opening, Frame());
+        if (Read() is { } unread) Adopt(OpenSolve.None, unread: why = SessionRows.NoSession + ": " + Plain(unread));
         return Open.Opening != before;
+    }
+
+    /// <summary>A measured run has nobody who answers, so it goes past the question that a close asks a solver. What the run's log
+    /// says of it then, or null in a solver's window, where the question stands. Unsaved text among
+    /// <paramref name="parting"/> is in the exit code too.</summary>
+    public string? Passes(Parting parting)
+    {
+        if (!Measured) return null;
+        if (parting.Losses.Any(loss => loss.Text)) ExitCode = UnsavedExit;
+        return string.Join("; ", parting.Words.Concat(parting.Losses.Select(loss => loss.Words)));
+    }
+
+    /// <summary>The host did not close the session, for <paramref name="error"/>, and kept it where <paramref name="stays"/> says so.
+    /// Whether a measured run leaves unsaved text with that, which its exit code then says.</summary>
+    public bool Abandons(bool stays, string error)
+    {
+        if (!Measured || !stays || !error.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal)) return false;
+        ExitCode = UnsavedExit;
+        return true;
     }
 
     /// <summary>How the close ended, as what the solver must be told, or null when the solve closed whole.
     /// <paramref name="answered"/>: the host gave the record <paramref name="check"/>; else <paramref name="error"/> is its
-    /// reason, and <paramref name="stays"/> says that the host kept the session open, over unsaved text for one. That is told
-    /// of a session without a folder of its own too, since the quit would end it.</summary>
+    /// reason, and <paramref name="stays"/> says that the host kept the session open, over unsaved text for one. It takes the
+    /// place of a row's question that still stands. A measured run is told nothing: it ends
+    /// (<see cref="Abandons"/>).</summary>
     public SolveQuestion? Closed(bool answered, bool stays, string error, string check)
     {
-        if (!stays && !Open.IsOpen) return null;
+        Decline();
+        if (Measured) Abandons(stays, error);
+        if (Measured || !stays && !Open.IsOpen) return null;
         string reason = error;
         if (answered)
         {

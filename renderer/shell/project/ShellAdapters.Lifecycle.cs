@@ -34,7 +34,22 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>The host answered m6h_receipts with this. Where its newest receipt is of another opening than
     /// <see cref="Open"/>, the window is changed to the solve that the host has, whole and before this returns true
     /// (<see cref="AdapterSeat.Switched"/>).</summary>
-    bool Follows(string receipts) => false;
+    bool Follows(string? receipts) => false;
+
+    /// <summary>Why the window has no solve although the host went over to one: that one could not be read. Each call of
+    /// <see cref="Follows"/> asks for it again then, at most once in a frame, and needs no receipts.</summary>
+    string? Unread => null;
+
+    /// <summary>Whether the window closes past what a close would ask the solver: a measured run waits for nobody. The log
+    /// says what was passed.</summary>
+    bool Passes(Parting parting) => false;
+
+    /// <summary>The host did not close the session, for <paramref name="error"/>. Whether a measured run leaves unsaved text with
+    /// that.</summary>
+    bool Abandons(bool stays, string error) => false;
+
+    /// <summary>What the window exits with (<see cref="SessionLifecycle.ExitCode"/>).</summary>
+    int ExitCode => 0;
 
     /// <summary>Gives the lifecycle the open solve's texts: a switch asks about the unsaved ones and carries the answer out
     /// through them. The part that holds the documents calls it when it is attached, and with null when it goes.</summary>
@@ -53,7 +68,7 @@ internal interface ILifecycleAdapter : IShellAdapter
 
     /// <summary>The close of the session ended. True when the solver must be told how, because the host kept it open, over
     /// unsaved text for one, or a <see cref="Durable"/> solve was not whole or nobody knows: the window comes back, and
-    /// <paramref name="quit"/> ends it at the solver's answer.
+    /// <paramref name="quit"/> ends it at the solver's answer. A measured run is told nothing and ends.
     /// <paramref name="answered"/>: the host gave the record <paramref name="check"/>, else <paramref name="error"/> says why
     /// not, and <paramref name="stays"/> that the solve is still open.</summary>
     bool Tells(bool answered, bool stays, string error, string check, Action quit) => false;
@@ -84,6 +99,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public OpenSolve Open => _lifecycle?.Open ?? OpenSolve.None;
     public string? Folder => _lifecycle?.Folder;
     public string? Fixture => _lifecycle?.Fixture;
+    public string? Unread => _lifecycle?.Unread;
+    public int ExitCode => _lifecycle?.ExitCode ?? 0;
 
     public bool Handles(string command, string? argument) => SessionLifecycle.Handles(command);
 
@@ -95,7 +112,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         static string? Named(string name) => System.Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Texts = () => _texts };
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Frame = Engine.GetProcessFrames, Texts = () => _texts };
         // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
         var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
         lifecycle.Begins(measured, folder);
@@ -217,18 +234,32 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             ? (asked, opened) : null;
     }
 
-    public bool Follows(string receipts)
+    public bool Follows(string? receipts)
     {
-        if (_seat is not { } seat || _lifecycle is not { } lifecycle || !lifecycle.Follows(receipts, out var why))
+        if (_seat is not { } seat || _lifecycle is not { } lifecycle)
         {
             return false;
         }
-        if (why is not null)
+        var switched = lifecycle.Follows(receipts, out var why);
+        // The frame drops a line after some seconds. This one is said again for as long as the solve does not read.
+        if (why is not null && (switched || seat.Frame.Message is null))
         {
             seat.Frame.Say(why, true);
         }
+        return switched;
+    }
+
+    public bool Passes(Parting parting)
+    {
+        if (_lifecycle?.Passes(parting) is not { } line)
+        {
+            return false;
+        }
+        GD.PushWarning($"a measured run asks nobody and closes: {line}");
         return true;
     }
+
+    public bool Abandons(bool stays, string error) => _lifecycle?.Abandons(stays, error) == true;
 
     public bool Tells(bool answered, bool stays, string error, string check, Action quit)
     {
@@ -349,6 +380,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         private readonly HostLibrary _library;
         private readonly IntPtr _host;
+        // A solve that does not read is asked for in every frame: the log has each reason for it once.
+        private string? _unread;
 
         public SolveHost(HostLibrary library, IntPtr host)
         {
@@ -363,10 +396,15 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             var code = _library.Lifecycle(_host, request);
             if (code == HostLibrary.Ok)
             {
+                _unread = null;
                 return (true, _library.Answer(_host), "");
             }
             var why = _library.LastError(_host);
-            GD.PushWarning($"m6h_lifecycle: {code}: {why}");
+            if (request != "{}" || why != _unread)
+            {
+                GD.PushWarning($"m6h_lifecycle: {code}: {why}");
+            }
+            _unread = why;
             return (false, "", why);
         }
     }
