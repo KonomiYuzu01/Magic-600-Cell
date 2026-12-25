@@ -1,12 +1,8 @@
-"""Tests for K2-J04 played short-task checker (played.py and played_tasks.py).
+"""Tests of the judge of K2's played short tasks (played.py, played_tasks.py).
 
-Covers:
-1. Table coverage against tasks.json (8 common + 53 task mandatory rows, 7 observations).
-2. One genuine passing evidence bundle for each task M1..M11, plus alternative valid UI paths.
-3. For every one of the 61 mandatory rows, its genuine example and its forged twin(s) from DESIGN.md.
-4. Missing/partial writers returning "not provable" without guessing.
-5. Attacks on the strict reader: unknown fields, missing files, wrong digests, gaps/repeats/reorders,
-   foreign unit or session, contradictions across writers, and conditions met only by undone actions.
+`Game` is an honest recorder: it plays a unit and writes what the six writers would write. It keeps its own two histories, so
+that the judge's are checked against another hand. Each unit M1 to M11 has one whole valid play. `wrong` changes one thing in
+it, for the twin of a condition; the counterexamples of the findings K2-01 to K2-18 change the finished records.
 Standard library only.
 """
 from __future__ import annotations
@@ -16,12 +12,13 @@ import hashlib
 import io
 import json
 import re
+import struct
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 sys.dont_write_bytecode = True
 
@@ -32,1336 +29,1334 @@ sys.path.insert(0, str(FOLDER))
 import played  # noqa: E402
 import played_tasks  # noqa: E402
 
-EXPECTED_ID = {
-    "build": "build-2026-12-25",
-    "model": "600-cell-full/1",
-    "kernel": "c600-kernel/1",
-    "policy": "net/1",
-    "menu": "wj-I_a/1",
-    "overlay": "k2-overlay/1",
-    "display": "2560x1440@120",
-    "gpu": "gpu-adapter-a",
-    "sample_mode": False,
+IDENTITY = {"build": "build-1", "model": "600-cell-full/1", "kernel": "c600-kernel/1", "policy": "net/1", "menu": "I_a/1",
+            "overlay": "ov-5/1", "display": "2560x1440@120", "gpu": "adapter-a", "sample_mode": False}
+FILES = {"J": "journal.json", "R": "host.json", "V": "screen.json", "I": "input.json", "O": "driver.json", "C": "checker.json",
+         "F": "feel.json"}
+PASSED = "passed"
+
+
+def h(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+def literal(letters: tuple[int, ...]) -> str:
+    return hashlib.sha256(b"".join(struct.pack("<i", letter) for letter in letters)).hexdigest()
+
+
+class Session:
+    def __init__(self, name: str, genesis: str, locks: tuple[int, ...] = ()) -> None:
+        self.name, self.state, self.locks, self.epoch = name, h(genesis), list(locks), 1
+        self.actions: list[dict[str, Any]] = []
+        self.done: dict[str, list[dict[str, Any]]] = {"move": [], "layout": []}
+        self.undone: dict[str, list[dict[str, Any]]] = {"move": [], "layout": []}
+        self.poses = False
+        self.layout, self.preferences, self.documents = h("layout"), h("preferences"), {}
+
+    def snap(self) -> dict[str, Any]:
+        def place(name: str) -> dict[str, Any]:
+            done, undone = self.done[name], self.undone[name]
+            return {"cursor": len(done), "length": len(done) + len(undone), "undo": done[-1]["order"] if done else None,
+                    "redo": undone[-1]["order"] if undone else None}
+        return {"digest": self.state, "locks": list(self.locks), "move_history": place("move"), "layout_history": place("layout")}
+
+    def full(self) -> dict[str, Any]:
+        return self.snap() | {"layout": self.layout, "documents": dict(self.documents), "preferences": self.preferences}
+
+
+class Game:
+    """One played unit. The clock runs in nanoseconds, one millisecond at each record."""
+
+    def __init__(self, unit: str, genesis: str, locks: tuple[int, ...] = (), **fixture: Any) -> None:
+        self.unit, self.fixture, self.clock = unit, fixture, 0
+        self.lists: dict[str, dict[str, list[dict[str, Any]]]] = {
+            writer: {name: [] for name, schema in played.SECTIONS[writer].items() if isinstance(schema, played.Rows)}
+            for writer in played.WRITERS}
+        self.single: dict[str, dict[str, Any]] = {"O": {}}
+        self.launches = self.revision = self.frame = self.made = 0
+        self.camera, self.density = [1, 0, 0, 0], 2
+        self.sessions: dict[str, Session] = {}
+        self.open: dict[str, Session] = {}
+        self.here = self.main = self.session("solve", genesis, locks=locks)
+
+    # Records.
+
+    def add(self, writer: str, section: str, **row: Any) -> dict[str, Any]:
+        rows = self.lists[writer][section]
+        self.clock += 1_000_000
+        rows.append({"seq": len(rows) + 1, **({"at": self.clock} if writer in played.TIMED else {}), **row})
+        return rows[-1]
+
+    def session(self, name: str, genesis: str, profile: str = "solving", parent: str | None = None,
+                locks: tuple[int, ...] = ()) -> Session:
+        session = self.sessions[name] = Session(name, genesis, locks)
+        self.add("J", "sessions", session=name, profile=profile, parent=parent, genesis=h(genesis))
+        session.genesis = h(genesis)
+        return session
+
+    def where(self) -> dict[str, Any]:
+        return {"launch": self.launches, "session": self.here.name, "epoch": self.here.epoch}
+
+    def entry(self, row: str, kind: str, post: str | None = None, *, history: str | None = "move", records: tuple[str, ...] = (),
+              letters: tuple[int, ...] | None = None, rotations: tuple[tuple[int, int], ...] = (), partial: int | None = None,
+              locks: tuple[int, ...] | None = None, command: str | None = None) -> dict[str, Any]:
+        """One journal action, with what it does to both histories."""
+        s, target = self.here, None
+        action = {"session": s.name, "order": len(s.actions) + 1, "epoch": s.epoch, "row": row, "kind": kind,
+                  "records": list(records), "pre": s.state, "partial": partial, "literal": literal(letters) if letters else None,
+                  "rotations": [{"cap": cap, "item": item} for cap, item in rotations]}
+        if kind in ("undo", "redo"):
+            source, goal = (s.done, s.undone) if kind == "undo" else (s.undone, s.done)
+            step = source[history].pop()
+            goal[history].append(step)
+            target = step["order"]
+            if step["pre"] != step["post"] or step["kind"] in ("crossing", "exit"):
+                s.state, s.poses = (step["pre"], step["poses"][0]) if kind == "undo" else (step["post"], step["poses"][1])
+        else:
+            for name in ("move", "layout"):
+                if records and name != history:
+                    s.done[name], s.undone[name] = cut(s.done[name], records), cut(s.undone[name], records)
+            if history:
+                s.done[history].append(action)
+                s.undone[history].clear()
+            s.state = h(post) if post else s.state
+        before = s.poses
+        s.poses = {"crossing": True, "exit": False}.get(kind, s.poses)
+        s.locks = sorted(locks) if locks is not None else s.locks
+        self.made += 1
+        action |= {"target": target, "post": s.state, "orbits": list(s.locks), "command": command or f"c{self.made}",
+                   "poses": (before, s.poses)}
+        s.actions.append(action)
+        self.add("J", "actions", **{key: value for key, value in action.items() if key != "poses"})
+        return action
+
+    # The program and the solver.
+
+    def launch(self, clean: bool = True, receipt: int | None = None) -> None:
+        if not self.launches:
+            self.single["O"]["preflight"] = {"at": self.clock, **IDENTITY}
+        self.launches, self.clean, self.revision = self.launches + 1, clean, 0
+        self.add("R", "launches", launch=self.launches, **IDENTITY)
+        self.enter(self.main)
+
+    def enter(self, session: Session, receipt: int | None = None) -> None:
+        """Opens a session, which gives it a new epoch, and shows it."""
+        self.here = self.open[session.name] = session
+        session.epoch += 1
+        self.add("R", "openings", **self.where(), receipt=receipt, entries=len(session.actions), snapshot=session.full())
+        self.adopt(None)
+
+    def leave(self, session: Session) -> None:
+        self.here = self.open.pop(session.name)
+        self.add("R", "closings", **self.where(), snapshot=session.full())
+
+    def quit(self) -> None:
+        for session in list(self.open.values()):
+            self.leave(session)
+        self.add("O", "process_exits", launch=self.launches, clean=self.clean)
+        self.here = self.main
+
+    def press(self, row: str | None, value: Any = None, confirm: bool | None = None) -> int:
+        deliveries = self.lists["O"]["deliveries"]
+        self.add("O", "decisions", delivery=len(deliveries) or None, inputs=[len(self.lists["I"]["events"]) + 1])
+        return self.add("I", "events", launch=self.launches, session=self.here.name, row=row, value=value, confirm=confirm)["seq"]
+
+    def send(self, row: str, outcome: str = "no_effect", *entries: dict[str, Any], value: Any = None, role: str | None = None,
+             listed: int | None = None, named: Any = None, confirm: bool | None = None, code: str | None = None,
+             preview: dict[str, Any] | None = None, checked: str | None = None, press: bool = True,
+             between: Callable[[int], Any] | None = None) -> dict[str, Any]:
+        """One command of the solver: its decision, its input, its journal entries and its receipt."""
+        event = self.press(row, value, confirm) if press else None
+        number = len(self.lists["R"]["receipts"]) + 1
+        if between:
+            between(number)
+        self.made += 1
+        command, before = f"g{self.made}", self.here.snap()
+        many = len(entries) > 1
+        made = [self.entry(row, command=f"{command}#{n}/{len(entries)}" if many else command, **entry)
+                for n, entry in enumerate(entries, 1)]
+        choice = value if named is None else named
+        receipt = self.add(
+            "R", "receipts", **self.where(), command=command, row=row, outcome=outcome, code=code, input=event,
+            entries=[action["order"] for action in made],
+            preview=preview and {"preview": preview["preview"], "generation": preview["generation"]},
+            choice=None if choice is None else {"value": choice, "role": role, "list": listed}, checked=checked, before=before,
+            after=self.here.snap())
+        if before["digest"] != receipt["after"]["digest"]:
+            self.adopt(receipt["seq"])
+        return receipt
+
+    def do(self, row: str, kind: str, post: str | None = None, *, value: Any = None, role: str | None = None,
+           listed: int | None = None, named: Any = None, confirm: bool | None = None, preview: dict[str, Any] | None = None,
+           checked: str | None = None, press: bool = True, between: Callable[[int], Any] | None = None,
+           **entry: Any) -> dict[str, Any]:
+        """A command that makes one journal entry; answers that action."""
+        self.send(row, "committed", {"kind": kind, "post": post, **entry}, value=value, role=role, listed=listed, named=named,
+                  confirm=confirm, preview=preview, checked=checked, press=press, between=between)
+        return self.here.actions[-1]
+
+    def undo(self, history: str = "move") -> dict[str, Any]:
+        return self.do("session.undo" if history == "move" else "layout.undo", "undo", history=history)
+
+    def redo(self, history: str = "move") -> dict[str, Any]:
+        return self.do("session.redo" if history == "move" else "layout.redo", "redo", history=history)
+
+    # The host's previews and the display.
+
+    def word(self, letters: tuple[int, ...], effect: str | None = None) -> dict[str, Any]:
+        name = literal(letters)
+        found = [row for row in self.lists["C"]["words"] if row["literal"] == name]
+        return found[0] if found else self.add("C", "words", literal=name, turns=len(letters),
+                                               effect=h(effect or f"effect {letters}"))
+
+    def preview(self, letters: tuple[int, ...], *, show: bool = True, omitted: int = 0, macro: tuple[str, int] | None = None,
+                setup: tuple[int, int] | None = None, run: str | None = None) -> dict[str, Any]:
+        self.send("operation.preview")
+        word, number = self.word(letters), len(self.lists["R"]["previews"]) + 1
+        made = self.add("R", "previews", **self.where(), preview=number, generation=1, base=self.here.state,
+                        literal=word["literal"], effect=word["effect"], replaced_at=None,
+                        macro=macro and {"macro": macro[0], "version": macro[1]},
+                        setup=setup and {"list": setup[0], "row": setup[1]}, run=run)
+        if show:
+            self.show(preview={key: made[key] for key in ("preview", "generation", "base", "literal",
+                                                          "effect")} | {"omitted": omitted})
+        return made
+
+    def adopt(self, receipt: int | None) -> None:
+        self.revision += 1
+        self.here.revision = self.revision
+        self.add("R", "adoptions", **self.where(), receipt=receipt, engine_revision=self.revision, state_digest=self.here.state)
+        self.show()
+
+    def view(self, name: str, kind: str = "global", order: int | None = None, piece: tuple[int, int] | None = None,
+             visible: bool = True) -> dict[str, Any]:
+        state = self.here.state if order is None else self.here.actions[order - 1]["post"]
+        return {"view": name, "kind": kind, "visible": visible, "order": order, "state_digest": state,
+                "piece": piece and {"piece": piece[0], "place": piece[1]}}
+
+    def show(self, surface: int = 1, frame: int | None = None, **content: Any) -> dict[str, Any]:
+        """One frame: drawn, presented, seen by the recorder and given to the solver."""
+        self.frame += 1
+        key = {"launch": self.launches, "device_epoch": 1, "surface": surface, "surface_generation": 1,
+               "frame": self.frame if frame is None else frame}
+        self.add("R", "frames", **key, session=self.here.name, epoch=self.here.epoch, engine_revision=self.here.revision)
+        self.add("R", "presented", **key)
+        blank = dict.fromkeys(("preview", "filter", "repairs", "repair_delta", "report", "refusal", "help"))
+        screen = self.add("V", "presentations", **key, **{
+            "visible": True, "clipped": False, "occluded": False, "camera": list(self.camera), **blank, "research_leaks": 0,
+            "views": [self.view("global"), self.view("local", "local")], "density": self.density, **content})
+        self.add("O", "deliveries", presentations=[screen["seq"]])
+        return screen
+
+    def finish(self, **claims: Any) -> None:
+        self.clock += 1_000_000
+        self.single["O"]["finish"] = {"at": self.clock, "delivery": len(self.lists["O"]["deliveries"]), "claims": claims}
+
+    def spec(self) -> dict[str, Any]:
+        """The records as the writers hand them in, with the checker's replay."""
+        for session in self.sessions.values():
+            opened = next(row for row in self.lists["R"]["openings"] if row["session"] == session.name)
+            self.add("C", "prepared", session=session.name, count=opened["entries"])
+            self.add("C", "replay", session=session.name, genesis=session.genesis, head=session.state, actions=[
+                {"order": a["order"], "domain": "poses" if a["poses"][1] else "labels", "literal": a["literal"], "pre": a["pre"],
+                 "post": a["post"]} for a in session.actions])
+        first = next(row for row in self.lists["R"]["openings"] if row["session"] == "solve")
+        start = {"start_digest": first["snapshot"]["digest"], "prepared": first["entries"], "locks": first["snapshot"]["locks"]}
+        return json.loads(json.dumps({  # No two writers share a list.
+            "manifest": {"format": played.EVIDENCE_FORMAT, "unit": self.unit, "attempt": "run1/1", "session": "solve",
+                         "extra_sessions": [name for name in self.sessions if name != "solve"], "expected": IDENTITY,
+                         "fixture": start | self.fixture},
+            "writers": {writer: self.lists[writer] | self.single.get(writer, {}) for writer in played.WRITERS} | {"F": feel()},
+            "counts": {}}))
+
+
+def cut(stack: list[dict[str, Any]], names: tuple[str, ...]) -> list[dict[str, Any]]:
+    gone, kept = set(names), []
+    for action in stack[::-1]:
+        if gone.isdisjoint(action["records"]):
+            kept.insert(0, action)
+        else:
+            gone.update(action["records"])
+    return kept
+
+
+def feel() -> dict[str, Any]:
+    note = {"expected": "a turn", "happened": "a turn", "felt": "light", "next": "undo it"}
+    idea = {"moment": "entry", "evidence": "picture 1", "feeling": "lost", "cause": "no name", "change": "name it",
+            "helped_if": "the first turn comes sooner"}
+    return {"measures": [{"measure": name, "first": 5, "second": 3, "fifth": None} for name in played.FEEL_MEASURES],
+            "notes": [{"moment": moment, **note} for moment in ("entry", "task", "end")],
+            "keep": ["the undo key"], "suggestions": [idea], "second_reader": []}
+
+
+def seal(root: Path, spec: dict[str, Any], written: dict[str, bytes] | None = None) -> str:
+    """Writes the folder as the driver seals it, and answers the digest that the driver prints. `written` is what the folder
+    holds already."""
+    written = {} if written is None else written
+    manifest, files = spec["manifest"], {}
+    for writer, sections in spec["writers"].items():
+        doc = {"format": played.WRITER_FORMAT, "writer": writer, "unit": manifest["unit"], "attempt": manifest["attempt"],
+               "session": manifest["session"], **sections}
+        if writer != "F":
+            doc["counts"] = {name: len(rows) for name, rows in sections.items() if isinstance(rows, list)} \
+                | spec["counts"].get(writer, {})
+        raw = json.dumps(doc).encode()
+        if written.get(writer) != raw:
+            (root / FILES[writer]).write_bytes(raw)
+            written[writer] = raw
+        files[writer] = {"file": FILES[writer], "sha256": hashlib.sha256(raw).hexdigest()}
+    raw = json.dumps({**manifest, "files": files}).encode()
+    (root / "manifest.json").write_bytes(raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def score(spec: dict[str, Any]) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory() as folder:
+        return played.score_unit(folder, seal(Path(folder), spec))
+
+
+def failing(result: dict[str, Any]) -> dict[str, str]:
+    return {row["id"]: f"{row['status']}: {row['reason']}" for row in result["rows"] if row["status"] != "holds"}
+
+
+# --- One whole valid play of each unit ---
+
+
+def play_m1(wrong: str = "") -> Game:
+    g = Game("M1", "d0")
+    g.launch()
+    g.send("session.undo", "refused", code="KN5:input.nothing_to_undo")
+    letters = (2, 3) if wrong == "two turns" else (2,)
+    g.do("operation.phase.append_twist", "workspace", records=("draft/core",), value=2)
+    if wrong == "no preview":
+        g.do("twist.apply", "commit", "d1", letters=letters, value=2)
+    else:
+        preview = g.preview(letters, omitted=int(wrong == "effect left out"))
+        g.do("operation.execute", "commit", "d1", letters=letters, preview=preview)
+    g.undo()
+    if wrong != "no redo":
+        g.redo()
+    if wrong == "camera makes an entry":
+        g.do("camera.rotate", "workspace", history=None, records=("camera/global",))
+    else:
+        g.send("camera.rotate")
+    g.camera = [0, 1, 0, 0]
+    g.show()
+    g.send("view.reset")
+    if wrong != "camera not back":
+        g.camera = [1, 0, 0, 0]
+        g.show()
+    g.quit()
+    return g
+
+
+def play_m2(wrong: str = "") -> Game:
+    g = Game("M2", "S")
+    g.main.documents = {"notes": h("unsaved")}
+    g.launch(clean=wrong != "a crash")
+    a = g.do("twist.apply", "commit", "a", letters=(2,), value=2)
+    g.do("density.preset.set", "workspace", history="layout", records=("layout/density",))
+    if wrong == "two layout steps":
+        g.do("density.preset.set", "workspace", history="layout", records=("layout/density",))
+    b = g.do("twist.apply", "commit", "ab", letters=(3,), value=3)
+    g.send("view.open")
+    source = b if wrong == "a view of b" else a
+    g.show(views=[g.view("global"), g.view("past", order=source["order"])])
+    g.send("twist.apply", "refused", value=2, code="KN5:input.commits_paused")
+    g.undo()
+    if wrong != "layout stays":
+        g.undo("layout")
+    g.quit()
+    if wrong == "text lost":
+        g.main.documents = {}
+    g.launch()
+    if wrong not in ("layout stays", "no layout redo"):
+        g.redo("layout")
+    g.redo()
+    g.undo()
+    g.undo()
+    g.quit()
+    return g
+
+
+X, Z, A, B, P = 11, 12, 101, 102, 7
+
+
+def play_m3(wrong: str = "") -> Game:
+    g = Game("M3", "solved", piece_x=X, piece_z=Z, place_a=A, place_b=B,
+             target_digest=h("other" if wrong == "other head" else "solved"))
+    core, path = (5, -8, 9), (4, 6)
+    for name, letters in (("one", (3, 3)), ("two", core), ("three", (12,))):
+        action = g.entry("macro.save", "workspace", records=(f"macro/{name}",))
+        g.add("J", "macros", session="solve", order=action["order"], macro=f"macro/{name}", version=1, recording=None,
+              letters=list(letters), literal=literal(letters))
+    g.entry("protection.orbit.set", "protection", locks=(P,))
+    g.entry("operation.execute", "commit", "prepared", letters=(1, 2, 3))
+    g.launch()
+
+    def target(value: int | None) -> None:
+        receipt = g.do("target.current.set", "workspace", records=("roles/target",),
+                       value=value) and len(g.lists["R"]["receipts"])
+        g.add("R", "targets", session="solve", target=value, receipt=receipt)
+
+    g.send("target.current.set", "refused", code="KN5:input.argument_form")
+    g.do("orbit.switch", "workspace", records=("roles/orbit",), value=33)
+    g.do("buffer.assign", "workspace", records=("roles/a",), value=A, role="A")
+    if wrong != "buffer B missing":
+        g.do("buffer.assign", "workspace", records=("roles/b",), value=B, role="B")
+    target(X)
+    g.send("setup.search")
+    g.add("R", "setup_lists", session="solve", list=1, base=g.here.state, target=X,
+          rows=[{"row": 1, "path": [2]}, {"row": 2, "path": list(path)}])
+    g.show()
+    if wrong == "lock released":
+        g.do("protection.orbit.unlock", "protection", locks=(), value=P)
+        g.do("protection.orbit.set", "protection", locks=(P,), value=P)
+    g.do("macro.add", "workspace", records=("draft/core",), value="macro/two", role="Core")
+    g.do("setup.row.use", "workspace", records=("draft/prepare", "draft/cleanup"), value=1 if wrong == "another row" else 2,
+         listed=1)
+    word = (-6, -4, *core, 4, 6)
+    if wrong == "reversed":
+        word = (4, 6, *core, -6, -4)
+    preview = g.preview(word, macro=("macro/two", 1), setup=(1, 2))
+    g.do("operation.execute", "commit", "solved", letters=word, preview=preview)
+    if wrong == "next target":
+        g.add("R", "targets", session="solve", target=13, receipt=None)
+    g.quit()
+    g.launch()
+    g.quit()
+    for piece, home in ((X, 201), (Z, 202)):
+        g.add("C", "homes", piece=piece, place=home)
+        for state in ("prepared", "solved"):
+            g.add("C", "places", state_digest=h(state), piece=piece, place=B if (piece, state) == (X, "prepared") else home)
+    g.add("C", "locked_labels", state_digest=h("prepared"), labels=h("labels"))
+    g.add("C", "locked_labels", state_digest=h("solved"), labels=h("others" if wrong == "locked orbit moved" else "labels"))
+    return g
+
+
+def play_m4(wrong: str = "") -> Game:
+    g = Game("M4", "s0")
+    g.launch()
+    letters = (2, 2, 5) if wrong == "one letter" else (2, 3, 5)
+    letters = (2, 2) if wrong == "one letter" else letters
+
+    def recorded(event: str, letter: int | None = None) -> None:
+        g.add("R", "recordings", session="solve", recording="first", event=event, letter=letter,
+              receipt=len(g.lists["R"]["receipts"]))
+
+    g.send("macro.save", "refused", code="KN5:input.argument_form")
+    g.send("recording.start")
+    recorded("start")
+    for n, letter in enumerate(letters, 1):
+        g.do("twist.apply", "commit", f"s{n}", letters=(letter,), value=letter)
+        if (wrong, n) != ("a turn left out", 2):
+            recorded("turn", letter)
+    g.send("recording.stop")
+    recorded("stop")
+    g.word(letters)
+    g.do("recording.convert", "workspace", records=("draft/core",))
+    g.preview(letters)
+    g.send("operation.preview.cancel")
+    saved = g.do("macro.save", "workspace", "moved" if wrong == "saving moves" else None, records=("macro/mine",), confirm=True)
+    kept = (2, 3) if wrong == "other letters" else letters
+    g.add("J", "macros", session="solve", order=saved["order"], macro="macro/mine", version=1, recording="first",
+          letters=list(kept), literal=literal(kept))
+    g.quit()
+    g.launch()
+    if wrong != "not loaded":
+        g.do("macro.add", "workspace", records=("draft/core",), value="macro/mine", role="Core")
+    preview = g.preview(letters, macro=None if wrong == "typed again" else ("macro/mine", 1))
+    g.do("operation.execute", "commit", "s9", letters=letters, preview=preview)
+    g.quit()
+    return g
+
+
+Q, CELL, LAYER = 21, 1, 2
+
+
+def play_m5(wrong: str = "") -> Game:
+    g = Game("M5", "S", piece_q=Q, cell=CELL, layer=LAYER)
+    g.entry("twist.apply", "commit", "q0", letters=(9,))
+    after = 40 if wrong == "Q stays" else 90
+    layers = {"q0": [40, 41, 42], "q1": [40, 41, 42]}
+    for state, place in (("q0", 40), ("q1", after)):
+        g.add("C", "places", state_digest=h(state), piece=Q, place=place)
+        g.add("C", "layers", state_digest=h(state), cell=CELL, layer=LAYER, members=layers[state])
+
+    def rule(row: str, record: str) -> None:
+        action = g.do(row, "workspace", records=(record,))
+        g.add("J", "filters", session="solve", order=action["order"], digest=h("near"),
+              layer={"cell": CELL, "layer": LAYER})
+
+    def counted(state: str, count: int = 3) -> None:
+        g.send("filter.preview")
+        g.show(filter={"digest": h("near"), "state_digest": h(state), "members": layers[state], "count": count})
+
+    g.launch()
+    g.show(views=[g.view("global", piece=(Q, 40))])
+    if wrong != "only global":
+        g.show(views=[g.view("local", "local", piece=(Q, 40))])
+    rule("structure.layer", "filter/draft")
+    counted("q0", 4 if wrong == "wrong count" else 3)
+    if wrong == "write without entry":
+        g.send("filter.save")
+    rule("filter.save", "filter/near")
+    if wrong == "two entries":
+        g.send("filter.apply", "committed", {"kind": "workspace", "records": ("filter/live",)},
+               {"kind": "workspace", "records": ("filter/live",)})
+    g.do("twist.apply", "commit", "q1", letters=(7,), value=7)
+    g.send("filter.apply", "refused", code="KN5:stale.filter_preview")
+    rule("filter.load", "filter/draft")
+    if wrong != "old count kept":
+        counted("q1")
+    rule("filter.apply", "filter/live")
+    if wrong != "never shown":
+        g.show(views=[g.view("global", piece=(Q, after))])
+    g.finish(place=after, in_layer=wrong == "wrong finish" or after == 40)
+    g.quit()
+    return g
+
+
+SOURCE = 'edition "6cs-1";\nmodule mine requires [];\n'
+
+
+def play_m6(wrong: str = "") -> Game:
+    g = Game("M6", "S", practice_prepared=4)
+    for n, letter in enumerate((1, 2, 5), 1):
+        g.entry("twist.apply", "commit", f"o{n}", letters=(letter,))
+    g.launch()
+    if wrong == "a turn in the solve":
+        g.do("twist.apply", "commit", "elsewhere", letters=(9,), value=9, preview=g.preview((9,)))
+        g.undo()
+    copy_ = g.session("practice", "S", parent="solve")
+    g.here = copy_
+    g.entry("session.practice", "record")
+    for n, letter in enumerate((1, 2, 5), 1):
+        g.entry("twist.apply", "commit", f"o{n}", letters=(letter,))
+    g.here = g.main
+    if wrong == "opened by itself":
+        g.leave(g.main)
+        g.enter(copy_)
+    else:
+        opened = g.send("session.practice", "committed", confirm=True)
+        g.leave(g.main)
+        g.enter(copy_, opened["seq"])
+
+    def document(name: str, event: str, text: str) -> None:
+        g.add("R", "documents", session="practice", document=name, event=event, digest=h(text))
+
+    def typed(name: str, position: int, removed: int, text: str) -> None:
+        g.add("I", "edits", input=g.press(None), session="practice", document=name, position=position, removed=removed, text=text)
+
+    document("mine", "open" if wrong == "from a file" else "new", "")
+    typed("mine", 0, 0, SOURCE.replace("mine", "mime"))
+    typed("mine", SOURCE.index("mine"), 4, "mine")
+    if wrong == "notes edited":
+        document("notes", "new", "")
+        typed("notes", 0, 0, "think")
+    source = h(SOURCE)
+    g.send("file.document.compile")
+    g.add("R", "compiles", session="practice", source=source, edition="6cs-1", passed=True, module=h("module"),
+          entries=["tryword"])
+    g.send("file.document.save_as")
+    document("mine", "save", SOURCE)
+    if wrong != "not opened again":
+        g.send("file.document.close")
+        document("mine", "close", SOURCE)
+        g.send("file.document.open")
+        document("mine again", "open", SOURCE)
+    if wrong == "notes edited":
+        typed("notes", 5, 0, " again")
+    letters = (1, 3, 4) if wrong == "three turns" else (1, 3)
+    g.add("R", "program_runs", session="practice", run="run 1", module=h("module"), entry="tryword",
+          author="imported" if wrong == "imported" else "own", genuine=wrong != "sample run", letters=list(letters))
+    preview = g.preview(letters, run="run 1")
+    g.do("operation.execute", "commit", "o4", letters=letters, preview=preview)
+    back = g.send("session.practice", "committed", confirm=True)
+    g.leave(copy_)
+    g.enter(g.main, back["seq"])
+    g.quit()
+    return g
+
+
+def play_m7(wrong: str = "") -> Game:
+    g = Game("M7", "d0")
+    g.launch()
+    g.do("jumble.on", "crossing", "j0")
+    g.do("jumble.twist.menu", "jumble_move", "j1", value=17)
+    code = "KN5:stale.revision_changed" if wrong == "another reason" else "KN5:input.jumble_off_pieces_off_lattice"
+    refused = g.send("jumble.off", "refused", code=code)
+    if wrong != "reason hidden":
+        g.show(refusal={"receipt": refused["seq"], "code": code})
+    g.undo()
+    g.do("jumble.off", "exit", "relabelled" if wrong == "other labels" else "d0")
+    g.quit()
+    g.launch()
+    g.quit()
+    for state, off in (("j0", 0), ("j1", 0 if wrong == "on the lattice" else 12)):
+        g.add("C", "poses", state_digest=h(state), off_lattice=off, nu=0)
+    return g
+
+
+REPAIRS = [{"x": 3, "d": 10, "y": 4, "z": None, "delta": -2}, {"x": 3, "d": 12, "y": 1, "z": 8, "delta": -1},
+           {"x": 5, "d": 2, "y": 6, "z": 9, "delta": -3}]
+
+
+def play_m8(wrong: str = "") -> Game:
+    g = Game("M8", "d0", cap=57)
+    g.entry("jumble.on", "crossing", "j0")
+    g.entry("jumble.twist.menu", "jumble_move", "j1")
+    g.entry("jumble.twist.menu", "jumble_move", "j2")
+    g.launch()
+
+    def listing() -> None:
+        g.send("jumble.repair.list")
+        number = len(g.lists["R"]["repair_lists"]) + 1
+        g.add("R", "repair_lists", session="solve", list=number, base=h("j2"), cap=57, rows=REPAIRS)
+        rows = [row | {"marked": wrong == "a row marked" and n == 1} for n, row in enumerate(REPAIRS)]
+        g.show(repairs={"list": number, "rows": rows[:-1] if wrong == "a row dropped" else rows})
+
+    g.send("jumble.repair.list", "refused", code="KN5:input.argument_form")
+    if wrong == "list first":
+        listing()
+    g.send("jumble.cap.name", value=57)
+    listing()
+    g.send("jumble.repair.stage", value=3, listed=len(g.lists["R"]["repair_lists"]))
+    turns = ((57, 3), (12, 1), (57, 8)) if wrong == "another row" else ((57, 5), (2, 6), (57, 9))
+    g.do("jumble.word.commit", "jumble_word", "j3", rotations=turns)
+    g.show(repair_delta=-2 if wrong == "another number" else -3)
+    g.undo()
+    if wrong != "no redo":
+        g.redo()
+    g.quit()
+    g.add("C", "repairs", state_digest=h("j2"), cap=57, rows=REPAIRS)
+    g.add("C", "blockers", state_digest=h("j2"), cap=57, blocking=9)
+    g.add("C", "blockers", state_digest=h("j3"), cap=57, blocking=6)
+    return g
+
+
+CLAIM_FILES = {"manifest": h("archive"), "R01.json": h("claim")}
+
+
+def play_m9(wrong: str = "") -> Game:
+    g = Game("M9", "S", claim="R01", files=CLAIM_FILES)
+    g.entry("twist.apply", "commit", "w0", letters=(4,))
+    g.launch()
+    research = g.session("research", "r0", "research", "solve")
+    g.here = research
+    g.enter(research)
+    g.send("research.archive.import")
+    for name, digest in CLAIM_FILES.items():
+        g.add("R", "research_imports", session="research", name=name,
+              digest=h("other") if (wrong, name) == ("another file", "R01.json") else digest)
+
+    def run(name: str, reproduces: str | None = None) -> None:
+        genuine = not (wrong == "sample reproduction" and reproduces)
+        g.add("R", "research_runs", session="research", run=name, claim="R01", genuine=genuine, inputs=CLAIM_FILES, seed=7,
+              result=h("result"), verdict="pass", reproduces=reproduces, answer="same" if reproduces else None)
+        g.add("C", "research_runs", run=name, result=h("result"), verdict="pass")
+
+    g.send("research.check.run")
+    run("first")
+    g.send("research.check.report")
+    if wrong != "report closed":
+        g.show(report={"run": "first", "verdict": "pass"})
+    g.send("research.run.reproduce")
+    run("second", "first")
+    g.show()
+    g.leave(research)
+    g.here = g.main
+    g.press(None)
+    g.add("R", "isolation", **g.where(), grants=int(wrong == "a grant stays"), previews=0, outputs=0)
+    g.show(research_leaks=int(wrong == "a leak"))
+    if wrong == "a turn in the solve":
+        g.do("twist.apply", "commit", "w1", letters=(5,), value=5)
+        g.undo()
+    g.finish(verdict="open" if wrong == "another verdict" else "pass")
+    g.quit()
+    return g
+
+
+GOOD, DAMAGED = h("good bytes"), h("damaged bytes")
+
+
+def play_m10(wrong: str = "") -> Game:
+    g = Game("M10", "S", good=GOOD, damaged=DAMAGED, import_head=h("[1, 2]"))
+    g.entry("twist.apply", "commit", "[5]", letters=(5,))
+    g.main.documents, g.main.preferences = {"draft.6cs": h("unsaved")}, h("unusual")
+    g.launch()
+
+    def about(section: str, **row: Any) -> None:
+        g.add("R", section, receipt=len(g.lists["R"]["receipts"]), **row)
+
+    g.send("file.log.export")
+    about("exports", digest=h("backup"))
+    g.add("C", "decoded", digest=h("backup"), state_digest=h("S" if wrong == "another export" else "[5]"))
+    g.send("file.log.check")
+    about("log_checks", digest=DAMAGED, passed=False,
+          code="KN1:input.identity_mismatch" if wrong == "another reason" else "PS1:input.digest_mismatch")
+    g.send("file.log.import", "refused", code="KN5:input.check_not_passed", confirm=True, checked=DAMAGED)
+    g.send("file.log.check")
+    about("log_checks", digest=GOOD, passed=True, code=None)
+    g.send("file.log.import", "refused", code="KN5:input.confirmation_required", checked=GOOD)
+    g.send("file.log.import", "cancelled", checked=GOOD)
+
+    def checkpoint(receipt: int) -> None:
+        if wrong != "no checkpoint":
+            g.add("R", "checkpoints", receipt=receipt, digest=h("checkpoint"))
+
+    if wrong == "confirmed elsewhere":
+        g.press(None, confirm=True)
+    g.do("file.log.import", "commit", "[1, 2]", letters=(-5, 1, 2), checked=h("changed") if wrong == "other bytes" else GOOD,
+         confirm=wrong != "confirmed elsewhere", between=checkpoint)
+    g.add("C", "decoded", digest=h("checkpoint"), state_digest=h("[5]"))
+    g.add("C", "decoded", digest=GOOD, state_digest=h("[1, 2]"))
+    if wrong == "preferences lost":
+        g.main.preferences = h("usual")
+    g.quit()
+    g.launch()
+    g.undo()
+    if wrong != "no redo":
+        g.redo()
+    g.quit()
+    return g
+
+
+CONTROL = "protection.orbit.unlock"
+
+
+def play_m11(wrong: str = "") -> Game:
+    g = Game("M11", "S", control=CONTROL)
+    for n in (1, 2, 3):
+        g.entry("twist.apply", "commit", f"h{n}", letters=(n,))
+    g.launch()
+    g.send("help.open")
+    g.show(help="session.undo" if wrong == "another help" else CONTROL)
+    if wrong != "as before":
+        g.do("density.preset.set", "workspace", history="layout", records=("layout/density",))
+        g.density = 3
+    if wrong == "a turn":
+        g.do("twist.apply", "commit", "h4", letters=(4,), value=4)
+        g.undo()
+    g.send("view.open")
+    g.show(views=[g.view("past", order=1)] if wrong == "one view" else [g.view("global"), g.view("past", order=1)])
+    g.quit()
+    return g
+
+
+PLAYS: dict[str, Callable[..., Game]] = {
+    "M1": play_m1, "M2": play_m2, "M3": play_m3, "M4": play_m4, "M5": play_m5, "M6": play_m6, "M7": play_m7, "M8": play_m8,
+    "M9": play_m9, "M10": play_m10, "M11": play_m11}
+
+
+def honest(unit: str) -> dict[str, Any]:
+    return PLAYS[unit]().spec()
+
+
+Spec = dict[str, Any]
+
+
+def rows(spec: Spec, name: str) -> Any:
+    writer, section = name.split(".")
+    return spec["writers"][writer][section]
+
+
+def renumber(items: list[dict[str, Any]]) -> None:
+    for n, row in enumerate(items, 1):
+        row["seq"] = n
+
+
+def pick(spec: Spec, name: str, **match: Any) -> dict[str, Any]:
+    """The first row of a section with these members."""
+    return next(row for row in rows(spec, name) if all(row[key] == value for key, value in match.items()))
+
+
+def change(name: str, match: dict[str, Any], **values: Any) -> Callable[[Spec], None]:
+    return lambda spec: pick(spec, name, **match).update(values)
+
+
+def drop(name: str, **match: Any) -> Callable[[Spec], None]:
+    """A writer that never wrote these rows, and that counts and numbers what it wrote."""
+    def edit(spec: Spec) -> None:
+        items = rows(spec, name)
+        items[:] = [row for row in items if not all(row[key] == value for key, value in match.items())]
+        renumber(items)
+    return edit
+
+
+def silent(name: str) -> Callable[[Spec], None]:
+    """A writer that says nothing about a section."""
+    writer, section = name.split(".")
+    return lambda spec: spec["writers"][writer].pop(section) and None
+
+
+def altered(unit: str, *edits: Callable[[Spec], None], wrong: str = "") -> dict[str, Any]:
+    spec = PLAYS[unit](wrong).spec()
+    for edit in edits:
+        edit(spec)
+    return score(spec)
+
+
+# --- One forged twin of each condition: everything else in the unit stays as it is ---
+
+
+def changed_after(outcome: str) -> Callable[[Spec], None]:
+    """The unit's last receipt with this outcome took a lock away."""
+    def edit(spec: Spec) -> None:
+        receipt = [row for row in rows(spec, "R.receipts") if row["outcome"] == outcome][-1]
+        receipt["after"] = {**receipt["after"], "locks": [999]}
+    return edit
+
+
+def hidden_state(state: str) -> Callable[[Spec], None]:
+    """No frame that anybody saw shows this state."""
+    def edit(spec: Spec) -> None:
+        revisions = {row["engine_revision"] for row in rows(spec, "R.adoptions") if row["state_digest"] == h(state)}
+        frames = {row["frame"] for row in rows(spec, "R.frames") if row["engine_revision"] in revisions}
+        for screen in rows(spec, "V.presentations"):
+            if screen["frame"] in frames:
+                screen["visible"] = False
+    return edit
+
+
+def practice_undo(count: int) -> Callable[[], Game]:
+    """In the practice copy the solver takes back one entry more than they made."""
+    def play() -> Game:
+        g = Game("M6", "S", practice_prepared=2)
+        g.launch()
+        copy_ = g.session("practice", "S", parent="solve")
+        g.here = copy_
+        g.entry("session.practice", "record")
+        g.entry("twist.apply", "commit", "o1", letters=(1,))
+        g.here = g.main
+        opened = g.send("session.practice", "committed", confirm=True)
+        g.leave(g.main)
+        g.enter(copy_, opened["seq"])
+        g.do("twist.apply", "commit", "o2", letters=(2,), value=2, preview=g.preview((2,)))
+        g.send("session.rollback", "committed", *[{"kind": "undo"}] * count)
+        g.quit()
+        return g
+    return play
+
+
+TWINS: dict[str, tuple[str, str, tuple[Callable[[Spec], None], ...]]] = {
+    "G1": ("M1", "", (change("R.launches", {"launch": 1}, gpu="adapter-b"),)),
+    "G2": ("M1", "", (lambda spec: rows(spec, "C.replay")[0]["actions"][1].update(post=h("elsewhere")),)),
+    "G4": ("M1", "no preview", ()),
+    "G5": ("M1", "", (changed_after("refused"),)),
+    "G6": ("M3", "next target", ()),
+    "G7": ("M1", "", (hidden_state("d1"),)),
+    "G8": ("M5", "never shown", ()),
+    "M1.1": ("M1", "two turns", ()), "M1.2": ("M1", "no redo", ()), "M1.3": ("M1", "camera makes an entry", ()),
+    "M2.1": ("M2", "two layout steps", ()), "M2.2": ("M2", "a view of b", ()), "M2.3": ("M2", "layout stays", ()),
+    "M2.4": ("M2", "text lost", ()), "M2.5": ("M2", "no layout redo", ()),
+    "M3.1": ("M3", "another row", ()), "M3.2": ("M3", "reversed", ()), "M3.3": ("M3", "locked orbit moved", ()),
+    "M3.4": ("M3", "next target", ()), "M3.5": ("M3", "other head", ()),
+    "M4.1": ("M4", "one letter", ()), "M4.2": ("M4", "saving moves", ()), "M4.3": ("M4", "other letters", ()),
+    "M4.4": ("M4", "not loaded", ()), "M4.5": ("M4", "typed again", ()),
+    "M5.1": ("M5", "only global", ()), "M5.2": ("M5", "Q stays", ()), "M5.3": ("M5", "wrong count", ()),
+    "M5.4": ("M5", "old count kept", ()), "M5.5": ("M5", "wrong finish", ()), "M5.6": ("M5", "write without entry", ()),
+    "M6.1": ("M6", "opened by itself", ()), "M6.2": ("M6", "from a file", ()), "M6.3": ("M6", "not opened again", ()),
+    "M6.4": ("M6", "sample run", ()), "M6.5": ("M6", "three turns", ()), "M6.6": ("M6", "a turn in the solve", ()),
+    "M7.1": ("M7", "on the lattice", ()), "M7.2": ("M7", "reason hidden", ()), "M7.3": ("M7", "other labels", ()),
+    "M8.1": ("M8", "list first", ()), "M8.2": ("M8", "a row dropped", ()), "M8.3": ("M8", "another row", ()),
+    "M8.4": ("M8", "another number", ()), "M8.5": ("M8", "no redo", ()),
+    "M9.1": ("M9", "another file", ()), "M9.2": ("M9", "report closed", ()), "M9.3": ("M9", "sample reproduction", ()),
+    "M9.4": ("M9", "a grant stays", ()), "M9.5": ("M9", "another verdict", ()),
+    "M10.1": ("M10", "another export", ()), "M10.2": ("M10", "another reason", ()), "M10.3": ("M10", "no checkpoint", ()),
+    "M10.4": ("M10", "preferences lost", ()), "M10.5": ("M10", "no redo", ()),
+    "M10.6": ("M10", "", (changed_after("cancelled"),)),
+    "M11.1": ("M11", "another help", ()), "M11.2": ("M11", "as before", ()), "M11.3": ("M11", "one view", ()),
+    "M11.4": ("M11", "a turn", ()),
 }
+# More plays that fail, beside the one twin of each condition.
+MORE = (("M1", "effect left out", "M1.1"), ("M1", "camera not back", "M1.3"), ("M2", "a crash", "M2.4"),
+        ("M3", "buffer B missing", "M3.1"), ("M3", "lock released", "M3.3"), ("M4", "a turn left out", "M4.1"),
+        ("M5", "two entries", "M5.6"), ("M6", "imported", "M6.4"), ("M7", "another reason", "M7.2"), ("M8", "a row marked",
+                                                                                                      "M8.2"),
+        ("M9", "report closed", "G8"), ("M9", "a leak", "M9.4"), ("M9", "a turn in the solve", "M9.4"),
+        ("M10", "other bytes", "M10.3"), ("M10", "confirmed elsewhere", "M10.3"))
 
 
-def stack(cursor: int = 0, length: int = 0, undo_target: int | None = None, redo_target: int | None = None) -> dict[str, Any]:
-    return {"cursor": cursor, "length": length, "undo_target": undo_target, "redo_target": redo_target}
+# --- The findings of the sixth reading ---
+#
+# The judge before this one (commit eac9f01) answered "passed" to each of these, in its own format, but for the four that are
+# marked: they stand here because they are the other ways to break the same link.
 
 
-def snap(
-    digest: str,
-    locks: list[int] | None = None,
-    mv: dict[str, Any] | None = None,
-    ly: dict[str, Any] | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    out = {
-        "digest": digest,
-        "locks": list(locks or []),
-        "move_history": mv or stack(),
-        "layout_history": ly or stack(),
-    }
-    out.update(extra)
-    return out
+def disagree(spec: Spec) -> None:
+    """All writers share one gap: the undo ends at another state than the redo starts from."""
+    for action in (rows(spec, "J.actions")[2], rows(spec, "C.replay")[0]["actions"][2]):
+        action["post"] = h("a gap")
 
 
-def action(
-    seq: int,
-    session: str,
-    order: int,
-    kind: str,
-    row: str,
-    pre: str,
-    post: str,
-    *,
-    epoch: int = 1,
-    history: str = "move",
-    target: int | None = None,
-    literal: str = "",
-    orbits: list[int] | None = None,
-    command: str | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    out = {
-        "seq": seq,
-        "session": session,
-        "order": order,
-        "event": f"e{order}",
-        "epoch": epoch,
-        "kind": kind,
-        "history": history,
-        "row": row,
-        "pre": pre,
-        "post": post,
-        "target": target,
-        "literal": literal,
-        "orbits": list(orbits or []),
-        "command": command or f"cmd-{session}-{order}",
-    }
-    out.update(extra)
-    return out
+def swapped(spec: Spec) -> None:
+    receipts = rows(spec, "R.receipts")
+    a, b = [n for n, row in enumerate(receipts) if row["row"] in ("session.undo", "session.redo") and row["entries"]]
+    for name in set(receipts[a]) - {"seq", "at"}:
+        receipts[a][name], receipts[b][name] = receipts[b][name], receipts[a][name]
 
 
-def receipt(
-    seq: int,
-    session: str,
-    row: str,
-    outcome: str,
-    before: dict[str, Any],
-    after: dict[str, Any],
-    *,
-    launch: int = 1,
-    command: str | None = None,
-    code: str | None = None,
-    input_seq: int | None = None,
-    journal_order: int | None = None,
-    preview_id: int | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    out = {
-        "seq": seq,
-        "session": session,
-        "launch": launch,
-        "command": command or (f"cmd-{session}-{journal_order}" if journal_order else f"cmd-r-{seq}"),
-        "row": row,
-        "outcome": outcome,
-        "code": code,
-        "input_seq": input_seq,
-        "journal_order": journal_order,
-        "preview_id": preview_id,
-        "before": copy.deepcopy(before),
-        "after": copy.deepcopy(after),
-    }
-    out.update(extra)
-    return out
+def twice(spec: Spec) -> None:
+    receipts = rows(spec, "R.receipts")
+    receipts.append({**[row for row in receipts if row["entries"]][-1], "at": receipts[-1]["at"]})
+    renumber(receipts)
 
 
-def launch_row(seq: int, session: str, *, launch: int = 1, epoch: int = 1, resume_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
-    out = {"seq": seq, "launch": launch, "session": session, "session_epoch": epoch, **copy.deepcopy(EXPECTED_ID)}
-    if resume_snapshot is not None:
-        out["resume_snapshot"] = resume_snapshot
-    return out
+def second_preview(**values: Any) -> Callable[[Spec], None]:
+    """The commit names a second preview, which nobody saw; the one that was shown is of another word, state or epoch."""
+    def edit(spec: Spec) -> None:
+        shown = rows(spec, "R.previews")[0]
+        rows(spec, "R.previews").append({**shown, "seq": 2, "preview": 2, **values})
+        pick(spec, "R.receipts", row="operation.execute")["preview"] = {"preview": 2, "generation": 1}
+    return edit
 
 
-def frame_pack(
-    unit: str,
-    attempt: str,
-    session: str,
-    seq: int,
-    frame_id: int,
-    rev: int,
-    digest: str,
-    *,
-    launch: int = 1,
-    device_epoch: int = 1,
-    surface: int = 1,
-    surface_gen: int = 1,
-    **v_extra: Any,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    adopt = {
-        "seq": seq, "unit": unit, "attempt": attempt, "launch": launch, "session": session,
-        "device_epoch": device_epoch, "surface": surface, "surface_generation": surface_gen,
-        "engine_revision": rev, "state_digest": digest,
-    }
-    frm = {
-        "seq": seq, "launch": launch, "device_epoch": device_epoch, "surface": surface,
-        "surface_generation": surface_gen, "frame_id": frame_id,
-        "engine_revision": rev, "publication_revision": rev,
-    }
-    pres_r = {
-        "seq": seq, "launch": launch, "device_epoch": device_epoch, "surface": surface,
-        "surface_generation": surface_gen, "frame_id": frame_id, "display_qpc": 1000 * seq,
-    }
-    pres_v = {
-        "seq": seq, "unit": unit, "attempt": attempt, "launch": launch, "session": session,
-        "device_epoch": device_epoch, "surface": surface, "surface_generation": surface_gen,
-        "frame_id": frame_id, "engine_revision": rev,
-        "confirmed": True, "visible": True, "clipped": False, "occluded": False,
-        **v_extra,
-    }
-    dlv = {
-        "seq": seq, "unit": unit, "attempt": attempt, "launch": launch,
-        "presentation_seq": seq, "frame_id": frame_id, "image_digest": f"img-{seq}",
-    }
-    return adopt, frm, pres_r, pres_v, dlv
+def recording(*order: int, other: int | None = None) -> Callable[[Spec], None]:
+    """The recording's events in another order, or one of them from another recording."""
+    def edit(spec: Spec) -> None:
+        items = rows(spec, "R.recordings")
+        events = [(row["event"], row["letter"]) for row in items]
+        for row, n in zip(items, order):
+            row["event"], row["letter"] = events[n]
+        if other is not None:
+            items[other]["recording"] = "second"
+    return edit
 
 
-def replay_of(genesis: str, actions: list[dict[str, Any]], *, jumble: bool = False) -> dict[str, Any]:
-    surv = set(played_tasks._surviving_orders(actions, "move"))
-    rows = []
-    for a in actions:
-        dom = "jumble_poses" if (jumble or a["kind"] in ("crossing", "jumble_move", "jumble_word")) else "labels_259800"
-        if a["kind"] == "exit":
-            dom = "labels_259800"
-        rows.append({
-            "order": a["order"],
-            "domain": dom,
-            "expected_pre": a["pre"],
-            "expected_post": a["post"],
-            "surviving": a["order"] in surv,
-        })
-    head = actions[-1]["post"] if actions else genesis
-    return {"genesis_digest": genesis, "actions": rows, "head_digest": head}
+REFUSED, FAILED, NOT_PROVABLE = "refused", "failed", "not provable"
+FINDINGS: tuple[tuple[str, str, str, tuple[Callable[[Spec], None], ...], str], ...] = (
+    ("K2-04 no session declared", "M1", "", (drop("J.sessions"),), NOT_PROVABLE),
+    ("K2-04 a gap that all writers share", "M1", "", (disagree,), REFUSED),
+    ("K2-04 no replay of a session (before: not provable)", "M6", "", (drop("C.replay", session="practice"),), NOT_PROVABLE),
+    ("K2-05 no count of the prepared actions", "M6", "", (drop("C.prepared", session="practice"),), NOT_PROVABLE),
+    ("K2-05 another count of them", "M6", "", (change("C.prepared", {"session": "practice"}, count=3),), REFUSED),
+    ("K2-06 a receipt left out", "M8", "", (drop("R.receipts", row="session.undo"),), NOT_PROVABLE),
+    ("K2-06 the last receipt left out", "M8", "", (drop("R.receipts", row="session.redo"),), NOT_PROVABLE),
+    ("K2-06 a receipt twice", "M1", "", (twice,), REFUSED),
+    ("K2-06 receipts in another order", "M1", "", (swapped,), REFUSED),
+    ("K2-06 the input of another command", "M1", "", (change("I.events", {"row": "session.redo"}, row="view.reset"),), REFUSED),
+    ("K2-06 an input that no decision holds", "M1", "", (drop("O.decisions", inputs=[3]),), NOT_PROVABLE),
+    ("K2-06 a commit without an input", "M1", "", (change("R.receipts", {"row": "session.redo"}, input=None),
+                                                   change("I.events", {"row": "session.redo"}, row=None)), FAILED),
+    ("K2-06 a refusal left out", "M2", "", (drop("R.receipts", outcome="refused"),), NOT_PROVABLE),
+    ("K2-07 the preview of another word", "M1", "", (second_preview(literal=literal((3,))),), FAILED),
+    ("K2-07 the preview of another state (before: failed)", "M1", "", (second_preview(base=h("d7")),), FAILED),
+    ("K2-07 the preview of another epoch", "M1", "", (second_preview(epoch=3),), REFUSED),
+    ("K2-07 a screen that shows another word", "M1", "",
+     (lambda spec: next(r for r in rows(spec, "V.presentations") if r["preview"])["preview"].update(literal=literal((3,))),
+      ), REFUSED),
+    ("K2-08 the state after the turn in no frame", "M1", "", (hidden_state("d1"),), FAILED),
+    ("K2-08 the state adopted, and not recorded (before: not provable)", "M1", "", (silent("R.adoptions"),), NOT_PROVABLE),
+    ("K2-09 the import's own answer is no", "M10", "",
+     (lambda spec: [r for r in rows(spec, "I.events") if r["row"] == "file.log.import"][-1].update(confirm=False),), FAILED),
+    ("K2-10 opened again at another head", "M10", "",
+     (lambda spec: rows(spec, "R.openings")[1]["snapshot"].update(digest=h("[5]")),), REFUSED),
+    ("K2-10 only the second launch ends", "M2", "", (drop("O.process_exits", launch=1),), NOT_PROVABLE),
+    ("K2-10 a redo of another entry (before: failed)", "M2", "", (change("J.actions", {"row": "layout.redo"}, target=1),), REFUSED),
+    ("K2-11 the first row picked, the last one committed", "M8", "",
+     (change("R.receipts", {"row": "jumble.repair.stage"}, choice={"value": 1, "role": None, "list": 1}),
+      change("I.events", {"row": "jumble.repair.stage"}, value=1)), FAILED),
+    ("K2-11 a row that is not complete", "M8", "",
+     (lambda spec: next(r for r in rows(spec, "V.presentations") if r["repairs"])["repairs"]["rows"].append({"x": 9, "d": 9}),),
+     REFUSED),
+    ("K2-11 a repair without its turns", "M8", "", (change("J.actions", {"kind": "jumble_word"}, rotations=[]),), FAILED),
+    ("K2-12 another macro than the picked one", "M3", "",
+     (change("R.receipts", {"row": "macro.add"}, choice={"value": "macro/one", "role": "Core", "list": None}),
+      change("I.events", {"row": "macro.add"}, value="macro/one")), FAILED),
+    ("K2-12 no place of X and Z", "M3", "", (drop("C.places"),), NOT_PROVABLE),
+    ("K2-12 the replay has another head", "M3", "", (lambda spec: rows(spec, "C.replay")[0].update(head=h("another")),), FAILED),
+    ("K2-13 the stop before the start", "M4", "", (recording(4, 1, 2, 3, 0),), FAILED),
+    ("K2-13 the turns of two recordings", "M4", "", (recording(0, 1, 2, 3, 4, other=2),), FAILED),
+    ("K2-14 the proposal of another run", "M6", "",
+     (lambda spec: rows(spec, "R.program_runs").append({**rows(spec, "R.program_runs")[0], "seq": 2, "run": "run 2",
+                                                        "module": h("another module")}),
+      lambda spec: next(r for r in rows(spec, "R.previews") if r["run"]).update(run="run 2")), FAILED),
+    ("K2-14 the module of another source", "M6", "", (change("R.compiles", {"seq": 1}, source=h("another source")),), FAILED),
+    ("K2-15 no real run", "M9", "", (change("R.research_runs", {"run": "first"}, genuine=False),), FAILED),
+    ("K2-15 the files in the solve", "M9", "", (change("R.research_imports", {"seq": 1}, session="solve"),), FAILED),
+    ("K2-15 nothing on what the solve shows", "M9", "",
+     (lambda spec: rows(spec, "V.presentations")[-1].update(research_leaks=None),), NOT_PROVABLE),
+    ("K2-16 no entry for a durable write", "M5", "write without entry", (), FAILED),
+    ("K2-16 a finish against the model", "M5", "",
+     (change("C.layers", {"state_digest": h("q1")}, members=[40, 41, 42, 90]),), FAILED),
+    ("K2-17 a view of the first state", "M2", "",
+     (lambda spec: next(v for r in rows(spec, "V.presentations") for v in r["views"] if v["order"]).update(state_digest=h("S")),),
+     FAILED),
+    ("K2-17 one view for both states", "M11", "",
+     (lambda spec: rows(spec, "V.presentations")[-1]["views"][0].update(view="past"),), FAILED),
+    ("K2-17 an unrelated reason", "M7", "another reason", (), FAILED),
+    ("K2-17 other labels at the exit", "M7", "other labels", (), FAILED),
+)
 
 
-def write_bundle(root: Path, spec: dict[str, Any]) -> Path:
-    """Materialize a bundle spec dict into a closed evidence folder with valid SHA-256 digests."""
-    root.mkdir(parents=True, exist_ok=True)
-    unit = spec["unit"]
-    attempt = spec["attempt"]
-    session = spec["session"]
-    writer_files = {"J": "journal.json", "R": "receipts.json", "V": "visible.json", "I": "input.json", "O": "driver.json", "C": "checker.json"}
-    files_manifest: dict[str, dict[str, str]] = {}
-    for w, payload in spec["writers"].items():
-        fname = writer_files[w]
-        doc = {"format": played.WRITER_FORMAT, "writer": w, "unit": unit, "attempt": attempt, "session": session, **payload}
-        raw = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
-        (root / fname).write_bytes(raw)
-        files_manifest[w] = {"file": fname, "sha256": hashlib.sha256(raw).hexdigest()}
-    manifest = {
-        "format": played.EVIDENCE_FORMAT,
-        "unit": unit,
-        "attempt": attempt,
-        "session": session,
-        "extra_sessions": spec.get("extra_sessions", []),
-        "expected": spec.get("expected", copy.deepcopy(EXPECTED_ID)),
-        "fixture": spec.get("fixture", {}),
-        "files": files_manifest,
-    }
-    if "absent_writers" in spec:
-        manifest["absent_writers"] = spec["absent_writers"]
-    (root / "manifest.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
-    return root
+class HonestTests(unittest.TestCase):
+    def test_a_whole_valid_play_of_every_unit_passes(self) -> None:
+        for unit, play in PLAYS.items():
+            with self.subTest(unit=unit):
+                result = score(play().spec())
+                self.assertEqual((result.get("refusal"), failing(result)), (None, {}))
+                self.assertEqual((result["verdict"], result["passed"], result["complete"]), (PASSED, True, True))
+                self.assertEqual([row["id"] for row in result["rows"]],
+                                 [row.id for row in played_tasks.rows_for_unit(unit)])
+                self.assertTrue(all(row["observed"] for row in result["observed"]), result["observed"])
 
 
-def score_spec(spec: dict[str, Any]) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory() as tmp:
-        return played.score_unit(write_bundle(Path(tmp), spec))
+    def passes(self, spec: Spec) -> dict[str, Any]:
+        result = score(spec)
+        self.assertEqual((result.get("refusal"), failing(result), result["verdict"]), (None, {}, PASSED))
+        return result
+
+    def test_a_second_surface_has_frame_numbers_of_its_own(self) -> None:
+        """Refused before: the judge joined frames by their number alone."""
+        g = Game("M1", "d0")
+        g.launch()
+        g.show(surface=2, frame=1)
+        g.do("operation.execute", "commit", "d1", letters=(2,), preview=g.preview((2,)))
+        g.show(surface=2, frame=2)
+        g.undo()
+        g.redo()
+        for camera in ([0, 1, 0, 0], [1, 0, 0, 0]):
+            g.camera = camera
+            g.show()
+        g.quit()
+        self.passes(g.spec())
+
+    def test_other_notes_do_not_break_the_chain_of_the_tool(self) -> None:
+        """Failed before: any edit after the source was opened again broke M6.3."""
+        self.passes(play_m6("notes edited").spec())
+
+    def test_a_write_cuts_the_other_history_and_a_restart_changes_nothing(self) -> None:
+        g = Game("M11", "S", control=CONTROL)
+        g.launch()
+        g.do("orbit.switch", "workspace", records=("roles/orbit", "layout/focus"))
+        g.do("buffer.assign", "workspace", records=("roles/a",), value=3, role="A")
+        g.undo()
+        g.redo()
+        g.quit()
+        g.launch()
+        kept = g.do("density.preset.set", "workspace", history="layout", records=("layout/density",))
+        g.do("density.preset.set", "workspace", history="layout", records=("layout/focus",))
+        g.do("view.reason", "workspace", history=None, records=("roles/a", "layout/density"))
+        g.quit()
+        spec = g.spec()
+        closing = rows(spec, "R.closings")[-1]["snapshot"]
+        self.assertEqual((closing["move_history"], closing["layout_history"]),
+                         ({"cursor": 0, "length": 0, "undo": None, "redo": None},
+                          {"cursor": 1, "length": 1, "undo": kept["order"] + 1, "redo": None}))
+        self.assertEqual({row[:5] for name, row in failing(score(spec)).items() if name.startswith("G")}, set())
+
+    def test_a_first_try_that_was_taken_back_is_no_fault(self) -> None:
+        g = Game("M8", "d0", cap=57)
+        for n in range(3):
+            g.entry("jumble.twist.menu" if n else "jumble.on", "jumble_move" if n else "crossing", f"j{n}")
+        g.launch()
+        other = [{"x": 1, "d": 1, "y": 1, "z": 1, "delta": 0}]
+        for n, (cap, repairs, turns) in enumerate(((4, other, ((4, 1), (1, 1), (4, 1))), (57, REPAIRS, ((57, 3), (10, 4)))), 1):
+            g.send("jumble.cap.name", value=cap)
+            g.send("jumble.repair.list")
+            g.add("R", "repair_lists", session="solve", list=n, base=h("j2"), cap=cap, rows=repairs)
+            g.show(repairs={"list": n, "rows": [row | {"marked": False} for row in repairs]})
+            g.send("jumble.repair.stage", value=1, listed=n)
+            word = g.do("jumble.word.commit", "jumble_word", f"try{n}", rotations=turns)
+            g.show(repair_delta=repairs[0]["delta"])
+            g.undo()
+            g.add("C", "repairs", state_digest=h("j2"), cap=cap, rows=repairs)
+            g.add("C", "blockers", state_digest=h(f"try{n}"), cap=cap, blocking=7)
+        self.assertEqual(g.redo()["target"], word["order"])
+        g.add("C", "blockers", state_digest=h("j2"), cap=57, blocking=9)
+        g.quit()
+        g.launch()
+        g.quit()
+        self.passes(g.spec())
 
 
-def row_status(result: dict[str, Any], row_id: str) -> dict[str, Any]:
-    return next(r for r in result["rows"] if r["id"] == row_id)
+class ConditionTests(unittest.TestCase):
+    def test_every_condition_fails_on_its_own_twin(self) -> None:
+        for name, (unit, wrong, edits) in TWINS.items():
+            with self.subTest(row=name):
+                result = altered(unit, *edits, wrong=wrong)
+                self.assertIn(name, failing(result), result.get("refusal"))
+                self.assertEqual((result["verdict"], failing(result)[name][:5]), (FAILED, "fails"), failing(result))
+        self.assertEqual({"G3", *TWINS}, {row.id for row in played_tasks.ALL_ROWS})  # G3 has the next test.
+        for unit, wrong, name in MORE:
+            with self.subTest(unit=unit, wrong=wrong):
+                self.assertEqual(failing(altered(unit, wrong=wrong)).get(name, "")[:5], "fails")
 
+    def test_a_prepared_action_is_protected_in_every_session(self) -> None:
+        for count, wrong in ((1, "a rollback goes back to a prepared action"), (2, "an undo takes back a prepared action")):
+            self.assertIn(wrong, failing(score(practice_undo(count)().spec()))["G3"])
 
-# ---------------------------------------------------------------------------
-# Genuine unit builders for M1..M11
-# ---------------------------------------------------------------------------
-
-
-def build_m1() -> dict[str, Any]:
-    unit, att, sid = "M1", "run1/M1/1", "s-m1"
-    a1 = action(1, sid, 1, "commit", "operation.execute", "d0", "d1", literal="lit-t1")
-    a2 = action(2, sid, 2, "undo", "session.undo", "d1", "d0", target=1)
-    a3 = action(3, sid, 3, "redo", "session.redo", "d0", "d1", target=1)
-    s0 = snap("d0", mv=stack(0, 0, None, None))
-    s1 = snap("d1", mv=stack(1, 1, 1, None))
-    s2 = snap("d0", mv=stack(0, 1, None, 1))
-    s3 = snap("d1", mv=stack(1, 1, 1, None))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "d0", preview={"preview_id": 1, "generation": 1, "live_digest": "d0", "full_effect": True, "omitted_collateral": 0, "collateral": [12, 19]})
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "d1")
-    p3 = frame_pack(unit, att, sid, 3, 12, 3, "d0")
-    p4 = frame_pack(unit, att, sid, 4, 13, 4, "d1")
-    packs = [p1, p2, p3, p4]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "d0", "prepared_orders": []},
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "d0", "epochs": [1], "locks": []}], "actions": [a1, a2, a3]},
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "previews": [{"seq": 1, "preview_id": 1, "generation": 1, "session": sid, "launch": 1, "epoch": 1, "base_digest": "d0", "literal": "lit-t1", "turns": 1, "replaced_by": None}],
-                "receipts": [
-                    receipt(1, sid, "operation.execute", "committed", s0, s1, input_seq=1, journal_order=1, preview_id=1),
-                    receipt(2, sid, "session.undo", "committed", s1, s2, input_seq=2, journal_order=2),
-                    receipt(3, sid, "session.redo", "committed", s2, s3, input_seq=3, journal_order=3),
-                    receipt(4, sid, "view.reset", "no_effect", s3, s3, input_seq=4),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {
-                "presentations": [x[3] for x in packs],
-                "camera_transforms": [
-                    {"seq": 1, "presentation_seq": 1, "matrix": [1, 0, 0, 1]},
-                    {"seq": 2, "presentation_seq": 3, "matrix": [0, -1, 1, 0]},
-                    {"seq": 3, "presentation_seq": 4, "matrix": [1, 0, 0, 1]},
-                ],
-                "selections": [],
-            },
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "key", "action": "operation.execute"},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "key", "action": "session.undo"},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "key", "action": "session.redo"},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "camera", "action": "view.reset"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [
-                    {"seq": 1, "after_delivery_seq": 1, "input_seqs": [1]},
-                    {"seq": 2, "after_delivery_seq": 2, "input_seqs": [2]},
-                    {"seq": 3, "after_delivery_seq": 3, "input_seqs": [3, 4]},
-                ],
-                "finish": {"seq": 10, "delivery_seq": 4, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("d0", [a1, a2, a3])},
-                "prepared": {sid: []},
-                "refusal_checks": [],
-                "preview_literals": {"1": {"turn_count": 1, "is_identity": False, "collateral": [12, 19]}},
-            },
-        },
-    }
-
-
-def build_m2() -> dict[str, Any]:
-    unit, att, sid = "M2", "run1/M2/1", "s-m2"
-    a1 = action(1, sid, 1, "commit", "twist.apply", "S", "a", epoch=1, history="move", literal="la", orbits=[1])
-    a2 = action(2, sid, 2, "record", "layout.density", "a", "a", epoch=1, history="layout", orbits=[1])
-    a3 = action(3, sid, 3, "commit", "twist.apply", "a", "ab", epoch=1, history="move", literal="lb", orbits=[1])
-    a4 = action(4, sid, 4, "undo", "session.undo", "ab", "a", epoch=1, history="move", target=3, orbits=[1])
-    a5 = action(5, sid, 5, "undo", "layout.undo", "a", "a", epoch=1, history="layout", target=2, orbits=[1])
-    a6 = action(6, sid, 6, "redo", "session.redo", "a", "ab", epoch=2, history="move", target=3, orbits=[1])
-    a7 = action(7, sid, 7, "redo", "layout.redo", "ab", "ab", epoch=2, history="layout", target=2, orbits=[1])
-    acts = [a1, a2, a3, a4, a5, a6, a7]
-
-    s0 = snap("S", [1], stack(0, 0), stack(0, 0), layout={"pane": "default"}, dirty_documents={"note": "draft-1"})
-    s1 = snap("a", [1], stack(1, 1, 1, None), stack(0, 0), layout={"pane": "default"}, dirty_documents={"note": "draft-1"})
-    s2 = snap("a", [1], stack(1, 1, 1, None), stack(1, 1, 2, None), layout={"pane": "split"}, dirty_documents={"note": "draft-1"})
-    s3 = snap("ab", [1], stack(2, 2, 3, None), stack(1, 1, 2, None), layout={"pane": "split"}, dirty_documents={"note": "draft-1"})
-    s4 = snap("a", [1], stack(1, 2, 1, 3), stack(1, 1, 2, None), layout={"pane": "split"}, dirty_documents={"note": "draft-1"})
-    s5 = snap("a", [1], stack(1, 2, 1, 3), stack(0, 1, None, 2), layout={"pane": "default"}, dirty_documents={"note": "draft-1"})
-    s6 = snap("ab", [1], stack(2, 2, 3, None), stack(0, 1, None, 2), layout={"pane": "default"}, dirty_documents={"note": "draft-1"})
-    s7 = snap("ab", [1], stack(2, 2, 3, None), stack(1, 1, 2, None), layout={"pane": "split"}, dirty_documents={"note": "draft-1"})
-
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "ab", launch=1, views=[{"view": "history", "source_kind": "historical", "state_digest": "a", "live_head_digest": "ab"}])
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "a", launch=1)
-    p3 = frame_pack(unit, att, sid, 3, 20, 3, "ab", launch=2)
-    packs = [p1, p2, p3]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "S", "prepared_orders": [], "locks": [1]},
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "S", "epochs": [1, 2], "locks": [1]}], "actions": acts},
-            "R": {
-                "launches": [launch_row(1, sid, launch=1, epoch=1), launch_row(2, sid, launch=2, epoch=2, resume_snapshot=copy.deepcopy(s5))],
-                "pre_exit_snapshot": copy.deepcopy(s5),
-                "receipts": [
-                    receipt(1, sid, "twist.apply", "committed", s0, s1, launch=1, input_seq=1, journal_order=1),
-                    receipt(2, sid, "layout.density", "committed", s1, s2, launch=1, input_seq=2, journal_order=2),
-                    receipt(3, sid, "twist.apply", "committed", s2, s3, launch=1, input_seq=3, journal_order=3),
-                    receipt(4, sid, "session.undo", "committed", s3, s4, launch=1, input_seq=4, journal_order=4),
-                    receipt(5, sid, "layout.undo", "committed", s4, s5, launch=1, input_seq=5, journal_order=5),
-                    receipt(6, sid, "session.redo", "committed", s5, s6, launch=2, input_seq=6, journal_order=6),
-                    receipt(7, sid, "layout.redo", "committed", s6, s7, launch=2, input_seq=7, journal_order=7),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "key", "action": "twist.apply"},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "click", "action": "layout.density"},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "key", "action": "twist.apply"},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "key", "action": "session.undo"},
-                    {"seq": 5, "launch": 1, "session": sid, "kind": "key", "action": "layout.undo"},
-                    {"seq": 6, "launch": 2, "session": sid, "kind": "key", "action": "session.redo"},
-                    {"seq": 7, "launch": 2, "session": sid, "kind": "key", "action": "layout.redo"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [
-                    {"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2, 3, 4, 5]},
-                    {"seq": 2, "after_delivery_seq": 2, "input_seqs": [6, 7]},
-                ],
-                "process_exits": [{"seq": 1, "launch": 1, "clean_exit": True, "after_receipt_seq": 5}],
-                "finish": {"seq": 10, "delivery_seq": 3, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("S", acts)},
-                "prepared": {sid: []},
-                "refusal_checks": [],
-                "history_classification": {"new_move_orders": [1, 3], "new_layout_orders": [2]},
-            },
-        },
-    }
-
-
-def build_m3() -> dict[str, Any]:
-    unit, att, sid = "M3", "run1/M3/1", "s-m3"
-    a_prep = action(1, sid, 1, "protection", "protection.orbit.set", "d0", "d0", orbits=[0, 1])
-    a_home = action(2, sid, 2, "commit", "operation.execute", "d0", "d_goal", literal="lit-conj", orbits=[0, 1])
-    s0 = snap("d0", [0, 1], stack(1, 1, 1, None))
-    sg = snap("d_goal", [0, 1], stack(2, 2, 2, None))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "d0", preview={"preview_id": 1, "generation": 1, "live_digest": "d0", "full_effect": True, "omitted_collateral": 0, "collateral": [33]})
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "d_goal")
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "d0", "prepared_orders": [1], "locks": [0, 1], "target_digest": "d_goal", "named": {"X": "piece-x", "Z": "piece-z", "A": 101, "B": 102}},
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "d0", "epochs": [1], "locks": [0, 1]}], "actions": [a_prep, a_home]},
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "lists": [{"seq": 1, "generation": 1, "kind": "setup", "session": sid, "live": True, "rows": [{"node": 2, "orbit": 33, "setup": [32]}], "target": "piece-x"}],
-                "previews": [{"seq": 1, "preview_id": 1, "generation": 1, "session": sid, "launch": 1, "epoch": 1, "base_digest": "d0", "literal": "lit-conj", "turns": 5, "setup_bytes": "s32", "macro_revision": "m-own-1", "macro_bytes": "core-1", "replaced_by": None}],
-                "target_transitions": [{"seq": 1, "session": sid, "target": "piece-x", "input_seq": 1, "origin": "solver"}],
-                "receipts": [
-                    receipt(1, sid, "target.current.set", "committed", s0, s0, input_seq=1, choice_origin="solver", chosen_ref="piece-x", args={"piece": "piece-x"}),
-                    receipt(2, sid, "buffer.assign", "committed", s0, s0, input_seq=2, choice_origin="solver", chosen_ref="101", args={"role": "A", "position": 101}),
-                    receipt(3, sid, "buffer.assign", "committed", s0, s0, input_seq=3, choice_origin="solver", chosen_ref="102", args={"role": "B", "position": 102}),
-                    receipt(4, sid, "macro.add", "committed", s0, s0, input_seq=4, choice_origin="solver", chosen_ref="m-own-1"),
-                    receipt(5, sid, "setup.row.use", "committed", s0, s0, input_seq=5, choice_origin="solver", chosen_ref="row-2", list_generation=1, is_list_live=True),
-                    receipt(6, sid, "operation.execute", "committed", s0, sg, input_seq=6, journal_order=2, preview_id=1, choice_origin="solver"),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": [{"seq": 1, "presentation_seq": 1, "kind": "setup_row", "value": "row-2", "preselected": False, "input_seq": 5}]},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "named", "action": "target.current.set", "value": "piece-x"},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "pick", "action": "buffer.assign", "value": 101},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "pick", "action": "buffer.assign", "value": 102},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "pick", "action": "macro.add", "value": "m-own-1"},
-                    {"seq": 5, "launch": 1, "session": sid, "kind": "pick", "action": "setup.row.use", "value": "row-2"},
-                    {"seq": 6, "launch": 1, "session": sid, "kind": "key", "action": "operation.execute"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2, 3, 4, 5, 6]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("d0", [a_prep, a_home])},
-                "prepared": {sid: [1]},
-                "refusal_checks": [],
-                "phase_expansion": {"expected_literal": "lit-conj", "prepare_is_setup_inverse": True, "core_is_macro": True, "cleanup_is_setup": True, "collateral": [33]},
-                "positions": {"final_positions": {"X": 7, "Z": 8}, "expected_home": {"X": 7, "Z": 8}, "locked_labels_preserved": True},
-                "head_digest": "d_goal",
-            },
-        },
-    }
-
-
-def build_m4() -> dict[str, Any]:
-    unit, att, sid = "M4", "run1/M4/1", "s-m4"
-    a1 = action(1, sid, 1, "record", "macro.save", "d0", "d0", epoch=1, history="workspace")
-    a2 = action(2, sid, 2, "commit", "operation.execute", "d0", "d1", epoch=2, history="move", literal="dig-rec")
-    s0 = snap("d0")
-    s1 = snap("d1", mv=stack(1, 1, 2, None))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "d0", launch=1)
-    p2 = frame_pack(unit, att, sid, 2, 20, 2, "d0", launch=2, preview={"preview_id": 2, "generation": 1, "live_digest": "d0", "full_effect": True, "omitted_collateral": 0})
-    p3 = frame_pack(unit, att, sid, 3, 21, 3, "d1", launch=2)
-    packs = [p1, p2, p3]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "d0", "prepared_orders": []},
-        "writers": {
-            "J": {
-                "sessions": [{"session": sid, "profile": "solving", "start_digest": "d0", "epochs": [1, 2], "locks": []}],
-                "actions": [a1, a2],
-                "macros": [{"revision": "mac-rec-1", "letters": ["T1", "T2"], "digest": "dig-rec", "origin": "recording", "order": 1}],
-                "workspace_records": [{"id": "rec-1", "kind": "recording", "digest": "dig-rec", "letters": ["T1", "T2"]}],
-            },
-            "R": {
-                "launches": [launch_row(1, sid, launch=1, epoch=1), launch_row(2, sid, launch=2, epoch=2)],
-                "recordings": [
-                    {"seq": 1, "recording_id": "rec-1", "event": "start", "turn": None, "before_digest": "d0", "after_digest": "d0"},
-                    {"seq": 2, "recording_id": "rec-1", "event": "turn", "turn": "T1", "before_digest": "d0", "after_digest": "dt1"},
-                    {"seq": 3, "recording_id": "rec-1", "event": "turn", "turn": "T2", "before_digest": "dt1", "after_digest": "dt2"},
-                    {"seq": 4, "recording_id": "rec-1", "event": "stop", "turn": None, "before_digest": "d0", "after_digest": "d0"},
-                ],
-                "library_loads": [{"seq": 1, "launch": 2, "epoch": 2, "macro_revision": "mac-rec-1", "digest": "dig-rec"}],
-                "previews": [{"seq": 1, "preview_id": 2, "generation": 1, "session": sid, "launch": 2, "epoch": 2, "base_digest": "d0", "literal": "dig-rec", "turns": 2, "macro_revision": "mac-rec-1", "replaced_by": None}],
-                "receipts": [
-                    receipt(1, sid, "macro.save", "committed", s0, s0, launch=1, input_seq=1, journal_order=1),
-                    receipt(2, sid, "operation.execute", "committed", s0, s1, launch=2, input_seq=2, journal_order=2, preview_id=2, resolved_macro_revision="mac-rec-1"),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "click", "action": "macro.save"},
-                    {"seq": 2, "launch": 2, "session": sid, "kind": "key", "action": "operation.execute"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [
-                    {"seq": 1, "after_delivery_seq": 1, "input_seqs": [1]},
-                    {"seq": 2, "after_delivery_seq": 2, "input_seqs": [2]},
-                ],
-                "process_exits": [{"seq": 1, "launch": 1, "clean_exit": True, "after_receipt_seq": 1}],
-                "finish": {"seq": 10, "delivery_seq": 3, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("d0", [a1, a2])},
-                "prepared": {sid: []},
-                "refusal_checks": [],
-                "recorded_word": {"letters": ["T1", "T2"], "distinct_turns": 2, "is_identity": False, "digest": "dig-rec"},
-            },
-        },
-    }
-
-
-def build_m5() -> dict[str, Any]:
-    unit, att, sid = "M5", "run1/M5/1", "s-m5"
-    a1 = action(1, sid, 1, "record", "filter.save", "q0", "q0", history="workspace")
-    a2 = action(2, sid, 2, "commit", "twist.apply", "q0", "q1", history="move", literal="lit-q")
-    s0 = snap("q0")
-    s1 = snap("q1", mv=stack(1, 1, 2, None))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "q0", views=[{"view": "local", "located_piece": 42}, {"view": "global", "located_piece": 42}], filter_count={"revision": 1, "filter_digest": "fdig-1", "members": [10, 20, 30], "count": 3})
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "q1", filter_count={"revision": 2, "filter_digest": "fdig-1", "members": [10, 20, 44], "count": 3}, facts={"q_position": 44, "q_in_layer": True})
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "q0", "prepared_orders": [], "named": {"Q": 42}},
-        "writers": {
-            "J": {
-                "sessions": [{"session": sid, "profile": "solving", "start_digest": "q0", "epochs": [1], "locks": []}],
-                "actions": [a1, a2],
-                "saved_filters": [{"name": "layer2", "digest": "fdig-1", "predicate": {"layer": 2, "cell": 1}, "order": 1}],
-            },
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "filters": [
-                    {"seq": 1, "event": "define", "predicate": {"layer": 2, "cell": 1}, "digest": "fdig-1", "journal_order": None, "revision": 1},
-                    {"seq": 2, "event": "save", "predicate": {"layer": 2, "cell": 1}, "digest": "fdig-1", "journal_order": 1, "revision": 1},
-                    {"seq": 3, "event": "load", "predicate": {"layer": 2, "cell": 1}, "digest": "fdig-1", "journal_order": 3, "revision": 2},
-                ],
-                "receipts": [
-                    receipt(1, sid, "filter.save", "committed", s0, s0, input_seq=2, journal_order=1),
-                    receipt(2, sid, "twist.apply", "committed", s0, s1, input_seq=3, journal_order=2),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "display", "action": "locate.Q", "journal_order_delta": 0},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "click", "action": "filter.save", "journal_order_delta": 1},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "key", "action": "twist.apply", "journal_order_delta": 1},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "display", "action": "filter.count", "journal_order_delta": 0},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2, 3, 4]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {"q_position": 44, "q_in_layer": True}},
-            },
-            "C": {
-                "replay": {sid: replay_of("q0", [a1, a2])},
-                "prepared": {sid: []},
-                "refusal_checks": [],
-                "piece_positions": {"Q": {"before": 12, "after_turn": 44, "final": 44}},
-                "layer_members": {"1": [10, 20, 30], "2": [10, 20, 44]},
-                "expected_facts": {"q_position": 44, "q_in_layer": True},
-            },
-        },
-    }
-
-
-def build_m6() -> dict[str, Any]:
-    unit, att, sid, psid = "M6", "run1/M6/1", "s-m6", "s-m6-practice"
-    a_open = action(1, psid, 1, "workspace", "session.practice", "o0", "o0")
-    a_prop = action(2, psid, 2, "commit", "operation.execute", "o0", "o1", literal="prop-dig")
-    s_orig = snap("o0", mv=stack(0, 0))
-    s_p0 = snap("o0", mv=stack(1, 1, 1, None))
-    s_p1 = snap("o1", mv=stack(2, 2, 2, None))
-    p1 = frame_pack(unit, att, psid, 1, 10, 1, "o0", preview={"preview_id": 1, "generation": 1, "literal": "prop-dig", "live_digest": "o0"})
-    p2 = frame_pack(unit, att, psid, 2, 11, 2, "o1")
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid, "extra_sessions": [psid],
-        "fixture": {"start_digest": "o0", "prepared_orders": [], "practice_prepared_orders": [1]},
-        "writers": {
-            "J": {
-                "sessions": [
-                    {"session": sid, "profile": "solving", "start_digest": "o0", "epochs": [1], "locks": []},
-                    {"session": psid, "profile": "solving", "start_digest": "o0", "epochs": [1], "locks": [], "parent_session": sid},
-                ],
-                "actions": [a_open, a_prop],
-            },
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "practice": {"practice_session": psid, "parent_session": sid, "profile": "solving", "opening_order": 1, "original_before": copy.deepcopy(s_orig), "original_after": copy.deepcopy(s_orig)},
-                "documents": [
-                    {"seq": 1, "doc_id": "tool.6cs", "event": "edit", "digest": "src-dig-1", "fresh_read": False, "dirty": True},
-                    {"seq": 2, "doc_id": "tool.6cs", "event": "save", "digest": "src-dig-1", "fresh_read": False, "dirty": False},
-                    {"seq": 3, "doc_id": "tool.6cs", "event": "reopen", "digest": "src-dig-1", "fresh_read": True, "dirty": False},
-                ],
-                "compiles": [{"seq": 1, "doc_id": "tool.6cs", "source_digest": "src-dig-1", "edition": "6cs-1", "passed": True, "module_digest": "mod-dig-1"}],
-                "runs": [{"seq": 1, "run_id": "run-own-1", "kind": "program", "genuine_run": True, "module_digest": "mod-dig-1", "entry": "tryword", "author_class": "own", "output_digest": "prop-dig"}],
-                "previews": [{"seq": 1, "preview_id": 1, "generation": 1, "session": psid, "launch": 1, "epoch": 1, "base_digest": "o0", "literal": "prop-dig", "turns": 2, "proposal_run_id": "run-own-1", "replaced_by": None}],
-                "receipts": [
-                    receipt(1, psid, "session.practice", "committed", s_orig, s_p0, input_seq=1, journal_order=1),
-                    receipt(2, psid, "operation.execute", "committed", s_p0, s_p1, input_seq=2, journal_order=2, preview_id=1),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": psid, "kind": "confirm", "action": "session.practice", "value": True},
-                    {"seq": 2, "launch": 1, "session": psid, "kind": "key", "action": "operation.execute"},
-                ],
-                "editor_edits": [{"seq": 1, "doc_id": "tool.6cs", "op": "insert", "pos": 0, "text": "edition 6cs-1; export fn tryword() { T1; T2 }"}],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("o0", []), psid: replay_of("o0", [a_open, a_prop])},
-                "prepared": {sid: [], psid: [1]},
-                "refusal_checks": [],
-                "reconstructed_source": {"edition": "6cs-1", "bytes_digest": "src-dig-1", "matches_saved": True, "externally_loaded": False},
-                "proposal_expansion": {"turn_count": 2, "digest": "prop-dig"},
-            },
-        },
-    }
-
-
-def build_m7() -> dict[str, Any]:
-    unit, att, sid = "M7", "run1/M7/1", "s-m7"
-    a1 = action(1, sid, 1, "crossing", "jumble.on", "l0", "p0", crossing={"from": "l0"})
-    a2 = action(2, sid, 2, "jumble_move", "jumble.twist.menu", "p0", "p1", rotations=[{"cap": 5, "letter": 3}])
-    a3 = action(3, sid, 3, "undo", "session.undo", "p1", "p0", target=2)
-    a4 = action(4, sid, 4, "exit", "jumble.off", "p0", "l0", exit_witness="wit-exit-1")
-    acts = [a1, a2, a3, a4]
-    s0 = snap("l0", [2], stack(0, 0))
-    sp0 = snap("p0", [2], stack(1, 1, 1, None))
-    sp1 = snap("p1", [2], stack(2, 2, 2, None))
-    sp0b = snap("p0", [2], stack(1, 2, 1, 2))
-    s_end = snap("l0", [2], stack(2, 2, 4, None))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "p1", refusal_reason="pieces off lattice")
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "l0")
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "l0", "prepared_orders": [], "expected_start_labels": "l0"},
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "l0", "epochs": [1], "locks": [2]}], "actions": acts},
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "receipts": [
-                    receipt(1, sid, "jumble.on", "committed", s0, sp0, input_seq=1, journal_order=1),
-                    receipt(2, sid, "jumble.twist.menu", "committed", sp0, sp1, input_seq=2, journal_order=2),
-                    receipt(3, sid, "jumble.off", "refused", sp1, sp1, code="KN5:input.jumble_off_pieces_off_lattice", input_seq=3),
-                    receipt(4, sid, "session.undo", "committed", sp1, sp0b, input_seq=4, journal_order=3),
-                    receipt(5, sid, "jumble.off", "committed", sp0b, s_end, input_seq=5, journal_order=4),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "click", "action": "jumble.on"},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "key", "action": "jumble.twist.menu"},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "click", "action": "jumble.off"},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "key", "action": "session.undo"},
-                    {"seq": 5, "launch": 1, "session": sid, "kind": "click", "action": "jumble.off"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2, 3, 4, 5]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("l0", acts, jumble=True)},
-                "prepared": {sid: []},
-                "refusal_checks": [{"receipt_seq": 3, "unchanged": True}],
-                "exact_poses": {"off_lattice_count": 6, "on_lattice_at_exit": True, "nu_zero_at_exit": True, "exit_labels_digest": "l0"},
-            },
-        },
-    }
-
-
-def build_m8() -> dict[str, Any]:
-    unit, att, sid = "M8", "run1/M8/1", "s-m8"
-    rep_rows = [
-        {"x": 1, "d": 12, "y": 4, "z": None, "delta_n": -2, "rotations": [{"cap": 57, "item": 1}, {"cap": 12, "item": 4}]},
-        {"x": 2, "d": 9, "y": 5, "z": 3, "delta_n": -3, "rotations": [{"cap": 57, "item": 2}, {"cap": 9, "item": 5}, {"cap": 57, "item": 3}]},
-    ]
-    a1 = action(1, sid, 1, "jumble_word", "jumble.word.commit", "j0", "j1", rotations=rep_rows[0]["rotations"])
-    a2 = action(2, sid, 2, "undo", "session.undo", "j1", "j0", target=1)
-    a3 = action(3, sid, 3, "redo", "session.redo", "j0", "j1", target=1)
-    acts = [a1, a2, a3]
-    s0 = snap("j0", mv=stack(0, 0))
-    s1 = snap("j1", mv=stack(1, 1, 1, None))
-    s2 = snap("j0", mv=stack(0, 1, None, 1))
-    s3 = snap("j1", mv=stack(1, 1, 1, None))
-    v_rows = [{**{k: r[k] for k in ("x", "d", "y", "z", "delta_n")}, "marked": False, "highlighted": False, "ranked": False} for r in rep_rows]
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "j0", repair_list={"after_input_seq": 1, "rows": v_rows})
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "j1", repair_delta=-2)
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "j0", "prepared_orders": [], "named": {"cap": 57}},
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "j0", "epochs": [1], "locks": []}], "actions": acts},
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "lists": [{"seq": 1, "generation": 1, "kind": "repair", "session": sid, "live": True, "cap": 57, "rows": rep_rows}],
-                "receipts": [
-                    receipt(1, sid, "jumble.word.commit", "committed", s0, s1, input_seq=2, journal_order=1, choice_origin="solver", chosen_ref="row-0", list_generation=1, is_list_live=True),
-                    receipt(2, sid, "session.undo", "committed", s1, s2, input_seq=3, journal_order=2),
-                    receipt(3, sid, "session.redo", "committed", s2, s3, input_seq=4, journal_order=3),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": [{"seq": 1, "presentation_seq": 1, "kind": "repair_row", "value": "row-0", "preselected": False, "input_seq": 2}]},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "named", "action": "jumble.cap.name", "value": 57},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "pick", "action": "jumble.word.commit", "value": "row-0"},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "key", "action": "session.undo"},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "key", "action": "session.redo"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2, 3, 4]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("j0", acts, jumble=True)},
-                "prepared": {sid: []},
-                "refusal_checks": [],
-                "expected_repairs": rep_rows,
-                "blockers": {"cap": 57, "before": 5, "after": 3},
-            },
-        },
-    }
-
-
-def build_m9() -> dict[str, Any]:
-    unit, att, sid, rsid = "M9", "run1/M9/1", "s-m9", "s-m9-research"
-    sealed = {"manifest.json": "dig-man-r01", "R01.json": "dig-r01"}
-    p1 = frame_pack(unit, att, rsid, 1, 10, 1, "r0", report={"run_id": "res-1", "verdict": "pass"}, facts={"verdict": "pass"})
-    p2 = frame_pack(unit, att, sid, 2, 11, 2, "d0", surface_research_leaks=0)
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid, "extra_sessions": [rsid],
-        "fixture": {"start_digest": "d0", "prepared_orders": [], "sealed_files": sealed},
-        "writers": {
-            "J": {
-                "sessions": [
-                    {"session": sid, "profile": "solving", "start_digest": "d0", "epochs": [1], "locks": []},
-                    {"session": rsid, "profile": "research", "start_digest": "r0", "epochs": [1], "locks": []},
-                ],
-                "actions": [],
-            },
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "imports": [
-                    {"seq": 1, "session": rsid, "name": "manifest.json", "digest": "dig-man-r01"},
-                    {"seq": 2, "session": rsid, "name": "R01.json", "digest": "dig-r01"},
-                ],
-                "runs": [
-                    {"seq": 1, "run_id": "res-1", "kind": "research", "genuine_run": True, "claim": "R01", "inputs": copy.deepcopy(sealed), "verdict": "pass", "parent_run_id": None, "seed": 7, "reproduction_answer": None},
-                    {"seq": 2, "run_id": "res-2", "kind": "research", "genuine_run": True, "claim": "R01", "inputs": copy.deepcopy(sealed), "verdict": "pass", "parent_run_id": "res-1", "seed": 7, "reproduction_answer": "same"},
-                ],
-                "isolation": {"active_session": sid, "research_grants": 0, "research_preview_slots": 0, "research_outputs": 0},
-                "receipts": [],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {"events": [{"seq": 1, "launch": 1, "session": rsid, "kind": "click", "action": "research.check.run"}]},
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {"verdict": "pass"}},
-            },
-            "C": {
-                "replay": {sid: replay_of("d0", []), rsid: replay_of("r0", [])},
-                "prepared": {sid: [], rsid: []},
-                "refusal_checks": [],
-                "expected_facts": {"verdict": "pass"},
-                "reproduction_check": {"parent_run_id": "res-1", "repro_run_id": "res-2", "same_inputs": True, "same_seed": True, "exact_match": True},
-            },
-        },
-    }
-
-
-def build_m10() -> dict[str, Any]:
-    unit, att, sid = "M10", "run1/M10/1", "s-m10"
-    a_prep = action(1, sid, 1, "commit", "twist.apply", "s0", "h5", epoch=1)
-    a_imp = action(2, sid, 2, "commit", "file.log.import", "h5", "h12", epoch=1, import_digest="dig-good-log")
-    a_undo = action(3, sid, 3, "undo", "session.undo", "h12", "h5", epoch=2, target=2)
-    a_redo = action(4, sid, 4, "redo", "session.redo", "h5", "h12", epoch=2, target=2)
-    acts = [a_prep, a_imp, a_undo, a_redo]
-    s5 = snap("h5", mv=stack(1, 1, 1, None))
-    s12 = snap("h12", mv=stack(2, 2, 2, None))
-    s5b = snap("h5", mv=stack(1, 2, 1, 2))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "h12", launch=1)
-    p2 = frame_pack(unit, att, sid, 2, 20, 2, "h12", launch=2)
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {
-            "start_digest": "s0", "prepared_orders": [1],
-            "named": {"good": "log-1.c600log", "damaged": "log-2.c600log"},
-            "expected_export_head": "h5", "expected_import_head": "h12",
-        },
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "s0", "epochs": [1, 2], "locks": []}], "actions": acts},
-            "R": {
-                "launches": [launch_row(1, sid, launch=1, epoch=1), launch_row(2, sid, launch=2, epoch=2)],
-                "exports": [{"seq": 1, "file": "out.c600log", "digest": "dig-export-5"}],
-                "log_checks": [
-                    {"seq": 1, "file": "log-2.c600log", "checked_digest": "dig-bad-log", "passed": False, "error_code": "altered_state_digest", "receipt_seq": 1},
-                    {"seq": 2, "file": "log-1.c600log", "checked_digest": "dig-good-log", "passed": True, "error_code": None, "receipt_seq": 2},
-                ],
-                "checkpoints": [{"seq": 1, "checkpoint_id": "ck-1", "digest": "dig-ck-1", "before_journal_order": 2, "written_before_import": True}],
-                "preferences": {"before": {"density": 1, "theme": "dark"}, "after": {"density": 1, "theme": "dark"}},
-                "dirty_documents": {"before": {"scratch": "keep-me"}, "after": {"scratch": "keep-me"}},
-                "receipts": [
-                    receipt(1, sid, "file.log.check", "refused", s5, s5, launch=1, code="altered_state_digest", input_seq=1),
-                    receipt(2, sid, "file.log.check", "no_effect", s5, s5, launch=1, input_seq=2),
-                    receipt(3, sid, "file.log.import", "cancelled", s5, s5, launch=1, input_seq=3),
-                    receipt(4, sid, "file.log.import", "committed", s5, s12, launch=1, input_seq=4, journal_order=2),
-                    receipt(5, sid, "session.undo", "committed", s12, s5b, launch=2, input_seq=5, journal_order=3),
-                    receipt(6, sid, "session.redo", "committed", s5b, s12, launch=2, input_seq=6, journal_order=4),
-                ],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {
-                "events": [
-                    {"seq": 1, "launch": 1, "session": sid, "kind": "click", "action": "file.log.check"},
-                    {"seq": 2, "launch": 1, "session": sid, "kind": "click", "action": "file.log.check"},
-                    {"seq": 3, "launch": 1, "session": sid, "kind": "confirm", "action": "file.log.import", "value": False},
-                    {"seq": 4, "launch": 1, "session": sid, "kind": "confirm", "action": "file.log.import", "value": True},
-                    {"seq": 5, "launch": 2, "session": sid, "kind": "key", "action": "session.undo"},
-                    {"seq": 6, "launch": 2, "session": sid, "kind": "key", "action": "session.redo"},
-                ],
-            },
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [
-                    {"seq": 1, "after_delivery_seq": 1, "input_seqs": [1, 2, 3, 4]},
-                    {"seq": 2, "after_delivery_seq": 2, "input_seqs": [5, 6]},
-                ],
-                "process_exits": [{"seq": 1, "launch": 1, "clean_exit": True, "after_receipt_seq": 4}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("s0", acts)},
-                "prepared": {sid: [1]},
-                "refusal_checks": [{"receipt_seq": 1, "unchanged": True}, {"receipt_seq": 3, "unchanged": True}],
-                "export_replay": {"digest": "dig-export-5", "replayed_head": "h5"},
-                "checkpoint_decode": {"checkpoint_id": "ck-1", "digest": "dig-ck-1", "readable": True},
-            },
-        },
-    }
-
-
-def build_m11() -> dict[str, Any]:
-    unit, att, sid = "M11", "run1/M11/1", "s-m11"
-    a1 = action(1, sid, 1, "commit", "twist.apply", "h0", "h1")
-    a2 = action(2, sid, 2, "commit", "twist.apply", "h1", "h2")
-    a3 = action(3, sid, 3, "commit", "twist.apply", "h2", "h3")
-    a_ly = action(4, sid, 4, "record", "layout.density", "h3", "h3", history="layout")
-    acts = [a1, a2, a3, a_ly]
-    s3 = snap("h3", mv=stack(3, 3, 3, None), ly=stack(0, 0))
-    s4 = snap("h3", mv=stack(3, 3, 3, None), ly=stack(1, 1, 4, None))
-    p1 = frame_pack(unit, att, sid, 1, 10, 1, "h3", density_applied=1, density_selected=1, help={"control_id": "ctrl.reset_view", "title": "Reset", "open": True})
-    p2 = frame_pack(
-        unit, att, sid, 2, 11, 2, "h3", density_applied=2, density_selected=2,
-        views=[
-            {"view": "compare_earlier", "source_event": "e1", "visible": True, "nonempty": True, "width": 600, "height": 400},
-            {"view": "compare_live", "source_event": "e3", "visible": True, "nonempty": True, "width": 600, "height": 400},
-        ],
-    )
-    packs = [p1, p2]
-    return {
-        "unit": unit, "attempt": att, "session": sid,
-        "fixture": {"start_digest": "h0", "prepared_orders": [1, 2, 3], "expected_control": "ctrl.reset_view"},
-        "writers": {
-            "J": {"sessions": [{"session": sid, "profile": "solving", "start_digest": "h0", "epochs": [1], "locks": []}], "actions": acts},
-            "R": {
-                "launches": [launch_row(1, sid)],
-                "receipts": [receipt(1, sid, "layout.density", "committed", s3, s4, input_seq=1, journal_order=4)],
-                "adoptions": [x[0] for x in packs], "frames": [x[1] for x in packs], "presented": [x[2] for x in packs],
-            },
-            "V": {"presentations": [x[3] for x in packs], "selections": []},
-            "I": {"events": [{"seq": 1, "launch": 1, "session": sid, "kind": "click", "action": "layout.density"}]},
-            "O": {
-                "preflight": copy.deepcopy(EXPECTED_ID),
-                "deliveries": [x[4] for x in packs],
-                "decisions": [{"seq": 1, "after_delivery_seq": 1, "input_seqs": [1]}],
-                "finish": {"seq": 10, "delivery_seq": 2, "claims": {}},
-            },
-            "C": {
-                "replay": {sid: replay_of("h0", acts)},
-                "prepared": {sid: [1, 2, 3]},
-                "refusal_checks": [],
-                "history_sources": {"earlier_events": ["e1", "e2"], "live_event": "e3"},
-            },
-        },
-    }
-
-
-BUILDERS = {
-    "M1": build_m1, "M2": build_m2, "M3": build_m3, "M4": build_m4, "M5": build_m5,
-    "M6": build_m6, "M7": build_m7, "M8": build_m8, "M9": build_m9, "M10": build_m10, "M11": build_m11,
-}
-
-
-# ---------------------------------------------------------------------------
-# Test suites
-# ---------------------------------------------------------------------------
-
-
-class CoverageAndCleanlinessTests(unittest.TestCase):
-    def test_exact_coverage_against_tasks_json(self):
-        raw = json.loads(played.TASKS_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(played_tasks.COMMON_ROWS), 8)
-        self.assertEqual(len(played_tasks.TASK_ROWS), 53)
-        self.assertEqual(len(played_tasks.ALL_ROWS), 61)
-        self.assertEqual(len(played_tasks.OBSERVATIONS), 7)
-
-        self.assertEqual([(r.id, r.sentence) for r in played_tasks.COMMON_ROWS], [(c["id"], c["text"]) for c in raw["common"]])
-        expected_task_rows = [(f"{t['id']}.{idx}", text) for t in raw["tasks"] for idx, text in enumerate(t["passed"], 1)]
-        self.assertEqual([(r.id, r.sentence) for r in played_tasks.TASK_ROWS], expected_task_rows)
-        expected_obs = [(f"{t['id']}.obs{idx}", text) for t in raw["tasks"] for idx, text in enumerate(t.get("observed", []), 1)]
-        self.assertEqual([(o.id, o.sentence) for o in played_tasks.OBSERVATIONS], expected_obs)
-
-        for row in played_tasks.ALL_ROWS:
-            self.assertTrue(row.writers, row.id)
-            self.assertLessEqual(set(row.writers), set(played.WRITERS), row.id)
-
-    def test_ascii_lf_and_no_private_paths(self):
-        pat = re.compile(rb"\b[A-Za-z]:[\\/](?!/)|\\Us" + rb"ers\\|/ho" + rb"me/")
-        for path in (FOLDER / "played.py", FOLDER / "played_tasks.py", Path(__file__).resolve()):
-            raw = path.read_bytes()
-            self.assertTrue(raw.isascii(), path.name)
-            self.assertNotIn(b"\r", raw, path.name)
-            self.assertIsNone(pat.search(raw), path.name)
-
-    def test_all_eleven_genuine_units_pass_without_modifying_evidence(self):
-        for unit, builder in BUILDERS.items():
-            with tempfile.TemporaryDirectory() as tmp:
-                folder = write_bundle(Path(tmp), builder())
-                before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
-                res = played.score_unit(folder)
-                after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
-                self.assertEqual(before, after, unit)
-                self.assertTrue(res["passed"], (unit, [r for r in res["rows"] if r["status"] != "holds"]))
-                self.assertEqual(res["verdict"], "passed", unit)
-
-    def test_alternative_genuine_paths_also_pass(self):
-        # M7.3 using an inverse jumble turn instead of undo
-        m7 = build_m7()
-        m7["writers"]["J"]["actions"][2] = action(3, "s-m7", 3, "jumble_move", "jumble.twist.menu", "p1", "p0", rotations=[{"cap": 5, "letter": 57}])
-        m7["writers"]["R"]["receipts"][3] = receipt(4, "s-m7", "jumble.twist.menu", "committed", snap("p1", [2], stack(2, 2, 2, None)), snap("p0", [2], stack(3, 3, 3, None)), input_seq=4, journal_order=3)
-        m7["writers"]["C"]["replay"]["s-m7"] = replay_of("l0", m7["writers"]["J"]["actions"], jumble=True)
-        self.assertTrue(score_spec(m7)["passed"])
-
-        # M10.6 with zero cancellations (absence of cancellation is allowed)
-        m10 = build_m10()
-        recs = [r for r in m10["writers"]["R"]["receipts"] if r["outcome"] != "cancelled"]
-        for idx, r in enumerate(recs, 1):
-            r["seq"] = idx
-        m10["writers"]["R"]["receipts"] = recs
-        m10["writers"]["O"]["process_exits"][0]["after_receipt_seq"] = 3
-        m10["writers"]["C"]["refusal_checks"] = [{"receipt_seq": 1, "unchanged": True}]
-        self.assertTrue(score_spec(m10)["passed"])
-
-        # M2.5 redoing layout before move
-        m2 = build_m2()
-        acts = m2["writers"]["J"]["actions"]
-        acts[5] = action(6, "s-m2", 6, "redo", "layout.redo", "a", "a", epoch=2, history="layout", target=2, orbits=[1])
-        acts[6] = action(7, "s-m2", 7, "redo", "session.redo", "a", "ab", epoch=2, history="move", target=3, orbits=[1])
-        s5 = m2["writers"]["R"]["pre_exit_snapshot"]
-        s6 = snap("a", [1], stack(1, 2, 1, 3), stack(1, 1, 2, None), layout={"pane": "split"}, dirty_documents={"note": "draft-1"})
-        s7 = snap("ab", [1], stack(2, 2, 3, None), stack(1, 1, 2, None), layout={"pane": "split"}, dirty_documents={"note": "draft-1"})
-        m2["writers"]["R"]["receipts"][5] = receipt(6, "s-m2", "layout.redo", "committed", s5, s6, launch=2, input_seq=6, journal_order=6)
-        m2["writers"]["R"]["receipts"][6] = receipt(7, "s-m2", "session.redo", "committed", s6, s7, launch=2, input_seq=7, journal_order=7)
-        m2["writers"]["C"]["replay"]["s-m2"] = replay_of("S", acts)
-        self.assertTrue(score_spec(m2)["passed"])
-
-    def test_observations_never_change_unit_pass(self):
-        m3 = build_m3()
-        res = score_spec(m3)
-        self.assertTrue(res["passed"])
-        obs = {o["id"]: o for o in res["observed"]}
-        self.assertFalse(obs["M3.obs1"]["value"]["observed"])  # did not restart, still passes!
-
-    def test_missing_and_partial_writers_give_not_provable(self):
-        m1 = build_m1()
-        m1["writers"] = {"J": m1["writers"]["J"]}
-        m1["absent_writers"] = ["R", "V", "I", "O", "C"]
-        res = score_spec(m1)
-        self.assertFalse(res["passed"])
-        self.assertEqual(res["verdict"], "not provable")
-        for row in res["rows"]:
-            if row["id"] == "G8":
-                self.assertEqual(row["status"], "holds")
+    def test_a_partial_undo_names_its_entry(self) -> None:
+        for partial, verdict in ((2, PASSED), (1, FAILED), (None, NOT_PROVABLE), (9, REFUSED)):
+            g = Game("M11", "S", control=CONTROL)
+            g.entry("twist.apply", "commit", "s1", letters=(1,))
+            g.launch()
+            g.do("twist.apply", "commit", "s2", letters=(2,), value=2)
+            g.do("session.undo.partial", "commit", "s3", letters=(-2,), partial=partial)
+            g.quit()
+            result = score(g.spec())
+            if verdict in (FAILED, PASSED):  # The rest of the unit is not played.
+                self.assertEqual("G3" in failing(result), verdict == FAILED)
             else:
-                self.assertEqual(row["status"], "not provable", row)
+                self.assertEqual(result["verdict"], verdict)
 
-        # Partial R writer (has receipts, lacks launches/previews/adoptions) never guesses
-        m1_part = build_m1()
-        m1_part["writers"]["R"] = {"receipts": m1_part["writers"]["R"]["receipts"]}
-        res_part = score_spec(m1_part)
-        self.assertFalse(res_part["passed"])
-        self.assertEqual(row_status(res_part, "G1")["status"], "not provable")
-        self.assertEqual(row_status(res_part, "G4")["status"], "not provable")
-        self.assertEqual(row_status(res_part, "G7")["status"], "not provable")
-        self.assertEqual(row_status(res_part, "M1.1")["status"], "not provable")
-
-    def test_cli_exit_codes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            good = write_bundle(Path(tmp) / "good", build_m1())
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = played.main([str(good)])
-            self.assertEqual(rc, 0)
-            self.assertTrue(json.loads(buf.getvalue())["passed"])
-
-            bad = Path(tmp) / "missing"
-            buf2 = io.StringIO()
-            with redirect_stdout(buf2):
-                rc2 = played.main([str(bad)])
-            self.assertEqual(rc2, 1)
-            self.assertEqual(json.loads(buf2.getvalue())["verdict"], "refused")
+    def test_the_sentences_are_those_of_the_tasks(self) -> None:
+        tasks = json.loads(played.TASKS_PATH.read_bytes())
+        self.assertEqual([row.sentence for row in played_tasks.ALL_ROWS],
+                         [row["text"] for row in tasks["common"]] + [s for task in tasks["tasks"] for s in task["passed"]])
+        self.assertEqual([row[2] for row in played_tasks.OBSERVATIONS],
+                         [s for task in tasks["tasks"] for s in task.get("observed", [])])
+        self.assertEqual((len(played_tasks.ALL_ROWS), len(played_tasks.OBSERVATIONS)), (61, 6))
 
 
-class ForgedTwinTests(unittest.TestCase):
-    """Every single one of the 61 mandatory rows must separate its genuine example from its forged twin."""
-
-    def assert_twin_fails(self, unit: str, row_id: str, mutate) -> None:
-        genuine = score_spec(BUILDERS[unit]())
-        self.assertEqual(row_status(genuine, row_id)["status"], "holds", f"genuine {row_id} did not hold")
-        spec = BUILDERS[unit]()
-        mutate(spec)
-        forged = score_spec(spec)
-        self.assertFalse(forged["passed"], f"forged {row_id} unexpectedly passed")
-        self.assertEqual(row_status(forged, row_id)["status"], "fails", f"forged {row_id} did not fail: {row_status(forged, row_id)}")
-
-    # --- Common rows G1..G8 ---
-
-    def test_common_forged_twins(self):
-        # G1: different overlay, and sample mode on
-        self.assert_twin_fails("M1", "G1", lambda s: s["writers"]["R"]["launches"][0].update(overlay="other-overlay"))
-        self.assert_twin_fails("M1", "G1", lambda s: s["writers"]["O"]["preflight"].update(sample_mode=True))
-        # G2: alter intermediate digest and restore final one
-        def g2_twin(s):
-            s["writers"]["J"]["actions"][0]["post"] = "d_tampered"
-            s["writers"]["J"]["actions"][1]["pre"] = "d_tampered"
-            s["writers"]["R"]["receipts"][0]["after"]["digest"] = "d_tampered"
-            s["writers"]["R"]["receipts"][1]["before"]["digest"] = "d_tampered"
-        self.assert_twin_fails("M1", "G2", g2_twin)
-        # G3: partial undo into prepared word, and rollback step into saved lock
-        self.assert_twin_fails("M3", "G3", lambda s: s["writers"]["R"]["receipts"][5].update(partial_target=1))
-        self.assert_twin_fails("M3", "G3", lambda s: s["writers"]["R"]["receipts"][5].update(rollback_steps=[2, 1]))
-        # G4: reuse one press for two commits, and preview replaced after decision
-        def g4_reuse(s):
-            s["writers"]["R"]["receipts"][2]["input_seq"] = 1
-        self.assert_twin_fails("M2", "G4", g4_reuse)
-        self.assert_twin_fails("M1", "G4", lambda s: s["writers"]["R"]["previews"][0].update(replaced_by=99))
-        # G5: change only a redo target on refusal
-        def g5_redo(s):
-            s["writers"]["R"]["receipts"][2]["after"]["move_history"]["redo_target"] = 9
-        self.assert_twin_fails("M7", "G5", g5_redo)
-        # G6: preselect first candidate, and auto-named next target
-        self.assert_twin_fails("M3", "G6", lambda s: s["writers"]["V"]["selections"][0].update(preselected=True))
-        self.assert_twin_fails("M3", "G6", lambda s: s["writers"]["R"]["target_transitions"].append({"seq": 2, "session": "s-m3", "target": "piece-z", "input_seq": None, "origin": "program"}))
-        # G7: frame from another launch, and submission without presentation
-        def g7_other_launch(s):
-            s["writers"]["R"]["adoptions"][0]["launch"] = 2
-        self.assert_twin_fails("M1", "G7", g7_other_launch)
-        self.assert_twin_fails("M1", "G7", lambda s: s["writers"]["R"]["presented"].pop())
-        # G8: hidden tab (visible=False), and delivered only after finish
-        self.assert_twin_fails("M5", "G8", lambda s: s["writers"]["V"]["presentations"][1].update(visible=False))
-        self.assert_twin_fails("M9", "G8", lambda s: s["writers"]["O"]["finish"].update(delivery_seq=0))
-
-    # --- M1..M11 forged twins (all 53 task rows) ---
-
-    def test_m1_forged_twins(self):
-        self.assert_twin_fails("M1", "M1.1", lambda s: s["writers"]["C"]["preview_literals"]["1"].update(is_identity=True))
-        self.assert_twin_fails("M1", "M1.1", lambda s: s["writers"]["C"]["preview_literals"]["1"].update(turn_count=2))
-        self.assert_twin_fails("M1", "M1.1", lambda s: s["writers"]["V"]["presentations"][0]["preview"].update(omitted_collateral=1))
-
-        def m1_2_fresh_turn(s):
-            s["writers"]["J"]["actions"][2]["kind"] = "commit"
-            s["writers"]["J"]["actions"][2]["row"] = "operation.execute"
-            s["writers"]["J"]["actions"][2]["target"] = None
-            s["writers"]["R"]["receipts"][2]["row"] = "operation.execute"
-        self.assert_twin_fails("M1", "M1.2", m1_2_fresh_turn)
-
-        self.assert_twin_fails("M1", "M1.3", lambda s: s["writers"]["V"]["camera_transforms"][1].update(matrix=[1, 0, 0, 1]))
-        self.assert_twin_fails("M1", "M1.3", lambda s: s["writers"]["R"]["receipts"][3]["after"].update(layout_history=stack(1, 1, 1, None)))
-
-    def test_m2_forged_twins(self):
-        self.assert_twin_fails("M2", "M2.1", lambda s: s["writers"]["C"]["history_classification"]["new_layout_orders"].append(99))
-        self.assert_twin_fails("M2", "M2.2", lambda s: s["writers"]["V"]["presentations"][0]["views"][0].update(source_kind="live"))
-        self.assert_twin_fails("M2", "M2.3", lambda s: s["writers"]["J"]["actions"][3].update(target=1))
-        self.assert_twin_fails("M2", "M2.4", lambda s: s["writers"]["O"]["process_exits"][0].update(clean_exit=False))
-        self.assert_twin_fails("M2", "M2.4", lambda s: s["writers"]["R"]["launches"][1]["resume_snapshot"]["dirty_documents"].update(note="draft-2"))
-        self.assert_twin_fails("M2", "M2.5", lambda s: s["writers"]["R"]["receipts"][5]["after"]["layout_history"].update(redo_target=None))
-
-    def test_m3_forged_twins(self):
-        self.assert_twin_fails("M3", "M3.1", lambda s: s["writers"]["R"]["receipts"][3].update(choice_origin="program_auto"))
-        def m3_1_swapped(s):
-            s["writers"]["R"]["receipts"][1]["args"]["position"] = 102
-            s["writers"]["R"]["receipts"][2]["args"]["position"] = 101
-        self.assert_twin_fails("M3", "M3.1", m3_1_swapped)
-        self.assert_twin_fails("M3", "M3.2", lambda s: s["writers"]["C"]["phase_expansion"].update(prepare_is_setup_inverse=False))
-        self.assert_twin_fails("M3", "M3.2", lambda s: s["writers"]["V"]["presentations"][0]["preview"].update(omitted_collateral=1))
-        self.assert_twin_fails("M3", "M3.3", lambda s: s["writers"]["C"]["positions"].update(locked_labels_preserved=False))
-        self.assert_twin_fails("M3", "M3.3", lambda s: s["writers"]["J"]["actions"][1].update(orbits=[0]))
-        def m3_4_transient(s):
-            s["writers"]["R"]["target_transitions"].extend([
-                {"seq": 2, "session": "s-m3", "target": "piece-z", "input_seq": None, "origin": "program"},
-                {"seq": 3, "session": "s-m3", "target": None, "input_seq": None, "origin": "program"},
-            ])
-        self.assert_twin_fails("M3", "M3.4", m3_4_transient)
-        self.assert_twin_fails("M3", "M3.5", lambda s: s["writers"]["C"].update(head_digest="d_wrong_collateral"))
-
-    def test_m4_forged_twins(self):
-        self.assert_twin_fails("M4", "M4.1", lambda s: s["writers"]["C"]["recorded_word"].update(is_identity=True))
-        self.assert_twin_fails("M4", "M4.1", lambda s: s["writers"]["R"]["recordings"][2].update(turn="T1"))
-        def m4_2_save_moves(s):
-            s["writers"]["J"]["actions"][0]["post"] = "d_moved"
-            s["writers"]["R"]["receipts"][0]["after"]["digest"] = "d_moved"
-        self.assert_twin_fails("M4", "M4.2", m4_2_save_moves)
-        self.assert_twin_fails("M4", "M4.3", lambda s: s["writers"]["J"]["macros"][0].update(origin="imported"))
-        self.assert_twin_fails("M4", "M4.4", lambda s: s["writers"]["R"]["previews"][0].update(epoch=1))
-        self.assert_twin_fails("M4", "M4.5", lambda s: s["writers"]["R"]["receipts"][1].update(resolved_macro_revision="mac-other-9"))
-
-    def test_m5_forged_twins(self):
-        self.assert_twin_fails("M5", "M5.1", lambda s: s["writers"]["V"]["presentations"][0]["views"][1].update(located_piece=99))
-        self.assert_twin_fails("M5", "M5.2", lambda s: s["writers"]["C"]["piece_positions"]["Q"].update(after_turn=12, final=12))
-        self.assert_twin_fails("M5", "M5.3", lambda s: s["writers"]["V"]["presentations"][0]["filter_count"].update(members=[10, 20, 99]))
-        self.assert_twin_fails("M5", "M5.4", lambda s: s["writers"]["V"]["presentations"][1]["filter_count"].update(revision=1))
-        self.assert_twin_fails("M5", "M5.5", lambda s: s["writers"]["O"]["finish"]["claims"].update(q_in_layer=False))
-        self.assert_twin_fails("M5", "M5.5", lambda s: s["writers"]["O"]["finish"]["claims"].pop("q_position"))
-        self.assert_twin_fails("M5", "M5.6", lambda s: s["writers"]["I"]["events"][1].update(journal_order_delta=2))
-
-    def test_m6_forged_twins(self):
-        self.assert_twin_fails("M6", "M6.1", lambda s: s["writers"]["R"]["practice"].update(profile="research"))
-        self.assert_twin_fails("M6", "M6.2", lambda s: s["writers"]["C"]["reconstructed_source"].update(externally_loaded=True))
-        self.assert_twin_fails("M6", "M6.3", lambda s: s["writers"]["R"]["documents"][2].update(fresh_read=False))
-        self.assert_twin_fails("M6", "M6.3", lambda s: s["writers"]["R"]["documents"].append({"seq": 4, "doc_id": "tool.6cs", "event": "edit", "digest": "src-dig-edited", "fresh_read": False, "dirty": True}))
-        self.assert_twin_fails("M6", "M6.4", lambda s: s["writers"]["R"]["runs"][0].update(genuine_run=False))
-        self.assert_twin_fails("M6", "M6.5", lambda s: s["writers"]["C"]["proposal_expansion"].update(turn_count=3))
-        def m6_6_changed_undone(s):
-            a_o1 = action(3, "s-m6", 1, "commit", "twist.apply", "o0", "o_tmp")
-            a_o2 = action(4, "s-m6", 2, "undo", "session.undo", "o_tmp", "o0", target=1)
-            s["writers"]["J"]["actions"].extend([a_o1, a_o2])
-            s["writers"]["C"]["replay"]["s-m6"] = replay_of("o0", [a_o1, a_o2])
-        self.assert_twin_fails("M6", "M6.6", m6_6_changed_undone)
-
-    def test_m7_forged_twins(self):
-        self.assert_twin_fails("M7", "M7.1", lambda s: s["writers"]["C"]["exact_poses"].update(off_lattice_count=0))
-        self.assert_twin_fails("M7", "M7.2", lambda s: s["writers"]["V"]["presentations"][0].update(refusal_reason=None))
-        self.assert_twin_fails("M7", "M7.2", lambda s: s["writers"]["R"]["receipts"][2]["after"].update(locks=[]))
-        self.assert_twin_fails("M7", "M7.3", lambda s: s["writers"]["C"]["exact_poses"].update(on_lattice_at_exit=False))
-        self.assert_twin_fails("M7", "M7.3", lambda s: s["writers"]["C"]["exact_poses"].update(exit_labels_digest="l_relabeled"))
-
-    def test_m8_forged_twins(self):
-        self.assert_twin_fails("M8", "M8.1", lambda s: s["writers"]["V"]["presentations"][0]["repair_list"].update(after_input_seq=0))
-        self.assert_twin_fails("M8", "M8.2", lambda s: s["writers"]["V"]["presentations"][0]["repair_list"]["rows"].pop())
-        self.assert_twin_fails("M8", "M8.2", lambda s: s["writers"]["V"]["presentations"][0]["repair_list"]["rows"][0].update(highlighted=True))
-        self.assert_twin_fails("M8", "M8.3", lambda s: s["writers"]["R"]["receipts"][0].update(is_list_live=False))
-        self.assert_twin_fails("M8", "M8.4", lambda s: s["writers"]["V"]["presentations"][1].update(repair_delta=-1))
-        def m8_5_partial_undo(s):
-            s["writers"]["J"]["actions"][1]["post"] = "j_half"
-            s["writers"]["J"]["actions"][2]["pre"] = "j_half"
-            s["writers"]["R"]["receipts"][1]["after"]["digest"] = "j_half"
-            s["writers"]["R"]["receipts"][2]["before"]["digest"] = "j_half"
-            s["writers"]["C"]["replay"]["s-m8"] = replay_of("j0", s["writers"]["J"]["actions"], jumble=True)
-        self.assert_twin_fails("M8", "M8.5", m8_5_partial_undo)
-
-    def test_m9_forged_twins(self):
-        self.assert_twin_fails("M9", "M9.1", lambda s: s["writers"]["R"]["imports"][1].update(digest="dig-substituted"))
-        self.assert_twin_fails("M9", "M9.2", lambda s: s["writers"]["V"]["presentations"][0]["report"].update(run_id="res-cached-old"))
-        self.assert_twin_fails("M9", "M9.3", lambda s: s["writers"]["C"]["reproduction_check"].update(same_seed=False))
-        self.assert_twin_fails("M9", "M9.4", lambda s: s["writers"]["R"]["isolation"].update(research_grants=1))
-        self.assert_twin_fails("M9", "M9.5", lambda s: s["writers"]["O"]["finish"].update(delivery_seq=0))
-
-    def test_m10_forged_twins(self):
-        self.assert_twin_fails("M10", "M10.1", lambda s: s["writers"]["C"]["export_replay"].update(replayed_head="h_other"))
-        self.assert_twin_fails("M10", "M10.2", lambda s: s["writers"]["R"]["log_checks"][0].update(error_code="parse_error"))
-        self.assert_twin_fails("M10", "M10.3", lambda s: s["writers"]["J"]["actions"][1].update(import_digest="dig-swapped-file"))
-        self.assert_twin_fails("M10", "M10.3", lambda s: s["writers"]["R"]["checkpoints"][0].update(written_before_import=False))
-        self.assert_twin_fails("M10", "M10.4", lambda s: s["writers"]["R"]["preferences"]["after"].update(density=0))
-        self.assert_twin_fails("M10", "M10.4", lambda s: s["writers"]["R"]["dirty_documents"]["after"].clear())
-        self.assert_twin_fails("M10", "M10.5", lambda s: s["writers"]["J"]["actions"][1].update(epoch=2))
-        self.assert_twin_fails("M10", "M10.6", lambda s: s["writers"]["R"]["receipts"][2]["after"]["move_history"].update(redo_target=9))
-
-    def test_m11_forged_twins(self):
-        self.assert_twin_fails("M11", "M11.1", lambda s: s["writers"]["V"]["presentations"][0]["help"].update(control_id="ctrl.other_reset"))
-        self.assert_twin_fails("M11", "M11.2", lambda s: s["writers"]["V"]["presentations"][1].update(density_applied=1, density_selected=2))
-        self.assert_twin_fails("M11", "M11.3", lambda s: s["writers"]["V"]["presentations"][1]["views"][0].update(visible=False))
-        def m11_4_move_then_undo(s):
-            a_m = action(5, "s-m11", 5, "commit", "twist.apply", "h3", "h4")
-            a_u = action(6, "s-m11", 6, "undo", "session.undo", "h4", "h3", target=5)
-            s["writers"]["J"]["actions"].extend([a_m, a_u])
-            s["writers"]["C"]["replay"]["s-m11"] = replay_of("h0", s["writers"]["J"]["actions"])
-        self.assert_twin_fails("M11", "M11.4", m11_4_move_then_undo)
+class FindingTests(unittest.TestCase):
+    def test_no_broken_link_passes(self) -> None:
+        for name, unit, wrong, edits, verdict in FINDINGS:
+            with self.subTest(finding=name):
+                result = altered(unit, *edits, wrong=wrong)
+                self.assertEqual((result["verdict"], result["passed"]), (verdict, False),
+                                 result.get("refusal") or failing(result))
 
 
-class ReaderAttackTests(unittest.TestCase):
-    """Adversarial attacks on played.py's strict folder reader and undone-action semantics."""
+def leaves(value: Any, schema: Any, path: tuple[Any, ...] = ()) -> Any:
+    """Each member of a record, at every depth, with its schema and whether it may be null."""
+    if type(schema) is tuple and schema[0] == "null":
+        for found, inner, null in leaves(value, schema[1], path) if value is not None else ():
+            yield found, inner, null or found == path
+        if value is None:
+            yield path, schema[1], True
+        return
+    yield path, schema, False
+    if type(schema) is dict:
+        for name, inner in schema.items():
+            yield from leaves(value[name], inner, (*path, name))
+    elif type(schema) is list and value:
+        yield from leaves(value[-1], schema[0], (*path, -1))
+    elif type(schema) is tuple and value:
+        last = next(iter(value)) if schema[0] == "map" else -1
+        yield from leaves(value[last], schema[1], (*path, last))
 
-    def assert_refused(self, folder: Path, code: str) -> None:
-        res = played.score_unit(folder)
-        self.assertFalse(res["passed"])
-        self.assertEqual(res["verdict"], "refused", res)
-        self.assertEqual(res["refusal"]["code"], code, res["refusal"])
 
-    def test_unknown_fields_and_extra_files_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # Unknown field in manifest
-            f1 = write_bundle(Path(tmp) / "u1", build_m1())
-            m = json.loads((f1 / "manifest.json").read_text(encoding="utf-8"))
-            m["extra_key"] = 1
-            (f1 / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
-            self.assert_refused(f1, "unknown_field")
+def put(row: Any, path: tuple[Any, ...], value: Any) -> None:
+    for name in path[:-1]:
+        row = row[name]
+    row[path[-1]] = value
 
-            # Unknown field inside writer file (re-hashed cleanly!)
-            spec = build_m1()
-            spec["writers"]["I"]["events"][0]["injected"] = "bad"
-            self.assert_refused(write_bundle(Path(tmp) / "u2", spec), "unknown_field")
 
-            # Undeclared extra file in evidence folder
-            f3 = write_bundle(Path(tmp) / "u3", build_m1())
-            (f3 / "sneaky.json").write_text("{}", encoding="utf-8")
-            self.assert_refused(f3, "unknown_file")
+def fields(specs: dict[str, Spec]) -> dict[str, list[tuple[str, int, tuple[Any, ...], Any, bool]]]:
+    """Every field of every section, with the places where a valid play has it: unit, row, path, schema, nullable."""
+    found: dict[str, list[tuple[str, int, tuple[Any, ...], Any, bool]]] = {}
+    for unit, spec in specs.items():
+        for writer in played.WRITERS:
+            for section, schema in played.SECTIONS[writer].items():
+                if section not in spec["writers"][writer]:  # Only M5 and M9 end with a statement.
+                    continue
+                many = isinstance(schema, played.Rows)
+                extra = {"seq": "id"} if many else {}
+                shape = {**extra, **({"at": "count"} if writer in played.TIMED else {}), **(schema.row if many else schema)}
+                shape = {name: played.CLAIMS[unit] if inner == "claims" else inner for name, inner in shape.items()}
+                for n, row in enumerate(rows(spec, f"{writer}.{section}") if many else [rows(spec, f"{writer}.{section}")]):
+                    for path, inner, null in leaves(row, shape):
+                        if path:
+                            name = ".".join("[]" if type(part) is int else part for part in path)
+                            if name.startswith(("inputs.", "snapshot.documents.", "claims.")):
+                                name = name.rsplit(".", 1)[0] + ".*"
+                            found.setdefault(f"{writer}.{section}.{name}", []).append((unit, n, path, inner, null))
+    return found
 
-    def test_missing_file_and_wrong_digest_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f1 = write_bundle(Path(tmp) / "m1", build_m1())
-            (f1 / "journal.json").unlink()
-            self.assert_refused(f1, "missing_file")
 
-            f2 = write_bundle(Path(tmp) / "m2", build_m1())
-            (f2 / "journal.json").write_text((f2 / "journal.json").read_text(encoding="utf-8") + " ", encoding="utf-8")
-            self.assert_refused(f2, "digest_mismatch")
+def value_at(row: Any, path: tuple[Any, ...]) -> Any:
+    for name in path:
+        row = row[name]
+    return row
 
-    def test_events_left_out_repeated_and_reordered_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # Event left out (gap in I.events seq: 1, 2, 4)
-            s_gap = build_m1()
-            s_gap["writers"]["I"]["events"].pop(2)
-            self.assert_refused(write_bundle(Path(tmp) / "gap", s_gap), "sequence_gap")
 
-            # Event repeated (duplicate seq 2 in I.events)
-            s_rep = build_m1()
-            s_rep["writers"]["I"]["events"][2]["seq"] = 2
-            self.assert_refused(write_bundle(Path(tmp) / "rep", s_rep), "sequence_repeat")
+def record(spec: Spec, name: str, n: int) -> Any:
+    writer, section = name.split(".")[:2]
+    found = spec["writers"][writer][section]
+    return found[n] if isinstance(found, list) else found
 
-            # Events reordered (swapped seq 2 and 3 in I.events)
-            s_reord = build_m1()
-            s_reord["writers"]["I"]["events"][1], s_reord["writers"]["I"]["events"][2] = (
-                s_reord["writers"]["I"]["events"][2], s_reord["writers"]["I"]["events"][1]
-            )
-            self.assert_refused(write_bundle(Path(tmp) / "reord", s_reord), "sequence_reorder")
 
-            # Gap in journal orders (1, 3)
-            s_jgap = build_m1()
-            s_jgap["writers"]["J"]["actions"].pop(1)
-            s_jgap["writers"]["J"]["actions"][1]["seq"] = 2
-            self.assert_refused(write_bundle(Path(tmp) / "jgap", s_jgap), "sequence_gap")
+def others(value: Any, schema: Any, null: bool, timed: bool) -> list[Any]:
+    """Other valid values of a field."""
+    if timed:
+        return [value + 10**15, 0]
+    if type(schema) is frozenset:
+        return sorted(schema - {value})
+    found: list[Any] = []
+    if type(schema) is str and value is not None:
+        found = {"id": [1, 2], "count": [0, 1], "int": [0], "letter": [1], "flag": [value is False], "number": [7],
+                 "text": ["other"],
+                 "string": ["other"], "scalar": [1, "other"], "hex": [h("other")],
+                 "session": ["solve", "practice", "research"]}[schema]
+        found += [value + 1] if type(value) is int else []
+    elif type(schema) is str:
+        found = {"id": [1], "count": [1], "text": ["other"], "hex": [h("other")]}.get(schema, [])
+    elif type(value) is list and (value or schema[0] == "set"):
+        found = [value[:-1] if value else [999]]
+    return [other for other in [*found, *([None] if null else [])] if other != value or type(other) is not type(value)]
 
-    def test_foreign_unit_and_foreign_session_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # Evidence from another unit (M2 file placed inside M1 folder with matching hash)
-            f_unit = write_bundle(Path(tmp) / "unit", build_m1())
-            doc = json.loads((f_unit / "visible.json").read_text(encoding="utf-8"))
-            doc["unit"] = "M2"
-            raw = (json.dumps(doc) + "\n").encode("utf-8")
-            (f_unit / "visible.json").write_bytes(raw)
-            man = json.loads((f_unit / "manifest.json").read_text(encoding="utf-8"))
-            man["files"]["V"]["sha256"] = hashlib.sha256(raw).hexdigest()
-            (f_unit / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
-            self.assert_refused(f_unit, "foreign_evidence")
 
-            # Evidence from another session inside actions
-            s_sess = build_m1()
-            s_sess["writers"]["J"]["actions"][0]["session"] = "s-other-session"
-            self.assert_refused(write_bundle(Path(tmp) / "sess", s_sess), "foreign_evidence")
+# Read, and no other name costs a pass here: what a write cuts has a test of its own, and M11 needs two different views.
+SEEN_ELSEWHERE = {"J.actions.records.[]", "V.presentations.views.[].view"}
+OUT_OF_RANGE = 2**63
+BAD: dict[str, tuple[Any, ...]] = {
+    **dict.fromkeys(("id", "count", "int", "letter"), (True, 1.0, "1", OUT_OF_RANGE)), "flag": (1, 0.0, "true"),
+    "number": (True, "1", float("nan")), "text": (1, "", "\ud800"), "string": (1, "\ud800"), "scalar": (True, 1.0, "",
+                                                                                                        OUT_OF_RANGE),
+    "hex": (1, "ab", "G" * 64), "session": (1, "another", "")}
 
-    def test_contradicting_writers_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # J says post is d1, R says after.digest is d_other
-            s1 = build_m1()
-            s1["writers"]["R"]["receipts"][0]["after"]["digest"] = "d_other"
-            self.assert_refused(write_bundle(Path(tmp) / "c1", s1), "contradiction")
 
-            # R says command refused, but J has a durable action for that command
-            s2 = build_m1()
-            s2["writers"]["R"]["receipts"][0]["outcome"] = "refused"
-            s2["writers"]["R"]["receipts"][0]["journal_order"] = None
-            self.assert_refused(write_bundle(Path(tmp) / "c2", s2), "contradiction")
+class ReaderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.specs = {unit: honest(unit) for unit in PLAYS}
+        cls.size = {unit: len(json.dumps(spec)) for unit, spec in cls.specs.items()}
+        cls.fields = fields(cls.specs)
+        cls.folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.written = {}
+        for unit in PLAYS:
+            (cls.folder / unit).mkdir()
 
-            # R.frames and V.presentations disagree on engine_revision for same (launch, frame_id)
-            s3 = build_m1()
-            s3["writers"]["V"]["presentations"][0]["engine_revision"] = 99
-            self.assert_refused(write_bundle(Path(tmp) / "c3", s3), "contradiction")
+    def scored(self, unit: str, name: str, n: int, act: Callable[[Any], None]) -> dict[str, Any]:
+        spec = copy.deepcopy(self.specs[unit])
+        act(record(spec, name, n))
+        folder = self.folder / unit
+        return played.score_unit(folder, seal(folder, spec, self.written.setdefault(unit, {})))
 
-            # O.deliveries and V.presentations disagree on frame_id
-            s4 = build_m1()
-            s4["writers"]["O"]["deliveries"][0]["frame_id"] = 999
-            self.assert_refused(write_bundle(Path(tmp) / "c4", s4), "contradiction")
+    def test_a_malformed_member_is_refused_at_every_depth(self) -> None:
+        known = set()
+        for name, places in self.fields.items():
+            unit, n, path, schema, null = min(places, key=lambda place: self.size[place[0]])
+            bad = BAD[schema][:1 if schema in known else None] if type(schema) is str else (1, "another")
+            known.add(schema if type(schema) is str else "")
+            for value in (*bad, *(() if null else (None,)), [] if type(schema) is dict else {}):
+                if value == [] and (type(schema) is list or type(schema) is tuple and schema[0] == "set") \
+                        or value == {} and type(schema) is tuple and schema[0] == "map":
+                    continue
+                with self.subTest(field=name, value=repr(value)[:20]):
+                    result = self.scored(unit, name, n, lambda row: put(row, path, copy.deepcopy(value)))
+                    self.assertEqual((result["verdict"], result["passed"]), (REFUSED, False))
+            if type(path[-1]) is str and "*" not in name:
+                with self.subTest(field=name, value="left out"):
+                    def leave_out(row: Any) -> None:
+                        for part in path[:-1]:
+                            row = row[part]
+                        del row[path[-1]]
+                        self.assertNotIn(path[-1], row)
+                    self.assertEqual(self.scored(unit, name, n, leave_out)["verdict"], REFUSED)
 
-            # R.receipt cites input_seq whose launch disagrees with I.events
-            s5 = build_m2()
-            s5["writers"]["I"]["events"][5]["launch"] = 1
-            self.assert_refused(write_bundle(Path(tmp) / "c5", s5), "contradiction")
+    def test_every_member_is_read(self) -> None:
+        """The recorder's contract asks for nothing that no condition reads: some other value of each member costs the pass."""
+        for name, places in self.fields.items():
+            schema = places[0][3]
+            alone = schema == "session" and not any(self.specs[place[0]]["manifest"]["extra_sessions"] for place in places)
+            if type(schema) is dict or type(schema) is tuple and schema[0] == "map" or name in SEEN_ELSEWHERE or alone:
+                continue  # Its members have a turn of their own, or no unit with this record has a second session.
+            with self.subTest(field=name):
+                places = sorted(places, key=lambda place: (self.size[place[0]], -place[1]))
+                self.assertTrue(any(
+                    not self.scored(unit, name, n, lambda row: put(row, path, other))["passed"]
+                    for unit, n, path, inner, null in places
+                    for other in others(value_at(record(self.specs[unit], name, n), path), inner, null, path == ("at",))
+                    if inner != "session" or other in ("solve", *self.specs[unit]["manifest"]["extra_sessions"])))
 
-    def test_condition_met_only_by_undone_action_fails(self):
-        # M1.2: commit, undo, redo, THEN undo again -> head back at d0
-        s1 = build_m1()
-        a4 = action(4, "s-m1", 4, "undo", "session.undo", "d1", "d0", target=1)
-        s1["writers"]["J"]["actions"].append(a4)
-        s1["writers"]["R"]["receipts"].append(receipt(5, "s-m1", "session.undo", "committed", snap("d1", mv=stack(1, 1, 1, None)), snap("d0", mv=stack(0, 1, None, 1)), input_seq=4, journal_order=4))
-        s1["writers"]["C"]["replay"]["s-m1"] = replay_of("d0", s1["writers"]["J"]["actions"])
-        r1 = score_spec(s1)
-        self.assertFalse(r1["passed"])
-        self.assertEqual(row_status(r1, "M1.2")["status"], "fails")
+    def test_missing_evidence_is_never_a_pass(self) -> None:
+        """A section that the writer does not mention, one that lost rows, and a file that is not there."""
+        for unit, spec in self.specs.items():
+            for writer in played.WRITERS:
+                gone = copy.deepcopy(spec)
+                del gone["writers"][writer]
+                with self.subTest(unit=unit, writer=writer):
+                    self.assertEqual(score(gone)["verdict"], NOT_PROVABLE)
+        for section in ("J.actions", "R.receipts", "V.presentations", "I.events", "O.decisions", "C.replay"):
+            for count, verdict in ((1, NOT_PROVABLE), (-1, REFUSED)):
+                spec = copy.deepcopy(self.specs["M1"])
+                writer, name = section.split(".")
+                spec["counts"][writer] = {name: len(rows(spec, section)) + count}
+                with self.subTest(section=section, count=count):
+                    self.assertEqual(score(spec)["verdict"], verdict)
 
-        # M6.5: proposal committed in practice, then undone -> no surviving commit!
-        s6 = build_m6()
-        a_u = action(3, "s-m6-practice", 3, "undo", "session.undo", "o1", "o0", target=2)
-        s6["writers"]["J"]["actions"].append(a_u)
-        s6["writers"]["R"]["receipts"].append(receipt(3, "s-m6-practice", "session.undo", "committed", snap("o1", mv=stack(2, 2, 2, None)), snap("o0", mv=stack(1, 2, 1, 2)), input_seq=2, journal_order=3))
-        s6["writers"]["C"]["replay"]["s-m6-practice"] = replay_of("o0", s6["writers"]["J"]["actions"])
-        r6 = score_spec(s6)
-        self.assertFalse(r6["passed"])
-        self.assertEqual(row_status(r6, "M6.5")["status"], "fails")
+    def test_the_folder_is_the_one_that_the_driver_sealed(self) -> None:
+        """K2-01: a bundle that was built again, with all its digests, passed."""
+        def tamper(act: Callable[[Path], Any]) -> tuple[str, str | None]:
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                digest = seal(root, self.specs["M1"])
+                digest = act(root) or digest
+                result = played.score_unit(root, digest)
+                self.assertFalse(result["passed"])
+                return result["verdict"], result.get("refusal", {}).get("code")
 
-        # M11.2: density increased (1 -> 2), then undone back to 1 -> fails!
-        s11 = build_m11()
-        p3 = frame_pack("M11", "run1/M11/1", "s-m11", 3, 12, 3, "h3", density_applied=1, density_selected=1)
-        s11["writers"]["R"]["adoptions"].append(p3[0])
-        s11["writers"]["R"]["frames"].append(p3[1])
-        s11["writers"]["R"]["presented"].append(p3[2])
-        s11["writers"]["V"]["presentations"].append(p3[3])
-        s11["writers"]["O"]["deliveries"].append(p3[4])
-        r11 = score_spec(s11)
-        self.assertFalse(r11["passed"])
-        self.assertEqual(row_status(r11, "M11.2")["status"], "fails")
+        def replaced(name: str, old: bytes, new: bytes, sealed: bool = False) -> Callable[[Path], str | None]:
+            def act(root: Path) -> str | None:
+                raw = (root / name).read_bytes()
+                self.assertIn(old, raw)
+                (root / name).write_bytes(raw.replace(old, new, 1))
+                if sealed:
+                    manifest = (root / "manifest.json").read_bytes().replace(
+                        hashlib.sha256(raw).hexdigest().encode(), hashlib.sha256(raw.replace(old, new, 1)).hexdigest().encode())
+                    (root / "manifest.json").write_bytes(manifest)
+                    return hashlib.sha256(manifest).hexdigest()
+                return None
+            return act
+
+        self.assertEqual(tamper(lambda root: seal(root, self.specs["M7"]) and None), (REFUSED, "digest_mismatch"))
+        self.assertEqual(tamper(replaced("host.json", b"launch", b"lunch")), (REFUSED, "digest_mismatch"))
+        self.assertEqual(tamper(lambda root: (root / "extra.json").write_text("{}") and None), (REFUSED, "unknown_file"))
+        self.assertEqual(tamper(lambda root: (root / "host.json").unlink()), (NOT_PROVABLE, None))
+        for name, old, new, code in (
+                ("host.json", b'"launch": 1', b'"launch": 1, "launch": 1', "malformed_json"),
+                ("host.json", b'"launch": 1', b'"launch": 1, "more": 1', "unknown_field"),
+                ("screen.json", b'"camera": [1', b'"camera": [1e999', "bad_value"),
+                ("screen.json", b'"camera": [1', b'"camera": [NaN', "malformed_json"),
+                ("host.json", b'"attempt": "run1/1"', b'"attempt": "run1/2"', "foreign_evidence"),
+                ("host.json", b'"writer": "R"', b'"writer": "J"', "foreign_evidence"),
+                ("journal.json", b'"seq": 1', b'"seq": 2', "sequence"),
+                ("screen.json", b"{", b"[" * 100_000, "malformed_json")):
+            with self.subTest(new=new[:30]):
+                self.assertEqual(tamper(replaced(name, old, new, sealed=True)), (REFUSED, code))
+
+
+class FeelTests(unittest.TestCase):
+    """The part on how the program feels (k2-first-feel.md): each report has it, and it never changes a verdict."""
+
+    def test_it_completes_the_report_and_decides_nothing(self) -> None:
+        for wrong, complete in ((lambda form: None, True), (lambda form: form.pop("keep"), False),
+                                (lambda form: form["measures"].pop(), False), (lambda form: form["notes"].pop(), False),
+                                (lambda form: form["measures"][0].update(first=-1), False),
+                                (lambda form: form.update(suggestions=form["suggestions"] * 11), False)):
+            spec = honest("M1")
+            wrong(spec["writers"]["F"])
+            result = score(spec)
+            self.assertEqual((result["verdict"], result["complete"], result["first_feel"]["complete"]),
+                             (PASSED, complete, complete))
+            self.assertEqual("report" in result["first_feel"], complete)
+        spec = honest("M1")
+        del spec["writers"]["F"]
+        result = score(spec)
+        self.assertEqual((result["passed"], result["complete"]), (True, False))
+        self.assertEqual(result["first_feel"]["missing"], "no report on the feel was handed in")
+        self.assertEqual(result["first_feel"]["measured_by_the_judge"]["refused"], 1)
+
+    def test_the_command_says_what_came_out(self) -> None:
+        for wrong, feels, code in (("", True, 0), ("no redo", True, 1), ("", False, 3)):
+            spec = play_m1(wrong).spec()
+            if not feels:
+                del spec["writers"]["F"]
+            with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as out:
+                digest = seal(Path(folder), spec)
+                self.assertEqual(played.main([folder, "--manifest-sha256", digest]), code)
+            self.assertEqual(json.loads(out.getvalue())["passed"], not wrong)
+
+
+class FileTests(unittest.TestCase):
+    def test_the_files_are_plain_text_without_private_paths(self) -> None:
+        for path in (FOLDER / "played.py", FOLDER / "played_tasks.py", Path(__file__)):
+            raw = path.read_bytes()
+            self.assertTrue(raw.isascii() and b"\r" not in raw, path.name)
+            self.assertIsNone(re.search(rb"[A-Za-z]:\\\\|/hom[e]/|/User[s]/|/[a-z]/m600", raw), path.name)
 
 
 if __name__ == "__main__":

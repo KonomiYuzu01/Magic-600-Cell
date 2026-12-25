@@ -1,56 +1,47 @@
 """Regression tests for the share judge and a direct check of the model's turns."""
 
-from array import array
 from collections import defaultdict
+from fractions import Fraction
 import gzip
 import json
 from pathlib import Path
-from struct import unpack_from
 import sys
 import unittest
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "renderer" / "shell" / "k2_reference"))
-from share import FORKED, HAND, MODEL, SCRIPT, at_most, digest, share  # noqa: E402
+from share import FORKED, HAND, IDENTITY, MODEL, SCRIPT, digest, piece_orbits, share, table  # noqa: E402
 
 JOURNAL = "a" * 64
 EFFECT = "b" * 64
+RECIPE = "c" * 64
 ROUND11 = ROOT / "research/jumbling/restoration/09-general-method"
+PIECES = defaultdict(list)
+for number, orbit in enumerate(piece_orbits()):
+    PIECES[orbit].append(number)
 
 
 def dump(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def step(turns=10, factors=(), home=()):
-    return dict(turns=turns, effect_sha256=EFFECT, factors=list(factors), home=list(home))
+def step(turns=10, factors=(), home=(), effect=EFFECT):
+    return dict(turns=turns, effect_sha256=effect, factors=list(factors), home=list(home))
 
 
-def commit(origin, *steps, undone=False, discarded=False):
-    return dict(origin=origin, undone=undone, discarded=discarded, steps=list(steps))
+def commit(origin, *steps, undone=False, discarded=False, recipe=RECIPE):
+    return dict(origin=origin, undone=undone, discarded=discarded, recipe_sha256=recipe, steps=list(steps))
 
 
 def replay(*commits, solved=True):
-    return dict(version=1, model=MODEL, journal_sha256=JOURNAL, solved=solved,
+    return dict(version=2, model=MODEL, journal_sha256=JOURNAL, solved=solved,
                 commits=[dict(row, n=n) for n, row in enumerate(commits, 1)])
 
 
 def score(*commits, solved=True):
     raw = dump(replay(*commits, solved=solved))
     return share(raw, replay_sha256=digest(raw))
-
-
-def table(archive, name, kind, size):
-    raw = archive.read(name + ".npy")
-    assert raw[:8] == b"\x93NUMPY\x01\x00"
-    end = 10 + unpack_from("<H", raw, 8)[0]
-    assert f"'<i{size}'".encode() in raw[10:end]
-    values = array(kind)
-    values.frombytes(raw[end:])
-    if sys.byteorder != "little":
-        values.byteswap()
-    return values
 
 
 class ModelTests(unittest.TestCase):
@@ -105,7 +96,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(touched, 42_000)
         self.assertCountEqual(small, [(t, o, 3) for t in range(2, 1201, 2) for o in (0, 34)])
         self.assertEqual(self.effect([2])[0], {1: 117, 117: 5, 5: 1})
-        self.assertEqual(at_most(178), 178)
+        self.assertEqual(piece_orbits(), self.orbit)
 
     def test_j26_ten_turn_factor(self):
         self.assertEqual(len(self.word), 24)
@@ -124,24 +115,24 @@ class ModelTests(unittest.TestCase):
 
 class ShareTests(unittest.TestCase):
     def test_j32_joining_hand_factors_cannot_hide_them(self):
-        scripted = commit(SCRIPT, *(step(50, [(33, "cycle")], [(p, 33, False)]) for p in range(19)))
+        scripted = commit(SCRIPT, *(step(50, [(33, "cycle")], [(p, 33, False)]) for p in PIECES[33][:19]))
         for hand in (commit(HAND, step(56), step(104), step(106)),
-                     commit("unknown", step(266, [(33, "cycle")], [(42, 33, False)]))):
+                     commit("unknown", step(266, [(33, "cycle")], [(PIECES[33][42], 33, False)]))):
             result = score(hand, scripted)
             self.assertEqual((result["hand"], result["credited"], result["verdict"]), (266, 19, "not provable"))
 
     def test_j33_removable_prepared_factor_still_earns_its_homecoming(self):
         p = commit(SCRIPT, step(56, [(33, "cycle")]))
-        h = commit(HAND, *(step(56, [(33, "cycle")], [(i, 33, False)]) for i in range(3)))
-        q = commit(SCRIPT, step(56, [(33, "cycle")], [(i, 33, False) for i in range(3, 6)]))
+        h = commit(HAND, *(step(56, [(33, "cycle")], [(i, 33, False)]) for i in PIECES[33][:3]))
+        q = commit(SCRIPT, step(56, [(33, "cycle")], [(i, 33, False) for i in PIECES[33][3:6]]))
         self.assertEqual(score(h)["credited"], 0)
         self.assertEqual(score(p, h, q)["credited"], 1)
         self.assertEqual(score(p, h, q)["verdict"], "not provable")
 
     def test_share_boundary_branches_and_multiple_factor_orbits(self):
-        factors = [(p % 35, ("cycle", "frame_pair", "frame_triple", "buffer_end")[p % 4]) for p in range(19)]
-        batch = commit(FORKED, step(1, [(0, "cycle"), (34, "cycle")], [(0, 0, True), (100, 34, False)]),
-                       *(step(8, [factors[p]], [(p, factors[p][0], False)]) for p in range(1, 19)))
+        factors = [(p, ("cycle", "frame_pair", "frame_triple", "buffer_end")[p % 4]) for p in range(19)]
+        batch = commit(FORKED, step(1, [(0, "cycle"), (34, "cycle")], [(PIECES[0][0], 0, True), (PIECES[34][0], 34, False)]),
+                       *(step(8, [factors[p]], [(PIECES[p][0], p, False)]) for p in range(1, 19)))
         hand = commit(HAND, step(1), undone=True, discarded=True)
         result = score(hand, batch)
         self.assertEqual((result["credited_by_origin"], result["verdict"]), ({FORKED: 19}, "holds"))
@@ -152,15 +143,37 @@ class ShareTests(unittest.TestCase):
         self.assertTrue(score(*[hand] * 900)["commit_limit_holds"])
         self.assertFalse(score(*[hand] * 901)["commit_limit_holds"])
 
+    def test_the_share_is_cut_down_and_never_rounded_up_to_the_threshold(self):
+        def with_credits(count):
+            steps = [step(8, [(33, "cycle")], [(p, 33, False)]) for p in PIECES[33][:count]]
+            return score(commit(HAND, step(51)), *(commit(SCRIPT, *steps[i:i + 256]) for i in range(0, count, 256)))
+        below, at = with_credits(19 * 51 - 1), with_credits(19 * 51)
+        self.assertEqual(f"{float(Fraction(968, 1019) * 100):.2f}", "95.00")  # What rounding would show.
+        self.assertEqual((below["credited"], below["percent_cut_down"], below["verdict"]), (968, "94.99", "not provable"))
+        self.assertEqual((at["credited"], at["percent_cut_down"], at["verdict"]), (969, "95.00", "holds"))
+
+    def test_k2_03_the_model_and_the_effect_decide_what_earns_a_credit(self):
+        home = PIECES[0][0]
+        self.assertEqual(score(commit(SCRIPT, step(8, [(0, "cycle")], [(home, 0, False)])))["credited"], 1)
+        self.assertEqual(score(commit(SCRIPT, step(8, effect=IDENTITY)))["credited"], 0)
+        for message, *forged in (("another orbit", [(33, "cycle")], [(home, 33, False)]),
+                                 ("moves nothing", [(0, "cycle")], [(home, 0, False)], IDENTITY),
+                                 ("moves nothing", [(0, "cycle")], [], IDENTITY),
+                                 ("moves nothing", [], [(home, 0, False)], IDENTITY)):
+            with self.subTest(forged=forged), self.assertRaisesRegex(ValueError, message):
+                score(commit(SCRIPT, step(8, *forged)))
+
     def test_record_is_closed_numbered_and_digest_bound(self):
-        home = step(8, [(0, "cycle")], [(0, 0, False)])
+        home = step(8, [(0, "cycle")], [(PIECES[0][0], 0, False)])
         valid = replay(commit(SCRIPT, home))
         bad = [dict(valid, commits=[dict(valid["commits"][0], n=2)]),
                dict(valid, commits=[dict(valid["commits"][0], extra=True)]),
                dict(valid, model=EFFECT), dict(valid, solved=1),
                replay(commit(SCRIPT, home, home)), replay(commit(HAND, *[step(1)] * 257)),
                replay(commit(HAND, step(1, [(0, "unknown")]))),
-               replay(commit(HAND, dict(step(1), effect_sha256="")))]
+               replay(commit(HAND, dict(step(1), effect_sha256=""))),
+               replay(commit(HAND, step(1), recipe="")), dict(valid, version=1),
+               replay(commit([SCRIPT], step(1))), replay(commit(HAND, step(True))), replay(commit(HAND, step(1.0)))]
         for record in bad:
             raw = dump(record)
             with self.assertRaises(ValueError):

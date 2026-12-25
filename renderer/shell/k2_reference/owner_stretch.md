@@ -34,25 +34,37 @@ Keep private text, key identities, names and paths out of the files and report.
   measured `seconds`. The name in `kind` is a charge-table key. An `edit` unit is
   one inserted or removed Unicode code point. Measure edits in natural bursts.
   Every other row represents one episode and has one unit.
-- The host file has `version: 1`, `journal_sha256` and `events`. Each event has
-  `n` and `kind`. The shell writes `key`, `button`, `drag` and `scroll` events
-  from input dispatch, including repeated key presses. The document service writes
-  `edit` with `inserted` and `removed` character counts for each accepted edit,
-  including paste, replacement and edit undo. Equal-length replacements and reverted
-  edits still cost their full insertions and removals. The host writes `preview` with
-  a unique `id` for each built preview, including replacements.
+- The host file has `version: 2`, `journal_sha256`, `written` and `events`. Each
+  event has `n` and `kind`. `written` gives, for every kind, how many events the
+  host wrote: a lost event is then seen, and the time is **not provable**. The
+  shell writes `key`, `button`, `drag` and `scroll` events from input dispatch,
+  including repeated key presses. The document service writes `edit` with
+  `inserted` and `removed` character counts for each accepted edit, including
+  paste, replacement and edit undo. Equal-length replacements and reverted edits
+  still cost their full insertions and removals.
+- The host writes `preview` for each built preview, including replacements, with a
+  unique `id`, `script` (the job ID of the script that prepared it, or null) and
+  `recipe_sha256` over the exact prepared recipe.
 - `job_start` and `job_end` each add an `id` and a timestamp `ns` from the same
   monotonic run clock. Start at host admission and end on any terminal outcome,
   including failure or cancellation. Use run-unique positive integer job IDs.
-  A `script_start` between those events uses the same job `id` and a
-  `source_sha256` over the exact script text bytes. Use a job ID per script
-  invocation. The judge prices one `script_check` per such start and one
-  `script_design` per distinct digest. Each job's entire duration counts, even
-  if it overlaps another job or a thinking charge.
-- The replay file has `version: 1`, the retained `model` ID, `journal_sha256`,
+  A `script_start` between those events uses the same job `id`, the number `n` of
+  the input event that started it as `input`, and a `source_sha256` over the exact
+  script text bytes. Use a job ID per script invocation. The judge prices one
+  `script_check` per such start and one `script_design` per distinct digest. Each
+  job's entire duration counts, even if it overlaps another job or a thinking
+  charge.
+- The host writes `commit` for each durable move commit, in the journal's order:
+  its number `commit` from 1, the number of its `input` event and the `id` of the
+  `preview` it applied, or null for a direct twist. One input starts one script or
+  makes one commit. An input or a preview that a commit needs and that is null or
+  not there makes the time **not provable**; one that names something else is
+  refused.
+- The replay file has `version: 2`, the retained `model` ID, `journal_sha256`,
   the exact `solved` boolean and `commits`. Each durable move commit has `n`,
   `origin` (one of `script`, `forked`, `hand`, `unknown`), booleans `undone` and
-  `discarded`, and its ordered `steps`. Include given-up branches and partial
+  `discarded`, `recipe_sha256` over the exact committed recipe, which has to be
+  that of its preview, and its ordered `steps`. Include given-up branches and partial
   undo commits. Mark a commit undone if any of it was taken back during play, even
   if later redone. Undo and redo actions affect the replay and fate flags. The judge derives
   `decision` from all commits, `diagnosis` from the union of undone and discarded
@@ -63,14 +75,30 @@ Keep private text, key identities, names and paths out of the files and report.
   orbit once as `[orbit, kind]`. The kinds are `cycle`, `frame_pair`, `frame_triple`
   and `buffer_end`. List permanent homecomings as `[piece, orbit, home_before]`
   with model IDs and a boolean for whether the piece was home at any earlier step
-  boundary, including the start. Compute these against the whole chronology,
-  including non-commit undo and redo transitions. Use empty lists where appropriate.
+  boundary, including the start. The orbit has to be the piece's own in the retained
+  model, which the judge reads itself. A step that moves nothing has neither a factor
+  nor a homecoming. Compute these against the whole chronology, including non-commit
+  undo and redo transitions. Use empty lists where appropriate.
   Mark an origin unknown unless the replay has independent evidence for the entire
   recipe's origin.
 
 Run the judge with three positional files, host, replay and stretch, then supply
 `--host-sha256`, `--replay-sha256`, `--approved-sha256` and `--output`. The default
-table is beside the module. Use `--charges` for the approved copy. The report gives
-exact hours, labelled "played by an agent, timed by a model of a person", and the
-independent share and commit results. A scored ES pass also needs the full replay,
-provenance and product evidence required by the expert-unit rules.
+table is beside the module. Use `--charges` for the approved copy. No charge has a
+default: one that is unset and needed makes the time **not provable**.
+`--range decision=60:300` also shows the hours with both ends of that range, for a
+thinking class only and once for each; no verdict reads it.
+
+The report is labelled "played by an agent, timed by a model of a person". It gives
+the three thresholds of the standard expert unit with their exact numbers: at least
+95 percent of the factors prepared by the solver's own scripts, at most 900 commits
+and at most 100 hours. Shown numbers are cut towards failing: a share is rounded down
+and hours are rounded up. Every unit owes its part on how the
+program feels to somebody who has just opened it
+([first feel](../../../docs/progress/1.0/k2-first-feel.md)): `--feel` takes it, one
+object with `version: 1`, `journal_sha256` and the form's members. It completes the
+report and changes no verdict. The command ends with 0 when all three thresholds hold
+and that part is whole, with 3 when only that part is missing, with 1 when a threshold
+does not hold, and with 2 when the evidence is refused. A scored ES pass also
+needs the full replay, provenance and product evidence required by the expert-unit
+rules.

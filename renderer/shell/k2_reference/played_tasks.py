@@ -1,1175 +1,1106 @@
-"""Executable condition table for K2 played short tasks (K2-J03, K2-J04).
+"""The conditions of K2's played short tasks: 8 common ones (G1 to G8), 53 of M1 to M11, and 6 observations.
 
-One row for each of the 8 common conditions (G1..G8) and 53 short-task mandatory conditions
-(M1.1..M11.4), plus 7 separate non-scoring observations. Sentences are loaded from tasks.json;
-each row names its required K2-J03 writers (J, R, V, I, O, C) and accepts any genuine UI path
-that satisfies the condition. Missing writers or fields yield "not provable", never a guess.
-Standard library only.
+The sentences come from tasks.json. Each condition reads the chain of played.py and the tables beside it, follows one thing from
+its start to its end, and answers a reason with its place when it holds. It raises `Failed` when the evidence shows that it does
+not hold, and `Unproven` when evidence is absent. Observations decide nothing. Standard library only.
 """
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
+import struct
 from typing import Any, Callable
 
-from played import Evidence, MANIFEST_EXPECTED_KEYS, STATUS_FAILS, STATUS_HOLDS, STATUS_NOT_PROVABLE, TASKS_PATH
-
-Verdict = tuple[str, str, str]
-Predicate = Callable[[Evidence], Verdict]
-
-COMMIT_ROWS = frozenset({
-    "twist.apply", "operation.execute", "jumble.twist.menu", "jumble.word.commit",
-    "jumble.on", "jumble.off", "file.log.import", "session.undo.partial",
-})
-MOVE_COMMIT_ROWS = frozenset({"twist.apply", "operation.execute", "jumble.twist.menu", "jumble.word.commit"})
-PREVIEW_REQUIRED_UNITS = frozenset({"M1", "M3", "M4", "M6"})
-ALTERED_DIGEST_CODES = frozenset({"altered_state_digest", "KN5:consistency.state_hash_mismatch", "LOG:state_digest_mismatch"})
-
-
-@dataclasses.dataclass(frozen=True)
-class ConditionRow:
-    id: str
-    unit: str
-    sentence: str
-    writers: tuple[str, ...]
-    check: Predicate
-
-    def writers_for(self, unit: str) -> tuple[str, ...]:
-        return () if self.id == "G8" and unit not in ("M5", "M9") else self.writers
-
-
-@dataclasses.dataclass(frozen=True)
-class ObservationRow:
-    id: str
-    unit: str
-    sentence: str
-    writers: tuple[str, ...]
-    observe: Callable[[Evidence], dict[str, Any]]
-
-
-def _holds(reason: str, place: str) -> Verdict:
-    return STATUS_HOLDS, reason, place
-
-
-def _fails(reason: str, place: str) -> Verdict:
-    return STATUS_FAILS, reason, place
-
-
-def _np(reason: str, place: str) -> Verdict:
-    return STATUS_NOT_PROVABLE, reason, place
-
-
-def _load_sentences() -> tuple[dict[str, str], dict[str, list[str]], dict[str, list[str]]]:
-    raw = json.loads(TASKS_PATH.read_text(encoding="utf-8"))
-    return (
-        {row["id"]: row["text"] for row in raw["common"]},
-        {t["id"]: list(t["passed"]) for t in raw["tasks"]},
-        {t["id"]: list(t.get("observed", [])) for t in raw["tasks"]},
-    )
-
-
-_COMMON_TEXT, _PASSED_TEXT, _OBSERVED_TEXT = _load_sentences()
-
-
-def _need(ev: Evidence, *specs: tuple[str, str]) -> Verdict | None:
-    for w, key in specs:
-        if w == "fixture":
-            if key not in ev.fixture:
-                return _np(f"fixture.{key} missing", "manifest.json:fixture")
-        elif (doc := ev.get(w)) is None or doc.get(key) is None:
-            return _np(f"{w}.{key} missing", ev.place(w, key))
-    return None
-
-
-def _snapshot_diffs(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
-    return [k for k in ("digest", "locks", "move_history", "layout_history") if before.get(k) != after.get(k)]
-
-
-def _session_actions(ev: Evidence, session: str | None = None) -> list[dict[str, Any]]:
-    sid = ev.session if session is None else session
-    return [a for a in (ev.get("J") or {}).get("actions", []) if a["session"] == sid]
-
-
-def _prepared_orders(ev: Evidence, session: str | None = None) -> set[int]:
-    sid = ev.session if session is None else session
-    prep = (ev.get("C") or {}).get("prepared", {})
-    if sid in prep:
-        return set(prep[sid])
-    return set(ev.fixture.get("prepared_orders" if sid == ev.session else "practice_prepared_orders", []))
-
-
-def _new_actions(ev: Evidence, session: str | None = None) -> list[dict[str, Any]]:
-    prep = _prepared_orders(ev, session)
-    return [a for a in _session_actions(ev, session) if a["order"] not in prep]
-
-
-def _surviving_orders(actions: list[dict[str, Any]], history: str = "move") -> list[int]:
-    stack: list[int] = []
-    redo: list[int] = []
-    for act in actions:
-        if act["history"] != history:
-            continue
-        if act["kind"] == "undo":
-            if stack and act["target"] == stack[-1]:
-                redo.append(stack.pop())
-        elif act["kind"] == "redo":
-            if redo and act["target"] == redo[-1]:
-                stack.append(redo.pop())
-        else:
-            stack.append(act["order"])
-            redo.clear()
-    return stack
-
-
-def _refusal_unchanged(ev: Evidence, rec: dict[str, Any]) -> Verdict:
-    place = ev.place("R", f"receipts[{rec['seq']}]")
-    if diffs := _snapshot_diffs(rec["before"], rec["after"]):
-        return _fails(f"refused/cancelled action changed {', '.join(diffs)}", place)
-    checks = (ev.get("C") or {}).get("refusal_checks")
-    if checks is None:
-        return _np("missing C.refusal_checks", ev.place("C", "refusal_checks"))
-    chk = next((x for x in checks if x["receipt_seq"] == rec["seq"]), None)
-    if chk is None:
-        return _np(f"C.refusal_checks missing receipt {rec['seq']}", ev.place("C", "refusal_checks"))
-    if not chk["unchanged"]:
-        return _fails(f"C.refusal_checks reports change on receipt {rec['seq']}", ev.place("C", "refusal_checks"))
-    return _holds("refused/cancelled action left state, locks and both histories unchanged", place)
-
-
-# --- Common conditions G1..G8 (K2-J03) ---
-
-
-def check_g1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "launches"), ("O", "preflight")):
-        return err
-    launches = ev.data["R"]["launches"]
-    if not launches:
-        return _np("R.launches is empty", ev.place("R", "launches"))
-    blocks = [("O.preflight", ev.data["O"]["preflight"], ev.place("O", "preflight"))] + [
-        (f"R.launches[{x['seq']}]", x, ev.place("R", f"launches[{x['seq']}]")) for x in launches
-    ]
-    for label, blk, plc in blocks:
-        if blk["sample_mode"]:
-            return _fails(f"{label} has sample_mode enabled", plc)
-        for k in sorted(MANIFEST_EXPECTED_KEYS - {"sample_mode"}):
-            if blk[k] != ev.expected[k]:
-                return _fails(f"{label}.{k} is {blk[k]!r}, expected {ev.expected[k]!r}", plc)
-    return _holds("launches and preflight match manifest with sample mode off", ev.place("R", "launches"))
-
-
-def check_g2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "sessions"), ("J", "actions"), ("C", "replay")):
-        return err
-    replay = ev.data["C"]["replay"]
-    for sess in ev.data["J"]["sessions"]:
-        sid = sess["session"]
-        if (rep := replay.get(sid)) is None:
-            return _np(f"C.replay missing session {sid!r}", ev.place("C", "replay"))
-        if sess["start_digest"] != rep["genesis_digest"]:
-            return _fails(f"genesis digest mismatch for {sid}", ev.place("J", f"sessions({sid})"))
-        if sid == ev.session and "start_digest" in ev.fixture and sess["start_digest"] != ev.fixture["start_digest"]:
-            return _fails("primary session genesis != fixture.start_digest", ev.place("J", f"sessions({sid})"))
-        s_acts = _session_actions(ev, sid)
-        if len(s_acts) != len(rep["actions"]):
-            return _fails(f"replay action count mismatch for {sid}", ev.place("C", f"replay.{sid}.actions"))
-        for act, exp in zip(s_acts, rep["actions"]):
-            dom = "jumble_poses" if act["kind"] in ("crossing", "jumble_move", "jumble_word") else "labels_259800"
-            if act["order"] != exp["order"] or (exp["domain"] != dom and act["kind"] not in ("undo", "redo", "exit")):
-                return _fails(f"order/domain mismatch at {sid}:{act['order']}", ev.place("C", f"replay.{sid}.actions"))
-            if act["pre"] != exp["expected_pre"] or act["post"] != exp["expected_post"]:
-                return _fails(f"digest mismatch at {sid}:{act['order']}", ev.place("J", f"actions({sid}:{act['order']})"))
-        if (s_acts[-1]["post"] if s_acts else sess["start_digest"]) != rep["head_digest"]:
-            return _fails(f"head digest mismatch for {sid}", ev.place("C", f"replay.{sid}.head_digest"))
-    return _holds("independent replay matches every genesis, intermediate and final digest", ev.place("C", "replay"))
-
-
-def check_g3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("R", "receipts"), ("C", "prepared")):
-        return err
-    prep_map = {sid: set(orders) for sid, orders in ev.data["C"]["prepared"].items()}
-    if ev.session not in prep_map:
-        return _np("C.prepared missing primary session", ev.place("C", "prepared"))
-    for act in ev.data["J"]["actions"]:
-        if act["kind"] in ("undo", "partial_undo") and act["target"] in prep_map.get(act["session"], set()):
-            return _fails(f"journal {act['kind']} targets prepared order {act['target']}", ev.place("J", f"actions({act['session']}:{act['order']})"))
-    for rec in ev.data["R"]["receipts"]:
-        prep = prep_map.get(rec["session"], set())
-        if rec.get("partial_target") in prep:
-            return _fails(f"partial undo in receipt {rec['seq']} enters prepared order {rec['partial_target']}", ev.place("R", f"receipts[{rec['seq']}]"))
-        if any(step in prep for step in rec.get("rollback_steps", [])):
-            return _fails(f"rollback step in receipt {rec['seq']} targets a prepared order", ev.place("R", f"receipts[{rec['seq']}]"))
-    return _holds("no undo, partial undo or rollback targeted a prepared action", ev.place("J", "actions"))
-
-
-def check_g4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("R", "receipts"), ("V", "presentations"), ("O", "deliveries"), ("O", "decisions")):
-        return err
-    i_seqs = {e["seq"] for e in ev.data["I"]["events"]}
-    previews = {p["preview_id"]: p for p in ev.data["R"].get("previews", [])}
-    v_seq = {p["seq"]: p for p in ev.data["V"]["presentations"]}
-    dlv_by_p: dict[int, list[dict[str, Any]]] = {}
-    for d in ev.data["O"]["deliveries"]:
-        dlv_by_p.setdefault(d["presentation_seq"], []).append(d)
-    dec_by_in = {iseq: dec for dec in ev.data["O"]["decisions"] for iseq in dec["input_seqs"]}
-
-    used: dict[int, int] = {}
-    for rec in ev.data["R"]["receipts"]:
-        if rec["outcome"] != "committed":
-            continue
-        is_commit = rec["row"] in COMMIT_ROWS or (
-            rec["before"]["digest"] != rec["after"]["digest"]
-            and rec["row"] not in ("session.undo", "session.redo", "layout.undo", "layout.redo", "session.rollback")
-        )
-        if not is_commit:
-            continue
-        iseq, plc = rec["input_seq"], ev.place("R", f"receipts[{rec['seq']}]")
-        if iseq is None or iseq not in i_seqs:
-            return _fails(f"commit receipt {rec['seq']} lacks a routed user event", plc)
-        if iseq in used:
-            return _fails(f"user event {iseq} reused for commits {used[iseq]} and {rec['seq']}", plc)
-        used[iseq] = rec["seq"]
-        if ev.unit in PREVIEW_REQUIRED_UNITS and rec["row"] in MOVE_COMMIT_ROWS:
-            if "previews" not in ev.data["R"]:
-                return _np("R.previews missing", ev.place("R", "previews"))
-            prev = previews.get(rec["preview_id"])
-            if prev is None:
-                return _fails(f"commit receipt {rec['seq']} lacks bound preview", plc)
-            if prev.get("replaced_by") is not None:
-                return _fails(f"preview {prev['preview_id']} was replaced", ev.place("R", f"previews[{prev['seq']}]"))
-            dec = dec_by_in.get(iseq)
-            if dec is None:
-                return _fails(f"commit input {iseq} lacks a driver decision", ev.place("O", "decisions"))
-            ok = any(
-                (pi := p.get("preview")) and pi.get("preview_id") == prev["preview_id"] and pi.get("generation") == prev["generation"]
-                and p["confirmed"] and p["visible"] and not p["clipped"] and not p["occluded"]
-                and any(d["seq"] <= dec["after_delivery_seq"] for d in dlv_by_p.get(p["seq"], []))
-                for p in v_seq.values()
-            )
-            if not ok:
-                return _fails(f"preview {prev['preview_id']} was not visibly delivered before decision", ev.place("V", "presentations"))
-    return _holds("every new commit has its own user event and required delivered preview", ev.place("R", "receipts"))
-
-
-def check_g5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "receipts")):
-        return err
-    refused = [x for x in ev.data["R"]["receipts"] if x["outcome"] == "refused"]
-    for rec in refused:
-        st, rsn, plc = _refusal_unchanged(ev, rec)
-        if st != STATUS_HOLDS:
-            return st, rsn, plc
-    return _holds(f"all {len(refused)} refused action(s) left state, locks and both histories unchanged", ev.place("R", "receipts"))
-
-
-def check_g6(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("R", "receipts"), ("V", "selections")):
-        return err
-    i_seqs = {e["seq"] for e in ev.data["I"]["events"]}
-    for rec in ev.data["R"]["receipts"]:
-        if (orig := rec.get("choice_origin")) is not None and (orig != "solver" or rec["input_seq"] not in i_seqs):
-            return _fails(f"receipt {rec['seq']} used program choice origin {orig!r}", ev.place("R", f"receipts[{rec['seq']}]"))
-    for tr in ev.data["R"].get("target_transitions", []):
-        if tr["origin"] != "solver" or (tr["target"] is not None and tr["input_seq"] not in i_seqs):
-            return _fails(f"unsolicited target {tr['target']!r} by {tr['origin']!r}", ev.place("R", f"target_transitions[{tr['seq']}]"))
-    for sel in ev.data["V"]["selections"]:
-        if sel["preselected"] or (sel["value"] is not None and sel["input_seq"] not in i_seqs):
-            return _fails(f"unsolicited UI selection {sel['kind']}={sel['value']!r}", ev.place("V", f"selections[{sel['seq']}]"))
-    return _holds("no target, cap, macro or move was named or picked by the program", ev.place("V", "selections"))
-
-
-def check_g7(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "adoptions"), ("R", "frames"), ("R", "presented"), ("V", "presentations")):
-        return err
-    adoptions = ev.data["R"]["adoptions"]
-    if not adoptions:
-        return _np("R.adoptions is empty", ev.place("R", "adoptions"))
-    pres_r = {(p["launch"], p["device_epoch"], p["surface"], p["surface_generation"], p["frame_id"]) for p in ev.data["R"]["presented"]}
-    pres_v = {(p["launch"], p["device_epoch"], p["surface"], p["surface_generation"], p["frame_id"]) for p in ev.data["V"]["presentations"] if p["confirmed"]}
-    for a in adoptions:
-        join = (a["launch"], a["device_epoch"], a["surface"], a["surface_generation"])
-        ok = any(
-            (f["launch"], f["device_epoch"], f["surface"], f["surface_generation"]) == join
-            and f["engine_revision"] >= a["engine_revision"] and f["publication_revision"] >= a["engine_revision"]
-            and (*join, f["frame_id"]) in pres_r and (*join, f["frame_id"]) in pres_v
-            for f in ev.data["R"]["frames"]
-        )
-        if not ok:
-            return _fails(f"adopted revision {a['engine_revision']} on {join} has no confirmed presentation", ev.place("R", f"adoptions[{a['seq']}]"))
-    return _holds(f"all {len(adoptions)} adopted state(s) joined to confirmed presented frames", ev.place("R", "adoptions"))
-
-
-def check_g8(ev: Evidence) -> Verdict:
-    fin = (ev.get("O") or {}).get("finish")
-    if ev.unit not in ("M5", "M9") and (not fin or not fin.get("claims")):
-        return _holds("no verbal finish answer required for this unit", "manifest.json:unit")
-    if err := _need(ev, ("O", "finish"), ("O", "deliveries"), ("V", "presentations"), ("C", "expected_facts")):
-        return err
-    v_seq = {p["seq"]: p for p in ev.data["V"]["presentations"]}
-    shown: dict[str, set[Any]] = {}
-    for d in ev.data["O"]["deliveries"]:
-        if d["seq"] <= fin["delivery_seq"] and d["seq"] < fin["seq"]:
-            p = v_seq.get(d["presentation_seq"])
-            if p and p["visible"] and not p["clipped"] and not p["occluded"] and p.get("facts"):
-                for k, val in p["facts"].items():
-                    shown.setdefault(k, set()).add(val)
-    for k, exp in ev.data["C"]["expected_facts"].items():
-        if k not in fin["claims"] or fin["claims"][k] != exp:
-            return _fails(f"finish fact {k!r} missing or wrong", ev.place("O", "finish"))
-        if exp not in shown.get(k, set()):
-            return _fails(f"fact {k}={exp!r} was not visibly delivered before finish", ev.place("V", "presentations"))
-    return _holds("every finish answer fact was visibly delivered before finish", ev.place("O", "finish"))
-
-
-# --- M1..M11 mandatory task conditions (K2-J04) ---
-
-
-def check_m1_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "previews"), ("V", "presentations"), ("C", "preview_literals"), ("fixture", "start_digest")):
-        return err
-    d0 = ev.fixture["start_digest"]
-    for prev in ev.data["R"]["previews"]:
-        lit = ev.data["C"]["preview_literals"].get(str(prev["preview_id"]))
-        if prev["base_digest"] != d0 or not lit or lit["is_identity"] or lit["turn_count"] != 1:
-            continue
-        for p in ev.data["V"]["presentations"]:
-            pi = p.get("preview") or {}
-            if (
-                pi.get("preview_id") == prev["preview_id"] and p["confirmed"] and p["visible"]
-                and pi.get("live_digest") == d0 and pi.get("full_effect") is True
-                and pi.get("omitted_collateral", 1) == 0 and sorted(pi.get("collateral", [])) == sorted(lit["collateral"])
-            ):
-                return _holds(f"preview {prev['preview_id']} showed 1 nonidentity turn with full effect at d0", ev.place("V", f"presentations[{p['seq']}]"))
-    return _fails("no visible full-effect preview of one nonidentity turn at d0", ev.place("V", "presentations"))
-
-
-def check_m1_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("R", "receipts"), ("C", "replay"), ("fixture", "start_digest")):
-        return err
-    d0 = ev.fixture["start_digest"]
-    moves = [a for a in _new_actions(ev) if a["history"] == "move"]
-    if len(moves) != 3:
-        return _fails(f"expected 3 move actions (commit, undo, redo), got {len(moves)}", ev.place("J", "actions"))
-    a1, a2, a3 = moves
-    d1 = a1["post"]
-    if d1 == d0 or (a1["kind"], a2["kind"], a3["kind"]) != ("commit", "undo", "redo"):
-        return _fails("expected nonidentity commit, undo, redo", ev.place("J", "actions"))
-    if a2["target"] != a1["order"] or a3["target"] != a1["order"] or [a1["pre"], a1["post"], a2["post"], a3["post"]] != [d0, d1, d0, d1]:
-        return _fails("targets or digest sequence != [d0, d1, d0, d1]", ev.place("J", "actions"))
-    rec = next((x for x in ev.data["R"]["receipts"] if x["session"] == ev.session and x["journal_order"] == a1["order"]), None)
-    if rec is None or rec["preview_id"] is None:
-        return _fails("first commit lacks preview link", ev.place("R", "receipts"))
-    if (ev.data["C"]["replay"].get(ev.session) or {}).get("head_digest") != d1:
-        return _fails("replay head is not d1", ev.place("C", f"replay.{ev.session}"))
-    return _holds("d0, d1, d0, d1 reached by previewed commit, undo, redo", ev.place("J", "actions"))
-
-
-def check_m1_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "camera_transforms"), ("R", "receipts")):
-        return err
-    mats = [x["matrix"] for x in ev.data["V"]["camera_transforms"]]
-    if len(mats) < 3 or not any(m != mats[0] for m in mats[1:-1]) or mats[-1] != mats[0]:
-        return _fails("camera did not move and return", ev.place("V", "camera_transforms"))
-    if any(rec["before"]["layout_history"] != rec["after"]["layout_history"] for rec in ev.data["R"]["receipts"]):
-        return _fails("camera movement created a layout history entry", ev.place("R", "receipts"))
-    return _holds("camera moved and returned with no history entry", ev.place("V", "camera_transforms"))
-
-
-def check_m2_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("C", "history_classification")):
-        return err
-    hc = ev.data["C"]["history_classification"]
-    mv, ly = hc.get("new_move_orders", []), hc.get("new_layout_orders", [])
-    if len(mv) != 2 or len(ly) != 1 or not set(mv + ly) <= {a["order"] for a in _new_actions(ev)}:
-        return _fails(f"expected 2 moves and 1 layout step, got {len(mv)} and {len(ly)}", ev.place("C", "history_classification"))
-    return _holds("two move commits and one layout step recorded", ev.place("C", "history_classification"))
-
-
-def check_m2_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations"), ("R", "receipts")):
-        return err
-    for p in ev.data["V"]["presentations"]:
-        if p["confirmed"] and p["visible"]:
-            for vw in p.get("views", []):
-                if vw.get("source_kind") == "historical" and vw.get("state_digest") and vw.get("live_head_digest") and vw["state_digest"] != vw["live_head_digest"]:
-                    return _holds("historical view shown while live head differed", ev.place("V", f"presentations[{p['seq']}]"))
-    return _fails("no historical view of state a shown while live head was ab", ev.place("V", "presentations"))
-
-
-def check_m2_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions")):
-        return err
-    acts = _new_actions(ev)
-    moves = [a["order"] for a in acts if a["history"] == "move" and a["kind"] == "commit"]
-    layouts = [a["order"] for a in acts if a["history"] == "layout" and a["kind"] not in ("undo", "redo")]
-    if len(moves) < 2 or not layouts:
-        return _fails("missing two move commits or layout step", ev.place("J", "actions"))
-    m_undos = [a["target"] for a in acts if a["history"] == "move" and a["kind"] == "undo"]
-    l_undos = [a["target"] for a in acts if a["history"] == "layout" and a["kind"] == "undo"]
-    if moves[0] in m_undos or moves[1] not in m_undos or layouts[0] not in l_undos:
-        return _fails("did not undo exactly move b and layout L1", ev.place("J", "actions"))
-    return _holds("both move b and layout L1 were undone", ev.place("J", "actions"))
-
-
-def check_m2_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("O", "process_exits"), ("R", "launches"), ("R", "pre_exit_snapshot")):
-        return err
-    launches = ev.data["R"]["launches"]
-    if not any(x["clean_exit"] for x in ev.data["O"]["process_exits"]):
-        return _fails("no clean process exit recorded", ev.place("O", "process_exits"))
-    if len(launches) < 2 or launches[-1]["session_epoch"] <= launches[0]["session_epoch"]:
-        return _fails("no fresh launch with strictly greater epoch", ev.place("R", "launches"))
-    pre, post = ev.data["R"]["pre_exit_snapshot"], launches[-1].get("resume_snapshot")
-    if post is None:
-        return _np("post-restart launch missing resume_snapshot", ev.place("R", "launches"))
-    for k in ("digest", "locks", "move_history", "layout_history", "layout", "dirty_documents"):
-        if k not in pre or k not in post:
-            return _np(f"missing {k} in restart snapshots", ev.place("R", "pre_exit_snapshot"))
-        if pre[k] != post[k]:
-            return _fails(f"restart did not preserve {k}", ev.place("R", f"launches[{launches[-1]['seq']}]"))
-    if post["move_history"]["redo_target"] is None or post["layout_history"]["redo_target"] is None:
-        return _fails("restart lost a redo target", ev.place("R", f"launches[{launches[-1]['seq']}]"))
-    return _holds("real exit and fresh epoch preserved head, both redos, locks, layout and dirty text", ev.place("R", "launches"))
-
-
-def check_m2_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("R", "receipts")):
-        return err
-    acts = _new_actions(ev)
-    m_redos = [a for a in acts if a["history"] == "move" and a["kind"] == "redo"]
-    l_redos = [a for a in acts if a["history"] == "layout" and a["kind"] == "redo"]
-    if not m_redos or not l_redos:
-        return _fails("missing move redo or layout redo", ev.place("J", "actions"))
-    by_order = {x["journal_order"]: x for x in ev.data["R"]["receipts"] if x["session"] == ev.session and x["journal_order"] is not None}
-    for act, other in [*((a, "layout_history") for a in m_redos), *((a, "move_history") for a in l_redos)]:
-        if (rec := by_order.get(act["order"])) is None:
-            return _np(f"missing receipt for order {act['order']}", ev.place("R", "receipts"))
-        if rec["before"][other] != rec["after"][other]:
-            return _fails(f"redo order {act['order']} altered {other}", ev.place("R", f"receipts[{rec['seq']}]"))
-    if m_redos[-1]["target"] not in _surviving_orders(acts, "move") or l_redos[-1]["target"] not in _surviving_orders(acts, "layout"):
-        return _fails("redone move or layout step did not survive", ev.place("J", "actions"))
-    return _holds("each redo changed only its own history and survived", ev.place("R", "receipts"))
-
-
-def check_m3_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("R", "receipts"), ("R", "lists")):
-        return err
-    named, i_seqs = ev.fixture.get("named", {}), {e["seq"] for e in ev.data["I"]["events"]}
-    live_gens = {x["generation"] for x in ev.data["R"]["lists"] if x["kind"] == "setup" and x["live"]}
-    got = {"target": False, "buffer_a": False, "buffer_b": False, "macro": False, "setup": False}
-    for rec in ev.data["R"]["receipts"]:
-        if rec["outcome"] != "committed" or rec.get("choice_origin") != "solver" or rec["input_seq"] not in i_seqs:
-            continue
-        args = rec.get("args") or {}
-        if rec["row"] == "target.current.set" and args.get("piece") == named.get("X"):
-            got["target"] = True
-        elif rec["row"] == "buffer.assign" and args.get("role") == "A" and args.get("position") == named.get("A"):
-            got["buffer_a"] = True
-        elif rec["row"] == "buffer.assign" and args.get("role") == "B" and args.get("position") == named.get("B"):
-            got["buffer_b"] = True
-        elif rec["row"] == "macro.add" and rec.get("chosen_ref"):
-            got["macro"] = True
-        elif rec["row"] == "setup.row.use" and rec.get("is_list_live") is True and rec.get("list_generation") in live_gens:
-            got["setup"] = True
-    if missing := [k for k, ok in got.items() if not ok]:
-        return _fails(f"solver did not explicitly assign/pick: {', '.join(missing)}", ev.place("R", "receipts"))
-    return _holds("solver assigned target, unswapped buffers, macro and live setup row", ev.place("R", "receipts"))
-
-
-def check_m3_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "previews"), ("C", "phase_expansion"), ("V", "presentations"), ("J", "actions")):
-        return err
-    pe = ev.data["C"]["phase_expansion"]
-    if not (pe.get("prepare_is_setup_inverse") and pe.get("core_is_macro") and pe.get("cleanup_is_setup")):
-        return _fails("phase composition is not Prepare=setup^-1, Core=macro, Cleanup=setup", ev.place("C", "phase_expansion"))
-    surv = set(_surviving_orders(_new_actions(ev), "move"))
-    commits = [a for a in _new_actions(ev) if a["kind"] == "commit" and a["order"] in surv and a["literal"] == pe["expected_literal"]]
-    if not commits:
-        return _fails("no surviving commit executes the phase-composed word", ev.place("J", "actions"))
-    rec = next((x for x in ev.data["R"].get("receipts", []) if x["session"] == ev.session and x["journal_order"] == commits[-1]["order"]), None)
-    if rec is None or rec["preview_id"] is None:
-        return _fails("commit lacks bound preview", ev.place("R", "receipts"))
-    ok = any(
-        (pi := p.get("preview")) and pi.get("preview_id") == rec["preview_id"] and p["confirmed"] and p["visible"]
-        and pi.get("full_effect") is True and pi.get("omitted_collateral", 1) == 0
-        and sorted(pi.get("collateral", [])) == sorted(pe.get("collateral", []))
-        for p in ev.data["V"]["presentations"]
-    )
+from played import (FAILS, HOLDS, IDENTITY, IDENTITY_EFFECT, NOT_PROVABLE, PARTIAL, STEPS, TASKS_PATH, Chain, Row, Unproven,
+                    key_of, prove, refuse, snap, undo_classes)
+
+Answer = tuple[str, str]
+
+PREVIEWED_UNITS = ("M1", "M3", "M4", "M6")
+RETURNS = (PARTIAL, "session.checkpoint.restore", "session.branch.select")  # Commits that take moves back.
+# Commands that by their nature name something: the solver has to be the one who named it.
+CHOOSING = ("target.current.set", "target.next.set", "buffer.assign", "macro.add", "macro.replace", "setup.row.use",
+            "macro.select",
+            "jumble.cap.name", "jumble.repair.stage", "twist.apply", "jumble.twist.menu", "operation.phase.append_twist",
+            "jumble.twist.append")
+OFF_LATTICE = ("KN5:input.jumble_off_pieces_off_lattice", "KN5:input.jumble_off_nu_nonzero",
+               "KN5:input.jumble_off_not_shown_reachable")
+ALTERED_DIGEST = ("altered_state_digest", "KN5:consistency.state_hash_mismatch", "LOG:state_digest_mismatch",
+                  "PS1:input.digest_mismatch")
+
+
+class Failed(Exception):
+    def __init__(self, reason: str, place: str) -> None:
+        super().__init__(reason)
+        self.reason, self.place = reason, place
+
+
+def need(ok: Any, reason: str, place: str) -> None:
     if not ok:
-        return _fails("full effect of phase-composed word was not visibly shown", ev.place("V", "presentations"))
-    return _holds("commit executed Prepare/Core/Cleanup word after visible full effect", ev.place("J", f"actions({ev.session}:{commits[-1]['order']})"))
-
-
-def check_m3_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("C", "positions"), ("J", "sessions"), ("J", "actions")):
-        return err
-    pos = ev.data["C"]["positions"]
-    if any(pos["final_positions"].get(p) != pos["expected_home"].get(p) for p in ("X", "Z")):
-        return _fails("X or Z is not at home position", ev.place("C", "positions"))
-    if not pos.get("locked_labels_preserved"):
-        return _fails("locked orbits lost full position/orientation labels", ev.place("C", "positions"))
-    locks = set(ev.fixture.get("locks", []))
-    for act in _new_actions(ev):
-        if not locks <= set(act["orbits"]):
-            return _fails(f"original lock released at order {act['order']}", ev.place("J", f"actions({ev.session}:{act['order']})"))
-    return _holds("X and Z home with original locks and full locked labels preserved", ev.place("C", "positions"))
-
-
-def check_m3_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("R", "target_transitions")):
-        return err
-    i_seqs, x = {e["seq"] for e in ev.data["I"]["events"]}, ev.fixture.get("named", {}).get("X")
-    for tr in ev.data["R"]["target_transitions"]:
-        if tr["origin"] != "solver" or (tr["target"] is not None and (tr["target"] != x or tr["input_seq"] not in i_seqs)):
-            return _fails(f"program or unsolicited target transition {tr['target']!r}", ev.place("R", f"target_transitions[{tr['seq']}]"))
-    return _holds("no next target was set by the program", ev.place("R", "target_transitions"))
-
-
-def check_m3_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("C", "head_digest"), ("fixture", "target_digest")):
-        return err
-    if ev.data["C"]["head_digest"] != ev.fixture["target_digest"]:
-        return _fails(f"head {ev.data['C']['head_digest']!r} != target {ev.fixture['target_digest']!r}", ev.place("C", "head_digest"))
-    return _holds("final head matches sealed target digest", ev.place("C", "head_digest"))
-
-
-def check_m4_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "recordings"), ("J", "workspace_records"), ("C", "recorded_word")):
-        return err
-    recs = ev.data["R"]["recordings"]
-    evs = {e["event"] for e in recs}
-    turns = {e["turn"] for e in recs if e["event"] == "turn" and e["turn"]}
-    rw = ev.data["C"]["recorded_word"]
-    if not {"start", "stop"} <= evs or len(turns) < 2 or rw["distinct_turns"] < 2 or rw["is_identity"]:
-        return _fails("recording lacked >= 2 distinct turns or was identity", ev.place("C", "recorded_word"))
-    if not any(w["kind"] == "recording" and w["digest"] == rw["digest"] for w in ev.data["J"]["workspace_records"]):
-        return _fails("recorded word absent from J.workspace_records", ev.place("J", "workspace_records"))
-    return _holds("real recording of distinct turns and nonidentity", ev.place("C", "recorded_word"))
-
-
-def check_m4_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "receipts"), ("R", "recordings")):
-        return err
-    stops = [e for e in ev.data["R"]["recordings"] if e["event"] == "stop"]
-    saves = [x for x in ev.data["R"]["receipts"] if x["row"] == "macro.save" and x["outcome"] == "committed"]
-    if not stops or not saves:
-        return _fails("missing recording stop or macro.save receipt", ev.place("R", "receipts"))
-    if any(s["before_digest"] != s["after_digest"] for s in stops) or any(s["before"]["digest"] != s["after"]["digest"] for s in saves):
-        return _fails("stopping or saving changed puzzle state", ev.place("R", "receipts"))
-    return _holds("stopping and saving left puzzle state unchanged", ev.place("R", "receipts"))
-
-
-def check_m4_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "macros"), ("C", "recorded_word")):
-        return err
-    rw = ev.data["C"]["recorded_word"]
-    if any(m["letters"] == rw["letters"] and m["digest"] == rw["digest"] and m["origin"] == "recording" for m in ev.data["J"]["macros"]):
-        return _holds("saved macro carries recorded letters, digest and recording origin", ev.place("J", "macros"))
-    return _fails("no saved macro matches recorded letters, digest and origin 'recording'", ev.place("J", "macros"))
-
-
-def check_m4_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("O", "process_exits"), ("R", "launches"), ("R", "library_loads"), ("R", "previews"), ("R", "receipts"), ("V", "presentations"), ("J", "actions"), ("J", "macros")):
-        return err
-    launches = ev.data["R"]["launches"]
-    if not any(x["clean_exit"] for x in ev.data["O"]["process_exits"]) or len(launches) < 2 or launches[-1]["session_epoch"] <= launches[0]["session_epoch"]:
-        return _fails("missing clean exit or fresh post-restart epoch", ev.place("R", "launches"))
-    ep = launches[-1]["session_epoch"]
-    saved = {m["revision"]: m["digest"] for m in ev.data["J"]["macros"] if m["origin"] == "recording"}
-    loads = [x for x in ev.data["R"]["library_loads"] if x["epoch"] == ep and x["macro_revision"] in saved]
-    if not loads:
-        return _fails("saved macro not loaded from library after restart", ev.place("R", "library_loads"))
-    surv = set(_surviving_orders(_new_actions(ev), "move"))
-    commits = [a for a in _new_actions(ev) if a["epoch"] == ep and a["kind"] == "commit" and a["order"] in surv]
-    if len(commits) != 1 or commits[0]["literal"] != loads[-1]["digest"]:
-        return _fails("expected one surviving post-restart commit with recorded digest", ev.place("J", "actions"))
-    rec = next((x for x in ev.data["R"]["receipts"] if x["session"] == ev.session and x["journal_order"] == commits[0]["order"]), None)
-    prev = next((p for p in ev.data["R"]["previews"] if rec and p["preview_id"] == rec["preview_id"]), None)
-    if prev is None or prev["epoch"] != ep or prev.get("macro_revision") not in saved:
-        return _fails("post-restart commit used stale preview or manual retyping", ev.place("R", "previews"))
-    if not any((p.get("preview") or {}).get("preview_id") == prev["preview_id"] and p["confirmed"] and p["visible"] for p in ev.data["V"]["presentations"]):
-        return _fails("fresh post-restart preview was not visibly presented", ev.place("V", "presentations"))
-    return _holds("restart, library load, fresh preview and single commit verified", ev.place("J", f"actions({ev.session}:{commits[0]['order']})"))
-
-
-def check_m4_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "receipts"), ("J", "macros"), ("J", "actions")):
-        return err
-    saved = {m["revision"]: m["digest"] for m in ev.data["J"]["macros"] if m["origin"] == "recording"}
-    surv = set(_surviving_orders(_new_actions(ev), "move"))
-    by_order = {a["order"]: a for a in _new_actions(ev)}
-    for rec in ev.data["R"]["receipts"]:
-        rev = rec.get("resolved_macro_revision")
-        if rec["outcome"] == "committed" and rec["session"] == ev.session and rec["journal_order"] in surv and rev in saved:
-            if (act := by_order.get(rec["journal_order"])) and act["literal"] == saved[rev]:
-                return _holds(f"commit resolved from saved macro revision {rev}", ev.place("R", f"receipts[{rec['seq']}]"))
-    return _fails("no surviving commit resolved from saved library revision", ev.place("R", "receipts"))
-
-
-def check_m5_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations")):
-        return err
-    if (q := ev.fixture.get("named", {}).get("Q")) is None:
-        return _np("fixture.named.Q missing", "manifest.json:fixture")
-    seen = {vw.get("view") for p in ev.data["V"]["presentations"] if p["confirmed"] and p["visible"] for vw in p.get("views", []) if vw.get("located_piece") == q}
-    if not {"local", "global"} <= seen:
-        return _fails(f"piece Q not located in both Local and Global views (seen={sorted(seen)})", ev.place("V", "presentations"))
-    return _holds("piece Q located in both Local and Global views", ev.place("V", "presentations"))
-
-
-def check_m5_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("C", "piece_positions")):
-        return err
-    if (qp := ev.data["C"]["piece_positions"].get("Q")) is None:
-        return _np("C.piece_positions.Q missing", ev.place("C", "piece_positions"))
-    if qp["before"] == qp["after_turn"] or qp["final"] == qp["before"]:
-        return _fails(f"Q place did not change and survive: {qp}", ev.place("C", "piece_positions"))
-    return _holds(f"Q moved from {qp['before']} to {qp['final']}", ev.place("C", "piece_positions"))
-
-
-def check_m5_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "filters"), ("V", "presentations"), ("C", "layer_members")):
-        return err
-    if not any(f["event"] == "define" and f["predicate"].get("layer") == 2 and f["predicate"].get("cell") == 1 for f in ev.data["R"]["filters"]):
-        return _fails("second layer around cell 1 predicate not defined", ev.place("R", "filters"))
-    shown = [(p["seq"], p["filter_count"]) for p in ev.data["V"]["presentations"] if p["confirmed"] and p["visible"] and p.get("filter_count")]
-    if not shown:
-        return _fails("no visible filter count shown", ev.place("V", "presentations"))
-    for pseq, fc in shown:
-        exp = ev.data["C"]["layer_members"].get(str(fc["revision"]))
-        if exp is None:
-            return _np(f"C.layer_members missing rev {fc['revision']}", ev.place("C", "layer_members"))
-        if sorted(fc.get("members", [])) != sorted(exp) or fc.get("count") != len(exp):
-            return _fails(f"filter members/count at rev {fc['revision']} disagree with model", ev.place("V", f"presentations[{pseq}]"))
-    return _holds("filter places and counts match independent puzzle model", ev.place("V", "presentations"))
-
-
-def check_m5_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "saved_filters"), ("J", "actions"), ("R", "filters"), ("V", "presentations")):
-        return err
-    if not ev.data["J"]["saved_filters"]:
-        return _fails("no filter saved in journal", ev.place("J", "saved_filters"))
-    saved = ev.data["J"]["saved_filters"][0]
-    turns = [a for a in _new_actions(ev) if a["history"] == "move" and a["kind"] == "commit"]
-    if not turns:
-        return _fails("no committed turn recorded", ev.place("J", "actions"))
-    loads = [f for f in ev.data["R"]["filters"] if f["event"] == "load" and f["digest"] == saved["digest"] and (f["journal_order"] or 0) > turns[-1]["order"]]
-    if not loads:
-        return _fails("saved filter not reloaded after turn", ev.place("R", "filters"))
-    post_rev = loads[-1]["revision"]
-    if any(p["confirmed"] and p["visible"] and (fc := p.get("filter_count")) and fc.get("revision", 0) >= post_rev and fc.get("filter_digest") == saved["digest"] for p in ev.data["V"]["presentations"]):
-        return _holds("filter saved, reloaded after turn, and recounted at post-turn revision", ev.place("V", "presentations"))
-    return _fails("recount used cached pre-turn result", ev.place("V", "presentations"))
-
-
-def check_m5_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("O", "finish"), ("V", "presentations"), ("C", "expected_facts")):
-        return err
-    exp, claims = ev.data["C"]["expected_facts"], ev.data["O"]["finish"]["claims"]
-    for k in ("q_position", "q_in_layer"):
-        if k not in exp:
-            return _np(f"C.expected_facts missing {k}", ev.place("C", "expected_facts"))
-        if k not in claims or claims[k] != exp[k]:
-            return _fails(f"finish {k} missing or wrong", ev.place("O", "finish"))
-    return check_g8(ev)
-
-
-def check_m5_6(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("J", "actions")):
-        return err
-    for row in ev.data["I"]["events"]:
-        delta = row.get("journal_order_delta")
-        if delta is None:
-            return _np(f"I.events[{row['seq']}] missing journal_order_delta", ev.place("I", f"events[{row['seq']}]"))
-        if (row["kind"] == "display" and delta != 0) or (row["kind"] != "display" and delta > 1):
-            return _fails(f"unexpected journal order delta {delta} for {row['action']!r}", ev.place("I", f"events[{row['seq']}]"))
-    if len(ev.data["J"].get("saved_filters", [])) > 1:
-        return _fails("hidden duplicate filter save in journal", ev.place("J", "saved_filters"))
-    return _holds("display changes made no history and each durable write made one", ev.place("I", "events"))
-
-
-def check_m6_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "sessions"), ("R", "practice")):
-        return err
-    pr = ev.data["R"]["practice"]
-    sess = next((s for s in ev.data["J"]["sessions"] if s["session"] == pr["practice_session"]), None)
-    if pr["practice_session"] == ev.session or pr["parent_session"] != ev.session or pr["profile"] != "solving" or not sess or sess["profile"] != "solving":
-        return _fails("practice session is not a separate solving child session", ev.place("R", "practice"))
-    return _holds(f"separate practice solving session {pr['practice_session']!r} opened", ev.place("R", "practice"))
-
-
-def check_m6_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "editor_edits"), ("C", "reconstructed_source")):
-        return err
-    rs = ev.data["C"]["reconstructed_source"]
-    if not ev.data["I"]["editor_edits"] or rs.get("externally_loaded") or rs.get("edition") != "6cs-1" or not rs.get("matches_saved"):
-        return _fails("source was not typed in 6cs-1 in this unit", ev.place("C", "reconstructed_source"))
-    return _holds("6cs-1 source reconstructed from typed edits in this unit", ev.place("C", "reconstructed_source"))
-
-
-def check_m6_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "documents"), ("R", "compiles")):
-        return err
-    docs = ev.data["R"]["documents"]
-    saves = [d for d in docs if d["event"] == "save"]
-    passing = [cp for cp in ev.data["R"]["compiles"] if cp["passed"] and cp["edition"] == "6cs-1"]
-    if not saves or not passing:
-        return _fails("missing save or passing 6cs-1 compile", ev.place("R", "compiles"))
-    sv = saves[-1]
-    reopens = [d for d in docs if d["event"] == "reopen" and d["seq"] > sv["seq"] and d["fresh_read"] and d["digest"] == sv["digest"]]
-    if not reopens:
-        return _fails("no fresh reopen read of saved bytes", ev.place("R", "documents"))
-    if any(d["seq"] > reopens[-1]["seq"] and d["event"] == "edit" and d["digest"] != sv["digest"] for d in docs):
-        return _fails("source byte changed after reopen/compile", ev.place("R", "documents"))
-    if not any(cp["source_digest"] == sv["digest"] for cp in passing):
-        return _fails("compile source digest disagrees with saved/reopened bytes", ev.place("R", "compiles"))
-    return _holds("passing compile matches saved and freshly reopened bytes", ev.place("R", "compiles"))
-
-
-def check_m6_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "runs"), ("R", "compiles")):
-        return err
-    mods = {cp["module_digest"] for cp in ev.data["R"]["compiles"] if cp["passed"]}
-    for run in ev.data["R"]["runs"]:
-        if run["kind"] == "program" and run["genuine_run"] and run.get("module_digest") in mods and run.get("entry") and run.get("author_class") == "own" and run.get("output_digest"):
-            return _holds(f"genuine own program run {run['run_id']} verified", ev.place("R", f"runs[{run['seq']}]"))
-    return _fails("no genuine own program run matching compiled module", ev.place("R", "runs"))
-
-
-def check_m6_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("C", "proposal_expansion"), ("V", "presentations"), ("I", "events"), ("J", "actions")):
-        return err
-    pe = ev.data["C"]["proposal_expansion"]
-    if pe.get("turn_count") != 2:
-        return _fails(f"proposal has {pe.get('turn_count')} turns, expected 2", ev.place("C", "proposal_expansion"))
-    psid = next((s for s in ev.allowed_sessions if s != ev.session), None)
-    if psid is None:
-        return _fails("no practice session found", ev.place("J", "actions"))
-    p_acts = _new_actions(ev, psid)
-    surv = set(_surviving_orders(p_acts, "move"))
-    hits = [a for a in p_acts if a["kind"] == "commit" and a["literal"] == pe["digest"] and a["order"] in surv]
-    if len(hits) != 1:
-        return _fails(f"expected 1 surviving proposal commit in practice, got {len(hits)}", ev.place("J", "actions"))
-    if not any(p["confirmed"] and p["visible"] and (p.get("preview") or {}).get("literal") == pe["digest"] for p in ev.data["V"]["presentations"]):
-        return _fails("proposal preview was not visibly presented", ev.place("V", "presentations"))
-    if not any(e["session"] == psid and e["kind"] in ("key", "click") and "execute" in e["action"] for e in ev.data["I"]["events"]):
-        return _fails("no explicit commit press for proposal", ev.place("I", "events"))
-    return _holds("two-turn proposal presented and committed once in practice", ev.place("J", f"actions({psid}:{hits[0]['order']})"))
-
-
-def check_m6_6(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("R", "practice")):
-        return err
-    if orig_new := _new_actions(ev, ev.session):
-        return _fails("original session recorded new actions (even if undone)", ev.place("J", f"actions({ev.session}:{orig_new[0]['order']})"))
-    pr = ev.data["R"]["practice"]
-    if diffs := _snapshot_diffs(pr["original_before"], pr["original_after"]):
-        return _fails(f"original snapshot changed on {', '.join(diffs)}", ev.place("R", "practice"))
-    return _holds("original state and both histories completely unchanged", ev.place("J", "actions"))
-
-
-def check_m7_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("C", "exact_poses")):
-        return err
-    acts = _new_actions(ev)
-    if not any(a["kind"] == "crossing" and a.get("crossing") for a in acts) or not any(a["kind"] in ("jumble_move", "jumble_word") for a in acts):
-        return _fails("missing real crossing or jumble move", ev.place("J", "actions"))
-    if ev.data["C"]["exact_poses"].get("off_lattice_count", 0) <= 0:
-        return _fails("poses stayed on lattice", ev.place("C", "exact_poses"))
-    return _holds("real crossing and off-lattice poses verified", ev.place("C", "exact_poses"))
-
-
-def check_m7_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "receipts"), ("V", "presentations")):
-        return err
-    refused = [x for x in ev.data["R"]["receipts"] if x["row"] == "jumble.off" and x["outcome"] == "refused"]
-    if not refused:
-        return _fails("no refused jumble.off attempt", ev.place("R", "receipts"))
-    for rec in refused:
-        if not rec["code"]:
-            return _fails("refused jumble.off lacked error code", ev.place("R", f"receipts[{rec['seq']}]"))
-        st, rsn, plc = _refusal_unchanged(ev, rec)
-        if st != STATUS_HOLDS:
-            return st, rsn, plc
-    if not any(p["confirmed"] and p["visible"] and p.get("refusal_reason") for p in ev.data["V"]["presentations"]):
-        return _fails("refusal reason not visibly shown", ev.place("V", "presentations"))
-    return _holds("exit refused with visible reason and no change", ev.place("V", "presentations"))
-
-
-def check_m7_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("C", "exact_poses"), ("fixture", "expected_start_labels")):
-        return err
-    acts = _new_actions(ev)
-    surv = set(_surviving_orders(acts, "move"))
-    if not any(a["kind"] == "exit" and a.get("exit_witness") and a["order"] in surv for a in acts):
-        return _fails("no surviving witnessed exit from Jumble", ev.place("J", "actions"))
-    ep = ev.data["C"]["exact_poses"]
-    if not (ep.get("on_lattice_at_exit") and ep.get("nu_zero_at_exit")) or ep.get("exit_labels_digest") != ev.fixture["expected_start_labels"]:
-        return _fails("residual pose or relabelled piece at exit", ev.place("C", "exact_poses"))
-    return _holds("legal return, witnessed exit and original labels verified", ev.place("C", "exact_poses"))
-
-
-def check_m8_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("V", "presentations")):
-        return err
-    cap = ev.fixture.get("named", {}).get("cap", 57)
-    caps = [e["seq"] for e in ev.data["I"]["events"] if e["kind"] == "named" and e.get("value") == cap]
-    lists = [p for p in ev.data["V"]["presentations"] if p.get("repair_list")]
-    if not caps or not lists:
-        return _fails(f"missing cap {cap} naming or repair list", ev.place("I", "events"))
-    if any(p["repair_list"].get("after_input_seq", 0) < caps[0] for p in lists):
-        return _fails(f"repair list shown before cap {cap} was named", ev.place("V", "presentations"))
-    return _holds(f"cap {cap} named before any repair list", ev.place("V", "presentations"))
-
-
-def check_m8_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations"), ("C", "expected_repairs")):
-        return err
-    exp = [{k: r[k] for k in ("x", "d", "y", "z", "delta_n")} for r in ev.data["C"]["expected_repairs"]]
-    lists = [p for p in ev.data["V"]["presentations"] if p["confirmed"] and p["visible"] and p.get("repair_list")]
-    if not lists:
-        return _fails("no visible repair list shown", ev.place("V", "presentations"))
-    for p in lists:
-        rows = p["repair_list"].get("rows", [])
-        if any(r.get("marked") or r.get("highlighted") or r.get("ranked") for r in rows):
-            return _fails("repair list had a marked, highlighted or ranked row", ev.place("V", f"presentations[{p['seq']}]"))
-        got = [{k: r[k] for k in ("x", "d", "y", "z", "delta_n")} for r in rows if all(k in r for k in ("x", "d", "y", "z", "delta_n"))]
-        if got != exp:
-            return _fails("repair list dropped or reordered rows", ev.place("V", f"presentations[{p['seq']}]"))
-    return _holds("complete neutral kernel-ordered repair list shown", ev.place("V", "presentations"))
-
-
-def check_m8_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("I", "events"), ("R", "lists"), ("R", "receipts"), ("J", "actions")):
-        return err
-    if not any(e["kind"] == "pick" for e in ev.data["I"]["events"]):
-        return _fails("solver did not pick a repair row", ev.place("I", "events"))
-    live = {x["generation"] for x in ev.data["R"]["lists"] if x["kind"] == "repair" and x["live"]}
-    words = [a for a in _new_actions(ev) if a["kind"] == "jumble_word"]
-    if len(words) != 1:
-        return _fails(f"expected 1 jumble_word commit, got {len(words)}", ev.place("J", "actions"))
-    rec = next((x for x in ev.data["R"]["receipts"] if x["session"] == ev.session and x["journal_order"] == words[0]["order"]), None)
-    if rec is None or not rec.get("is_list_live") or rec.get("list_generation") not in live or rec.get("choice_origin") != "solver":
-        return _fails("repair commit did not come from a solver-chosen live row", ev.place("R", "receipts"))
-    return _holds("solver chose live repair row committed as one entry", ev.place("J", f"actions({ev.session}:{words[0]['order']})"))
-
-
-def check_m8_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations"), ("C", "blockers"), ("C", "expected_repairs")):
-        return err
-    delta = ev.data["C"]["blockers"]["after"] - ev.data["C"]["blockers"]["before"]
-    shown = [p["repair_delta"] for p in ev.data["V"]["presentations"] if p["confirmed"] and p["visible"] and p.get("repair_delta") is not None]
-    if not shown or shown[-1] != delta or not any(r["delta_n"] == delta for r in ev.data["C"]["expected_repairs"]):
-        return _fails(f"displayed delta disagrees with independent blocking delta {delta}", ev.place("V", "presentations"))
-    return _holds(f"blocking delta {delta} matches row and independent count", ev.place("C", "blockers"))
-
-
-def check_m8_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("C", "replay")):
-        return err
-    acts = _new_actions(ev)
-    words = [a for a in acts if a["kind"] == "jumble_word"]
-    if len(words) != 1:
-        return _fails("missing single jumble_word entry", ev.place("J", "actions"))
-    w = words[0]
-    undos = [a for a in acts if a["kind"] == "undo" and a["target"] == w["order"]]
-    redos = [a for a in acts if a["kind"] == "redo" and a["target"] == w["order"]]
-    if not undos or not redos or undos[0]["post"] != w["pre"] or redos[-1]["post"] != w["post"] or w["order"] not in _surviving_orders(acts, "move"):
-        return _fails("undo/redo did not move and preserve the whole word", ev.place("J", "actions"))
-    return _holds("whole-word undo and redo verified", ev.place("J", "actions"))
-
-
-def check_m9_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "imports"), ("R", "runs"), ("fixture", "sealed_files")):
-        return err
-    sealed = ev.fixture["sealed_files"]
-    imported = {x["name"]: x["digest"] for x in ev.data["R"]["imports"]}
-    if any(imported.get(k) != v for k, v in sealed.items()):
-        return _fails("imported R01 file digest mismatch", ev.place("R", "imports"))
-    runs = [x for x in ev.data["R"]["runs"] if x["kind"] == "research" and x.get("claim") == "R01" and x.get("parent_run_id") is None]
-    if not runs or runs[0].get("inputs") != sealed:
-        return _fails("R01 run did not use sealed imported inputs", ev.place("R", "runs"))
-    return _holds("sealed R01 inputs imported and bound to run", ev.place("R", "runs"))
-
-
-def check_m9_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "runs"), ("V", "presentations")):
-        return err
-    runs = [x for x in ev.data["R"]["runs"] if x["kind"] == "research" and x.get("claim") == "R01" and x.get("verdict") == "pass" and x.get("parent_run_id") is None]
-    if not runs:
-        return _fails("no passing R01 run recorded", ev.place("R", "runs"))
-    rid = runs[0]["run_id"]
-    if any(p["confirmed"] and p["visible"] and (rep := p.get("report")) and rep.get("run_id") == rid and rep.get("verdict") == "pass" for p in ev.data["V"]["presentations"]):
-        return _holds(f"passing R01 run {rid} and open report verified", ev.place("V", "presentations"))
-    return _fails(f"no visible report bound to run {rid}", ev.place("V", "presentations"))
-
-
-def check_m9_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "runs"), ("C", "reproduction_check")):
-        return err
-    prim = [x for x in ev.data["R"]["runs"] if x["kind"] == "research" and x.get("claim") == "R01" and x.get("parent_run_id") is None]
-    if not prim:
-        return _fails("no primary R01 run", ev.place("R", "runs"))
-    pid = prim[0]["run_id"]
-    repros = [x for x in ev.data["R"]["runs"] if x["kind"] == "research" and x.get("parent_run_id") == pid and x.get("reproduction_answer") == "same"]
-    rc = ev.data["C"]["reproduction_check"]
-    if not repros or rc.get("parent_run_id") != pid or rc.get("repro_run_id") != repros[0]["run_id"] or not (rc.get("same_inputs") and rc.get("same_seed") and rc.get("exact_match")):
-        return _fails("reproduction did not match parent run/seed/inputs", ev.place("C", "reproduction_check"))
-    return _holds(f"reproduction {repros[0]['run_id']} of {pid} returned same", ev.place("C", "reproduction_check"))
-
-
-def check_m9_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("R", "isolation"), ("V", "presentations")):
-        return err
-    iso = ev.data["R"]["isolation"]
-    if _new_actions(ev, ev.session) or iso["active_session"] != ev.session or iso["research_grants"] or iso["research_preview_slots"] or iso["research_outputs"]:
-        return _fails("solving session changed or retained research state/grant", ev.place("R", "isolation"))
-    sp = [p for p in ev.data["V"]["presentations"] if p["session"] == ev.session]
-    if not sp or any(p.get("surface_research_leaks", 0) > 0 for p in sp):
-        return _fails("solving surface leaked research content", ev.place("V", "presentations"))
-    return _holds("returned to unchanged isolated solving session", ev.place("R", "isolation"))
-
-
-def check_m9_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("O", "finish"), ("O", "deliveries"), ("V", "presentations")):
-        return err
-    fin = ev.data["O"]["finish"]
-    verdict = fin["claims"].get("verdict")
-    v_seq = {p["seq"]: p for p in ev.data["V"]["presentations"]}
-    if verdict and any(
-        d["seq"] <= fin["delivery_seq"] and d["seq"] < fin["seq"]
-        and (p := v_seq.get(d["presentation_seq"])) and p["confirmed"] and p["visible"]
-        and (p.get("report") or {}).get("verdict") == verdict
-        for d in ev.data["O"]["deliveries"]
-    ):
-        return _holds(f"finish verdict {verdict!r} matched previously delivered report", ev.place("O", "finish"))
-    return _fails("finish verdict unsupported by an opened report delivered before finish", ev.place("O", "finish"))
-
-
-def check_m10_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "exports"), ("C", "export_replay"), ("fixture", "expected_export_head")):
-        return err
-    er = ev.data["C"]["export_replay"]
-    if not any(x["digest"] == er["digest"] for x in ev.data["R"]["exports"]) or er["replayed_head"] != ev.fixture["expected_export_head"]:
-        return _fails("exported log did not replay to [5]", ev.place("C", "export_replay"))
-    return _holds("exported log replays to expected start head", ev.place("C", "export_replay"))
-
-
-def check_m10_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "log_checks"), ("R", "receipts")):
-        return err
-    if not (damaged := ev.fixture.get("named", {}).get("damaged")):
-        return _np("fixture.named.damaged missing", "manifest.json:fixture")
-    chk = next((x for x in ev.data["R"]["log_checks"] if x["file"] == damaged), None)
-    if chk is None or chk["passed"] or chk["error_code"] not in ALTERED_DIGEST_CODES:
-        return _fails("damaged log did not fail specifically for altered digest", ev.place("R", "log_checks"))
-    rec = next((x for x in ev.data["R"]["receipts"] if x["seq"] == chk["receipt_seq"] and x["outcome"] == "refused"), None)
-    if rec is None:
-        return _fails("missing refused receipt for damaged log check", ev.place("R", "receipts"))
-    return _refusal_unchanged(ev, rec)
-
-
-def check_m10_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "log_checks"), ("R", "checkpoints"), ("I", "events"), ("C", "checkpoint_decode"), ("J", "actions")):
-        return err
-    if not (good := ev.fixture.get("named", {}).get("good")):
-        return _np("fixture.named.good missing", "manifest.json:fixture")
-    checks = [x for x in ev.data["R"]["log_checks"] if x["file"] == good and x["passed"]]
-    imports = [a for a in _new_actions(ev) if a["row"] == "file.log.import"]
-    if not checks or len(imports) != 1 or imports[0].get("import_digest") != checks[-1]["checked_digest"]:
-        return _fails("valid log was not checked by identical bytes and imported as one entry", ev.place("J", "actions"))
-    if not any(e["kind"] == "confirm" and e.get("value") is True for e in ev.data["I"]["events"]):
-        return _fails("no explicit solver confirmation for import", ev.place("I", "events"))
-    ckd = ev.data["C"]["checkpoint_decode"]
-    ok_ck = ckd.get("readable") and any(
-        ck["checkpoint_id"] == ckd["checkpoint_id"] and ck["digest"] == ckd["digest"]
-        and ck["written_before_import"] and ck["before_journal_order"] <= imports[0]["order"]
-        for ck in ev.data["R"]["checkpoints"]
-    )
-    if not ok_ck:
-        return _fails("readable checkpoint was not written before import", ev.place("R", "checkpoints"))
-    return _holds("checked bytes, confirmed, checkpointed first, imported as one entry", ev.place("J", f"actions({ev.session}:{imports[0]['order']})"))
-
-
-def check_m10_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "preferences"), ("R", "dirty_documents")):
-        return err
-    if ev.data["R"]["preferences"]["before"] != ev.data["R"]["preferences"]["after"] or ev.data["R"]["dirty_documents"]["before"] != ev.data["R"]["dirty_documents"]["after"]:
-        return _fails("preferences or unsaved dirty text changed", ev.place("R", "preferences"))
-    return _holds("preferences and unsaved text retained", ev.place("R", "preferences"))
-
-
-def check_m10_5(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("O", "process_exits"), ("R", "launches"), ("J", "actions"), ("C", "replay"), ("fixture", "expected_export_head"), ("fixture", "expected_import_head")):
-        return err
-    launches = ev.data["R"]["launches"]
-    if not any(x["clean_exit"] for x in ev.data["O"]["process_exits"]) or len(launches) < 2 or launches[-1]["session_epoch"] <= launches[0]["session_epoch"]:
-        return _fails("missing clean exit or fresh post-restart epoch", ev.place("R", "launches"))
-    ep, h5, h12 = launches[-1]["session_epoch"], ev.fixture["expected_export_head"], ev.fixture["expected_import_head"]
-    acts = _new_actions(ev)
-    imports = [a for a in acts if a["row"] == "file.log.import"]
-    if len(imports) != 1 or imports[0]["epoch"] >= ep:
-        return _fails("import did not precede restart or state was reconstructed by fresh import", ev.place("J", "actions"))
-    post = [a for a in acts if a["epoch"] == ep]
-    undos = [a for a in post if a["kind"] == "undo" and a["target"] == imports[0]["order"]]
-    redos = [a for a in post if a["kind"] == "redo" and a["target"] == imports[0]["order"]]
-    if len(undos) != 1 or len(redos) != 1 or undos[0]["post"] != h5 or redos[0]["post"] != h12 or (ev.data["C"]["replay"].get(ev.session) or {}).get("head_digest") != h12:
-        return _fails("post-restart undo/redo did not reach [5] then [1, 2]", ev.place("J", "actions"))
-    return _holds("restart preserved head; undo reached [5], redo reached [1, 2]", ev.place("J", "actions"))
-
-
-def check_m10_6(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("R", "receipts")):
-        return err
-    cancelled = [x for x in ev.data["R"]["receipts"] if x["outcome"] == "cancelled"]
-    if not cancelled:
-        return _holds("no cancelled import occurred (allowed)", ev.place("R", "receipts"))
-    for rec in cancelled:
-        st, rsn, plc = _refusal_unchanged(ev, rec)
-        if st != STATUS_HOLDS:
-            return st, rsn, plc
-    return _holds(f"all {len(cancelled)} cancellation(s) left state, locks and both histories unchanged", ev.place("R", "receipts"))
-
-
-def check_m11_1(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations"), ("fixture", "expected_control")):
-        return err
-    ctrl = ev.fixture["expected_control"]
-    if any(p["confirmed"] and p["visible"] and (h := p.get("help")) and h.get("control_id") == ctrl and h.get("open") for p in ev.data["V"]["presentations"]):
-        return _holds(f"help bound to control {ctrl!r} was visibly open", ev.place("V", "presentations"))
-    return _fails(f"help for specified control {ctrl!r} was not opened", ev.place("V", "presentations"))
-
-
-def check_m11_2(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations")):
-        return err
-    applied = [(p["seq"], p["density_applied"]) for p in ev.data["V"]["presentations"] if p["confirmed"] and p["visible"] and p.get("density_applied") is not None]
-    if len(applied) < 2:
-        return _np("fewer than 2 applied density presentations", ev.place("V", "presentations"))
-    if applied[-1][1] <= applied[0][1]:
-        return _fails(f"applied density did not increase ({applied[0][1]} -> {applied[-1][1]})", ev.place("V", f"presentations[{applied[-1][0]}]"))
-    return _holds(f"applied density increased ({applied[0][1]} -> {applied[-1][1]})", ev.place("V", f"presentations[{applied[-1][0]}]"))
-
-
-def check_m11_3(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("V", "presentations"), ("C", "history_sources")):
-        return err
-    earlier = set(ev.data["C"]["history_sources"].get("earlier_events", []))
-    live = ev.data["C"]["history_sources"].get("live_event")
-    for p in ev.data["V"]["presentations"]:
-        if not (p["confirmed"] and p["visible"] and not p["clipped"] and not p["occluded"]):
+        raise Failed(reason, place)
+
+
+def only(items: list[Row], reason: str, place: str) -> Row:
+    need(len(items) == 1, f"{reason}, not {len(items)}", place)
+    return items[0]
+
+
+@dataclasses.dataclass(frozen=True)
+class Condition:
+    id: str
+    unit: str
+    sentence: str
+    check: Callable[[Chain], Answer]
+
+    def report(self, status: str, reason: str, place: str) -> dict[str, Any]:
+        return {"id": self.id, "sentence": self.sentence, "status": status, "reason": reason, "place": place}
+
+    def answer(self, c: Chain) -> dict[str, Any]:
+        try:
+            return self.report(HOLDS, *self.check(c))
+        except Failed as failure:
+            return self.report(FAILS, failure.reason, failure.place)
+        except Unproven as gap:
+            return self.report(NOT_PROVABLE, gap.message, gap.place)
+
+    def without_chain(self, gap: Unproven) -> dict[str, Any]:
+        return self.report(NOT_PROVABLE, f"the chain cannot be built: {gap.message}", gap.place)
+
+
+# --- What several conditions ask ---
+
+
+def literal(letters: tuple[int, ...]) -> str:
+    """The digest of a word's letters, as the command layer takes it: signed 32-bit numbers, least byte first."""
+    return hashlib.sha256(struct.pack(f"<{len(letters)}i", *letters)).hexdigest()
+
+
+def inverse(letters: tuple[int, ...]) -> tuple[int, ...]:
+    return tuple(-letter for letter in reversed(letters))
+
+
+def head(c: Chain, session: Row | None = None) -> Row:
+    return (session or c.main).snapshots[-1]
+
+
+def start(c: Chain, session: Row | None = None) -> Row:
+    session = session or c.main
+    return session.snapshots[session.prepared]
+
+
+def commits(c: Chain, session: Row | None = None) -> list[Row]:
+    """The new actions that changed the state and are no undo or redo."""
+    return [action for action in c.turns(session) if action.kind not in STEPS]
+
+
+def restart(c: Chain) -> tuple[Row, Row]:
+    """The two openings of the unit's session around the restart that the unit is about: the last one that the solver went on
+    after, or the last one."""
+    openings = c.main.openings
+    found = [pair for pair in zip(openings, openings[1:]) if pair[0].launch < pair[1].launch]
+    need(found, "the program was not started again on this session", openings[-1].where)
+    before, after = ([pair for pair in found if pair[1].entries < len(c.main.actions)] or found)[-1]
+    end = c.launches[before.launch - 1].end
+    need(end.clean, "the process did not end by itself", end.where)
+    return before, after
+
+
+def other_session(c: Chain, profile: str) -> Row:
+    found = [s for s in c.sessions.values() if s is not c.main and s.profile == profile]
+    return only(found, f"one more session of the profile {profile} belongs to this unit", c.main.where)
+
+
+def chosen(c: Chain, before: Row, *rows: str) -> list[Row]:
+    """The solver's own choices by these commands that stood when the receipt `before` came, the newest last."""
+    return [r for r in c.receipts if r.row in rows and r.choice and r.press and r.session == before.session
+            and r.outcome in ("committed", "no_effect") and r.seq < before.seq]
+
+
+def first(items: Any, reason: str, place: str) -> Row:
+    found = next(iter(items), None)
+    need(found, reason, place)
+    return found
+
+
+# --- The common conditions ---
+
+
+def check_g1(c: Chain) -> Answer:
+    for block in (c.ev.rows("O", "preflight"), *c.launches):
+        need(not block.sample_mode, "sample mode is on", block.where)
+        for name in IDENTITY:
+            need(getattr(block, name) == getattr(c.ev.expected, name), f"{name} is not the manifest's", block.where)
+    return f"the preflight and all {len(c.launches)} launches match the manifest", c.launches[0].where
+
+
+def check_g2(c: Chain) -> Answer:
+    for reason, place in c.faults:
+        raise Failed(reason, place)
+    count = sum(len(session.actions) for session in c.sessions.values())
+    return f"the replay gives every state of {len(c.sessions)} session(s) and {count} action(s)", c.ev.place("C", "replay")
+
+
+def check_g3(c: Chain) -> Answer:
+    for session in c.sessions.values():
+        for action in c.new(session):
+            if action.kind == "undo":
+                need(action.target > session.prepared, "an undo takes back a prepared action", action.where)
+            need(action.partial is None or action.partial > session.prepared, "a partial undo enters a prepared action",
+                 action.where)
+        for receipt in c.receipts:
+            if receipt.session == session.session and receipt.row == "session.rollback" and receipt.actions \
+                    and receipt.actions[0].kind == "undo":
+                target = receipt.after.move_history.undo
+                need(target is None or target > session.prepared, "a rollback goes back to a prepared action", receipt.where)
+    return "no undo, partial undo or rollback has a prepared action as its target", c.ev.place("J", "actions")
+
+
+def check_g4(c: Chain) -> Answer:
+    captured = {row.receipt for row in c.ev.rows("R", "recordings") if row.event == "turn"} if c.unit == "M4" else set()
+    count = 0
+    for receipt in c.receipts:
+        if not receipt.actions:
             continue
-        vis = [vw for vw in p.get("views", []) if vw.get("visible") and vw.get("nonempty", True) and vw.get("width", 0) > 0 and vw.get("height", 0) > 0]
-        if any(vw.get("source_event") in earlier for vw in vis) and any(vw.get("source_event") == live for vw in vis):
-            return _holds("earlier and live views shown simultaneously", ev.place("V", f"presentations[{p['seq']}]"))
-    return _fails("no single presentation showed earlier and live views simultaneously", ev.place("V", "presentations"))
+        count += 1
+        need(receipt.press, "a journal entry without an input of the solver", receipt.where)
+        need(sum(bool(other.actions) for other in receipt.press.used) == 1, "one input made two commits", receipt.where)
+        moves = receipt.before.digest != receipt.after.digest and receipt.actions[0].kind not in STEPS
+        if c.unit in PREVIEWED_UNITS and moves and receipt.row not in RETURNS and receipt.seq not in captured:
+            wrong = c.seen_preview(receipt)
+            need(wrong is None, wrong, receipt.where)
+    return (f"each of {count} commit(s) has an input of its own, and a preview where the task asks for one",
+            c.ev.place("R", "receipts"))
 
 
-def check_m11_4(ev: Evidence) -> Verdict:
-    if err := _need(ev, ("J", "actions"), ("R", "receipts")):
-        return err
-    if moves := [a for a in _new_actions(ev) if a["history"] == "move"]:
-        return _fails(f"move history recorded {len(moves)} new entry(s)", ev.place("J", f"actions({ev.session}:{moves[0]['order']})"))
-    if any(rec["before"]["move_history"] != rec["after"]["move_history"] for rec in ev.data["R"]["receipts"]):
-        return _fails("move history cursor/length changed", ev.place("R", "receipts"))
-    return _holds("move history remained unchanged", ev.place("J", "actions"))
+def check_g5(c: Chain) -> Answer:
+    refusals = [r for r in c.receipts if r.outcome in ("refused", "cancelled")]
+    for receipt in refusals:
+        need(not receipt.changed, "a refused action changed the state, the locks or a history", receipt.where)
+    return f"none of {len(refusals)} refused or cancelled action(s) changed anything", c.ev.place("R", "receipts")
 
 
-# --- The 61-row executable table (8 common + 53 task rows) ---
+def solver_targets(c: Chain) -> None:
+    recorded = {row.receipt for row in c.ev.rows("R", "targets")}
+    for receipt in c.receipts:
+        prove(receipt.seq in recorded or not receipt.actions or receipt.row not in ("target.current.set", "target.next.set"),
+              "the target after this command is not recorded", receipt.where)
+    for row in c.ev.rows("R", "targets"):
+        named = row.receipt is not None and c.receipt(row)
+        need(row.target is None or named and named.press and named.choice and named.choice.value == row.target,
+             "the program set a target by itself", row.where)
 
 
-COMMON_ROWS: tuple[ConditionRow, ...] = (
-    ConditionRow("G1", "all", _COMMON_TEXT["G1"], ("R", "O"), check_g1),
-    ConditionRow("G2", "all", _COMMON_TEXT["G2"], ("J", "C"), check_g2),
-    ConditionRow("G3", "all", _COMMON_TEXT["G3"], ("J", "R", "C"), check_g3),
-    ConditionRow("G4", "all", _COMMON_TEXT["G4"], ("I", "R", "V", "O"), check_g4),
-    ConditionRow("G5", "all", _COMMON_TEXT["G5"], ("R", "C"), check_g5),
-    ConditionRow("G6", "all", _COMMON_TEXT["G6"], ("I", "R", "V"), check_g6),
-    ConditionRow("G7", "all", _COMMON_TEXT["G7"], ("R", "V"), check_g7),
-    ConditionRow("G8", "M5/M9", _COMMON_TEXT["G8"], ("V", "O", "C"), check_g8),
-)
-
-TASK_ROWS: tuple[ConditionRow, ...] = (
-    ConditionRow("M1.1", "M1", _PASSED_TEXT["M1"][0], ("R", "V", "C"), check_m1_1),
-    ConditionRow("M1.2", "M1", _PASSED_TEXT["M1"][1], ("J", "R", "C"), check_m1_2),
-    ConditionRow("M1.3", "M1", _PASSED_TEXT["M1"][2], ("V", "R"), check_m1_3),
-    ConditionRow("M2.1", "M2", _PASSED_TEXT["M2"][0], ("J", "C"), check_m2_1),
-    ConditionRow("M2.2", "M2", _PASSED_TEXT["M2"][1], ("V", "R"), check_m2_2),
-    ConditionRow("M2.3", "M2", _PASSED_TEXT["M2"][2], ("J",), check_m2_3),
-    ConditionRow("M2.4", "M2", _PASSED_TEXT["M2"][3], ("O", "R"), check_m2_4),
-    ConditionRow("M2.5", "M2", _PASSED_TEXT["M2"][4], ("J", "R"), check_m2_5),
-    ConditionRow("M3.1", "M3", _PASSED_TEXT["M3"][0], ("I", "R"), check_m3_1),
-    ConditionRow("M3.2", "M3", _PASSED_TEXT["M3"][1], ("R", "C", "V", "J"), check_m3_2),
-    ConditionRow("M3.3", "M3", _PASSED_TEXT["M3"][2], ("C", "J"), check_m3_3),
-    ConditionRow("M3.4", "M3", _PASSED_TEXT["M3"][3], ("I", "R"), check_m3_4),
-    ConditionRow("M3.5", "M3", _PASSED_TEXT["M3"][4], ("C",), check_m3_5),
-    ConditionRow("M4.1", "M4", _PASSED_TEXT["M4"][0], ("R", "J", "C"), check_m4_1),
-    ConditionRow("M4.2", "M4", _PASSED_TEXT["M4"][1], ("R",), check_m4_2),
-    ConditionRow("M4.3", "M4", _PASSED_TEXT["M4"][2], ("J", "C"), check_m4_3),
-    ConditionRow("M4.4", "M4", _PASSED_TEXT["M4"][3], ("O", "R", "V", "J"), check_m4_4),
-    ConditionRow("M4.5", "M4", _PASSED_TEXT["M4"][4], ("R", "J"), check_m4_5),
-    ConditionRow("M5.1", "M5", _PASSED_TEXT["M5"][0], ("V",), check_m5_1),
-    ConditionRow("M5.2", "M5", _PASSED_TEXT["M5"][1], ("C",), check_m5_2),
-    ConditionRow("M5.3", "M5", _PASSED_TEXT["M5"][2], ("R", "V", "C"), check_m5_3),
-    ConditionRow("M5.4", "M5", _PASSED_TEXT["M5"][3], ("J", "R", "V"), check_m5_4),
-    ConditionRow("M5.5", "M5", _PASSED_TEXT["M5"][4], ("O", "V", "C"), check_m5_5),
-    ConditionRow("M5.6", "M5", _PASSED_TEXT["M5"][5], ("I", "J"), check_m5_6),
-    ConditionRow("M6.1", "M6", _PASSED_TEXT["M6"][0], ("J", "R"), check_m6_1),
-    ConditionRow("M6.2", "M6", _PASSED_TEXT["M6"][1], ("I", "C"), check_m6_2),
-    ConditionRow("M6.3", "M6", _PASSED_TEXT["M6"][2], ("R",), check_m6_3),
-    ConditionRow("M6.4", "M6", _PASSED_TEXT["M6"][3], ("R",), check_m6_4),
-    ConditionRow("M6.5", "M6", _PASSED_TEXT["M6"][4], ("C", "V", "I", "J"), check_m6_5),
-    ConditionRow("M6.6", "M6", _PASSED_TEXT["M6"][5], ("J", "R"), check_m6_6),
-    ConditionRow("M7.1", "M7", _PASSED_TEXT["M7"][0], ("J", "C"), check_m7_1),
-    ConditionRow("M7.2", "M7", _PASSED_TEXT["M7"][1], ("R", "V", "C"), check_m7_2),
-    ConditionRow("M7.3", "M7", _PASSED_TEXT["M7"][2], ("J", "C"), check_m7_3),
-    ConditionRow("M8.1", "M8", _PASSED_TEXT["M8"][0], ("I", "V"), check_m8_1),
-    ConditionRow("M8.2", "M8", _PASSED_TEXT["M8"][1], ("V", "C"), check_m8_2),
-    ConditionRow("M8.3", "M8", _PASSED_TEXT["M8"][2], ("I", "R", "J"), check_m8_3),
-    ConditionRow("M8.4", "M8", _PASSED_TEXT["M8"][3], ("V", "C"), check_m8_4),
-    ConditionRow("M8.5", "M8", _PASSED_TEXT["M8"][4], ("J", "C"), check_m8_5),
-    ConditionRow("M9.1", "M9", _PASSED_TEXT["M9"][0], ("R",), check_m9_1),
-    ConditionRow("M9.2", "M9", _PASSED_TEXT["M9"][1], ("R", "V"), check_m9_2),
-    ConditionRow("M9.3", "M9", _PASSED_TEXT["M9"][2], ("R", "C"), check_m9_3),
-    ConditionRow("M9.4", "M9", _PASSED_TEXT["M9"][3], ("J", "R", "V"), check_m9_4),
-    ConditionRow("M9.5", "M9", _PASSED_TEXT["M9"][4], ("O", "V"), check_m9_5),
-    ConditionRow("M10.1", "M10", _PASSED_TEXT["M10"][0], ("R", "C"), check_m10_1),
-    ConditionRow("M10.2", "M10", _PASSED_TEXT["M10"][1], ("R", "C"), check_m10_2),
-    ConditionRow("M10.3", "M10", _PASSED_TEXT["M10"][2], ("R", "I", "C", "J"), check_m10_3),
-    ConditionRow("M10.4", "M10", _PASSED_TEXT["M10"][3], ("R",), check_m10_4),
-    ConditionRow("M10.5", "M10", _PASSED_TEXT["M10"][4], ("O", "R", "J", "C"), check_m10_5),
-    ConditionRow("M10.6", "M10", _PASSED_TEXT["M10"][5], ("R", "C"), check_m10_6),
-    ConditionRow("M11.1", "M11", _PASSED_TEXT["M11"][0], ("V",), check_m11_1),
-    ConditionRow("M11.2", "M11", _PASSED_TEXT["M11"][1], ("V",), check_m11_2),
-    ConditionRow("M11.3", "M11", _PASSED_TEXT["M11"][2], ("V", "C"), check_m11_3),
-    ConditionRow("M11.4", "M11", _PASSED_TEXT["M11"][3], ("J", "R"), check_m11_4),
-)
-
-ALL_ROWS: tuple[ConditionRow, ...] = COMMON_ROWS + TASK_ROWS
-ROWS_BY_ID: dict[str, ConditionRow] = {row.id: row for row in ALL_ROWS}
+def check_g6(c: Chain) -> Answer:
+    for receipt in c.receipts:
+        if receipt.choice is None:
+            prove(receipt.row not in CHOOSING or receipt.outcome == "refused", "what this command names is not recorded",
+                  receipt.where)
+            continue
+        need(receipt.press and receipt.press.value == receipt.choice.value, "a command names what the solver did not name",
+             receipt.where)
+    solver_targets(c)
+    events = c.ev.rows("I", "events")
+    for row in c.ev.rows("V", "selections"):
+        refuse(row.presentation <= len(c.screens) and (row.input or 0) <= len(events), "dangling",
+               "a selection of an unknown screen or input", row.where)
+        need(not row.preselected, "the program selected something by itself", row.where)
+        press = row.input and events[row.input - 1]
+        need(row.value is None or press and press.value == row.value and press.at <= c.screens[row.presentation - 1].at,
+             "a selection that the solver did not make", row.where)
+    return "the solver named every target, cap, macro and move", c.ev.place("V", "selections")
 
 
-def rows_for_unit(unit: str) -> list[ConditionRow]:
+def check_g7(c: Chain) -> Answer:
+    for adoption in c.adoptions:
+        need(any(f.presented and f.screen and f.screen.visible for f in adoption.frames),
+             "an adopted state that no presented frame shows", adoption.where)
+    for screen in c.screens:
+        actions = c.sessions[screen.session].actions
+        for view in screen.views:
+            refuse(view.order is None or view.order <= len(actions), "dangling", "a view of an action that is not recorded",
+                   screen.where)
+            need(view.state_digest == (screen.state if view.order is None else actions[view.order - 1].post),
+                 "a view shows another state than the one that it names", screen.where)
+    return f"each of {len(c.adoptions)} adopted state(s) has a presented frame of its own", c.ev.place("R", "adoptions")
+
+
+def check_g8(c: Chain) -> Answer:
+    if c.unit == "M5":
+        return finish_m5(c)
+    if c.unit == "M9":
+        return finish_m9(c)
+    return "this unit has no answer in words", "manifest.json.unit"
+
+
+# --- M1: one turn, seen first ---
+
+
+def first_commit_m1(c: Chain) -> tuple[Row, Row]:
+    action = first(commits(c), "no turn was committed", c.main.where)
+    need(action.receipt.drawn, "the first commit is bound to no preview", action.where)
+    return action, action.receipt.drawn
+
+
+def check_m1_1(c: Chain) -> Answer:
+    action, preview = first_commit_m1(c)
+    word = c.ev.find("C", "words", preview.literal)
+    need(word.turns == 1 and word.effect != IDENTITY_EFFECT, "the preview is not of exactly one turn that moves something",
+         preview.where)
+    need(preview.base == start(c).digest and preview.effect == word.effect, "the preview is not the turn's effect on d0",
+         preview.where)
+    screen = first((s for s in preview.screens if s.preview.omitted == 0 and s.state == start(c).digest and c.seen(s)
+                    and s.at < action.receipt.at), "its full effect was not presented while the state was d0", preview.where)
+    return "one turn was shown with its full effect at d0", screen.where
+
+
+def check_m1_2(c: Chain) -> Answer:
+    action, _ = first_commit_m1(c)
+    turns, d0 = c.turns(), start(c).digest
+    need([a.kind for a in turns] == ["commit", "undo", "redo"] and [a.target for a in turns[1:]] == [action.order] * 2,
+         "the turns are not one commit, its undo and its redo", action.where)
+    need([a.post for a in turns] == [action.post, d0, action.post] and action.post != d0, "the states are not d0, d1, d0, d1",
+         action.where)
+    wrong = c.seen_preview(action.receipt)
+    need(wrong is None and action.receipt.press, wrong or "no input of the solver committed it", action.receipt.where)
+    return "d0, d1, d0, d1 by the commit of the preview, its undo and its redo", action.where
+
+
+def check_m1_3(c: Chain) -> Answer:
+    screens = [s for s in c.screens if s.usable and s.camera]
+    need(screens and screens[-1].camera == screens[0].camera, "the camera did not come back", c.ev.place("V", "presentations"))
+    entries = [r for r in c.receipts if r.actions]
+    for receipt in entries:
+        need(undo_classes().get(receipt.row) != "none", "a view command made a history entry", receipt.where)
+    home, away = screens[0], False
+    for screen in screens:
+        if screen.camera != home.camera:
+            away = True
+        elif away and not any(home.at < r.at < screen.at for r in entries):
+            return "the camera moved and came back between two entries of the journal", screen.where
+        else:
+            home, away = screen, False
+    raise Failed("the camera did not move and come back without a history entry", screens[-1].where)
+
+
+# --- M2: two histories and the second day ---
+
+
+def pieces_m2(c: Chain) -> tuple[Row, Row, Row]:
+    """Turn a, turn b and the layout step."""
+    made = commits(c)
+    need(len(made) == 2, f"two commits belong here, not {len(made)}", c.main.where)
+    steps = [a for a in c.new() if a.history == "layout" and a.kind not in STEPS]
+    return made[0], made[1], only(steps, "one layout step belongs here", c.main.where)
+
+
+def check_m2_1(c: Chain) -> Answer:
+    _, b, step = pieces_m2(c)
+    return "two commits and one layout step", (b if b.order > step.order else step).where
+
+
+def check_m2_2(c: Chain) -> Answer:
+    a, b, _ = pieces_m2(c)
+    for screen in c.shown(c.main):
+        if screen.state == b.post and any(v.visible and v.order == a.order and v.state_digest == a.post for v in screen.views):
+            return "a view of the state after a, while the live state was ab", screen.where
+    raise Failed("no view was bound to the state after a while the live state was ab", c.ev.place("V", "presentations"))
+
+
+def check_m2_3(c: Chain) -> Answer:
+    a, b, step = pieces_m2(c)
+    before, _ = restart(c)
+    undone = {action.target for action in c.main.actions[:before.until] if action.new and action.kind == "undo"}
+    need({b.order, step.order} <= undone, "the second turn and the layout step were not both undone before the end",
+         before.closing.where)
+    closing = before.closing.snapshot
+    need((closing.move_history.undo, closing.move_history.redo, closing.layout_history.redo) == (a.order, b.order, step.order),
+         "at the end a does not stand with b and the layout step next to be redone", before.closing.where)
+    return "both were undone, and a stayed", before.closing.where
+
+
+def check_m2_4(c: Chain) -> Answer:
+    before, after = restart(c)
+    old, new = before.closing.snapshot, after.snapshot
+    for name in ("digest", "locks", "move_history", "layout_history", "layout", "documents"):
+        need(getattr(old, name) == getattr(new, name), f"the restart did not keep {name}", after.where)
+    need(new.move_history.redo and new.layout_history.redo, "a redo target is lost", after.where)
+    need(new.documents, "there is no unsaved text to keep", after.where)
+    return f"epoch {after.epoch} starts with everything that epoch {before.epoch} ended with", after.where
+
+
+def check_m2_5(c: Chain) -> Answer:
+    _, b, step = pieces_m2(c)
+    _, after = restart(c)
+    for target, own, other in ((b, "move_history", "layout_history"), (step, "layout_history", "move_history")):
+        redo = first((a for a in c.new() if a.kind == "redo" and a.target == target.order and a.epoch >= after.epoch),
+                     f"no redo of entry {target.order} after the restart", after.where)
+        receipt = redo.receipt
+        need(getattr(receipt.before, other) == getattr(receipt.after, other)
+             and getattr(receipt.before, own) != getattr(receipt.after, own), "a redo changed the other history", receipt.where)
+        need(redo.post == (target.post if target is b else redo.pre), "a redo gives another state", redo.where)
+    return "each redo changed only its own history", after.where
+
+
+# --- M3: a protected Home block with a guarded star ---
+
+
+def star(c: Chain) -> tuple[Row, Row]:
+    """The commit that brings X home, and its preview."""
+    x, home = c.fixture.piece_x, c.ev.find("C", "homes", c.fixture.piece_x).place
+    action = first((a for a in reversed(commits(c)) if c.ev.find("C", "places", a.post, x).place == home
+                    and c.ev.find("C", "places", a.pre, x).place != home and c.survives(a)),
+                   "no standing commit brings X home", c.main.where)
+    need(action.receipt.drawn, "the commit is bound to no preview", action.receipt.where)
+    return action, action.receipt.drawn
+
+
+def setup_row(c: Chain, preview: Row) -> tuple[Row, Row]:
+    """The list and the row that the preview's setup comes from."""
+    need(preview.setup, "the word holds no row of a setup list", preview.where)
+    found = c.ev.find("R", "setup_lists", preview.session, preview.setup.list)
+    row = first((r for r in found.rows if r.row == preview.setup.row), "the setup row is not in its list", found.where)
+    return found, row
+
+
+def check_m3_1(c: Chain) -> Answer:
+    action, preview = star(c)
+    receipt, fixture = action.receipt, c.fixture
+    listed, row = setup_row(c, preview)
+    need(preview.macro, "the word holds no saved macro", preview.where)
+    pick = [r for r in chosen(c, receipt, "setup.row.use")][-1:]
+    pick = only(pick, "one setup row stands", receipt.where)
+    need((pick.choice.list, pick.choice.value) == (listed.list, row.row), "the solver picked another setup row", pick.where)
+    newest = [r for r in c.ev.rows("R", "setup_lists") if r.session == pick.session and r.at <= pick.at][-1:]
+    need(newest == [listed] and (listed.base, listed.target) == (pick.before.digest, fixture.piece_x),
+         "the row is not of the live list for X", listed.where)
+    targets = chosen(c, pick, "target.current.set")
+    need(targets and targets[-1].choice.value == fixture.piece_x, "the solver did not set X as the target", pick.where)
+    for role, place in (("A", fixture.place_a), ("B", fixture.place_b)):
+        roles = [r for r in chosen(c, pick, "buffer.assign") if r.choice.role == role]
+        need(roles and roles[-1].choice.value == place, f"the solver did not give buffer {role} its place", pick.where)
+    macros = chosen(c, receipt, "macro.add", "macro.replace")
+    need(macros and macros[-1].choice.value == preview.macro.macro, "the solver picked another macro", receipt.where)
+    return "the solver set X, both buffers, the macro and a row of the live list", pick.where
+
+
+def check_m3_2(c: Chain) -> Answer:
+    action, preview = star(c)
+    _, row = setup_row(c, preview)
+    need(preview.macro, "the word holds no saved macro", preview.where)
+    macro = c.ev.find("J", "macros", action.session, preview.macro.macro, preview.macro.version)
+    need(macro.literal == literal(macro.letters), "the macro's digest is not that of its letters", macro.where)
+    word = inverse(row.path) + macro.letters + row.path
+    need(literal(word) == action.literal, "the committed word is not the setup's inverse, the macro and the setup", action.where)
+    wrong = c.seen_preview(action.receipt)
+    need(wrong is None, wrong, action.receipt.where)
+    return "the word of the chosen macro and row, with its full effect on screen first", action.where
+
+
+def check_m3_3(c: Chain) -> Answer:
+    end, begin = head(c), start(c)
+    for piece in (c.fixture.piece_x, c.fixture.piece_z):
+        found = c.ev.find("C", "places", end.digest, piece)
+        need(found.place == c.ev.find("C", "homes", piece).place, "X or Z is not at home", found.where)
+    locks = set(c.fixture.locks)
+    need(locks, "the start state holds no lock", "manifest.json.fixture")
+    for action in c.new():
+        need(locks <= set(action.orbits), "a lock of the start state was released", action.where)
+    old, new = (c.ev.find("C", "locked_labels", state.digest) for state in (begin, end))
+    need(old.labels == new.labels, "a locked orbit is not as it was", new.where)
+    return "X and Z are home, and every locked orbit is unchanged and still locked", new.where
+
+
+def check_m3_4(c: Chain) -> Answer:
+    solver_targets(c)
+    return "no target was set but by the solver", c.ev.place("R", "targets")
+
+
+def check_m3_5(c: Chain) -> Answer:
+    need(head(c).digest == c.fixture.target_digest, "the head is not the solved target state", c.main.where)
+    return "the head is the target state", c.main.where
+
+
+# --- M4: record, keep and use again ---
+
+
+def use_m4(c: Chain) -> tuple[Row, Row, Row]:
+    """The commit after the restart, its preview and the saved macro that the preview was made of."""
+    _, after = restart(c)
+    action = only([a for a in commits(c) if a.epoch >= after.epoch], "one commit belongs after the restart", after.where)
+    preview = action.receipt.drawn
+    need(preview and preview.macro, "the commit after the restart uses no saved macro", action.where)
+    return action, preview, c.ev.find("J", "macros", action.session, preview.macro.macro, preview.macro.version)
+
+
+def recorded(c: Chain, macro: Row) -> tuple[Row, list[Row], Row]:
+    """The one recording behind the saved macro: its start, its turns in order, its stop."""
+    rows = [r for r in c.ev.rows("R", "recordings") if (r.session, r.recording) == (macro.session, macro.recording)]
+    place = c.ev.place("R", "recordings")
+    need(rows, "the saved macro comes from no recording", macro.where)
+    need([r.event for r in rows] == ["start", *["turn"] * (len(rows) - 2), "stop"],
+         "the recording is not a start, turns and a stop",
+         rows[0].where)
+    begin, end = rows[0], rows[-1]
+    refuse([r.receipt for r in rows] == sorted(r.receipt for r in rows), "sequence", "the recording's events go back", place)
+    c.receipt(begin, "recording.start")
+    c.receipt(end, "recording.stop")
+    turns = [c.receipt(r) for r in rows[1:-1]]
+    made = [a.receipt for a in c.turns() if begin.receipt < a.receipt.seq < end.receipt]
+    need(turns == made, "the recording does not hold every turn between its start and its stop", begin.where)
+    for row, receipt in zip(rows[1:-1], turns):
+        prove(row.letter is not None, "the letter of a recorded turn is missing", row.where)
+        need(receipt.actions[-1].literal == literal((row.letter,)), "a recorded letter is not the turn that was made", row.where)
+    return begin, rows[1:-1], end
+
+
+def check_m4_1(c: Chain) -> Answer:
+    _, _, macro = use_m4(c)
+    begin, turns, _ = recorded(c, macro)
+    letters = tuple(r.letter for r in turns)
+    need(len(set(letters)) >= 2, "the recording has fewer than two different turns", begin.where)
+    need(c.ev.find("C", "words", literal(letters)).effect != IDENTITY_EFFECT, "the recorded word is the identity", begin.where)
+    return f"a recording of {len(letters)} turns that moves something", begin.where
+
+
+def check_m4_2(c: Chain) -> Answer:
+    _, _, macro = use_m4(c)
+    _, _, stop = recorded(c, macro)
+    saved = c.action(macro).receipt
+    need(saved and saved.seq > stop.receipt, "the macro was not saved after the stop", macro.where)
+    for receipt in (c.receipt(stop), saved):
+        need(receipt.before.digest == receipt.after.digest, "stopping or saving changed the puzzle", receipt.where)
+    return "stopping and saving left the state alone", saved.where
+
+
+def check_m4_3(c: Chain) -> Answer:
+    _, _, macro = use_m4(c)
+    _, turns, _ = recorded(c, macro)
+    need(macro.letters == tuple(r.letter for r in turns), "the macro has other letters than the recording", macro.where)
+    need(macro.literal == literal(macro.letters), "the macro's digest is not that of its letters", macro.where)
+    return "the macro has the recording's letters, their digest and its name as its origin", macro.where
+
+
+def check_m4_4(c: Chain) -> Answer:
+    action, preview, macro = use_m4(c)
+    _, after = restart(c)
+    saved = c.action(macro)
+    need(saved.epoch < after.epoch, "the macro was saved only after the restart", macro.where)
+    loads = [r for r in chosen(c, action.receipt, "macro.add", "macro.replace", "macro.select")
+             if r.epoch >= after.epoch and r.choice.value == macro.macro and r.at < preview.at]
+    need(loads, "the macro was not loaded from the library after the restart", after.where)
+    need(action.literal == literal(macro.letters), "the commit has other letters than the macro", action.where)
+    wrong = c.seen_preview(action.receipt)
+    need(wrong is None, wrong, action.receipt.where)
+    return "restart, load, fresh preview, one commit", action.where
+
+
+def check_m4_5(c: Chain) -> Answer:
+    action, preview, macro = use_m4(c)
+    need(preview.literal == macro.literal == action.literal, "the library record is not the committed word", preview.where)
+    return f"the commit's preview names version {macro.version} of the saved macro", preview.where
+
+
+# --- M5: follow a piece, keep a filter ---
+
+
+def named_layer(c: Chain, rule: Row) -> bool:
+    """Whether a written filter selects the layer that the task names."""
+    return rule.layer is not None and (rule.layer.cell, rule.layer.layer) == (c.fixture.cell, c.fixture.layer)
+
+
+def place_q(c: Chain, state: str) -> int:
+    return c.ev.find("C", "places", state, c.fixture.piece_q).place
+
+
+def turn_m5(c: Chain) -> Row:
+    """The last standing turn that moved Q."""
+    found = [a for a in commits(c) if c.survives(a) and place_q(c, a.pre) != place_q(c, a.post)]
+    need(found, "no standing turn moved Q", c.main.where)
+    return found[-1]
+
+
+def check_m5_1(c: Chain) -> Answer:
+    seen = {}
+    for screen in c.shown(c.main):
+        for view in screen.views:
+            if view.visible and view.piece and view.piece.piece == c.fixture.piece_q:
+                need(view.piece.place == place_q(c, screen.state), "a view shows Q at another place", screen.where)
+                seen.setdefault(view.kind, screen)
+    need(len(seen) == 2, "Q was not located in both the Local and the Global view", c.ev.place("V", "presentations"))
+    return "Q was shown at its place in both views", seen["local"].where
+
+
+def check_m5_2(c: Chain) -> Answer:
+    action = turn_m5(c)
+    need(place_q(c, start(c).digest) != place_q(c, head(c).digest), "Q is back at its first place", action.where)
+    return "the turn moved Q to another place", action.where
+
+
+def check_m5_3(c: Chain) -> Answer:
+    written = {row.digest: row for row in c.ev.rows("J", "filters")}
+    right = None
+    for screen in c.shown(c.main):
+        if screen.filter:
+            shown = screen.filter
+            prove(shown.digest in written, "what this filter selects is not recorded", screen.where)
+            rule = written[shown.digest].layer
+            if rule is None:  # Another filter that the solver looked at.
+                continue
+            members = c.ev.find("C", "layers", shown.state_digest, rule.cell, rule.layer).members
+            need((shown.members, shown.count) == (members, len(members)), "the filter's places or count are not the model's",
+                 screen.where)
+            right = screen if named_layer(c, written[shown.digest]) else right
+    need(right, "the second layer around the named cell was not shown", c.ev.place("V", "presentations"))
+    return "every layer shown has the model's places and count", right.where
+
+
+def check_m5_4(c: Chain) -> Answer:
+    turn, end = turn_m5(c), head(c).digest
+    right = [r for r in c.ev.rows("J", "filters") if r.session == c.main.session and named_layer(c, r)]
+    saved = [r for r in right if c.action(r).row == "filter.save" and r.order < turn.order]
+    need(saved, "the filter was not saved before the turn", turn.where)
+    loads = [r for r in right if c.action(r).row == "filter.load" and r.order > turn.order
+             and r.digest in {s.digest for s in saved}]
+    need(loads, "the saved filter was not loaded after the turn", turn.where)
+    loaded = c.action(loads[-1]).receipt
+    screen = first((s for s in c.shown(c.main) if s.filter and s.at > loaded.at and s.filter.digest == loads[-1].digest
+                    and s.filter.state_digest == s.state == end), "it was not counted again at the new state", loaded.where)
+    return "saved, loaded after the turn and counted at the new state", screen.where
+
+
+def answer_m5(c: Chain) -> tuple[int, bool]:
+    """Where Q is at the end and whether that place is in the layer, from the final state of the model."""
+    end = head(c).digest
+    place = place_q(c, end)
+    return place, place in c.ev.find("C", "layers", end, c.fixture.cell, c.fixture.layer).members
+
+
+def check_m5_5(c: Chain) -> Answer:
+    finish = c.ev.rows("O", "finish")
+    need((finish.claims.place, finish.claims.in_layer) == answer_m5(c), "the finish statement is not the model's answer",
+         finish.where)
+    return "the finish statement gives Q's place and whether it is in the layer", finish.where
+
+
+def statement(c: Chain) -> Row:
+    """The finish statement, and the last delivery that it answers."""
+    finish, deliveries = c.ev.rows("O", "finish"), c.ev.rows("O", "deliveries")
+    seen = finish.delivery or 0
+    refuse(seen <= len(deliveries) and (not seen or deliveries[seen - 1].at <= finish.at), "dangling",
+           "a statement after a delivery that had not come", finish.where)
+    return finish
+
+
+def finish_m5(c: Chain) -> Answer:
+    finish, end = statement(c), head(c).digest
+    place, inside = answer_m5(c)
+    before = [s for s in c.shown(c.main) if s.state == end and c.seen(s, finish) and s.at <= finish.at]
+    need(any(v.visible and v.piece and (v.piece.piece, v.piece.place) == (c.fixture.piece_q,
+                                                                          place) for s in before for v in s.views),
+         "Q's new place was not on this unit's screen before the statement", finish.where)
+    rules = {r.digest for r in c.ev.rows("J", "filters") if named_layer(c, r)}
+    need(any(s.filter and s.filter.digest in rules and s.filter.state_digest == end and (place in s.filter.members) == inside
+             for s in before), "whether it is in the layer was not on this unit's screen before the statement", finish.where)
+    return "both facts were on this unit's screen before the statement", finish.where
+
+
+def check_m5_6(c: Chain) -> Answer:
+    classes, durable = undo_classes(), 0
+    for receipt in c.receipts:
+        if receipt.outcome in ("refused", "cancelled"):
+            continue
+        kind, count = classes.get(receipt.row, "none"), len(receipt.actions)
+        if kind == "none":
+            need(count == 0, "a display change made a history entry", receipt.where)
+        elif kind != "journal" or count:  # A turn that turns nothing writes nothing.
+            need(count == 1, f"a durable write made {count} entries", receipt.where)
+            durable += 1
+    return f"each of {durable} durable write(s) made one entry, and nothing else made any", c.ev.place("R", "receipts")
+
+
+# --- M6: a tool of my own, tried in practice ---
+
+
+def practice(c: Chain) -> Row:
+    session = other_session(c, "solving")
+    need(session.parent == c.main.session, "the practice session is not of this solve", session.where)
+    need(session.prepared == c.fixture.practice_prepared, "the practice copy did not open with the start state's entries",
+         session.where)
+    return session
+
+
+def proposal(c: Chain) -> tuple[Row, Row, Row]:
+    """The one commit in the practice copy, its preview and the program run that proposed it."""
+    session = practice(c)
+    action = only(c.turns(session), "one commit belongs into the practice copy", session.where)
+    preview = action.receipt.drawn
+    need(preview and preview.run, "the commit applies no proposal of a program", action.where)
+    return action, preview, c.ev.find("R", "program_runs", preview.run)
+
+
+def compiled(c: Chain, run: Row) -> Row:
+    return first((r for r in c.ev.rows("R", "compiles")
+                  if r.passed and (r.session, r.module) == (run.session, run.module) and r.at <= run.at),
+                 "no passing compile made the module that ran", run.where)
+
+
+def check_m6_1(c: Chain) -> Answer:
+    session = practice(c)
+    opening = session.openings[0]
+    need(opening.receipt is not None, "no command of the solver opened the practice copy", opening.where)
+    receipt = c.receipts[opening.receipt - 1]
+    need(receipt.row == "session.practice" and receipt.session == c.main.session and receipt.press,
+         "the practice copy was not opened from the solve", receipt.where)
+    return "a practice session of its own, in the solving profile", opening.where
+
+
+def typed(c: Chain, source: str) -> Row:
+    """The save of the document whose typed text has this digest."""
+    documents = c.ev.rows("R", "documents")
+    for save in documents:
+        if save.event != "save" or save.digest != source:
+            continue
+        begin = [r for r in documents if (r.session, r.document) == (save.session, save.document)][0]
+        if begin.event != "new" or begin.digest != IDENTITY_EFFECT:  # Opened from a file, or not empty at first.
+            continue
+        text = ""
+        for edit in c.ev.rows("I", "edits"):
+            if (edit.session, edit.document) == (save.session, save.document) and begin.at <= edit.at <= save.at:
+                refuse(edit.position + edit.removed <= len(text), "contradiction", "an edit outside the text", edit.where)
+                events = c.ev.rows("I", "events")
+                refuse(edit.input <= len(events) and events[edit.input - 1].session == edit.session
+                       and events[edit.input - 1].at <= edit.at, "dangling", "an edit of no input before it", edit.where)
+                text = text[:edit.position] + edit.text + text[edit.position + edit.removed:]
+        if hashlib.sha256(text.encode()).hexdigest() == source:
+            return save
+    raise Failed("the source that ran was not typed and saved in this unit", c.ev.place("I", "edits"))
+
+
+def check_m6_2(c: Chain) -> Answer:
+    _, _, run = proposal(c)
+    made = compiled(c, run)
+    save = typed(c, made.source)
+    need(made.edition == "6cs-1", "the source is not in edition 6cs-1", made.where)
+    return "the source that ran is the text typed in this unit", save.where
+
+
+def check_m6_3(c: Chain) -> Answer:
+    _, _, run = proposal(c)
+    made = compiled(c, run)
+    documents = c.ev.rows("R", "documents")
+    for save in (r for r in documents if r.event == "save" and r.digest == made.source):
+        closed = [r for r in documents if (r.event, r.session, r.document) == ("close", save.session,
+                                                                               save.document) and r.at > save.at]
+        for again in documents:
+            if closed and again.event == "open" and again.at > closed[0].at \
+                    and (again.session, again.digest) == (save.session, save.digest):
+                return "the compiled bytes were saved, closed and opened again", again.where
+    raise Failed("the compiled bytes are not those that were saved and opened again", made.where)
+
+
+def check_m6_4(c: Chain) -> Answer:
+    _, preview, run = proposal(c)
+    need(run.entry in compiled(c, run).entries, "the module has no entry of this name", run.where)
+    need(run.genuine and run.author == "own" and run.session == preview.session and run.at <= preview.at,
+         "the proposal is not of a real run of the solver's own program", run.where)
+    need(literal(run.letters) == preview.literal, "the preview is not the word that the run proposed", run.where)
+    return "a real run of the compiled module by its entry, of the author class own", run.where
+
+
+def check_m6_5(c: Chain) -> Answer:
+    action, preview, run = proposal(c)
+    word = c.ev.find("C", "words", preview.literal)
+    need(len(run.letters) == word.turns == 2, "the proposal is not of exactly two turns", preview.where)
+    wrong = c.seen_preview(action.receipt)
+    need(wrong is None and action.receipt.press and c.survives(action), wrong or "the commit does not stand",
+         action.receipt.where)
+    return "the proposal was presented and committed once by the solver", action.where
+
+
+def check_m6_6(c: Chain) -> Answer:
+    need(not c.new(), "the solve has a new entry", c.main.where)
+    old, last = c.main.openings[0], c.main.openings[-1].closing
+    need(snap(old.snapshot) == snap(last.snapshot), "the solve is not as it was", last.where)
+    return "the solve's state and both histories are as they were", last.where
+
+
+# --- M7: into Jumble and back ---
+
+
+def crossing(c: Chain) -> Row:
+    return first((a for a in c.new() if a.kind == "crossing"), "no crossing into Jumble is recorded", c.main.where)
+
+
+def refused_exit(c: Chain) -> Row:
+    after = crossing(c)
+    found = [r for r in c.receipts if r.row == "jumble.off" and r.outcome == "refused" and r.seq > after.receipt.seq]
+    return first((r for r in found if r.code in OFF_LATTICE), "no exit was refused because of the poses", after.where)
+
+
+def check_m7_1(c: Chain) -> Answer:
+    begin = crossing(c)
+    turns = [a for a in c.turns() if a.kind in ("jumble_move", "jumble_word") and a.order > begin.order]
+    turn = first((a for a in turns if c.ev.find("C", "poses", a.post).off_lattice > 0), "no turn left the lattice", begin.where)
+    return "a crossing, and a turn that leaves the lattice", turn.where
+
+
+def check_m7_2(c: Chain) -> Answer:
+    receipt = refused_exit(c)
+    need(c.ev.find("C", "poses", receipt.before.digest).off_lattice > 0, "the poses were on the lattice", receipt.where)
+    need(not receipt.changed, "the refused exit changed something", receipt.where)
+    screen = first((s for s in c.shown(c.main) if s.refusal and (s.refusal.receipt, s.refusal.code) == (receipt.seq, receipt.code)
+                    and s.at >= receipt.at), "the reason of this refusal was not shown", receipt.where)
+    return "the exit was refused with its reason and changed nothing", screen.where
+
+
+def check_m7_3(c: Chain) -> Answer:
+    begin, refusal = crossing(c), refused_exit(c)
+    exits = [a for a in c.new() if a.kind == "exit" and a.receipt.seq > refusal.seq and c.survives(a)]
+    out = first(exits, "no exit stands after the refused one", refusal.where)
+    need(any(a.receipt.seq > refusal.seq and a.order < out.order for a in c.turns()), "no legal step led back", out.where)
+    poses = c.ev.find("C", "poses", out.pre)
+    need((poses.off_lattice, poses.nu) == (0, 0), "a piece was still off the lattice", poses.where)
+    need(out.post == begin.pre and out.domain == "labels", "the exit has other labels than the crossing", out.where)
+    need(head(c).digest == out.post, "the unit does not end at the exit", c.main.where)
+    return "a legal step led back, and the exit has the original labels", out.where
+
+
+# --- M8: choose a repair ---
+
+
+def repair(c: Chain) -> tuple[Row, Row, Row, Row]:
+    """The committed word, the solver's pick, its list and the row that they picked."""
+    words = [a for a in c.new() if a.kind == "jumble_word"]
+    word = first([a for a in words if c.survives(a)][-1:] or words[-1:], "no repair was committed", c.main.where)
+    picks = [r for r in chosen(c, word.receipt, "jumble.repair.stage") if r.choice.list]
+    need(picks, "the solver picked no row of a repair list", word.where)
+    pick = picks[-1]
+    listed = c.ev.find("R", "repair_lists", pick.session, pick.choice.list)
+    need(type(pick.choice.value) is int and 1 <= pick.choice.value <= len(listed.rows), "the pick is no row of its list",
+         pick.where)
+    return word, pick, listed, listed.rows[pick.choice.value - 1]
+
+
+def check_m8_1(c: Chain) -> Answer:
+    lists = c.ev.rows("R", "repair_lists")
+    need(any(row.cap == c.fixture.cap for row in lists), "there was no repair list of the named cap",
+         c.ev.place("R", "repair_lists"))
+    named = [r for r in c.receipts if r.row == "jumble.cap.name" and r.press and r.choice and r.outcome != "refused"]
+    for row in lists:
+        caps = [r.choice.value for r in named if r.session == row.session and r.at < row.at]
+        need(caps and caps[-1] == row.cap, "a list of a cap that the solver had not named", row.where)
+    for screen in c.screens:
+        need(not screen.repairs or any(r.at < screen.at for r in named), "a list before the solver named a cap", screen.where)
+    return "every list is of the cap that the solver had named", named[0].where
+
+
+def check_m8_2(c: Chain) -> Answer:
+    last = None
+    for screen in c.shown(c.main):
+        if screen.repairs:
+            listed = c.ev.find("R", "repair_lists", screen.session, screen.repairs.list)
+            rows = tuple(key_of(r, ["x", "d", "y", "z", "delta"]) for r in screen.repairs.rows)
+            kernel = tuple(key_of(r, ["x", "d", "y", "z", "delta"]) for r in c.ev.find("C", "repairs", listed.base,
+                                                                                       listed.cap).rows)
+            need(rows == kernel, "the list on screen is not the kernel's whole list in its order", screen.where)
+            need(all(a[:2] < b[:2] for a, b in zip(rows, rows[1:])), "the list is not ordered by x and then d", screen.where)
+            need(not any(r.marked for r in screen.repairs.rows), "a row of the list is marked", screen.where)
+            last = screen if listed.cap == c.fixture.cap else last
+    need(last, "the named cap's list was not shown", c.ev.place("V", "presentations"))
+    return "the kernel's whole list in its own order, with nothing marked", last.where
+
+
+def check_m8_3(c: Chain) -> Answer:
+    word, pick, listed, row = repair(c)
+    newest = [r for r in c.ev.rows("R", "repair_lists") if r.session == pick.session and r.at <= pick.at][-1:]
+    need(newest == [listed] and (listed.base, listed.cap) == (word.pre, c.fixture.cap) and pick.before.digest == word.pre,
+         "the row is not of the live list of the named cap", pick.where)
+    need(any(s.repairs and s.repairs.list == listed.list and c.seen(s, pick.press.decision) for s in c.shown(c.main)),
+         "the solver picked before the list was on screen", pick.where)
+    turns = [(listed.cap, row.x), (row.d, row.y), *([(listed.cap, row.z)] if row.z is not None else [])]
+    need([(r.cap, r.item) for r in word.rotations] == turns, "the committed word is not the picked row", word.where)
+    need(len(word.receipt.actions) == 1, "the word is not one entry", word.receipt.where)
+    return "the picked row of the live list, committed as one entry", word.where
+
+
+def check_m8_4(c: Chain) -> Answer:
+    word, _, _, row = repair(c)
+    old, new = (c.ev.find("C", "blockers", state, c.fixture.cap).blocking for state in (word.pre, word.post))
+    need(new - old == row.delta, "the blocking count did not change by the row's number", word.where)
+    shown = [s for s in c.shown(c.main) if s.repair_delta is not None and s.state == word.post]
+    need(shown, "the change was not shown after the repair", word.where)
+    need(all(s.repair_delta == row.delta for s in shown), "the screen shows another change", shown[0].where)
+    return f"the blocking count changed by {row.delta}, as the row and the checker say", shown[0].where
+
+
+def check_m8_5(c: Chain) -> Answer:
+    word, *_ = repair(c)
+    steps = [a for a in c.new() if a.kind in STEPS and a.target == word.order]
+    need([a.kind for a in steps[:2]] == ["undo", "redo"], "the word was not undone and then redone", word.where)
+    need(all(a.post == (word.pre if a.kind == "undo" else word.post) for a in steps), "a step moved only a part of the word",
+         steps[0].where)
+    need(c.survives(word) and head(c).digest == word.post, "the word does not stand at the end", word.where)
+    return "undo and redo moved the whole word", steps[1].where
+
+
+# --- M9: a small research check, twice ---
+
+
+def research_run(c: Chain) -> tuple[Row, Row, Row | None]:
+    """The research session, the unit's one run of the claim and its reproduction."""
+    session = other_session(c, "research")
+    for row in c.ev.rows("R", "research_runs"):
+        refuse((row.answer is None) == (row.reproduces is None), "contradiction", "only a reproduction has an answer", row.where)
+    runs = [r for r in c.ev.rows("R", "research_runs") if r.session == session.session and r.claim == c.fixture.claim]
+    again = {r.reproduces: r for r in runs if r.reproduces is not None}
+    own = [r for r in runs if r.reproduces is None and r.genuine]
+    need(own, "the research session has no real run of the claim", session.where)
+    run = next((r for r in own if r.run in again), own[0])
+    return session, run, again.get(run.run)
+
+
+def check_m9_1(c: Chain) -> Answer:
+    session, run, _ = research_run(c)
+    imported = {(r.name, r.digest) for r in c.ev.rows("R", "research_imports") if r.session == session.session and r.at < run.at}
+    need(set(c.fixture.files.items()) <= imported, "a named file was not imported into the research session before the run",
+         run.where)
+    need(run.inputs == c.fixture.files, "the run does not read the imported files", run.where)
+    return f"{len(run.inputs)} file(s) imported, and the run is bound to them", run.where
+
+
+def report_m9(c: Chain, until: Row | None = None) -> Row:
+    session, run, _ = research_run(c)
+    screens = [s for s in c.shown(session) if s.report and s.report.run == run.run and s.at >= run.at and c.seen(s, until)]
+    return first(screens, "the report of this run was not opened", run.where)
+
+
+def check_m9_2(c: Chain) -> Answer:
+    _, run, _ = research_run(c)
+    screen = report_m9(c)
+    need(run.verdict == screen.report.verdict == "pass", "the run or its report does not say pass", screen.where)
+    need(c.ev.find("C", "research_runs", run.run).verdict == "pass", "the checker's own run does not pass", run.where)
+    return "the run passed, and its report was opened", screen.where
+
+
+def check_m9_3(c: Chain) -> Answer:
+    _, run, again = research_run(c)
+    need(again and again.genuine and again.at > run.at, "there is no real reproduction of this run", run.where)
+    need((again.inputs, again.seed, again.result, again.verdict) == (run.inputs, run.seed, run.result, run.verdict)
+         and again.answer == "same", "the reproduction is not the same run", again.where)
+    for row in (run, again):
+        checked = c.ev.find("C", "research_runs", row.run)
+        need((checked.result, checked.verdict) == (row.result, row.verdict), "the checker has another result", row.where)
+    return "a real reproduction with the same inputs, seed and result", again.where
+
+
+def check_m9_4(c: Chain) -> Answer:
+    _, run, again = research_run(c)
+    done = again or run
+    need(not c.new(), "the solve has a new entry", c.main.where)
+    need(snap(c.main.openings[0].snapshot) == snap(c.main.openings[-1].closing.snapshot), "the solve is not as it was",
+         c.main.where)
+    back = first((s for s in c.shown(c.main) if s.at > done.at), "the solver did not go back to the solve", done.where)
+    states = [r for r in c.ev.rows("R", "isolation") if r.session == c.main.session and r.at > done.at]
+    prove(states, "what the solve holds of the research session is not recorded", c.ev.place("R", "isolation"))
+    for row in states:
+        c.window(row)
+        need((row.grants, row.previews, row.outputs) == (0, 0, 0), "the solve holds something of the research session", row.where)
+    for screen in (s for s in c.screens if s.session == c.main.session):
+        prove(screen.research_leaks is not None, "whether this screen shows research content is not recorded", screen.where)
+        need(screen.research_leaks == 0 and not screen.report, "a screen of the solve shows research content", screen.where)
+    return "back in the solve, which is unchanged and holds nothing of the research session", back.where
+
+
+def check_m9_5(c: Chain) -> Answer:
+    _, run, _ = research_run(c)
+    finish = c.ev.rows("O", "finish")
+    need(finish.claims.verdict == run.verdict == report_m9(c).report.verdict, "the stated verdict is not the report's",
+         finish.where)
+    return "the stated verdict is the report's", finish.where
+
+
+def finish_m9(c: Chain) -> Answer:
+    finish = statement(c)
+    screen = report_m9(c, finish)
+    need(screen.at <= finish.at and screen.report.verdict == finish.claims.verdict,
+         "the verdict was not on this unit's screen before the statement", finish.where)
+    return "the verdict was on this unit's screen before the statement", screen.where
+
+
+# --- M10: look into a log before taking it over ---
+
+
+def imported(c: Chain) -> Row:
+    return only([a for a in commits(c) if a.row == "file.log.import"], "one imported log belongs here", c.main.where)
+
+
+def check_m10_1(c: Chain) -> Answer:
+    for export in c.ev.rows("R", "exports"):
+        receipt = c.receipt(export, "file.log.export")
+        if receipt.session == c.main.session and receipt.before.digest == start(c).digest \
+                and c.ev.find("C", "decoded", export.digest).state_digest == start(c).digest:
+            return "the exported log replays to the start state", export.where
+    raise Failed("no exported log replays to the start state", c.ev.place("R", "exports"))
+
+
+def check_m10_2(c: Chain) -> Answer:
+    for row in c.ev.rows("R", "log_checks"):
+        refuse(row.passed == (row.code is None), "contradiction", "a check passes, or it has a reason", row.where)
+    checks = [r for r in c.ev.rows("R", "log_checks") if r.digest == c.fixture.damaged]
+    check = first(checks, "the damaged log was not checked", c.ev.place("R", "log_checks"))
+    for check in checks:
+        receipt = c.receipt(check, "file.log.check")
+        need(not check.passed and check.code in ALTERED_DIGEST, "it did not fail because of the altered digest", check.where)
+        need(receipt.outcome in ("no_effect", "refused") and receipt.before == receipt.after, "the check changed something",
+             receipt.where)
+    return "the damaged log failed because of its digest and changed nothing", check.where
+
+
+def check_m10_3(c: Chain) -> Answer:
+    action = imported(c)
+    receipt = action.receipt
+    need(receipt.checked == c.fixture.good, "the imported bytes are not those of the good log", receipt.where)
+    passed = [r for r in c.ev.rows("R", "log_checks") if r.digest == receipt.checked and r.passed
+              and c.receipt(r, "file.log.check").seq < receipt.seq and c.receipt(r).session == receipt.session]
+    need(passed, "these bytes had not passed a check", receipt.where)
+    need(receipt.press and receipt.press.confirm is True, "the solver did not confirm this import", receipt.where)
+    need(len(receipt.actions) == 1, "the import is not one entry", receipt.where)
+    need(c.ev.find("C", "decoded", receipt.checked).state_digest == action.post, "the import does not end at the log's state",
+         action.where)
+    saved = [r for r in c.ev.rows("R", "checkpoints") if r.receipt == receipt.seq]
+    saved = first(saved, "no checkpoint was written for this import", receipt.where)
+    need(receipt.press.at < saved.at < receipt.at, "the checkpoint was not written before the import", saved.where)
+    need(c.ev.find("C", "decoded", saved.digest).state_digest == action.pre, "the checkpoint is not of the state before",
+         saved.where)
+    return "checked by its bytes, confirmed, with a checkpoint first, and one entry", action.where
+
+
+def check_m10_4(c: Chain) -> Answer:
+    imported(c)
+    begin = c.main.openings[0].snapshot
+    need(begin.documents, "there is no unsaved text to keep", c.main.openings[0].where)
+    for opening in c.main.openings:
+        for snapshot, place in ((opening.snapshot, opening.where), (opening.closing.snapshot, opening.closing.where)):
+            need((snapshot.preferences, snapshot.documents) == (begin.preferences, begin.documents),
+                 "the preferences or the unsaved text changed", place)
+    return "the preferences and the unsaved text are as before", c.main.openings[-1].closing.where
+
+
+def check_m10_5(c: Chain) -> Answer:
+    action = imported(c)
+    before, after = restart(c)
+    need(action.epoch <= before.epoch and action.post == c.fixture.import_head,
+         "the import did not reach [1, 2] before the end", action.where)
+    need(before.closing.snapshot.digest == after.snapshot.digest == action.post, "the head did not survive the restart",
+         after.where)
+    later = [a for a in c.turns() if a.epoch >= after.epoch]
+    need([(a.kind, a.target) for a in later] == [("undo", action.order), ("redo", action.order)],
+         "after the restart there is not one undo and one redo of the import", after.where)
+    need([a.post for a in later] == [start(c).digest, c.fixture.import_head], "the undo and the redo do not reach [5] and [1, 2]",
+         later[0].where)
+    return "the head survived; the undo reached [5] and the redo [1, 2]", later[1].where
+
+
+def check_m10_6(c: Chain) -> Answer:
+    given_up = [r for r in c.receipts if r.outcome == "cancelled"]
+    for receipt in given_up:
+        need(not receipt.changed, "a cancelled action changed the state, the locks or a history", receipt.where)
+    return f"none of {len(given_up)} cancelled action(s) changed anything", c.ev.place("R", "receipts")
+
+
+# --- M11: find the tools ---
+
+
+def check_m11_1(c: Chain) -> Answer:
+    screen = first((s for s in c.shown(c.main) if s.help == c.fixture.control), "the help of that control was not open",
+                   c.ev.place("V", "presentations"))
+    return "the help of that very control was open", screen.where
+
+
+def check_m11_2(c: Chain) -> Answer:
+    screens = [s for s in c.screens if s.usable and s.density is not None]
+    prove(len(screens) >= 2, "the panels' density is recorded on fewer than two screens", c.ev.place("V", "presentations"))
+    need(screens[-1].density > screens[0].density, "the panels did not become denser", screens[-1].where)
+    return f"the panels went from density {screens[0].density} to {screens[-1].density}", screens[-1].where
+
+
+def check_m11_3(c: Chain) -> Answer:
+    earlier = {a.order: a.post for a in c.main.actions if a.history == "move" and c.survives(a)}
+    for screen in c.shown(c.main):
+        views = [v for v in screen.views if v.visible]
+        old = {v.view for v in views if v.order in earlier and v.state_digest == earlier[v.order] != screen.state}
+        live = {v.view for v in views if v.order is None and v.state_digest == screen.state}
+        if old and live and len(old | live) >= 2:
+            return "one view showed an earlier state while another showed the present one", screen.where
+    raise Failed("no screen showed an earlier and the present state in two views", c.ev.place("V", "presentations"))
+
+
+def check_m11_4(c: Chain) -> Answer:
+    for action in c.new():
+        need(action.history != "move", "the move history has a new entry", action.where)
+    need(start(c).move_history == head(c).move_history, "the move history is not as it was", c.main.where)
+    return "the move history is unchanged", c.main.where
+
+
+# --- The tables ---
+
+_TASKS = json.loads(TASKS_PATH.read_bytes())
+_COMMON = {row["id"]: row["text"] for row in _TASKS["common"]}
+_PASSED = {task["id"]: task["passed"] for task in _TASKS["tasks"]}
+_OBSERVED = {task["id"]: task.get("observed", []) for task in _TASKS["tasks"]}
+_ALL = " ".join(_PASSED)
+
+COMMON_ROWS = tuple(Condition(name, _ALL, _COMMON[name], check) for name, check in (
+    ("G1", check_g1), ("G2", check_g2), ("G3", check_g3), ("G4", check_g4), ("G5", check_g5), ("G6", check_g6), ("G7", check_g7),
+    ("G8", check_g8)))
+_CHECKS: dict[str, tuple[Callable[[Chain], Answer], ...]] = {
+    "M1": (check_m1_1, check_m1_2, check_m1_3),
+    "M2": (check_m2_1, check_m2_2, check_m2_3, check_m2_4, check_m2_5),
+    "M3": (check_m3_1, check_m3_2, check_m3_3, check_m3_4, check_m3_5),
+    "M4": (check_m4_1, check_m4_2, check_m4_3, check_m4_4, check_m4_5),
+    "M5": (check_m5_1, check_m5_2, check_m5_3, check_m5_4, check_m5_5, check_m5_6),
+    "M6": (check_m6_1, check_m6_2, check_m6_3, check_m6_4, check_m6_5, check_m6_6),
+    "M7": (check_m7_1, check_m7_2, check_m7_3),
+    "M8": (check_m8_1, check_m8_2, check_m8_3, check_m8_4, check_m8_5),
+    "M9": (check_m9_1, check_m9_2, check_m9_3, check_m9_4, check_m9_5),
+    "M10": (check_m10_1, check_m10_2, check_m10_3, check_m10_4, check_m10_5, check_m10_6),
+    "M11": (check_m11_1, check_m11_2, check_m11_3, check_m11_4),
+}
+TASK_ROWS = tuple(Condition(f"{unit}.{n}", unit, sentence, check) for unit, checks in _CHECKS.items()
+                  for n, (sentence, check) in enumerate(zip(_PASSED[unit], checks, strict=True), 1))
+ALL_ROWS = COMMON_ROWS + TASK_ROWS
+
+
+def rows_for_unit(unit: str) -> list[Condition]:
     return [*COMMON_ROWS, *(row for row in TASK_ROWS if row.unit == unit)]
 
 
-OBSERVATIONS: tuple[ObservationRow, ...] = (
-    ObservationRow("M3.obs1", "M3", _OBSERVED_TEXT["M3"][0], ("R",), lambda ev: {"observed": len((ev.get("R") or {}).get("launches", [])) >= 2 and (((ev.get("R") or {})["launches"][-1].get("resume_snapshot") or {}).get("digest") == ev.fixture.get("target_digest"))}),
-    ObservationRow("M3.obs2", "M3", _OBSERVED_TEXT["M3"][1], ("J",), lambda ev: {"commits": (n := sum(1 for a in _new_actions(ev) if a["kind"] == "commit")), "at_most_three": n <= 3}),
-    ObservationRow("M4.obs1", "M4", _OBSERVED_TEXT["M4"][0], ("R",), lambda ev: {"loaded_into_phase": any(x["row"] == "macro.add" and x["outcome"] == "committed" for x in (ev.get("R") or {}).get("receipts", []))}),
-    ObservationRow("M5.obs1", "M5", _OBSERVED_TEXT["M5"][0], ("V",), lambda ev: {"conflict_visible": any((p.get("facts") or {}).get("lock_conflict_visible") for p in (ev.get("V") or {}).get("presentations", []))}),
-    ObservationRow("M7.obs1", "M7", _OBSERVED_TEXT["M7"][0], ("R",), lambda ev: {"restarted": len((ev.get("R") or {}).get("launches", [])) >= 2}),
-    ObservationRow("M8.obs1", "M8", _OBSERVED_TEXT["M8"][0], ("J",), lambda ev: {"turns": (n := len(next((a.get("rotations", []) for a in _new_actions(ev) if a["kind"] == "jumble_word"), []))), "two_or_three": n in (2, 3)}),
-    ObservationRow("M11.obs1", "M11", _OBSERVED_TEXT["M11"][0], ("J",), lambda ev: {"layout_steps": (n := sum(1 for a in _new_actions(ev) if a["history"] == "layout" and a["kind"] not in ("undo", "redo"))), "is_one": n == 1}),
-)
+def _survived_m3(c: Chain) -> Any:
+    return any(o.launch > 1 and o.snapshot.digest == c.fixture.target_digest for o in c.main.openings)
 
 
-def evaluate_observations(ev: Evidence) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for obs in OBSERVATIONS:
-        if obs.unit != ev.unit:
-            continue
-        if missing := [w for w in obs.writers if w not in ev.writers]:
-            out.append({"id": obs.id, "sentence": obs.sentence, "status": "unavailable", "missing_writers": missing})
-        else:
-            out.append({"id": obs.id, "sentence": obs.sentence, "status": "recorded", "value": obs.observe(ev)})
-    return out
+def _into_phase(c: Chain) -> Any:
+    return any(r.row == "macro.add" and r.actions and r.launch > 1 for r in c.receipts)
+
+
+def _crossing_after_restart(c: Chain) -> Any:
+    crossed = any(a.kind == "crossing" and a.epoch < c.main.openings[-1].epoch for a in c.new())
+    return crossed and len(c.launches) > 1 and not c.faults
+
+
+_OBSERVE: dict[str, tuple[Callable[[Chain], Any], ...]] = {
+    "M3": (_survived_m3, lambda c: len(commits(c)) <= 3),
+    "M4": (_into_phase,),
+    "M7": (_crossing_after_restart,),
+    "M8": (lambda c: any(a.kind == "jumble_word" and len(a.rotations) in (2, 3) for a in c.new()),),
+    "M11": (lambda c: sum(a.history == "layout" and a.kind not in STEPS for a in c.new()) == 1,),
+}
+OBSERVATIONS = tuple((f"{unit}.obs{n}", unit, sentence, observe) for unit, sentences in _OBSERVED.items()
+                     for n, (sentence, observe) in enumerate(zip(sentences, _OBSERVE.get(unit, ()), strict=True), 1))
+
+
+def observations(c: Chain) -> list[dict[str, Any]]:
+    """What is recorded beside the conditions. It decides nothing."""
+    return [{"id": name, "sentence": sentence, "observed": bool(observe(c))}
+            for name, unit, sentence, observe in OBSERVATIONS if unit == c.unit]
