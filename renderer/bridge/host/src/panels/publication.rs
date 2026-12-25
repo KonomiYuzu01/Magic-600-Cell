@@ -5,7 +5,7 @@
 //! - Rule 8: one pinned source and one revision stand in the publication; rows refer to them by index, source
 //!   invariants are admitted once, and expanded size is preflight-checked before copying.
 //! - Rule 9: source origin comes from the run's executed `Operation` site; without it, the origin is the entry
-//!   declaration and records [`SourceAttribution::DeclarationFallback`].
+//!   declaration and records [`SourceAttribution::DeclarationFallback`]. The publication carries which it is.
 //! - Rule 11: one display-limit refusal with field, asked and allowed, in the reader's wording.
 //! - Rule 12: clipped edges are refused until a host-owned panel draws geometry without a piece.
 
@@ -57,6 +57,25 @@ pub enum SourceAttribution {
     DeclarationFallback,
     PinnedRange,
     Missing,
+}
+
+impl SourceAttribution {
+    const ALL: [SourceAttribution; 4] = [
+        SourceAttribution::ExecutedSite,
+        SourceAttribution::DeclarationFallback,
+        SourceAttribution::PinnedRange,
+        SourceAttribution::Missing,
+    ];
+
+    /// The word that a publication carries for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceAttribution::ExecutedSite => "executed_site",
+            SourceAttribution::DeclarationFallback => "declaration",
+            SourceAttribution::PinnedRange => "pinned_range",
+            SourceAttribution::Missing => "missing",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,6 +316,7 @@ pub struct ViewPublication {
     pub(crate) layout: FittedView,
     pub(crate) inspections: Vec<RowInspection>,
     pub(crate) source_link: SourceLink,
+    pub(crate) source_attribution: SourceAttribution,
     pub(crate) extra_dependencies: BTreeMap<String, String>,
 }
 
@@ -322,6 +342,10 @@ impl ViewPublication {
     }
     pub fn source_link(&self) -> &SourceLink {
         &self.source_link
+    }
+    /// Whether [`ViewPublication::source_link`] is an executed place of the run or only a declaration (Rule 9).
+    pub fn source_attribution(&self) -> SourceAttribution {
+        self.source_attribution
     }
     pub fn extra_dependencies(&self) -> &BTreeMap<String, String> {
         &self.extra_dependencies
@@ -541,7 +565,7 @@ fn preflight_publication_budget(
     Ok(())
 }
 
-fn encode_view_envelope(resolved: &ResolvedColumns, fitted: &FittedView) -> String {
+fn encode_view_envelope(resolved: &ResolvedColumns, fitted: &FittedView, origin: &SourceOrigin) -> String {
     let (vp, clip) = (fitted.viewport, &fitted.clip_rect);
     json::object([
         ("v", JsonValue::Int(1)),
@@ -549,6 +573,7 @@ fn encode_view_envelope(resolved: &ResolvedColumns, fitted: &FittedView) -> Stri
         ("kind", JsonValue::String(resolved.kind.as_str().into())),
         ("record_digest", JsonValue::String(resolved.record_digest.clone())),
         ("token_table", JsonValue::String(resolved.token_table_digest.clone())),
+        ("origin", JsonValue::String(origin.attribution.as_str().into())),
         (
             "viewport",
             JsonValue::Array(vec![
@@ -745,7 +770,7 @@ fn assemble_publication(
     let record_text = std::str::from_utf8(&resolved.canonical_bytes)
         .map_err(|_| ViewRefusal::new(RefusalKind::NoncanonicalInput, "canonical record is not UTF-8"))?
         .to_owned();
-    let mut content = vec![Content::Text(encode_view_envelope(resolved, fitted)), Content::Text(record_text)];
+    let mut content = vec![Content::Text(encode_view_envelope(resolved, fitted, origin)), Content::Text(record_text)];
     if !free.is_empty() {
         content.push(Content::Text(free.canonical_text()));
     }
@@ -805,6 +830,7 @@ pub fn build_publication(
         layout: fitted,
         inspections,
         source_link: origin.link.clone(),
+        source_attribution: origin.attribution,
         extra_dependencies: inputs.extra_dependencies.clone(),
     })
 }
@@ -849,10 +875,12 @@ pub fn reconstruct_from_publication(publication: &Publication, ctx: &Context) ->
         .filter(|(k, _)| !RESERVED_DEPENDENCY_KEYS.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let attribution = match &source_link {
-        SourceLink::Missing { .. } => SourceAttribution::Missing,
-        SourceLink::Range { .. } => SourceAttribution::PinnedRange,
-    };
+    let word = env.get("origin").and_then(JsonValue::as_str);
+    let attribution = SourceAttribution::ALL
+        .into_iter()
+        .find(|a| Some(a.as_str()) == word)
+        .filter(|a| (*a == SourceAttribution::Missing) == matches!(source_link, SourceLink::Missing { .. }))
+        .ok_or_else(|| bad("the origin's kind is unknown or disagrees with the source link"))?;
     let origin = SourceOrigin { link: source_link, sources: publication.sources.clone(), attribution };
     origin.validate()?;
     let inputs = PublicationInputs {
@@ -875,6 +903,7 @@ pub fn reconstruct_from_publication(publication: &Publication, ctx: &Context) ->
         layout: fitted,
         inspections,
         source_link: origin.link,
+        source_attribution: origin.attribution,
         extra_dependencies: inputs.extra_dependencies,
     })
 }

@@ -20,7 +20,7 @@ use c600_display::source;
 use c600_run::value::{add, compare, mul, Value};
 
 use super::layout::{exact_sub, EncodedRadius, CAP_COLS, CAP_ROWS};
-use super::publication::{RowInspection, ViewPublication};
+use super::publication::{RowInspection, SourceAttribution, ViewPublication};
 use super::record::{ExactNumber, ResolvedLink, ViewLayout, MAX_CAPS, MAX_PIECES};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +138,8 @@ pub struct Selection {
     pub target: SelectionTarget,
     pub inspection: RowInspection,
     pub source: SourceLink,
+    /// Whether `source` is an executed place of the run or only the program's declaration (Rule 9).
+    pub attribution: SourceAttribution,
     pub source_stale: bool,
     pub plan: PlanId,
     pub map: MapId,
@@ -386,6 +388,7 @@ pub fn resolve_selection(
         target,
         inspection: inspection.clone(),
         source: source_link,
+        attribution: view.source_attribution,
         source_stale,
         plan: hit.stamp.plan,
         map: hit.stamp.map,

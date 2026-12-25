@@ -27,7 +27,7 @@ use c600_shell_host::panels::layout::{
     FitBounds, Viewport, CAP_COLS, CAP_COUNT, CAP_ROWS,
 };
 use c600_shell_host::panels::pick::{
-    hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
+    hit_test, resolve_selection, HitCandidate, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::publication::{
     build_publication, reconstruct_from_publication, EndMark, FreeMark, PublicationInputs, SourceAttribution,
@@ -2247,4 +2247,65 @@ fn an_edge_wholly_outside_the_clip_is_refused_at_publication() {
     let refused = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default())
         .unwrap_err();
     assert_eq!(refused.kind, RefusalKind::UnsupportedClippedGeometry);
+}
+
+/// The same place of a source can be what the run executed, the program's declaration, or a range that the caller
+/// pinned: the publication, a selection and the reconstruction say which it is.
+#[test]
+fn a_selection_says_whether_its_origin_was_executed_or_declared() {
+    let (ctx, base) = display_env();
+    let source = fixture_bytes("capmap.6cs");
+    let (parsed, module) = (parse(&source), "capmap");
+    let lowered = lower(std::slice::from_ref(&parsed)).unwrap();
+    let paths = &lowered.source(module).unwrap().paths["draw"];
+    let is_call = |span: &c600_syntax::Span| source[span.start..span.end].starts_with(b"publish_view(");
+    let (path, call) = paths.iter().find(|(_, span)| is_call(span)).unwrap();
+    let origins = [
+        SourceOrigin::from_source_at_path(&source, module, "draw", path).unwrap(),
+        SourceOrigin::from_source(&source, module, "draw").unwrap(),
+        SourceOrigin::from_pinned_bytes(source.clone(), call.start as u64, call.end as u64).unwrap(),
+        SourceOrigin::missing(sha256_hex(&source), "not handed over").unwrap(),
+    ];
+    let said = [
+        SourceAttribution::ExecutedSite,
+        SourceAttribution::DeclarationFallback,
+        SourceAttribution::PinnedRange,
+        SourceAttribution::Missing,
+    ];
+    assert_eq!(origins[0].link(), origins[2].link(), "one range, once executed and once pinned");
+    let resolved = resolve_ok(&mixed_record());
+    let mut digests = Vec::new();
+    for (origin, said) in origins.iter().zip(said) {
+        let fitted = fit(&resolved, Viewport::new(800, 600, 40).unwrap()).unwrap();
+        let inputs = PublicationInputs::default();
+        let view = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, origin, &inputs).unwrap();
+        let rebuilt = reconstruct_from_publication(view.drawing().0, &ctx).unwrap();
+        for view in [&view, &rebuilt] {
+            assert_eq!(view.source_attribution(), said);
+            let stamp = stamp_for(view, (800, 600));
+            for row in [0, 2] {
+                let inspection = &view.inspections()[row];
+                let (instance, node) = (inspection.instance, inspection.node);
+                let hit = HitCandidate { row, instance, node, stamp: Arc::new(stamp.clone()) };
+                let SelectionOutcome::Selected(selection) = resolve_selection(view, &hit, &stamp, None) else {
+                    panic!("row {row} is not selected");
+                };
+                assert_eq!((selection.attribution, &selection.source), (said, origin.link()));
+            }
+        }
+        digests.push(view.validated().digest.clone());
+
+        // A word that no origin has, and the word of the other kind of link, are refused.
+        let other = if said == SourceAttribution::Missing { "declaration" } else { "missing" };
+        for word in ["guessed", other] {
+            let mut forged = view.drawing().0.clone();
+            let Content::Text(envelope) = &mut forged.nodes[0].content[0] else { panic!("no envelope") };
+            let changed = envelope.replace(&format!("\"{}\"", said.as_str()), &format!("\"{word}\""));
+            assert_ne!(&changed, envelope);
+            *envelope = changed;
+            let refusal = reconstruct_from_publication(&forged, &ctx).unwrap_err();
+            assert_eq!(refusal.kind, RefusalKind::InvalidPublication, "{word}");
+        }
+    }
+    assert_ne!(digests[0], digests[2], "the digest covers what the origin is");
 }
