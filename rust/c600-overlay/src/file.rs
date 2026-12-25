@@ -1,4 +1,4 @@
-//! The overlay file on the disk: read once at the start, and written behind a preview.
+//! The overlay file on the disk: observed at each request, and written behind a preview.
 //!
 //! Every file lives in one folder of the user zone:
 //! - [`FILE`] (`overlay.json`) is the current version. It carries a file-level `previous` field (the SHA-256 digest of
@@ -13,7 +13,8 @@
 //!   stays where it is and the program still starts on the built-in values with the notice.
 //! - An undo takes the exact bytes of `versions/<previous>.json`, verifies their digest, and publishes them as they
 //!   are without re-serializing.
-//! - A write that is not published removes the version files that it created.
+//! - An interrupted write removes only the version files it created.
+//! - No file is written that binds a key twice in one context ([`crate::one_each`]).
 //! - Versions stay. Only when there are more than [`KEPT`] files of our own `<64-hex>.json` form are the oldest removed,
 //!   after a publication whose directory sync succeeded: never the current version or the [`UNDO_KEPT`] before it on
 //!   the chain of `previous` links, and never in a run that found the file damaged or changed. A failure there is not
@@ -29,6 +30,7 @@ use std::time::SystemTime;
 use c600_digest::sha256_hex;
 use c600_platform::{open_lock_file, sync_directory};
 
+use crate::entry::twice;
 use crate::form::{is_sha256_hex, Overlay};
 use crate::read::{Fault, Reason};
 
@@ -146,7 +148,20 @@ pub struct CommitError {
     /// True when the commit reached or passed [`WriteStep::PublishOverlay`] (so the new overlay is live on disk even
     /// though the final directory sync failed).
     pub published: bool,
+    /// True when [`FILE`] is no longer the one that the write was prepared over, so that it never can be published.
+    pub changed: bool,
     pub message: String,
+}
+
+impl CommitError {
+    fn not_written(message: String) -> CommitError {
+        CommitError { published: false, changed: false, message }
+    }
+
+    /// The refusal of a write that was prepared over another [`FILE`].
+    fn changed() -> CommitError {
+        CommitError { changed: true, ..CommitError::not_written(format!("{FILE} changed after this preview was made")) }
+    }
 }
 
 impl fmt::Display for CommitError {
@@ -159,14 +174,15 @@ impl fmt::Display for CommitError {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prepared {
     overlay: Overlay,
-    /// The exact bytes to publish as [`FILE`], validated against [`MAX_BYTES`] before the preview was issued.
+    /// Empty for a base check alone. Otherwise the exact bytes to publish as [`FILE`], validated against [`MAX_BYTES`] before the preview was issued.
     bytes: Vec<u8>,
     /// The digest of [`FILE`] that the preview was made over; none when no [`FILE`] existed.
     base: Option<String>,
     /// The `previous` digest carried inside `bytes`, if any.
     previous: Option<String>,
-    /// True when this preview came from [`Store::undo`] and publishes exact bytes from `versions/`.
-    is_undo: bool,
+    /// For a preview that came from [`Store::undo`], the digest of the version that it goes back to, whose exact bytes
+    /// it publishes.
+    source: Option<String>,
 }
 
 impl Prepared {
@@ -176,6 +192,18 @@ impl Prepared {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The way back with `overlay` in the place of the version's own settings, for a version that binds a key twice
+    /// ([`crate::one_each`]). It keeps the version's link, so the next way back is the same.
+    pub fn with(self, overlay: Overlay) -> Prepared {
+        match overlay == self.overlay {
+            true => self,
+            false => {
+                let bytes = overlay.text_with_previous(self.previous.as_deref()).into_bytes();
+                Prepared { overlay, bytes, ..self }
+            }
+        }
     }
 }
 
@@ -296,21 +324,35 @@ impl Store {
         self.previous.as_deref()
     }
 
+    /// Refuses whatever would lead to a write, in safe mode.
+    fn writable(&self) -> Result<(), String> {
+        match self.found {
+            Found::SafeMode => Err("safe mode does not change your customisations".to_owned()),
+            _ => Ok(()),
+        }
+    }
+
     /// Prepares a write of `overlay`, enforcing [`MAX_BYTES`] on the exact bytes (including `previous`) that would be
     /// written before any preview is given. Nothing is written before [`Store::commit`].
     pub fn prepare(&self, overlay: Overlay) -> Result<Prepared, String> {
-        if self.found == Found::SafeMode {
-            return Err("safe mode does not change your customisations".to_owned());
+        self.writable()?;
+        if let Some(twice) = twice(&overlay) {
+            return Err(twice);
         }
-        let previous = match &self.base {
-            Some(digest) => digest.clone(),
-            None => sha256_hex(Overlay::default().text_with_previous(None).as_bytes()),
-        };
+        if overlay == self.overlay {
+            return self.unchanged();
+        }
+        let previous = self.version();
         let bytes = overlay.text_with_previous(Some(&previous)).into_bytes();
         if bytes.len() as u64 > MAX_BYTES {
             return Err(format!("your customisations are larger than {MAX_BYTES} bytes once written"));
         }
-        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: Some(previous), is_undo: false })
+        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: Some(previous), source: None })
+    }
+
+    /// The digest of the version in force; without a file, of the one that an undo of the first write goes back to.
+    fn version(&self) -> String {
+        self.base.clone().unwrap_or_else(|| sha256_hex(Overlay::default().text_with_previous(None).as_bytes()))
     }
 
     /// Prepares the way back to the version named by `previous`: reads the exact bytes from `versions/<previous>.json`,
@@ -319,16 +361,60 @@ impl Store {
     /// The bytes carry their own `previous`, so each undo walks back one step (C, then B, then A). The version left
     /// behind stays in `versions/`; there is no redo.
     pub fn undo(&self) -> Result<Prepared, String> {
-        if self.found == Found::SafeMode {
-            return Err("safe mode does not change your customisations".to_owned());
-        }
+        self.writable()?;
         let Some(prev_digest) = self.previous.as_deref() else {
             return Err("there is no earlier version of your customisations".to_owned());
         };
         let bytes = read_checked_version(&self.folder, prev_digest)?;
         let (overlay, prev_prev) = Overlay::parse_file(&bytes)
             .map_err(|fault| format!("the earlier version of your customisations cannot be used: {fault}"))?;
-        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, is_undo: true })
+        let source = Some(prev_digest.to_owned());
+        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, source })
+    }
+
+    /// Refresh the snapshot without repairing, renaming or publishing anything.
+    pub fn refresh(&mut self) -> Result<(), String> {
+        if self.found == Found::SafeMode {
+            return Ok(());
+        }
+        let bytes = read(&self.folder.join(FILE)).map_err(|fault| format!("{FILE} cannot be read: {fault}"))?;
+        let digest = bytes.as_deref().map(sha256_hex);
+        // A damaged file that could not be renamed was in place, and may be gone by now.
+        if digest != self.base || matches!(self.found, Found::SetAside { name: None, .. }) {
+            self.keep_all = true;
+            let (overlay, previous) = match bytes {
+                Some(bytes) => Overlay::parse_file(&bytes).map_err(|fault| fault.to_string())?,
+                None => (Overlay::default(), None),
+            };
+            self.found = if digest.is_some() { Found::Used } else { Found::None };
+            (self.overlay, self.previous, self.base) = (overlay, previous, digest);
+        }
+        Ok(())
+    }
+
+    /// A preview that only checks its base. Keep the raw file, including
+    /// duplicate entries and the exact previous link, even at the size limit.
+    pub fn unchanged(&self) -> Result<Prepared, String> {
+        self.writable()?;
+        Ok(Prepared {
+            overlay: self.overlay.clone(),
+            bytes: Vec::new(),
+            base: self.base.clone(),
+            previous: self.previous.clone(),
+            source: None,
+        })
+    }
+
+    /// Checks that [`FILE`] still is what `prepared` was made over. It takes no lock and writes nothing: a caller that
+    /// records the change elsewhere first asks before it does, and [`Store::commit`] checks again under the lock.
+    pub fn check(&self, prepared: &Prepared) -> Result<(), CommitError> {
+        self.writable().map_err(CommitError::not_written)?;
+        let now = read(&self.folder.join(FILE))
+            .map_err(|fault| CommitError::not_written(format!("{FILE} cannot be read: {fault}")))?;
+        match now.as_deref().map(sha256_hex) == prepared.base && prepared.base == self.base {
+            true => Ok(()),
+            false => Err(CommitError::changed()),
+        }
     }
 
     /// Publishes `prepared` once the solver has confirmed it.
@@ -348,25 +434,23 @@ impl Store {
         prepared: Prepared,
         hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
     ) -> Result<(), CommitError> {
-        let not_written = |message: String| CommitError { published: false, message };
-        if self.found == Found::SafeMode {
-            return Err(not_written("safe mode does not change your customisations".to_owned()));
-        }
+        let not_written = CommitError::not_written;
+        self.writable().map_err(not_written)?;
         if prepared.bytes.len() as u64 > MAX_BYTES {
             return Err(not_written(format!("your customisations are larger than {MAX_BYTES} bytes once written")));
         }
+
         let failed = |error: io::Error| not_written(format!("your customisations were not saved: {}", error.kind()));
 
         let versions_dir = self.folder.join(VERSIONS);
         hook(WriteStep::CreateDir).map_err(failed)?;
         fs::create_dir_all(&self.folder).map_err(failed)?;
-        fs::create_dir_all(&versions_dir).map_err(failed)?;
 
         hook(WriteStep::LockFolder).map_err(failed)?;
         let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
 
         // Declared after the lock, so that its removals happen while the lock is still held.
-        let mut unpublished = Unpublished(Vec::new());
+        let mut unpublished = Unpublished::default();
 
         let now = read(&self.folder.join(FILE)).map_err(|fault| {
             self.keep_all = true;
@@ -374,17 +458,24 @@ impl Store {
         })?;
         if now.as_deref().map(sha256_hex) != prepared.base || prepared.base != self.base {
             self.keep_all = true;
-            return Err(not_written(format!("{FILE} changed after this preview was made")));
+            return Err(CommitError::changed());
         }
 
+        if prepared.bytes.is_empty() {
+            return Ok(());
+        }
+        if let Some(twice) = twice(&prepared.overlay) {
+            return Err(not_written(twice));
+        }
+        fs::create_dir_all(&versions_dir).map_err(failed)?;
         let new_digest = sha256_hex(&prepared.bytes);
         let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());
         let prior_digest = sha256_hex(&prior_bytes);
-        if prepared.is_undo {
+        if let Some(source) = &prepared.source {
             // Re-verify that the target version file in `versions/` is still present and intact under the lock.
-            read_checked_version(&self.folder, &new_digest).map_err(not_written)?;
+            read_checked_version(&self.folder, source).map_err(not_written)?;
         } else if prepared.previous.as_deref() != Some(prior_digest.as_str()) {
-            return Err(not_written(format!("{FILE} changed after this preview was made")));
+            return Err(CommitError::changed());
         }
         // The version that is left behind, which an undo may find only in `overlay.json`.
         ensure_version(
@@ -398,19 +489,18 @@ impl Store {
             hook,
         )
         .map_err(not_written)?;
-        if !prepared.is_undo {
-            ensure_version(
-                &versions_dir,
-                &new_digest,
-                &prepared.bytes,
-                WriteStep::WriteNewVersionTemp,
-                WriteStep::RenameNewVersion,
-                WriteStep::SyncNewVersionDir,
-                &mut unpublished,
-                hook,
-            )
-            .map_err(not_written)?;
-        }
+        // An undo publishes a version that is there already.
+        ensure_version(
+            &versions_dir,
+            &new_digest,
+            &prepared.bytes,
+            WriteStep::WriteNewVersionTemp,
+            WriteStep::RenameNewVersion,
+            WriteStep::SyncNewVersionDir,
+            &mut unpublished,
+            hook,
+        )
+        .map_err(not_written)?;
 
         // Stage `overlay.json` under its own exclusive temporary name, sync it, then publish by one rename.
         let mut overlay_temp = create_temp(&self.folder, "overlay").map_err(failed)?;
@@ -421,7 +511,7 @@ impl Store {
         overlay_temp.persist_as(&self.folder.join(FILE)).map_err(failed)?;
 
         // Single publication point passed: the new version is now live on disk.
-        unpublished.0.clear();
+        unpublished.versions.clear();
         self.base = Some(new_digest.clone());
         self.previous = prepared.previous;
         self.overlay = prepared.overlay;
@@ -438,6 +528,7 @@ impl Store {
             Ok(()) => Ok(()),
             Err(error) => Err(CommitError {
                 published: true,
+                changed: false,
                 message: format!(
                     "your customisations were saved and are in use, but may not survive a power cut: {}",
                     error.kind()
@@ -491,19 +582,21 @@ fn ensure_version(
     write_and_sync(&mut temp, bytes).map_err(failed)?;
     hook(rename_step).map_err(failed)?;
     temp.persist_as(&dest).map_err(failed)?;
-    unpublished.0.push(dest);
+    unpublished.versions.push(dest);
     hook(sync_step).map_err(failed)?;
     sync_directory(versions_dir).map_err(failed)?;
     Ok(())
 }
 
-/// The version files that one write created and has not published yet; they are removed on drop, and a failure to
-/// remove one is ignored.
-struct Unpublished(Vec<PathBuf>);
+/// The version files made by a write that has not published yet.
+#[derive(Default)]
+struct Unpublished {
+    versions: Vec<PathBuf>,
+}
 
 impl Drop for Unpublished {
     fn drop(&mut self) {
-        for path in &self.0 {
+        for path in &self.versions {
             let _ = fs::remove_file(path);
         }
     }
@@ -627,11 +720,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
 
 /// Moves `name` in `folder` to the first unused `overlay.set-aside-<n>.json` without overwriting any existing entry;
 /// called while holding [`FolderLock`].
-fn set_aside_locked(
-    folder: &Path,
-    name: &str,
-    hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>,
-) -> Option<String> {
+fn set_aside_locked(folder: &Path, name: &str, hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>) -> Option<String> {
     let src = folder.join(name);
     for n in 1u32.. {
         let candidate = format!("overlay.set-aside-{n}.json");
@@ -666,4 +755,39 @@ fn set_aside_locked(
         }
     }
     None
+}
+
+/// The sole local selection receipt, outside the journal and every export.
+/// The session already holds its folder lock. Scope the step digest to that
+/// folder so even copying the receipt with a journal cannot confirm a copy.
+pub struct Selection {
+    path: PathBuf,
+    value: String,
+}
+
+impl Selection {
+    pub fn new(folder: &Path, order: u64, step: &str) -> io::Result<Self> {
+        let folder = folder.canonicalize()?;
+        let scope = sha256_hex(folder.as_os_str().as_encoded_bytes());
+        let digest = sha256_hex(format!("{scope}:{step}").as_bytes());
+        Ok(Self { path: folder.join("layout.shown"), value: format!("{order} {digest}\n") })
+    }
+
+    pub fn confirmed(&self) -> io::Result<bool> {
+        let mut bytes = Vec::new();
+        match File::open(&self.path) {
+            Ok(file) => file.take(96).read_to_end(&mut bytes)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        Ok(bytes == self.value.as_bytes())
+    }
+
+    pub fn confirm(&self) -> io::Result<()> {
+        let folder = self.path.parent().expect("session folder");
+        let mut temp = create_temp(folder, "shown")?;
+        write_and_sync(&mut temp, self.value.as_bytes())?;
+        temp.persist_as(&self.path)?;
+        sync_directory(folder)
+    }
 }

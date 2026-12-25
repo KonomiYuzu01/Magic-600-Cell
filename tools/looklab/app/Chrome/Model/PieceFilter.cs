@@ -42,7 +42,7 @@ public abstract record FilterExpr
         public override bool NeedsPieces => true;
         public override bool Holds(PoseRow row, int lattice) => throw new InvalidOperationException("This field needs a piece set.");
         public override string Text => Comparison?.Text ?? (SetName != null ? Name + " " + JsonSerializer.Serialize(SetName)
-            : Cap is int cap ? Name + " " + cap.ToString(CultureInfo.InvariantCulture) : Name);
+            : Cap is int cap ? Name + " " + CapNaming.Cell(cap) : Name);
     }
 
     public sealed record Lattice : FilterExpr
@@ -146,11 +146,18 @@ public static class FilterParser
             if (word is "inside-a-cap" or "straddler" or "rim")
             {
                 at++;
-                if (!int.TryParse(Peek().Text, NumberStyles.None, CultureInfo.InvariantCulture, out int cap))
-                    return new FilterExpr.PieceField(word);
-                if (cap >= CorePlaces.Cells) { error = "cap " + cap + " is unavailable" + Where(); return null; }
-                at++;
-                return new FilterExpr.PieceField(word, cap);
+                string next = Peek().Text;
+                if (CapNaming.Parse(next) is { Cap: int cap })
+                {
+                    at++;
+                    return new FilterExpr.PieceField(word, cap);
+                }
+                if (next.Length > 0 && (char.IsAsciiDigit(next[0]) || (next[0] is 'c' or 'C' && next.Length > 1 && char.IsAsciiDigit(next[1]))))
+                {
+                    error = CapNaming.BadCap + Where();
+                    return null;
+                }
+                return new FilterExpr.PieceField(word);
             }
             if (Next("set"))
             {

@@ -162,7 +162,7 @@
       "check": "whole_analysis",
       "at": [
         "jumble.focus.domain 5",
-        "jumble.cap.name 0"
+        "jumble.cap.name C1"
       ]
     },
     {
@@ -171,7 +171,7 @@
       "check": "never_hidden",
       "at": [
         [
-          "jumble.cap.name 150",
+          "jumble.cap.name C151",
           150,
           null
         ],
@@ -186,7 +186,7 @@
           "hidden"
         ],
         [
-          "jumble.cap.name 0",
+          "jumble.cap.name C1",
           0,
           "hidden"
         ]
@@ -203,12 +203,12 @@
           null
         ],
         [
-          "jumble.cap.name 2",
+          "jumble.cap.name C3",
           2,
           null
         ],
         [
-          "jumble.cap.name 0",
+          "jumble.cap.name C1",
           0,
           null
         ]
@@ -236,7 +236,7 @@
       "blocked": "step 23",
       "blocked_cap": 0,
       "cap": 150,
-      "named": "jumble.cap.name 150",
+      "named": "jumble.cap.name C151",
       "held": "step 37",
       "released": "step 39"
     }
@@ -295,7 +295,7 @@
         },
         {
           "op": "jumble.cap.name",
-          "argument": "150",
+          "argument": "C151",
           "wait_ms": 2500
         },
         {
@@ -328,7 +328,7 @@
         },
         {
           "op": "jumble.cap.name",
-          "argument": "0",
+          "argument": "C1",
           "wait_ms": 2500
         },
         {
@@ -361,7 +361,7 @@
         },
         {
           "op": "card.pin",
-          "argument": "17",
+          "argument": "C18",
           "wait_ms": 300
         },
         {
@@ -648,7 +648,7 @@
         },
         {
           "op": "jumble.cap.name",
-          "argument": "150",
+          "argument": "C151",
           "wait_ms": 1500
         },
         {
@@ -738,7 +738,7 @@
         },
         {
           "op": "grip.select",
-          "argument": "150",
+          "argument": "C151",
           "wait_ms": 300
         },
         {
@@ -761,12 +761,12 @@
         },
         {
           "op": "jumble.cap.name",
-          "argument": "2",
+          "argument": "C3",
           "wait_ms": 2500
         },
         {
           "op": "jumble.cap.name",
-          "argument": "0",
+          "argument": "C1",
           "wait_ms": 2500
         },
         {

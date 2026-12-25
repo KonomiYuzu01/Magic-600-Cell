@@ -134,6 +134,43 @@ public sealed class CapNaming
         Safe.Raise(HoveredChanged, Hovered);
     }
 
+    // One plain refusal sentence naming what is accepted (notation.md §4.1, §4.2, §4.5).
+    public const string BadCap = "Not a cap: caps are C1 to C600, written with C and no leading zero.";
+
+    // Writes a cap ID (0 to 599) as its cell name (C1 to C600).
+    public static string Cell(int cap) => cap is >= 0 and < CapLayout.Caps
+        ? "C" + (cap + 1).ToString(CultureInfo.InvariantCulture)
+        : throw new ArgumentOutOfRangeException(nameof(cap), cap, "cap IDs are 0 to 599");
+
+    // Reads a cell name (C1 to C600, case-insensitive, outer spaces or tabs dropped) back to its cap ID (0 to 599).
+    // Refuses bare numbers, leading zeros, 0, 601, signs, blanks, other letters, non-ASCII scripts, and oversized numbers.
+    public static (int? Cap, string? Error) Parse(string? text)
+    {
+        if (text == null) return (null, BadCap);
+        string t = text.Trim(' ', '\t');
+        if (t.Length < 2 || (t[0] != 'C' && t[0] != 'c') || t[1] is < '1' or > '9') return (null, BadCap);
+        for (int i = 2; i < t.Length; i++)
+            if (t[i] is < '0' or > '9') return (null, BadCap);
+        if (t.Length > 4) return (null, BadCap);
+        int cell = int.Parse(t.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture);
+        return cell is >= 1 and <= CapLayout.Caps ? (cell - 1, null) : (null, BadCap);
+    }
+
+    // How a cap is asked for: in the palette's field and in a sentence whose {cap} stands for what to type.
+    public const string Form = "C###";
+    public static string Ask(string sentence) => sentence.Replace("{cap}", Form, StringComparison.Ordinal);
+
+    // A script statement on the screen. The statement is language and keeps the cap's ID; the cell stands beside it
+    // (notation.md, conflict 9). A statement that names no cap stands alone.
+    public static string Beside(string statement) =>
+        Regex.Match(statement, @"\(cap ([0-9]{1,3})\b") is { Success: true } named
+        && int.Parse(named.Groups[1].Value, CultureInfo.InvariantCulture) is < CapLayout.Caps and int cap
+            ? statement + " · " + Cell(cap) : statement;
+
+    // A sentence of the host about a cap ("cap 57: blocked"), as the screen shows it: the host writes IDs.
+    public static string Said(string sentence) => Regex.Replace(sentence, @"\bcap ([0-9]{1,3})\b",
+        named => int.Parse(named.Groups[1].Value, CultureInfo.InvariantCulture) is < CapLayout.Caps and int cap ? "cap " + Cell(cap) : named.Value);
+
     // What hovering a cell says first (owner's bug report, 26 November 2026: nothing said that a click names a cap).
     public const string Hint = "click to name this cap";
 
@@ -141,21 +178,16 @@ public sealed class CapNaming
     // like any other (ADR-D02.30 speaks of the named blocked cap); while Jumble is off no cap is named, as the row is
     // unavailable then.
     public static string? Refusal(int cap, bool jumbleOn, int? named) =>
-        cap is < 0 or >= CapLayout.Caps ? "no cap is numbered " + cap.ToString(CultureInfo.InvariantCulture) + "; caps are 0 to 599"
+        cap is < 0 or >= CapLayout.Caps ? BadCap
         : !jumbleOn ? "Jumble is off: a cap is named only while Jumble is on"
-        : named == cap ? "cap " + cap.ToString(CultureInfo.InvariantCulture) + " is already named; F1 › jumble.cap.unname un-names it"
+        : named == cap ? "cap " + Cell(cap) + " is already named; F1 › jumble.cap.unname un-names it"
         : null;
 
     // A cell's tooltip: the hint, or why a click names nothing, over what the cell shows.
     public static string Tip(string? refusal, string describe) => (refusal ?? Hint) + "\n" + describe;
 
-    // A typed cap number, "150" or "cap 150"; null when the text names no cap.
-    public static int? Typed(string? text)
-    {
-        if (text == null) return null;
-        Match m = Regex.Match(text.Trim(), @"^(?:cap\s*)?(\d{1,3})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        return m.Success && int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) is int cap && cap < CapLayout.Caps ? cap : null;
-    }
+    // A typed cell name ("C151", "c151"); null when the text names no cap.
+    public static int? Typed(string? text) => Parse(text).Cap;
 }
 
 // The 80 caps meeting each cap (ADR-D02.16; J1's meeting_caps, from meeting-caps.json): drawn in a static form when a
@@ -206,7 +238,7 @@ public static class CapFacts
     public static (string Kind, string Id, IReadOnlyList<ReadoutSlot> Numerals) Tier1(CapMapModel map, int cap)
     {
         CapReadout r = map.Readout(cap);
-        return ("cap", cap.ToString(CultureInfo.InvariantCulture), new ReadoutSlot[] { new("N_c", r.Nc), new("floor", r.Floor), new("u", r.U) });
+        return ("cap", CapNaming.Cell(cap), new ReadoutSlot[] { new("N_c", r.Nc), new("floor", r.Floor), new("u", r.U) });
     }
 
     public static IReadOnlyList<(string Label, string Fact)> Tier2(CapMapModel map, CapLayout layout, CapReadout readout, int meeting = MeetingCaps.Count)
@@ -215,7 +247,7 @@ public static class CapFacts
         string Word(Numeral n) => n.Kind == NumeralKind.Value ? n.Text : n.Word;
         var facts = new (string, string)[]
         {
-            ("cap", readout.Cap.ToString(CultureInfo.InvariantCulture)), ("ring", (row + 1).ToString(CultureInfo.InvariantCulture)),
+            ("cap", CapNaming.Cell(readout.Cap)), ("ring", (row + 1).ToString(CultureInfo.InvariantCulture)),
             ("place", (column + 1).ToString(CultureInfo.InvariantCulture)), ("class", CapMapModel.Word(map.Class(readout.Cap))),
             ("In", Word(readout.In)), ("Out", Word(readout.Out)), ("A", Word(readout.A)), ("N_c", Word(readout.Nc)),
             ("floor", Word(readout.Floor)), ("u", Word(readout.U)), ("meeting caps", meeting.ToString(CultureInfo.InvariantCulture)),

@@ -309,30 +309,60 @@ public sealed partial class JumbleHost
             foreach ((ViewFrame? view, string id) in new[] { (frame.Global, "global"), (frame.Local, "local") })
                 if (view != null && GodotObject.IsInstanceValid(view) && view.Tools.GetNodeOrNull("LayerKeys") == null)
                 {
-                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : picks ? PickLayer.KeyOf(key) : "", picks: picks);
+                    bool pick = picks;
+                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : pick ? PickLayer.KeyOf(key) : "", picks: pick);
                     view.Tools.AddChild(keys); view.Tools.MoveChild(keys, 0);
                 }
         }
         Dress();
         frame.Rebuilt += Dress;
         if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => own[frame.Local.Focused ? "local" : "global"].Cycle();
-        if (!picks) return;
-        pickLayers = own;
-        foreach (var layer in FocusLayers.Layers)
-        {
-            string id = layer.Id, key = PickLayer.KeyOf(id);
-            if (!frame.HostKeys.ContainsKey(key)) frame.HostKeys[key] = () => own[frame.Local.Focused ? "local" : "global"].SetPick(id);
-        }
         foreach ((string id, FocusLayers layers) in own)
             layers.Changed += () =>
             {
-                if (!GodotObject.IsInstanceValid(frame)) return;
+                if (pickLayers == null || !GodotObject.IsInstanceValid(frame)) return;
                 ViewFrame? view = id == "local" ? frame.Local : frame.Global;
                 if (view != null && GodotObject.IsInstanceValid(view)) view.ShowPickLayer(layers, named: true);
             };
+        var bound = new List<string>();
+        void Bind()
+        {
+            foreach (var layer in FocusLayers.Layers)
+            {
+                string id = layer.Id, key = PickLayer.KeyOf(id);
+                if (frame.HostKeys.ContainsKey(key)) continue;
+                frame.HostKeys[key] = () => own[frame.Local.Focused ? "local" : "global"].SetPick(id);
+                bound.Add(key);
+            }
+        }
+        // K2 P2: the other puzzle. The views keep their layers with what is in them; the keys are made again, and the
+        // pick-layer keys, the mark and its words come or go.
+        showPicks = on =>
+        {
+            if (on == picks) return;
+            picks = on;
+            pickLayers = on ? own : null;
+            foreach (string key in bound) frame.HostKeys.Remove(key);
+            bound.Clear();
+            if (on) Bind();
+            foreach (ViewFrame? view in new[] { frame.Global, frame.Local })
+            {
+                if (view == null || !GodotObject.IsInstanceValid(view)) continue;
+                if (view.Tools.GetNodeOrNull("LayerKeys") is { } keys) { view.Tools.RemoveChild(keys); keys.QueueFree(); }
+                if (!on) view.DropPickLayer();
+            }
+            Dress();
+        };
+        if (!picks) return;
+        pickLayers = own;
+        Bind();
     }
     // The views' own layers where the host shows the pick layers (OwnLayers), else null.
     private Dictionary<string, FocusLayers>? pickLayers;
+    private Action<bool> showPicks = _ => { };
+    // K2 P2: whether the views carry the pick-layer keys, for a host whose session changes its puzzle: the base puzzle's
+    // views do and a Jumble session's do not. A host that never called OwnLayers has none to change.
+    public void ShowPicks(bool on) => showPicks(on);
 
     // A focus row: the predicate joins every view's layers with its count; run again with the same predicate, it
     // un-focuses. The cycling key then dims or hides the rest (ADR-D01.46, ADR-D02.30).
@@ -428,6 +458,20 @@ public sealed partial class JumbleHost
         PublishErrorReadouts(readout, record);
     }
 
+    // K2 P2: another solve is open. What the solver named, picked, staged and marked was for the earlier one's state; the
+    // threshold, the layers and the filter are the window's own and stay. Local follows at once, since neither the naming
+    // nor the binding need change with the solve.
+    public void ForgetSolve()
+    {
+        Naming.Unname();
+        LocalCap.Forget();
+        picks.Clear();
+        Stage.Forget();
+        Corrections.Model?.Forget();
+        FollowLocal();
+        Place();
+    }
+
     // The shell says whether a state is bound; Local draws the default cap while one is.
     public void SetStateBound(Func<bool> bound)
     {
@@ -482,7 +526,7 @@ public sealed partial class JumbleHost
         SplitRow or ShellRow when SliceRow == null => "this build draws no cut slice",
         ShellRow when CutSlice.ParseShell(argument) == null => "it needs the shell's outer radius in radians, 0.05 to 3.14, or default, as in > jumble.slice.shell 0.8",
         RepairFocusRow or RepairStageRow when Naming.Named == null => "name a cap first",
-        RepairFocusRow or RepairStageRow when Repair == null => "the samples hold no repair list at cap " + Naming.Named,
+        RepairFocusRow or RepairStageRow when Repair == null => "the samples hold no repair list at cap " + CapNaming.Cell(Naming.Named.Value),
         RepairFocusRow or RepairStageRow when Repair!.Error != null || Repair!.End == JobEnd.Cancelled => "the repair list shows no rows to focus or stage",
         RepairFocusRow when argument != null && RepairPlace(argument) == null => "it needs a row 1 to " + Repair!.Rows.Count + " and, if you like, its step, as in > jumble.repair.focus 2 2",
         RepairStageRow when Repair!.End != JobEnd.Completed => "only a completed repair list stages a row",
@@ -490,13 +534,13 @@ public sealed partial class JumbleHost
         RepairStageRow when argument != null && RepairPlace(argument) is not (_, 0) => "it needs a row 1 to " + Repair!.Rows.Count + ", as in > jumble.repair.stage 2",
         RawView.ClipRow when RawView.ParseClip(argument) == null => "it needs h from 0 (90°) to 0.968 (the named cap's cut), cut or tick, as in > view.mode.raw.clip 0.5",
         // Without a number the row opens the cap prompt.
-        "jumble.cap.name" when argument != null && CapNaming.Typed(argument) == null => "no cap is numbered " + argument + "; caps are 0 to 599",
+        "jumble.cap.name" when argument != null && CapNaming.Parse(argument).Error is { } why => why,
         "jumble.cap.unname" when Naming.Named == null => "no cap is named",
         "jumble.capmap.threshold.set" when argument == null => "it needs formulas: N_c ≥ k, N_c ≤ k or N_c = F_c",
         "jumble.capmap.threshold.clear" when !Threshold.IsSet => "no threshold is set",
         "jumble.seat.hold" when Checks == null => "name a cap first",
         "jumble.seat.hold" when argument != "1" => "the samples hold seat 1's twelve checks only",
-        "jumble.seat.hold" when results.Count == 0 => "the samples hold no twist checks at cap " + Checks!.Cap,
+        "jumble.seat.hold" when results.Count == 0 => "the samples hold no twist checks at cap " + CapNaming.Cell(Checks!.Cap),
         "jumble.focus.straddlers" or "jumble.focus.domain" or "jumble.focus.height" when Layers.Count == 0 => "no view here takes focus layers",
         "jumble.focus.domain" or "jumble.focus.height" when Style == null => "no state is bound",
         "jumble.focus.domain" when FocusDomain(argument) == null => "it needs the domain ID from the inspector or a number from 0 to " + (Style!.Domains.Count - 1),

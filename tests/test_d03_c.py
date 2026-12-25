@@ -3334,12 +3334,15 @@ class C23ViewLines(unittest.TestCase):
         chrome = text(PROJECT / "ShellChrome.cs")
         describe = chrome[chrome.index("    private void DescribeViewLines()"):chrome.index("    private void Describe()")]
         for line in ("Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),",
-                     'ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));',
+                     'ViewValues.Join(Revision is { } shown ? "revision " + shown.ToString(CultureInfo.InvariantCulture) : null, '
+                     'ViewLines.Zoom(HostLibrary.View)));',
                      'Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);',
                      "Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));",
                      'Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);',
                      "if (_linesSaid == LinesNow()) return;"):
             self.assertIn(line, describe)
+        # K2 P2: the revision is the one on the screen, and only the open solve's (K2P2CommittedNeedsAnOpenSolve).
+        self.assertIn("private ulong? Revision => Feed.Shows(_shown);", chrome)
         self.assertEqual(chrome.count(".SetStatus("), 4)
         self.assertIn("        Frame.Local.ClearMarks();\n        DescribeViewLines();\n", chrome)
         # The dump and the script's wheel in Local.

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using Godot;
+using Magic600.Chrome;
 
 namespace Magic600.Shell.Editor;
 
@@ -28,11 +29,11 @@ namespace Magic600.Shell.Editor;
 /// router) queues a program job in the host's command layer. Each frame the panel takes the jobs from the host, runs
 /// them through the library on its worker thread, and reports each run's end to the host as the job's result or
 /// error. A run holds no token and the panel commits nothing: a word the macro returns becomes the editor's draft,
-/// which the solver previews with operation.preview's key (Ctrl+Enter) and commits with the commit key
-/// (Ctrl+Shift+Enter, the key route's token) once a frame showed the preview, both outside the code field, whose text
-/// focus keeps a commit row's key (DT-M1 C4). Undo is session.undo's key (Ctrl+KeyZ).
+/// which the solver previews with operation.preview's key (Ctrl+Enter in the code field) and commits with the commit
+/// key (Ctrl+Shift+Enter in the code field, Ctrl+Enter outside it; the key route's token) once a frame showed the
+/// preview (ADR-D03.32). Undo is session.undo's key (Ctrl+KeyZ).
 /// </summary>
-public sealed class EditorPanel : IShellModule
+public sealed class EditorPanel : IShellModule, IRunLane
 {
     /// <summary>The key the first registered row gets (the checked key map's form, LP4-8).</summary>
     public const string Key = "Ctrl+Shift+KeyR";
@@ -51,9 +52,14 @@ public sealed class EditorPanel : IShellModule
     private bool _focused;
     private string? _entry;
     private Checked? _checked;
-    private readonly HashSet<string> _registered = new();
-    private readonly List<(ulong Job, ulong Ticket)> _runs = new();
+    private readonly SolveRows _registered = new();
+    private readonly SolveRuns _runs = new();
     private readonly List<(int Line, int Column)> _places = new();
+    // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
+    // choice for a change that the session refused.
+    private string? _unavailable;
+    private readonly VBoxContainer _choice;
+    private readonly Label _refused;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string Entry, string Candidate, string Reference, string? Active);
@@ -96,10 +102,21 @@ public sealed class EditorPanel : IShellModule
                 + "    return word[];\n}\n",
         };
         _code.TextChanged += () => _dirty = true;
+        _code.TextChanged += ShellAdapters.Services.Typed;
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () => Focus(false);
         column.AddChild(_code);
+        _choice = new VBoxContainer { Visible = false };
+        _refused = new Label { CustomMinimumSize = new Vector2(700, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _choice.AddChild(_refused);
+        var copy = new Button { Text = ScriptField.CopyLabel };
+        copy.Pressed += ShellAdapters.Services.Copy;
+        _choice.AddChild(copy);
+        var take = new Button { Text = ScriptField.TakeLabel };
+        take.Pressed += ShellAdapters.Services.Take;
+        _choice.AddChild(take);
+        column.AddChild(_choice);
         column.AddChild(new Label { Text = "Diagnostics" });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(700, 140) };
         _diagnostics.ItemSelected += index => GoTo((int)index);
@@ -121,6 +138,7 @@ public sealed class EditorPanel : IShellModule
         column.AddChild(_status);
         Context.Root.AddChild(_panel);
         RefreshPalette();
+        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -153,10 +171,25 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
+    // K2 P2: the opening that the window is in: of no solve in a run of the environment's session, which has one.
+    private static SolveOpening Open => ShellAdapters.Lifecycle.Open.Opening;
+
+    // K2 P2: a call that ends the keys on their way may leave the host with another solve open: the window changes to it here
+    // (Shell.FollowSolve). Whether it did.
+    private bool Follow() => (Context.Root as Shell)?.FollowSolve() == true;
+
+    // K2 P2: ends the keys on their way and says which opening is there then.
+    private SolveOpening Settle()
+    {
+        (Context.Root as ISessionHost)?.SettleKeys();
+        return Open;
+    }
+
     private void Focus(bool text)
     {
         _focused = text;
-        Context.Host.SetFocus(Context.HostHandle, text ? HostLibrary.FocusText : HostLibrary.FocusPuzzle);
+        Context.Host.SetFocus(Context.HostHandle, text ? HostLibrary.FocusEditor : HostLibrary.FocusPuzzle);
+        Follow();
     }
 
     /// <summary>The caret as a scalar offset of the whole text (the library's declared units).</summary>
@@ -175,6 +208,10 @@ public sealed class EditorPanel : IShellModule
 
     private void Complete()
     {
+        if (_unavailable != null)
+        {
+            return;
+        }
         Sync();
         if (_library.Complete(_editor, Caret()) != EditorLibrary.Ok)
         {
@@ -192,7 +229,7 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Hands the code field's text to the library and diagnoses it, when it changed.</summary>
     private void Sync()
     {
-        if (!_dirty)
+        if (!_dirty || _unavailable != null)
         {
             return;
         }
@@ -242,11 +279,13 @@ public sealed class EditorPanel : IShellModule
         _palette.Clear();
         _palette.SetItemMetadata(_palette.AddItem("Check the macro"), CheckEntry);
         _palette.SetItemMetadata(_palette.AddItem("Activate the checked macro"), ActivateEntry);
-        if (Context.Host.Palette(Context.HostHandle) != HostLibrary.Ok)
+        var rows = Context.Host.Palette(Context.HostHandle) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : null;
+        // A change to another solve has filled the list anew (Forget).
+        if (Follow() || rows is null)
         {
             return;
         }
-        using var palette = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
+        using var palette = JsonDocument.Parse(rows);
         foreach (var entry in palette.RootElement.GetProperty("entries").EnumerateArray())
         {
             if (!entry.GetProperty("language_defined").GetBoolean())
@@ -277,17 +316,34 @@ public sealed class EditorPanel : IShellModule
                 Activate();
                 return;
         }
-        var code = Context.Host.Invoke(Context.HostHandle, row, string.Empty, out var job);
-        if (code != HostLibrary.Ok)
+        if (Held() is { } held)
         {
-            Say($"{row} was not invoked: {Context.Host.LastError(Context.HostHandle)}");
+            Say($"{row}: {held}");
             return;
         }
-        Say(job == 0 ? $"{row}: {Context.Host.Answer(Context.HostHandle)}" : $"{row}: job {job} is running");
+        // K2 P2: the row is of the session that the list was filled in.
+        var asked = Open;
+        if (Settle() != asked)
+        {
+            Say($"{row}: {SessionRows.OtherSession}");
+            return;
+        }
+        // K2 P3: the one way of a row to the session, for the session that the window shows.
+        var call = ShellAdapters.Services.Invoke(row);
+        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job is { } job ? $"{row}: job {job} is running"
+            : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
+
+    // K2 P3: why the panel's rows cannot run, or null: the session does not have the field's text, or the field has none of it.
+    private string? Held() => ShellAdapters.Services.Held() ?? _unavailable;
 
     private void Check()
     {
+        if (Held() is { } held)
+        {
+            Say($"not checked: {held}");
+            return;
+        }
         Sync();
         if (_entry is not { } entry)
         {
@@ -312,6 +368,11 @@ public sealed class EditorPanel : IShellModule
 
     private void Activate()
     {
+        if (Held() is { } held)
+        {
+            Say($"not activated: {held}");
+            return;
+        }
         if (_checked is not { } candidate)
         {
             Say("nothing to activate: Check the macro first");
@@ -325,16 +386,21 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
+        ShellAdapters.Services.Activated(candidate.Module, candidate.Candidate);
         var row = $"tool.{candidate.Module}.{candidate.Entry}";
+        // K2 P2: the row is registered in the session that is open once the keys on their way have ended.
+        _registered.In(Settle());
         if (_registered.Add(row))
         {
             var key = _registered.Count == 1 ? Key : string.Empty;
-            var code = Context.Host.RegisterRow(Context.HostHandle, candidate.Module, candidate.Entry,
-                $"{candidate.Module}.{candidate.Entry}", key);
-            if (code != HostLibrary.Ok)
+            var taken = Context.Host.RegisterRow(Context.HostHandle, candidate.Module, candidate.Entry,
+                $"{candidate.Module}.{candidate.Entry}", key) == HostLibrary.Ok;
+            var why = taken ? string.Empty : Context.Host.LastError(Context.HostHandle);
+            Follow();
+            if (!taken)
             {
                 _registered.Remove(row);
-                Say($"activated, but {row} is not in the palette: {Context.Host.LastError(Context.HostHandle)}");
+                Say($"activated, but {row} is not in the palette: {why}");
                 return;
             }
         }
@@ -345,44 +411,73 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Takes the host's program jobs, runs them, and reports the runs that ended.</summary>
     private void Pump()
     {
+        _runs.Step(this);
+    }
+
+    SolveOpening IRunLane.Settled() => Settle();
+
+    (ulong Job, string Text) IRunLane.Take()
+    {
         var host = Context.Host;
-        while (host.TakeJob(Context.HostHandle, out var job) == HostLibrary.Ok && job != 0)
+        var taken = host.TakeJob(Context.HostHandle, out var job) == HostLibrary.Ok && job != 0;
+        var text = taken ? host.Answer(Context.HostHandle) : string.Empty;
+        Follow();
+        return (taken ? job : 0, text);
+    }
+
+    (bool Taken, ulong Ticket, string Why) IRunLane.Begin(string job)
+    {
+        var taken = _library.Run(_editor, job, out var ticket) == EditorLibrary.Ok;
+        return (taken, ticket, taken ? string.Empty : _library.LastError(_editor));
+    }
+
+    RunEnd? IRunLane.End(ulong ticket)
+    {
+        if (_library.RunPoll(_editor, ticket, out var state) != EditorLibrary.Ok || state == EditorLibrary.RunPending)
         {
-            var text = host.Answer(Context.HostHandle);
-            if (_library.Run(_editor, text, out var ticket) == EditorLibrary.Ok)
-            {
-                _runs.Add((job, ticket));
-            }
-            else
-            {
-                host.FinishJob(Context.HostHandle, job, string.Empty, "KN7:resource_limit.runtime_lost",
-                    _library.LastError(_editor));
-            }
+            return null;
         }
-        for (var i = _runs.Count - 1; i >= 0; i--)
+        var text = _library.Answer(_editor);
+        using var record = JsonDocument.Parse(text);
+        string Of(string field) => record.RootElement.GetProperty(field).GetString() ?? string.Empty;
+        return state == EditorLibrary.RunCompleted
+            ? new RunEnd(Of("output"), string.Empty, string.Empty, text)
+            : new RunEnd(string.Empty, Of("code"), Of("detail"), text);
+    }
+
+    (bool Taken, string Receipt) IRunLane.Finish(ulong job, RunEnd end)
+    {
+        var host = Context.Host;
+        var taken = host.FinishJob(Context.HostHandle, job, end.Output, end.Code, end.Detail) == HostLibrary.Ok;
+        var receipt = taken ? host.Answer(Context.HostHandle) : string.Empty;
+        Follow();
+        return (taken, receipt);
+    }
+
+    void IRunLane.Show(ulong job, RunEnd end)
+    {
+        if (end.Code.Length > 0)
         {
-            var (job, ticket) = _runs[i];
-            if (_library.RunPoll(_editor, ticket, out var state) != EditorLibrary.Ok || state == EditorLibrary.RunPending)
-            {
-                continue;
-            }
-            _runs.RemoveAt(i);
-            using var record = JsonDocument.Parse(_library.Answer(_editor));
-            var root = record.RootElement;
-            if (state == EditorLibrary.RunCompleted)
-            {
-                host.FinishJob(Context.HostHandle, job, root.GetProperty("output").GetString() ?? string.Empty,
-                    string.Empty, string.Empty);
-                Shown(root);
-            }
-            else
-            {
-                var code = root.GetProperty("code").GetString() ?? string.Empty;
-                var detail = root.GetProperty("detail").GetString() ?? string.Empty;
-                host.FinishJob(Context.HostHandle, job, string.Empty, code, detail);
-                Say($"job {job} ended: {code}: {detail}");
-            }
+            Say($"job {job} ended: {end.Code}: {end.Detail}");
+            return;
         }
+        using var record = JsonDocument.Parse(end.Record);
+        Shown(record.RootElement);
+    }
+
+    /// <summary>K2 P2: the host went on in another session, or it reset the open one. The rows and what the panel says are
+    /// the session's, so they stay with a reset; in another session Activate registers its row again. The new router learns
+    /// whether a text field has the keys. A run goes on either way, and its own opening says whose it is
+    /// (<see cref="SolveRuns"/>).</summary>
+    public void Forget()
+    {
+        if (_registered.In(Open))
+        {
+            // Why the field takes no change may be of the solve that is open now.
+            Say(_unavailable ?? string.Empty);
+        }
+        RefreshPalette();
+        Focus(_focused);
     }
 
     /// <summary>A completed run: its word becomes the draft, which only the solver's preview key previews.</summary>
@@ -396,9 +491,13 @@ public sealed class EditorPanel : IShellModule
         }
         var letters = word.EnumerateArray().Select(l => l.GetInt32()).ToArray();
         Context.Host.SetDraftWord(Context.HostHandle, letters);
+        if (Follow())
+        {
+            return;
+        }
         var text = string.Join(", ", letters.Select(l => l.ToString("+0;-0", CultureInfo.InvariantCulture)));
         Say($"the macro returned word[{text}] ({run.GetProperty("host").GetString()}); it is the draft: "
-            + "preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter outside the code field");
+            + "in the code field, preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter");
     }
 
     public bool OnWindowMessage(uint message, nuint wParam, nint lParam, long qpc) => false;
@@ -413,12 +512,45 @@ public sealed class EditorPanel : IShellModule
         Pump();
     }
 
+    // K2 P3: the field shows a text of the session's scripts, or none and why. The way back in the field's own history ends
+    // where another text or another script comes (ScriptView.Over), and that one is checked anew: what was found in another script
+    // goes with it.
+    private void Show(ScriptView view)
+    {
+        var (sets, anew) = view.Over(_code.Text);
+        if (sets)
+        {
+            _code.Text = view.Text;
+        }
+        if (anew)
+        {
+            _dirty = true;
+            _code.ClearUndoHistory();
+        }
+        _code.Editable = view.Unavailable == null;
+        _unavailable = view.Unavailable;
+        _refused.Text = view.Unavailable ?? "";
+        _choice.Visible = view.Refused;
+        if (view.Other)
+        {
+            _checked = null;
+            _entry = null;
+            _diagnostics.Clear();
+            _places.Clear();
+        }
+        if (view.Unavailable is { } why)
+        {
+            Say(why);
+        }
+    }
+
     public void OnPresented(HostLibrary.Presented row)
     {
     }
 
     public void Dispose()
     {
+        ShellAdapters.Services.Edits(null);
         if (_editor != IntPtr.Zero)
         {
             _library.Destroy(_editor);

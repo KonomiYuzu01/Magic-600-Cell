@@ -60,7 +60,7 @@ internal static partial class Program
         Check(held.State == KeyCapState.Held && held.Down && held.Grip?.Chord == "KeyJ", "a held twist key");
         Check(Board(grip, local, host: new Dictionary<string, string> { ["K"] = "Own" }).Single(c => c.Key == "K") is { Grip: null, Label: "Own", Context: KeyMapModel.Host }, "a host key");
         // The header names the grip.
-        Check(KeyMapModel.Header("default", local, false, false, false, grip).EndsWith(" · no modifier held · grip: cap 150, frame 0", StringComparison.Ordinal), "the header names the grip");
+        Check(KeyMapModel.Header("default", local, false, false, false, grip).EndsWith(" · no modifier held · grip: cap C151, frame 0", StringComparison.Ordinal), "the header names the grip");
 
         // The next frame re-binds K and L (both ways) and keeps J; the cycles stay, the items say the new twists.
         IReadOnlyList<GripKey> before = grip.KeyMeanings;

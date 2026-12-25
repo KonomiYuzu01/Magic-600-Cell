@@ -26,7 +26,7 @@ use crate::codes;
 use crate::kplus::ORDER;
 use crate::model::{NP, POLES, SIG_WORDS};
 use crate::q5::{det4, dot, identity4, matmul, matrix_compact, matrix_json, matvec, solve, transpose, Mat4, Vec4, Q5};
-use crate::state::{Certificate, Pose, State, Status};
+use crate::state::{Cancel, Certificate, Halt, Pose, State, Status};
 use crate::twist::Twist;
 use crate::Context;
 
@@ -34,6 +34,11 @@ use crate::Context;
 pub const COUNT_KEYS: [&str; 5] = ["n_0", "n_2", "n_4", "n_6", "n_above_6"];
 /// The core: the chamber below every one-pole chamber, held by the lattice domain.
 const CORE: u32 = NP as u32;
+/// The off-lattice pose facts kept between reads ([`pose_facts`]): several deep states' (the deepest expert start has
+/// 1,738 poses).
+const KEPT_FACTS: usize = 8192;
+/// The chambers or pieces a scan passes between two questions of its [`Cancel`].
+const CHECKED: usize = 4096;
 
 type Quat = Vec4;
 
@@ -649,7 +654,24 @@ impl Tables {
 // ------------------------------------------------------------------------------------------- state summaries
 
 fn pose_facts(ctx: &Context, t: &Tables, state: &State) -> Result<Vec<Arc<Facts>>, String> {
-    state.poses().iter().map(|pose| t.facts(ctx, pose)).collect()
+    Ok(pose_facts_until(ctx, t, state, Cancel::NEVER)?)
+}
+
+/// The facts of every pose, which `cancel` ends between two poses. A read of a state after another adds that state's
+/// poses to the cache, so past [`KEPT_FACTS`] (or four times this state's) only this state's stay.
+fn pose_facts_until(ctx: &Context, t: &Tables, state: &State, cancel: Cancel) -> Result<Vec<Arc<Facts>>, Halt> {
+    let mut facts = Vec::with_capacity(state.poses().len());
+    for pose in state.poses() {
+        cancel.check()?;
+        facts.push(t.facts(ctx, pose)?);
+    }
+    let mut kept = t.m_facts.lock().map_err(|_| "facts cache poisoned")?;
+    if kept.len() > KEPT_FACTS.max(4 * facts.len()) {
+        let off = state.poses().iter().zip(&facts).filter(|(pose, _)| pose.kidx().is_none());
+        *kept = off.map(|(_, f)| (f.key.clone(), f.clone())).collect();
+    }
+    drop(kept);
+    Ok(facts)
 }
 
 fn pose_counts(state: &State) -> Vec<i64> {
@@ -714,6 +736,31 @@ fn delta_counts(before: &BTreeMap<i64, i64>, after: &BTreeMap<i64, i64>) -> Valu
     )
 }
 
+/// One entry of a state's pose table in engine pose-index order (`0..state.poses().len()`), identity at 0 included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoseRow {
+    pub kidx: Option<u16>,
+    pub domain: String,
+    pub heights: [i64; 2],
+    pub branches: [i64; 2],
+    pub count: i64,
+}
+
+/// Exact per-pose facts of `state` in pose-index order (`0..state.poses().len()`), identity included even when
+/// unoccupied, paired with the lattice domain's JI.53 key.
+pub fn pose_rows(ctx: &Context, state: &State) -> Result<(String, Vec<PoseRow>), String> {
+    let t = tables(ctx)?;
+    let (facts, counts) = (pose_facts(ctx, t, state)?, pose_counts(state));
+    let rows = state.poses().iter().zip(&facts).zip(&counts).map(|((pose, f), &count)| PoseRow {
+        kidx: pose.kidx(),
+        domain: f.domain.clone(),
+        heights: [f.dl, f.dr],
+        branches: [f.bl, f.br],
+        count,
+    });
+    Ok((t.lattice_key.clone(), rows.collect()))
+}
+
 /// JI.6 heights: every occupied pose with its domain ID, heights and branches, the X5 counts and both
 /// trees-fixtures histograms.
 pub fn heights(ctx: &Context, state: &State) -> Result<Value, String> {
@@ -765,6 +812,17 @@ struct Domains {
 }
 
 fn domains(ctx: &Context, t: &Tables, state: &State, facts: &[Arc<Facts>]) -> Result<Domains, String> {
+    Ok(domains_until(ctx, t, state, facts, Cancel::NEVER)?)
+}
+
+/// [`domains`], which `cancel` ends between two poses or two blocks of pieces.
+fn domains_until(
+    ctx: &Context,
+    t: &Tables,
+    state: &State,
+    facts: &[Arc<Facts>],
+    cancel: Cancel,
+) -> Result<Domains, Halt> {
     let (poses, piece_pose) = (state.poses(), state.pose_ids());
     let mut first = vec![u32::MAX; poses.len()];
     for (p, &pid) in piece_pose.iter().enumerate() {
@@ -798,6 +856,7 @@ fn domains(ctx: &Context, t: &Tables, state: &State, facts: &[Arc<Facts>]) -> Re
     }
     let mut kpart = vec![0u16; poses.len()];
     for pid in (0..poses.len()).filter(|&pid| used(pid)) {
+        cancel.check()?;
         let d = domain_of_pose[pid];
         kpart[pid] = if d == 0 {
             poses[pid].kidx().ok_or("a pose outside K⁺ has the lattice domain ID")?
@@ -809,6 +868,9 @@ fn domains(ctx: &Context, t: &Tables, state: &State, facts: &[Arc<Facts>]) -> Re
     let mut cham = vec![0u32; NP];
     let mut members = vec![Vec::new(); keys.len()];
     for (p, &pid) in piece_pose.iter().enumerate() {
+        if p % CHECKED == 0 {
+            cancel.check()?;
+        }
         let k = kpart[pid as usize];
         cham[p] = if k == 0 { p as u32 } else { t.image(ctx, p, k)? };
         members[domain_of_pose[pid as usize]].push(p as u32);
@@ -817,8 +879,9 @@ fn domains(ctx: &Context, t: &Tables, state: &State, facts: &[Arc<Facts>]) -> Re
 }
 
 /// Visits every occupied cut cell once, domain by domain and in chamber order: (domain, pair, occupancy),
-/// occupancy 0 when both sides are held, 1 when only the lower and 2 when only the upper side is held.
-fn seam_scan(t: &Tables, dom: &Domains, mut visit: impl FnMut(u32, u32, u8)) {
+/// occupancy 0 when both sides are held, 1 when only the lower and 2 when only the upper side is held. `cancel` ends the
+/// scan between two blocks of chambers.
+fn seam_scan(t: &Tables, dom: &Domains, cancel: Cancel, mut visit: impl FnMut(u32, u32, u8)) -> Result<(), Halt> {
     let mut mark = vec![0u32; NP + 1];
     for (d, members) in dom.members.iter().enumerate() {
         let stamp = d as u32 + 1;
@@ -830,7 +893,10 @@ fn seam_scan(t: &Tables, dom: &Domains, mut visit: impl FnMut(u32, u32, u8)) {
             mark[q as usize] = stamp;
         }
         held.sort_unstable();
-        for &q in &held {
+        for (i, &q) in held.iter().enumerate() {
+            if i % CHECKED == 0 {
+                cancel.check()?;
+            }
             for &ti in t.adj_of(q) {
                 let (lo, up) = (t.lo[ti as usize], t.up[ti as usize]);
                 let other = if lo == q { up } else { lo };
@@ -852,6 +918,7 @@ fn seam_scan(t: &Tables, dom: &Domains, mut visit: impl FnMut(u32, u32, u8)) {
             }
         }
     }
+    Ok(())
 }
 
 /// N: the mismatched cut cells of every domain.
@@ -859,7 +926,7 @@ fn total_n(ctx: &Context, t: &Tables, state: &State) -> Result<i64, String> {
     let facts = pose_facts(ctx, t, state)?;
     let dom = domains(ctx, t, state, &facts)?;
     let mut n = 0i64;
-    seam_scan(t, &dom, |_, _, occ| n += (occ != 0) as i64);
+    seam_scan(t, &dom, Cancel::NEVER, |_, _, occ| n += (occ != 0) as i64)?;
     Ok(n)
 }
 
@@ -899,20 +966,28 @@ pub struct SeamCells {
 
 /// The mismatched cut cells of a state's domains, exactly (no geometry beyond the hyperplane each lies on).
 pub fn seam_cells(ctx: &Context, state: &State) -> Result<SeamCells, String> {
+    Ok(seam_cells_until(ctx, state, Cancel::NEVER)?)
+}
+
+/// [`seam_cells`], which `cancel` ends between two items.
+pub fn seam_cells_until(ctx: &Context, state: &State, cancel: Cancel) -> Result<SeamCells, Halt> {
     let t = tables(ctx)?;
-    let facts = pose_facts(ctx, t, state)?;
-    let dom = domains(ctx, t, state, &facts)?;
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
     let mut raw = Vec::new();
-    seam_scan(t, &dom, |d, ti, occ| {
+    seam_scan(t, &dom, cancel, |d, ti, occ| {
         if occ != 0 {
             raw.push((d, ti, occ));
         }
-    });
+    })?;
     let (mut normals, mut on_grip) = (Vec::new(), Vec::new());
     let mut index: HashMap<Vec4, u32> = HashMap::new();
     let mut plane_of: HashMap<(u32, u16), u32> = HashMap::new();
     let mut cells = Vec::with_capacity(raw.len());
-    for (d, ti, occ) in raw {
+    for (i, (d, ti, occ)) in raw.into_iter().enumerate() {
+        if i % CHECKED == 0 {
+            cancel.check()?;
+        }
         let e = t.pole[ti as usize];
         let plane = *plane_of.entry((d, e)).or_insert_with(|| {
             let w = matvec(&dom.reps[d as usize], &ctx.model.poles[e as usize]);
@@ -1089,6 +1164,20 @@ pub fn seam_facts(
     rows: Rows,
     eval_budget: Option<u64>,
 ) -> Result<Value, String> {
+    Ok(seam_facts_until(ctx, state, scope, batch, rows, eval_budget, Cancel::NEVER)?)
+}
+
+/// [`seam_facts`], which `cancel` ends between two items: before the batch, whose coverage is not known yet, and between
+/// its chunks. It then answers [`Halt::Cancelled`] and no coverage; `batch.cancel_after` keeps its own answer.
+pub fn seam_facts_until(
+    ctx: &Context,
+    state: &mut State,
+    scope: Scope,
+    batch: &Batch,
+    rows: Rows,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
     let t = tables(ctx)?;
     let mut fields: Vec<(&str, Value)> = Vec::new();
     let cap = match scope {
@@ -1101,7 +1190,7 @@ pub fn seam_facts(
                 Ok(c) => c,
                 Err(refused) => return Ok(refused),
             };
-            let status = state.classify(ctx, c, false, true, eval_budget).map_err(|e| e.0)?.status();
+            let status = state.classify_until(ctx, c, false, true, eval_budget, cancel)?.status();
             fields.extend([("scope", int(c as i64)), ("status", text(status.as_str()))]);
             if status != Status::Admissible {
                 // A blocked or invalid cap has no seam facts, which is a complete answer; an uncertain one (the
@@ -1116,12 +1205,12 @@ pub fn seam_facts(
             Some(c)
         }
     };
-    let facts = pose_facts(ctx, t, state)?;
-    let dom = domains(ctx, t, state, &facts)?;
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
     let cells = match cap {
         None => {
             let mut cells = Vec::new();
-            seam_scan(t, &dom, |d, ti, occ| cells.push((d, ti, occ)));
+            seam_scan(t, &dom, cancel, |d, ti, occ| cells.push((d, ti, occ)))?;
             cells
         }
         Some(c) => cap_cells(ctx, t, &dom, c),
@@ -1133,6 +1222,7 @@ pub fn seam_facts(
     let mut out = Vec::new();
     let mut cache = HashMap::new();
     while let Some(end) = progress.next(batch, total) {
+        cancel.check()?;
         for &(d, ti, occ) in &cells[progress.processed as usize..end as usize] {
             let listed = rows == Rows::All || (rows == Rows::Mismatched && occ != 0);
             if occ == 0 {
@@ -1735,6 +1825,57 @@ mod tests {
         }
         assert_eq!(p.processed, 1);
         assert!(p.cancelled);
+    }
+
+    /// A read past the kept number of pose facts keeps this state's and drops the others', and answers as before.
+    #[test]
+    fn the_kept_pose_facts_are_bounded_and_hold_the_state_that_was_read() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Context::load(&root.join("assets")).expect("model");
+        let file = std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).expect("the I_a fixture");
+        let file = c600_kernel::json::parse(&file).expect("JSON");
+        let record = &file.get("journal").and_then(|j| j.get("records")).and_then(Value::as_array).expect("records")[0];
+        let mut state = State::new(None);
+        let twist = Twist::from_record(&ctx, record).expect("a twist");
+        assert_eq!(state.apply(&ctx, &twist, None, &[]).expect("no engine error").status, Status::Admissible);
+        let rows = pose_rows(&ctx, &state).expect("pose rows");
+        let t = tables(&ctx).expect("tables");
+        let own: BTreeSet<String> = t.m_facts.lock().unwrap().keys().cloned().collect();
+        assert!(!own.is_empty());
+        let other = t.m_facts.lock().unwrap().values().next().unwrap().clone();
+        t.m_facts.lock().unwrap().extend((0..KEPT_FACTS).map(|i| (format!("another state's pose {i}"), other.clone())));
+        assert_eq!(pose_rows(&ctx, &state).expect("pose rows"), rows);
+        assert_eq!(t.m_facts.lock().unwrap().keys().cloned().collect::<BTreeSet<_>>(), own);
+        assert_eq!(pose_rows(&ctx, &state).expect("pose rows"), rows);
+    }
+
+    #[test]
+    fn pose_rows_follow_pose_index_with_unoccupied_identity() {
+        let ctx = Context::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).expect("model");
+        let (lattice, rows) = pose_rows(&ctx, &State::new(None)).expect("solved pose rows");
+        assert_eq!(
+            rows,
+            [PoseRow { kidx: Some(0), domain: lattice.clone(), heights: [0, 0], branches: [-1, -1], count: NP as i64 }]
+        );
+        // All pieces at K⁺ pose 1: pose 0 stays the identity with count 0, which `heights` omits.
+        let raw: Vec<u8> = vec![1u32; NP].into_iter().flat_map(u32::to_le_bytes).collect();
+        let record = c600_kernel::json::object([
+            ("pose_table", Value::Array(vec![obj(vec![("k", int(0))]), obj(vec![("k", int(1))])])),
+            (
+                "pose_ids",
+                obj(vec![
+                    ("encoding", text("u32le-base64")),
+                    ("count", int(NP as i64)),
+                    ("sha256", text(&c600_digest::sha256_hex(&raw))),
+                    ("data", text(&crate::b64::encode(&raw))),
+                ]),
+            ),
+        ]);
+        let shifted = State::from_record(&ctx, None, &record).expect("shifted state");
+        assert_eq!(heights(&ctx, &shifted).unwrap().get("poses").and_then(Value::as_object).unwrap().len(), 1);
+        let (key, rows) = pose_rows(&ctx, &shifted).expect("shifted pose rows");
+        assert_eq!((key.as_str(), rows.len()), (lattice.as_str(), shifted.poses().len()));
+        assert_eq!((rows[0].kidx, rows[0].count, rows[1].kidx, rows[1].count), (Some(0), 0, Some(1), NP as i64));
     }
 }
 

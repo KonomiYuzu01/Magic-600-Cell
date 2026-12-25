@@ -18,8 +18,10 @@ ones whose recorded time on the Windows runner is over FAST_BUDGET_SECONDS;
 those wait for the full tier. The mechanics, persistence, process-ownership and
 agent-rules checks always run when the change selects them, however long they
 take. The Linux workflow runs `cargo test` only for the Rust workspace members
-that hold a changed file, or the whole workspace when a file of the workspace
-itself changes (rust_packages).
+that hold a changed file or are seen to read one, the latter with their
+dependents, or the whole workspace when a file of the workspace itself changes
+or the reads cannot be derived (rust_packages). The check of the renderer/bridge workspace also runs for
+a changed file that its tests read (bridge_reads).
 
 The full tier runs every check. It runs on every push to main, every night,
 for a pull request that changes the CI itself or whose diff cannot be read, and
@@ -37,6 +39,8 @@ Usage: python tools/ci/run_headless.py [--list] [--base COMMIT] [--tier fast|ful
 from __future__ import annotations
 
 import argparse
+import ast
+import functools
 import json
 import math
 import os
@@ -44,6 +48,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -178,8 +183,10 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_rust.py"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
-    # --locked --offline --workspace in renderer/bridge.
-    ["tests/test_render_ffi.py"],
+    # --locked --offline --workspace in renderer/bridge, in three parts that land on different shards.
+    ["tests/test_render_ffi.py", "--part", "lifecycle"],
+    ["tests/test_render_ffi.py", "--part", "independent_audit"],
+    ["tests/test_render_ffi.py", "--part", "rest"],
     # The renderer core's CPU self-test (S-A2, C9): Visual Studio's C++ tools and the Windows SDK's dxc build the core
     # in an ignored folder under work/build, and its self-test runs the device-free checks. It creates no D3D12 device,
     # so a pass is source and build evidence, not Windows/DirectX evidence; --gpu, --stages and --poses are the owner's.
@@ -237,7 +244,20 @@ TIME_LIMIT_SECONDS = 1200
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
 # runs as a check of its own with the same limit. The shard job's own limit is 120 minutes.
-LONG_CHECK_SECONDS = {"tests/test_language_rust.py": 3600, "tests/test_language_rust_checkers.py": 3600}
+LONG_CHECK_SECONDS = {
+    "tests/test_language_rust.py": 3600,
+    "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
+}
+# Extra environment variables passed to a check only in the full tier.
+FULL_ONLY_ENV: dict[str, dict[str, str]] = {"tests/test_k2_fixtures.py": {"C600_K2_EJ": "1"}}
+
+
+def check_env(check: list[str], mode: str, base_env: dict[str, str]) -> dict[str, str]:
+    """Environment for `check` in `mode`: full-tier-only checks get their opt-in flags only in full mode."""
+    if mode == "full" and check[0] in FULL_ONLY_ENV:
+        return base_env | FULL_ONLY_ENV[check[0]]
+    return base_env
 
 
 def time_limit(check: list[str]) -> int:
@@ -308,6 +328,237 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tools/looklab/check.py": ("tools/looklab/", "tools/tastelab/", "assets/", "docs/progress/1.0/command-table.json",
                                "work/experiments/renderer-sb/"),
 }
+# A crate also reads files outside its own tree: it compiles some in (include_str!, include_bytes!), and its code and
+# tests open others at run time. A change of such a file selects the crate. The reads are derived from the sources:
+# - every include_str!, include_bytes! and include! of a literal path, resolved against the source file;
+# - every string literal that spells a path from the repository's root, with or without leading "../", and every
+#   chain of .join("...") or .push("..."); one that starts with "../" also counts from the crate and the source file.
+#   A literal of two or more segments also counts for the files under it, and so does the part before a "{" in a
+#   format! string. A literal that names a MANIFEST.json counts for its folder;
+# - the same in a file that a source takes in with #[path] or include!, on behalf of that source;
+# - the strings of a .json file that a source includes, or names by a literal path inside its crate;
+# - a .py file that a source names, with the repository modules that it imports, followed to the end; and what the
+#   Python snippets in Rust strings import, from the table _PYTHON_SNIPPETS.
+# A literal of one segment counts for that one file only: "research", "docs", "tools" and "work" are also folder names
+# inside a session and field names. So the one folder of one segment that a crate reads whole, the model's, is listed
+# below.
+# Not seen: a path that is put together from variables, a folder named by one segment (c600-docs reads every crate's
+# .6cs through "rust"), and paths named in data that is not JSON. The full tier on main runs everything and catches
+# those after the merge. A source, manifest or tree that cannot be read selects the whole workspace.
+_WHOLE_FOLDERS = ("assets",)
+# Comments (group 1), raw strings (3), strings (4) and character literals of Rust source. A string is matched whole, so
+# "//" inside one starts no comment.
+_RUST_TOKEN = re.compile(
+    r"""(?=[/"'br])(?:(//[^\n]*|/\*.*?\*/)|\bb?r(\#*)"(.*?)"\2|"((?:[^"\\]|\\.)*)"|'(?:\\[^'\n]+|[^\\'\n])')""", re.DOTALL)
+_INCLUDED = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\n]+)"')
+_TAKEN_IN = re.compile(r'(?:\binclude!\s*\(\s*|#\[path\s*=\s*)"([^"\n]+\.rs)"')
+_JOINED = re.compile(r'(?:\.\s*(?:join|push)\(\s*"[^"\n]*"\s*\)\s*){2,}')
+_QUOTED = re.compile(r'"([^"\n]*)"')
+# A crate's folders whose sources only its own tests, examples and benchmarks build: no other crate sees what they read.
+_OWN_TARGETS = ("tests", "examples", "benches")
+# The Rust sources that start Python, with the repository scripts that their snippets import.
+_PYTHON_SNIPPETS: dict[str, tuple[str, ...]] = {
+    "rust/c600-overlay/tests/kernel.rs": ("renderer/shell/build_product.py",),
+    "rust/c600-migrate/tests/convert.rs": (),  # its snippet imports the standard library only
+}
+# A folder or script that a Python source spells, as in ROOT / "renderer" / "acceptance".
+_PY_CHAIN = re.compile(r'''(?:/\s*["'][\w.-]+["']\s*)+''')
+# The Windows check that runs the tests of the second workspace, renderer/bridge.
+_BRIDGE_CHECK = "tests/test_render_ffi.py"
+
+
+def _path_entry(literal: str) -> str:
+    """The repository path that a string literal may spell, or "" if it spells none."""
+    head, brace, _ = literal.partition("{")
+    if brace:
+        head = head.rpartition("/")[0]
+    entry = re.sub(r"^(?:\.{0,2}/)+", "", head).rstrip("/")
+    if entry.endswith("MANIFEST.json"):
+        entry = entry.rpartition("/")[0] or entry
+    return entry
+
+
+class Unreadable(Exception):
+    """Something the selection has to read cannot be read, so it cannot tell what to leave out."""
+
+
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise Unreadable(f"{path.name} in {path.parent.name}/ cannot be read ({type(error).__name__})") from error
+
+
+@functools.lru_cache(maxsize=None)
+def _imported(script: Path, root: Path) -> frozenset[Path]:
+    """Where the repository modules that a Python script imports or names by path can be: every candidate place,
+    whether a file is there or not, so that a renamed or deleted module is noticed."""
+    text = _text(script)
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError) as error:
+        raise Unreadable(f"{script.name} is not Python that can be parsed") from error
+    around = [folder for folder in script.parents if folder.is_relative_to(root)]
+    chains = ["/".join(re.findall(r"[\w.-]+", chain)) for chain in _PY_CHAIN.findall(text)]
+    folders = around + [base / chain for chain in chains for base in (root, script.parent)]
+    places = {base / chain for chain in chains if chain.endswith(".py") for base in (root, script.parent)}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        level = getattr(node, "level", 0)
+        module = getattr(node, "module", None)
+        names = [alias.name for alias in node.names]
+        if isinstance(node, ast.ImportFrom):
+            names = [f"{module}.{name}" for name in names] if module else names
+        for parts in (name.split(".") for name in names):
+            for count in range(1, len(parts) + 1):
+                for folder in ([script.parents[level - 1]] if level else folders):
+                    places.add(folder.joinpath(*parts[:count - 1], parts[count - 1] + ".py"))
+                    places.add(folder.joinpath(*parts[:count], "__init__.py"))
+    return frozenset(Path(os.path.normpath(place)) for place in places)
+
+
+def _python_closure(script: Path, root: Path) -> set[str]:
+    """A repository script and everything it imports, followed to the end, as repository paths."""
+    pending, seen = [script], {script}
+    while pending:
+        place = pending.pop()
+        if place.is_file():
+            new = _imported(place, root) - seen
+            pending += new
+            seen |= new
+    return {place.relative_to(root).as_posix() for place in seen if place.is_relative_to(root)}
+
+
+@functools.lru_cache(maxsize=None)
+def _file_reads(source: Path, root: Path) -> tuple[frozenset[str], tuple[Path, ...]]:
+    """The paths one Rust source file reads, and the source files it takes in."""
+    text = _text(source)
+    literals: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        if match.group(1):
+            return " "
+        literals.extend(value for value in match.group(3, 4) if value is not None)
+        return match.group(0)
+
+    code = _RUST_TOKEN.sub(keep, text)
+    literals += ["/".join(_QUOTED.findall(chain)) for chain in _JOINED.findall(code)]
+    crate = next((folder for folder in source.parents if (folder / "Cargo.toml").is_file()), source.parent)
+    entries = {_path_entry(literal) for literal in literals}
+    places: set[Path] = set()  # what the source names by a path relative to itself or its crate
+    data: set[Path] = set()
+    # Most sources take nothing in; the word test is far cheaper than the two searches.
+    for included in _INCLUDED.findall(code) if "include" in code else ():
+        places.add(Path(os.path.normpath(source.parent / included)))
+        data.add(Path(os.path.normpath(source.parent / included)))
+    for literal in literals:
+        if literal.startswith("../"):
+            places.update(Path(os.path.normpath(base / literal)) for base in (crate, source.parent))
+        if literal.endswith(".json") and "{" not in literal:
+            near = (Path(os.path.normpath(base / literal)) for base in (crate, crate / "tests", source.parent, root))
+            data.update(place for place in near if place.is_relative_to(crate))
+    entries.update(place.relative_to(root).as_posix() for place in places if place.is_relative_to(root))
+    for place in data:
+        if place.suffix == ".json" and place.is_file():
+            entries.update(_path_entry(value) for value in _QUOTED.findall(_text(place)))
+    scripts = {entry for entry in entries if entry.endswith(".py")}
+    if source.is_relative_to(root):
+        scripts.update(_PYTHON_SNIPPETS.get(source.relative_to(root).as_posix(), ()))
+    for script in scripts:
+        entries |= _python_closure(root / script, root)
+    names = _TAKEN_IN.findall(code) if "include!" in code or "#[path" in code else []
+    taken = tuple(Path(os.path.normpath(source.parent / name)) for name in names)
+    return frozenset(entries - {""}), taken
+
+
+def _keys(path: str) -> set[str]:
+    """The entries that count for `path`: itself, and each folder above it that an entry may stand for."""
+    parts = path.split("/")
+    above = ("/".join(parts[:count]) for count in range(1, len(parts)))
+    return {path} | {folder for folder in above if "/" in folder or folder in _WHOLE_FOLDERS}
+
+
+def reading_sources(changed: list[str], tree: str, root: Path = ROOT) -> tuple[tuple[str, str], ...]:
+    """(source, path) for every Rust source file under `tree` that reads one of the `changed` paths, itself or through
+    a file it takes in. Raises Unreadable."""
+    return _search(tuple(changed), tree, Path(os.path.abspath(root))) if changed else ()
+
+
+def _refuse(error: OSError) -> None:
+    raise Unreadable(f"a folder cannot be listed ({type(error).__name__})") from error
+
+
+# One plan asks the same question more than once, for the gate of the Linux jobs and again for their packages.
+@functools.lru_cache(maxsize=None)
+def _search(changed: tuple[str, ...], tree: str, root: Path) -> tuple[tuple[str, str], ...]:
+    if not (root / tree).is_dir():
+        raise Unreadable(f"the tree {tree}/ is missing")
+    keys = {path: _keys(path) for path in changed}
+    found: list[tuple[str, str]] = []
+    for directory, subdirectories, names in os.walk(root / tree, onerror=_refuse):
+        subdirectories[:] = [name for name in subdirectories if name not in ("target", "vendor")]
+        for name in names:
+            if not name.endswith(".rs"):
+                continue
+            source = Path(directory, name)
+            pending, seen, entries = [source], {source}, set()
+            while pending:
+                reads, taken = _file_reads(pending.pop(), root)
+                entries |= reads
+                new = [other for other in taken if other not in seen]
+                pending += new
+                seen.update(new)
+            found += [(source.relative_to(root).as_posix(), path) for path in changed if keys[path] & entries]
+    return tuple(sorted(found))
+
+
+def linked_crates(root: Path = ROOT) -> set[str]:
+    """The directories of the crates under rust/ that renderer/bridge builds, from the manifests' path dependencies:
+    every dependency of its own crates, then the normal and build dependencies of each crate reached. Raises
+    Unreadable."""
+    root = Path(os.path.abspath(root))
+    bridge = root / "renderer" / "bridge"
+    pending = [(manifest.parent, True) for manifest in (bridge / "Cargo.toml", *bridge.glob("*/Cargo.toml"))]
+    seen: set[Path] = set()
+    while pending:
+        place, own = pending.pop()
+        try:
+            manifest = tomllib.loads(_text(place / "Cargo.toml"))
+        except ValueError as error:
+            raise Unreadable(f"the manifest in {place.name}/ is not TOML") from error
+        kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if own else ())
+        for table in (manifest, *manifest.get("target", {}).values()):
+            for kind in kinds:
+                for dependency in table.get(kind, {}).values():
+                    if isinstance(dependency, dict) and "path" in dependency:
+                        other = Path(os.path.normpath(place / dependency["path"]))
+                        if other not in seen and other.is_relative_to(root / "rust"):
+                            seen.add(other)
+                            pending.append((other, False))
+    return {place.relative_to(root).as_posix() + "/" for place in seen}
+
+
+def bridge_reads(changed: list[str], root: Path = ROOT) -> bool:
+    """True if the tests of renderer/bridge read a changed file outside rust/: through its own sources, or through the
+    sources of the language's crates that it builds (their tests are not built there)."""
+    return _bridge_reads(tuple(path for path in changed if not path.startswith("rust/")), root)
+
+
+# Cached so that the parts of the bridge's check ask once, and a failure is printed once.
+@functools.lru_cache(maxsize=None)
+def _bridge_reads(outside: tuple[str, ...], root: Path) -> bool:
+    try:
+        if reading_sources(list(outside), "renderer/bridge", root):
+            return True
+        found = reading_sources(list(outside), "rust", root)
+        return any(source.startswith(crate) and source[len(crate):].split("/")[0] not in _OWN_TARGETS
+                   for crate in (linked_crates(root) if found else ()) for source, _ in found)
+    except Unreadable as why:
+        print(f"renderer/bridge tests are selected: {why}", file=sys.stderr)
+        return True
+
+
 # A change under these trees changes the CI itself and runs every check.
 CI_TREES = ("tools/ci/", ".github/")
 
@@ -319,7 +570,9 @@ def _in(path: str, entry: str) -> bool:
 def heavy_check_runs(check: str, changed: list[str]) -> bool:
     """True if a pull request that changes `changed` runs the heavy check `check`."""
     areas = (check,) + HEAVY_AREAS[check]
-    return any(_in(path, entry) for path in changed for entry in areas)
+    if any(_in(path, entry) for path in changed for entry in areas):
+        return True
+    return check == _BRIDGE_CHECK and bridge_reads(changed)
 
 
 def changed_files(base: str, root: Path = ROOT) -> list[str] | None:
@@ -391,7 +644,8 @@ def plan_base(tier: str, base: str) -> str:
 
 
 # Seconds per check on the Windows runner, used to balance the parallel shards, where a check not listed counts as
-# DEFAULT_SECONDS, and to choose the checks that the fast tier defers (FAST_BUDGET_SECONDS). Unmarked times come from
+# DEFAULT_SECONDS, and to choose the checks that the fast tier defers (FAST_BUDGET_SECONDS). A check that runs in parts
+# may have a time for a part, under the part's whole command. Unmarked times come from
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
@@ -425,13 +679,16 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
-    "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
+    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    "tests/test_render_ffi.py": 172,  # median
+    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there, and the others are
+    # estimates: the whole ran over its 1100 s, after 305 s of the lifecycle tests.
+    "tests/test_render_ffi.py --part lifecycle": 750, "tests/test_render_ffi.py --part independent_audit": 590,
+    "tests/test_render_ffi.py --part rest": 600,
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
-    # ratio test_render_ffi.py showed that day (58 s there, a median of 172 s on the runner). The core's self-test took
+    # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.
     "renderer/core/check_core.py": 160,
     "tools/looklab/check.py": 330,
@@ -443,16 +700,22 @@ FULL_SHARDS = 5
 # The fast tier's budget per check (owner, 26 November 2026): in pr mode a selected check whose recorded time above
 # exceeds it waits for the full tier, so no fast check holds a shard for more than three minutes. A check with no
 # recorded time stays in the fast tier. The budget no longer lies in a gap of the measured times: on the full runs on
-# main of 27 to 30 November 2026, render_ffi (a median of 172 s) sat just under it and rust_corrections (182 s) and
+# main of 27 to 30 November 2026, render_ffi (172 s then) sat just under it and rust_corrections (182 s) and
 # m8_levels (187 s) just over it, so a slower runner or a few more tests can move such a check across it.
 FAST_BUDGET_SECONDS = 180
 # Checks that run on every change that selects them, however long they take: the mechanics and persistence checks,
-# the process-ownership check and the agent-rules checks (AGENTS.md "Verification").
+# the process-ownership check and the agent-rules checks, and the bridge's tests, which are the tests of the changed Rust
+# crates there (AGENTS.md "Verification").
 PER_CHANGE_CHECKS = frozenset({
     "tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py", "tests/test_engine_lifecycle.py",
     "tests/test_agent_rules_sync.py", "tests/test_codex_review.py", "tests/test_stop_gate.py",
-    "tests/test_bootstrap.py", "tests/test_wiki_lint.py", "tests/test_workbench.py",
+    "tests/test_bootstrap.py", "tests/test_wiki_lint.py", "tests/test_workbench.py", "tests/test_render_ffi.py",
 })
+
+
+def seconds_of(check: list[str], unknown: float = DEFAULT_SECONDS) -> float:
+    """The recorded time of `check`: of its whole command, else of its script."""
+    return SECONDS.get(" ".join(check), SECONDS.get(check[0], unknown))
 
 
 def defer_slow(checks: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
@@ -461,7 +724,7 @@ def defer_slow(checks: list[list[str]]) -> tuple[list[list[str]], list[list[str]
     fast: list[list[str]] = []
     deferred: list[list[str]] = []
     for check in checks:
-        slow = SECONDS.get(check[0], 0) > FAST_BUDGET_SECONDS and check[0] not in PER_CHANGE_CHECKS
+        slow = seconds_of(check, 0) > FAST_BUDGET_SECONDS and check[0] not in PER_CHANGE_CHECKS
         (deferred if slow else fast).append(check)
     return fast, deferred
 
@@ -806,28 +1069,76 @@ def rust_shards(
     return result
 
 
+def _reader_packages(sources: list[str], members: dict[str, dict]) -> set[str]:
+    """The packages whose tests a change of what `sources` read can turn red: the members that hold those sources, and,
+    for a source that is not only the member's own tests, the members that depend on it, through any number of normal
+    and build dependencies and then at most one development dependency."""
+    own: set[str] = set()
+    built: set[str] = set()
+    for source in sources:
+        holders = [directory for directory in members if source.startswith(directory)]
+        if not holders:
+            raise Unreadable(f"{source} reads a changed file and is in no member of the workspace")
+        for directory in holders:
+            inside = source[len(directory):].split("/")[0]
+            (own if inside in _OWN_TARGETS else built).add(members[directory]["name"])
+
+    def users(names: set[str], development: bool) -> set[str]:
+        return {package["name"] for package in members.values()
+                for dependency in package.get("dependencies") or []
+                if dependency["name"] in names and (dependency.get("kind") == "dev") is development}
+
+    while more := users(built, False) - built:
+        built |= more
+    return own | built | users(built, True)
+
+
+def _whole(why: object) -> None:
+    print(f"cargo test runs the whole workspace: {why}", file=sys.stderr)
+
+
 def rust_packages(
     changed: list[str], root: Path = ROOT, members: dict[str, dict] | None = None,
 ) -> list[str] | None:
-    """The workspace packages a fast-tier `cargo test` runs: those whose member directory holds a changed file,
-    sorted. None means the whole workspace: a file of the workspace itself changed (rust/Cargo.toml,
-    rust/Cargo.lock, rust/.cargo/, rust/vendor/ or any other non-Markdown file outside the members), or Cargo cannot
-    list the members. An empty list means no cargo test. `members` is `rust_workspace(root)`, if it is at hand."""
+    """The workspace packages a fast-tier `cargo test` runs, sorted: those whose member directory holds a changed
+    file, and those that read a changed file that is not their own, with their dependents (_reader_packages). None
+    means the whole workspace: a file of the workspace itself changed (rust/Cargo.toml, rust/Cargo.lock, rust/.cargo/,
+    rust/vendor/ or any other non-Markdown file outside the members), or something needed for the selection cannot be
+    read, which prints why. An empty list means no cargo test. `members` is `rust_workspace(root)`, if it is at
+    hand."""
     paths = [path for path in changed if path.startswith("rust/")]
-    if not paths:
-        return []
-    if members is None:
-        members = rust_workspace(root)
-    if members is None:
-        return None
-    packages: set[str] = set()
+    try:
+        found = reading_sources(changed, "rust", root)
+        if not paths and not found:
+            return []
+        if members is None:
+            members = rust_workspace(root)
+        if members is None:
+            return _whole("Cargo cannot list the workspace")
+
+        def holders(path: str) -> list[str]:
+            return [directory for directory in members if path.startswith(directory)]
+
+        # A crate's read of its own file adds nothing to the rule that a changed file selects its crate.
+        packages = _reader_packages([source for source, path in found
+                                     if not set(holders(source)) & set(holders(path))], members)
+    except Unreadable as why:
+        return _whole(why)
     for path in paths:
-        owners = [package["name"] for directory, package in members.items() if path.startswith(directory)]
+        owners = [members[directory]["name"] for directory in holders(path)]
         if owners:
             packages.update(owners)
         elif not path.endswith(".md"):
             return None
     return sorted(packages)
+
+
+def _rust_reads(changed: list[str], root: Path) -> bool:
+    """True if a Rust test may read a changed file: the gate of the Linux jobs, which rust_packages then explains."""
+    try:
+        return bool(reading_sources(changed, "rust", root))
+    except Unreadable:
+        return True
 
 
 def linux_jobs(
@@ -840,11 +1151,12 @@ def linux_jobs(
     """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, its parallel
     shards, and the J1 comparisons among the selected checks (so a deferred comparison waits for the full
     tier too)."""
-    rust = mode == "full" or (mode == "pr" and any(path.startswith("rust/") for path in changed or []))
+    rust = mode == "full" or (mode == "pr" and (
+        any(path.startswith("rust/") for path in changed or []) or _rust_reads(changed or [], root)))
     members = rust_workspace(root) if rust else None
     packages: list[str] | None = []
     if rust:
-        packages = None if mode == "full" or members is None else rust_packages(changed or [], root, members)
+        packages = None if mode == "full" else rust_packages(changed or [], root, members)
     plan_shards = rust_shards(packages, root=root, timings=timings, members=members)
     j1 = [match.group(1) for check in checks if (match := _J1_COMPARISON.fullmatch(check[0]))]
     return {
@@ -864,10 +1176,10 @@ def shards(checks: list[list[str]], count: int) -> list[list[list[str]]]:
     each shard keeps the list's order."""
     loads = [0.0] * count
     bins: list[list[list[str]]] = [[] for _ in range(count)]
-    for check in sorted(checks, key=lambda c: (-SECONDS.get(c[0], DEFAULT_SECONDS), " ".join(c))):
+    for check in sorted(checks, key=lambda c: (-seconds_of(c), " ".join(c))):
         index = min(range(count), key=lambda k: (loads[k], k))
         bins[index].append(check)
-        loads[index] += SECONDS.get(check[0], DEFAULT_SECONDS)
+        loads[index] += seconds_of(check)
     order = {" ".join(check): n for n, check in enumerate(checks)}
     return [sorted(shard, key=lambda c: order[" ".join(c)]) for shard in bins]
 
@@ -906,7 +1218,7 @@ def main() -> int:
     log = sys.stderr if args.plan_github else sys.stdout
     print(f"Mode: {mode} ({reason}); {len(checks)} of {len(CHECKS)} checks", file=log, flush=True)
     if deferred:
-        print("Deferred to the full tier: " + ", ".join(f"{' '.join(c)} ({SECONDS[c[0]]} s)" for c in deferred),
+        print("Deferred to the full tier: " + ", ".join(f"{' '.join(c)} ({seconds_of(c):g} s)" for c in deferred),
               file=log, flush=True)
     if args.expect_mode and args.expect_mode != mode:
         print(f"error: the plan chose {args.expect_mode} mode, this run chose {mode}", file=sys.stderr)
@@ -935,7 +1247,7 @@ def main() -> int:
         start = time.monotonic()
         limit = time_limit(check)
         try:
-            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=env, timeout=limit).returncode
+            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=check_env(check, mode, env), timeout=limit).returncode
             outcome = "pass" if code == 0 else f"fail (exit {code})"
         except subprocess.TimeoutExpired:
             outcome = f"fail (over {limit} s)"

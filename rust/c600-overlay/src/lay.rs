@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use c600_command::keys::{
-    BindingSpec, Chord, ChordIntent, Key, KeyMap, Layout as Keyboard, Mods, RoutingClass, DRAFT_LAYOUT,
+    Arg, BindingSpec, Chord, ChordIntent, Key, KeyMap, Layout as Keyboard, Mods, RoutingClass, DRAFT_LAYOUT,
 };
 use c600_command::table::{Kind, Table};
 use c600_digest::sha256_hex;
@@ -21,9 +21,12 @@ use crate::read::number;
 pub const KEPT_ROWS: [&str; 2] = ["command.find", "settings.show"];
 
 /// The keyboard layouts that the session's router declares.
-const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
+pub(crate) const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
 
-const GLOBAL: &str = "global";
+pub(crate) const GLOBAL: &str = "global";
+
+/// The code of a binding whose place another entry of the file has. A place holds one entry.
+pub(crate) const DUPLICATE: &str = "duplicate";
 
 /// An entry of the overlay that is not in force, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,22 +78,40 @@ pub fn lay(product: &Product, overlay: &Overlay) -> Laid {
     let kept = kept(product, &commits);
     let mut keymap: Vec<Binding> = Vec::new();
     let mut router = product.router.clone();
+    let place = |binding: &Binding| (binding.context.clone(), binding.key.clone());
+    // The entry that counts for each place of the file: the one that holds, or the first when none does.
+    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut out: BTreeMap<usize, Refused> = BTreeMap::new();
     for (i, binding) in overlay.keymap.iter().enumerate() {
-        let taken = keymap.iter().any(|held| (&held.key, &held.context) == (&binding.key, &binding.context));
-        let routed = if taken {
-            Err(("conflict", format!("{} is bound twice in {}; the first binding holds", binding.key, binding.context)))
-        } else {
-            bind(product, &commits, &kept, &router, binding)
-        };
-        match routed {
+        let first = counts.get(&place(binding)).copied();
+        if first.is_some_and(|first| !out.contains_key(&first)) {
+            let message = format!("{} is bound twice in {}; the first binding holds", binding.key, binding.context);
+            out.insert(i, (DUPLICATE, message));
+            continue;
+        }
+        let twice = format!("{} is bound twice in {}", binding.key, binding.context);
+        match bind(product, &commits, &kept, &router, binding) {
             Ok(routed) => {
                 router = routed;
                 keymap.push(binding.clone());
+                if let Some((_, why)) = first.and_then(|first| out.remove(&first)) {
+                    let message = format!("{twice}; this binding does not hold: {why}");
+                    out.insert(first.unwrap_or(i), (DUPLICATE, message));
+                }
+                counts.insert(place(binding), i);
             }
-            Err((code, message)) => drop(format!("keymap[{i}]"), code, message),
+            Err(_) if first.is_some() => {
+                out.insert(i, (DUPLICATE, format!("{twice}; the first binding counts")));
+            }
+            Err(refused) => {
+                counts.insert(place(binding), i);
+                out.insert(i, refused);
+            }
         }
     }
-    let place = |binding: &Binding| (binding.context.clone(), binding.key.clone());
+    for (i, (code, message)) in out {
+        drop(format!("keymap[{i}]"), code, message);
+    }
     let mut keys: BTreeMap<_, _> = product.keymap.iter().map(|binding| (place(binding), binding.clone())).collect();
     for binding in &keymap {
         match binding.command.is_empty() {
@@ -188,9 +209,10 @@ fn bind(
 }
 
 /// `specs` with `chord` bound as `binding` says. The router runs a row by the arguments that its `built_in` binding
-/// gives; a row that it does not know, or whose argument the key names, is the window's, and the router then leaves the
-/// chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts drop that
-/// binding alone.
+/// gives, the global one or, for a row with none, such as the editor's preview, that of another class; a row that it
+/// does not know, whose built-in arguments disagree or come from the focused list, or whose argument the key names, is
+/// the window's, and the router then leaves the chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts
+/// drop that binding alone.
 fn route(
     specs: &[BindingSpec],
     built_in: &[BindingSpec],
@@ -207,10 +229,14 @@ fn route(
     if binding.command.is_empty() {
         return Ok(next);
     }
-    let own = built_in.iter().filter(|spec| spec.context == RoutingClass::Global && spec.command == binding.command);
-    let own: Vec<&BindingSpec> = own.collect();
+    let mut own: Vec<&BindingSpec> = built_in.iter().filter(|spec| spec.command == binding.command).collect();
+    if own.iter().any(|spec| spec.context == RoutingClass::Global) {
+        own.retain(|spec| spec.context == RoutingClass::Global);
+    }
     let args = own.first().map(|spec| &spec.args);
-    let one = binding.argument.is_none() && own.iter().all(|spec| Some(&spec.args) == args);
+    let one = binding.argument.is_none()
+        && own.iter().all(|spec| Some(&spec.args) == args)
+        && !args.is_some_and(|args| args.iter().any(|(_, arg)| from_list(arg)));
     next.push(BindingSpec {
         sequence: vec![ChordIntent::Physical(chord)],
         context: RoutingClass::Global,
@@ -230,9 +256,14 @@ fn route(
     Ok(next)
 }
 
+/// Whether the router finds `arg` only in the list that has the focus, which a key of the whole window does not have.
+fn from_list(arg: &Arg) -> bool {
+    matches!(arg, Arg::List | Arg::ListEntry(_) | Arg::Selected | Arg::ListResult | Arg::ListRow(_))
+}
+
 /// The router's chord of a key as the design key map names it: `Ctrl+Shift+Z` is `Ctrl+Shift+KeyZ`. None for a key
 /// that the window does not know, for a modifier out of its order and for a name that only the router uses.
-fn chord(name: &str) -> Option<Chord> {
+pub(crate) fn chord(name: &str) -> Option<Chord> {
     let mut key = name;
     let mut held = |modifier: &str| {
         let rest = key.strip_prefix(modifier);

@@ -675,20 +675,30 @@ fn a_runtime_envelope_without_its_rows_token_never_takes_the_command_id() {
     assert_eq!(f.layer.invoke(&runtime, scramble), refused, "the refusal answers its own envelope again");
 }
 
-/// CT-KN5-10 (part: the layer's public functions that take `&mut self` are the allowlisted entry points, its test hooks
-/// exist only in builds with debug assertions or the `test-hooks` feature, and the shell reaches the layer through
-/// `invoke`, `present` and `presentation_unavailable` alone besides reads, and through `begin_step` for EV4.20's step
-/// action, which writes a playback's pending entry before the shell sends the ordinary row (LP4-9); each row's delivery
-/// against the restriction table runs whole in `tests/r05_rows.rs`), R-05, KN5.1, L15. The layer's sources are
-/// `src/layer.rs` and its playback module `src/layer/playback.rs`.
-#[test]
-fn the_layer_has_no_public_mutator_beside_its_entry_points() {
+/// The layer's sources by file name: `src/layer.rs` and every module in `src/layer/`, listed now, so that a new one is read
+/// too (K2 P3).
+fn layer_sources() -> Vec<(String, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let modules = std::fs::read_dir(src.join("layer")).expect("the layer's modules");
+    let mut files: Vec<PathBuf> = modules.map(|module| module.expect("a module").path()).collect();
+    files.sort();
+    files.insert(0, src.join("layer.rs"));
+    let read = |file: PathBuf| {
+        let name = file.file_name().expect("a file").to_string_lossy().into_owned();
+        (name, std::fs::read_to_string(&file).expect("a module's source"))
+    };
+    files.into_iter().map(read).collect()
+}
+
+/// The public functions of `source` that take `&mut self`, in its order, and whether each is a test hook.
+fn public_mutators(source: &str) -> Vec<(String, bool)> {
     const HOOK: &str = "#[cfg(any(debug_assertions, feature = \"test-hooks\"))]";
-    let sources = [include_str!("../src/layer.rs"), include_str!("../src/layer/playback.rs")];
-    let lines: Vec<&str> = sources.iter().flat_map(|source| source.lines()).map(str::trim).collect();
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
     let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let Some(rest) = line.strip_prefix("pub fn ") else { continue };
+        let function = line.strip_prefix("pub ").and_then(|line| line.split_once("fn "));
+        let words = |text: &str| text.split_whitespace().all(|word| ["async", "const", "unsafe"].contains(&word));
+        let Some((_, rest)) = function.filter(|(before, _)| words(before)) else { continue };
         let mut signature = String::new();
         for part in &lines[i..] {
             signature.push_str(part);
@@ -696,14 +706,24 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
                 break;
             }
         }
-        if signature.contains("&mut self") {
+        if signature.contains("&mut self") || signature.contains("self: &mut") {
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            let attributes = lines[..i].iter().rev().take_while(|l| l.starts_with("#[") || l.starts_with("///"));
-            let hook = attributes.clone().any(|l| *l == HOOK);
-            found.push((name, hook));
+            let mut attributes = lines[..i].iter().rev().take_while(|l| l.starts_with("#[") || l.starts_with("///"));
+            found.push((name, attributes.any(|l| *l == HOOK)));
         }
     }
-    let expected = [
+    found
+}
+
+/// CT-KN5-10 (part: the layer's public functions that take `&mut self` are the allowlisted entry points, its test hooks
+/// exist only in builds with debug assertions or the `test-hooks` feature, and the shell reaches the layer through
+/// `invoke`, `present` and `presentation_unavailable` alone besides reads, and through `begin_step` for EV4.20's step
+/// action, which writes a playback's pending entry before the shell sends the ordinary row (LP4-9); each row's delivery
+/// against the restriction table runs whole in `tests/r05_rows.rs`), R-05, KN5.1, L15. The layer's sources are
+/// `src/layer.rs` and every module in `src/layer/` ([`layer_sources`]).
+#[test]
+fn the_layer_has_no_public_mutator_beside_its_entry_points() {
+    let entry_points = [
         ("register_overlay", false),
         // KN5.3's registration with the label and the granted capabilities (EV4.1; LP4-4).
         ("register_overlay_with", false),
@@ -732,16 +752,81 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // KN5.1's `invoke` with the host's blocks for the arguments (BND.22), beside the envelope.
         ("invoke_with_inputs", false),
         ("run_jobs", false),
+        // K2's C2 (`src/customisation.rs`): what the host prepares for the solver's press. None of them writes or changes
+        // session state; the change itself is an ordinary `invoke`, which a stage without an approval does not pass, and
+        // no run, row or recording reaches one (`tests/layout_history.rs`).
+        ("set_overlay", false),
+        ("stage_customisation", false),
+        ("drop_customisation", false),
+        ("approve_customisation", false),
+        ("take_overlay_step", false),
         ("take_program_job", false),
         ("finish_program_job", false),
         ("finish_program_job_with", false),
-        // LP4-9 (`src/layer/playback.rs`): the host's recorder and module versions, and EV4.20's step action.
-        ("set_recorder", false),
-        ("set_module_versions", false),
-        ("begin_step", false),
     ];
-    let expected: Vec<(String, bool)> = expected.iter().map(|(name, hook)| ((*name).to_owned(), *hook)).collect();
-    assert_eq!(found, expected);
+    // K2 P3: the host's document services, and the end of their jobs with a session.
+    let documents =
+        ["set_documents", "set_document_worker", "end_document_jobs", "refuse_documents"].map(|name| (name, false));
+    // K2 P5: what the host gives the filters to read against, how it takes and answers their counts, and the solver's one-use
+    // word that a saved filter is replaced. None of them writes a record: the filter rows do, through the store.
+    let filter_preview = [
+        "prepare_filter",
+        "prepare_filter_rules",
+        "retire_filter_transients",
+        "finish_filter_preview",
+        "run_filter_preview",
+    ]
+    .map(|name| (name, false));
+    let filter_writes = [("approve_filter_save_replace", false)];
+    let filters = [
+        "set_filter_context",
+        "set_filter_evaluator",
+        "set_filter_working_orbit",
+        "set_selected_piece",
+        "set_filter_display_policy",
+        "take_program_job_where",
+    ]
+    .map(|name| (name, false));
+    // K2 P2: the host arms the undo of a session's opening for one input at a time, whose own row then runs it, and lets a
+    // session exit with its journal alone. None of them changes the puzzle, the history or the workspace itself.
+    let lifecycle = ["arm_opening_undo", "disarm_opening_undo", "enable_journal_exit"].map(|name| (name, false));
+    // The names' exact model and the working orbit they are read against: what a reading of a name uses, and no state of
+    // the session.
+    let names = ["set_exact_context", "set_working_orbit"].map(|name| (name, false));
+    // LP4-9: the host's recorder and module versions, and EV4.20's step action.
+    // `step_draft` reads the step's draft and remembers its word as proposed, for the note of its commit (P4).
+    let playback = ["set_recorder", "set_module_versions", "step_draft", "begin_step"].map(|name| (name, false));
+    // K2 P4: the page of the history and the state of an earlier entry. A page's action answers a row with its arguments
+    // and remembers a word that it hands out as proposed; the state is replayed beside the head. The clock is a test's.
+    let (earlier, history) = ([("history_state", false)], [("history_action", false)]);
+    let notes = [("set_wall_clock", false)];
+    // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
+    let solving = [("set_picked_target", false)];
+    let expected = [
+        ("layer.rs", entry_points.as_slice()),
+        ("documents.rs", &documents),
+        ("earlier.rs", &earlier),
+        ("filter_check.rs", &[]),
+        ("filter_eval.rs", &[]),
+        ("filter_preview.rs", &filter_preview),
+        ("filter_writes.rs", &filter_writes),
+        ("filters.rs", &filters),
+        ("history.rs", &history),
+        ("library.rs", &[]),
+        ("lifecycle.rs", &lifecycle),
+        ("names.rs", &names),
+        ("notes.rs", &notes),
+        ("origins.rs", &[]),
+        ("playback.rs", &playback),
+        ("preview.rs", &[]),
+        ("solving.rs", &solving),
+    ];
+    let sources = layer_sources();
+    assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));
+    for ((file, source), (_, expected)) in sources.iter().zip(expected) {
+        let expected: Vec<(String, bool)> = expected.iter().map(|(name, hook)| ((*name).to_owned(), *hook)).collect();
+        assert_eq!(public_mutators(source), expected, "{file}");
+    }
 
     let shell = include_str!("../src/shell.rs");
     let mut calls: Vec<&str> = shell
@@ -762,6 +847,22 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     expected.extend(reads);
     expected.sort_unstable();
     assert_eq!(calls, expected);
+}
+
+/// K2 P3, R2-10: a public function with `&mut self` that nobody listed is found in whichever source of the layer it stands,
+/// so the guard above fails.
+#[test]
+fn an_unlisted_public_mutator_is_found_in_every_source_of_the_layer() {
+    let sources = layer_sources();
+    assert!(sources.iter().any(|(file, _)| file == "lifecycle.rs"));
+    for (file, source) in sources {
+        for added in ["pub fn unlisted(&mut self) {}", "pub const fn unlisted(\n        &mut self,\n    ) {}"] {
+            let mut listed = public_mutators(&source);
+            listed.push(("unlisted".to_owned(), false));
+            let source = format!("{source}\nimpl<S: Store> CommandLayer<S> {{\n    {added}\n}}\n");
+            assert_eq!(public_mutators(&source), listed, "{file}");
+        }
+    }
 }
 
 /// CT-ONE-11 (part: when two commit steps fail together the earlier step's code answers and nothing changes, for each

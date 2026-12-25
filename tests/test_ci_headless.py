@@ -52,7 +52,8 @@ class SelectChecksTests(unittest.TestCase):
                 mode, reason, checks = self.mode(changed)
                 self.assertEqual(mode, "pr")
                 self.assertEqual(checks, light)
-                self.assertIn(f"{len(rh.HEAVY_AREAS)} heavy check(s)", reason)
+                heavy = [check for check in rh.CHECKS if check[0] in rh.HEAVY_AREAS]
+                self.assertIn(f"{len(heavy)} heavy check(s)", reason)
 
     def test_heavy_checks_follow_their_area(self):
         def heavy(changed):
@@ -85,9 +86,10 @@ class SelectChecksTests(unittest.TestCase):
         self.assertEqual(heavy(["work/experiments/renderer-wj/ref_x.json"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-sb/cameras.json"]), {core, looklab})
         self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
-        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2})
+        # The command table is also compiled into crates that renderer/bridge builds.
+        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2, ffi})
         self.assertEqual(heavy(["renderer/shell/k2_reference/fixtures.py"]), {k2})
-        self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2})
+        self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2, ffi})
         self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
 
     def test_heavy_checks_are_listed_and_not_light(self):
@@ -149,7 +151,7 @@ class ShardTests(unittest.TestCase):
                 self.assertEqual(parts, rh.shards(rh.CHECKS, count))
 
     def test_full_shards_are_balanced(self):
-        weight = lambda part: sum(rh.SECONDS.get(c[0], rh.DEFAULT_SECONDS) for c in part)
+        weight = lambda part: sum(map(rh.seconds_of, part))
         parts = rh.shards(rh.CHECKS, rh.FULL_SHARDS)
         total = sum(weight(part) for part in parts)
         longest = max(rh.SECONDS.values())
@@ -302,10 +304,9 @@ class FastTierTests(unittest.TestCase):
         self.assertLessEqual(rh.PER_CHANGE_CHECKS, listed)
         slow = {path: 10 * rh.FAST_BUDGET_SECONDS for path in rh.PER_CHANGE_CHECKS}
         with mock.patch.dict(rh.SECONDS, slow):
-            _, _, checks, deferred = self.plan(["session.py"])
+            _, _, checks, deferred = self.plan(["session.py", "renderer/bridge/host/src/lib.rs"])
         self.assertEqual([c for c in deferred if c[0] in rh.PER_CHANGE_CHECKS], [])
-        for path in rh.PER_CHANGE_CHECKS:
-            self.assertIn([path], checks)
+        self.assertEqual([c for c in rh.CHECKS if c[0] in rh.PER_CHANGE_CHECKS and c not in checks], [])
         for path in ("tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py",
                      "tests/test_engine_lifecycle.py", "tests/test_agent_rules_sync.py", "tests/test_codex_review.py",
                      "tests/test_stop_gate.py", "tests/test_bootstrap.py", "tests/test_wiki_lint.py",
@@ -341,8 +342,46 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        self.assertIn(["tests/test_render_ffi.py"], checks)
+        for part in ("lifecycle", "independent_audit", "rest"):
+            self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
+
+
+class BridgePartsTests(unittest.TestCase):
+    """The bridge's tests run in parts: together they are the whole run, and each has a shard of its own."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("render_ffi", rh.ROOT / "tests/test_render_ffi.py")
+        self.ffi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ffi)
+
+    def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
+        listed = [check for check in rh.CHECKS if check[0] == "tests/test_render_ffi.py"]
+        self.assertEqual(sorted(check[1:] for check in listed),
+                         sorted(["--part", part] for part in (*self.ffi.PARTS, self.ffi.REST)))
+        for check in listed:
+            self.assertIn(" ".join(check), rh.SECONDS)
+            self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+        changed = rh.plan(["renderer/bridge/host/src/lib.rs"], set())[2]
+        for checks in (rh.CHECKS, changed):
+            homes = [part for part in rh.shards(checks, rh.FULL_SHARDS) if any(check in part for check in listed)]
+            self.assertEqual(len(homes), len(listed))
+
+    def test_the_parts_hold_every_test_program_once(self):
+        programs = sorted([*self.ffi.PARTS, "a_new_one", "turns"])
+        runs = [run for part in (*self.ffi.PARTS, self.ffi.REST) for run in self.ffi.commands(part, programs)]
+        named = [run[n + 1] for run in runs for n, word in enumerate(run) if word == "--test"]
+        self.assertEqual(sorted(named), programs)
+        for kind in ("--lib", "--bins", "--examples", "--doc"):
+            self.assertEqual(sum(run.count(kind) for run in runs), 1)
+        self.assertEqual(self.ffi.commands(None, programs), [[]])
+        with self.assertRaises(ValueError):
+            self.ffi.commands(self.ffi.REST, ["turns"])
+
+    def test_the_programs_are_those_of_the_metadata(self):
+        metadata = {"packages": [{"targets": [{"name": "a", "kind": ["lib"]}, {"name": "c_api", "kind": ["test"]}]},
+                                 {"targets": [{"name": "c_api", "kind": ["test"]}, {"name": "b", "kind": ["test"]}]}]}
+        self.assertEqual(self.ffi.test_programs(metadata), ["b", "c_api"])
 
 
 class RustPackagesTests(unittest.TestCase):
@@ -352,8 +391,8 @@ class RustPackagesTests(unittest.TestCase):
         self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-kernel"])
         # A member whose name starts like another's is told apart, and each package is named once.
         self.assertEqual(rh.rust_packages(["rust/c600-jumble-tool/src/a.rs", "rust/c600-jumble/src/b.rs",
-                                           "rust/c600-jumble/tests/c.rs", "core.py"]),
-                         ["c600-jumble", "c600-jumble-tool"])
+                                           "rust/c600-jumble/tests/c.rs", "server.py"]),
+                         ["c600-docs", "c600-jumble", "c600-jumble-tool"])  # c600-docs reads jumble-tool's sources
         self.assertEqual(rh.rust_packages(["rust/c600-ir/README.md"]), ["c600-ir"])
 
     def test_a_workspace_file_runs_the_whole_workspace(self):
@@ -363,8 +402,8 @@ class RustPackagesTests(unittest.TestCase):
                 self.assertIsNone(rh.rust_packages(["rust/c600-kernel/src/lib.rs", path]))
 
     def test_a_change_outside_the_rust_code_runs_no_cargo_test(self):
-        for changed in (["core.py"], ["rusty/a.rs", "docs/wiki/log.md"], ["tests/test_language_rust.py"],
-                        ["rust/README.md"]):
+        for changed in (["server.py"], ["rusty/a.rs", "docs/wiki/log.md"], ["tests/test_language_rust.py"],
+                        ["rust/README.md"], ["README.md"]):
             with self.subTest(changed=changed):
                 self.assertEqual(rh.rust_packages(changed), [])
 
@@ -410,8 +449,8 @@ class RustPackagesTests(unittest.TestCase):
                 (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true", "-p c600-ir -p c600-kernel",
                  ["c600-ir", "c600-kernel"], fast),
                 (["rust/Cargo.lock"], "true", "--workspace", None, fast),
-                (["core.py"], "false", "", [], fast),
-                (["session.py"], "false", "", [], []),
+                (["server.py"], "false", "", [], []),
+                (["session.py"], "true", "-p c600-migrate", ["c600-migrate"], []),
                 (["docs/wiki/log.md"], "false", "", [], [])):
             with self.subTest(changed=changed):
                 mode, _, checks, _ = rh.plan(changed, set())
@@ -422,6 +461,240 @@ class RustPackagesTests(unittest.TestCase):
         # The full tier runs the exact same Rust shards as the fast tier's whole-workspace run.
         mode, _, checks, _ = rh.plan(["rust/Cargo.lock"], set())
         self.assertEqual(rh.linux_jobs(mode, ["rust/Cargo.lock"], checks)["rust_shards"], full_shards)
+
+
+class OutsideInputTests(unittest.TestCase):
+    """A file outside rust/ that a crate compiles in or reads selects that crate, and a bridge input the bridge's
+    tests."""
+
+    TABLE = "docs/progress/1.0/command-table.json"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.members = rh.rust_workspace()
+
+    def packages(self, *changed):
+        return rh.rust_packages(list(changed), members=self.members)
+
+    def bridge(self, *changed):
+        return rh.heavy_check_runs("tests/test_render_ffi.py", list(changed))
+
+    def test_the_command_table_selects_the_crates_that_compile_it_in_and_their_dependents(self):
+        selected = self.packages(self.TABLE)
+        # c600-command and c600-migrate compile it in; c600-session and c600-tools depend on c600-command.
+        self.assertLessEqual({"c600-command", "c600-migrate", "c600-session", "c600-tools"}, set(selected))
+        self.assertNotIn("c600-kernel", selected)
+        jobs = rh.linux_jobs("pr", [self.TABLE], [])
+        self.assertEqual(jobs["rust"], "true")
+        self.assertEqual(jobs["packages"], " ".join(f"-p {name}" for name in selected))
+        self.assertTrue(self.bridge(self.TABLE))
+
+    def test_every_file_compiled_in_from_outside_its_workspace_selects_the_crate(self):
+        """Read here with a plain search of its own, so that the selection's parsing is not its own witness."""
+        pattern = re.compile(r'^(?!\s*//).*?\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"', re.MULTILINE)
+        found = {"rust": set(), "renderer/bridge": set()}
+        for workspace, inputs in found.items():
+            for source in (ROOT / workspace).rglob("*.rs"):
+                if {"vendor", "target"} & set(source.parts):
+                    continue
+                for name in pattern.findall(source.read_text(encoding="utf-8")):
+                    place = Path(os.path.normpath(source.parent / name)).relative_to(ROOT).as_posix()
+                    if not place.startswith(workspace + "/"):
+                        inputs.add((source.relative_to(ROOT).as_posix(), place))
+        self.assertIn(("rust/c600-command/src/table.rs", self.TABLE), found["rust"])
+        for source, place in sorted(found["rust"]):
+            with self.subTest(source=source, place=place):
+                holder = [package["name"] for directory, package in self.members.items()
+                          if source.startswith(directory)]
+                self.assertLessEqual(set(holder), set(self.packages(place)))
+        for source, place in sorted(found["renderer/bridge"]):
+            with self.subTest(source=source, place=place):
+                self.assertTrue(self.bridge(place))
+
+    def test_files_read_at_run_time_select_the_crate(self):
+        for path, crate in (
+                ("schemas/customisation-overlay.schema.json", "c600-overlay"),
+                ("assets/model.npz", "c600-kernel"),
+                ("research/jumbling/fixtures/wj-I_a.json", "c600-jumble"),
+                # A literal that names a folder, one that a format! string completes, and a chain of joins.
+                ("research/jumbling/restoration/19-height-depth-framework/records/x.json", "c600-archive"),
+                ("renderer/acceptance/stages/x.hlsl", "c600-render"),
+                ("work/experiments/language-lx/inputs/oracle/O06.json.gz", "c600-kernel")):
+            with self.subTest(path=path):
+                self.assertIn(crate, self.packages(path))
+        self.assertTrue(self.bridge("renderer/shell/k2_reference/scripts/B5.json"))
+        self.assertTrue(self.bridge("tools/looklab/data/design/command-labels.json"))
+
+    def test_a_file_that_no_crate_reads_selects_nothing(self):
+        for path in ("README.md", "docs/progress/1.0/k2-plan.md", "docs/wiki/log.md", "server.py",
+                     "tools/wiki/lint.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.packages(path), [])
+                self.assertFalse(self.bridge(path))
+
+    def test_the_bridge_follows_only_the_crates_that_it_builds(self):
+        linked = rh.linked_crates()
+        self.assertIn("rust/c600-command/", linked)
+        self.assertNotIn("rust/c600-migrate/", linked)
+        # c600-migrate compiles core.py in, and renderer/bridge does not build it.
+        self.assertIn("c600-migrate", self.packages("core.py"))
+        self.assertFalse(self.bridge("core.py"))
+
+    def test_paths_named_in_compiled_in_data_count(self):
+        for path in ("docs/architecture/1.0/language/claim-matrix/matrix.json", "research/jumbling/sim/kernel.py",
+                     "research/jumbling/restoration/18-tail-completion/results/d1-tail/steps.json"):
+            with self.subTest(path=path):
+                self.assertLessEqual({"c600-archive", "c600-research"}, set(self.packages(path)))
+
+    def test_what_python_started_by_a_rust_test_imports_counts(self):
+        for path in ("renderer/shell/build_product.py", "renderer/shell/build_shell.py",
+                     "renderer/acceptance/prepare_host.py"):
+            with self.subTest(path=path):
+                self.assertIn("c600-overlay", self.packages(path))
+
+    def test_the_snippet_table_holds_every_rust_source_that_starts_python(self):
+        starts = re.compile(r'Command::new\(\s*&?\s*"?[\w.]*python')
+        found = {source.relative_to(ROOT).as_posix()
+                 for tree in ("rust", "renderer/bridge") for source in (ROOT / tree).rglob("*.rs")
+                 if not {"vendor", "target"} & set(source.parts) and starts.search(source.read_text(encoding="utf-8"))}
+        self.assertEqual(found, set(rh._PYTHON_SNIPPETS))
+        for source, scripts in rh._PYTHON_SNIPPETS.items():
+            for path in (source, *scripts):
+                self.assertTrue((ROOT / path).is_file(), path)
+
+    def test_a_file_that_another_crate_takes_in_selects_that_crate_too(self):
+        for path, crates in (("rust/c600-check/tests/support/json.rs", {"c600-check", "c600-run"}),
+                             ("rust/c600-session/tests/walk/mod.rs", {"c600-session"})):
+            with self.subTest(path=path):
+                self.assertLessEqual(crates, set(self.packages(path)))
+        self.assertTrue(self.bridge("renderer/bridge/tests/common/mod.rs"))
+
+    def test_each_form_of_a_read(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+                "a/Cargo.toml": '[package]\nname = "a"\n', "b/Cargo.toml": '[package]\nname = "b"\n',
+                "a/src/lib.rs": 'fn f() { format!("data/formatted/x-{n}.json"); "data/m/MANIFEST.json"; }\n'
+                                'const R: &str = r#"data/raw.json"#;\ninclude!("../../../data/code.rs");\n',
+                "a/support/s.rs": 'const B: &str = include_str!("beside.txt");\n',
+                "b/src/lib.rs": '#[path = "../../a/support/s.rs"]\nmod s;\n',
+            })
+            (root / "data").mkdir()
+            (root / "data" / "code.rs").write_text("", encoding="utf-8")
+            for path in ("data/formatted/x-1.json", "data/m/listed.bin", "data/raw.json", "data/code.rs"):
+                with self.subTest(path=path):
+                    self.assertEqual(rh.rust_packages([path], root), ["a"])
+            self.assertEqual(rh.rust_packages(["rust/a/support/beside.txt"], root), ["a", "b"])
+
+    def test_the_bridge_reaches_a_crate_through_another(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, text in {
+                    "renderer/bridge/Cargo.toml": '[dependencies]\na = { path = "../../rust/a" }\n',
+                    "renderer/bridge/src/lib.rs": "", "rust/a/Cargo.toml": '[dependencies]\nb = { path = "../b" }\n',
+                    "rust/a/src/lib.rs": "", "rust/b/Cargo.toml": "",
+                    "rust/b/src/lib.rs": 'const P: &str = "data/b.json";\n'}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            self.assertTrue(rh.bridge_reads(["data/b.json"], root))
+            self.assertFalse(rh.bridge_reads(["data/other.json"], root))
+
+    def test_what_cannot_be_read_selects_everything_and_says_why(self):
+        member = {"rust/a/": {"name": "a", "dependencies": []}}
+        good = {"rust/a/Cargo.toml": b"", "rust/a/src/lib.rs": b"", "renderer/bridge/Cargo.toml": b"",
+                "renderer/bridge/src/lib.rs": b""}
+        for case, files, why in (
+                ("not UTF-8", good | {"rust/a/src/lib.rs": b"\xff"}, "cannot be read"),
+                ("a source that is taken in and missing", good | {"rust/a/src/lib.rs": b'#[path = "no.rs"] mod no;'},
+                 "cannot be read"),
+                ("Python that cannot be parsed", good | {"rust/a/src/lib.rs": b'const P: &str = "tools/x.py";',
+                                                         "tools/x.py": b"def (\n"}, "not Python"),
+                ("no tree", {}, "is missing"),
+                ("a reader outside every member", good | {"rust/stray/x.rs": b'const P: &str = "data/a.json";'},
+                 "in no member")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name, data in files.items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_bytes(data)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertIsNone(rh.rust_packages(["data/a.json"], root, member))
+                self.assertEqual(len(said.getvalue().splitlines()), 1)
+                self.assertIn(why, said.getvalue())
+        for case, manifest in (("an unreadable manifest", b"\xff"), ("a manifest that is not TOML", b"[x"),
+                               ("a missing manifest", None)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name, data in (good | {"rust/a/src/lib.rs": b'const P: &str = "data/a.json";'}).items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_bytes(data)
+                (root / "renderer/bridge/Cargo.toml").write_bytes(b'[dependencies]\nz = { path = "../../rust/z" }\n')
+                if manifest is not None:
+                    (root / "rust/z").mkdir()
+                    (root / "rust/z/Cargo.toml").write_bytes(manifest)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertTrue(rh.bridge_reads(["data/a.json"], root))
+                    # Cargo cannot list such a workspace either.
+                    self.assertIsNone(rh.rust_packages(["data/a.json"], root))
+                self.assertEqual(len(said.getvalue().splitlines()), 2)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, data in good.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            listing = os.scandir
+
+            def scandir(path="."):
+                if Path(path).name == "src":
+                    raise PermissionError(13, "no access", str(path))
+                return listing(path)
+
+            with (mock.patch.object(os, "scandir", scandir),
+                  contextlib.redirect_stderr(io.StringIO()) as said):
+                self.assertIsNone(rh.rust_packages(["data/a.json"], root, member))
+            self.assertEqual(len(said.getvalue().splitlines()), 1)
+
+    def test_the_folder_of_one_segment_that_counts_whole_is_there(self):
+        for folder in rh._WHOLE_FOLDERS:
+            self.assertTrue((ROOT / folder).is_dir(), folder)
+
+    def test_the_reads_of_a_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["low", "high", "user", "other"]\n',
+                "low/Cargo.toml": '[package]\nname = "low"\n',
+                "high/Cargo.toml": '[package]\nname = "high"\n[dependencies]\nlow = { path = "../low" }\n',
+                "user/Cargo.toml": '[package]\nname = "user"\n[dev-dependencies]\nhigh = { path = "../high" }\n',
+                "other/Cargo.toml": '[package]\nname = "other"\n',
+                "low/src/lib.rs": 'pub const A: &str = include_str!("../../../data/a.json");\n'
+                                  '// include_str!("../../../data/comment.json") and "data/comment.json"\n',
+                "low/tests/t.rs": '#[path = "../../other/tests/support.rs"]\nmod support;\n',
+                "high/src/lib.rs": "", "user/src/lib.rs": "", "other/src/lib.rs": "",
+                "other/tests/support.rs": 'fn read() { root().join("data").join("b.json"); }\n',
+            })
+            # Compiled in by low's library: its dependents too, and one step of development dependency. The file need
+            # not be there: a renamed or deleted one is noticed by its old name.
+            self.assertEqual(rh.rust_packages(["data/a.json"], root), ["high", "low", "user"])
+            # Read by tests only, one of them another crate's file taken in with #[path]: no dependents.
+            self.assertEqual(rh.rust_packages(["data/b.json"], root), ["low", "other"])
+            self.assertEqual(rh.rust_packages(["data/comment.json", "data/new-name.json"], root), [])
+
+    def test_a_renamed_file_that_is_compiled_in_is_noticed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "docs" / "progress" / "1.0").mkdir(parents=True)
+            (root / self.TABLE).write_text("{}\n", encoding="utf-8")
+            git(root, "init", "-q", "-b", "main")
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "base")
+            base = git(root, "rev-parse", "HEAD")
+            git(root, "mv", self.TABLE, "docs/progress/1.0/renamed.json")
+            git(root, "commit", "-qm", "rename")
+            changed = rh.changed_files(base, root)
+        self.assertIn(self.TABLE, changed)
+        self.assertIn("c600-command", self.packages(*changed))
 
 
 class DispatchTierTests(unittest.TestCase):
@@ -966,7 +1239,7 @@ class LinuxRustShardTests(unittest.TestCase):
             self.assertEqual((jobs["rust"], jobs["packages"], json.loads(jobs["rust_shards"])),
                              ("true", "--workspace", whole))
         with mock.patch.object(rh, "rust_workspace", side_effect=AssertionError("asked without a Rust change")):
-            self.assertEqual(rh.linux_jobs("pr", ["core.py"], [])["rust"], "false")
+            self.assertEqual(rh.linux_jobs("pr", ["server.py"], [])["rust"], "false")
             self.assertEqual(rh.linux_jobs("docs-only", ["docs/wiki/log.md"], [])["rust_shards"], "[]")
 
     def test_timings_that_are_not_numbers_are_put_aside(self):

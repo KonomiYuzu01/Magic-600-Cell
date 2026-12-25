@@ -28,13 +28,19 @@
 //!   layout is `EV4:input.binding_layout_mismatch`, named with that layout, as is a character that a declared layout
 //!   does not type; an undeclared active layout is the same code with no layout named. The prefix-code check ignores
 //!   the destination; two bindings for different destinations are not duplicates. The class rule (EV4.4; DT-M1 C2 and
-//!   fix-first item 2: no text-class or capture-class binding, since those fields keep their keys; list-class bindings
-//!   reach only [`LIST_ROWS`], since a list takes only its navigation keys) reports `EV4:input.binding_conflict`, read
-//!   as a binding that conflicts with the keys its routing class takes itself. EV4.3 lists no other key-map code and
+//!   fix-first item 2: no capture-class binding, since that field records every key; a text-class binding is one chord
+//!   that a text field does not keep for itself; list-class bindings reach only [`LIST_ROWS`], since a list takes only
+//!   its navigation keys) reports `EV4:input.binding_conflict`, read as a binding that conflicts with the keys its
+//!   routing class takes itself. EV4.3 lists no other key-map code and
 //!   chapter 13 registers no row of its own for this rule; a dedicated row would be a change to chapter 13 (PHS.52). A
 //!   binding with no chord is `EV4:input.binding_prefix_conflict` once, since it is a prefix of every sequence, and
 //!   takes no part in the pair checks.
-//! - The global map ([`default_specs`]): `Ctrl+Enter` and `Ctrl+Shift+Enter` preview and execute (0.4's keys);
+//! - The place of a press (P4-02): the window hands over with a key where the focus was, the editor, another field, a
+//!   view or a panel, and [`context::TABLE`] says which routing classes act there. The text class acts in the editor
+//!   alone. A press without a place reaches the global map.
+//! - The commit keys (ADR-D03.32): `Ctrl+Enter` executes the presented preview outside the text fields; in the editor
+//!   `Ctrl+Shift+Enter` does, and `Ctrl+Enter` previews the draft. `operation.preview.commit` has no key.
+//! - The rest of the global map ([`default_specs`]):
 //!   `Ctrl+'z'` and `Ctrl+'y'` undo and redo; `Ctrl+Alt+'z'` and `Ctrl+Alt+'y'` undo and redo the layout history
 //!   (ADR-D01.14); `Escape` closes the innermost transient layer (`transient.close`) and, before that, a pending prefix
 //!   group (C4, K1), so it never cancels a preview; `Ctrl+Shift+Backspace` cancels the presented preview; `F9` toggles
@@ -54,11 +60,13 @@
 
 pub mod binding;
 pub mod chord;
+pub mod context;
 pub mod keymap;
 pub mod layout;
 
 pub use binding::{resolve_binding, Arg, Binding, Destination, Resolution, RoutingClass, RoutingContext};
 pub use chord::{Chord, Key, Mods};
+pub use context::{OnScreen, Place, Pressed};
 pub use keymap::{check, default_specs, BindingSpec, ChordIntent, Finding, KeyMap, LIST_ROWS, TWIST_KEYS};
 pub use layout::Layout;
 
