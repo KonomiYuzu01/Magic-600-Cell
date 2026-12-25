@@ -523,6 +523,18 @@ mod with_watch {
     }
 
     #[test]
+    fn i6_a_destination_in_which_a_session_is_being_made_is_refused_and_unchanged() {
+        for mark in ["unfinished", "creating"] {
+            let fixture = Fixture::new("fresh");
+            fs::create_dir(fixture.destination()).unwrap();
+            fs::write(fixture.destination().join(mark), b"").unwrap();
+            fixture.refuse("report.json", "lock", FORMAT, &[]);
+            let names = fs::read_dir(fixture.destination()).unwrap().map(|entry| entry.unwrap().file_name());
+            assert_eq!(names.collect::<Vec<_>>(), [mark]);
+        }
+    }
+
+    #[test]
     fn x7_a_held_legacy_lock_refuses_before_publication() {
         let fixture = Fixture::new("fresh");
         let before = fixture.source_state();

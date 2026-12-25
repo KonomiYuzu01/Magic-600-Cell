@@ -7,9 +7,9 @@
 //! - [`panel::Host::serve`]'s profile check (`Profile::Research`) is not relaxed: reopening a solving session folder
 //!   here is refused with `LG3:capability.grant_mismatch`, and so is a folder inside another session's. The solver's
 //!   session refuses a research one the same way ([`check_solving`]).
-//! - A new session of either kind takes its folder before anything slow and gives it back if nothing comes of it
-//!   ([`c600_session::fresh`]). It exists, and an existing one is written ([`Held`]), only once everything else is done
-//!   and no cancel can win any more.
+//! - A new session of either kind is built beside its folder and published in one step ([`c600_session::fresh`]); then
+//!   it is opened as an existing one is. It is published, and an existing one is written ([`Held`]), only once no cancel
+//!   can win any more.
 //! - The eleven built rows ([`panel::ROWS`]) run off the frame thread as jobs with cooperative cancellation; earlier
 //!   valid results stay until a newer run completes. Each answer carries its command revision and research-data
 //!   digest, and is marked stale whenever either moves. Rows that are not built say so plainly; solving and Jumble
@@ -42,10 +42,12 @@ use c600_session::command_store::SessionDisk;
 use c600_session::disk::{Disk, LOCK};
 use c600_session::fresh::there;
 use c600_session::persist::codec::Json as Fp5;
-use c600_session::{refuse_unfinished, Fresh, JournalStore};
+use c600_session::{refuse_unfinished, Built, Fresh, JournalStore, NotOpen, Rules};
 
 use crate::results::{JobRow, Refusal, ResultRow, M6H_JOB_RESEARCH, RESULTS, RESULTS_VERSION, VALUES};
-use crate::{lifecycle, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
+use crate::{
+    lifecycle, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION,
+};
 
 const RESEARCH_SUBDIR: &str = "research";
 const JOURNAL: &str = "journal";
@@ -157,28 +159,13 @@ fn outside_sessions(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Where a session opens: the folder of a new one, which is being made, or an existing one's disk.
-enum Place {
-    New(Fresh),
-    Old(Held),
-}
+/// What the solver's sessions and the copies of one ask of their place.
+pub(crate) const SOLVE: Rules = Rules { admit: outside_research, single: native::check };
+const RESEARCH: Rules = Rules { admit: outside_sessions, single: native::check };
 
-impl Place {
-    /// The new session exists from here on, or the existing one has its additions; after a failure it is as it was.
-    fn commit(self, folder: &Path) -> Result<(), Failure> {
-        match self {
-            Place::New(fresh) => fresh.finish().map_err(failed),
-            Place::Old(held) => held.commit(folder),
-        }
-    }
-
-    /// Nothing came of the opening: `why`, and what of a new session could not be taken back.
-    fn fail(self, why: String) -> String {
-        match self {
-            Place::New(fresh) => fresh.fail(why),
-            Place::Old(_) => why,
-        }
-    }
+/// The session in `folder` under its lock, and nothing created.
+pub(crate) fn existing(folder: &Path) -> Result<SessionDisk, c600_command::Error> {
+    SessionDisk::existing_with(folder, native::check)
 }
 
 /// An existing session's disk while it opens. Until [`Held::commit`] every write stays in memory, so an opening that
@@ -364,6 +351,8 @@ struct Opened {
     revision: Revision,
     digest: String,
     restored: Value,
+    /// Folders beside a new session in which another creation has begun and not ended.
+    unfinished: Vec<PathBuf>,
 }
 enum Snapshot {
     Open(Result<Opened, Failure>),
@@ -373,124 +362,156 @@ enum Snapshot {
 
 type Ready = (Opened, Host<'static>, Shell);
 
-/// Opens the session, unless a cancel comes before its commit.
+/// Opens the session, unless a cancel comes before it is published, or before the first write to an existing one. The
+/// proof stands for the program's files, which every session needs.
 fn open(
+    _: &overlay::Gate,
     assets: &Path,
     cache: &OnceLock<Loaded>,
     folder: &Path,
     reopen: bool,
     ticket: &Ticket,
 ) -> Result<Ready, Failure> {
-    let result = load(assets, cache, folder, reopen, ticket);
-    if !ticket.publish(result.is_ok()) {
-        let by_user = cmd_code::BY_USER.to_owned();
-        return Err((M6H_E_HOST, result.map_or_else(|(_, why)| why, |(_, place)| place.fail(by_user))));
+    let cancelled = || (M6H_E_HOST, cmd_code::BY_USER.to_owned());
+    if reopen {
+        let result = there_already(folder, ticket).and_then(|disk| load(assets, cache, folder, disk, ticket));
+        if !ticket.publish(result.is_ok()) {
+            return Err(result.err().unwrap_or_else(cancelled));
+        }
+        let (ready, held) = result?;
+        held.commit(folder).inspect_err(|_| ticket.fail())?;
+        return Ok(ready);
     }
-    let (ready, place) = result?;
-    place.commit(folder).inspect_err(|_| ticket.fail())?;
-    Ok(ready)
+    let made = create(assets, cache, folder, ticket);
+    let (built, unfinished) = made.map_err(|(code, why)| match ticket.phase() {
+        // Whether the session stands is in the text, and a cancel comes too late for it.
+        CANCELLED => (M6H_E_HOST, why),
+        _ => (code, why),
+    })?;
+    // It exists now: what fails from here on leaves it where it is.
+    let disk = built.open().map_err(|e| (M6H_E_SESSION, e.to_string()))?;
+    load(assets, cache, folder, disk, ticket)
+        .and_then(|(ready, held)| held.commit(folder).map(|()| ready))
+        .map(|(opened, host, stop)| (Opened { unfinished, ..opened }, host, stop))
+        .map_err(|(code, why)| (code, built.not_open(why).to_string()))
 }
 
-/// Prepares the session: the caller commits the place it gets back. An existing session is not written before that.
+/// The research session that is to be reopened in `folder`, under its lock.
+fn there_already(folder: &Path, ticket: &Ticket) -> Result<SessionDisk, Failure> {
+    stopped_by_user(ticket)?;
+    refuse_unfinished(folder).map_err(failed)?;
+    outside_sessions(folder).map_err(|e| (M6H_E_HOST, e.to_string()))?;
+    if !folder.join("objects").is_dir() || !folder.join(JOURNAL).is_file() || !folder.join(LOCK).is_file() {
+        return Err((M6H_E_SESSION, "incomplete research session folder".to_owned()));
+    }
+    existing(folder).map_err(|e| (M6H_E_SESSION, format!("{}: {}", e.code, e.detail)))
+}
+
+/// Makes a new session in `folder` and publishes it, unless a cancel comes before. Answers with the unfinished folders
+/// beside it too.
+fn create(
+    assets: &Path,
+    cache: &OnceLock<Loaded>,
+    folder: &Path,
+    ticket: &Ticket,
+) -> Result<(Built, Vec<PathBuf>), Failure> {
+    let ended = |failure: Failure| {
+        ticket.publish(false);
+        failure
+    };
+    stopped_by_user(ticket).map_err(ended)?;
+    outside_sessions(folder).map_err(|e| ended((M6H_E_HOST, e.to_string())))?;
+    let fresh = Fresh::start(folder, RESEARCH).map_err(|e| ended(failed(e)))?;
+    let unfinished = fresh.beside().to_vec();
+    if let Err((code, why)) = begin(assets, cache, &fresh, ticket) {
+        return Err(ended((code, fresh.fail(why))));
+    }
+    // The one decision between a cancel and the publication, right before the rename.
+    let decide = || if ticket.publish(true) { Ok(()) } else { Err(io::Error::other(cmd_code::BY_USER)) };
+    fresh.publish(decide).map(|built| (built, unfinished)).map_err(|e| {
+        if matches!(e, NotOpen::Refused(_)) {
+            ticket.publish(false);
+            ticket.fail();
+        }
+        (M6H_E_SESSION, e.to_string())
+    })
+}
+
+fn stopped_by_user(ticket: &Ticket) -> Result<(), Failure> {
+    if ticket.stop.is_cancelled() {
+        return Err((M6H_E_HOST, cmd_code::BY_USER.to_owned()));
+    }
+    Ok(())
+}
+
+fn loaded(assets: &Path, cache: &OnceLock<Loaded>) -> Result<Loaded, Failure> {
+    if let Some(loaded) = cache.get() {
+        return Ok(loaded.clone());
+    }
+    let loaded = Loaded::load(assets).map_err(|r| (M6H_E_HOST, format!("{}: {}", r.code, r.message)))?;
+    let _ = cache.set(loaded.clone());
+    Ok(loaded)
+}
+
+fn whole(layer: &Layer) -> Result<(), Failure> {
+    layer.recovery().map_or(Ok(()), |e| Err((M6H_E_SESSION, format!("research recovery: {e:?}"))))
+}
+
+/// Everything of a new session: its marker, the two indexes of no import and the start of its journal.
+fn begin(assets: &Path, cache: &OnceLock<Loaded>, fresh: &Fresh, ticket: &Ticket) -> Result<(), Failure> {
+    let id = new_identity()?;
+    let mut made = fresh.folder(RESEARCH_SUBDIR).and_then(|()| fresh.file(MARKER, id.as_bytes()));
+    for (name, bytes) in files::first_indexes() {
+        made = made.and_then(|()| fresh.file(&format!("{RESEARCH_SUBDIR}/{name}"), &bytes));
+    }
+    made.map_err(failed)?;
+    stopped_by_user(ticket)?;
+    let kernel = loaded(assets, cache)?.kernel().clone();
+    stopped_by_user(ticket)?;
+    let store = JournalStore::fresh(fresh).map_err(|e| (M6H_E_SESSION, format!("research journal: {e:?}")))?;
+    let solved = kernel.solved();
+    let none = kernel.protected_set(&[]).map_err(|e| (M6H_E_SESSION, format!("{e:?}")))?;
+    let (table, secret) = (panel::table(), Secret::launch());
+    whole(&CommandLayer::new_with_profile(kernel, table, secret, store, &id, solved, none, Profile::Research))
+}
+
+/// Prepares the session that `disk` holds: nothing is written before the caller commits the disk it gets back.
 fn load(
     assets: &Path,
     cache: &OnceLock<Loaded>,
     folder: &Path,
-    reopen: bool,
+    disk: SessionDisk,
     ticket: &Ticket,
-) -> Result<(Ready, Place), Failure> {
-    if ticket.stop.is_cancelled() {
-        return Err((M6H_E_HOST, cmd_code::BY_USER.to_owned()));
+) -> Result<(Ready, Held), Failure> {
+    let mut held = Held::new(Box::new(disk));
+    let id = checked_session(&mut held, Profile::Research)?;
+    if held.read(MARKER).ok().flatten().as_deref() != Some(id.as_bytes()) {
+        return Err((M6H_E_SESSION, "research session identity missing or inconsistent".into()));
     }
-    refuse_unfinished(folder).map_err(failed)?;
-    outside_sessions(folder).map_err(|e| (M6H_E_HOST, e.to_string()))?;
-    let (place, id) = if reopen {
-        if !folder.join("objects").is_dir() || !folder.join("journal").is_file() || !folder.join("lock").is_file() {
-            return Err((M6H_E_SESSION, "incomplete research session folder".to_owned()));
-        }
-        let disk = SessionDisk::existing(folder).map_err(|e| (M6H_E_SESSION, format!("{}: {}", e.code, e.detail)))?;
-        let mut disk = Held::new(Box::new(disk));
-        let id = checked_session(&mut disk, Profile::Research)?;
-        if disk.read(MARKER).ok().flatten().as_deref() != Some(id.as_bytes()) {
-            return Err((M6H_E_SESSION, "research session identity missing or inconsistent".into()));
-        }
-        (Place::Old(disk), id)
-    } else {
-        let id = new_identity()?;
-        (Place::New(Fresh::start(folder, outside_sessions).map_err(failed)?), id)
-    };
-    match build(assets, cache, folder, &place, &id, ticket) {
-        Ok(ready) => Ok((ready, place)),
-        Err((code, why)) => Err((code, place.fail(why))),
-    }
-}
-
-/// The session `id` on `place`.
-fn build(
-    assets: &Path,
-    cache: &OnceLock<Loaded>,
-    folder: &Path,
-    place: &Place,
-    id: &str,
-    ticket: &Ticket,
-) -> Result<Ready, Failure> {
-    let cancelled = || (M6H_E_HOST, cmd_code::BY_USER.to_owned());
-    let check = || if ticket.stop.is_cancelled() { Err(cancelled()) } else { Ok(()) };
-    if let Place::New(fresh) = place {
-        fresh.folder(RESEARCH_SUBDIR).and_then(|()| fresh.file(MARKER, id.as_bytes())).map_err(failed)?;
-    }
-    check()?;
-    let loaded = match cache.get() {
-        Some(loaded) => loaded.clone(),
-        None => {
-            let loaded = Loaded::load(assets).map_err(|r| (M6H_E_HOST, format!("{}: {}", r.code, r.message)))?;
-            let _ = cache.set(loaded.clone());
-            loaded
-        }
-    };
-    check()?;
-    let store = match place {
-        Place::Old(held) => JournalStore::open(Box::new(held.clone())),
-        Place::New(fresh) => JournalStore::fresh(fresh),
-    }
-    .map_err(|e| (M6H_E_SESSION, format!("research journal: {e:?}")))?;
+    let loaded = loaded(assets, cache)?;
+    stopped_by_user(ticket)?;
+    let store =
+        JournalStore::open(Box::new(held.clone())).map_err(|e| (M6H_E_SESSION, format!("research journal: {e:?}")))?;
     let secret = Secret::launch();
-    let kernel = loaded.kernel().clone();
-    let mut layer = if matches!(place, Place::Old(_)) {
-        CommandLayer::open(kernel, panel::table(), secret.clone(), store)
-            .map_err(|e| (M6H_E_SESSION, format!("research reopen: {e:?}")))?
-    } else {
-        let solved = kernel.solved();
-        let none = kernel.protected_set(&[]).map_err(|e| (M6H_E_SESSION, format!("{e:?}")))?;
-        CommandLayer::new_with_profile(
-            kernel,
-            panel::table(),
-            secret.clone(),
-            store,
-            id,
-            solved,
-            none,
-            Profile::Research,
-        )
-    };
-    if let Some(e) = layer.recovery() {
-        return Err((M6H_E_SESSION, format!("research recovery: {e:?}")));
-    }
-    check()?;
+    let mut layer = CommandLayer::open(loaded.kernel().clone(), panel::table(), secret.clone(), store)
+        .map_err(|e| (M6H_E_SESSION, format!("research reopen: {e:?}")))?;
+    whole(&layer)?;
+    stopped_by_user(ticket)?;
     c600_tools::workspace::install(&mut layer);
     let mut host = Host::owned(loaded, Grant::new());
     host.serve(&mut layer).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
     host.set_stopper(ticket.stop.clone());
     host.restore(&layer, &folder.join(RESEARCH_SUBDIR));
-    check()?;
+    stopped_by_user(ticket)?;
     let opened = Opened {
         revision: layer.revision().clone(),
         digest: host.research(),
         restored: fp5_to_value(host.restored()),
+        unfinished: Vec::new(),
         layer: Arc::new(Mutex::new(layer)),
-        shell: Shell::new(secret.clone(), id),
+        shell: Shell::new(secret.clone(), &id),
     };
-    Ok((opened, host, Shell::new(secret, &format!("{id}-stop"))))
+    Ok(((opened, host, Shell::new(secret, &format!("{id}-stop"))), held))
 }
 
 // Windows stable Rust does not expose link count on Metadata. Keep the native
@@ -539,8 +560,8 @@ mod native {
 #[cfg(not(windows))]
 mod native {
     use std::{fs::File, io, path::Path};
-    pub fn check(_: &File) -> io::Result<()> {
-        Ok(())
+    pub fn check(file: &File) -> io::Result<()> {
+        c600_session::fresh::one_name(file)
     }
     pub fn guard(_: &Path) -> io::Result<Option<File>> {
         Ok(None)
@@ -661,6 +682,7 @@ fn unavailable() -> Failure {
 impl Session {
     /// Starts to open a session. Its worker first waits for the end of `previous`, an opening that came to nothing.
     fn start(
+        gate: overlay::Gate,
         assets: PathBuf,
         cache: Arc<OnceLock<Loaded>>,
         folder: PathBuf,
@@ -679,7 +701,7 @@ impl Session {
                 if !ticket.start() {
                     return;
                 }
-                let (opened, mut host, mut control) = match open(&assets, &cache, &folder, reopen, &ticket) {
+                let (opened, mut host, mut control) = match open(&gate, &assets, &cache, &folder, reopen, &ticket) {
                     Ok(loaded) => loaded,
                     Err(e) => {
                         let _ = out.send(Snapshot::Open(Err(e)));
@@ -778,7 +800,13 @@ impl Session {
                             self.published.insert(self.base);
                             self.opened = Some(opened);
                         }
-                        Err(error) => self.failure = Some(error),
+                        Err(error) => {
+                            // A session that was published stands, although it is not open.
+                            if self.opening.phase() == PUBLISHING {
+                                self.published.insert(self.base);
+                            }
+                            self.failure = Some(error);
+                        }
                     }
                 }
                 Ok(Snapshot::Grant { job, name, digest, answer }) => {
@@ -1110,8 +1138,11 @@ pub unsafe extern "C" fn m6h_research_open(
                 return Err((M6H_E_SESSION, "a research session is already open or loading".into()));
             }
             let folder = std::path::absolute(folder).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
+            // Every session needs the program's files to be the ones that were built.
+            let gate = shell.gate()?;
             let previous = shell.research.session.take();
-            let session = Session::start(shell.assets.clone(), shell.research.cache.clone(), folder, reopen, previous)?;
+            let (assets, cache) = (shell.assets.clone(), shell.research.cache.clone());
+            let session = Session::start(gate, assets, cache, folder, reopen, previous)?;
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
                 ("job", Value::Int(session.base as i64)),
@@ -1357,7 +1388,8 @@ pub unsafe extern "C" fn m6h_research_read(
 }
 
 /// Reads the research session's current state without blocking: whether it is open, its profile, revision, research
-/// data digest, reopen restoration summary, live job count, and the last valid result recorded per row.
+/// data digest, reopen restoration summary, live job count, and the last valid result recorded per row. A new session
+/// beside which another creation has begun and not ended names those folders in `unfinished_folders`; nothing removes them.
 ///
 /// # Safety
 ///
@@ -1408,7 +1440,7 @@ pub unsafe extern "C" fn m6h_research_status(handle: *mut ShellHost) -> i32 {
                 Some(_) if open.is_some() => ("open", Value::Null, Value::Null),
                 Some(_) => ("loading", Value::Null, Value::Null),
             };
-            shell.answer = json::object([
+            let mut answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
                 ("open", Value::Bool(open.is_some())),
                 ("state", Value::String(state.into())),
@@ -1427,18 +1459,27 @@ pub unsafe extern "C" fn m6h_research_status(handle: *mut ShellHost) -> i32 {
                 ("live_jobs", Value::Int(session.map_or(0, |s| s.live_jobs().len() as i64))),
                 ("grants", Value::Object(session.map_or_else(BTreeMap::new, |s| s.grants.clone()))),
                 ("last_valid", Value::Object(last_valid)),
-            ])
-            .canonical();
+            ]);
+            if let (Some(open), Value::Object(fields)) = (open.filter(|o| !o.unfinished.is_empty()), &mut answer) {
+                let folders = open.unfinished.iter().map(|folder| Value::String(folder.to_string_lossy().into_owned()));
+                fields.insert("unfinished_folders".to_owned(), Value::Array(folders.collect()));
+            }
+            shell.answer = answer.canonical();
             Ok(())
         })
     }
 }
 
 #[cfg(test)]
+#[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
+mod walk;
+
+#[cfg(test)]
 mod tests {
+    use super::walk::{tree, unfinished, Walk};
     use super::*;
     use c600_session::disk::FsDisk;
-    use c600_session::fresh::{self, Step, UNFINISHED};
+    use c600_session::fresh::{watch, Step};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("c600-research-{}-{name}", std::process::id()));
@@ -1447,57 +1488,30 @@ mod tests {
         dir
     }
 
-    /// NEW-2: a new session that does not come to its end leaves the folder, and the missing folders above it, as they
-    /// were.
-    #[test]
-    fn a_new_session_that_is_not_written_whole_leaves_nothing() {
-        let dir = scratch("new");
-        let empty = dir.join("empty");
-        std::fs::create_dir(&empty).unwrap();
-        let open = |folder: &Path| {
-            let fresh = Fresh::start(folder, outside_sessions)?;
-            fresh.folder(RESEARCH_SUBDIR)?;
-            fresh.file(MARKER, b"id")?;
-            let store = JournalStore::fresh(&fresh).map_err(|e| io::Error::other(e.detail))?;
-            io::Result::Ok((fresh, store))
-        };
-        for folder in [empty.clone(), dir.join("missing/deeper")] {
-            // One that is cancelled.
-            drop(open(&folder).unwrap());
-            assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
-            assert!(!dir.join("missing").exists());
+    /// What the tests open a session with.
+    struct Opener {
+        gate: overlay::Gate,
+        assets: PathBuf,
+        cache: OnceLock<Loaded>,
+    }
 
-            let (fresh, _store) = open(&folder).unwrap();
-            let mut disk = fresh.disk();
-            disk.append(JOURNAL, b"first").unwrap();
-            disk.create("objects/aa", b"state").unwrap();
-            // Its folder does not exist.
-            assert!(disk.create("a/b", b"").is_err());
-            assert!(fresh.finish().is_err());
-            assert!(disk.append(JOURNAL, b"more").is_err(), "a failed session takes no write");
-            assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
-            assert!(!dir.join("missing").exists());
-
-            let (fresh, _store) = open(&folder).unwrap();
-            let mut disk = fresh.disk();
-            disk.append(JOURNAL, b"first").unwrap();
-            disk.create("objects/aa", b"state").unwrap();
-            fresh.finish().unwrap();
-            disk.append(JOURNAL, b" second").unwrap();
-            assert_eq!(std::fs::read(folder.join(JOURNAL)).unwrap(), b"first second");
-            assert_eq!(std::fs::read(folder.join("research/session")).unwrap(), b"id");
-            // Another opening finds it there and takes nothing of it away.
-            assert!(open(&folder).is_err());
-            assert_eq!(std::fs::read(folder.join("research/session")).unwrap(), b"id");
-            drop((disk, _store));
-            for file in ["journal", "lock", "objects/aa", "research/session"] {
-                std::fs::remove_file(folder.join(file)).unwrap();
-            }
-            for part in ["objects", "research"] {
-                std::fs::remove_dir(folder.join(part)).unwrap();
-            }
+    impl Opener {
+        fn new() -> Opener {
+            let assets = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("assets");
+            let gate = overlay::checkout_gate().unwrap_or_else(|e| panic!("{e}"));
+            Opener { gate, assets, cache: OnceLock::new() }
         }
-        let _ = std::fs::remove_dir_all(&dir);
+
+        fn with(&self, folder: &Path, reopen: bool, ticket: &Ticket) -> Result<(), String> {
+            let opened = open(&self.gate, &self.assets, &self.cache, folder, reopen, ticket);
+            opened.map(drop).map_err(|(_, why)| why)
+        }
+
+        fn open(&self, folder: &Path, reopen: bool) -> Result<(), String> {
+            let ticket = Ticket::new(1);
+            assert!(ticket.start());
+            self.with(folder, reopen, &ticket)
+        }
     }
 
     type OnSync = Box<dyn FnMut(&str) -> io::Result<()> + Send>;
@@ -1565,7 +1579,8 @@ mod tests {
         let mut held = Held::new(Box::new(Watched(disk, Box::new(fails))));
         held.append(JOURNAL, b" new").unwrap();
 
-        let mut session = Session::start(PathBuf::new(), Arc::default(), dir.join("none"), true, None).unwrap();
+        let gate = overlay::checkout_gate().unwrap_or_else(|e| panic!("{e}"));
+        let mut session = Session::start(gate, PathBuf::new(), Arc::default(), dir.join("none"), true, None).unwrap();
         let ticket = Ticket::new(7);
         let row = JobRow {
             owner: M6H_JOB_RESEARCH,
@@ -1589,185 +1604,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// P8-17: of two openers of one new folder the first gets it. The second, which comes while the first is building,
-    /// is refused and takes nothing of it away; the first session is whole and reopens.
+    /// Rules 1 to 6 on a session of research: every step of its making fails, stops or meets somebody else.
+    #[test]
+    fn every_step_of_a_new_session_can_fail_stop_or_meet_somebody_else() {
+        let dir = scratch("walk");
+        let above = dir.join("above");
+        let place = above.join("session");
+        let opener = std::rc::Rc::new(Opener::new());
+        let rival = opener.clone();
+        let walk = Walk {
+            prepare: &|| drop(std::fs::remove_dir_all(&above)),
+            make: &|| opener.open(&place, false),
+            rival: std::rc::Rc::new(move |place: &Path| rival.open(place, false)),
+            opens: &|place| {
+                opener.open(place, true)?;
+                for (name, bytes) in files::first_indexes() {
+                    assert_eq!(std::fs::read(place.join(RESEARCH_SUBDIR).join(name)).unwrap(), bytes);
+                }
+                Ok(())
+            },
+            still: &|_| (),
+            nested: false,
+            steps: "Barrier 5, Check 4, File 6, Folder 5, Open 1, Publish 1, Sync 7, Write 6",
+            part: (0, 1),
+        };
+        walk.walk();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cancel at every step either wins, and nothing is left of the session, or it comes too late, and the session is
+    /// open: also after the rename, and while the session is attached.
+    #[test]
+    fn a_cancel_wins_until_right_before_the_rename() {
+        let dir = scratch("cancel");
+        let folder = dir.join("above/session");
+        let opener = Opener::new();
+        let mut won_at = Vec::new();
+        for n in 1.. {
+            let ticket = Ticket::new(1);
+            assert!(ticket.start());
+            let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (seen, stop) = (steps.clone(), ticket.clone());
+            watch(Some(Box::new(move |step, _| {
+                let won = seen.borrow().len() + 1 == n && stop.cancel();
+                seen.borrow_mut().push((step, won));
+                Ok(())
+            })));
+            let made = opener.with(&folder, false, &ticket);
+            watch(None);
+            let steps = steps.borrow();
+            let Some((step, won)) = steps.get(n - 1) else { break };
+            assert_eq!(made, if *won { Err(cmd_code::BY_USER.to_owned()) } else { Ok(()) }, "{n} {step:?}");
+            if *won {
+                assert_eq!(tree(&dir), BTreeMap::new(), "{n} {step:?}");
+            }
+            won_at.push((*step, *won));
+            let _ = std::fs::remove_dir_all(dir.join("above"));
+        }
+        let publish = won_at.iter().position(|(step, _)| *step == Step::Publish).unwrap();
+        assert!(publish > 20 && publish + 1 < won_at.len(), "{won_at:?}");
+        assert!(won_at.iter().enumerate().all(|(at, (_, won))| *won == (at < publish)), "{won_at:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another program that has a file of the new session open holds the rename up on Windows. A cancel is too late then.
+    #[cfg(windows)]
+    #[test]
+    fn a_cancel_while_the_rename_is_held_up_is_too_late() {
+        let dir = scratch("held-up");
+        let folder = dir.join("session");
+        let opener = Opener::new();
+        for ends in [true, false] {
+            let ticket = Ticket::new(1);
+            assert!(ticket.start());
+            let retried = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (seen, stop, parent, mut held) = (retried.clone(), ticket.clone(), dir.clone(), None);
+            watch(Some(Box::new(move |step, _| {
+                match step {
+                    Step::Publish => held = Some(std::fs::File::open(unfinished(&parent)[0].join(JOURNAL)).unwrap()),
+                    Step::Retry => {
+                        seen.set(seen.get() + 1);
+                        assert!(held.is_none() || !stop.cancel());
+                        if ends && seen.get() == 3 {
+                            held = None;
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })));
+            let made = opener.with(&folder, false, &ticket);
+            watch(None);
+            assert!(retried.get() > 2, "{}", retried.get());
+            assert_eq!(made.is_ok(), ends, "{made:?}");
+            assert_eq!(ticket.phase(), if ends { PUBLISHING } else { FAILED });
+            assert_eq!(folder.join(JOURNAL).exists(), ends);
+            let _ = std::fs::remove_dir_all(&folder);
+            for left in unfinished(&dir) {
+                std::fs::remove_dir_all(left).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The answer to a cancel, and the text, of an opening that was published and not opened.
+    #[test]
+    fn a_session_that_was_published_and_not_opened_is_told_as_published() {
+        let dir = scratch("not-open");
+        let folder = dir.join("session");
+        let opener = Opener::new();
+        let ticket = Ticket::new(1);
+        assert!(ticket.start());
+        watch(Some(Box::new(|step, _| match step {
+            Step::Open => Err(io::Error::other("injected")),
+            _ => Ok(()),
+        })));
+        let why = opener.with(&folder, false, &ticket).unwrap_err();
+        watch(None);
+        assert!(why.contains("was made, but it is not open") && why.contains("injected"), "{why}");
+        assert!(why.contains(folder.to_str().unwrap()), "{why}");
+        assert_eq!(ticket.phase(), PUBLISHING);
+        assert!(!ticket.cancel());
+        opener.open(&folder, true).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P8-17: of two openers of one new folder exactly one gets it, and its session is whole and reopens.
     #[test]
     fn one_of_two_openers_gets_a_new_folder() {
         let dir = scratch("two");
-        let folder = dir.join("above/session");
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("assets");
-        let cache = OnceLock::new();
-        let open = |reopen: bool| {
-            let ticket = Ticket::new(1);
-            assert!(ticket.start());
-            load(&assets, &cache, &folder, reopen, &ticket)
-        };
-        let (ready, place) = open(false).unwrap();
-        for reopen in [false, true] {
-            let Err((_, why)) = open(reopen) else { panic!("reopen {reopen}") };
-            assert!(why.contains("was not finished") && why.contains("session"), "{why}");
-        }
-        place.commit(&folder).unwrap();
-        drop(ready);
-        assert!(open(false).is_err());
-        drop(open(true).unwrap());
-
-        // Two that come at the same moment.
+        let opener = Opener::new();
+        loaded(&opener.assets, &opener.cache).unwrap();
         for round in 0..20 {
-            let folder = dir.join(format!("race-{round}"));
+            let folder = dir.join(format!("race-{round}/session"));
             let gate = std::sync::Barrier::new(2);
             let one = || {
                 gate.wait();
-                let place = Fresh::start(&folder, outside_sessions);
-                gate.wait();
-                place.is_ok()
+                opener.open(&folder, false)
             };
-            let won = std::thread::scope(|scope| {
+            let made = std::thread::scope(|scope| {
                 let (a, b) = (scope.spawn(one), scope.spawn(one));
-                (a.join().unwrap(), b.join().unwrap())
+                [a.join().unwrap(), b.join().unwrap()]
             });
-            assert!(won.0 != won.1, "{won:?}");
-            // At most the empty folder stays, when one of them made it and the other took it.
-            let left = std::fs::read_dir(&folder).map_or(0, |entries| entries.count());
-            assert_eq!(left, 0, "both gave back what they made");
-            drop(Fresh::start(&folder, outside_sessions).expect("the place is free again"));
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// P8-21: the marker is written like everything else in the folder, durably and before the journal.
-    #[test]
-    fn a_new_sessions_marker_is_durable_before_its_journal() {
-        let dir = scratch("marker");
-        let folder = dir.join("session");
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let log = seen.clone();
-        fresh::watch(Some(Box::new(move |step, at| {
-            log.borrow_mut().push((step, at.to_owned()));
-            Ok(())
-        })));
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("assets");
-        let ticket = Ticket::new(1);
-        let (ready, place) = load(&assets, &OnceLock::new(), &folder, false, &ticket).unwrap();
-        place.commit(&folder).unwrap();
-        fresh::watch(None);
-        drop(ready);
-        let seen = seen.borrow();
-        let at = |step, name: &str| {
-            let at = seen.iter().position(|one| *one == (step, folder.join(name)));
-            at.unwrap_or_else(|| panic!("{step:?} {name}: {seen:?}"))
-        };
-        let marker = [at(Step::Sync, MARKER), at(Step::Barrier, "research")];
-        assert!(marker[0] < marker[1] && marker[1] < at(Step::File, JOURNAL));
-        assert!(at(Step::Sync, JOURNAL) < at(Step::Remove, UNFINISHED));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Everything below `dir`, by its path from there; a folder has no bytes.
-    fn tree(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
-        let mut found = BTreeMap::new();
-        let mut open = vec![dir.to_owned()];
-        while let Some(at) = open.pop() {
-            for entry in std::fs::read_dir(at).unwrap() {
-                let path = entry.unwrap().path();
-                let name = path.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/");
-                found.insert(name, path.is_file().then(|| std::fs::read(&path).unwrap()));
-                if path.is_dir() {
-                    open.push(path);
-                }
-            }
-        }
-        found
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum End {
-        Failure,
-        Cancel,
-        Crash,
-    }
-
-    /// Rules 3 and 4 on the session of research: a failure and a cancel at every step take back what was made and keep
-    /// another program's file; after a crash at any step nobody opens the folder.
-    #[test]
-    fn a_new_session_that_ends_at_any_step_is_taken_back_or_refused() {
-        let dir = scratch("steps");
-        let folder = dir.join("above/session");
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("assets");
-        let cache = OnceLock::new();
-        let try_open = |folder: &Path, reopen: bool| {
-            let ticket = Ticket::new(1);
-            assert!(ticket.start());
-            open(&assets, &cache, folder, reopen, &ticket).map(drop).map_err(|(_, why)| why)
-        };
-        for end in [End::Failure, End::Cancel, End::Crash] {
-            let mut ended = 0;
-            for n in 1.. {
-                let ticket = Ticket::new(1);
-                assert!(ticket.start());
-                let count = std::rc::Rc::new(std::cell::Cell::new(0));
-                let (seen, place, stop) = (count.clone(), folder.clone(), ticket.clone());
-                fresh::watch(Some(Box::new(move |step, _| {
-                    if step != Step::Undo {
-                        seen.set(seen.get() + 1);
-                    }
-                    if step != Step::Undo && seen.get() == n && end != End::Crash && place.is_dir() {
-                        std::fs::write(place.join("note.txt"), b"note").unwrap();
-                    }
-                    match end {
-                        End::Cancel if seen.get() == n => drop(stop.cancel()),
-                        End::Failure if seen.get() == n && step != Step::Undo => {
-                            return Err(io::Error::other("injected"))
-                        }
-                        End::Crash if seen.get() >= n => return Err(io::Error::other("injected")),
-                        _ => {}
-                    }
-                    Ok(())
-                })));
-                let made = open(&assets, &cache, &folder, false, &ticket).map(drop).map_err(|(_, why)| why);
-                fresh::watch(None);
-                if count.get() < n {
-                    made.unwrap();
-                    break;
-                }
-                let left = tree(&dir);
-                if left.contains_key("above/session/journal") && !left.contains_key("above/session/unfinished") {
-                    // The session existed before the end came.
-                    assert_eq!(made.is_ok(), end == End::Cancel);
-                    assert!(made.err().is_none_or(|why| why.contains("was made")));
-                    assert_eq!(try_open(&folder, true), Ok(()));
-                } else if end == End::Crash && left.contains_key("above/session/unfinished") {
-                    ended += 1;
-                    for place in [folder.clone(), folder.join("inside/deeper")] {
-                        for reopen in [false, true] {
-                            let why = try_open(&place, reopen).unwrap_err();
-                            assert!(why.contains("was not finished") && why.contains("session`"), "{n}: {why}");
-                        }
-                        let why = Fresh::start(&place, outside_research).map(drop).unwrap_err().to_string();
-                        assert!(why.contains("was not finished"), "{n}: {why}");
-                    }
-                    assert!(Grant::new()
-                        .read_checked("a", &folder.join("unfinished"), &Cancel::new(), |_| Ok(()))
-                        .is_err());
-                    assert!(tree(&dir) == left, "{n}: a refusal wrote something");
-                } else {
-                    ended += 1;
-                    let why = made.unwrap_err();
-                    // Another's file that comes before the first look ends the attempt by itself.
-                    let word = if end == End::Cancel { cmd_code::BY_USER } else { "injected" };
-                    assert!(why.contains(word) || end == End::Cancel && why.contains("is not empty"), "{n}: {why}");
-                    let noted = left.contains_key("above/session/note.txt");
-                    assert_eq!(left.values().flatten().count(), usize::from(noted), "{end:?} {n}: {left:?}");
-                    assert_eq!(why.contains("not taken back"), noted || !left.is_empty(), "{end:?} {n}: {why}");
-                    // Of the folders those stay that hold the note, or that a crash left empty.
-                    let folders = ["above", "above/session", "above/session/note.txt"];
-                    assert!(left.keys().all(|name| folders.contains(&name.as_str())), "{end:?} {n}: {left:?}");
-                    assert!(end == End::Crash || noted || left.is_empty(), "{end:?} {n}: {left:?}");
-                }
-                let _ = std::fs::remove_dir_all(dir.join("above"));
-            }
-            assert!(ended > 20, "{end:?} {ended}");
-            let _ = std::fs::remove_dir_all(dir.join("above"));
+            assert_eq!(made.iter().filter(|made| made.is_ok()).count(), 1, "{made:?}");
+            assert_eq!(unfinished(folder.parent().unwrap()), [] as [PathBuf; 0]);
+            opener.open(&folder, true).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

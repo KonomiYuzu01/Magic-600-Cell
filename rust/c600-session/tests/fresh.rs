@@ -1,7 +1,9 @@
-//! The folder of a new session ([`c600_session::fresh`]) with every step of its making failed, cancelled, stopped for
-//! good or raced, and with files of others in it.
+//! The folder of a new session ([`c600_session::fresh`]) with every step of its making disturbed ([`walk`]), cancelled
+//! or raced, and the opening of a session that somebody changes meanwhile.
 
-use std::cell::Cell;
+mod walk;
+
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -9,12 +11,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use c600_session::command_store::SessionDisk;
-use c600_session::fresh::{marked, resolved, watch, Fresh, Own, Step, UNFINISHED};
-use c600_session::{refuse_unfinished, JournalStore};
+use c600_session::fresh::{one_name, resolved, watch, Fresh, NotOpen, Rules, Step};
+use c600_session::{code, journal, refuse_unfinished, JournalStore};
+use walk::{tree, unfinished, Walk};
 
 const JOURNAL: &str = "journal";
-/// The pieces of [`build`].
-const PIECES: usize = 6;
 
 struct Root(PathBuf);
 impl Root {
@@ -31,199 +32,130 @@ impl Drop for Root {
     }
 }
 
-/// Everything below `dir`, by its path from there; a folder has no bytes.
-fn tree(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
-    let mut found = BTreeMap::new();
-    let mut open = vec![dir.to_owned()];
-    while let Some(at) = open.pop() {
-        for entry in fs::read_dir(at).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/");
-            // A lock file that is held does not read; it is always empty.
-            let bytes = if path.is_dir() { None } else { Some(fs::read(&path).unwrap_or_default()) };
-            if bytes.is_none() {
-                open.push(path);
-            }
-            found.insert(name, bytes);
-        }
-    }
-    found
-}
-
 /// Keeps a session out of every other one's folder.
-fn outside(folder: &Path) -> io::Result<()> {
-    match resolved(folder)?.ancestors().skip(1).find(|dir| dir.join(JOURNAL).exists()) {
+const OUTSIDE: Rules = Rules {
+    admit: |folder| match resolved(folder)?.ancestors().skip(1).find(|dir| dir.join(JOURNAL).exists()) {
         Some(dir) => Err(io::Error::other(format!("`{}` is a session", dir.display()))),
         None => Ok(()),
-    }
-}
+    },
+    single: one_name,
+};
 
-/// Makes a session in `folder` as its creators do, or cancels after `pieces` of it.
-fn build(folder: &Path, pieces: usize) -> Result<(), String> {
-    let text = |e: io::Error| e.to_string();
-    let fresh = Fresh::start(folder, outside).map_err(text)?;
+const PIECES: usize = 5;
+const WHOLE: [&str; 8] =
+    ["journal", "lock", "objects", "objects/aa", "research", "research/session", "start", "start/journal"];
+
+/// Makes a session in `place` as its creators do and opens it, or cancels after `pieces` of it.
+fn build(place: &Path, pieces: usize) -> Result<SessionDisk, NotOpen> {
+    let fresh = Fresh::start(place, OUTSIDE).map_err(|e| NotOpen::Refused(e.to_string()))?;
     let mut disk = fresh.disk();
     let mut store = None;
     let mut piece = |at: usize| match at {
-        0 => fresh.folder("research"),
-        1 => fresh.file("research/session", b"id"),
-        2 => {
+        0 => fresh.folder("research").and_then(|()| fresh.file("research/session", b"id")),
+        1 => {
             store = Some(JournalStore::fresh(&fresh).map_err(|e| io::Error::other(e.detail))?);
             Ok(())
         }
-        3 => disk.create("objects/aa", b"state").and_then(|()| disk.sync("objects/aa")),
-        4 => disk.append(JOURNAL, b"frame").and_then(|()| disk.sync(JOURNAL)),
-        _ => {
-            let mut own = Own::default();
-            own.folder(&folder.join("start"))?;
-            own.file(&folder.join("start/journal"), b"copy")?;
-            fresh.adopt(own)
-        }
+        2 => disk.create("objects/aa", b"state").and_then(|()| disk.sync("objects/aa")),
+        3 => disk.append(JOURNAL, &journal::frame(b"start")).and_then(|()| disk.sync(JOURNAL)),
+        _ => fresh.folder("start").and_then(|()| fresh.file("start/journal", b"copy")),
     };
-    if let Err(e) = (0..pieces).try_for_each(&mut piece) {
-        return Err(fresh.fail(e));
+    let made = (0..pieces.min(PIECES)).try_for_each(&mut piece);
+    drop((store, disk));
+    if let Err(e) = made {
+        return Err(NotOpen::Refused(fresh.fail(e)));
     }
     if pieces < PIECES {
-        return Err(fresh.fail("cancelled"));
+        return Err(NotOpen::Refused(fresh.fail("cancelled")));
     }
-    fresh.finish().map_err(text)
+    fresh.publish(|| if pieces == PIECES { Ok(()) } else { Err(io::Error::other("cancelled")) })?.open()
 }
 
-/// Another program's files, which arrive in the folder as it is now.
-fn arrive(folder: &Path) {
-    if folder.is_dir() {
-        fs::write(folder.join("note.txt"), b"note").unwrap();
-    }
-    if folder.join("objects").is_dir() {
-        fs::create_dir_all(folder.join("objects/theirs")).unwrap();
-        fs::write(folder.join("objects/theirs/deep.txt"), b"deep").unwrap();
-    }
+fn make(place: &Path) -> Result<(), String> {
+    build(place, PIECES).map(drop).map_err(|e| e.to_string())
 }
 
-/// Fails the `n`th step from now on, after `before`; a crash fails every later one as well, and takes nothing back.
-fn fail_at(n: usize, crash: bool, mut before: impl FnMut() + 'static) -> Rc<Cell<usize>> {
-    let count = Rc::new(Cell::new(0));
-    let seen = count.clone();
-    watch(Some(Box::new(move |step, _| {
-        if step != Step::Undo {
-            seen.set(seen.get() + 1);
-        }
-        if step != Step::Undo && seen.get() == n {
-            before();
-        }
-        if seen.get() == n && step != Step::Undo || crash && seen.get() >= n {
-            return Err(io::Error::other("injected"));
-        }
-        Ok(())
-    })));
-    count
+/// The names of what is in `dir`.
+fn names(dir: &Path) -> Vec<String> {
+    tree(dir).keys().map(|at| at.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/")).collect()
 }
 
-const WHOLE: [&str; 9] = [
-    "journal",
-    "lock",
-    "objects",
-    "objects/aa",
-    "research",
-    "research/session",
-    "start",
-    "start/journal",
-    "unfinished",
-];
-
+/// Rules 1 to 4, for a folder that the solver chose and for one that is not there, with the one above it.
 #[test]
-fn a_failure_or_a_cancel_at_every_step_takes_back_its_own_and_nothing_else() {
-    let root = Root::new("failure");
-    let folder = root.0.join("above/session");
-    let mut steps = 0;
+fn every_step_of_a_creation_can_fail_stop_or_meet_somebody_else() {
+    let root = Root::new("walk");
+    let place = root.0.join("above/session");
     for chosen in [false, true] {
-        for n in 1.. {
-            if chosen {
-                fs::create_dir_all(&folder).unwrap();
-            }
-            let place = folder.clone();
-            let count = fail_at(n, false, move || arrive(&place));
-            let made = build(&folder, PIECES);
-            watch(None);
-            if count.get() < n {
-                made.unwrap();
-                steps = n - 1;
-                break;
-            }
-            let why = made.unwrap_err();
-            assert!(why.contains("injected"), "{n}: {why}");
-            let left = tree(&root.0);
-            let foreign = |name: &&String| name.ends_with(".txt") || name.ends_with("/theirs");
-            let own: Vec<_> = left.keys().filter(|name| !foreign(name)).collect();
-            if why.contains("was made, but its durability is not certain") {
-                // The last sync: the session is there, whole.
-                assert_eq!(count.get(), n);
-                assert!(!marked(&folder).unwrap() && own.len() == WHOLE.len() - 1 + 2, "{own:?}");
+        let walk = Walk {
+            prepare: &|| {
+                let _ = fs::remove_dir_all(root.0.join("above"));
+                if chosen {
+                    fs::create_dir_all(&place).unwrap();
+                }
+            },
+            make: &|| make(&place),
+            rival: Rc::new(make),
+            opens: &|place| {
+                let mut disk = SessionDisk::existing(place).map_err(|e| e.detail)?;
+                let bytes = c600_session::disk::Disk::read(&mut disk, JOURNAL).unwrap().unwrap();
+                assert_eq!(journal::scan(&bytes).payloads, [b"start"]);
+                assert!(WHOLE.iter().all(|name| place.join(name).exists()));
+                Ok(())
+            },
+            still: &|_| (),
+            nested: false,
+            // The folder above is made and synced only when it is missing.
+            steps: if chosen {
+                "Barrier 5, Check 4, File 5, Folder 5, Open 1, Publish 1, Sync 6, Write 5"
             } else {
-                // Of the folders only those stay that hold what others put there, and the one that was there before.
-                let holds = |name: &str| left.keys().any(|other| other.starts_with(&format!("{name}/")));
-                let given = |name: &str| chosen && ["above", "above/session"].contains(&name);
-                assert!(own.iter().all(|name| holds(name) || given(name)), "{n}: {own:?}");
-                assert_eq!(left.values().flatten().count(), left.keys().filter(|n| n.ends_with(".txt")).count());
-                assert_eq!(why.contains("not taken back"), own.iter().any(|name| !given(name)), "{n}: {why}");
-            }
-            for (name, bytes) in &left {
-                if name.ends_with(".txt") {
-                    let word = if name.ends_with("deep.txt") { "deep" } else { "note" };
-                    assert_eq!(bytes.as_deref(), Some(word.as_bytes()), "{n}: {name}");
+                "Barrier 6, Check 4, File 5, Folder 6, Open 1, Publish 1, Sync 6, Write 5"
+            },
+            part: (0, 1),
+        };
+        walk.walk();
+    }
+}
+
+/// Rule 4: what stands above the place is looked at three times. A session arrives there by files, as from a program that
+/// syncs folders: right before each look it is seen by that look, and the first two end the attempt at its start.
+#[test]
+fn a_session_that_arrives_above_is_seen_by_each_look() {
+    let root = Root::new("above");
+    for look in 1..=3 {
+        let above = root.0.join(look.to_string());
+        fs::create_dir(&above).unwrap();
+        let (place, at, looks) = (above.join("session"), above.clone(), Rc::new(Cell::new(0)));
+        let (seen, looked) = (looks.clone(), place.clone());
+        watch(Some(Box::new(move |step, path| {
+            if step == Step::Check && path == looked {
+                seen.set(seen.get() + 1);
+                if seen.get() == look {
+                    fs::write(at.join(JOURNAL), b"theirs")?;
                 }
             }
-            fs::remove_dir_all(root.0.join("above")).unwrap_or_default();
-        }
-        fs::remove_dir_all(root.0.join("above")).unwrap();
-    }
-    assert!(steps > 25, "{steps}");
-
-    for pieces in 0..PIECES {
-        assert_eq!(build(&folder, pieces), Err("cancelled".to_owned()));
-        assert_eq!(tree(&root.0), BTreeMap::new());
+            Ok(())
+        })));
+        let started = Fresh::start(&place, OUTSIDE);
+        assert_eq!(started.is_err(), look < 3, "look {look}");
+        let why = match started {
+            Ok(fresh) => fresh.publish(|| Ok(())).err().unwrap().to_string(),
+            Err(why) => why.to_string(),
+        };
+        watch(None);
+        assert!(why.contains("is a session") && looks.get() == look, "look {look}: {why}");
+        assert_eq!(names(&above), [JOURNAL]);
     }
 }
 
 #[test]
-fn a_crash_at_every_step_leaves_a_folder_that_everyone_refuses() {
-    let root = Root::new("crash");
-    let folder = root.0.join("above/session");
-    let (mut refused, mut free) = (0, 0);
-    for n in 1.. {
-        let count = fail_at(n, true, || ());
-        let made = build(&folder, PIECES);
-        watch(None);
-        if count.get() < n {
-            made.unwrap();
-            break;
-        }
-        made.unwrap_err();
-        let left = tree(&root.0);
-        if marked(&folder).unwrap() {
-            refused += 1;
-            let named = format!("a creation in `{}` was not finished", resolved(&folder).unwrap().display());
-            for place in [folder.clone(), folder.join("inside/deeper")] {
-                assert!(refuse_unfinished(&place).unwrap_err().to_string().contains(&named));
-                let Err(new) = Fresh::start(&place, outside) else { panic!("{n}: a new session began") };
-                assert!(new.to_string().contains(&named), "{new}");
-            }
-            let Err(old) = SessionDisk::existing(&folder) else { panic!("{n}: it opened") };
-            assert!(old.detail.contains(&named), "{old:?}");
-            assert!(tree(&root.0) == left, "{n}: a refusal wrote something");
-        } else if left.contains_key("above/session/journal") {
-            // Only the last sync did not come: the session exists.
-            assert_eq!(left.len(), WHOLE.len() - 1 + 2);
-            drop(SessionDisk::existing(&folder).unwrap());
-        } else {
-            // Nothing but empty folders: the place is free.
-            free += 1;
-            assert!(left.values().all(Option::is_none), "{n}: {left:?}");
-            build(&folder, PIECES).unwrap();
-        }
-        fs::remove_dir_all(root.0.join("above")).unwrap_or_default();
+fn a_cancel_after_every_piece_takes_everything_back() {
+    let root = Root::new("cancel");
+    // The last one is cancelled right before the rename.
+    for pieces in (0..PIECES).chain([PIECES + 1]) {
+        let Err(NotOpen::Refused(why)) = build(&root.0.join("above/session"), pieces) else { panic!("{pieces}") };
+        assert_eq!(why, "cancelled");
+        assert_eq!(tree(&root.0), BTreeMap::new());
     }
-    assert!(refused > 25 && free > 2, "{refused} {free}");
 }
 
 #[test]
@@ -233,7 +165,7 @@ fn of_two_that_make_the_same_folder_one_wins() {
         let gate = std::sync::Barrier::new(2);
         let one = |folder: &Path| {
             gate.wait();
-            build(folder, PIECES)
+            make(folder)
         };
         std::thread::scope(|scope| {
             let (a, b) = (scope.spawn(|| one(a)), scope.spawn(|| one(b)));
@@ -241,11 +173,11 @@ fn of_two_that_make_the_same_folder_one_wins() {
         })
     };
     for round in 0..60 {
-        let folder = root.0.join(format!("{round}/above/session"));
-        let won = race(&folder, &folder);
+        let above = root.0.join(format!("{round}/above"));
+        let won = race(&above.join("session"), &above.join("session"));
         assert_eq!(won.iter().filter(|made| made.is_ok()).count(), 1, "{won:?}");
-        let left = tree(&folder);
-        assert!(left.keys().map(String::as_str).eq(WHOLE.into_iter().filter(|name| *name != UNFINISHED)), "{left:?}");
+        assert_eq!(names(&above.join("session")), WHOLE);
+        assert_eq!(unfinished(&above), [] as [PathBuf; 0]);
 
         // One folder inside the other: never both.
         let (outer, inner) = (root.0.join(format!("{round}/outer")), root.0.join(format!("{round}/outer/a/b")));
@@ -253,62 +185,268 @@ fn of_two_that_make_the_same_folder_one_wins() {
         assert!(won.iter().filter(|made| made.is_ok()).count() < 2);
         for (folder, made) in [&outer, &inner].into_iter().zip(&won) {
             assert_eq!(folder.join(JOURNAL).exists(), made.is_ok(), "{won:?}");
-            assert!(!marked(folder).unwrap());
         }
     }
 }
 
-/// Two handles in one thread: the second comes at every step of the first, is refused and changes nothing.
+/// P8-49: a second opener comes at every step of a creation, and at every step in which a cancelled one is taken back.
+/// The folder that it tries is the one that is really there, and what it saw is counted for each.
 #[test]
 fn a_second_opener_at_every_step_is_refused_and_changes_nothing() {
     let root = Root::new("second");
-    let folder = root.0.join("session");
-    let (place, seen) = (folder.clone(), Rc::new(Cell::new(0)));
-    let count = seen.clone();
-    watch(Some(Box::new(move |_, _| {
-        if marked(&place).unwrap() {
-            let before = tree(&place);
-            assert!(build(&place, PIECES).is_err());
-            assert!(SessionDisk::existing(&place).is_err());
-            assert!(tree(&place) == before);
-            count.set(count.get() + 1);
-        }
-        Ok(())
-    })));
-    build(&folder, PIECES).unwrap();
-    // And while it is taken back: as long as there is a journal, the lock is held.
-    let refused = build(&root.0.join("other"), PIECES - 1);
-    watch(None);
-    assert!(refused.is_err() && seen.get() > 25, "{}", seen.get());
-    assert!(!root.0.join("other").exists());
+    for (name, pieces) in [("whole", PIECES), ("cancelled", PIECES - 1)] {
+        let parent = root.0.join(name);
+        // While it is made, and while it is taken back; each with a whole journal in it.
+        let seen = Rc::new(RefCell::new([0, 0]));
+        let (count, place) = (seen.clone(), parent.clone());
+        watch(Some(Box::new(move |step, _| {
+            for new in unfinished(&place) {
+                let before = tree(&new);
+                let refused = |why: String| assert!(why.contains("was not finished"), "{why}");
+                refused(SessionDisk::existing(&new).err().unwrap().detail);
+                refused(SessionDisk::read_only(&new).err().unwrap().detail);
+                refused(make(&new.join("inside")).unwrap_err());
+                assert!(make(&new).unwrap_err().contains("is being built"));
+                assert!(tree(&new) == before);
+                if before.get(&new.join(JOURNAL)).is_some_and(|bytes| bytes.as_ref().is_some_and(|b| !b.is_empty())) {
+                    count.borrow_mut()[usize::from(step == Step::Undo)] += 1;
+                }
+            }
+            Ok(())
+        })));
+        let made = build(&parent.join("session"), pieces);
+        watch(None);
+        assert_eq!(made.is_ok(), pieces == PIECES);
+        assert_eq!(unfinished(&parent), [] as [PathBuf; 0]);
+        let [making, taking_back] = *seen.borrow();
+        assert!(making >= if pieces == PIECES { 12 } else { 1 }, "{name}: {making}");
+        assert_eq!(taking_back >= 1, pieces < PIECES, "{name}: {taking_back}");
+    }
 }
 
-/// P8-27: the lock is held until the journal of a failed attempt, and all else but the mark, is gone.
+/// Rule 3: which names and marks tell that a creation was not finished, and that they do so for everything below.
 #[test]
-fn the_lock_outlives_everything_that_a_failed_attempt_takes_back() {
-    let root = Root::new("lock");
+fn a_folder_that_is_being_built_is_known_by_its_name_or_by_an_earlier_mark() {
+    let root = Root::new("names");
+    for (name, builds) in [
+        (".solve.12-3.new", true),
+        (".a.b c.1-1.new", true),
+        ("..1-1.new", false),
+        (".solve.12-3.New2", false),
+        ("solve.12-3.new", false),
+        (".solve.12-.new", false),
+        (".solve.12-3-4.new", false),
+        (".solve.1a-3.new", false),
+        (".solve.new", false),
+    ] {
+        let folder = root.0.join(name);
+        for place in [folder.clone(), folder.join("in/it")] {
+            assert_eq!(refuse_unfinished(&place).is_err(), builds, "{}", place.display());
+            assert_eq!(make(&place).is_err(), builds, "{}", place.display());
+            let _ = fs::remove_dir_all(&folder);
+        }
+    }
+    for mark in ["unfinished", "creating"] {
+        let folder = root.0.join(format!("old-{mark}"));
+        make(&folder).unwrap();
+        // A folder with that name is no mark.
+        fs::create_dir(folder.join(mark)).unwrap();
+        drop(SessionDisk::existing(&folder).unwrap());
+        fs::remove_dir(folder.join(mark)).unwrap();
+        fs::write(folder.join(mark), []).unwrap();
+        let before = tree(&root.0);
+        for place in [folder.clone(), folder.join("in/it")] {
+            assert!(refuse_unfinished(&place).unwrap_err().to_string().contains("was not finished"));
+            assert!(make(&place).unwrap_err().contains("was not finished"));
+        }
+        assert!(SessionDisk::existing(&folder).err().unwrap().detail.contains("was not finished"));
+        assert!(SessionDisk::read_only(&folder).err().unwrap().detail.contains("was not finished"));
+        assert!(tree(&root.0) == before);
+    }
+}
+
+/// P8-45, and rule 5: an opener looks again under the lock, and an opening creates nothing.
+#[test]
+fn what_changes_while_a_session_is_opened_is_seen_and_nothing_is_made() {
+    let root = Root::new("open");
     let folder = root.0.join("session");
-    let (place, order) = (folder.clone(), Rc::new(std::cell::RefCell::new(Vec::new())));
-    let seen = order.clone();
-    watch(Some(Box::new(move |step, at| {
-        if step == Step::Sync && at.ends_with(JOURNAL) {
-            return Err(io::Error::other("no sync"));
-        }
-        if step == Step::Undo {
-            let lock = fs::File::options().write(true).open(place.join("lock"));
-            let free = lock.is_ok_and(|lock| lock.try_lock().is_ok());
-            seen.borrow_mut().push((at.strip_prefix(&place).unwrap().to_str().unwrap().replace('\\', "/"), free));
-        }
-        Ok(())
-    })));
-    let why = build(&folder, PIECES).unwrap_err();
-    watch(None);
-    assert!(why.contains("no sync"), "{why}");
-    let order = order.borrow();
-    let (names, free): (Vec<_>, Vec<_>) = order.iter().map(|(name, free)| (name.as_str(), *free)).unzip();
-    let last = ["journal", "research/session", "research", "objects"];
-    assert_eq!(names[..2], ["objects/aa", "journal"]);
-    assert_eq!(names[1..], [&last[..], &["lock", UNFINISHED, ""]].concat());
-    assert_eq!(free, names.iter().map(|name| *name == "lock").collect::<Vec<_>>());
-    assert!(!folder.exists());
+    let open = |change: fn(&Path)| {
+        let _ = fs::remove_dir_all(&folder);
+        make(&folder).unwrap();
+        let after = Rc::new(RefCell::new(BTreeMap::new()));
+        let (place, seen) = (folder.clone(), after.clone());
+        watch(Some(Box::new(move |step, _| {
+            assert_eq!(step, Step::Open);
+            change(&place);
+            *seen.borrow_mut() = tree(&place);
+            Ok(())
+        })));
+        let opened = SessionDisk::existing(&folder).map(drop);
+        watch(None);
+        assert!(tree(&folder) == *after.borrow(), "an opening made something");
+        opened.map_err(|e| (e.code, e.detail))
+    };
+    open(|_| ()).unwrap();
+    for mark in [
+        |at: &Path| fs::write(at.join("unfinished"), []).unwrap(),
+        |at: &Path| fs::write(at.join("creating"), []).unwrap(),
+    ] {
+        assert!(open(mark).unwrap_err().1.contains("was not finished"));
+    }
+    assert_eq!(open(|at| fs::remove_file(at.join("lock")).unwrap()).unwrap_err().0, code::SESSION_LOCKED);
+    open(|at| fs::remove_file(at.join(JOURNAL)).unwrap()).unwrap_err();
+    open(|at| fs::remove_dir_all(at.join("objects")).unwrap()).unwrap_err();
+    open(|at| fs::remove_dir_all(at).unwrap()).unwrap_err();
+
+    // An open session whose journal goes away does not make another one.
+    make(&root.0.join("later")).unwrap();
+    let mut disk = SessionDisk::existing(&root.0.join("later")).unwrap();
+    fs::remove_file(root.0.join("later/journal")).unwrap();
+    assert!(c600_session::disk::Disk::append(&mut disk, JOURNAL, b"x").is_err());
+    assert!(!root.0.join("later/journal").exists());
+}
+
+/// Rule 5: the creator does not open what somebody else opened first and changed, or still has open.
+#[test]
+fn a_session_that_somebody_else_took_first_stands_and_is_not_opened() {
+    let root = Root::new("first");
+    for (n, (change, why)) in [
+        (0, "session_locked"),
+        (1, "another program changed `journal`"),
+        (2, "another program changed `research/session`"),
+        (3, "another program changed `start/journal`"),
+        (4, "another program made `objects/theirs`"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let place = root.0.join(n.to_string());
+        let held = Rc::new(Cell::new(None));
+        let (at, other) = (place.clone(), held.clone());
+        watch(Some(Box::new(move |step, _| {
+            // The first step after the rename.
+            if step == Step::Barrier && at.join(JOURNAL).exists() {
+                let mut disk = SessionDisk::existing(&at).unwrap();
+                match change {
+                    0 => other.set(Some(disk)),
+                    1 => c600_session::disk::Disk::append(&mut disk, JOURNAL, &journal::frame(b"more")).unwrap(),
+                    2 => fs::write(at.join("research/session"), b"another").unwrap(),
+                    4 => fs::create_dir(at.join("objects/theirs")).unwrap(),
+                    _ => fs::remove_file(at.join("start/journal")).unwrap(),
+                }
+            }
+            Ok(())
+        })));
+        let made = build(&place, PIECES);
+        watch(None);
+        let Err(NotOpen::Published(told)) = made else { panic!("{n}") };
+        assert!(told.contains(&place.display().to_string()) && told.contains(why), "{told}");
+        drop(held.take());
+        assert!(SessionDisk::existing(&place).is_ok());
+    }
+}
+
+/// A disk of the new session that is still in use, or a file that is still open, refuses the publication.
+#[test]
+fn a_session_is_not_published_while_a_part_of_it_is_in_use() {
+    let root = Root::new("use");
+    let fresh = Fresh::start(&root.0.join("disk"), OUTSIDE).unwrap();
+    let disk = fresh.disk();
+    let Err(NotOpen::Refused(why)) = fresh.publish(|| Ok(())) else { panic!() };
+    assert!(why.contains("still in use"), "{why}");
+    drop(disk);
+    assert_eq!(tree(&root.0), BTreeMap::new());
+
+    // Windows refuses to rename a folder with an open file, for as long as it is tried; it works once that is closed.
+    #[cfg(windows)]
+    for closes in [false, true] {
+        let fresh = Fresh::start(&root.0.join("file"), OUTSIDE).unwrap();
+        fresh.file("part", b"part").unwrap();
+        let open = Rc::new(Cell::new(None));
+        let (file, new, tries) = (open.clone(), root.0.clone(), Rc::new(Cell::new(0)));
+        let tried = tries.clone();
+        watch(Some(Box::new(move |step, _| {
+            if step == Step::Publish {
+                file.set(Some(fs::File::open(unfinished(&new)[0].join("part")).unwrap()));
+            }
+            if step == Step::Retry {
+                tried.set(tried.get() + 1);
+                if closes {
+                    drop(file.take());
+                }
+            }
+            Ok(())
+        })));
+        let published = fresh.publish(|| Ok(()));
+        watch(None);
+        drop(open.take());
+        assert_eq!(published.is_ok(), closes);
+        assert!(tries.get() > 0);
+        assert_eq!(root.0.join("file").exists(), closes);
+    }
+}
+
+/// Rule 1: only a missing folder or a plain empty one is a place.
+#[test]
+fn a_file_a_link_and_a_full_folder_are_no_place() {
+    let root = Root::new("place");
+    fs::write(root.0.join("file"), b"mine").unwrap();
+    fs::create_dir_all(root.0.join("full/empty")).unwrap();
+    let before = tree(&root.0);
+    assert!(make(&root.0.join("file")).unwrap_err().contains("is not a plain folder"));
+    assert!(make(&root.0.join("full")).unwrap_err().contains("not empty"));
+    assert!(tree(&root.0) == before);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.0.join("full/empty"), root.0.join("link")).unwrap();
+        assert!(make(&root.0.join("link")).unwrap_err().contains("is not a plain folder"));
+        assert_eq!(names(&root.0.join("full")), ["empty"]);
+    }
+    #[cfg(windows)]
+    {
+        let (junction, empty) = (root.0.join("junction"), root.0.join("full").join("empty"));
+        let link = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", junction.to_str().unwrap(), empty.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{link:?}");
+        let before = tree(&root.0);
+        assert!(make(&junction).unwrap_err().contains("is not a plain folder"));
+        // One that takes the place of the folder while the session is built.
+        let place = root.0.join("place");
+        let (from, to) = (junction.clone(), place.clone());
+        watch(Some(Box::new(move |step, _| {
+            if step == Step::Publish {
+                fs::remove_dir(&to)?;
+                fs::rename(&from, &to)?;
+            }
+            Ok(())
+        })));
+        let made = make(&place);
+        watch(None);
+        let why = made.unwrap_err();
+        assert!(why.contains("is not a plain folder") && why.contains("it is a link now"), "{why}");
+        assert_eq!(names(&root.0.join("full")), ["empty"]);
+        fs::rename(&place, &junction).unwrap();
+        assert!(tree(&root.0) == before);
+    }
+}
+
+/// Nothing writes in place into a file that may have another name: an object that is there with other bytes is replaced.
+#[test]
+fn an_object_that_has_another_name_keeps_its_bytes_there() {
+    use c600_session::disk::{Disk, FsDisk};
+    let root = Root::new("linked");
+    let mut disk = FsDisk::new(&root.0.join("store")).unwrap();
+    let (object, outside) = (root.0.join("store/objects/aa"), root.0.join("outside"));
+    fs::write(&outside, b"mine").unwrap();
+    fs::hard_link(&outside, &object).unwrap();
+    disk.create("objects/aa", b"state").unwrap();
+    assert_eq!((fs::read(&outside).unwrap(), fs::read(&object).unwrap()), (b"mine".to_vec(), b"state".to_vec()));
+    // One that is right already stays the file that it is.
+    fs::remove_file(&outside).unwrap();
+    fs::hard_link(&object, &outside).unwrap();
+    disk.create("objects/aa", b"state").unwrap();
+    fs::write(&outside, b"other").unwrap();
+    assert_eq!(fs::read(&object).unwrap(), b"other");
 }

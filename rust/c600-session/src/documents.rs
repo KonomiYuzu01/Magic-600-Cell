@@ -133,7 +133,10 @@ impl FsFiles {
         if file.is_empty() || !plain {
             return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a relative file name")));
         }
-        Ok(self.root.join(relative))
+        let path = self.root.join(relative);
+        crate::fresh::refuse_unfinished(&path)
+            .map_err(|e| Error::new(layer_code::ARGUMENT_FORM, format!("`{file}`: {e}")))?;
+        Ok(path)
     }
 }
 
@@ -154,7 +157,12 @@ impl Files for FsFiles {
         let mut name = path.file_name().unwrap_or_default().to_owned();
         name.push(".partial");
         let partial = path.with_file_name(name);
-        let mut out = std::fs::File::create(&partial).map_err(failed)?;
+        // One that a stopped write left may have other names, so it is not written in place.
+        match std::fs::remove_file(&partial) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+        let mut out = std::fs::File::create_new(&partial).map_err(failed)?;
         out.write_all(bytes).and_then(|()| out.sync_all()).map_err(failed)?;
         drop(out);
         std::fs::rename(&partial, &path).map_err(failed)

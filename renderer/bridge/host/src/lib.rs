@@ -2555,14 +2555,20 @@ pub unsafe extern "C" fn m6h_open_session(
                 }),
             }
             .map_err(|reason| (M6H_E_SESSION, reason))?;
+            // The session of a direct solve stands from here on, so a failure says that; a fixture's was there before.
+            let stands = |(code, why): Failure| match fixture {
+                None => (code, format!("the session in `{}` was made, but it is not open: {why}", folder.display())),
+                Some(_) => (code, why),
+            };
             let (presses, _) = turns.presses();
             let at = puzzle.opened_at() + presses;
-            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle)).map_err(refused)?;
+            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle))
+                .map_err(|refusal| stands(refused(refusal)))?;
             if at > ENGINE_REVISION {
-                let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
+                let head = turns.head().map_err(|e| stands((M6H_E_SESSION, e)))?;
                 if let Err(failure) = shell.adopt(&head, at) {
                     let _ = lifecycle::closing(&mut shell.lifecycle);
-                    return Err(failure);
+                    return Err(stands(failure));
                 }
             }
             shell.begin_session(turns, at);

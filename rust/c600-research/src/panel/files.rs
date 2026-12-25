@@ -18,6 +18,8 @@ fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "file is in session storage, linked or changed since the grant")
 }
 
+pub use saved::first as first_indexes;
+
 /// The file that names a research session; no other session has one.
 pub const MARKER: &str = "research/session";
 
@@ -417,14 +419,14 @@ impl Grant {
 ///
 /// Each file is written and synced under a temporary name and named only when its job is published. The name of a
 /// saved file is a hard link, which never replaces anything: a file that has the name by then is read at that moment,
-/// and used as it is when it is whole. Every name is durable before an index or the journal refers to it. The empty
-/// indexes come before the first saved file, so saved files without an index always mean a loss; one that a crash cut
-/// is completed by the next save. While the indexes are replaced their earlier bytes stay beside them, so a crash
-/// between the two leaves both generations for recovery. A job that does not succeed takes every name back ([`Made`]).
+/// and used as it is when it is whole. Every name is durable before an index or the journal refers to it. A session has
+/// both indexes from its start ([`saved::first`]), so one that is missing always means a loss, and nothing completes it.
+/// While the indexes are replaced their earlier bytes stay beside them, so a crash between the two leaves both
+/// generations for recovery. A job that does not succeed takes every name back ([`Made`]).
 pub(super) mod saved {
-    use super::{barrier, capture, checkpoint, step, token, Cancel, File, Made, Step};
+    use super::{barrier, capture, checkpoint, token, Cancel, File, Made};
     use std::collections::BTreeSet;
-    use std::io::{self, ErrorKind, Write};
+    use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
 
     use c600_archive::import::{GrantedFile, GrantedFiles};
@@ -503,17 +505,13 @@ pub(super) mod saved {
         Error::new(code::PERSISTENCE_FORMAT, "the research import indexes are missing, damaged or inconsistent")
     }
 
-    fn index(imports: &[Json]) -> Vec<u8> {
-        canonical(&object(vec![("format", Json::text(FORMAT)), ("imports", list(imports.iter().cloned()))]))
+    /// The indexes of no import, by their names in the research folder: a session has both from its start.
+    pub fn first() -> [(&'static str, Vec<u8>); 2] {
+        [IMPORTS, PUBLISHED].map(|name| (name, index(&[])))
     }
 
-    /// Adds the `rest` of its bytes to the index `at`.
-    fn complete(at: &Path, rest: &[u8]) -> io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().append(true).open(at)?;
-        step(Step::Write, at)?;
-        file.write_all(rest)?;
-        step(Step::Sync, at)?;
-        file.sync_all()
+    fn index(imports: &[Json]) -> Vec<u8> {
+        canonical(&object(vec![("format", Json::text(FORMAT)), ("imports", list(imports.iter().cloned()))]))
     }
 
     fn checked(value: &Json) -> bool {
@@ -545,32 +543,10 @@ pub(super) mod saved {
             Ok([copy(IMPORTS)?, copy(PUBLISHED)?])
         }
 
-        /// Whether a saved file is there, whole or not.
-        fn holds_files(&self) -> Result<bool, Error> {
-            for name in ["files", "occurrences"] {
-                match std::fs::read_dir(self.folder.join(name)) {
-                    Ok(mut entries) => {
-                        if entries.next().is_some() {
-                            return Ok(true);
-                        }
-                    }
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(_) => return Err(unread()),
-                }
-            }
-            Ok(false)
-        }
-
         // Keep two independent copies. A crash between renames leaves both generations
         // available for recovery. Never repair either copy by guessing which won.
         fn load(&self) -> Result<Vec<Json>, Error> {
-            let first = |copy: &Vec<u8>| index(&[]).starts_with(copy);
-            let (a, b) = match self.copies()? {
-                // Nothing was saved yet, or the first save ended before its first file.
-                copies if copies.iter().flatten().all(first) && !self.holds_files()? => return Ok(Vec::new()),
-                [Some(a), Some(b)] => (a, b),
-                _ => return Err(unread()),
-            };
+            let [Some(a), Some(b)] = self.copies()? else { return Err(unread()) };
             if a != b {
                 return Err(unread());
             }
@@ -659,9 +635,6 @@ pub(super) mod saved {
         /// Gives the prepared files their names, and lists `import`, whose bytes are among them, as the newest one. The
         /// caller says with [`Saved::keep`] that the job succeeded; until then all of it can be taken back.
         pub(crate) fn publish(&self, parts: &mut Parts, import: Option<&Json>) -> Result<(), Error> {
-            if self.writable && parts.members.iter().any(|member| member.new.is_some()) {
-                self.begin(&mut parts.made)?;
-            }
             if import.is_some() && (!self.writable || self.load()? != self.imports) {
                 return Err(unread());
             }
@@ -679,26 +652,6 @@ pub(super) mod saved {
         /// The listed imports with `entry` as the newest one, which replaces an earlier one that is the same.
         fn with(&self, entry: &Json) -> Vec<Json> {
             self.imports.iter().filter(|listed| *listed != entry).chain([entry]).cloned().collect()
-        }
-
-        /// Makes the two indexes of no import unless they are there, or completes one that a crash cut. They are made
-        /// in place: Windows can refuse for about a second to replace a file that lost another name, as a link's does.
-        fn begin(&self, made: &mut Made) -> Result<(), Error> {
-            let (empty, copies) = (index(&[]), self.copies()?);
-            if copies.iter().flatten().filter(|copy| copy.len() >= empty.len()).count() == copies.len() {
-                return Ok(());
-            }
-            // Refuses when there are saved files: then an index was lost.
-            self.load()?;
-            for (name, held) in [IMPORTS, PUBLISHED].into_iter().zip(copies) {
-                let at = self.folder.join(name);
-                let whole = match held {
-                    None => made.taken.file(&at, &empty),
-                    Some(held) => complete(&at, empty.get(held.len()..).unwrap_or_default()),
-                };
-                whole.map_err(|e| if e.kind() == ErrorKind::AlreadyExists { unread() } else { unsaved(e) })?;
-            }
-            barrier(&self.folder).map_err(unsaved)
         }
 
         /// Makes both index copies list `imports`. They are read once more: only the indexes that this session knows

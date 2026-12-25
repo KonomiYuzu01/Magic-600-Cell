@@ -700,6 +700,22 @@ impl Disk for ReadOnlyFsDisk {
     }
 }
 
+/// Refuses a folder in which a creation was not finished, and one whose entries are not a session's.
+fn entries(folder: &Path) -> Result<(), Error> {
+    crate::fresh::refuse_unfinished(folder).map_err(|e| Error::new(code::PERSISTENCE_FORMAT, e.to_string()))?;
+    for (name, dir) in [("objects", true), (journal::JOURNAL, false), (crate::disk::LOCK, false)] {
+        let ty = match folder.join(name).symlink_metadata() {
+            // `Disk::lock` decides.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && name == crate::disk::LOCK => continue,
+            found => found.map_err(open_io)?.file_type(),
+        };
+        if !(if dir { ty.is_dir() } else { ty.is_file() }) {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
+        }
+    }
+    Ok(())
+}
+
 /// A single lock shared by the active store and its lifecycle owner. A suspended solve
 /// retains the lock, but no layer, job, permission, preview or secret.
 #[derive(Clone)]
@@ -711,39 +727,46 @@ impl SessionDisk {
         Ok(Self(Arc::new(Mutex::new(disk))))
     }
 
-    /// FsDisk::new normally creates missing directories. A resume must never do so, nor open an unfinished creation.
-    /// A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
+    /// The session that is in `folder`, under its lock: a resume never creates anything, nor opens an unfinished
+    /// creation. A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
     pub fn existing(folder: &Path) -> Result<Self, Error> {
+        Self::existing_with(folder, crate::fresh::one_name)
+    }
+
+    /// [`SessionDisk::existing`] with the host's check that an open file has one name only: the journal is written in
+    /// place.
+    pub fn existing_with(folder: &Path, single: fn(&std::fs::File) -> io::Result<()>) -> Result<Self, Error> {
         if !folder.is_absolute() {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "use an absolute session folder"));
         }
-        let resolved = folder.canonicalize().map_err(open_io)?;
-        let folder = resolved.as_path();
-        crate::fresh::refuse_unfinished(folder).map_err(|e| Error::new(code::PERSISTENCE_FORMAT, e.to_string()))?;
-        for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
-            let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
-            if !(if dir { ty.is_dir() } else { ty.is_file() }) {
-                return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
-            }
+        let folder = crate::fresh::resolved(folder).map_err(open_io)?;
+        let look = || {
+            entries(&folder)?;
+            std::fs::File::open(folder.join(journal::JOURNAL))
+                .and_then(|file| single(&file))
+                .map_err(|e| Error::new(code::PERSISTENCE_FORMAT, format!("the journal: {e}")))
+        };
+        look()?;
+        crate::fresh::step(crate::fresh::Step::Open, &folder).map_err(open_io)?;
+        let mut disk = crate::disk::FsDisk::existing(&folder);
+        disk.lock().map_err(open_io)?;
+        // What came between the first look and the lock was not seen yet.
+        if let Err(e) = look() {
+            disk.release();
+            return Err(e);
         }
-        let lock_path = folder.join(crate::disk::LOCK);
-        if lock_path.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_file()) {
-            return Err(Error::new(code::PERSISTENCE_FORMAT, "invalid session entry: lock"));
-        }
-        Self::lock_disk(Box::new(crate::disk::FsDisk::new(folder).map_err(open_io)?))
+        Ok(Self(Arc::new(Mutex::new(Box::new(disk)))))
     }
 
     /// Read-only view of a session folder (fixtures and inspection): opens no lock file and writes nothing.
     pub fn read_only(folder: &Path) -> Result<Self, Error> {
-        for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
-            let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
-            if !(if dir { ty.is_dir() } else { ty.is_file() }) {
-                return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
-            }
-        }
-        Ok(Self(Arc::new(Mutex::new(Box::new(ReadOnlyFsDisk { root: folder.to_path_buf() })))))
+        entries(folder)?;
+        Ok(Self::view(folder.to_path_buf()))
     }
 
+    pub(crate) fn view(root: PathBuf) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(ReadOnlyFsDisk { root }))))
+    }
     fn disk(&self) -> MutexGuard<'_, Box<dyn Disk>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -188,6 +188,14 @@ impl Panel {
     }
 }
 
+/// What a new research session has beside its journal.
+fn begin(folder: &Path) {
+    std::fs::create_dir(folder.join("session/research")).expect("the research folder");
+    for (name, bytes) in panel::files::first_indexes() {
+        std::fs::write(folder.join("session/research").join(name), bytes).expect("an index");
+    }
+}
+
 impl Panel<JournalStore> {
     /// The research session of `folder/session`, on the product's disk: a new one with [`grant`]'s files, or the one the
     /// folder holds, reopened in a new launch with no file granted.
@@ -199,6 +207,7 @@ impl Panel<JournalStore> {
             let store = JournalStore::open(disk).expect("the journal opens");
             CommandLayer::open(kernel, panel::table(), secret.clone(), store).expect("the session reopens")
         } else {
+            begin(folder);
             let store = JournalStore::create(disk).expect("a new journal");
             let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
             let profile = Profile::Research;
@@ -813,6 +822,7 @@ fn exported_disk_panel(folder: &Path, reopened: bool) -> Panel<JournalStore> {
         let store = JournalStore::open(disk).expect("the journal opens");
         CommandLayer::open(kernel, panel::table(), secret.clone(), store).expect("the session reopens")
     } else {
+        begin(folder);
         let store = JournalStore::create(disk).expect("a new journal");
         let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
         CommandLayer::new_with_profile(

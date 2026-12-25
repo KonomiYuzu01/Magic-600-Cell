@@ -3,6 +3,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
+mod walk;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +26,7 @@ use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
+use walk::{unfinished, Walk};
 
 type Exact = Arc<c600_jumble::Context>;
 
@@ -1169,12 +1172,151 @@ fn audit_p8_24_a_solve_adopts_nothing_that_arrives_in_its_folder() {
 #[test]
 fn audit_p8_29_a_new_solve_never_cuts_a_journal_that_it_did_not_make() {
     let solve = fresh("p829");
-    let refused = solve_refused(&solve, &|| std::fs::write(solve.join("journal"), b"abc").unwrap());
+    let refused = solve_refused(&solve, &|| {
+        std::fs::create_dir_all(&solve).unwrap();
+        std::fs::write(solve.join("journal"), b"abc").unwrap();
+    });
     let kept = std::fs::read(solve.join("journal")).ok();
     assert_eq!(kept.as_deref(), Some(b"abc".as_slice()), "{refused:?}");
     assert!(refused.is_some());
     assert_eq!(contents(&solve).into_keys().collect::<Vec<_>>(), [solve.join("journal")]);
     let _ = std::fs::remove_dir_all(&solve);
+}
+
+/// P8-42: a research session, or its marker alone, that arrives at any step of a new solve at its place or in its
+/// objects stays there, and no solve is made around it.
+#[test]
+fn audit_p8_42_no_solve_is_made_around_research_that_arrives() {
+    let mut run = Run::new();
+    let research = fresh("p842-research");
+    run.research_open(&research, false);
+    run.research_close();
+    let whole = contents(&research);
+    let above = fresh("p842");
+    let creators = Creators::new("p842-creators");
+    for inside in ["", "objects/theirs"] {
+        let mut arrivals = 0;
+        for n in 1.. {
+            std::fs::create_dir_all(&above).unwrap();
+            let place = above.join("solve");
+            let arrived = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (told, at, files, from, mut step) =
+                (arrived.clone(), place.clone(), whole.clone(), research.clone(), 0);
+            watch(Some(Box::new(move |kind, _| {
+                step += 1;
+                if step != n || kind == Step::Undo {
+                    return Ok(());
+                }
+                let made = |folder: &Path| folder.join("journal").exists() && !folder.join("unfinished").exists();
+                let begun = std::fs::read_dir(at.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path());
+                for folder in begun.collect::<Vec<_>>() {
+                    if !inside.is_empty() && !folder.join("objects").is_dir() {
+                        continue;
+                    }
+                    told.set(Some(made(&at)));
+                    for (path, bytes) in &files {
+                        // At the place itself only the marker and the files beside it: the others have the names of the
+                        // solve's own.
+                        let name = path.strip_prefix(&from).unwrap();
+                        if path.is_dir() || inside.is_empty() && !name.starts_with("research") {
+                            continue;
+                        }
+                        let to = folder.join(inside).join(name);
+                        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                        std::fs::write(to, bytes).unwrap();
+                    }
+                }
+                Ok(())
+            })));
+            let made = Turns::create(creators.opening(&place), Puzzle::JumbleOff).map(drop);
+            watch(None);
+            match arrived.get() {
+                Some(false) => {
+                    arrivals += 1;
+                    let why = made.err().unwrap_or_else(|| panic!("step {n}: a solve was made around `{inside}`"));
+                    let left = contents(&above);
+                    assert!(left.keys().any(|path| path.ends_with("research/session")), "step {n}: {why}");
+                }
+                // It came when the solve was there already.
+                Some(true) => {}
+                None if made.is_ok() && arrivals > 0 => break,
+                None => made.unwrap(),
+            }
+            std::fs::remove_dir_all(&above).unwrap();
+        }
+        assert!(arrivals > 5, "{inside}: {arrivals}");
+    }
+    let _ = std::fs::remove_dir_all(&above);
+}
+
+/// P8-44: a file of another program that has the name of the new solve's first object, with its bytes or with others,
+/// ends the creation; no solve with an empty journal is left at the place.
+#[test]
+fn audit_p8_44_a_solve_whose_first_record_is_not_written_is_not_made() {
+    let model = fresh("p844-model");
+    assert_eq!(solve_refused(&model, &|| ()), None);
+    let whole = contents(&model);
+    let mut objects = whole.iter().filter(|(path, _)| path.parent() == Some(&model.join("objects")));
+    let ((object, bytes), None) = (objects.next().unwrap(), objects.next()) else { panic!("one object") };
+    for theirs in [bytes.as_slice(), b"other bytes"] {
+        // The folder that the first creation could not take back is not in the second one's way.
+        let above = fresh(&format!("p844-{}", theirs.len()));
+        std::fs::create_dir_all(&above).unwrap();
+        let place = above.join("place");
+        let (at, name, put) = (above.clone(), object.file_name().unwrap().to_owned(), theirs.to_vec());
+        let mut came = false;
+        watch(Some(Box::new(move |_, _| {
+            for folder in std::fs::read_dir(&at).unwrap().map(|entry| entry.unwrap().path()) {
+                if !came && folder.join("objects").is_dir() {
+                    came = true;
+                    std::fs::write(folder.join("objects").join(&name), &put).unwrap();
+                }
+            }
+            Ok(())
+        })));
+        let refused = solve_refused(&place, &|| ());
+        watch(None);
+        assert!(refused.is_some(), "a solve began on {} foreign bytes", theirs.len());
+        assert!(!place.join("journal").exists(), "{refused:?}");
+        let mut left = contents(&above).into_iter().filter(|(path, _)| path.ends_with(object.file_name().unwrap()));
+        assert_eq!(left.next().expect("the other program's file stays").1, theirs);
+        let _ = std::fs::remove_dir_all(&above);
+    }
+    let _ = std::fs::remove_dir_all(&model);
+}
+
+/// P8-46: another creator makes the same solve at some step of the first, which then goes on, or stops at its next step.
+/// The whole solve that stands opens afterwards.
+#[test]
+fn audit_p8_46_a_creator_that_comes_late_does_not_mark_the_solve_that_stands() {
+    let creators = std::rc::Rc::new(Creators::new("late"));
+    let mut met = 0;
+    for stops in [false, true] {
+        for n in 0.. {
+            let place = creators.root.join(format!("place-{stops}-{n}"));
+            let theirs = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (other, at, told, mut step) = (creators.clone(), place.clone(), theirs.clone(), 0);
+            watch(Some(Box::new(move |_, _| {
+                step += 1;
+                if step == n + 1 {
+                    told.set(Some(Turns::create(other.opening(&at), Puzzle::JumbleOff).is_ok()));
+                }
+                if stops && step > n + 1 {
+                    return Err(std::io::Error::other("stopped"));
+                }
+                Ok(())
+            })));
+            let made = Turns::create(creators.opening(&place), Puzzle::JumbleOff).map(drop);
+            watch(None);
+            let Some(theirs) = theirs.get() else { break };
+            assert!(!(theirs && made.is_ok()), "step {n}: two solves in one folder");
+            if theirs {
+                met += 1;
+                creators.reopens(&place).unwrap_or_else(|why| panic!("step {n}, stops {stops}: {why}"));
+            }
+        }
+    }
+    assert!(met > 5, "{met}");
 }
 
 /// P8-30: the marker makes a folder research, whatever else of it is gone.
@@ -1311,21 +1453,9 @@ impl Creators {
         }
     }
 
-    /// Tests each creator, by its name, with a host that has a solve open, a folder that is not there and has a
-    /// practice fixture beside it, and the call that makes a session there.
-    fn each(&self, mut test: impl FnMut(&Run, &str, &Path, &dyn Fn() -> Result<(), String>)) {
-        for creator in ["a solve", "session.new", "session.practice"] {
-            let run = Run::new();
-            run.route("session.new", &self.root.join(format!("live-{creator}")), &self.record).unwrap();
-            let place = self.root.join(format!("place-{creator}"));
-            std::fs::create_dir(&place).unwrap();
-            std::fs::copy(&self.record, place.join("fixture.json")).unwrap();
-            let folder = place.join("session");
-            test(&run, creator, &folder, &|| match creator {
-                "a solve" => Turns::create(self.opening(&folder), Puzzle::JumbleOn).map(drop),
-                row => run.route(row, &folder, &self.record),
-            });
-        }
+    /// Reopens the solve in `folder` and replays it.
+    fn reopens(&self, folder: &Path) -> Result<(), String> {
+        Turns::resume(self.opening(folder))?.head().map(drop)
     }
 }
 
@@ -1335,10 +1465,10 @@ impl Drop for Creators {
     }
 }
 
-/// Every way into `folder`, which has a practice fixture beside it, by its name: why it was refused, if it was.
+/// Every way into `folder`, by its name: why it was refused, if it was. It holds a practice fixture in `practice`.
 fn ways_in(run: &Run, research: &Run, creators: &Creators, folder: &Path) -> Vec<(String, Option<String>)> {
     let elsewhere = fresh("elsewhere");
-    let record = folder.with_file_name("fixture.json");
+    let record = &creators.record;
     let open_research = |folder: &Path, reopen| {
         run.ok(run.research_open_raw(folder, reopen));
         let end = run.await_open();
@@ -1349,116 +1479,167 @@ fn ways_in(run: &Run, research: &Run, creators: &Creators, folder: &Path) -> Vec
     let mut ways = Vec::new();
     for (at, place) in [("", folder), ("in it, ", inside.as_path())] {
         ways.push((format!("{at}a solve"), Turns::create(creators.opening(place), Puzzle::JumbleOff).err()));
-        ways.push((format!("{at}a new solve"), run.route("session.new", place, &record).err()));
-        ways.push((format!("{at}a practice copy"), run.route("session.practice", place, &record).err()));
+        ways.push((format!("{at}a new solve"), run.route("session.new", place, record).err()));
+        ways.push((format!("{at}a practice copy"), run.route("session.practice", place, record).err()));
         ways.push((format!("{at}research"), open_research(place, 0)));
         ways.push((format!("{at}a research reopen"), open_research(place, 1)));
     }
     ways.push(("a reopen".to_owned(), Turns::resume(creators.opening(folder)).err()));
-    ways.push(("a resume".to_owned(), run.route("session.resume", folder, &record).err()));
+    ways.push(("a resume".to_owned(), run.route("session.resume", folder, record).err()));
     ways.push(("a look".to_owned(), run.lifecycle(json::object([("inspect", s(folder.to_str().unwrap()))])).err()));
-    ways.push(("a practice fixture".to_owned(), run.route("session.practice", &elsewhere, &record).err()));
+    let practice = folder.join("practice/fixture.json");
+    ways.push(("a practice fixture".to_owned(), run.route("session.practice", &elsewhere, &practice).err()));
     assert!(!elsewhere.exists());
     let export = research.research_grant_write_raw("x", &folder.join("out.zip"));
     ways.push(("an export".to_owned(), (export != M6H_OK).then(|| research.error())));
-    let read = research.research_grant_read("x", &folder.join("unfinished"));
+    let read = research.research_grant_read("x", &folder.join("journal"));
     ways.push(("a file of it".to_owned(), field(&read, "detail").as_str().map(str::to_owned)));
     ways
 }
 
-/// Rule 5 after a crash at every step of rules 3 and 4: nobody opens the folder, builds in it or below it, exports into
-/// it or reads a file of it, and nothing of it changes.
+/// Rule 3, P8-48: a folder that a crash left behind, and one with either mark of an earlier version, is refused on every
+/// way: nobody opens it, builds in it or below it, exports into it or reads a file of it, and nothing of it changes.
 #[test]
-fn audit_p8_a_creation_that_crashed_is_refused_by_everyone() {
+fn audit_p8_48_a_folder_whose_creation_did_not_end_is_refused_by_everyone() {
     let creators = Creators::new("crashed");
     let mut research = Run::new();
     research.research_open(&creators.root.join("research"), false);
-    creators.each(|run, creator, folder, create| {
-        let place = folder.parent().unwrap();
-        let mut refused = 0;
-        for n in 1.. {
-            let count = std::rc::Rc::new(std::cell::Cell::new(0));
-            let seen = count.clone();
-            watch(Some(Box::new(move |_, _| {
-                seen.set(seen.get() + 1);
-                if seen.get() >= n {
+    let run = Run::new();
+    run.route("session.new", &creators.root.join("live"), &creators.record).unwrap();
+    for left in ["a crash", "unfinished", "creating"] {
+        let above = creators.root.join(format!("above {left}"));
+        let place = above.join("session");
+        if left == "a crash" {
+            let stopped = std::cell::Cell::new(false);
+            watch(Some(Box::new(move |step, _| {
+                stopped.set(stopped.get() || step == Step::Publish);
+                if stopped.get() {
                     Err(std::io::Error::other("crashed"))
                 } else {
                     Ok(())
                 }
             })));
-            let made = create();
-            watch(None);
-            if count.get() < n {
-                made.unwrap();
-                break;
-            }
-            let why = made.unwrap_err();
-            let left = contents(place);
-            if folder.join("unfinished").exists() {
-                refused += 1;
-                for (way, refusal) in ways_in(run, &research, &creators, folder) {
-                    let refusal = refusal.unwrap_or_else(|| panic!("{creator}, step {n}: {way} began"));
-                    assert!(refusal.contains("was not finished"), "{creator}, step {n}: {way}: {refusal}");
-                }
-                assert!(contents(place) == left, "{creator}, step {n}");
-            } else if folder.join("journal").exists() {
-                assert!(why.contains("was made, but its durability is not certain"), "{creator}, step {n}: {why}");
-            } else {
-                let empty = left.keys().all(|path| *path == folder || path.ends_with("fixture.json"));
-                assert!(empty, "{creator}, step {n}: {:?}", left.keys());
-            }
-            let _ = std::fs::remove_dir_all(folder);
         }
-        assert!(refused > 15, "{creator}: {refused}");
+        let made = Turns::create(creators.opening(&place), Puzzle::JumbleOn).map(drop);
+        watch(None);
+        let folder = if left == "a crash" {
+            made.unwrap_err();
+            assert!(!place.join("journal").exists());
+            unfinished(&above).remove(0)
+        } else {
+            made.unwrap();
+            std::fs::write(place.join(left), []).unwrap();
+            place
+        };
+        for (path, bytes) in contents(&creators.root.join("fixture")) {
+            let to = folder.join("practice").join(path.strip_prefix(creators.root.join("fixture")).unwrap());
+            if path.is_dir() {
+                std::fs::create_dir_all(to).unwrap();
+            } else {
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, bytes).unwrap();
+            }
+        }
+        let before = contents(&folder);
+        assert!(before.contains_key(&folder.join("journal")));
+        if left == "a crash" {
+            // The next creations beside it name it.
+            research.research_close();
+            let status = research.research_open(&above.join("research"), false);
+            assert_eq!(array(&status, "unfinished_folders"), [s(folder.to_str().unwrap())]);
+            run.route("session.new", &above.join("solve"), &creators.record).unwrap();
+            assert_eq!(array(&run.answer(), "unfinished_folders"), [s(folder.to_str().unwrap())]);
+        }
+        for (way, refusal) in ways_in(&run, &research, &creators, &folder) {
+            let refusal = refusal.unwrap_or_else(|| panic!("{left}: {way} began"));
+            let named = refusal.contains("was not finished") || refusal.contains("is being built");
+            assert!(named, "{left}: {way}: {refusal}");
+        }
+        assert!(contents(&folder) == before, "{left}");
+    }
+}
+
+/// Walks through the creation of a solve by `creator` ([`Walk`]), in three threads.
+fn walk_a_creation(creator: &'static str, steps: &str) {
+    thread::scope(|scope| {
+        for part in 0..3 {
+            scope.spawn(move || walk_a_part(creator, steps, (part, 3)));
+        }
     });
 }
 
-/// Rules 3 and 4 for the three creators of a solve: one that fails at any step takes back what it made, and leaves the
-/// files that another program put there meanwhile.
-#[test]
-fn audit_p8_a_creation_that_fails_at_any_step_takes_back_its_own_and_nothing_else() {
-    let creators = Creators::new("failed");
-    creators.each(|run, creator, folder, create| {
-        for n in 1.. {
-            let count = std::rc::Rc::new(std::cell::Cell::new(0));
-            let (seen, at) = (count.clone(), folder.to_owned());
-            watch(Some(Box::new(move |step, _| {
-                if step == Step::Undo {
-                    return Ok(());
-                }
-                seen.set(seen.get() + 1);
-                if seen.get() != n {
-                    return Ok(());
-                }
-                for place in [at.clone(), at.join("objects")].into_iter().filter(|place| place.is_dir()) {
-                    std::fs::write(place.join("note"), b"note").unwrap();
-                }
-                Err(std::io::Error::other("injected"))
-            })));
-            let made = create();
+fn walk_a_part(creator: &'static str, steps: &str, part: (usize, usize)) {
+    let creators = std::rc::Rc::new(Creators::new("walk"));
+    let run = Run::new();
+    let live = creators.root.join("live");
+    run.route("session.new", &live, &creators.record).unwrap();
+    let above = creators.root.join("above");
+    let place = above.join("session");
+    let status = || {
+        run.lifecycle(json::object([])).unwrap();
+        run.answer()
+    };
+    let rival = creators.clone();
+    let walk = Walk {
+        prepare: &|| {
+            let _ = std::fs::remove_dir_all(&above);
+            if creator != "a solve" {
+                std::fs::create_dir(&above).unwrap();
+            }
+        },
+        make: &|| {
+            if creator == "a solve" {
+                return Turns::create(creators.opening(&place), Puzzle::JumbleOn).map(drop);
+            }
+            let made = run.route(creator, &place, &creators.record);
             watch(None);
-            if count.get() < n {
-                made.unwrap();
-                assert!(n > 20, "{creator}: {n}");
-                break;
+            if made.is_ok() {
+                // Back to the solve that was open before.
+                assert_eq!(field(&status(), "folder"), s(place.to_str().unwrap()));
+                if let Value::Object(mut back) = field(&status(), "practice") {
+                    back.insert("confirm".to_owned(), Value::Bool(true));
+                    let request = json::object([("row", s("session.practice")), ("args", Value::Object(back))]);
+                    run.lifecycle(request).unwrap();
+                } else {
+                    run.route("session.resume", &live, &creators.record).unwrap();
+                }
             }
-            let why = made.unwrap_err();
-            assert!(why.contains("injected"), "{creator}, step {n}: {why}");
-            let left = contents(folder);
-            let notes = left.iter().filter(|(path, _)| path.ends_with("note")).collect::<Vec<_>>();
-            assert!(notes.iter().all(|(_, bytes)| *bytes == b"note"), "{creator}, step {n}");
-            if folder.join("journal").exists() {
-                assert!(why.contains("was made, but its durability is not certain"), "{creator}, step {n}: {why}");
-                assert!(notes.len() == 2 && !folder.join("unfinished").exists(), "{creator}, step {n}");
-            } else {
-                let holds = |path: &Path| notes.iter().any(|(note, _)| note.starts_with(path));
-                assert!(left.keys().all(|path| holds(path)), "{creator}, step {n}: {:?}", left.keys());
-                assert_eq!(why.contains("not taken back"), folder.exists(), "{creator}, step {n}: {why}");
+            made
+        },
+        rival: std::rc::Rc::new(move |place: &Path| Turns::create(rival.opening(place), Puzzle::JumbleOff).map(drop)),
+        opens: &|place| {
+            creators.reopens(place)?;
+            for copy in ["previous", "start"].map(|name| place.join(name)).iter().filter(|copy| copy.exists()) {
+                let disk = c600_session::command_store::SessionDisk::read_only(copy).map_err(|e| e.detail)?;
+                assert!(disk.inspect().map_err(|e| e.detail)?.damaged.is_none(), "{}", copy.display());
             }
-            // The solve that was open before still is.
-            run.lifecycle(json::object([])).unwrap();
-            let _ = std::fs::remove_dir_all(folder);
-        }
-    });
+            Ok(())
+        },
+        still: &|what| {
+            let status = status();
+            assert_eq!(field(&status, "folder"), s(live.to_str().unwrap()), "{what}");
+            assert_eq!(field(&status, "practice"), Value::Null, "{what}");
+        },
+        nested: true,
+        steps,
+        part,
+    };
+    walk.walk();
+}
+
+/// Rules 1 to 5 for the three creators of a solve.
+#[test]
+fn audit_p8_every_step_of_a_solve_made_directly() {
+    walk_a_creation("a solve", "Barrier 4, Check 4, File 3, Folder 4, Open 1, Publish 1, Sync 5, Write 4");
+}
+
+#[test]
+fn audit_p8_every_step_of_a_new_solve() {
+    // One object more than before: the solve that it copies has two.
+    walk_a_creation("session.new", "Barrier 5, Check 4, File 9, Folder 5, Open 1, Publish 1, Sync 11, Write 10");
+}
+
+#[test]
+fn audit_p8_every_step_of_a_practice_copy() {
+    walk_a_creation("session.practice", "Barrier 3, Check 4, File 5, Folder 3, Open 1, Publish 1, Sync 8, Write 7");
 }

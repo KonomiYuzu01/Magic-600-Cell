@@ -206,6 +206,15 @@ struct DiskPanel {
     host: Host<'static>,
 }
 
+/// What a new research session has beside its journal.
+fn begin(session: &Path) {
+    std::fs::create_dir(session.join("research")).unwrap();
+    for (name, bytes) in panel::files::first_indexes() {
+        assert_eq!(bytes, NO_IMPORT);
+        std::fs::write(session.join("research").join(name), bytes).unwrap();
+    }
+}
+
 impl DiskPanel {
     fn open(folder: &Path, reopen: bool, grant: Grant) -> Self {
         let disk = Box::new(FsDisk::new(&folder.join("session")).unwrap());
@@ -216,6 +225,9 @@ impl DiskPanel {
         let kernel = loaded().kernel().clone();
         let secret = Secret::fixed([7; 32]);
         let session_dir = folder.join("session");
+        if !reopen {
+            begin(&session_dir);
+        }
         let mut layer = if reopen {
             let store = JournalStore::open(disk).unwrap();
             CommandLayer::open(kernel, panel::table(), secret.clone(), store).unwrap()
@@ -499,6 +511,7 @@ fn audit_cancel_before_publish_leaves_no_file() {
     let dir = scratch("cancel-saved");
     let saved = dir.join("session/research");
     let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    let indexes = files_below(&saved);
     for (row, args) in [(panel::rows::IMPORT, four_members()), (panel::rows::CHECK, r01_check(false))] {
         invoke(&mut p.shell, &mut p.layer, row, &args).unwrap();
         let job = p.layer.take_program_job().unwrap();
@@ -511,8 +524,8 @@ fn audit_cancel_before_publish_leaves_no_file() {
             false
         });
         assert!(res.is_none(), "publish lost to cancel");
-        assert!(written > 0, "{row}: the slow work comes before the arbitration");
-        assert_eq!(files_below(&saved), Vec::<String>::new(), "{row}");
+        assert!(written > indexes.len(), "{row}: the slow work comes before the arbitration");
+        assert_eq!(files_below(&saved), indexes, "{row}");
         let stop = c600_checkers::claims::document(format!(r#"{{"job":{id}}}"#).as_bytes()).unwrap();
         p.shell.invoke(&mut p.layer, c600_command::JOB_STOP_ROW, stop).unwrap();
     }
@@ -767,7 +780,7 @@ fn audit_a_check_that_is_not_recorded_leaves_no_file() {
     let before = p.host.research();
     p.failed(panel::rows::CHECK, r01_check(false));
     assert_eq!(p.host.research(), before);
-    assert_eq!(files_below(&dir.join("session/research")), Vec::<String>::new());
+    assert_eq!(files_below(&dir.join("session/research")), ["imports.json", "published.json"]);
 }
 
 /// Every file and folder below `dir`, a file with its bytes.
@@ -1174,7 +1187,7 @@ fn audit_a_job_that_fails_at_any_step_takes_back_its_own_and_nothing_else() {
     let places = [dir.clone(), saved.clone(), saved.join("files"), saved.join("occurrences")];
     let bundle = obj(&[("records", texts(&[R01])), ("destination", t(BUNDLE_OUT))]);
     for (row, args, every, least) in [
-        (panel::rows::IMPORT, four_members(), 1, 45),
+        (panel::rows::IMPORT, four_members(), 1, 38),
         (panel::rows::BUNDLE, bundle, 1, 6),
         (panel::rows::CHECK, r01_check(false), 4, 10),
     ] {
@@ -1238,26 +1251,84 @@ fn audit_an_import_that_crashed_is_whole_or_refused() {
     crashed_imports("import-crash", true);
 }
 
-/// A first index that was cut is no loss: the next save completes it. One with other bytes stays as it is.
+/// P8-43, and rule 6: an index that is cut, gone or unlike the other one is no index, whether anything was saved or not.
+/// Nothing completes it, and nothing writes into the file that it is, which may have another name outside. An older
+/// session that never saved anything has no indexes, so it reads the same.
 #[test]
-fn audit_a_first_index_that_was_cut_is_completed() {
-    for (bytes, cut) in [(&NO_IMPORT[..20], true), (&b"{\"format\"}"[..], false)] {
-        let dir = scratch("cut-index");
-        drop(DiskPanel::open(&dir, false, Grant::new()));
-        let index = dir.join("session/research/published.json");
-        std::fs::create_dir(index.parent().unwrap()).unwrap();
-        std::fs::write(&index, bytes).unwrap();
+fn audit_a_missing_or_cut_index_is_not_available_and_nobody_writes_into_it() {
+    let dir = scratch("cut-index");
+    drop(DiskPanel::open(&dir, false, Grant::new()));
+    let (session, outside) = (dir.join("session"), dir.join("outside"));
+    let whole = contents(&session);
+    let [first, second] = ["imports.json", "published.json"].map(|name| session.join("research").join(name));
+    let mut refused = 0;
+    let mut refuse = |import: bool| {
+        let before = contents(&dir);
         let mut p = DiskPanel::open(&dir, true, make_grant(&dir, false));
-        assert_eq!(items(at(p.host.restored(), &["imports"])).is_empty(), cut);
-        if cut {
+        assert_eq!(restored_import(&p, 0), "not_available");
+        if import {
             p.answer(panel::rows::CHECK, r01_check(false));
-            assert_eq!(std::fs::read(&index).unwrap(), NO_IMPORT);
-            p.answer(panel::rows::IMPORT, four_members());
-        } else {
             assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::PERSISTENCE_FORMAT);
-            assert_eq!(std::fs::read(&index).unwrap(), bytes);
         }
+        drop(p);
+        let after = contents(&dir);
+        for index in [&first, &second, &outside] {
+            assert_eq!(before.get(index), after.get(index), "{}", index.display());
+        }
+        refused += 1;
+        for name in ["files", "occurrences"] {
+            let _ = std::fs::remove_dir_all(session.join("research").join(name));
+        }
+        std::fs::write(session.join("journal"), whole[&session.join("journal")].as_ref().unwrap()).unwrap();
+    };
+    let put = |bytes: [Option<&[u8]>; 2]| {
+        for (at, bytes) in [&first, &second].into_iter().zip(bytes) {
+            let _ = std::fs::remove_file(at);
+            bytes.map_or(Ok(()), |bytes| std::fs::write(at, bytes)).unwrap();
+        }
+    };
+    for (n, bytes) in [
+        [None, None],
+        [None, Some(NO_IMPORT)],
+        [Some(NO_IMPORT), None],
+        [Some(&b""[..]), Some(b"")],
+        [Some(NO_IMPORT), Some(b"{\"format\"}")],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put(bytes);
+        refuse(n % 2 == 0);
     }
+    for cut in 0..NO_IMPORT.len() {
+        let bytes = Some(&NO_IMPORT[..cut]);
+        put(if cut % 2 == 0 { [bytes, bytes] } else { [Some(NO_IMPORT), bytes] });
+        refuse(cut % 20 == 0);
+    }
+    // The cut index is a file outside, by another name; or both are one file.
+    for bytes in [&b""[..], &NO_IMPORT[..20]] {
+        std::fs::write(&outside, bytes).unwrap();
+        put([Some(bytes), None]);
+        std::fs::hard_link(&outside, &second).unwrap();
+        refuse(true);
+        put([None, None]);
+        std::fs::hard_link(&outside, &first).unwrap();
+        std::fs::hard_link(&outside, &second).unwrap();
+        refuse(true);
+        std::fs::remove_file(&outside).unwrap();
+    }
+    assert_eq!(refused, 5 + NO_IMPORT.len() + 4);
+
+    // Two whole ones that are files outside as well are used and replaced: the outside ones keep their bytes.
+    std::fs::write(&outside, NO_IMPORT).unwrap();
+    put([None, None]);
+    std::fs::hard_link(&outside, &first).unwrap();
+    std::fs::hard_link(&outside, &second).unwrap();
+    let mut p = DiskPanel::open(&dir, true, make_grant(&dir, false));
+    p.answer(panel::rows::IMPORT, four_members());
+    assert_eq!(std::fs::read(&outside).unwrap(), NO_IMPORT);
+    assert_eq!(std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap());
+    assert_ne!(std::fs::read(&first).unwrap(), NO_IMPORT);
 }
 
 fn crashed_imports(tag: &str, later: bool) {
@@ -1272,8 +1343,8 @@ fn crashed_imports(tag: &str, later: bool) {
     let (session, saved) = (dir.join("session"), dir.join("session/research"));
     let whole = contents(&session);
     let indexes = || ["imports.json", "published.json"].map(|name| std::fs::read(saved.join(name)).ok());
-    let earlier = indexes()[0].clone().unwrap_or(NO_IMPORT.to_vec());
-    let (mut old, mut new, mut refused, mut cut) = (0, 0, 0, 0);
+    let earlier = indexes()[0].clone();
+    let (mut old, mut new, mut refused) = (0, 0, 0);
     for n in 1.. {
         std::fs::remove_dir_all(&session).unwrap();
         std::fs::create_dir(&session).unwrap();
@@ -1305,12 +1376,10 @@ fn crashed_imports(tag: &str, later: bool) {
             break;
         }
         let [a, b] = indexes();
-        let whole = |index: &Option<Vec<u8>>| index.as_ref().is_some_and(|bytes| bytes.len() >= NO_IMPORT.len());
-        cut += usize::from([&a, &b].iter().any(|index| index.is_some() && !whole(index)));
         let mut p = DiskPanel::open(&dir, true, make_grant(&dir, false));
-        if !(whole(&a) && whole(&b) && a != b) {
+        if a == b {
             let imports = items(at(p.host.restored(), &["imports"])).len();
-            let is_new = whole(&a) && a.as_ref() != Some(&earlier);
+            let is_new = a != earlier;
             assert_eq!(imports, usize::from(later) + usize::from(is_new), "step {n}");
             assert!((0..imports).all(|import| restored_import(&p, import) == "restored"), "step {n}");
             *(if is_new { &mut new } else { &mut old }) += 1;
@@ -1321,11 +1390,10 @@ fn crashed_imports(tag: &str, later: bool) {
             let before = contents(&saved);
             assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::PERSISTENCE_FORMAT);
             assert!(contents(&saved) == before);
-            assert!(before.values().filter(|bytes| bytes.as_ref() == Some(&earlier)).count() > 1, "step {n}");
+            assert!(before.values().filter(|bytes| **bytes == earlier).count() > 1, "step {n}");
         }
     }
     assert!(old > 20 && refused > 0 && new > 0, "{old} {refused} {new}");
-    assert_eq!(cut > 0, !later, "{cut}");
 }
 
 /// Rule 9: nobody can say whether the journal has the record of this check, so the files that it names stay.

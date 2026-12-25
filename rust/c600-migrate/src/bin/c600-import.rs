@@ -312,6 +312,11 @@ fn import(
     report.package = Some(PackageInfo { size: bytes.len(), sha256: sha256.clone() });
 
     report.stage = Stage::Lock;
+    // The destination is no new session: it is a store that takes one import after another, under its lock. What is new
+    // in it is a generation, which `Publisher` writes under names of its own and publishes in one append to `active`
+    // when all of it is durable. So it is not built beside its folder; but a session that is being built is no store.
+    c600_session::refuse_unfinished(&args.destination)
+        .map_err(|_| refusal(FORMAT, "The creation of a session in the destination folder was not finished."))?;
     let mut disk = FsDisk::new(&args.destination)
         .map_err(|error| refusal(code::DISK_FULL, &storage_reason("Opening the destination store", &error)))?;
     disk.lock().map_err(|error| match error.kind() {

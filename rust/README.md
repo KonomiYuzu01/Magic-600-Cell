@@ -1330,6 +1330,19 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   KN4.2's R-15, which is the in-process lock that 0.4 held while it wrote a response (B-005); M6 calls that one the
   core lock. Drafts: the file's name and the code, which chapter 13 did not register until LP3's command-table freeze
   registered it (its section 9; PHS.52).
+- A new session on the file system is made by `c600_session::Fresh`, one way for a solve, a practice copy, a research
+  session and the copy of a solve that a reset or a torn journal leaves. It is built in the folder
+  `.<name>.<process id>-<counter>.new` beside its place: every file and folder is made with "create new" and synced, the
+  folders from the inside outward. Then the folder is compared with the list of what was made, what stands above the
+  place is looked at for the third time, and one rename publishes it. The place must be missing or a plain empty folder.
+  Before the rename a failure or a cancel takes back what the attempt made, and only that; after it nothing takes the
+  session back, and a later error says that the session stands at its place and why it is not open. A rename that
+  another program holds up is tried again for two seconds. The session is then opened as every other one is
+  (`SessionDisk::existing`), which makes no file, and only if it is still what was built.
+- Nobody opens, looks into or makes a session in a folder with such a name, or below one, nor in one with a mark of an
+  earlier version (a file `unfinished` or `creating`): `c600_session::refuse_unfinished`. A crash leaves such a folder
+  behind. The next creation beside it names it, and nothing removes it. `c600-session/tests/walk` disturbs every step of
+  a creation; no promise is made against a program that swaps folders inside the one that is being built.
 - The journal: one durable action is one frame (its length, the length's complement, the payload and its SHA-256),
   appended and synced before the reply (R-06). When the append or its sync fails, the store cuts the journal back and
   syncs the cut; only a cut that succeeds proves the rollback, answered `failed` with `KN4:resource_limit.disk_full`.
@@ -4640,6 +4653,11 @@ workspace file.
   export uses R9's translator with LB5.18's grant. LP5's block of rows is
   `docs/progress/1.0/command-rows-research.json`. `tests/panel.rs` is a headless driver of the panel's whole flow on
   fresh data; no CT is indexed for R10.
+- The saved imports of a research session are listed in two equal files, `research/imports.json` and
+  `research/published.json`, which are there from the session's making on. When one is missing, cut or unlike the
+  other, the imports are `not_available`: nothing completes or overwrites the two files, and nothing can be imported
+  into that session any more. A research session of an earlier version that never saved an import has neither file, so
+  its imports are `not_available` too; start a new research session to import again.
 
 ## Status of LP4, LP4-14: documents and the redesigned log rows
 

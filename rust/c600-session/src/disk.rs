@@ -52,7 +52,7 @@ pub const LOCK: &str = "lock";
 /// so a second `FsDisk` on the same directory is refused too. Before the lock is decided, [`FsDisk::new`] creates
 /// the directory and its `objects` folder, only if it is missing, and [`Disk::lock`] creates the empty lock file,
 /// only if it is missing and the directory holds no journal (below); a refused disk reads and writes no journal and
-/// no state object.
+/// no state object. [`FsDisk::existing`], for a session that is there, creates none of them, nor a journal.
 ///
 /// A lock on a file holds only while the file keeps its name (finding E1 of the KN5 boundary attack). On Windows the
 /// lock file is opened through the platform layer (`c600_platform::open_lock_file`, RPI.52) with a handle that
@@ -75,14 +75,24 @@ pub const LOCK: &str = "lock";
 pub struct FsDisk {
     root: PathBuf,
     lock: Option<fs::File>,
-    /// Whether [`Disk::lock`] puts back a missing lock file next to a journal instead of refusing.
-    anyway: bool,
+    missing: Missing,
+}
+
+/// What a missing name is to an [`FsDisk`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// It is made, except a lock file next to a journal.
+    Made,
+    /// It is made, a lock file next to a journal included.
+    PutBack,
+    /// The session exists, so neither its lock file nor its journal is ever made.
+    Refused,
 }
 
 impl FsDisk {
     /// A store in `root`, which is created if missing.
     pub fn new(root: &Path) -> io::Result<FsDisk> {
-        FsDisk::with(root, false)
+        FsDisk::with(root, Missing::Made)
     }
 
     /// The engine's explicit "open anyway" for a session whose lock file is missing next to its journal: an
@@ -92,15 +102,21 @@ impl FsDisk {
     /// service holds on a shared folder, and outside Windows no holder of a lock file that was removed. It has no UI
     /// (the owner's reading of finding E1, 18 November 2026).
     pub fn open_anyway(root: &Path) -> io::Result<FsDisk> {
-        FsDisk::with(root, true)
+        FsDisk::with(root, Missing::PutBack)
     }
 
-    /// The store in `root`, whose folders [`crate::fresh`] makes: this creates nothing.
-    pub(crate) fn at(root: &Path) -> FsDisk {
-        FsDisk { root: root.to_path_buf(), lock: None, anyway: false }
+    /// The store of the session that is in `root`: neither this nor its [`Disk::lock`] and [`Disk::append`] create
+    /// anything. A missing lock file next to a journal is refused as [`FsDisk::new`]'s is.
+    pub fn existing(root: &Path) -> FsDisk {
+        FsDisk { root: root.to_path_buf(), lock: None, missing: Missing::Refused }
     }
 
-    fn with(root: &Path, anyway: bool) -> io::Result<FsDisk> {
+    /// Lets the lock go and leaves the folder as it is.
+    pub(crate) fn release(mut self) {
+        self.lock = None;
+    }
+
+    fn with(root: &Path, missing: Missing) -> io::Result<FsDisk> {
         let objects = root.join("objects");
         // The folders this call creates, outermost first, so that each new entry is made durable in its parent: a
         // fresh destination's first publication then names its objects in folders that themselves survive (LP6-05).
@@ -115,7 +131,7 @@ impl FsDisk {
             let parent = folder.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
             c600_platform::sync_directory(parent)?;
         }
-        Ok(FsDisk { root: root.to_path_buf(), lock: None, anyway })
+        Ok(FsDisk { root: root.to_path_buf(), lock: None, missing })
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -133,11 +149,25 @@ impl Disk for FsDisk {
     }
 
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        OpenOptions::new().create(true).append(true).open(self.path(name))?.write_all(bytes)
+        let create = self.missing != Missing::Refused;
+        OpenOptions::new().create(create).append(true).open(self.path(name))?.write_all(bytes)
     }
 
     fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        fs::write(self.path(name), bytes)
+        let path = self.path(name);
+        let new = || OpenOptions::new().write(true).create_new(true).open(&path);
+        let mut file = match new() {
+            // The file that is there may have other names, so it is never written in place.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&path).is_ok_and(|earlier| earlier == bytes) {
+                    return Ok(());
+                }
+                fs::remove_file(&path)?;
+                new()?
+            }
+            made => made?,
+        };
+        file.write_all(bytes)
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
@@ -162,12 +192,15 @@ impl Disk for FsDisk {
         let file = match c600_platform::open_lock_file(&path, false) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if !self.anyway && self.path(JOURNAL).try_exists()? {
+                if self.missing != Missing::PutBack && self.path(JOURNAL).try_exists()? {
                     let detail = concat!(
                         "the session has a journal and no lock file: something removed the lock file, and another ",
                         "opener may hold the session; if none does, the open anyway puts the lock file back",
                     );
                     return Err(io::Error::new(io::ErrorKind::WouldBlock, detail));
+                }
+                if self.missing == Missing::Refused {
+                    return Err(e);
                 }
                 c600_platform::open_lock_file(&path, true)?
             }

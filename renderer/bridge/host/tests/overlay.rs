@@ -418,6 +418,16 @@ fn a_session_opens_only_on_the_kernel_files_that_were_built() {
              native/sa2_interop.dll is not the file that was built"
         );
     }
+    // P8-47: nor does a session of research, a new one or one that is there, and nothing is made.
+    let research = run.folder.join("research");
+    for reopen in [0, 1] {
+        let at = research.to_str().unwrap();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { c600_shell_host::research::m6h_research_open(run.host, at.as_ptr(), at.len(), reopen) };
+        assert_eq!(code, M6H_E_SESSION, "{reopen}");
+        assert!(run.error().starts_with("m6h:kernel.changed: no session opens"), "{}", run.error());
+        assert!(!research.exists());
+    }
     assert_eq!(field(&run.state(), "kernel/part"), string("engine"));
     // The window and the overlay go on without a session.
     run.open(0);
