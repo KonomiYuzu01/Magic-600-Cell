@@ -46,11 +46,11 @@
 //!   ([`Turns::invoke`], the shell's `Shell::invoke`) or by its key (the router), and the host takes its program job
 //!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]); the run itself is the editor library's
 //!   (`renderer/bridge/editor`), which binds the job to the module's active version. The run serves no row, so it prepares no preview: the solver puts its word
-//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter), which the host
-//!   builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to the layer
-//!   ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Shift+Enter), whose token the
-//!   shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A text field's focus
-//!   ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
+//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter in the editor),
+//!   which the host builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to
+//!   the layer ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Enter, in the editor
+//!   Ctrl+Shift+Enter), whose token the shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A
+//!   text field's focus ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
 //!
 //! - ADR-D02 B5 (a draft): [`Turns::twist_letter`] commits any item of the pinned menu at any cap as
 //!   `jumble.twist.menu` through the shell's route, with the arguments a twist key gives, so that a session fixture's
@@ -67,7 +67,8 @@ use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
     Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
-use c600_command::receipt::Revision;
+use c600_command::keys::{Pressed, Resolution};
+use c600_command::receipt::{code, Revision};
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
 use c600_display::plan::TransformInput;
@@ -834,27 +835,60 @@ impl Turns {
 
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
-        self.key_down_as(chord, repeat, None)
+        self.key_down_as(chord, repeat, None, Pressed::default())
     }
 
-    /// [`Turns::key_down`] of the posted key `ticket`.
-    pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
+    /// [`Turns::key_down`] of a key that the window handed over with `pressed`, posted as `ticket` or not. The classes
+    /// that act in the key's place are the key map's (`KeyMap::resolve_at`): the router routes the global map, a key
+    /// that the editor's own class binds goes to the shell, and a key that a panel's list binds stays with the window,
+    /// which holds the list. The press finds the presented preview only when it is the one that it saw.
+    pub(crate) fn key_down_as(
+        &mut self,
+        text: &str,
+        repeat: bool,
+        ticket: Option<u64>,
+        pressed: Pressed,
+    ) -> Result<Press, String> {
         self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
-        let (row, args, answer) =
-            match self.router.key(&mut self.shell, layer, KeyEvent::Down { chord, repeat, text: None }) {
-                Routed::Dispatched(dispatch) => {
-                    (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt))
+        let place = pressed.place;
+        let bound = match self.shell.keymap().resolve_at(place, &[chord], self.shell.destination, layer.table()) {
+            (RoutingClass::List, Resolution::Bound(_)) => return Ok(Press::None),
+            (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.command.clone()),
+            _ => None,
+        };
+        // The router holds a key of the editor's own class as the field's, so that no repeat reaches the global map.
+        let held = repeat || self.router.held().contains(&chord.key);
+        let event = KeyEvent::Down { chord, repeat, text: bound.as_ref().map(|_| ' ') };
+        let router = &mut self.router;
+        let sent = self.shell.seeing(pressed.preview, |shell| match router.key(shell, layer, event) {
+            Routed::Dispatched(dispatch) => {
+                Some((dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)))
+            }
+            Routed::Refused { row, error } if error.code == code::NO_FRESH_PREVIEW => {
+                Some((row, Value::Null, Err(shell.no_preview())))
+            }
+            Routed::Refused { row, error } => Some((row, Value::Null, Err(error))),
+            Routed::Text => {
+                let row = bound?;
+                match shell.resolve_press(layer, text, held, place) {
+                    Ok(press) => {
+                        let (row, args) = press?;
+                        let answer = shell.invoke(layer, &row, args.clone());
+                        Some((row, args, answer))
+                    }
+                    Err(error) => Some((row, Value::Null, Err(error))),
                 }
-                Routed::Refused { row, error } => (row, Value::Null, Err(error)),
-                _ => {
-                    let moved = self.reconcile(None);
-                    self.sync_mode()?;
-                    return Ok(if moved { Press::Other } else { Press::None });
-                }
-            };
+            }
+            _ => None,
+        });
+        let Some((row, args, answer)) = sent else {
+            let moved = self.reconcile(None);
+            self.sync_mode()?;
+            return Ok(if moved { Press::Other } else { Press::None });
+        };
         let twist = row == self.puzzle.twist_row();
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
         let input = Some(KeyInput { chord: text.to_owned(), repeat, ticket });
@@ -1468,8 +1502,8 @@ impl Turns {
         receipt
     }
 
-    /// Sets the editor's draft, the word reference `operation.preview`'s key (Ctrl+Enter) reads (`{"recipe": [...]}`),
-    /// or clears it.
+    /// Sets the editor's draft, the word reference `operation.preview`'s key in the editor (Ctrl+Enter) reads
+    /// (`{"recipe": [...]}`), or clears it.
     pub fn set_draft(&mut self, draft: Option<Value>) {
         self.shell.draft = draft;
     }

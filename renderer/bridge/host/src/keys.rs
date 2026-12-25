@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
+use c600_command::keys::Pressed;
 use c600_command::PresentedFrame as LayerFrame;
 use c600_display::plan::TransformInput;
 
@@ -20,11 +21,13 @@ use crate::turns::{Press, Turns};
 
 /// One posted input, in press order.
 pub(crate) enum Input {
-    /// A key-down; `arm` is the `(cap, item)` whose certified row the shell sweeps, read just before the key.
+    /// A key-down; `arm` is the `(cap, item)` whose certified row the shell sweeps, read just before the key, and
+    /// `pressed` what the window had when the key went down (P4-02).
     Down {
         chord: String,
         repeat: bool,
         arm: Option<(u32, u64)>,
+        pressed: Pressed,
     },
     Up(String),
     FocusLost,
@@ -162,9 +165,9 @@ impl Keys {
 /// Routes one posted input as the synchronous calls do.
 pub(crate) fn route(turns: &mut Turns, posted: Posted) -> Done {
     match posted.input {
-        Input::Down { chord, repeat, arm } => {
+        Input::Down { chord, repeat, arm, pressed } => {
             let row = arm.map(|(cap, item)| turns.twist_transform(cap, item));
-            let press = turns.key_down_as(&chord, repeat, Some(posted.ticket));
+            let press = turns.key_down_as(&chord, repeat, Some(posted.ticket), pressed);
             // A services package that cannot run at all is answered by the landing's own run (`ShellHost::sync_preview`).
             let _ = turns.run_jobs();
             Done { ticket: posted.ticket, down: true, press, steps: turns.take_steps(), row }

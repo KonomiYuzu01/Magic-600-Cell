@@ -31,7 +31,7 @@ const WORD: [i32; 3] = [1, -2, 3];
 const ROW: &str = "tool.flow.shown";
 const KEY: &str = "Ctrl+Shift+KeyR";
 const PREVIEW_KEY: &str = "Ctrl+Enter";
-const COMMIT_KEY: &str = "Ctrl+Shift+Enter";
+const COMMIT_KEY: &str = "Ctrl+Enter";
 const UNDO_KEY: &str = "Ctrl+KeyZ";
 
 fn checkout() -> PathBuf {
@@ -472,7 +472,7 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     // Run by its key, in the runtime's own process: the same word. While the editor's text field has the focus, a
     // twist key types and reaches no row.
     assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
-    host.focus(M6H_FOCUS_TEXT);
+    host.focus(M6H_FOCUS_EDITOR);
     let typed = host.press("KeyJ");
     assert_eq!(typed.press, M6H_PRESS_NONE);
     assert!(host.take_job().is_none());
@@ -485,10 +485,12 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     assert_eq!(word(&ran), WORD);
     assert_eq!(status(&host.finish(job, &ran)), "completed");
 
-    // Preview: the solver sets the returned word as the draft and previews it by operation.preview's key; the frames
-    // that show the preview are confirmed and reported to the layer.
+    // Preview: the solver sets the returned word as the draft and previews it by operation.preview's key in the editor;
+    // the frames that show the preview are confirmed and reported to the layer. The commit key is the one outside it.
     host.set_draft(&word(&ran));
+    host.focus(M6H_FOCUS_EDITOR);
     let previewed = host.press(PREVIEW_KEY);
+    host.focus(M6H_FOCUS_PUZZLE);
     assert_eq!(previewed.press, M6H_PRESS_NONE, "a preview changes no state");
     assert_eq!(previewed.engine_revision, before.engine_revision);
     let unseen = host.press(COMMIT_KEY);

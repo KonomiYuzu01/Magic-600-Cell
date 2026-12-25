@@ -90,6 +90,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use c600_command::keys::{OnScreen, Place, Pressed};
 use c600_command::{
     word_draft, Error as LayerError, FrameChain, FrameStamp as LayerStamp, PresentedFrame as LayerFrame, ShownPreview,
 };
@@ -190,8 +191,14 @@ pub const M6H_PUZZLE_JUMBLE_ON: u32 = 1;
 
 /// [`m6h_set_focus`]'s `focus`: the puzzle views and the workspace, where no field takes keys.
 pub const M6H_FOCUS_PUZZLE: u32 = 0;
-/// [`m6h_set_focus`]'s `focus`: a text field, such as the editor's, which keeps the keys it takes.
+/// [`m6h_set_focus`]'s `focus`: a text field other than the editor's, which keeps the keys it takes.
 pub const M6H_FOCUS_TEXT: u32 = 1;
+/// [`m6h_set_focus`]'s `focus`: the code editor, a text field with its own preview and commit keys (ADR-D03.32).
+pub const M6H_FOCUS_EDITOR: u32 = 2;
+/// [`m6h_set_focus`]'s `focus`: a view of the puzzle.
+pub const M6H_FOCUS_VIEW: u32 = 3;
+/// [`m6h_set_focus`]'s `focus`: a panel, whose list takes the navigation keys.
+pub const M6H_FOCUS_PANEL: u32 = 4;
 
 /// [`M6hViewResult::status`]: the run has not ended yet.
 pub const M6H_VIEW_STATUS_PENDING: u32 = 0;
@@ -203,6 +210,9 @@ pub const M6H_VIEW_STATUS_REFUSED: u32 = 2;
 pub const M6H_VIEW_KIND_RUN: u32 = 0;
 /// [`M6hViewResult::kind`]: a draft of [`m6h_view_draft`].
 pub const M6H_VIEW_KIND_DRAFT: u32 = 1;
+
+/// A session's first [`ShellHost::pressed`]: no place told, and no preview on the screen.
+const NO_PRESS: Pressed = Pressed { place: None, preview: OnScreen::Nothing };
 
 /// The one view of the draft: Global.
 pub const VIEW: ViewId = ViewId(1);
@@ -424,8 +434,11 @@ pub struct ShellHost {
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
-    /// Whether a text field currently holds keyboard focus (`m6h_set_focus(M6H_FOCUS_TEXT)`).
+    /// Whether a text field currently holds keyboard focus (`m6h_set_focus(M6H_FOCUS_TEXT)`, or the editor's value).
     text_focus: bool,
+    /// What a key pressed now is handed over with (P4-02): the place that has the focus, and the preview that the
+    /// newest confirmed frame showed.
+    pressed: Pressed,
     /// The correctness control's record, once [`m6h_close_session`] made it.
     check: String,
     /// The language runtime's process, its program path, and the kernel check proof, once [`m6h_load_runtime`] started
@@ -634,6 +647,7 @@ impl ShellHost {
             overlay,
             keys: keys::Keys::default(),
             text_focus: false,
+            pressed: NO_PRESS,
             check: String::new(),
             runtime: None,
             reference: None,
@@ -879,6 +893,7 @@ impl ShellHost {
         self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
         self.again.clear();
         self.text_focus = false;
+        self.pressed = NO_PRESS;
         self.turns = Some(turns);
         self.receive(opening, revision);
     }
@@ -917,6 +932,7 @@ impl ShellHost {
         }
         self.error = saved_error;
         self.text_focus = false;
+        self.pressed = NO_PRESS;
         self.keys.row = None;
         if let Some(run) = &self.views.run {
             self.host.cancel(CommandId(run.ticket));
@@ -2419,6 +2435,10 @@ pub unsafe extern "C" fn m6h_read_presented(
             // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41); a
             // frame that does not present the pending preview ends its presentation, which is no failure here.
             let reports: Vec<LayerFrame> = frames.iter().map(|frame| shell.layer_frame(frame)).collect();
+            if let Some(newest) = reports.last() {
+                let shown = newest.preview.as_ref().map(|preview| preview.id);
+                shell.pressed.preview = shown.map_or(OnScreen::Nothing, OnScreen::Preview);
+            }
             // Brief SF2: while a key batch holds the session, the reports wait for it, in order.
             if shell.keys.flying() {
                 shell.keys.reports.extend(reports);
@@ -2767,11 +2787,9 @@ pub unsafe extern "C" fn m6h_key_down(
             let chord = utf8(chord, chord_len, "chord")?;
             shell.drain_keys()?;
             let ready = lifecycle::before_key(shell, chord, repeat != 0)?;
-            let press = shell
-                .turns
-                .as_mut()
-                .ok_or_else(|| (M6H_E_SESSION, "no session is open".into()))?
-                .key_down(chord, repeat != 0);
+            let pressed = shell.pressed;
+            let turns = shell.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".into()))?;
+            let press = turns.key_down_as(chord, repeat != 0, None, pressed);
             shell.reconcile();
             let press = if lifecycle::after_key(shell, ready)? { press.map(|_| Press::Other) } else { press };
             let press = press_code(press.map_err(|e| (M6H_E_INVALID_ARGUMENT, e))?);
@@ -2828,10 +2846,12 @@ pub unsafe extern "C" fn m6h_focus_lost(handle: *mut ShellHost) -> i32 {
 }
 
 /// Tells the session's input router what has the keyboard focus inside the window (LP4-3): [`M6H_FOCUS_TEXT`] while a
-/// text field, such as the editor's, has it, so that the field keeps the keys it takes (its typing, its editing and
-/// office chords and a key bound to a commit row, DT-M1 C4) and the global map gets the rest; [`M6H_FOCUS_PUZZLE`]
-/// otherwise. Held keys are released. Another value answers [`M6H_E_INVALID_ARGUMENT`], and no open session
-/// [`M6H_E_SESSION`].
+/// text field has it, so that the field keeps the keys it takes (its typing, its editing and office chords and a key
+/// bound to a commit row, DT-M1 C4) and the global map gets the rest; [`M6H_FOCUS_EDITOR`] while the code editor has
+/// it, which has keys of its own besides (ADR-D03.32: Ctrl+Enter previews, Ctrl+Shift+Enter commits);
+/// [`M6H_FOCUS_PANEL`] while a panel has it, whose list keeps the keys of the list class; [`M6H_FOCUS_VIEW`] or
+/// [`M6H_FOCUS_PUZZLE`] otherwise. The place goes with every key pressed after the call. Held keys are released.
+/// Another value answers [`M6H_E_INVALID_ARGUMENT`], and no open session [`M6H_E_SESSION`].
 ///
 /// # Safety
 ///
@@ -2841,13 +2861,18 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let text = match focus {
-                M6H_FOCUS_PUZZLE => false,
-                M6H_FOCUS_TEXT => true,
+            let place = match focus {
+                M6H_FOCUS_PUZZLE => None,
+                M6H_FOCUS_TEXT => Some(Place::Field),
+                M6H_FOCUS_EDITOR => Some(Place::Editor),
+                M6H_FOCUS_VIEW => Some(Place::View),
+                M6H_FOCUS_PANEL => Some(Place::Panel),
                 other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a focus of this interface"))),
             };
+            let text = place.is_some_and(Place::takes_text);
             shell.turns()?.set_focus(text);
             shell.text_focus = text;
+            shell.pressed.place = place;
             Ok(())
         })
     }
@@ -3046,7 +3071,7 @@ pub unsafe extern "C" fn m6h_finish_job(
 }
 
 /// Sets the editor's draft (LP4-3): the word of `count` letters at `letters` as a word reference
-/// (`{"recipe": [{"kind": "word", "moves": [...]}]}`), which `operation.preview`'s key (Ctrl+Enter) previews; `count`
+/// (`{"recipe": [{"kind": "word", "moves": [...]}]}`), which `operation.preview`'s key in the editor (Ctrl+Enter) previews; `count`
 /// 0 clears it. The draft is the solver's to preview: setting it previews nothing.
 ///
 /// # Safety
@@ -3589,7 +3614,7 @@ pub unsafe extern "C" fn m6h_key_post(
                 return Err((M6H_E_SESSION, "no session is open".to_owned()));
             }
             let arm = (arm != 0).then_some((cap, item));
-            let ticket = shell.keys.post(keys::Input::Down { chord, repeat: repeat != 0, arm });
+            let ticket = shell.keys.post(keys::Input::Down { chord, repeat: repeat != 0, arm, pressed: shell.pressed });
             if shell.keys.ready.is_empty() {
                 shell.launch_keys()?;
             }

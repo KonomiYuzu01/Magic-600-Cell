@@ -160,9 +160,11 @@ use crate::worksheet::{
 use crate::workspace::{
     PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
 };
+use library::MACRO_SELECT_ROW;
 
 mod documents;
 pub mod history;
+pub mod library;
 mod lifecycle;
 mod names;
 mod playback;
@@ -1072,6 +1074,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     desk: customisation::Desk,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
+    /// The macro `macro.select` marked (P4-04; [`library`]). It is view state: a reopen keeps none.
+    selected: Option<RecordRead>,
     /// The value store of the epoch (T2 draft; [`crate::values`]): the derived and imported values of the runs' kernel
     /// rows and the handles that name them. It is not durable: a restart replaces it (ONE.70).
     values: ValueStore,
@@ -1165,6 +1169,7 @@ impl<S: Store> CommandLayer<S> {
             docs: documents::Docs::default(),
             desk: customisation::Desk::default(),
             names: names::NamesState::default(),
+            selected: None,
             values,
         }
     }
@@ -2687,6 +2692,9 @@ impl<S: Store> CommandLayer<S> {
         if solving::row(&row.id) {
             self.solving_value(&row.id, args)?;
         }
+        if row.id == MACRO_SELECT_ROW {
+            self.macro_pin(&named["macro"])?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -2895,7 +2903,7 @@ impl<S: Store> CommandLayer<S> {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
                 self.exclusive_free()
             }
-            "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW => Ok(()),
+            "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW | MACRO_SELECT_ROW => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
@@ -3007,6 +3015,7 @@ impl<S: Store> CommandLayer<S> {
             && !solving::row(&row.id)
             && row.id != GRIP_REBIND_ROW
             && row.id != MACRO_SAVE_ROW
+            && row.id != MACRO_SELECT_ROW
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
             && row.id != WORKSHEET_COMPARE_ROW
@@ -3188,6 +3197,7 @@ impl<S: Store> CommandLayer<S> {
             id if solving::row(id) => self.write_solving(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
+            MACRO_SELECT_ROW => self.select_macro(&args["macro"]),
             WORKSHEET_SAVE_ROW => self.save_worksheet(caller, invocation, request),
             WORKSHEET_LOAD_ROW => self.load_worksheet(caller, invocation, request),
             WORKSHEET_COMPARE_ROW => self.admit_compare(caller, invocation),
@@ -3386,7 +3396,8 @@ impl<S: Store> CommandLayer<S> {
     /// block of the record the draft read, when a program produced its word, or the block of the list's producer for a
     /// picked word, as the host's reader resolves it ([`Provenance::pick_origin`]). A record that changed since the draft
     /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
-    /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
+    /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced. A word the solver composed of
+    /// kept words carries the label of its own block, whose classes are its parts' too.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
         let mut sources = Vec::new();
         for read in &resolved?.reads {
@@ -3429,7 +3440,9 @@ impl<S: Store> CommandLayer<S> {
             let parsed = json::parse(block).ok();
             let kind = parsed.as_ref().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
             let picked = parsed.as_ref().and_then(|b| b.get("pick")).is_some_and(|pick| *pick != Value::Null);
-            if kind == Some(Value::String("program".into())) {
+            let parts = parsed.as_ref().and_then(|b| b.get("parts")?.as_array());
+            let composed = !picked && parts.is_some_and(|parts| !parts.is_empty());
+            if kind == Some(Value::String("program".into())) || composed {
                 crate::assistance::label(block, &self.blocks)
             } else if picked {
                 // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that
@@ -5156,6 +5169,10 @@ impl<S: Store> CommandLayer<S> {
     /// record's content digest ([`crate::macros::stored_source`]). Refused, writing nothing, also for: no reader
     /// (`KN5:input.row_not_built`), a record that is missing or holds no word (`KN2:input.named_object_invalid`), a
     /// block the reader refuses (its error) and letters the kernel refuses (its error).
+    ///
+    /// A phase of the draft, `word: {"record": "solving/draft/<phase>"}` (P4-04; draft), is saved as the turns it holds
+    /// now, refused as a preview of it is ([`library`]). An inline word's block is the host's own block of a word the
+    /// solver wrote.
     fn save_macro(
         &mut self,
         caller: &Caller,
@@ -5172,7 +5189,7 @@ impl<S: Store> CommandLayer<S> {
         };
         let word = args.get("word").expect("the names check saw the word");
         let only = |key: &str| word.get(key).filter(|_| word.as_object().is_some_and(|o| o.len() == 1));
-        let mut provenance = MACRO_PROVENANCE.to_owned();
+        let mut provenance = None;
         let mut source = word.clone();
         let (alphabet, identity, letters) = if let Some(recipe) = only("recipe") {
             let recipe = self.kernel.recipe(recipe)?;
@@ -5184,6 +5201,11 @@ impl<S: Store> CommandLayer<S> {
             };
             let codes = menu_codes(letters, twists.menu.items.len())?;
             (Alphabet::Menu, twists.context.identity(Some(&*twists.menu)), codes)
+        } else if let Some(phase) = only("record").and_then(Value::as_str).filter(|name| solving::phase(name)) {
+            let saved = self.phase_macro(phase)?;
+            provenance = Some(saved.provenance);
+            source = saved.source;
+            (Alphabet::Full, self.kernel.identity(), saved.letters)
         } else if let Some(stored) = only("record").and_then(Value::as_str) {
             // BND.32: a macro of a stored word keeps the word's block.
             let Some(reader) = &self.provenance else {
@@ -5198,7 +5220,7 @@ impl<S: Store> CommandLayer<S> {
             };
             reader.check(value.provenance.as_bytes())?;
             self.kernel.word(&letters)?;
-            provenance = value.provenance.clone();
+            provenance = Some(value.provenance.clone());
             source = crate::macros::stored_source(stored, &value.digest());
             (Alphabet::Full, self.kernel.identity(), letters)
         } else {
@@ -5216,6 +5238,7 @@ impl<S: Store> CommandLayer<S> {
             source,
             keys: alphabet.contracts(),
         };
+        let provenance = provenance.unwrap_or_else(|| self.inline_macro_block());
         let value = RecordValue { payload: saved.to_payload(), provenance };
         let adoption = self.plan_record(meta, macro_record(name), value);
         self.transact(adoption)
@@ -6540,9 +6563,9 @@ fn reserved_by_row(name: &str) -> bool {
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of
 /// `grip/` or `macro/`, and a write under `grip.rebind` or `macro.save`, come only from that row, from the shell, to
 /// its own record with a value that reads; a `macro.save` write also carries its stored confirmation. A macro's block
-/// is the row's own, or, for a stored word, the block of the record its source names, which `records` (the replay's,
-/// at this point of the journal) holds at the content digest the source pins, with the macro's letters that record's
-/// word (BND.32). The reason, otherwise.
+/// is an inline word's, or, for a stored word or a phase of the draft, the one that follows from the record its source
+/// names, which the replay holds at this point of the journal at the content digest the source pins, with the macro's
+/// letters that record's word (BND.32; [`library`]). The reason, otherwise.
 fn reserved_write(
     stored: &Transaction,
     name: &str,
@@ -6552,7 +6575,6 @@ fn reserved_write(
     if solving::reserved(name) || solving::row(&stored.row) {
         return layer.replay_solving(stored, name, value);
     }
-    let records = &layer.records;
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;
     if !grip && !saved {
@@ -6567,22 +6589,11 @@ fn reserved_write(
             && SlotMap::from_payload(&value.payload).is_some()
     } else {
         let read = Macro::from_payload(&value.payload);
-        let block = |read: &Macro| match read.stored() {
-            None => value.provenance == MACRO_PROVENANCE,
-            Some((record, digest)) => {
-                let held = records.get(record).and_then(|record| record.value.as_ref());
-                held.is_some_and(|held| {
-                    held.digest() == digest
-                        && held.provenance == value.provenance
-                        && read.alphabet == Alphabet::Full
-                        && held.operation().as_ref() == Some(&read.letters)
-                })
-            }
-        };
         shell
             && stored.row == MACRO_SAVE_ROW
             && stored.confirm
-            && read.is_some_and(|read| macro_record(&read.name) == name && block(&read))
+            && read
+                .is_some_and(|read| macro_record(&read.name) == name && layer.macro_as_saved(&read, &value.provenance))
     };
     match admitted {
         true => Ok(()),
