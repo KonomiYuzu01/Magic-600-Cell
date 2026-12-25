@@ -102,11 +102,10 @@ pub(super) fn own_block(block: &str, parts: &[String]) -> bool {
     own_parts(block).is_some_and(|held| held.iter().eq(&digests(parts)))
 }
 
-/// Whether it lists the blocks `parts` in order, among others.
+/// Whether it lists the blocks `parts`, among others. Their order says nothing here: letters that the solver entered may
+/// name the block of a later part first, and the replay does not know whose letters they were.
 fn own_block_over(block: &str, parts: &[String]) -> bool {
-    let Some(held) = own_parts(block) else { return false };
-    let mut held = held.iter();
-    digests(parts).iter().all(|part| held.any(|held| held == part))
+    own_parts(block).is_some_and(|held| digests(parts).iter().all(|part| held.contains(part)))
 }
 
 fn digests(blocks: &[String]) -> Vec<String> {

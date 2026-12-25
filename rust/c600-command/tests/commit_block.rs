@@ -938,6 +938,42 @@ fn a_draft_over_a_runs_word_names_the_script_as_a_part() {
     }
 }
 
+/// Letters that the solver entered may name the block of a later macro of the same phase first. The replay reads only the
+/// macros' blocks, in their own order, and still takes the macro that was saved of the phase.
+#[test]
+fn a_macro_of_a_phase_replays_whatever_order_its_blocks_have() {
+    let [first, second] =
+        [("first", "go"), ("second", "again")].map(|(module, entry)| tool(&producer(module, entry, Author::Own), &[]));
+    let mut f = fixture(Box::new(Reader::default()));
+    let words = [("flip", [1, 3], &first), ("turn", [5, 7], &second)];
+    let save = |f: &mut F, name: &str, word: Value| {
+        let args = [("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)];
+        let receipt = f.invoke(MACRO_SAVE_ROW, json::object(args));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{name}: {:?}", receipt.status);
+        f.layer.record(&format!("macro/{name}")).unwrap().provenance.clone()
+    };
+    for (name, letters, block) in words {
+        f.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &letters)], block, None);
+        let recipe = json::parse(format!(r#"[{{"kind": "word", "moves": {letters:?}}}]"#).as_bytes()).unwrap();
+        assert_eq!(save(&mut f, name, json::object([("recipe", recipe)])), *block);
+    }
+    let kept = |name: &str| json::object([("record", text(&format!("macro/{name}"))), ("version", Value::Int(1))]);
+    for (row, key, value) in [
+        (solving::EDIT_ROW, "word", json::object([("text", text("word[+5, +7]"))])),
+        (MACRO_ADD_ROW, "macro", kept("flip")),
+        (MACRO_ADD_ROW, "macro", kept("turn")),
+    ] {
+        let receipt = f.invoke(row, json::object([("phase", text("Core")), (key, value)]));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    }
+    let saved = save(&mut f, "core", json::object([("record", text("solving/draft/core"))]));
+    let parts = provenance::field::parts(&provenance::read(saved.as_bytes()).unwrap());
+    assert_eq!(parts, [sha256(second.as_bytes()), sha256(first.as_bytes())]);
+    let f = reopened(f.layer.store(), f.log().to_vec());
+    assert_eq!(f.layer.recovery(), None);
+    assert_eq!(f.layer.record("macro/core").unwrap().provenance, saved);
+}
+
 /// What a run gives counts as handed out only when the layer takes it: a refused word and a run that is void leave the
 /// list as it was. A word that the layer hands out again without a block keeps the one that it has.
 #[test]
