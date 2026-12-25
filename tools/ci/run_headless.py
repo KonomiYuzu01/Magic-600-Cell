@@ -572,37 +572,46 @@ def rust_crate_targets(package: dict) -> dict | None:
 
 def _feature_groups(by_name: dict[str, dict], selected: list[str]) -> list[list[str]] | None:
     """The selected crates in groups that one `cargo test` call must hold together. Cargo gives a crate every feature
-    that a crate of the same call asks it for, and a feature can add tests; so a crate stays with those that ask it for
-    more than its own test run turns on. Every feature that a manifest could pass on counts as asked for. None if a
-    manifest's features cannot be read."""
+    that is asked of it anywhere in the same call, and a feature can add tests. So a crate whose own test run does not
+    turn on a feature that some member asks of it stays with every selected crate that is or reaches that member. What a
+    manifest could ask under any condition counts as asked; what a crate asks of itself counts for its own run only
+    without a condition. None if a manifest cannot be read."""
     group = {name: {name} for name in selected}
     try:
+        reached: dict[str, set[str]] = {}
+        for name in selected:
+            reached[name], pending = {name}, [name]
+            while pending:
+                for dependency in by_name[pending.pop()]["dependencies"]:
+                    if dependency["name"] in by_name and dependency["name"] not in reached[name]:
+                        reached[name].add(dependency["name"])
+                        pending.append(dependency["name"])
         own: dict[str, set[str]] = {}
         for name in selected:
-            table = by_name[name]["features"]
             pending = ["default"] + [feature for dependency in by_name[name]["dependencies"]
-                                     if dependency["name"] == name for feature in dependency["features"]]
+                                     if dependency["name"] == name and dependency["target"] is None
+                                     for feature in dependency["features"]]
             own[name] = set()
             while pending:
                 feature = pending.pop()
                 if feature not in own[name]:
                     own[name].add(feature)
-                    pending.extend(table.get(feature, []))
-        for name in selected:
+                    pending.extend(by_name[name]["features"].get(feature, []))
+        for asking, package in by_name.items():
             called = {dependency["rename"] or dependency["name"]: dependency["name"]
-                      for dependency in by_name[name]["dependencies"]}
-            asked = [(dependency["name"], feature) for dependency in by_name[name]["dependencies"]
+                      for dependency in package["dependencies"]}
+            asked = [(dependency["name"], feature) for dependency in package["dependencies"]
                      for feature in dependency["features"]]
-            for entries in by_name[name]["features"].values():
-                for entry in entries:
-                    crate, slash, feature = entry.partition("/")
-                    if slash:
-                        asked.append((called.get(crate.rstrip("?"), ""), feature))
+            asked += [(called.get(entry.partition("/")[0].rstrip("?"), ""), entry.partition("/")[2])
+                      for entries in package["features"].values() for entry in entries if "/" in entry]
             for crate, feature in asked:
-                if crate in own and feature not in own[crate] and group[crate] is not group[name]:
-                    group[name] |= group[crate]
-                    for member in group[crate]:
-                        group[member] = group[name]
+                if crate == asking or crate not in own or feature in own[crate]:
+                    continue
+                for name in selected:
+                    if asking in reached[name] and group[name] is not group[crate]:
+                        group[crate] |= group[name]
+                        for member in group[name]:
+                            group[member] = group[crate]
     except (KeyError, TypeError, AttributeError):
         return None
     return [sorted(members) for name, members in group.items() if name == min(members)]

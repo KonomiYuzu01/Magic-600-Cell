@@ -856,6 +856,9 @@ class LinuxRustShardTests(unittest.TestCase):
             "through a feature": (f'[dependencies]\n{path} }}\n[features]\nall = ["asked/more"]\n', asked, True),
             "through a renamed crate": ('[dependencies]\nother = { path = "../asked", package = "asked", optional = true '
                                         '}\n[features]\nall = ["other?/more"]\n', asked, True),
+            "a feature of its own tests on one system": (
+                f'[dependencies]\n{path}, features = ["more"] }}\n', asked + "[target.'cfg(windows)'.dev-dependencies]\n"
+                'asked = { path = ".", features = ["more"] }\n', True),
             "a feature of its own tests": (f'[dependencies]\n{path}, features = ["more"] }}\n',
                                            asked + '[dev-dependencies]\nasked = { path = ".", features = ["more"] }\n',
                                            False),
@@ -877,6 +880,28 @@ class LinuxRustShardTests(unittest.TestCase):
                 self.assertEqual(["-p", "asked", "-p", "asking"] in commands, joined, commands)
                 # Alone, the crate has the features of its own run, as before.
                 self.assert_exact_partition(rh.rust_shards(["asked"], root=root, timings=timings), ["asked"], root=root)
+
+    def test_a_feature_asked_for_by_a_crate_in_between_keeps_its_ends_together(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["asked", "between", "outer", "third"]\n',
+                "asked/Cargo.toml": '[package]\nname = "asked"\n[features]\nmore = []\n', "asked/src/lib.rs": "",
+                "between/Cargo.toml": '[package]\nname = "between"\n[dependencies]\nasked = { path = "../asked" }\n'
+                                      '[features]\nall = ["asked/more"]\n', "between/src/lib.rs": "",
+                "outer/Cargo.toml": '[package]\nname = "outer"\n[dependencies]\nbetween = { path = "../between", '
+                                    'features = ["all"] }\n', "outer/src/lib.rs": "",
+                "third/Cargo.toml": '[package]\nname = "third"\n', "third/src/lib.rs": "",
+            })
+            timings = {"crates": {name: 900.0 for name in ("asked", "between", "outer", "third")}}
+            for selected in (["asked", "outer", "third"], ["asked", "between", "outer", "third"]):
+                with self.subTest(selected=selected):
+                    parts = rh.rust_shards(selected, root=root, timings=timings)
+                    self.assert_exact_partition(parts, selected, root=root)
+                    commands = [command for part in parts for command in part["commands"]]
+                    together = [arg for name in selected if name != "third" for arg in ("-p", name)]
+                    self.assertIn(together, commands)
+                    self.assertFalse([command for command in commands if "third" in command and "asked" in command])
 
     def test_features_that_cannot_be_read_keep_the_selection_in_one_call(self):
         members = {name: dict(package) for name, package in rh.rust_workspace().items()}

@@ -28,15 +28,22 @@ def listed(args: list[str]) -> list[str]:
 
 
 class CutProgramTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        members = rh.rust_workspace()
+        assert members, "Cargo cannot list the workspace, so there is no plan to check"
+        cls.shards = rh.rust_shards(None, members=members)
+
     def test_the_longest_shard_of_the_recorded_times_fits_into_fifteen_minutes(self):
         timings = rh.load_linux_rust_timings()
         self.assertTrue(timings.get("crates"), "the recorded times are missing or not usable")
-        longest = max(shard["seconds"] for shard in rh.rust_shards(None))
+        self.assertGreater(len(self.shards), 1)
+        longest = max(shard["seconds"] for shard in self.shards)
         self.assertLessEqual(longest + timings.get("compile_seconds", 180) + 60, 900)
 
     def test_the_halves_of_a_cut_program_hold_every_test_once(self):
         cuts: dict[tuple[str, ...], list[list[str]]] = {}
-        for shard in rh.rust_shards(None):
+        for shard in self.shards:
             for command in shard["commands"]:
                 if "--" in command:
                     cuts.setdefault(tuple(command[:command.index("--")]), []).append(command)
