@@ -1,10 +1,11 @@
 //! P4-07. The public history read is rebuilt from admitted transactions, even with no receipt feed.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use c600_command::{
-    code, draft_args, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay, Provenance,
-    Receipt, RecordValue, Secret, Shell, Status, Table, RECORD_ROW,
+    code, draft_args, solving, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Origin, Overlay,
+    Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, ONE_KEY_ROW, PARTIAL_UNDO_ROW, RECORD_ROW,
 };
 use c600_kernel::json::{self, object, Value};
 use c600_kernel::Kernel;
@@ -93,7 +94,11 @@ impl Fixture {
     }
 
     fn commit(&mut self, moves: &[i64]) {
-        let Status::Running(id) = self.ok("operation.preview", draft_args(&word(moves))).status else { panic!() };
+        self.commit_draft(draft_args(&word(moves)));
+    }
+
+    fn commit_draft(&mut self, args: Value) {
+        let Status::Running(id) = self.ok("operation.preview", args).status else { panic!() };
         assert_eq!(self.layer.run_jobs(), 1);
         self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
         assert!(matches!(
@@ -175,7 +180,7 @@ fn with(mut value: Value, key: &str, field: Value) -> Value {
 }
 
 impl Fixture {
-    fn resolve(&self, page: &Value, order: i64, action: &str) -> Value {
+    fn resolve(&mut self, page: &Value, order: i64, action: &str) -> Value {
         self.layer.history_action(&select(page, order, action)).unwrap()
     }
 
@@ -282,11 +287,15 @@ fn missing_provenance_and_record_cuts() {
         assert_eq!(get(e, "ended_by"), &Value::Int(by));
         assert_eq!(get(e, "actions.redo.unavailable"), &text(code::UNDO_SUPERSEDED));
     }
-    for e in entries(&moves).iter().chain(entries(&layout)) {
-        for key in ["origin", "time", "aids"] {
-            assert_eq!(get(e, key), &text("not recorded"));
-        }
+    // A session from before the notes says of each entry that its time and origin are not known.
+    let mut store = f.layer.store().clone();
+    store.notes.clear();
+    let old = CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+    for e in entries(&page(&old, "moves")).iter().chain(entries(&page(&old, "layout"))) {
+        assert_eq!((get(e, "utc"), get(e, "origin")), (&Value::Null, &Value::Null));
+        assert_eq!(get(e, "aids"), &text("not recorded"));
     }
+    assert_eq!(get(&page(&old, "moves"), "unrecorded"), &Value::Null);
     assert!(!moves.canonical().contains("macro at 12:00"));
     assert_eq!(get(entry(&moves, 5), "class"), &text("word"));
     assert_eq!(get(entry(&moves, 4), "class"), &text("record"));
@@ -374,7 +383,7 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
     f.layer.serve_row(timer, overlay()).unwrap();
     f.complete(timer, Some("shared"));
     f.complete(timer, None);
-    let check = |f: &Fixture| {
+    let check = |f: &mut Fixture| {
         let moves = page(&f.layer, "moves");
         assert_eq!(get(entry(&moves, 1), "ended_by"), &Value::Int(4));
         let layout = page(&f.layer, "layout");
@@ -388,9 +397,9 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
             }
         }
     };
-    check(&f);
+    check(&mut f);
     f.reopen();
-    check(&f);
+    check(&mut f);
 }
 
 #[test]
@@ -399,7 +408,7 @@ fn agh03_explore_and_recovery_invalidate_pages_and_actions() {
     let mut f = Fixture::new();
     f.commit(&[1]);
     f.commit(&[2]);
-    let check = |f: &Fixture, p: &Value| {
+    let check = |f: &mut Fixture, p: &Value| {
         let next = request("moves", 1, get(p, "next").clone(), get(p, "reading").clone());
         assert_eq!(f.layer.history_page(&next).err().map(|e| e.code), Some(code::REVISION_CHANGED));
         let action = select(p, 2, "undo");
@@ -410,13 +419,13 @@ fn agh03_explore_and_recovery_invalidate_pages_and_actions() {
     let first = request("moves", 1, Value::Null, Value::Null);
     let old = f.layer.history_page(&first).unwrap();
     f.ok(EXPLORE_ROW, object([("on", Value::Bool(true))]));
-    check(&f, &old);
+    check(&mut f, &old);
     f.ok(EXPLORE_ROW, object([("on", Value::Bool(false))]));
     let old = f.layer.history_page(&first).unwrap();
     f.layer.store_mut().inject.push_back(Fate::Unknown);
     let args = object([("record", text("note")), ("payload", text("x")), ("provenance", text("ok"))]);
     assert_eq!(f.invoke(RECORD_ROW, args).status, Status::UnknownOutcome);
-    check(&f, &old);
+    check(&mut f, &old);
 }
 
 #[test]
@@ -716,7 +725,8 @@ fn partial_undo_names_the_original_word_and_rechecks_protection() {
     assert_eq!(p, page(&f.layer, "moves"));
     f.protect(&[]);
     let p = page(&f.layer, "moves");
-    assert!(matches!(f.send(&f.resolve(&p, 1, "partial"), false).status, Status::Committed(_)));
+    let action = f.resolve(&p, 1, "partial");
+    assert!(matches!(f.send(&action, false).status, Status::Committed(_)));
     assert_eq!(f.layer.head_entry(), Some((1, 1)));
 }
 
@@ -773,12 +783,17 @@ fn identity_preserves_both_redo_stacks_and_a_turn_has_a_real_witness() {
     f.ok("twist.apply", args(1));
     let p = page(&f.layer, "moves");
     assert_eq!(get(entry(&p, 5), "class"), &text("turn"));
+    assert_eq!(get(entry(&p, 5), "origin"), &Origin::Turn.to_json());
     assert_eq!(get(entry(&p, 5), "witness.event"), &text("e5"));
     assert_eq!(get(entry(&p, 1), "ended_by"), &Value::Int(5));
     assert_eq!(get(&page(&f.layer, "layout"), "head.redo.args.hint.target"), &Value::Int(2));
+    // The turn is the solver's own, so its word stays the solver's when it is proposed again.
+    let again = f.resolve(&p, 5, "preview");
+    f.commit_draft(get(&again, "args").clone());
+    assert_eq!(get(entry(&page(&f.layer, "moves"), 6), "origin"), &Origin::Turn.to_json());
     f.ok("jumble.on", object([("revision", f.layer.revision().to_json())]));
     let p = page(&f.layer, "moves");
-    assert_eq!(get(entry(&p, 6), "class"), &text("jumble_on"));
+    assert_eq!(get(entry(&p, 7), "class"), &text("jumble_on"));
     assert_eq!(get(&p, "head.inside"), &Value::Null);
     assert_eq!(get(&f.resolve(&p, 5, "preview"), "unavailable"), &text(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
     let menu = Menu::from_record(&context, get(&json::parse(&fixture).unwrap(), "menu")).unwrap();
@@ -822,7 +837,7 @@ fn an_opening_and_reset_replay_and_recovery_exposes_only_the_valid_prefix() {
     assert_eq!(get(entry(&p, 3), "witness.event"), &text("e3"));
     let mut store = f.layer.store().clone();
     store.log[2].post.clear();
-    let opened = CommandLayer::open(kernel(), Table::h08(), secret(), store).unwrap();
+    let mut opened = CommandLayer::open(kernel(), Table::h08(), secret(), store).unwrap();
     assert!(opened.recovery().is_some());
     let p = page(&opened, "moves");
     assert_eq!(entries(&p).len(), 2);
@@ -891,4 +906,415 @@ fn two_thousand_entries() {
         p = next;
     }
     assert_eq!(count, 2000);
+}
+
+// ----- the time and the origin of an entry -----
+
+const NOON: &str = "2026-12-25T11:03:04Z";
+
+fn noon() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_798_196_584)
+}
+
+fn record_draft(name: &str) -> Value {
+    object([("draft", object([("record", text(name))]))])
+}
+
+impl Fixture {
+    /// The solver's own word under `name`, as `workspace.set` keeps it.
+    fn keep(&mut self, name: &str, letters: &[i64]) {
+        let payload = Value::Array(letters.iter().copied().map(Value::Int).collect());
+        self.ok(RECORD_ROW, object([("record", text(name)), ("payload", payload), ("provenance", text("block"))]));
+    }
+
+    fn phase(&mut self, phase: &str, word: (&str, &str)) {
+        let args = object([("phase", text(phase)), ("word", object([(word.0, text(word.1))]))]);
+        self.ok(solving::EDIT_ROW, args);
+    }
+
+    #[track_caller]
+    fn origin(&self, history: &str, order: i64, origin: Option<Origin>) {
+        let page = page(&self.layer, history);
+        let e = entry(&page, order);
+        assert_eq!(get(e, "origin"), &origin.map_or(Value::Null, |o| o.to_json()), "entry {order}");
+        assert_eq!(get(e, "utc"), &text(NOON), "entry {order}");
+    }
+}
+
+#[test]
+fn every_entry_names_its_time_and_its_origin() {
+    let mut f = Fixture::new();
+    f.layer.set_wall_clock(noon);
+    f.commit(&[1, 2, 3]); // 1
+    f.keep("words/mine", &[8]); // 2, no macro: the layer does not guess whose word it is
+    f.commit_draft(record_draft("words/mine")); // 3
+    f.ok(ONE_KEY_ROW, record_draft("words/mine")); // 4
+    f.commit(&[4, 5, 6]); // 5
+    f.ok(PARTIAL_UNDO_ROW, object([("entry", Value::Int(5)), ("move", Value::Int(2))])); // 6
+    f.ok(PARTIAL_UNDO_ROW, object([("entry", Value::Int(5)), ("move", Value::Int(1))])); // 7
+    f.layout("theme"); // 8
+    f.step("session.undo"); // 9
+    f.step("layout.undo"); // 10
+    f.protect(&[]); // 11
+    let check = |f: &Fixture| {
+        for (order, origin) in [
+            (1, Some(Origin::Typed)),
+            (2, Some(Origin::Workspace)),
+            (3, None),
+            (4, None),
+            (5, Some(Origin::Typed)),
+            (6, Some(Origin::Typed.part(2, 3))),
+            (7, Some(Origin::Typed.part(1, 3))),
+            (11, Some(Origin::Workspace)),
+        ] {
+            f.origin("moves", order, origin);
+        }
+        f.origin("layout", 8, Some(Origin::Workspace));
+        assert_eq!(get(&page(&f.layer, "moves"), "unrecorded"), &Value::Null);
+        // A step back or forward is no entry. Its note says where the word it moved over came from.
+        let notes = &f.layer.store().notes;
+        assert_eq!(notes.len(), 11, "one note for each durable action");
+        assert_eq!(notes[&9].origin, Some(Origin::Typed.part(1, 3)));
+        assert_eq!(notes[&10].origin, Some(Origin::Workspace));
+    };
+    check(&f);
+    let live = [page(&f.layer, "moves"), page(&f.layer, "layout")];
+    f.reopen();
+    check(&f);
+    assert_eq!(
+        live.each_ref().map(entries),
+        [page(&f.layer, "moves"), page(&f.layer, "layout")].each_ref().map(entries)
+    );
+}
+
+#[test]
+fn an_operation_draft_is_typed_unless_it_holds_a_word_of_another_record() {
+    let mut f = Fixture::new();
+    f.layer.set_wall_clock(noon);
+    f.phase("Prepare", ("text", "word[+1, -2]")); // 1
+    f.commit_draft(object([("draft", solving::draft_ref())])); // 2
+    f.keep("words/mine", &[8]); // 3
+    f.phase("Core", ("record", "words/mine")); // 4
+    f.commit_draft(object([("draft", solving::draft_ref())])); // 5
+    f.origin("moves", 2, Some(Origin::Typed));
+    f.origin("moves", 5, None);
+}
+
+/// Nobody is known to have entered a word that the layer proposed again, however its steps are written. A word whose
+/// own entry says that the solver made it stays the solver's, and so does a word that no action handed out.
+#[test]
+fn a_word_that_was_proposed_again_is_not_typed() {
+    let mut f = Fixture::new();
+    f.layer.set_wall_clock(noon);
+    let again = |f: &mut Fixture, order: i64| {
+        let page = page(&f.layer, "moves");
+        let action = f.resolve(&page, order, "preview");
+        f.commit_draft(get(&action, "args").clone());
+    };
+    f.keep("words/mine", &[8, 9]); // 1
+    f.commit_draft(record_draft("words/mine")); // 2
+    f.commit(&[1, 2, 3]); // 3
+    again(&mut f, 2); // 4
+    again(&mut f, 4); // 5
+    again(&mut f, 3); // 6
+    f.commit(&[1, 2, 3]); // 7
+    f.ok(PARTIAL_UNDO_ROW, object([("entry", Value::Int(7)), ("move", Value::Int(1))])); // 8
+    let page = page(&f.layer, "moves");
+    assert_eq!(get(&f.resolve(&page, 8, "copy"), "recipe"), &word(&[-3, -2]));
+    let steps = [word(&[-3]), word(&[-2])].iter().flat_map(|w| w.as_array().unwrap().to_vec()).collect();
+    f.commit_draft(draft_args(&Value::Array(steps))); // 9
+    f.phase("Core", ("text", "word[-3, -2]")); // 10
+    f.commit_draft(object([("draft", solving::draft_ref())])); // 11
+    f.commit(&[-3]); // 12
+    for (order, origin) in [
+        (2, None),
+        (3, Some(Origin::Typed)),
+        (4, None),
+        (5, None),
+        (6, Some(Origin::Typed)),
+        (7, Some(Origin::Typed)),
+        (8, Some(Origin::Typed.part(1, 3))),
+        (9, None),
+        (11, None),
+        (12, Some(Origin::Turn)),
+    ] {
+        f.origin("moves", order, origin);
+    }
+    // What was handed out is remembered for one opening.
+    f.reopen();
+    f.layer.set_wall_clock(noon);
+    f.commit(&[8, 9]); // 13
+    f.origin("moves", 13, Some(Origin::Typed));
+}
+
+#[test]
+fn a_note_that_was_not_written_changes_no_answer_and_is_told_once() {
+    let mut f = Fixture::new();
+    f.commit(&[1]);
+    let mut store = f.layer.store().clone();
+    store.refuse_notes = true;
+    f.layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+    f.serve();
+    f.commit(&[2]);
+    f.commit(&[3]);
+    let p = page(&f.layer, "moves");
+    let told = object([("entries", Value::Int(2)), ("notice", text("Time not recorded."))]);
+    assert_eq!(get(&p, "unrecorded"), &told);
+    for (order, known) in [(1, true), (2, false), (3, false)] {
+        assert_eq!(get(entry(&p, order), "utc") != &Value::Null, known);
+        assert_eq!(get(entry(&p, order), "origin") != &Value::Null, known);
+    }
+    // The partial undo of a word whose origin is not known does not know it either.
+    f.ok(PARTIAL_UNDO_ROW, object([("entry", Value::Int(3)), ("move", Value::Int(0))]));
+    assert_eq!(get(entry(&page(&f.layer, "moves"), 4), "origin"), &Value::Null);
+    // A clock before 1970 gives no time.
+    f.layer.set_wall_clock(|| UNIX_EPOCH - Duration::from_secs(1));
+    f.commit(&[4]);
+    assert_eq!(get(&page(&f.layer, "moves"), "unrecorded.entries"), &Value::Int(4));
+}
+
+#[test]
+fn an_action_whose_fate_was_unknown_keeps_the_time_of_its_press() {
+    use c600_command::Fate;
+    for lands in [true, false] {
+        let mut f = Fixture::new();
+        let mut store = f.layer.store().clone();
+        store.inject.push_back(Fate::Unknown);
+        store.unknown_writes = lands;
+        f.layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+        f.layer.set_wall_clock(noon);
+        let args = object([("orbits", Value::Array(vec![Value::Int(1)]))]);
+        assert_eq!(f.invoke("protection.orbit.set", args).status, Status::UnknownOutcome);
+        assert!(f.layer.store().notes.is_empty(), "nothing is noted before the action is durable");
+        f.layer.set_wall_clock(|| noon() + Duration::from_secs(3_600));
+        f.layer.restart(secret());
+        assert_eq!(f.layer.store().notes.len(), usize::from(lands));
+        if lands {
+            f.origin("moves", 1, Some(Origin::Workspace));
+        }
+    }
+}
+// ----- the state of an earlier entry -----
+
+impl Fixture {
+    fn at(&self, entry: u64) -> Value {
+        let revision = self.layer.revision();
+        object([
+            ("session", text(&revision.session)),
+            ("epoch", Value::Int(revision.epoch as i64)),
+            ("entry", Value::Int(entry as i64)),
+        ])
+    }
+
+    /// Reads the state after each entry, in an order that goes back and forth, and checks that nothing moved.
+    #[track_caller]
+    fn read_states(&mut self, states: &[(u64, c600_kernel::Snapshot)]) {
+        let still = |f: &Fixture| {
+            let store = f.layer.store();
+            let moves = page(&f.layer, "moves");
+            (f.layer.position(), moves, f.layer.snapshot().digest().to_owned(), store.log.len(), store.epochs.clone())
+        };
+        let before = still(self);
+        for (entry, state) in states.iter().rev().chain(states).chain(states.iter().step_by(3)) {
+            let read = self.layer.history_state(&self.at(*entry)).unwrap();
+            assert_eq!(read.digest(), state.digest(), "entry {entry}");
+            assert!(read.labels() == state.labels(), "entry {entry}");
+        }
+        assert!(before == still(self), "a read moves nothing");
+    }
+}
+
+#[test]
+fn an_earlier_state_is_read_and_nothing_moves() {
+    let mut f = Fixture::new();
+    let mut states = vec![(0, f.layer.snapshot().clone())];
+    let mut seen = |f: &Fixture| {
+        let order = f.layer.position().order;
+        assert_eq!(states.last().unwrap().0 + 1, order);
+        states.push((order, f.layer.snapshot().clone()));
+    };
+    f.commit(&[1, 2, 3]);
+    seen(&f);
+    f.write("note"); // An entry that moves no piece has the state that it left.
+    seen(&f);
+    f.layout("theme");
+    seen(&f);
+    f.commit(&[7, -11, 40, 1_200]);
+    seen(&f);
+    f.ok(PARTIAL_UNDO_ROW, object([("entry", Value::Int(4)), ("move", Value::Int(1))]));
+    seen(&f);
+    f.commit(&[9]);
+    seen(&f);
+    // Two steps back, then another way: entries 5 and 6 are on a branch that was replaced.
+    for order in [7, 8] {
+        f.step("session.undo");
+        let error = f.layer.history_state(&f.at(order)).unwrap_err();
+        assert_eq!(error.code, code::REVISION_GONE, "a step back is no entry");
+    }
+    f.commit(&[21, 22]);
+    let states = [&states[..], &[(9, f.layer.snapshot().clone())]].concat();
+    f.read_states(&states);
+    f.reopen();
+    f.read_states(&states);
+    let log = f.layer.store().log.clone();
+    assert_eq!(states[4].1.digest(), log[3].post, "the digest is the one that the journal recorded");
+}
+
+#[test]
+fn a_read_is_bound_to_its_session_epoch_and_entry() {
+    let mut f = Fixture::new();
+    f.commit(&[1]);
+    let old = f.at(1);
+    let refused = |f: &mut Fixture, request: &Value| f.layer.history_state(request).unwrap_err().code;
+    assert!(f.layer.history_state(&old).is_ok());
+    assert_eq!(refused(&mut f, &with(old.clone(), "session", text("s2"))), code::UNKNOWN_SESSION);
+    let next = f.at(2);
+    assert_eq!(refused(&mut f, &next), code::REVISION_GONE);
+    for bad in [
+        with(old.clone(), "history", text("moves")),
+        with(old.clone(), "entry", Value::Int(-1)),
+        with(old.clone(), "entry", Value::Null),
+        with(old.clone(), "session", Value::Int(1)),
+        object([("entry", Value::Int(1))]),
+        Value::Null,
+    ] {
+        assert_eq!(refused(&mut f, &bad), code::ARGUMENT_FORM, "{bad:?}");
+    }
+    f.reopen();
+    assert_eq!(refused(&mut f, &old), code::EPOCH_CHANGED);
+    assert!(f.layer.history_state(&f.at(1)).is_ok());
+}
+
+/// No retained word leads over a time with Jumble on, so a read behind it starts from a state that is stored. An entry
+/// whose pieces stand off the lattice has no such state, and says so.
+#[test]
+fn a_state_behind_a_jumble_crossing_is_read_from_the_nearest_stored_one() {
+    use c600_jumble::{twist::Menu, Context};
+    use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+    let context = Arc::new(Context::load(&repository().join("assets")).unwrap());
+    let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let fixture = json::parse(&fixture).unwrap();
+    let menu = || Menu::from_record(&context, get(&fixture, "menu")).unwrap();
+    let items = menu().for_cap(&context, 0).unwrap();
+    let pin = MenuPin { set: menu().identity, order: menu().order };
+    let back = |index: usize| {
+        let inverse = c600_jumble::q5::transpose(&items[index].matrix);
+        items.iter().position(|item| *item.matrix == inverse).unwrap()
+    };
+    let twist = |f: &Fixture, index: usize| {
+        let binding = Binding {
+            request: menu_request(&pin.set, &pin.order, index as u64),
+            cap: 0,
+            operation: Operation::MenuDirect,
+            menu: Some(pin.clone()),
+        };
+        let Value::Object(mut fields) = binding.to_json() else { panic!() };
+        let cap = fields.remove("cap").unwrap();
+        object([("cap", cap), ("letter", Value::Object(fields)), ("revision", f.layer.revision().to_json())])
+    };
+    let mut f = Fixture::new();
+    f.layer.pin_menu(context.clone(), menu()).unwrap();
+    let revision = |f: &Fixture| object([("revision", f.layer.revision().to_json())]);
+    let retained = |f: &Fixture| (f.layer.position().order, f.layer.snapshot().clone());
+    let mut states = vec![(0, f.layer.snapshot().clone())];
+    f.commit(&[1, 2]); // 1
+    states.push(retained(&f));
+    f.ok("jumble.on", revision(&f)); // 2
+    f.read_states(&states);
+    f.ok("jumble.twist.menu", twist(&f, 1)); // 3
+    f.ok("jumble.twist.menu", twist(&f, back(1))); // 4
+    f.ok("jumble.off", revision(&f)); // 5
+    states.push(retained(&f));
+    f.commit(&[30, -4]); // 6
+    states.push(retained(&f));
+    f.commit(&[5]); // 7
+    states.push(retained(&f));
+    assert_eq!(states.iter().map(|state| state.0).collect::<Vec<_>>(), [0, 1, 5, 6, 7]);
+    let check = |f: &mut Fixture| {
+        f.read_states(&states);
+        for entry in 2..=4 {
+            let error = f.layer.history_state(&f.at(entry)).unwrap_err();
+            assert_eq!(error.code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, "entry {entry}");
+            assert_eq!(error.detail, "This entry was made with Jumble on. Its state cannot be shown with Jumble off.");
+        }
+    };
+    check(&mut f);
+    f.step("session.undo");
+    check(&mut f);
+    let store = f.layer.store().clone();
+    f.layer = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, context.clone(), menu()).unwrap();
+    assert_eq!(f.layer.recovery(), None);
+    check(&mut f);
+}
+
+/// Each exit from Jumble is the only way to the entries behind it, and only the newest 16 keep their state, live and
+/// after a replay. An entry behind an older one says that its state is gone; the page still lists it.
+#[test]
+fn only_the_newest_exits_keep_their_state() {
+    use c600_jumble::{twist::Menu, Context};
+    let context = Arc::new(Context::load(&repository().join("assets")).unwrap());
+    let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let fixture = json::parse(&fixture).unwrap();
+    let menu = || Menu::from_record(&context, get(&fixture, "menu")).unwrap();
+    let mut f = Fixture::new();
+    f.layer.pin_menu(context.clone(), menu()).unwrap();
+    let mut states = vec![(0, f.layer.snapshot().clone())];
+    for round in 0..18 {
+        f.commit(&[round + 1]); // 1, 4, 7 ...
+        states.push((f.layer.position().order, f.layer.snapshot().clone()));
+        for row in ["jumble.on", "jumble.off"] {
+            f.ok(row, object([("revision", f.layer.revision().to_json())]));
+        }
+        states.push((f.layer.position().order, f.layer.snapshot().clone())); // 3, 6, 9 ...
+    }
+    let newest = f.layer.history_state(&f.at(54)).unwrap();
+    assert!(std::ptr::eq(newest.labels(), f.layer.snapshot().labels()), "the head's own state is not kept twice");
+    // Behind the two oldest exits, entries 3 and 6, stand one word each.
+    let gone = [3, 4, 6, 7];
+    states.retain(|(entry, _)| !gone.contains(entry));
+    let check = |f: &mut Fixture| {
+        f.read_states(&states);
+        for entry in gone {
+            let error = f.layer.history_state(&f.at(entry)).unwrap_err();
+            assert_eq!(error.code, code::REVISION_GONE, "entry {entry}");
+            let detail = "The state of this entry is no longer kept. Only the 16 newest exits from Jumble keep theirs.";
+            assert_eq!(error.detail, detail);
+        }
+        let error = f.layer.history_state(&f.at(5)).unwrap_err();
+        assert_eq!(error.code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+        assert_eq!(entries(&page(&f.layer, "moves")).len(), 54);
+    };
+    check(&mut f);
+    let store = f.layer.store().clone();
+    f.layer = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, context.clone(), menu()).unwrap();
+    assert_eq!(f.layer.recovery(), None);
+    check(&mut f);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "long sessions measured in a release build")]
+fn earlier_states_of_long_sessions() {
+    use std::time::Instant;
+    for (count, letters) in [(1_000, 1), (1_000, 24), (10_000, 1), (10_000, 24)] {
+        let mut f = Fixture::new();
+        for i in 0..count {
+            f.commit(&(0..letters).map(|k| 1 + (i * 7 + k * 131) % 1_200).collect::<Vec<_>>());
+        }
+        f.reopen();
+        let mut read = |name: &str, entry: i64| {
+            let request = f.at(entry as u64);
+            let start = Instant::now();
+            let state = f.layer.history_state(&request).unwrap();
+            println!("{count} entries of {letters}: {name} {entry} {:?}", start.elapsed());
+            state
+        };
+        read("cold, late", count - 10);
+        read("warm, the same", count - 10);
+        read("warm, the next", count - 9);
+        let middle = read("cold, middle", count / 2);
+        read("warm, the one before", count / 2 - 1);
+        let start = Instant::now();
+        kernel().progress(&middle).unwrap();
+        println!("solved counts of one state {:?}", start.elapsed());
+    }
 }

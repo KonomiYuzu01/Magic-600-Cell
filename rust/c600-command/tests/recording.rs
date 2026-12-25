@@ -760,6 +760,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
         let lane = format!("{:?}", row.lane).to_lowercase();
         let added = row.id == POLICY_ROW
             || row.id == "protection.orbit.set"
+            || row.id == c600_command::solving::TARGET_ROW
             || row.action_guard.is_some()
             || recording::recording_row(&row.id)
             || CUSTOMISATION_ROWS.contains(&row.id.as_str());
@@ -776,6 +777,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
     assert_eq!(of("macro.save"), Eligibility::User(UserReason::Confirm));
     assert_eq!(of("protection.orbit.set"), Eligibility::User(UserReason::Confirm));
     assert_eq!(of(POLICY_ROW), Eligibility::User(UserReason::Confirmation));
+    assert_eq!(of(c600_command::solving::TARGET_ROW), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of("operation.preview"), Eligibility::User(UserReason::ExclusiveLane));
     assert_eq!(of("job.stop"), Eligibility::User(UserReason::FileOrApp));
     assert_eq!(of(RECORDING_PLAY_ROW), Eligibility::User(UserReason::Job));
@@ -1415,6 +1417,39 @@ fn ct_ev4_14_crash_points_recover_by_lookup_first() {
     assert_eq!(g.recorder.held().playbacks["m"], rewound, "the explicit `from` is saved");
 }
 
+/// The word that a playback proposes, as the draft of its word step or by its own preview step, is not one that the
+/// solver entered now, so the note of its commit does not say so (P4, `src/layer/notes.rs`).
+#[test]
+fn a_word_that_a_playback_proposed_is_not_typed() {
+    let mut f = fixture();
+    let origins = |f: &F| -> Vec<Value> {
+        let start =
+            [("history", text("moves")), ("limit", Value::Int(9)), ("before", Value::Null), ("at", Value::Null)];
+        let page = f.layer.history_page(&json::object(start)).unwrap();
+        let entries = page.get("entries").and_then(Value::as_array).unwrap();
+        entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect()
+    };
+    f.put(vec![recording("word", vec![word_step(&[1, 2], 1, None)])]);
+    f.start("both");
+    f.commit(&[4, 5]);
+    assert_eq!(f.stop("both").steps.len(), 2, "the preview and the commit");
+    f.commit(&[1, 2]);
+    for name in ["word", "both"] {
+        f.play(name, None);
+        f.drive();
+        let fresh = match name {
+            "word" => f.shell.step_preview(&mut f.layer, name),
+            _ => f.shell.step(&mut f.layer, name, false),
+        };
+        let Status::Running(id) = fresh.unwrap().status else { panic!("{name}") };
+        f.layer.run_jobs();
+        f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+        assert!(matches!(f.shell.step(&mut f.layer, name, false).unwrap().status, Status::Committed(_)), "{name}");
+    }
+    let typed = c600_command::Origin::Typed.to_json();
+    assert_eq!(origins(&f), [typed.clone(), typed, Value::Null, Value::Null]);
+}
+
 // ----- CT-EV4-17 and CT-EV4-18: conversion
 
 /// The letters of the draft record a conversion of `name` wrote.
@@ -1426,16 +1461,17 @@ fn draft_letters(f: &F, name: &str) -> Option<Vec<i64>> {
 /// and the revision stay as they were. CT-ERR-18 (part: a conversion refusal keeps `recording_not_convertible`; not
 /// run: the stale, identity, outcome and forwarding clauses, which other tests run). (1) A camera rotation alone
 /// refuses the empty draft and becomes one permitted source
-/// call. (2) `macro.add(W)` then `operation.execute(W)` gives W once. (3) W1, W2, undo W2, W3 gives W1 W3. (4) An undo
+/// call. (2) `macro.add(W)` then `operation.execute(W)` gives W once in a draft. A source refuses `macro.add`, which only
+/// the solver calls since K2's P4-04, so there `macro.replace(W)` stands for the staging row. (3) W1, W2, undo W2, W3 gives W1 W3. (4) An undo
 /// of an action outside the recording refuses. (5) `jumble.on` between word steps refuses. Undo here is the move
 /// history's `session.undo` (X1), which EV4.23's table names, so EV4.15's single order reads the same.
 #[test]
 fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let mut f = fixture();
-    let staged = RecordedStep {
+    let staged = |row: &str| RecordedStep {
         action: Some(1),
         ..step(
-            "macro.add",
+            row,
             json::object([("macro", json::object([("recipe", word(&[7]))])), ("phase", text("macro"))]),
             Some(completed()),
         )
@@ -1443,7 +1479,8 @@ fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let jumble_on = RecordedStep { action: Some(3), ..step("jumble.on", json::object([]), Some(committed())) };
     f.put(vec![
         recording("camera", vec![completed_rotate()]),
-        recording("staged", vec![staged, word_step(&[7], 2, None)]),
+        recording("staged", vec![staged("macro.replace"), word_step(&[7], 2, None)]),
+        recording("added", vec![staged("macro.add"), word_step(&[7], 2, None)]),
         recording(
             "undone",
             vec![
@@ -1466,6 +1503,10 @@ fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let (_, conversion) = f.layer.conversion().unwrap();
     assert_eq!((conversion.letters.len(), conversion.calls.len()), (0, 1), "one permitted call");
     assert_eq!(conversion.calls[0].get("row"), Some(&text(ROTATE)));
+
+    assert!(matches!(f.convert("added", "draft").status, Status::Completed(_)));
+    assert_eq!(f.layer.conversion().unwrap().1.letters, [7], "W once");
+    assert_eq!(code_of(&f.convert("added", "source")), Some(code::RECORDING_NOT_CONVERTIBLE), "no program adds");
 
     for target in ["draft", "source"] {
         assert!(matches!(f.convert("staged", target).status, Status::Completed(_)), "{target}");
@@ -1573,12 +1614,12 @@ fn ct_ev4_18_conversion_details() {
     assert!(matches!(f.convert("file", "draft").status, Status::Completed(_)), "a file row is in the draft's report");
     assert!(matches!(f.convert("gated", "draft").status, Status::Completed(_)), "so is a `confirm` row");
 
-    // Each source refusal at its own step. The non-word action here is `macro.add`, a workspace row an overlay row may
+    // Each source refusal at its own step. The non-word action here is `macro.replace`, a workspace row an overlay row may
     // invoke with no gate, so it is a source call itself and the refusal is the undo's, the redo's or the save's.
     let staged = RecordedStep {
         action: Some(1),
         ..step(
-            "macro.add",
+            "macro.replace",
             json::object([("macro", json::object([("recipe", word(&[5]))])), ("phase", text("macro"))]),
             Some(completed()),
         )
@@ -1604,7 +1645,7 @@ fn ct_ev4_18_conversion_details() {
     ]);
     assert!(matches!(f.convert("staged", "source").status, Status::Completed(_)));
     let calls = &f.layer.conversion().unwrap().1.calls;
-    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("macro.add"))]);
+    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("macro.replace"))]);
     let staged_report = ["nothing", "letters", "nothing", "nothing"];
     for (name, at, row, want, reported) in [
         ("redone", 2, "session.undo", vec![2], &staged_report[..]),
@@ -1718,7 +1759,7 @@ fn ct_ev4_19_the_play_table_rewinds_and_job_stop() {
 /// CT-EV4-20 (whole; EV4.18, PS1.44; X1: `session.undo` and `session.redo` on the move history, which EV4.15's
 /// single order
 /// would read the same, since no layout step is involved). W recorded as action 1 plays as a new action; a
-/// `workspace.set` of X outside the playback (the vector's `macro.add(X)`, which this layer does not build) takes the
+/// `workspace.set` of X outside the playback (in place of the vector's `macro.add(X)`, another record write) takes the
 /// next action and leaves the cursor; the undo user step's hint then targets X, not the action W played as, so the
 /// playback stops with `EV4:stale.recording_step`, X is not undone and W stays applied. Once the solver undoes X
 /// themselves, the hint targets W and the step undoes it; a redo step's target is the original action number, so the

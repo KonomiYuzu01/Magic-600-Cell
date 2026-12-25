@@ -399,6 +399,7 @@ fn an_import_commits_one_undoable_entry_after_its_recovery_checkpoint() {
     let entry = f.layer.store().log.last().unwrap();
     assert_eq!((entry.kind, entry.row.as_str()), (TransactionKind::Commit, LOG_IMPORT_ROW));
     assert_eq!((entry.pre.as_str(), entry.post.as_str()), (before.as_str(), reached(&[1, 2]).as_str()));
+    assert_eq!(f.layer.store().notes[&entry.order].origin, Some(c600_command::Origin::Import));
 
     let reopened = CommandLayer::open(kernel(), Table::h08(), Secret::fixed(SECRET), f.layer.store().clone()).unwrap();
     assert_eq!(reopened.snapshot().digest(), reached(&[1, 2]), "a reopen replays the import");

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use c600_command::keys::{
-    BindingSpec, Chord, ChordIntent, Key, KeyMap, Layout as Keyboard, Mods, RoutingClass, DRAFT_LAYOUT,
+    Arg, BindingSpec, Chord, ChordIntent, Key, KeyMap, Layout as Keyboard, Mods, RoutingClass, DRAFT_LAYOUT,
 };
 use c600_command::table::{Kind, Table};
 use c600_digest::sha256_hex;
@@ -209,9 +209,10 @@ fn bind(
 }
 
 /// `specs` with `chord` bound as `binding` says. The router runs a row by the arguments that its `built_in` binding
-/// gives; a row that it does not know, or whose argument the key names, is the window's, and the router then leaves the
-/// chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts drop that
-/// binding alone.
+/// gives, the global one or, for a row with none, such as the editor's preview, that of another class; a row that it
+/// does not know, whose built-in arguments disagree or come from the focused list, or whose argument the key names, is
+/// the window's, and the router then leaves the chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts
+/// drop that binding alone.
 fn route(
     specs: &[BindingSpec],
     built_in: &[BindingSpec],
@@ -228,10 +229,14 @@ fn route(
     if binding.command.is_empty() {
         return Ok(next);
     }
-    let own = built_in.iter().filter(|spec| spec.context == RoutingClass::Global && spec.command == binding.command);
-    let own: Vec<&BindingSpec> = own.collect();
+    let mut own: Vec<&BindingSpec> = built_in.iter().filter(|spec| spec.command == binding.command).collect();
+    if own.iter().any(|spec| spec.context == RoutingClass::Global) {
+        own.retain(|spec| spec.context == RoutingClass::Global);
+    }
     let args = own.first().map(|spec| &spec.args);
-    let one = binding.argument.is_none() && own.iter().all(|spec| Some(&spec.args) == args);
+    let one = binding.argument.is_none()
+        && own.iter().all(|spec| Some(&spec.args) == args)
+        && !args.is_some_and(|args| args.iter().any(|(_, arg)| from_list(arg)));
     next.push(BindingSpec {
         sequence: vec![ChordIntent::Physical(chord)],
         context: RoutingClass::Global,
@@ -249,6 +254,11 @@ fn route(
         next.pop();
     }
     Ok(next)
+}
+
+/// Whether the router finds `arg` only in the list that has the focus, which a key of the whole window does not have.
+fn from_list(arg: &Arg) -> bool {
+    matches!(arg, Arg::List | Arg::ListEntry(_) | Arg::Selected | Arg::ListResult | Arg::ListRow(_))
 }
 
 /// The router's chord of a key as the design key map names it: `Ctrl+Shift+Z` is `Ctrl+Shift+KeyZ`. None for a key
