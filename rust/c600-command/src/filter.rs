@@ -12,7 +12,7 @@
 //!   [`FilterEvaluator`] is the counting interface the host installs, with [`SyncFilterEvaluator`] over the kernel and
 //!   [`c600_names::Names`] for synchronous evaluation and tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use c600_jumble::model::{NP, POLES};
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, ORBITS, PIECES};
-use c600_names::{ChoiceRefusal, Members, Names, Object, Situation, MAX_FILTER_CHARS};
+use c600_names::{ChoiceRefusal, Filter, Members, Names, Object, Situation, MAX_FILTER_CHARS};
 
 use crate::receipt::{code, digest, Error, ResultRef, Revision};
 use crate::workspace::RecordRead;
@@ -56,6 +56,21 @@ pub const PREDICATE_ROWS: [&str; 4] = [STRUCTURE_LAYER_ROW, FILTER_EDIT_ROW, FIL
 
 /// The last valid layer around a cell (L0 to L15).
 const MAX_LAYER: u32 = 15;
+
+/// Maximum number of rules in a single stored or staged filter definition (P5-14).
+pub const MAX_FILTER_RULES: usize = 64;
+
+/// Maximum number of bindings in a single stored or staged filter definition (P5-14).
+pub const MAX_FILTER_BINDINGS: usize = 256;
+
+/// Maximum aggregate text length in characters across all rules of a single filter definition (P5-14).
+pub const MAX_FILTER_AGGREGATE_CHARS: usize = 16_384;
+
+/// Maximum chain depth of named query references (`Q1 -> Q2 -> ...`) during transitive resolution (P5-14).
+pub const MAX_FILTER_CHAIN_DEPTH: usize = 16;
+
+/// Maximum total distinct named sets/queries visited during one transitive resolution (P5-14).
+pub const MAX_FILTER_GRAPH_NODES: usize = 64;
 
 /// Encodes a saved filter name injectively for its record key `filter/saved/<encoded-name>`.
 pub fn saved_filter_record(name: &str) -> String {
@@ -98,9 +113,10 @@ pub fn decode_saved_filter_name(record: &str) -> Option<String> {
     (saved_filter_record(&name) == record && !name.is_empty()).then_some(name)
 }
 
-/// Whether `name` is a reserved filter record (`filter.apply` or under `filter/`).
+/// Whether `name` is a reserved filter record: `filter.apply`, `filter/draft`, or under `filter/saved/`.
+/// Unrelated records such as `filter/custom` are not reserved (P5-13).
 pub fn is_reserved_filter_record(name: &str) -> bool {
-    name == FILTER_APPLY_RECORD || name.starts_with(FILTER_PREFIX)
+    name == FILTER_APPLY_RECORD || name == FILTER_DRAFT_RECORD || name.starts_with(FILTER_SAVED_PREFIX)
 }
 
 /// Whether `row` is allowed to write `record` under filter record ownership rules.
@@ -111,8 +127,6 @@ pub fn filter_record_owner_allows(row: &str, record: &str) -> bool {
         matches!(row, FILTER_EDIT_ROW | FILTER_PRESET_ROW | FILTER_LOAD_ROW)
     } else if record.starts_with(FILTER_SAVED_PREFIX) {
         row == FILTER_SAVE_ROW && decode_saved_filter_name(record).is_some()
-    } else if record.starts_with(FILTER_PREFIX) {
-        false
     } else {
         true
     }
@@ -231,13 +245,24 @@ pub fn decode_legacy_layer_predicate(payload: &Value) -> Option<(u32, u32)> {
     Some((cell, layer))
 }
 
+/// Decodes the exact legacy `.6cs` `filter_counts` published view
+/// `{"cell": {"int": ...}, "layer": {"int": ...}, "pieces": {"int": ...}, "slots": {"int": ...}}`.
+pub(crate) fn decode_legacy_layer_counts_view(payload: &Value) -> Option<(u32, u32, usize, usize)> {
+    let fields = payload.as_object().filter(|f| f.len() == 4)?;
+    let cell = u32::try_from(runtime_nat(fields.get("cell")?)?).ok().filter(|&c| (c as usize) < POLES)?;
+    let layer = u32::try_from(runtime_nat(fields.get("layer")?)?).ok().filter(|&l| l <= MAX_LAYER)?;
+    let pieces = usize::try_from(runtime_nat(fields.get("pieces")?)?).ok()?;
+    let slots = usize::try_from(runtime_nat(fields.get("slots")?)?).ok()?;
+    Some((cell, layer, pieces, slots))
+}
+
 /// Translates a zero-based cell and layer to canonical 1.0 filter text: e.g. `(2, 1)` -> `layer(C3, L1)`.
 pub fn legacy_layer_text(cell: u32, layer: u32) -> String {
     format!("layer(C{}, L{layer})", cell + 1)
 }
 
 /// The semantics of a stored filter definition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FilterKind {
     Query,
     Identity,
@@ -363,6 +388,8 @@ impl FilterRule {
         if text.is_empty() || text.chars().count() > MAX_FILTER_CHARS {
             return Err(StoredFilterError::Malformed("rule `text` is empty or too long".into()));
         }
+        Filter::check_limits(text)
+            .map_err(|err| StoredFilterError::Malformed(format!("rule `text` fails syntax/depth limits: {err}")))?;
         let Some(scope) = fields.get("scope").and_then(Value::as_str).and_then(RuleScope::from_str) else {
             return Err(StoredFilterError::Malformed("rule `scope` must be `work` or `reference`".into()));
         };
@@ -382,15 +409,46 @@ pub(crate) fn valid_style_id(text: &str) -> bool {
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-/// A resolved canonical object or named set binding stored alongside a filter definition.
+/// Which workspace provider supplied a named set or saved query dependency (P5-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FilterSetProvider {
+    /// A persisted saved set in `set/<name>` (`set.save`).
+    SavedSet,
+    /// A persisted saved filter in `filter/saved/<encoded-name>` (`filter.save`).
+    SavedFilter,
+}
+
+impl FilterSetProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FilterSetProvider::SavedSet => "saved_set",
+            FilterSetProvider::SavedFilter => "saved_filter",
+        }
+    }
+
+    pub fn from_str(text: &str) -> Option<FilterSetProvider> {
+        match text {
+            "saved_set" => Some(FilterSetProvider::SavedSet),
+            "saved_filter" => Some(FilterSetProvider::SavedFilter),
+            _ => None,
+        }
+    }
+}
+
+/// A resolved canonical object or named dependency binding stored alongside a filter definition (P5-08).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FilterBinding {
     Cell(u64),
     Orbit(u64),
     Piece(u64),
     Position(u64),
-    Set(String),
-    Query(String),
+    Named {
+        name: String,
+        provider: FilterSetProvider,
+        kind: FilterKind,
+        digest: String,
+        version: u64,
+    },
 }
 
 impl FilterBinding {
@@ -404,6 +462,13 @@ impl FilterBinding {
         }
     }
 
+    pub fn is_object(&self) -> bool {
+        matches!(
+            self,
+            FilterBinding::Cell(_) | FilterBinding::Orbit(_) | FilterBinding::Piece(_) | FilterBinding::Position(_)
+        )
+    }
+
     pub fn to_json(&self) -> Value {
         match self {
             FilterBinding::Cell(id) => json::object([("id", Value::Int(*id as i64)), ("kind", Value::String("cell".into()))]),
@@ -412,22 +477,70 @@ impl FilterBinding {
             FilterBinding::Position(id) => {
                 json::object([("id", Value::Int(*id as i64)), ("kind", Value::String("position".into()))])
             }
-            FilterBinding::Set(name) => {
-                json::object([("kind", Value::String("set".into())), ("name", Value::String(name.clone()))])
-            }
-            FilterBinding::Query(name) => {
-                json::object([("kind", Value::String("query".into())), ("name", Value::String(name.clone()))])
-            }
+            FilterBinding::Named { name, provider, kind, digest, version } => json::object([
+                ("digest", Value::String(digest.clone())),
+                ("kind", Value::String("named".into())),
+                ("member_kind", Value::String(kind.as_str().to_owned())),
+                ("name", Value::String(name.clone())),
+                ("provider", Value::String(provider.as_str().to_owned())),
+                ("version", Value::Int(*version as i64)),
+            ]),
         }
     }
 
     pub fn from_json(value: &Value) -> Result<FilterBinding, StoredFilterError> {
-        let Some(fields) = value.as_object().filter(|f| f.len() == 2) else {
-            return Err(StoredFilterError::Malformed("binding must be a two-field object".into()));
+        let Some(fields) = value.as_object() else {
+            return Err(StoredFilterError::Malformed("binding must be an object".into()));
         };
         let Some(kind) = fields.get("kind").and_then(Value::as_str) else {
             return Err(StoredFilterError::Malformed("binding `kind` must be a string".into()));
         };
+        if kind == "named" {
+            if fields.len() != 6 {
+                return Err(StoredFilterError::Malformed(
+                    "named binding must have `{digest, kind, member_kind, name, provider, version}`".into(),
+                ));
+            }
+            let name = fields
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| StoredFilterError::Malformed("named binding needs nonempty `name`".into()))?;
+            let provider = fields
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(FilterSetProvider::from_str)
+                .ok_or_else(|| StoredFilterError::Malformed("named binding `provider` is invalid".into()))?;
+            let member_kind = fields
+                .get("member_kind")
+                .and_then(Value::as_str)
+                .and_then(FilterKind::from_str)
+                .ok_or_else(|| StoredFilterError::Malformed("named binding `member_kind` is invalid".into()))?;
+            if provider == FilterSetProvider::SavedSet && member_kind == FilterKind::Query {
+                return Err(StoredFilterError::Malformed("saved_set provider cannot have kind `query`".into()));
+            }
+            let digest = fields
+                .get("digest")
+                .and_then(Value::as_str)
+                .filter(|d| is_sha256_hex(d))
+                .ok_or_else(|| StoredFilterError::Malformed("named binding `digest` must be 64-hex sha256".into()))?;
+            let version = fields
+                .get("version")
+                .and_then(Value::as_i64)
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|&v| v >= 1)
+                .ok_or_else(|| StoredFilterError::Malformed("named binding `version` must be >= 1".into()))?;
+            return Ok(FilterBinding::Named {
+                name: name.to_owned(),
+                provider,
+                kind: member_kind,
+                digest: digest.to_owned(),
+                version,
+            });
+        }
+        if fields.len() != 2 {
+            return Err(StoredFilterError::Malformed("object binding must be a two-field object".into()));
+        }
         let nat_below = |limit: usize| -> Result<u64, StoredFilterError> {
             let n = fields
                 .get("id")
@@ -442,22 +555,6 @@ impl FilterBinding {
             "orbit" => Ok(FilterBinding::Orbit(nat_below(ORBITS)?)),
             "piece" => Ok(FilterBinding::Piece(nat_below(PIECES)?)),
             "position" => Ok(FilterBinding::Position(nat_below(PIECES)?)),
-            "set" => {
-                let name = fields
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| StoredFilterError::Malformed("set binding needs nonempty `name`".into()))?;
-                Ok(FilterBinding::Set(name.to_owned()))
-            }
-            "query" => {
-                let name = fields
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| StoredFilterError::Malformed("query binding needs nonempty `name`".into()))?;
-                Ok(FilterBinding::Query(name.to_owned()))
-            }
             _ => Err(StoredFilterError::Malformed(format!("unknown binding kind `{kind}`"))),
         }
     }
@@ -616,19 +713,54 @@ impl StoredFilter {
         let Some(raw_rules) = fields.get("rules").and_then(Value::as_array) else {
             return Err(StoredFilterError::Malformed("stored filter `rules` is not a list".into()));
         };
-        let mut rules = Vec::with_capacity(raw_rules.len());
-        for raw in raw_rules {
-            rules.push(FilterRule::from_json(raw)?);
+        if raw_rules.len() > MAX_FILTER_RULES {
+            return Err(StoredFilterError::Malformed(format!(
+                "stored filter has {} rules, exceeding limit {MAX_FILTER_RULES}",
+                raw_rules.len()
+            )));
         }
-        if kind == FilterKind::Query && rules.is_empty() {
+        if kind == FilterKind::Query && raw_rules.is_empty() {
             return Err(StoredFilterError::Malformed("query filter must contain at least one rule".into()));
         }
         let Some(raw_bindings) = fields.get("bindings").and_then(Value::as_array) else {
             return Err(StoredFilterError::Malformed("stored filter `bindings` is not a list".into()));
         };
+        if raw_bindings.len() > MAX_FILTER_BINDINGS {
+            return Err(StoredFilterError::Malformed(format!(
+                "stored filter has {} bindings, exceeding limit {MAX_FILTER_BINDINGS}",
+                raw_bindings.len()
+            )));
+        }
+        let mut total_chars = 0usize;
+        let mut rules = Vec::with_capacity(raw_rules.len());
+        for raw in raw_rules {
+            let rule = FilterRule::from_json(raw)?;
+            total_chars = total_chars.saturating_add(rule.text.chars().count());
+            if total_chars > MAX_FILTER_AGGREGATE_CHARS {
+                return Err(StoredFilterError::Malformed(format!(
+                    "stored filter aggregate text exceeds limit {MAX_FILTER_AGGREGATE_CHARS}"
+                )));
+            }
+            rules.push(rule);
+        }
         let mut bindings = Vec::with_capacity(raw_bindings.len());
+        let mut seen_named = BTreeSet::new();
         for raw in raw_bindings {
-            bindings.push(FilterBinding::from_json(raw)?);
+            let binding = FilterBinding::from_json(raw)?;
+            if let FilterBinding::Named { name, .. } = &binding {
+                if !seen_named.insert(name.clone()) {
+                    return Err(StoredFilterError::Malformed(format!(
+                        "stored filter has duplicate named binding `{name}`"
+                    )));
+                }
+            }
+            bindings.push(binding);
+        }
+        let mut sorted_bindings = bindings.clone();
+        sorted_bindings.sort();
+        sorted_bindings.dedup();
+        if sorted_bindings.len() != bindings.len() {
+            return Err(StoredFilterError::Malformed("stored filter contains duplicate bindings".into()));
         }
         let (members, revision) = match kind {
             FilterKind::Query => (None, None),
@@ -636,6 +768,11 @@ impl StoredFilter {
                 let Some(raw_members) = fields.get("members").and_then(Value::as_array) else {
                     return Err(StoredFilterError::Malformed("frozen filter `members` is not a list".into()));
                 };
+                if raw_members.len() > PIECES {
+                    return Err(StoredFilterError::Malformed(
+                        "frozen filter has more members than pieces in the model".into(),
+                    ));
+                }
                 let mut members = Vec::with_capacity(raw_members.len());
                 for item in raw_members {
                     let Some(m) = item
@@ -699,8 +836,81 @@ impl StoredFilter {
         ]))
     }
 
-    /// If this is a single work-scope canonical layer predicate `layer(C<cell+1>, L<layer>)`, returns zero-based
-    /// `(cell, layer)`.
+    /// Validates canonical rule text, exact object bindings and direct named bindings against `names` (P5-11).
+    pub fn validate_semantics(&self, names: &Names) -> Result<(), StoredFilterError> {
+        if self.model != names.model_id() {
+            return Err(StoredFilterError::WrongModel {
+                expected: names.model_id().to_owned(),
+                actual: self.model.clone(),
+            });
+        }
+        if self.rules.len() > MAX_FILTER_RULES || self.bindings.len() > MAX_FILTER_BINDINGS {
+            return Err(StoredFilterError::Malformed("stored filter exceeds rule or binding limits".into()));
+        }
+        let total_chars: usize = self.rules.iter().map(|r| r.text.chars().count()).sum();
+        if total_chars > MAX_FILTER_AGGREGATE_CHARS {
+            return Err(StoredFilterError::Malformed("stored filter exceeds aggregate text limit".into()));
+        }
+        let mut expected_objects = Vec::new();
+        let mut direct_sets = BTreeSet::new();
+        for rule in &self.rules {
+            let parsed = names
+                .read_filter(&rule.text, None)
+                .map_err(|err| StoredFilterError::Malformed(format!("invalid rule `{}`: {err}", rule.text)))?;
+            if parsed.text() != rule.text {
+                return Err(StoredFilterError::Malformed(format!(
+                    "rule `{}` is not canonical (expected `{}`)",
+                    rule.text,
+                    parsed.text()
+                )));
+            }
+            for obj in parsed.bound_objects() {
+                if let Some(binding) = FilterBinding::from_object(obj) {
+                    expected_objects.push(binding);
+                }
+            }
+            for set_name in parsed.set_names() {
+                direct_sets.insert(set_name.to_owned());
+            }
+        }
+        expected_objects.sort();
+        expected_objects.dedup();
+        let mut actual_objects: Vec<FilterBinding> =
+            self.bindings.iter().filter(|b| b.is_object()).cloned().collect();
+        actual_objects.sort();
+        actual_objects.dedup();
+        if actual_objects != expected_objects {
+            return Err(StoredFilterError::Malformed(
+                "stored filter object bindings do not match its rules".into(),
+            ));
+        }
+        let mut named_bindings = BTreeSet::new();
+        for b in &self.bindings {
+            if let FilterBinding::Named { name, .. } = b {
+                if !named_bindings.insert(name.clone()) {
+                    return Err(StoredFilterError::Malformed(format!("duplicate named binding `{name}`")));
+                }
+            }
+        }
+        if self.kind == FilterKind::Query {
+            for set_name in &direct_sets {
+                if !named_bindings.contains(set_name) {
+                    return Err(StoredFilterError::Malformed(format!(
+                        "query rule references `set(\"{set_name}\")` without a stored named binding"
+                    )));
+                }
+            }
+            if direct_sets.is_empty() && !named_bindings.is_empty() {
+                return Err(StoredFilterError::Malformed(
+                    "stored query carries named bindings not referenced by its rules".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// If this is a single work-scope canonical layer predicate `layer(C<cell+1>, L<layer>)` (optionally wrapped in
+    /// balanced parentheses) with matching `Cell` binding, returns zero-based `(cell, layer)`.
     pub fn as_layer_predicate(&self) -> Option<(u32, u32)> {
         if self.kind != FilterKind::Query || self.rules.len() != 1 {
             return None;
@@ -709,12 +919,39 @@ impl StoredFilter {
         if rule.scope != RuleScope::Work {
             return None;
         }
-        parse_canonical_layer_text(&rule.text)
+        let (cell, layer) = parse_canonical_layer_text(&rule.text)?;
+        if self.bindings != [FilterBinding::Cell(u64::from(cell))] {
+            return None;
+        }
+        Some((cell, layer))
     }
 }
 
-/// Parses exact canonical `layer(C<1..=600>, L<0..=15>)` into zero-based `(cell, layer)`.
-fn parse_canonical_layer_text(text: &str) -> Option<(u32, u32)> {
+/// Parses exact canonical `layer(C<1..=600>, L<0..=15>)`, stripping balanced outer parentheses, into zero-based
+/// `(cell, layer)`.
+fn parse_canonical_layer_text(mut text: &str) -> Option<(u32, u32)> {
+    while let Some(stripped) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        // Ensure the stripped parentheses actually matched each other (not `(a) & (b)`).
+        let mut depth = 0i32;
+        let mut encloses_whole = true;
+        for (idx, ch) in stripped.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 && idx < stripped.len() {
+                        encloses_whole = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !encloses_whole || depth != 0 {
+            break;
+        }
+        text = stripped;
+    }
     let inner = text.strip_prefix("layer(")?.strip_suffix(')')?;
     let (cell_part, layer_part) = inner.split_once(", ")?;
     let cell_digits = cell_part.strip_prefix('C')?;
@@ -741,6 +978,9 @@ fn parse_canonical_layer_text(text: &str) -> Option<(u32, u32)> {
 pub struct DraftFilter {
     pub definition: StoredFilter,
     pub composition: FilterComposition,
+    /// When `true`, `definition` is an already-frozen `Identity` or `Position` definition (e.g. from `filter.load`)
+    /// whose `members` and capture `revision` are preserved verbatim without re-evaluating `rules` (P5-02).
+    pub pre_frozen: bool,
 }
 
 impl DraftFilter {
@@ -749,12 +989,13 @@ impl DraftFilter {
             ("composition", Value::String(self.composition.as_str().to_owned())),
             ("definition", self.definition.to_payload()),
             ("format", Value::String(FILTER_FORMAT_V1.to_owned())),
+            ("pre_frozen", Value::Bool(self.pre_frozen)),
         ])
     }
 
     pub fn from_payload(value: &Value) -> Result<DraftFilter, StoredFilterError> {
-        let Some(fields) = value.as_object().filter(|f| f.len() == 3) else {
-            return Err(StoredFilterError::Malformed("draft filter must be `{composition, definition, format}`".into()));
+        let Some(fields) = value.as_object() else {
+            return Err(StoredFilterError::Malformed("draft filter is not an object".into()));
         };
         let Some(format) = fields.get("format").and_then(Value::as_str) else {
             return Err(StoredFilterError::Malformed("draft filter has no `format`".into()));
@@ -762,15 +1003,28 @@ impl DraftFilter {
         if format != FILTER_FORMAT_V1 {
             return Err(StoredFilterError::UnknownVersion(format.to_owned()));
         }
+        if fields.len() != 4
+            || !["composition", "definition", "format", "pre_frozen"].iter().all(|k| fields.contains_key(*k))
+        {
+            return Err(StoredFilterError::Malformed(
+                "draft filter must be `{composition, definition, format, pre_frozen}`".into(),
+            ));
+        }
         let Some(composition) = fields.get("composition").and_then(Value::as_str).and_then(FilterComposition::from_str)
         else {
             return Err(StoredFilterError::Malformed("draft filter `composition` is invalid".into()));
+        };
+        let Some(&Value::Bool(pre_frozen)) = fields.get("pre_frozen") else {
+            return Err(StoredFilterError::Malformed("draft filter `pre_frozen` must be a boolean".into()));
         };
         let Some(raw_def) = fields.get("definition") else {
             return Err(StoredFilterError::Malformed("draft filter has no `definition`".into()));
         };
         let definition = StoredFilter::from_payload(raw_def)?;
-        Ok(DraftFilter { definition, composition })
+        if pre_frozen && definition.kind == FilterKind::Query {
+            return Err(StoredFilterError::Malformed("query draft cannot be `pre_frozen`".into()));
+        }
+        Ok(DraftFilter { definition, composition, pre_frozen })
     }
 
     pub fn digest(&self) -> String {
@@ -795,14 +1049,17 @@ impl SavedFilter {
     }
 
     pub fn from_payload(value: &Value) -> Result<SavedFilter, StoredFilterError> {
-        let Some(fields) = value.as_object().filter(|f| f.len() == 3) else {
-            return Err(StoredFilterError::Malformed("saved filter must be `{definition, format, name}`".into()));
+        let Some(fields) = value.as_object() else {
+            return Err(StoredFilterError::Malformed("saved filter is not an object".into()));
         };
         let Some(format) = fields.get("format").and_then(Value::as_str) else {
             return Err(StoredFilterError::Malformed("saved filter has no `format`".into()));
         };
         if format != FILTER_FORMAT_V1 {
             return Err(StoredFilterError::UnknownVersion(format.to_owned()));
+        }
+        if fields.len() != 3 || !["definition", "format", "name"].iter().all(|k| fields.contains_key(*k)) {
+            return Err(StoredFilterError::Malformed("saved filter must be `{definition, format, name}`".into()));
         }
         let Some(name) = fields.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             return Err(StoredFilterError::Malformed("saved filter has no nonempty `name`".into()));
@@ -873,11 +1130,84 @@ impl FilterAtomDeps {
     }
 }
 
-/// Captured identity of the open fresh Ready/Presented operation preview, or its explicit absence.
+/// Why a stored applied filter cannot be evaluated or displayed (P5-08, P5-09).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilterUnavailable {
+    /// The record holds a malformed payload or inconsistent rule/binding semantics.
+    Form(String),
+    /// The stored filter names an unknown format version.
+    UnknownVersion(String),
+    /// The stored filter belongs to another model.
+    OtherModel,
+    /// The record holds a legacy two-field `{epoch, job}` reference rather than a `filter-1` definition.
+    Legacy,
+    /// A referenced named set or saved query changed provider, kind, digest, version, or went missing/ambiguous.
+    DependencyChanged(String),
+    /// Evaluation was refused by the layer/model with a specific error code (e.g. Jumble on, missing working orbit).
+    Refused(&'static str),
+}
+
+impl fmt::Display for FilterUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FilterUnavailable::Form(detail) => write!(f, "malformed filter definition: {detail}"),
+            FilterUnavailable::UnknownVersion(version) => write!(f, "unknown filter format `{version}`"),
+            FilterUnavailable::OtherModel => f.write_str("stored filter belongs to another model"),
+            FilterUnavailable::Legacy => f.write_str("legacy filter preview reference"),
+            FilterUnavailable::DependencyChanged(detail) => write!(f, "filter dependency changed: {detail}"),
+            FilterUnavailable::Refused(err_code) => write!(f, "filter evaluation refused ({err_code})"),
+        }
+    }
+}
+
+/// Distinct state of the currently applied filter in `filter.apply` (P5-09).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppliedFilterState {
+    /// No `filter.apply` record exists: every piece is eligible work.
+    None,
+    /// A validated durable definition is active.
+    Active(StoredFilter),
+    /// A `filter.apply` record exists, but is unavailable for a specific reason.
+    Unavailable(FilterUnavailable),
+}
+
+/// Resolved membership of an applied filter on the current state: work-eligible and reference-only sets (P5-09).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppliedMembership {
+    /// Single-layer `(cell, layer)` metadata when the filter is a single canonical work-layer predicate.
+    pub layer: Option<(u32, u32)>,
+    /// Interactive work-eligible positions (`0..PIECES`).
+    pub work_pieces: BTreeSet<u32>,
+    /// Reference-only (visible, non-interactive) positions (`0..PIECES`).
+    pub reference_pieces: BTreeSet<u32>,
+    /// Visible positions (`work_pieces ∪ reference_pieces`).
+    pub visible_pieces: BTreeSet<u32>,
+    /// Home slots of `work_pieces`.
+    pub work_slots: BTreeSet<u32>,
+    /// Home slots of `visible_pieces`.
+    pub visible_slots: BTreeSet<u32>,
+}
+
+/// Opaque, unforgeable identity binding a [`FilterEvaluation`] to the exact opening, job, captured definition, and
+/// captured basis of its [`FilterPreviewRequest`] (P5-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterRequestToken(String);
+
+impl FilterRequestToken {
+    pub(crate) fn new(token: String) -> FilterRequestToken {
+        FilterRequestToken(token)
+    }
+}
+
+/// Captured identity of the open fresh Ready/Presented operation preview, a queued replacement, or explicit absence.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum OpenPreviewBasis {
     #[default]
     None,
+    /// An `operation.preview` job is queued/building and replaces any prior preview; supplies no support (P5-07).
+    Building {
+        job: u64,
+    },
     Open {
         id: u64,
         base_digest: String,
@@ -903,6 +1233,8 @@ pub struct FilterPreviewBasis {
     pub state: u64,
     pub state_digest: String,
     pub generation: u64,
+    /// Issuing candidate job ID when previewing a prepared candidate directly (checked for supersession, P5-05).
+    pub candidate_job: Option<u64>,
     pub active_filter: Option<RecordRead>,
     pub reads: Vec<RecordRead>,
     pub deps: FilterAtomDeps,
@@ -912,9 +1244,66 @@ pub struct FilterPreviewBasis {
     pub selected_piece: Option<(u64, Option<usize>)>,
     /// Captured `(protection_revision, protected_orbits_digest)` when `deps.protected`.
     pub protection: Option<(u64, String)>,
-    /// Captured open fresh Ready/Presented preview identity (or explicit `None`) when `deps.preview`.
+    /// Captured open fresh Ready/Presented preview identity (or building/none) when `deps.preview`.
     pub open_preview: Option<OpenPreviewBasis>,
     pub display_policy: FilterDisplayPolicy,
+}
+
+impl FilterPreviewBasis {
+    pub(crate) fn digest(&self) -> String {
+        let open = match &self.open_preview {
+            None => Value::Null,
+            Some(OpenPreviewBasis::None) => Value::String("none".into()),
+            Some(OpenPreviewBasis::Building { job }) => json::object([
+                ("job", Value::Int(*job as i64)),
+                ("state", Value::String("building".into())),
+            ]),
+            Some(OpenPreviewBasis::Open { id, base_digest, effect_digest }) => json::object([
+                ("base_digest", Value::String(base_digest.clone())),
+                ("effect_digest", Value::String(effect_digest.clone())),
+                ("id", Value::Int(*id as i64)),
+                ("state", Value::String("open".into())),
+            ]),
+        };
+        digest(&json::object([
+            ("active_filter", self.active_filter.as_ref().map_or(Value::Null, RecordRead::to_json)),
+            ("candidate_job", self.candidate_job.map_or(Value::Null, |j| Value::Int(j as i64))),
+            ("epoch", Value::Int(self.epoch as i64)),
+            ("generation", Value::Int(self.generation as i64)),
+            ("mode", Value::String(self.mode.to_owned())),
+            ("model", Value::String(self.model.clone())),
+            ("open_preview", open),
+            (
+                "protection",
+                self.protection.as_ref().map_or(Value::Null, |(r, d)| {
+                    json::object([("digest", Value::String(d.clone())), ("rev", Value::Int(*r as i64))])
+                }),
+            ),
+            ("reads", Value::Array(self.reads.iter().map(RecordRead::to_json).collect())),
+            (
+                "selected_piece",
+                self.selected_piece.map_or(Value::Null, |(g, p)| {
+                    json::object([
+                        ("gen", Value::Int(g as i64)),
+                        ("piece", p.map_or(Value::Null, |v| Value::Int(v as i64))),
+                    ])
+                }),
+            ),
+            ("session", Value::String(self.session.clone())),
+            ("show_reference_buffers", Value::Bool(self.display_policy.show_reference_buffers)),
+            ("state", Value::Int(self.state as i64)),
+            ("state_digest", Value::String(self.state_digest.clone())),
+            (
+                "working_orbit",
+                self.working_orbit.map_or(Value::Null, |(g, o)| {
+                    json::object([
+                        ("gen", Value::Int(g as i64)),
+                        ("orbit", o.map_or(Value::Null, |v| Value::Int(v as i64))),
+                    ])
+                }),
+            ),
+        ]))
+    }
 }
 
 /// One resolved set or query definition captured into [`FilterPreviewRequest`].
@@ -930,6 +1319,7 @@ pub enum ResolvedSetInput {
 #[derive(Clone, Debug)]
 pub struct FilterPreviewRequest {
     pub job: u64,
+    pub(crate) request_token: FilterRequestToken,
     pub basis: FilterPreviewBasis,
     pub revision: Revision,
     pub snapshot: Snapshot,
@@ -937,7 +1327,13 @@ pub struct FilterPreviewRequest {
     pub composition: FilterComposition,
     pub rules: Vec<FilterRule>,
     pub bindings: Vec<FilterBinding>,
-    pub active_definition: Option<StoredFilter>,
+    /// When `Some`, a pre-captured frozen definition (e.g. from `filter.load`) whose members are evaluated directly
+    /// without re-evaluating `rules` (P5-02).
+    pub staged_frozen: Option<StoredFilter>,
+    /// Canonical composed rules produced by [`compose_filter_rules`] when composing live/query rules (P5-10).
+    pub composed_rules: Option<Vec<FilterRule>>,
+    /// Distinct state of the active filter (`None`, `Active`, or `Unavailable`, P5-09).
+    pub active_state: AppliedFilterState,
     pub working_orbit: Option<usize>,
     pub selected_piece: Option<usize>,
     pub protected_orbits: Vec<usize>,
@@ -945,6 +1341,13 @@ pub struct FilterPreviewRequest {
     pub sets: BTreeMap<String, ResolvedSetInput>,
     /// Bottom-up topological evaluation order for named saved query sets.
     pub query_eval_order: Vec<String>,
+}
+
+impl FilterPreviewRequest {
+    /// The opaque, unforgeable identity of this preview request (P5-04).
+    pub fn token(&self) -> &FilterRequestToken {
+        &self.request_token
+    }
 }
 
 /// A `(pieces, slots)` count pair.
@@ -973,8 +1376,10 @@ pub struct FilterCounts {
     pub matched: CountPair,
     pub work: CountPair,
     pub visible: CountPair,
-    pub added: CountPair,
-    pub removed: CountPair,
+    /// `None` when the currently applied filter is unavailable so no difference counts are invented (P5-09).
+    pub added: Option<CountPair>,
+    /// `None` when the currently applied filter is unavailable so no difference counts are invented (P5-09).
+    pub removed: Option<CountPair>,
     pub reference_only: CountPair,
     pub mandatory_overlays: CountPair,
 }
@@ -982,11 +1387,11 @@ pub struct FilterCounts {
 impl FilterCounts {
     pub fn to_json(&self) -> Value {
         json::object([
-            ("added", self.added.to_json()),
+            ("added", self.added.map_or(Value::Null, CountPair::to_json)),
             ("mandatory_overlays", self.mandatory_overlays.to_json()),
             ("matched", self.matched.to_json()),
             ("reference_only", self.reference_only.to_json()),
-            ("removed", self.removed.to_json()),
+            ("removed", self.removed.map_or(Value::Null, CountPair::to_json)),
             ("visible", self.visible.to_json()),
             ("work", self.work.to_json()),
         ])
@@ -994,24 +1399,201 @@ impl FilterCounts {
 
     pub fn from_json(value: &Value) -> Option<FilterCounts> {
         let fields = value.as_object().filter(|f| f.len() == 7)?;
+        let opt_pair = |key: &str| match fields.get(key)? {
+            Value::Null => Some(None),
+            other => CountPair::from_json(other).map(Some),
+        };
         Some(FilterCounts {
             matched: CountPair::from_json(fields.get("matched")?)?,
             work: CountPair::from_json(fields.get("work")?)?,
             visible: CountPair::from_json(fields.get("visible")?)?,
-            added: CountPair::from_json(fields.get("added")?)?,
-            removed: CountPair::from_json(fields.get("removed")?)?,
+            added: opt_pair("added")?,
+            removed: opt_pair("removed")?,
             reference_only: CountPair::from_json(fields.get("reference_only")?)?,
             mandatory_overlays: CountPair::from_json(fields.get("mandatory_overlays")?)?,
         })
     }
 }
 
-/// The output of [`FilterEvaluator::evaluate`]: counts and, for frozen kinds (`Identity`/`Position`), exact ascending
-/// distinct member IDs captured at `request.revision`.
+/// The output of [`FilterEvaluator::evaluate`]: counts, optional frozen member IDs, and the opaque request identity
+/// proving the result came from the exact [`FilterPreviewRequest`] (P5-04).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterEvaluation {
+    token: FilterRequestToken,
     pub counts: FilterCounts,
     pub frozen_members: Option<Vec<u64>>,
+}
+
+impl FilterEvaluation {
+    /// Binds an evaluation result to the exact [`FilterPreviewRequest`] that produced it (P5-04).
+    pub fn for_request(
+        request: &FilterPreviewRequest,
+        counts: FilterCounts,
+        frozen_members: Option<Vec<u64>>,
+    ) -> FilterEvaluation {
+        FilterEvaluation { token: request.request_token.clone(), counts, frozen_members }
+    }
+
+    /// The opaque request identity carried by this evaluation.
+    pub fn token(&self) -> &FilterRequestToken {
+        &self.token
+    }
+}
+
+/// Single canonical scope-composition rule shared between rule composition and frozen/unavailable evaluation (P5-10).
+/// A reference-only rule never promotes a position to interactive `Work`.
+pub fn compose_scope(
+    composition: FilterComposition,
+    active: Option<RuleScope>,
+    staged: Option<RuleScope>,
+) -> Option<RuleScope> {
+    match composition {
+        FilterComposition::Replace => staged,
+        FilterComposition::Intersect => match (active, staged) {
+            (Some(RuleScope::Work), Some(RuleScope::Work)) => Some(RuleScope::Work),
+            (Some(_), Some(_)) => Some(RuleScope::Reference),
+            _ => None,
+        },
+        FilterComposition::Union => active.or(staged),
+        FilterComposition::Subtract => match (active, staged) {
+            (Some(scope), None) => Some(scope),
+            _ => None,
+        },
+    }
+}
+
+/// Single canonical rule composition function used for both preview counting and durable publication (P5-10).
+/// Preserves first-match order and styles, ensures reference-only rules never make work, and enforces P5-14 limits.
+pub fn compose_filter_rules(
+    names: Option<&Names>,
+    active: Option<&StoredFilter>,
+    staged: &[FilterRule],
+    composition: FilterComposition,
+) -> Result<Vec<FilterRule>, Error> {
+    if composition == FilterComposition::Replace {
+        check_composed_limits(staged)?;
+        return Ok(staged.to_vec());
+    }
+    let b_union = match staged {
+        [] => "none".to_owned(),
+        [only] => only.text.clone(),
+        many => many.iter().map(|r| format!("({})", r.text)).collect::<Vec<_>>().join(" | "),
+    };
+    let raw_rules = match (active, composition) {
+        // Absent active filter means all positions are Work; Intersect keeps staged scopes so Reference never makes Work.
+        (None, FilterComposition::Intersect) => staged.to_vec(),
+        (None, FilterComposition::Union) => vec![FilterRule::work("all")],
+        (None, FilterComposition::Subtract) => vec![FilterRule::work(format!("!({b_union})"))],
+        (Some(active_def), FilterComposition::Union) => {
+            if active_def.kind != FilterKind::Query {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "cannot compose a live query over a frozen active filter without Replace",
+                ));
+            }
+            if active_def.rules.len().saturating_add(staged.len()) > MAX_FILTER_RULES {
+                return Err(Error::new(code::NAMED_OBJECT_INVALID, "composed filter exceeds rule count limit"));
+            }
+            let mut rules = active_def.rules.clone();
+            rules.extend(staged.iter().cloned());
+            rules
+        }
+        (Some(active_def), FilterComposition::Intersect) => {
+            if active_def.kind != FilterKind::Query {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "cannot compose a live query over a frozen active filter without Replace",
+                ));
+            }
+            let mut out = Vec::new();
+            for r_a in &active_def.rules {
+                if r_a.scope == RuleScope::Reference {
+                    if out.len() >= MAX_FILTER_RULES {
+                        return Err(Error::new(code::NAMED_OBJECT_INVALID, "composed filter exceeds rule count limit"));
+                    }
+                    out.push(FilterRule {
+                        text: format!("({}) & ({b_union})", r_a.text),
+                        scope: RuleScope::Reference,
+                        style: r_a.style.clone(),
+                    });
+                } else {
+                    for r_b in staged {
+                        if out.len() >= MAX_FILTER_RULES {
+                            return Err(Error::new(
+                                code::NAMED_OBJECT_INVALID,
+                                "composed filter exceeds rule count limit",
+                            ));
+                        }
+                        out.push(FilterRule {
+                            text: format!("({}) & ({})", r_a.text, r_b.text),
+                            scope: r_b.scope,
+                            style: r_a.style.clone().or_else(|| r_b.style.clone()),
+                        });
+                    }
+                }
+            }
+            if out.is_empty() {
+                out.push(FilterRule::work("none"));
+            }
+            out
+        }
+        (Some(active_def), FilterComposition::Subtract) => {
+            if active_def.kind != FilterKind::Query {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "cannot compose a live query over a frozen active filter without Replace",
+                ));
+            }
+            active_def
+                .rules
+                .iter()
+                .map(|r| FilterRule {
+                    text: format!("({}) & !({b_union})", r.text),
+                    scope: r.scope,
+                    style: r.style.clone(),
+                })
+                .collect()
+        }
+        (_, FilterComposition::Replace) => unreachable!(),
+    };
+    if raw_rules.len() > MAX_FILTER_RULES {
+        return Err(Error::new(code::NAMED_OBJECT_INVALID, "composed filter exceeds rule count limit"));
+    }
+    let mut canonical = Vec::with_capacity(raw_rules.len());
+    let mut total_chars = 0usize;
+    for rule in raw_rules {
+        let text = if let Some(names) = names {
+            names
+                .read_filter(&rule.text, None)
+                .map_err(|err| Error::new(code::NAMED_OBJECT_INVALID, err.to_string()))?
+                .text()
+                .to_owned()
+        } else {
+            Filter::check_limits(&rule.text)
+                .map_err(|err| Error::new(code::NAMED_OBJECT_INVALID, err.to_string()))?;
+            rule.text
+        };
+        total_chars = total_chars.saturating_add(text.chars().count());
+        if total_chars > MAX_FILTER_AGGREGATE_CHARS {
+            return Err(Error::new(code::NAMED_OBJECT_INVALID, "composed filter exceeds aggregate character limit"));
+        }
+        canonical.push(FilterRule { text, scope: rule.scope, style: rule.style });
+    }
+    Ok(canonical)
+}
+
+fn check_composed_limits(rules: &[FilterRule]) -> Result<(), Error> {
+    if rules.len() > MAX_FILTER_RULES {
+        return Err(Error::new(code::NAMED_OBJECT_INVALID, "filter exceeds rule count limit"));
+    }
+    let mut total_chars = 0usize;
+    for rule in rules {
+        total_chars = total_chars.saturating_add(rule.text.chars().count());
+        if total_chars > MAX_FILTER_AGGREGATE_CHARS {
+            return Err(Error::new(code::NAMED_OBJECT_INVALID, "filter exceeds aggregate character limit"));
+        }
+    }
+    Ok(())
 }
 
 /// The counting interface the host installs on `CommandLayer` (`set_filter_evaluator`).
@@ -1022,6 +1604,62 @@ pub trait FilterEvaluator: Send + Sync {
     /// when no separate context was pinned.
     fn exact_context(&self) -> Option<Arc<Context>> {
         None
+    }
+}
+
+/// Evaluates ordered filter rules against `names` and `situation`, returning first-match scope per position.
+pub(crate) fn eval_rules_with(
+    names: &Names,
+    rules: &[FilterRule],
+    situation: &Situation<'_>,
+) -> Result<Vec<Option<RuleScope>>, Error> {
+    let mut claimed: Vec<Option<RuleScope>> = vec![None; NP];
+    for rule in rules {
+        let parsed = names
+            .read_filter(&rule.text, None)
+            .map_err(|err| Error::new(code::NAMED_OBJECT_INVALID, err.to_string()))?;
+        let mask = names.choose(&parsed, situation).map_err(choice_error)?;
+        for (pos, &matched) in mask.iter().enumerate() {
+            if matched && claimed[pos].is_none() {
+                claimed[pos] = Some(rule.scope);
+            }
+        }
+    }
+    Ok(claimed)
+}
+
+/// Evaluates a stored filter (live query or frozen identity/position) against `exact`, `names`, and `situation`.
+pub(crate) fn eval_stored_with(
+    exact: &Context,
+    names: &Names,
+    def: &StoredFilter,
+    situation: &Situation<'_>,
+) -> Result<Vec<Option<RuleScope>>, Error> {
+    match def.kind {
+        FilterKind::Query => eval_rules_with(names, &def.rules, situation),
+        FilterKind::Position => {
+            let mut claimed = vec![None; NP];
+            for &pos in def.members.as_deref().unwrap_or(&[]) {
+                claimed[pos as usize] = Some(RuleScope::Work);
+            }
+            Ok(claimed)
+        }
+        FilterKind::Identity => {
+            let mut wanted = vec![false; NP];
+            for &piece in def.members.as_deref().unwrap_or(&[]) {
+                wanted[piece as usize] = true;
+            }
+            let mut claimed = vec![None; NP];
+            let model = &exact.model;
+            for (slot, &label) in situation.state.labels().iter().enumerate() {
+                let pos = model.slot_piece[slot] as usize;
+                let piece = model.slot_piece[label as usize] as usize;
+                if wanted[piece] {
+                    claimed[pos] = Some(RuleScope::Work);
+                }
+            }
+            Ok(claimed)
+        }
     }
 }
 
@@ -1037,60 +1675,6 @@ impl SyncFilterEvaluator {
         let names = Names::new(kernel.clone(), exact.clone())
             .map_err(|err| Error::new(code::NAMED_OBJECT_INVALID, err.0))?;
         Ok(SyncFilterEvaluator { kernel, exact, names })
-    }
-
-    fn eval_rules(
-        &self,
-        rules: &[FilterRule],
-        situation: &Situation<'_>,
-    ) -> Result<Vec<Option<RuleScope>>, Error> {
-        let mut claimed: Vec<Option<RuleScope>> = vec![None; NP];
-        for rule in rules {
-            let parsed = self
-                .names
-                .read_filter(&rule.text, None)
-                .map_err(|err| Error::new(code::NAMED_OBJECT_INVALID, err.to_string()))?;
-            let mask = self.names.choose(&parsed, situation).map_err(choice_error)?;
-            for (pos, &matched) in mask.iter().enumerate() {
-                if matched && claimed[pos].is_none() {
-                    claimed[pos] = Some(rule.scope);
-                }
-            }
-        }
-        Ok(claimed)
-    }
-
-    fn eval_stored(
-        &self,
-        def: &StoredFilter,
-        situation: &Situation<'_>,
-    ) -> Result<Vec<Option<RuleScope>>, Error> {
-        match def.kind {
-            FilterKind::Query => self.eval_rules(&def.rules, situation),
-            FilterKind::Position => {
-                let mut claimed = vec![None; NP];
-                for &pos in def.members.as_deref().unwrap_or(&[]) {
-                    claimed[pos as usize] = Some(RuleScope::Work);
-                }
-                Ok(claimed)
-            }
-            FilterKind::Identity => {
-                let mut wanted = vec![false; NP];
-                for &piece in def.members.as_deref().unwrap_or(&[]) {
-                    wanted[piece as usize] = true;
-                }
-                let mut claimed = vec![None; NP];
-                let model = &self.exact.model;
-                for (slot, &label) in situation.state.labels().iter().enumerate() {
-                    let pos = model.slot_piece[slot] as usize;
-                    let piece = model.slot_piece[label as usize] as usize;
-                    if wanted[piece] {
-                        claimed[pos] = Some(RuleScope::Work);
-                    }
-                }
-                Ok(claimed)
-            }
-        }
     }
 
     fn count_mask(&self, mask: impl Fn(usize) -> bool) -> CountPair {
@@ -1163,7 +1747,7 @@ impl FilterEvaluator for SyncFilterEvaluator {
                 preview: &request.preview_positions,
                 sets: &sets_map,
             };
-            let claimed = self.eval_rules(rules, &situation)?;
+            let claimed = eval_rules_with(&self.names, rules, &situation)?;
             let positions: Vec<usize> = claimed
                 .iter()
                 .enumerate()
@@ -1181,37 +1765,30 @@ impl FilterEvaluator for SyncFilterEvaluator {
             sets: &sets_map,
         };
 
-        // Active filter A: no active filter means all 177,120 positions are work.
-        let active_claimed = match &request.active_definition {
-            None => vec![Some(RuleScope::Work); NP],
-            Some(def) => self.eval_stored(def, &situation)?,
+        // Active filter A: distinct Unavailable never falls back to all-work (P5-09).
+        let active_claimed = match &request.active_state {
+            AppliedFilterState::None => Some(vec![Some(RuleScope::Work); NP]),
+            AppliedFilterState::Active(def) => Some(eval_stored_with(&self.exact, &self.names, def, &situation)?),
+            AppliedFilterState::Unavailable(_) => None,
         };
 
-        // Staged candidate B.
-        let staged_claimed = self.eval_rules(&request.rules, &situation)?;
+        // Staged candidate B: a pre-frozen loaded definition evaluates its stored members directly (P5-02).
+        let staged_claimed = match &request.staged_frozen {
+            Some(frozen) => eval_stored_with(&self.exact, &self.names, frozen, &situation)?,
+            None => eval_rules_with(&self.names, &request.rules, &situation)?,
+        };
 
-        // Compose A and B, preserving surviving A scope and taking B on newly admitted positions.
-        let mut result_claimed = vec![None; NP];
-        for pos in 0..NP {
-            result_claimed[pos] = match request.composition {
-                FilterComposition::Replace => staged_claimed[pos],
-                FilterComposition::Intersect => {
-                    if active_claimed[pos].is_some() && staged_claimed[pos].is_some() {
-                        active_claimed[pos]
-                    } else {
-                        None
-                    }
-                }
-                FilterComposition::Union => active_claimed[pos].or(staged_claimed[pos]),
-                FilterComposition::Subtract => {
-                    if active_claimed[pos].is_some() && staged_claimed[pos].is_none() {
-                        active_claimed[pos]
-                    } else {
-                        None
-                    }
-                }
-            };
-        }
+        // Compose A and B using the single canonical composition (P5-10).
+        let mut result_claimed = if let Some(composed) = &request.composed_rules {
+            eval_rules_with(&self.names, composed, &situation)?
+        } else {
+            let mut out = vec![None; NP];
+            for pos in 0..NP {
+                let active_scope = active_claimed.as_ref().and_then(|a| a[pos]);
+                out[pos] = compose_scope(request.composition, active_scope, staged_claimed[pos]);
+            }
+            out
+        };
 
         // Display/reference policy: hidden working-orbit buffers can be surfaced as reference-only.
         if request.basis.display_policy.show_reference_buffers {
@@ -1230,10 +1807,17 @@ impl FilterEvaluator for SyncFilterEvaluator {
         let work = self.count_mask(|pos| result_claimed[pos] == Some(RuleScope::Work));
         let reference_only = self.count_mask(|pos| result_claimed[pos] == Some(RuleScope::Reference));
         let visible = self.count_mask(|pos| result_claimed[pos].is_some());
-        let added = self
-            .count_mask(|pos| result_claimed[pos] == Some(RuleScope::Work) && active_claimed[pos] != Some(RuleScope::Work));
-        let removed = self
-            .count_mask(|pos| active_claimed[pos] == Some(RuleScope::Work) && result_claimed[pos] != Some(RuleScope::Work));
+        let (added, removed) = match &active_claimed {
+            Some(active) => (
+                Some(self.count_mask(|pos| {
+                    result_claimed[pos] == Some(RuleScope::Work) && active[pos] != Some(RuleScope::Work)
+                })),
+                Some(self.count_mask(|pos| {
+                    active[pos] == Some(RuleScope::Work) && result_claimed[pos] != Some(RuleScope::Work)
+                })),
+            ),
+            None => (None, None),
+        };
 
         let counts = FilterCounts {
             matched,
@@ -1247,6 +1831,12 @@ impl FilterEvaluator for SyncFilterEvaluator {
 
         let frozen_members = match request.kind {
             FilterKind::Query => None,
+            FilterKind::Position | FilterKind::Identity
+                if request.staged_frozen.is_some() && request.composition == FilterComposition::Replace =>
+            {
+                // Preserve exact stored members of a loaded frozen definition (P5-02).
+                request.staged_frozen.as_ref().and_then(|f| f.members.clone())
+            }
             FilterKind::Position => {
                 let positions: Vec<u64> = result_claimed
                     .iter()
@@ -1277,7 +1867,7 @@ impl FilterEvaluator for SyncFilterEvaluator {
             }
         };
 
-        Ok(FilterEvaluation { counts, frozen_members })
+        Ok(FilterEvaluation::for_request(request, counts, frozen_members))
     }
 }
 

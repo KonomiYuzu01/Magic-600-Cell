@@ -9,9 +9,9 @@
 //!   definitions and the row set, and the form of a review record (BND.37).
 //! - [`rows`]: what each of the tool's six rows needs from the command layer, what the layer meets of it and what
 //!   remains. A host serves all six rows with the tool's entries.
-//! - [`applied`]: the applied filter's display: durable `filter-1` definitions (and legacy `{epoch, job}` references
-//!   while their preview and reads stand), resolved on the command layer to layer members, and a representation's
-//!   layout filtered to them (LB4.4).
+//! - [`applied`]: the applied filter's display: durable `filter-1` definitions (live or frozen, resolved on the
+//!   present state) and legacy `{epoch, job}` references while their preview and reads stand, with distinct
+//!   [`applied::Unavailable`] status and unrestricted mechanical analysis (LB4.4).
 //!
 //! The crate draws nothing and owns no device, renderer, clock or session. It builds on the public APIs of
 //! `c600-display`, `c600-tools`, `c600-check` and `c600-command` and repeats none of their logic: picks are resolved

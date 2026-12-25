@@ -1692,3 +1692,22 @@ fn n1b_03_the_hint_and_the_translation_take_the_same_old_cells() {
     assert_eq!(n.translate_filter("cap(P13)"), Err(OldFilterRefusal::NotOld));
     assert_eq!(n.read_filter("cap(P13)", None), Err(general("cap", "cap_of")));
 }
+
+#[test]
+fn p5_14_filter_check_limits_enforces_chars_and_depth_without_tables() {
+    use c600_names::{Filter, MAX_FILTER_CHARS, MAX_FILTER_LEVELS};
+    // At limit: 39 `!` around `all` = 40 levels.
+    let at_depth = format!("{}all", "!".repeat(MAX_FILTER_LEVELS - 1));
+    assert_eq!(Filter::check_limits(&at_depth), Ok(()));
+    // Over limit: 40 `!` around `all` = 41 levels.
+    let over_depth = format!("{}all", "!".repeat(MAX_FILTER_LEVELS));
+    assert_eq!(Filter::check_limits(&over_depth), Err(FilterRefusal::TooDeep));
+    // Parentheses depth at and over limit.
+    let at_parens = format!("{}all{}", "(".repeat(MAX_FILTER_LEVELS - 1), ")".repeat(MAX_FILTER_LEVELS - 1));
+    assert_eq!(Filter::check_limits(&at_parens), Ok(()));
+    let over_parens = format!("{}all{}", "(".repeat(MAX_FILTER_LEVELS), ")".repeat(MAX_FILTER_LEVELS));
+    assert_eq!(Filter::check_limits(&over_parens), Err(FilterRefusal::TooDeep));
+    // Over character limit.
+    let over_chars = "a".repeat(MAX_FILTER_CHARS + 1);
+    assert_eq!(Filter::check_limits(&over_chars), Err(FilterRefusal::TooLong));
+}

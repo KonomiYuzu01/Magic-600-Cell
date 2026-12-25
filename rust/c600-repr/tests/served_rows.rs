@@ -794,12 +794,16 @@ fn previewed(host: &ToolHost, session: &mut Session, cell: i64, layer: i64) -> (
 /// The members of a layer predicate as LP2's kernel row gives them.
 fn members_of(cell: i64, layer: i64) -> Members {
     let listed = kernel().layer_members(cell, layer).expect("a layer");
-    let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect();
+    let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect::<std::collections::BTreeSet<u32>>();
+    let pieces = narrow(&listed.pieces);
+    let slots = narrow(&listed.slots);
     Members {
-        cell: listed.cell as u32,
-        layer: listed.layer as u32,
-        pieces: narrow(&listed.pieces),
-        slots: narrow(&listed.slots),
+        cell: Some(listed.cell as u32),
+        layer: Some(listed.layer as u32),
+        work_pieces: pieces.clone(),
+        work_slots: slots.clone(),
+        pieces,
+        slots,
     }
 }
 
@@ -821,7 +825,7 @@ fn sheet_of(members: &Members) -> (Vec<ObjectId>, Vec<ObjectId>, Representation)
         ObjectId::Piece(piece_out),
         point(piece_in),
         point(piece_out),
-        ObjectId::Cell(members.cell),
+        ObjectId::Cell(members.cell.unwrap_or(0)),
         ObjectId::Grip(0),
         ObjectId::Cap(0),
         ObjectId::Orbit(0),
@@ -857,8 +861,9 @@ fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
     assert_eq!(session.fixed(), before, "a read changes nothing");
     let (objects, kept, sheet) = sheet_of(&members);
     let filtered = applied.show(&sheet).expect("a sheet filters");
-    assert_eq!(shown(&filtered), kept);
-    assert_eq!(filtered.analysed(), sheet.analysed(), "the analysed set stays");
+    assert_eq!(filtered.unavailable, None);
+    assert_eq!(shown(&filtered.representation), kept);
+    assert_eq!(filtered.representation.analysed(), sheet.analysed(), "the analysed set stays");
     assert!(objects.iter().all(|object| applied.keeps(object) == kept.contains(object)));
 
     session.commit(&[1]);
@@ -980,5 +985,156 @@ fn legacy_apply_never_retargets() {
         let reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).expect("reopens");
         assert_eq!(reopened.record("filter.apply").map(|r| &r.payload), Some(&bad_payload));
         assert_eq!(Applied::read(&reopened), Applied::Unavailable(expected_reason));
+    }
+}
+
+/// P5-09: check actual kept and work-eligible occurrences for `none`, a parenthesized layer, frozen identity and
+/// position singletons, and a live query after a move and reopen; for malformed, newer-version and wrong-model
+/// records, verify distinct `Unavailable`, `keeps == false`, `eligible_work == false`, and `show` returning the
+/// unfiltered view with `unavailable: Some(reason)` and unrestricted mechanical analysis.
+#[test]
+fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
+    use c600_command::{
+        FilterComposition, FilterKind, FilterRule, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
+        FILTER_PREVIEW_ROW,
+    };
+    use c600_jumble::Context;
+    use c600_tools::tool::named_word_block;
+
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("assets");
+    let exact = std::sync::Arc::new(Context::load(&assets).expect("exact context"));
+    let block = String::from_utf8(named_word_block()).expect("utf8");
+    let setup = |layer: &mut CommandLayer| {
+        serve(layer);
+        layer.set_filter_context(exact.clone()).unwrap();
+        layer.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(kernel_arc(), exact.clone()).unwrap()));
+    };
+    let apply_rules = |session: &mut Session, rules: &[FilterRule], kind: FilterKind, gen: u64| {
+        let cand = session
+            .layer
+            .prepare_filter_rules(rules, None, kind, FilterComposition::Replace, gen)
+            .unwrap();
+        let rev = session.layer.revision().to_json();
+        let r = session
+            .shell
+            .invoke(&mut session.layer, FILTER_PREVIEW_ROW, json::object([("predicate", cand.to_json()), ("revision", rev)]))
+            .unwrap();
+        let Status::Running(pjob) = r.status else { panic!("{r:?}") };
+        session.layer.take_program_job().unwrap();
+        let pdone = session.layer.run_filter_preview(pjob).unwrap();
+        assert!(matches!(pdone.status, Status::Completed(_)), "{pdone:?}");
+        let pref = session.layer.filter_preview(pjob).unwrap().reference();
+        let r = session
+            .shell
+            .invoke(&mut session.layer, FILTER_APPLY_ROW, json::object([("preview", pref.clone())]))
+            .unwrap();
+        let Status::Running(ajob) = r.status else { panic!("{r:?}") };
+        session.layer.take_program_job().unwrap();
+        let mut records = BTreeMap::new();
+        records.insert(
+            FILTER_APPLY_RECORD.to_owned(),
+            c600_command::RecordValue { payload: pref, provenance: block.clone() },
+        );
+        let done = session
+            .layer
+            .finish_program_job_with(ajob, Ok(JobOutput { value: Json::Null, views: Vec::new(), records }))
+            .unwrap();
+        assert!(matches!(done.status, Status::Completed(_)), "{done:?}");
+    };
+    let reopen_with_ctx = |layer: &CommandLayer| -> CommandLayer {
+        let mut r =
+            CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), layer.store().clone()).unwrap();
+        setup(&mut r);
+        r
+    };
+
+    // Find a generator that moves piece 1000 away from position 1000.
+    let moving_gen = (1i64..=1200)
+        .find(|&g| {
+            let rec = kernel().word(&[g]).unwrap();
+            match kernel().derive(&kernel().solved(), &rec, &kernel().protected_set(&[]).unwrap()).unwrap() {
+                c600_kernel::Derivation::Derived(d) => kernel().positions(&d.state, &[1000]).unwrap()[0].position != Some(1000),
+                _ => false,
+            }
+        })
+        .expect("moving gen");
+
+    // 1. `none` filter: keeps 0 occurrences, analysed set stays unrestricted.
+    let mut s = session();
+    setup(&mut s.layer);
+    apply_rules(&mut s, &[FilterRule::work("none")], FilterKind::Query, 1);
+    let applied_none = Applied::read(&s.layer);
+    let (_, _, sheet_sample) = sheet_of(&members_of(2, 1));
+    let view_none = applied_none.show(&sheet_sample).unwrap();
+    assert_eq!(view_none.unavailable, None);
+    assert!(shown(&view_none.representation).is_empty(), "`none` must keep zero occurrences");
+    assert_eq!(view_none.representation.analysed(), sheet_sample.analysed());
+    assert!(!applied_none.keeps(&ObjectId::Piece(1000)));
+    assert!(!applied_none.eligible_work(&ObjectId::Piece(1000)));
+
+    // 2. Parenthesized layer `(layer(C3, L1))`: resolves to exact layer (2, 1) members even without exact context!
+    apply_rules(&mut s, &[FilterRule::work("(layer(C3, L1))")], FilterKind::Query, 2);
+    let expected_layer = members_of(2, 1);
+    assert_eq!(Applied::read(&s.layer), Applied::Members(expected_layer.clone()));
+    let reopened_no_ctx =
+        CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), s.layer.store().clone()).unwrap();
+    assert_eq!(Applied::read(&reopened_no_ctx), Applied::Members(expected_layer));
+
+    // 3. Frozen Identity singleton (`O30.C3.bad` = piece 1000): after a move and reopen, follows piece 1000 to its NEW position!
+    apply_rules(&mut s, &[FilterRule::work("O30.C3.bad")], FilterKind::Identity, 3);
+    s.commit(&[moving_gen]);
+    let new_pos = kernel().positions(s.layer.snapshot(), &[1000]).unwrap()[0].position.unwrap() as u32;
+    assert_ne!(new_pos, 1000);
+    let reopened_id = reopen_with_ctx(&s.layer);
+    let app_id = Applied::read(&reopened_id);
+    assert!(app_id.keeps(&ObjectId::Piece(new_pos)) && app_id.eligible_work(&ObjectId::Piece(new_pos)));
+    assert!(!app_id.keeps(&ObjectId::Piece(1000)) && !app_id.eligible_work(&ObjectId::Piece(1000)));
+
+    // 4. Live query (`O30.C3.bad` as Reference + `O30 & unsolved` as Work): survives reopen and distinguishes keeps vs eligible_work!
+    apply_rules(
+        &mut s,
+        &[FilterRule::reference("O30.C3.bad"), FilterRule::work("O30 & unsolved")],
+        FilterKind::Query,
+        4,
+    );
+    let reopened_live = reopen_with_ctx(&s.layer);
+    let app_live = Applied::read(&reopened_live);
+    // `new_pos` matched the Reference rule first -> visible (`keeps == true`), NOT eligible work (`eligible_work == false`).
+    assert!(app_live.keeps(&ObjectId::Piece(new_pos)));
+    assert!(!app_live.eligible_work(&ObjectId::Piece(new_pos)));
+
+    // 5. Malformed, unknown-version, wrong-model: distinct Unavailable, keeps == false, eligible_work == false,
+    //    show returns unfiltered layout + unavailable reason + intact analysed set.
+    for (bad_payload, expected_reason) in [
+        (json::object([("broken", Json::Bool(true))]), Unavailable::Form),
+        (
+            json::object([
+                ("bindings", Json::Array(Vec::new())),
+                ("format", text("filter-99")),
+                ("kind", text("query")),
+                ("model", text(&s.layer.revision().identity)),
+                ("rules", Json::Array(vec![json::object([("scope", text("work")), ("text", text("O30"))])])),
+            ]),
+            Unavailable::UnknownVersion("filter-99".to_owned()),
+        ),
+        (
+            StoredFilter::from_legacy_layer(&"0".repeat(64), 2, 1).to_payload(),
+            Unavailable::OtherModel,
+        ),
+    ] {
+        let mut store = s.layer.store().clone();
+        // Find last `filter.apply` transaction and replace its payload.
+        let tx = store.log.iter_mut().rev().find(|t| t.row == FILTER_APPLY_ROW).unwrap();
+        tx.records[0].value.as_mut().unwrap().payload = bad_payload;
+        let reopened =
+            CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+        let app = Applied::read(&reopened);
+        assert_eq!(app, Applied::Unavailable(expected_reason.clone()));
+        assert!(!app.keeps(&ObjectId::Piece(0)), "Unavailable must not treat pieces as kept");
+        assert!(!app.eligible_work(&ObjectId::Piece(0)), "Unavailable must not count pieces as eligible work");
+        let view = app.show(&sheet_sample).unwrap();
+        assert_eq!(view.unavailable, Some(expected_reason));
+        assert_eq!(shown(&view.representation), shown(&sheet_sample), "shows pieces as without a filter");
+        assert_eq!(view.representation.analysed(), sheet_sample.analysed(), "mechanical analysis stays unrestricted");
     }
 }

@@ -414,8 +414,16 @@ fn filter_record_interrupted_write_and_reopen() {
             .unwrap();
         let Status::Running(prev_job) = r.status else { panic!("{r:?}") };
         f.layer.take_program_job().unwrap();
+        let counted = f.layer.layer_counts(i64::from(cell), i64::from(layer_idx)).unwrap();
+        let counts_view = json::object([
+            ("cell", int_val(cell)),
+            ("layer", int_val(layer_idx)),
+            ("pieces", int_val(counted.pieces as u32)),
+            ("slots", int_val(counted.slots as u32)),
+        ]);
+        let prev_out = JobOutput { value: Value::Null, views: vec![counts_view], records: Default::default() };
         assert!(matches!(
-            f.layer.finish_program_job_with(prev_job, Ok(JobOutput::of(Value::Null))).unwrap().status,
+            f.layer.finish_program_job_with(prev_job, Ok(prev_out)).unwrap().status,
             Status::Completed(_)
         ));
         let preview_ref = f.layer.filter_preview(prev_job).unwrap().reference();

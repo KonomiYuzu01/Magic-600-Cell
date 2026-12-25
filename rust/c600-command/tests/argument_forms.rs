@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, digest, draft_args, identity_json, CommandLayer, HeadlessFrames, Kind, MemoryRecorder, MemoryStore, Overlay,
-    PlayStatus, Receipt, Recorded, RecordedStep, Recording, Secret, Shell, Status, Table, POLICY_ROW, RECORD_ROW,
-    WORKSHEET_COMPARE_ROW, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
+    code, draft_args, identity_json, CommandLayer, Error, HeadlessFrames, JobOutput, Kind, MemoryRecorder, MemoryStore,
+    Overlay, PlayStatus, Provenance, Receipt, RecordValue, Recorded, RecordedStep, Recording, Secret, Shell, Status,
+    Table, POLICY_ROW, RECORD_ROW, WORKSHEET_COMPARE_ROW, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -123,12 +123,25 @@ struct Fixture {
     frames: HeadlessFrames,
 }
 
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 /// A session at the solved state that protects nothing, on H-08's table, with `served` served.
 fn fixture(served: &[&str]) -> Fixture {
     let k = kernel();
     let (start, protected) = (k.solved(), k.protected_set(&[]).unwrap());
     let mut layer =
         CommandLayer::new(k, Table::h08(), Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    layer.set_provenance(Box::new(Reader));
     for id in served {
         layer.serve_row(id, overlay(id)).unwrap();
     }
@@ -151,14 +164,20 @@ impl Fixture {
         self.shell.invoke(&mut self.layer, row, args).unwrap()
     }
 
-    /// A predicate a `structure.layer` job prepared that wrote no record, as the `FilterRef` that names it.
+    /// A canonical predicate a `structure.layer` job prepared, as the `FilterRef` that names it.
     fn predicate(&mut self) -> Value {
         let receipt = self.invoke(LAYER, json::object([("cell", Value::Int(1)), ("layer", Value::Int(2))]));
         let Status::Running(job) = receipt.status else { panic!("{:?}", receipt.status) };
         assert_eq!(self.layer.take_program_job().map(|taken| taken.job), Some(job));
-        let done = self.layer.finish_program_job(job, Ok(Value::Null)).unwrap();
+        let payload = json::object([
+            ("cell", json::object([("int", text("1"))])),
+            ("layer", json::object([("int", text("2"))])),
+        ]);
+        let mut out = JobOutput::of(Value::Null);
+        out.records.insert(LAYER.to_owned(), RecordValue { payload, provenance: "block".to_owned() });
+        let done = self.layer.finish_program_job_with(job, Ok(out.clone())).unwrap();
         assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
-        json::object([("digest", Value::String(digest(&Value::Null))), ("job", Value::Int(job as i64))])
+        json::object([("digest", Value::String(out.digest())), ("job", Value::Int(job as i64))])
     }
 
     /// The rows of the program jobs waiting, in order, taken.
@@ -430,17 +449,19 @@ fn filter_argument_forms_are_closed() {
         assert_eq!(refusal(&f.invoke("filter.load", args)), code::ARGUMENT_FORM, "saved {bad:?}");
     }
 
-    // `filter.edit` and `filter.save` close `FilterRef` and `Text` / optional `replace: Bool?`.
+    // `filter.edit` and `filter.save` close `FilterRef` and reject any undeclared `replace` argument (P5-01).
     for bad in [text("raw expression"), json::object([("job", Value::Int(1))]), json::object([("digest", text(&sha)), ("job", Value::Int(-1))])] {
         let args = json::object([("predicate", bad.clone())]);
         assert_eq!(refusal(&f.invoke("filter.edit", args)), code::ARGUMENT_FORM, "edit {bad:?}");
     }
-    let bad_replace = json::object([
-        ("name", text("Edges")),
-        ("predicate", json::object([("digest", text(&sha)), ("job", Value::Int(1))])),
-        ("replace", text("yes")),
-    ]);
-    assert_eq!(refusal(&f.invoke("filter.save", bad_replace)), code::ARGUMENT_FORM);
+    for replace_val in [Value::Bool(false), Value::Bool(true), text("yes")] {
+        let bad_replace = json::object([
+            ("name", text("Edges")),
+            ("predicate", json::object([("digest", text(&sha)), ("job", Value::Int(1))])),
+            ("replace", replace_val.clone()),
+        ]);
+        assert_eq!(refusal(&f.invoke("filter.save", bad_replace)), code::ARGUMENT_FORM, "replace {replace_val:?}");
+    }
 
     // Valid forms that fail semantic lookup take no job and refuse with NAMED_OBJECT_INVALID.
     let valid_missing = json::object([("filter", json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(1))]))]);

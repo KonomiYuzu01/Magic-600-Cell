@@ -880,7 +880,7 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
         return Err(Error::new(code::ARGUMENT_FORM, "`confirm` is a boolean"));
     }
     // `set.save` takes the optional boolean `replace` (`Bool?` since the freeze, CM.17; U1-057, [`crate::sets`]).
-    let replaceable = row.id == SET_SAVE_ROW || row.id == filter::FILTER_SAVE_ROW;
+    let replaceable = row.id == SET_SAVE_ROW;
     if replaceable && args.get(REPLACE).is_some_and(|replace| !matches!(replace, Value::Bool(_))) {
         return Err(Error::new(code::ARGUMENT_FORM, "`replace` is a boolean"));
     }
@@ -3018,6 +3018,9 @@ impl<S: Store> CommandLayer<S> {
             Ok(answer) => answer,
             Err(error) => (None, Status::Refused(error)),
         };
+        if invocation.row == filter::FILTER_SAVE_ROW {
+            self.clear_filter_save_approval();
+        }
         if matches!(status, Status::Refused(_)) && !self.authentic(caller, &invocation) {
             let receipt = Receipt { command: invocation.command.clone(), request: full.clone(), job, status };
             self.retained.insert((scope, full), receipt.clone());
@@ -3126,7 +3129,15 @@ impl<S: Store> CommandLayer<S> {
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
             RECORDING_PLAY_ROW => self.recording_play(caller, invocation, &row, args),
             RECORDING_CONVERT_ROW => self.recording_convert(caller, invocation, request, &row, args),
-            JOB_STOP_ROW => self.job_stop(&row, args),
+            JOB_STOP_ROW => {
+                let result = self.job_stop(&row, args);
+                if result.is_ok() {
+                    if let Some(job) = nat(args.get("job")) {
+                        self.drop_pending_filter_job(job);
+                    }
+                }
+                result
+            }
             _ if crate::documents::document_row(&row.id) => self.document_row(caller, invocation, request, &row, args),
             _ if row.overlay.is_some() => {
                 // A language-defined row whose module failed its static check runs nothing: the palette lists it as
@@ -3985,6 +3996,7 @@ impl<S: Store> CommandLayer<S> {
             if job.previews() {
                 self.history.insert(job.id, PreviewState::Discarded);
             }
+            self.drop_pending_filter_job(job.id);
             self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ReplacedRevision));
         }
         self.jobs = keep;
@@ -3997,6 +4009,7 @@ impl<S: Store> CommandLayer<S> {
             if program.kind == Kind::File {
                 self.running.insert(id, program);
             } else {
+                self.drop_pending_filter_job(id);
                 let key = (program.caller.scope(), program.command);
                 self.settle(&key, Status::Cancelled(CancelReason::ReplacedRevision));
             }
@@ -6057,6 +6070,7 @@ impl<S: Store> CommandLayer<S> {
                 std::mem::take(&mut self.jobs).into_iter().partition(|job| superseded.contains(&job.id));
             self.jobs = kept;
             for job in ended {
+                self.drop_pending_filter_job(job.id);
                 let reason = CancelReason::Superseded(invocation.command.clone());
                 self.settle(&(job.scope, job.command), Status::Cancelled(reason));
             }
@@ -6064,6 +6078,7 @@ impl<S: Store> CommandLayer<S> {
             let runners: Vec<u64> =
                 self.running.iter().filter(|(_, program)| program.row == row.id).map(|(&job, _)| job).collect();
             for job in runners {
+                self.drop_pending_filter_job(job);
                 let program = self.running.remove(&job).expect("a listed runner");
                 let reason = CancelReason::Superseded(invocation.command.clone());
                 self.settle(&(program.caller.scope(), program.command.clone()), Status::Cancelled(reason));
@@ -6134,7 +6149,10 @@ impl<S: Store> CommandLayer<S> {
             self.generation += 1;
             return None;
         }
-        let program = self.running.remove(&job)?;
+        let Some(program) = self.running.remove(&job) else {
+            self.drop_pending_filter_job(job);
+            return None;
+        };
         let key = (program.caller.scope(), program.command.clone());
         // The gate `fresh_filter_preview` must hold again when the output is published (KN0.9).
         let gate = |output: JobOutput| match self.table.row(&program.row) {
@@ -6151,7 +6169,10 @@ impl<S: Store> CommandLayer<S> {
                 Status::Failed(Error::new(code::READ_ONLY_RECOVERY, "the session is in read-only recovery"))
             }
             Ok(output) if program.kind == Kind::Workspace => match self.workspace_writes(&program, output) {
-                Err(error) => Status::Failed(error),
+                Err(error) => {
+                    self.drop_pending_filter_job(job);
+                    Status::Failed(error)
+                }
                 Ok((result, records)) => {
                     let request = self.receipts.get(&key).map(|record| record.request.clone()).unwrap_or_default();
                     let meta = Meta {
@@ -6164,7 +6185,10 @@ impl<S: Store> CommandLayer<S> {
                     let adoption = self.workspace_adoption(meta, job, result, records, Some(program.budget));
                     match self.transact(adoption) {
                         Ok((_, status)) => status,
-                        Err(error) => Status::Failed(error),
+                        Err(error) => {
+                            self.drop_pending_filter_job(job);
+                            Status::Failed(error)
+                        }
                     }
                 }
             },
@@ -6181,7 +6205,7 @@ impl<S: Store> CommandLayer<S> {
                 };
                 let result = ResultRef { job: Some(job), digest: output.digest() };
                 if program.row == filter::FILTER_PREVIEW_ROW && kind == CompletionKind::Query {
-                    self.complete_filter_preview(&program, result)
+                    self.complete_filter_preview(&program, &output, result)
                 } else {
                     Status::Completed(Completion { kind, revision: program.revision.clone(), result: Some(result) })
                 }

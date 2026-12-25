@@ -1,33 +1,49 @@
 //! Stored filters, candidate preparation, frozen filter rows, and capture-before-dispatch freshness (K2 P5: A1–A3).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use c600_digest::sha256_hex;
 use c600_jumble::model::NP;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ORBITS, PIECES};
-use c600_names::{FilterRefusal, Names, NamesError, Object, MAX_FILTER_CHARS};
+use c600_names::{FilterRefusal, Members, Names, NamesError, Object, Situation};
 
 use super::names::CanonicalObjectRef;
 use super::{CommandLayer, PreviewState, ProgramJob};
 use crate::filter::{
-    self, decode_legacy_layer_predicate, filter_record_owner_allows, is_reserved_filter_record, preset_id,
-    saved_filter_record, saved_filter_ref, valid_style_id, DraftFilter, FilterAtomDeps, FilterBinding,
-    FilterComposition, FilterDisplayPolicy, FilterEvaluation, FilterEvaluator, FilterKind, FilterPreview,
-    FilterPreviewBasis, FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterRule, OpenPreviewBasis, Predicate,
-    ResolvedFilter, ResolvedSetInput, SavedFilter, SavedFilterRef, StoredFilter, StoredFilterError,
-    FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_LOAD_ROW, FILTER_PREVIEW_ROW,
-    FILTER_PRESET_ROW, FILTER_SAVE_ROW, STRUCTURE_LAYER_ROW,
+    self, compose_filter_rules, decode_legacy_apply_ref, decode_legacy_layer_counts_view,
+    decode_legacy_layer_predicate, eval_rules_with, eval_stored_with, filter_record_owner_allows,
+    is_reserved_filter_record, preset_id, saved_filter_record, saved_filter_ref, valid_style_id, AppliedFilterState,
+    AppliedMembership, CountPair, DraftFilter, FilterAtomDeps, FilterBinding, FilterComposition, FilterCounts,
+    FilterDisplayPolicy, FilterEvaluation, FilterEvaluator, FilterKind, FilterPreview, FilterPreviewBasis,
+    FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterRequestToken, FilterRule, FilterSetProvider,
+    FilterUnavailable, OpenPreviewBasis, Predicate, ResolvedFilter, ResolvedSetInput, RuleScope, SavedFilter,
+    SavedFilterRef, StoredFilter, StoredFilterError, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD,
+    FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVE_ROW,
+    MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES,
+    STRUCTURE_LAYER_ROW,
 };
 use crate::receipt::{code, digest, Completion, CompletionKind, Error, Receipt, ResultRef, Status};
-use crate::sets::{saved_set_record, SavedSet, REPLACE};
+use crate::sets::{saved_set_record, SavedSet};
 use crate::store::{Store, Transaction, TransactionKind};
 use crate::table::{Row, Table};
 use crate::workspace::{RecordRead, RecordValue, RecordWrite};
 
-/// Maximum number of prepared filter candidates retained per session epoch.
-const MAX_FILTER_CANDIDATES: usize = 64;
+/// Process-wide monotonic counter ensuring distinct per-opening filter tokens even under fixed test secrets (P5-04).
+static OPENING_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_opening_token() -> String {
+    let seq = OPENING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(seq);
+    let rand_bits = hasher.finish();
+    sha256_hex(format!("c600-filter-opening:{seq}:{rand_bits:016x}").as_bytes())
+}
 
 /// An immutable candidate filter produced by [`CommandLayer::prepare_filter`] in the current session and epoch.
 #[derive(Clone, Debug)]
@@ -44,16 +60,25 @@ struct FilterCandidate {
     digest: String,
 }
 
+/// One-use solver consent to replace an existing saved filter via `filter.save` (P5-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SaveReplaceApproval {
+    predicate: FilterRef,
+    name: String,
+    existing: SavedFilterRef,
+}
+
 /// Captured immutable preview state stored at `filter.preview` admission before the job runs.
 #[derive(Clone, Debug)]
 struct PendingFilterPreview {
+    request_token: FilterRequestToken,
     resolved: ResolvedFilter,
     basis: FilterPreviewBasis,
-    request: Option<FilterPreviewRequest>,
+    request: FilterPreviewRequest,
     /// Pre-built durable definition for static queries (e.g. legacy `structure.layer` or `Query` candidates).
     query_definition: Option<StoredFilter>,
-    /// True when the preview came from a real prepared/staged/layer definition (not a legacy unit-test mock record).
-    strict_completion: bool,
+    /// Exact `(cell, layer)` when previewing a canonical legacy `structure.layer` predicate.
+    legacy_layer: Option<(u32, u32)>,
 }
 
 /// Captured validated payload to publish when a workspace filter row (`edit`, `preset`, `load`, `save`) completes.
@@ -73,7 +98,7 @@ enum PendingFilterWrite {
     Save {
         predicate: FilterRef,
         name: String,
-        replace: bool,
+        authorized_existing: Option<SavedFilterRef>,
         saved: SavedFilter,
     },
 }
@@ -81,30 +106,63 @@ enum PendingFilterWrite {
 /// What a `FilterRef` resolved to inside the layer.
 struct ResolvedSource {
     resolved: ResolvedFilter,
-    candidate: Option<FilterCandidate>,
+    candidate: Option<(u64, FilterCandidate)>,
     draft: Option<DraftFilter>,
     legacy_layer: Option<(u32, u32)>,
 }
 
+/// Resolved transitive set/query bundle produced by iterative bounded graph resolution.
+struct ResolvedNamedGraph {
+    sets: BTreeMap<String, ResolvedSetInput>,
+    query_eval_order: Vec<String>,
+    reads: BTreeMap<String, RecordRead>,
+    bindings: BTreeMap<String, FilterBinding>,
+}
+
 /// Per-layer transient and replayed filter state.
-#[derive(Default)]
 pub(super) struct FilterState {
+    opening_token: String,
     exact: Option<Arc<Context>>,
     names: OnceLock<Result<Names, NamesError>>,
     evaluator: Option<Box<dyn FilterEvaluator>>,
     candidates: BTreeMap<u64, FilterCandidate>,
-    candidate_order: VecDeque<u64>,
-    working_orbit_gen: u64,
+    current_generation: u64,
+    current_candidate: Option<u64>,
+    pub(super) working_orbit_gen: u64,
     selected_piece: Option<usize>,
     selected_piece_gen: u64,
     display_policy: FilterDisplayPolicy,
     pending_previews: BTreeMap<u64, PendingFilterPreview>,
     pending_writes: BTreeMap<u64, PendingFilterWrite>,
+    save_replace_approval: Option<SaveReplaceApproval>,
     /// Maps a durable `StoredFilter::digest()` to the `(job, result_digest)` of the `filter.apply` completion that
     /// published it, rebuilt during replay so `filter.save` works across undo, redo, twist and reopen.
     applied_jobs: BTreeMap<String, (u64, String)>,
     /// Evaluation attached by `finish_filter_preview` just before calling `finish_program_job_with`.
     incoming_evaluation: Option<(u64, FilterEvaluation)>,
+}
+
+impl Default for FilterState {
+    fn default() -> FilterState {
+        FilterState {
+            opening_token: fresh_opening_token(),
+            exact: None,
+            names: OnceLock::new(),
+            evaluator: None,
+            candidates: BTreeMap::new(),
+            current_generation: 0,
+            current_candidate: None,
+            working_orbit_gen: 0,
+            selected_piece: None,
+            selected_piece_gen: 0,
+            display_policy: FilterDisplayPolicy::default(),
+            pending_previews: BTreeMap::new(),
+            pending_writes: BTreeMap::new(),
+            save_replace_approval: None,
+            applied_jobs: BTreeMap::new(),
+            incoming_evaluation: None,
+        }
+    }
 }
 
 fn filter_refusal_error(refusal: FilterRefusal) -> Error {
@@ -138,87 +196,6 @@ fn filter_refusal_error(refusal: FilterRefusal) -> Error {
     Error::new(err_code, refusal.to_string())
 }
 
-/// Composes `active` and `staged` query rules into canonical self-contained rules for durable storage.
-fn compose_query_rules(
-    names: Option<&Names>,
-    active: Option<&StoredFilter>,
-    staged: &[FilterRule],
-    composition: FilterComposition,
-) -> Result<Vec<FilterRule>, Error> {
-    if composition == FilterComposition::Replace {
-        return Ok(staged.to_vec());
-    }
-    let b_union = match staged {
-        [] => "none".to_owned(),
-        [only] => only.text.clone(),
-        many => many.iter().map(|r| format!("({})", r.text)).collect::<Vec<_>>().join(" | "),
-    };
-    let raw_rules = match (active, composition) {
-        (None, FilterComposition::Intersect) => staged.to_vec(),
-        (None, FilterComposition::Union) => vec![FilterRule::work("all")],
-        (None, FilterComposition::Subtract) => vec![FilterRule::work(format!("!({b_union})"))],
-        (Some(active_def), FilterComposition::Union) => {
-            if active_def.kind != FilterKind::Query {
-                return Err(Error::new(
-                    code::NAMED_OBJECT_INVALID,
-                    "cannot compose a live query over a frozen active filter without Replace",
-                ));
-            }
-            let mut rules = active_def.rules.clone();
-            rules.extend(staged.iter().cloned());
-            rules
-        }
-        (Some(active_def), FilterComposition::Intersect) => {
-            if active_def.kind != FilterKind::Query {
-                return Err(Error::new(
-                    code::NAMED_OBJECT_INVALID,
-                    "cannot compose a live query over a frozen active filter without Replace",
-                ));
-            }
-            active_def
-                .rules
-                .iter()
-                .map(|r| FilterRule {
-                    text: format!("({}) & ({b_union})", r.text),
-                    scope: r.scope,
-                    style: r.style.clone(),
-                })
-                .collect()
-        }
-        (Some(active_def), FilterComposition::Subtract) => {
-            if active_def.kind != FilterKind::Query {
-                return Err(Error::new(
-                    code::NAMED_OBJECT_INVALID,
-                    "cannot compose a live query over a frozen active filter without Replace",
-                ));
-            }
-            active_def
-                .rules
-                .iter()
-                .map(|r| FilterRule {
-                    text: format!("({}) & !({b_union})", r.text),
-                    scope: r.scope,
-                    style: r.style.clone(),
-                })
-                .collect()
-        }
-        (_, FilterComposition::Replace) => unreachable!(),
-    };
-    let mut canonical = Vec::with_capacity(raw_rules.len());
-    for rule in raw_rules {
-        if rule.text.chars().count() > MAX_FILTER_CHARS {
-            return Err(Error::new(code::NAMED_OBJECT_INVALID, "composed filter exceeds character limit"));
-        }
-        let text = if let Some(names) = names {
-            names.read_filter(&rule.text, None).map_err(filter_refusal_error)?.text().to_owned()
-        } else {
-            rule.text
-        };
-        canonical.push(FilterRule { text, scope: rule.scope, style: rule.style });
-    }
-    Ok(canonical)
-}
-
 impl<S: Store> CommandLayer<S> {
     /// Installs an exact model context for filter preparation and query parsing (alternative to `pin_menu` or
     /// installing [`SyncFilterEvaluator`]).
@@ -240,9 +217,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Sets the working orbit and advances the filter dynamic-context working-orbit generation.
     pub fn set_filter_working_orbit(&mut self, orbit: Option<usize>) -> Result<(), Error> {
-        self.set_working_orbit(orbit)?;
-        self.filter_state.working_orbit_gen += 1;
-        Ok(())
+        self.set_working_orbit(orbit)
     }
 
     /// The currently selected piece held for the `selected` dynamic filter atom.
@@ -277,19 +252,65 @@ impl<S: Store> CommandLayer<S> {
         self.filter_state.display_policy = policy;
     }
 
-    /// Retires all transient filter candidates, pending requests and previews (called on restart and session switch).
+    /// Grants one-use solver approval for the next `filter.save` invocation to replace the existing saved filter
+    /// `existing`, bound to the applied filter reference `predicate`, the exact name `existing.name`, and the exact
+    /// version/digest of `existing` (P5-01). The next invocation of `filter.save` consumes this approval regardless
+    /// of its outcome.
+    pub fn approve_filter_save_replace(
+        &mut self,
+        predicate: &FilterRef,
+        existing: &SavedFilterRef,
+    ) -> Result<(), Error> {
+        let _ = self.resolve_applied_filter_ref(&predicate.to_json())?;
+        let record_name = saved_filter_record(&existing.name);
+        if self.record(&record_name).is_none() {
+            return Err(Error::new(
+                code::NAMED_OBJECT_INVALID,
+                format!("no saved filter named `{}` exists to replace", existing.name),
+            ));
+        }
+        let Some(current) = self.saved_filter_ref(&existing.name) else {
+            return Err(Error::new(
+                code::NAMED_OBJECT_INVALID,
+                format!("saved filter `{}` cannot be decoded for this model", existing.name),
+            ));
+        };
+        if current != *existing {
+            return Err(Error::new(
+                code::REVISION_CHANGED,
+                format!("saved filter `{}` version or digest no longer matches", existing.name),
+            ));
+        }
+        self.filter_state.save_replace_approval = Some(SaveReplaceApproval {
+            predicate: predicate.clone(),
+            name: existing.name.clone(),
+            existing: existing.clone(),
+        });
+        Ok(())
+    }
+
+    /// Number of currently live pending filter preview requests and workspace writes (diagnostic for P5-15).
+    pub fn pending_filter_jobs(&self) -> usize {
+        self.filter_state.pending_previews.len() + self.filter_state.pending_writes.len()
+    }
+
+    /// Retires all transient filter candidates, pending requests, approvals, and previews (called on restart and
+    /// session switch). Rotates the per-opening token so results from before the switch can never match (P5-04).
     pub fn retire_filter_transients(&mut self) {
+        self.filter_state.opening_token = fresh_opening_token();
         self.filter_state.candidates.clear();
-        self.filter_state.candidate_order.clear();
+        self.filter_state.current_generation = 0;
+        self.filter_state.current_candidate = None;
         self.filter_state.pending_previews.clear();
         self.filter_state.pending_writes.clear();
+        self.filter_state.save_replace_approval = None;
         self.filter_state.incoming_evaluation = None;
         self.filters.clear();
     }
 
     /// Host-owned internal preparation method (A2 rule 6): parses and binds `text` into an immutable session-local
-    /// candidate and returns a noncolliding `FilterRef`. No command, script capability, durable write or mechanical
-    /// effect.
+    /// candidate and returns a noncolliding `FilterRef`. Retires older candidates, their previews and their jobs
+    /// (P5-05). No command, script capability, durable write or mechanical effect.
     pub fn prepare_filter(
         &mut self,
         text: &str,
@@ -314,6 +335,21 @@ impl<S: Store> CommandLayer<S> {
         if rules.is_empty() {
             return Err(Error::new(code::ARGUMENT_FORM, "filter must contain at least one rule"));
         }
+        if rules.len() > MAX_FILTER_RULES {
+            return Err(Error::new(
+                code::ARGUMENT_FORM,
+                format!("filter has {} rules, exceeding limit {MAX_FILTER_RULES}", rules.len()),
+            ));
+        }
+        if generation < self.filter_state.current_generation {
+            return Err(Error::new(
+                code::STALE_FILTER_PREVIEW,
+                format!(
+                    "filter candidate generation {generation} is older than current generation {}",
+                    self.filter_state.current_generation
+                ),
+            ));
+        }
         if let Some(orbit) = working {
             if orbit >= ORBITS {
                 return Err(Error::new(
@@ -325,6 +361,7 @@ impl<S: Store> CommandLayer<S> {
         let mut canonical_rules = Vec::with_capacity(rules.len());
         let mut bindings = Vec::new();
         let mut deps = FilterAtomDeps::default();
+        let mut total_chars = 0usize;
         {
             let names = self.names_table_for_filter()?;
             for rule in rules {
@@ -334,6 +371,13 @@ impl<S: Store> CommandLayer<S> {
                     }
                 }
                 let parsed = names.read_filter(&rule.text, working).map_err(filter_refusal_error)?;
+                total_chars = total_chars.saturating_add(parsed.text().chars().count());
+                if total_chars > MAX_FILTER_AGGREGATE_CHARS {
+                    return Err(Error::new(
+                        code::ARGUMENT_FORM,
+                        format!("filter aggregate text exceeds limit {MAX_FILTER_AGGREGATE_CHARS}"),
+                    ));
+                }
                 deps.merge_filter(&parsed);
                 for obj in parsed.bound_objects() {
                     if let Some(binding) = FilterBinding::from_object(obj) {
@@ -349,6 +393,12 @@ impl<S: Store> CommandLayer<S> {
         }
         bindings.sort();
         bindings.dedup();
+        if bindings.len() > MAX_FILTER_BINDINGS {
+            return Err(Error::new(
+                code::ARGUMENT_FORM,
+                format!("filter has {} bindings, exceeding limit {MAX_FILTER_BINDINGS}", bindings.len()),
+            ));
+        }
         let job = self.next_job();
         let session = self.revision.session.clone();
         let epoch = self.revision.epoch;
@@ -375,30 +425,91 @@ impl<S: Store> CommandLayer<S> {
             deps,
             digest: candidate_digest.clone(),
         };
-        while self.filter_state.candidates.len() >= MAX_FILTER_CANDIDATES {
-            if let Some(oldest) = self.filter_state.candidate_order.pop_front() {
-                self.filter_state.candidates.remove(&oldest);
+
+        // P5-05: a newer candidate supersedes all older candidates, their retained previews, and their queued/running
+        // preview jobs immediately.
+        self.retire_superseded_candidates(job, generation);
+        self.filter_state.candidates.insert(job, candidate);
+        Ok(FilterRef { job, digest: candidate_digest })
+    }
+
+    fn retire_superseded_candidates(&mut self, new_candidate: u64, new_generation: u64) {
+        self.filter_state.current_generation = new_generation;
+        self.filter_state.current_candidate = Some(new_candidate);
+        self.filter_state.candidates.clear();
+
+        // Remove retained previews issued for any older candidate.
+        self.filters.retain(|_, preview| preview.basis.candidate_job.is_none());
+
+        // End queued and running `filter.preview` jobs issued for any older candidate.
+        let superseded_jobs: BTreeSet<u64> = self
+            .filter_state
+            .pending_previews
+            .iter()
+            .filter(|(_, pending)| pending.basis.candidate_job.is_some())
+            .map(|(&job, _)| job)
+            .collect();
+        if superseded_jobs.is_empty() {
+            return;
+        }
+        let mut keep = std::collections::VecDeque::with_capacity(self.jobs.len());
+        for job in std::mem::take(&mut self.jobs) {
+            if superseded_jobs.contains(&job.id) {
+                self.filter_state.pending_previews.remove(&job.id);
+                self.settle(
+                    &(job.scope, job.command),
+                    Status::Failed(Error::new(
+                        code::STALE_FILTER_PREVIEW,
+                        "superseded by a newer filter candidate",
+                    )),
+                );
             } else {
-                break;
+                keep.push_back(job);
             }
         }
-        self.filter_state.candidates.insert(job, candidate);
-        self.filter_state.candidate_order.push_back(job);
-        Ok(FilterRef { job, digest: candidate_digest })
+        self.jobs = keep;
+        for job_id in superseded_jobs {
+            self.filter_state.pending_previews.remove(&job_id);
+            if let Some(program) = self.running.remove(&job_id) {
+                let key = (program.caller.scope(), program.command);
+                self.settle(
+                    &key,
+                    Status::Failed(Error::new(
+                        code::STALE_FILTER_PREVIEW,
+                        "superseded by a newer filter candidate",
+                    )),
+                );
+            }
+        }
     }
 
     /// The immutable [`FilterPreviewRequest`] captured at admission for `filter.preview` job `job`, for the host's
     /// evaluator/worker to read without borrowing the layer.
     pub fn filter_preview_request(&self, job: u64) -> Option<&FilterPreviewRequest> {
-        self.filter_state.pending_previews.get(&job).and_then(|pending| pending.request.as_ref())
+        self.filter_state.pending_previews.get(&job).map(|pending| &pending.request)
     }
 
-    /// Reports a [`FilterEvaluator`] result for `filter.preview` job `job`, revalidating the captured basis before
-    /// retaining the preview.
+    /// Reports a [`FilterEvaluator`] result for `filter.preview` job `job`, verifying the opaque request identity
+    /// before consuming the running job (P5-04) and revalidating the captured basis before retaining the preview.
     pub fn finish_filter_preview(&mut self, job: u64, evaluation: Result<FilterEvaluation, Error>) -> Option<Receipt> {
         match evaluation {
-            Err(error) => self.finish_program_job_with(job, Err(error)),
+            Err(error) => {
+                if !self.filter_state.pending_previews.contains_key(&job) {
+                    return None;
+                }
+                self.finish_program_job_with(job, Err(error))
+            }
             Ok(eval) => {
+                // Verify the opaque request token BEFORE touching `self.running` so a foreign or stale report leaves
+                // the receiving layer's job completely intact (P5-04).
+                let matches = self
+                    .filter_state
+                    .pending_previews
+                    .get(&job)
+                    .is_some_and(|pending| pending.request_token == *eval.token());
+                if !matches {
+                    return None;
+                }
                 let output = crate::JobOutput::of(eval.counts.to_json());
                 self.filter_state.incoming_evaluation = Some((job, eval));
                 let receipt = self.finish_program_job_with(job, Ok(output));
@@ -421,19 +532,218 @@ impl<S: Store> CommandLayer<S> {
         self.finish_filter_preview(job, evaluation)
     }
 
-    /// Reads the currently applied durable `filter-1` definition, if any.
-    pub fn applied_filter(&self) -> Result<Option<StoredFilter>, StoredFilterError> {
+    /// Distinct state of the currently applied filter in `filter.apply` (`None`, `Active`, or `Unavailable`, P5-09).
+    pub fn applied_filter_state(&self) -> AppliedFilterState {
         let Some(record) = self.record(FILTER_APPLY_RECORD) else {
-            return Ok(None);
+            return AppliedFilterState::None;
         };
-        StoredFilter::from_payload_for_model(&record.payload, &self.revision.identity).map(Some)
+        if decode_legacy_apply_ref(&record.payload).is_some() {
+            return AppliedFilterState::Unavailable(FilterUnavailable::Legacy);
+        }
+        let stored = match StoredFilter::from_payload_for_model(&record.payload, &self.revision.identity) {
+            Ok(stored) => stored,
+            Err(StoredFilterError::UnknownVersion(v)) => {
+                return AppliedFilterState::Unavailable(FilterUnavailable::UnknownVersion(v));
+            }
+            Err(StoredFilterError::WrongModel { .. }) => {
+                return AppliedFilterState::Unavailable(FilterUnavailable::OtherModel);
+            }
+            Err(StoredFilterError::Malformed(detail)) => {
+                return AppliedFilterState::Unavailable(FilterUnavailable::Form(detail));
+            }
+        };
+        if let Ok(names) = self.names_table_for_filter() {
+            if let Err(err) = stored.validate_semantics(names) {
+                return match err {
+                    StoredFilterError::WrongModel { .. } => AppliedFilterState::Unavailable(FilterUnavailable::OtherModel),
+                    StoredFilterError::UnknownVersion(v) => {
+                        AppliedFilterState::Unavailable(FilterUnavailable::UnknownVersion(v))
+                    }
+                    StoredFilterError::Malformed(detail) => {
+                        AppliedFilterState::Unavailable(FilterUnavailable::Form(detail))
+                    }
+                };
+            }
+        }
+        if stored.kind == FilterKind::Query {
+            if let Err(detail) = self.verify_stored_query_dependencies(&stored) {
+                return AppliedFilterState::Unavailable(FilterUnavailable::DependencyChanged(detail));
+            }
+        }
+        AppliedFilterState::Active(stored)
+    }
+
+    /// Reads the currently applied durable `filter-1` definition, if any. Returns an error if the stored record is
+    /// malformed, wrong-model, unknown-version, legacy, or has changed dependencies.
+    pub fn applied_filter(&self) -> Result<Option<StoredFilter>, StoredFilterError> {
+        match self.applied_filter_state() {
+            AppliedFilterState::None => Ok(None),
+            AppliedFilterState::Active(def) => Ok(Some(def)),
+            AppliedFilterState::Unavailable(why) => match why {
+                FilterUnavailable::UnknownVersion(v) => Err(StoredFilterError::UnknownVersion(v)),
+                FilterUnavailable::OtherModel => Err(StoredFilterError::WrongModel {
+                    expected: self.revision.identity.clone(),
+                    actual: String::new(),
+                }),
+                FilterUnavailable::Form(detail)
+                | FilterUnavailable::DependencyChanged(detail) => Err(StoredFilterError::Malformed(detail)),
+                FilterUnavailable::Legacy => Err(StoredFilterError::Malformed("legacy filter reference".into())),
+                FilterUnavailable::Refused(c) => Err(StoredFilterError::Malformed(c.to_owned())),
+            },
+        }
+    }
+
+    /// Resolves the currently applied filter's membership on the present state (work-eligible and reference-only
+    /// positions and slots), keeping `Unavailable` distinct everywhere (P5-09).
+    pub fn resolve_applied_membership(&self) -> Result<Option<AppliedMembership>, FilterUnavailable> {
+        let stored = match self.applied_filter_state() {
+            AppliedFilterState::None => return Ok(None),
+            AppliedFilterState::Unavailable(why) => return Err(why),
+            AppliedFilterState::Active(def) => def,
+        };
+        if self.revision.mode != super::MODE {
+            return Err(FilterUnavailable::Refused(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
+        }
+        // Fast path for a canonical single work-layer predicate (works even without an exact Context installed).
+        if let Some((cell, layer_idx)) = stored.as_layer_predicate() {
+            if !self.filter_state.display_policy.show_reference_buffers {
+                let members = self
+                    .layer_members(i64::from(cell), i64::from(layer_idx))
+                    .map_err(|err| FilterUnavailable::Refused(err.code))?;
+                let work_pieces: BTreeSet<u32> = members.pieces.iter().map(|&p| p as u32).collect();
+                let work_slots: BTreeSet<u32> = members.slots.iter().map(|&s| s as u32).collect();
+                return Ok(Some(AppliedMembership {
+                    layer: Some((cell, layer_idx)),
+                    visible_pieces: work_pieces.clone(),
+                    work_pieces,
+                    reference_pieces: BTreeSet::new(),
+                    visible_slots: work_slots.clone(),
+                    work_slots,
+                }));
+            }
+        }
+        // General live or frozen resolution requires the exact model context.
+        let Some(exact) = self.filter_exact_context() else {
+            return Err(FilterUnavailable::Refused(code::ROW_NOT_BUILT));
+        };
+        let names = self
+            .names_table_for_filter()
+            .map_err(|err| FilterUnavailable::Refused(err.code))?;
+        stored.validate_semantics(names).map_err(|err| match err {
+            StoredFilterError::UnknownVersion(v) => FilterUnavailable::UnknownVersion(v),
+            StoredFilterError::WrongModel { .. } => FilterUnavailable::OtherModel,
+            StoredFilterError::Malformed(detail) => FilterUnavailable::Form(detail),
+        })?;
+
+        let mut sets_map: BTreeMap<String, Members> = BTreeMap::new();
+        let mut deps = FilterAtomDeps::default();
+        if stored.kind == FilterKind::Query {
+            for rule in &stored.rules {
+                let parsed = names
+                    .read_filter(&rule.text, None)
+                    .map_err(|err| FilterUnavailable::Form(err.to_string()))?;
+                deps.merge_filter(&parsed);
+            }
+            let initial_sets = deps.sets.clone();
+            let graph = self
+                .resolve_named_sets_iterative(&initial_sets, &mut deps)
+                .map_err(|err| FilterUnavailable::DependencyChanged(err.detail))?;
+            validate_stored_named_bindings(&stored, &graph.bindings)
+                .map_err(FilterUnavailable::DependencyChanged)?;
+            if deps.working_orbit && self.working_orbit().is_none() {
+                return Err(FilterUnavailable::Refused(code::NAMED_OBJECT_INVALID));
+            }
+            let (_, preview_positions) = if deps.preview {
+                self.current_open_preview()
+            } else {
+                (OpenPreviewBasis::None, Vec::new())
+            };
+            for (name, input) in &graph.sets {
+                match input {
+                    ResolvedSetInput::FrozenPieces(pieces) => {
+                        sets_map.insert(name.clone(), Members::Pieces(pieces.clone()));
+                    }
+                    ResolvedSetInput::FrozenPositions(positions) => {
+                        sets_map.insert(name.clone(), Members::Positions(positions.clone()));
+                    }
+                    ResolvedSetInput::Query { .. } => {}
+                }
+            }
+            for query_name in &graph.query_eval_order {
+                let Some(ResolvedSetInput::Query { rules }) = graph.sets.get(query_name) else {
+                    return Err(FilterUnavailable::DependencyChanged(format!(
+                        "missing resolved query `{query_name}`"
+                    )));
+                };
+                let situation = Situation {
+                    state: &self.current,
+                    working: self.working_orbit(),
+                    selected: self.filter_state.selected_piece,
+                    protected_orbits: self.protected.orbits(),
+                    preview: &preview_positions,
+                    sets: &sets_map,
+                };
+                let claimed = eval_rules_with(names, rules, &situation)
+                    .map_err(|err| FilterUnavailable::Refused(err.code))?;
+                let positions: Vec<usize> = claimed
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, scope)| (*scope == Some(RuleScope::Work)).then_some(pos))
+                    .collect();
+                sets_map.insert(query_name.clone(), Members::Positions(positions));
+            }
+            let situation = Situation {
+                state: &self.current,
+                working: self.working_orbit(),
+                selected: self.filter_state.selected_piece,
+                protected_orbits: self.protected.orbits(),
+                preview: &preview_positions,
+                sets: &sets_map,
+            };
+            let mut claimed = eval_stored_with(&exact, names, &stored, &situation)
+                .map_err(|err| FilterUnavailable::Refused(err.code))?;
+            self.apply_display_policy_buffers(&mut claimed);
+            return Ok(Some(build_membership(&exact, stored.as_layer_predicate(), &claimed)));
+        }
+
+        // Frozen Identity or Position: evaluate stored members directly on the current snapshot (P5-02, P5-09).
+        let situation = Situation {
+            state: &self.current,
+            working: self.working_orbit(),
+            selected: self.filter_state.selected_piece,
+            protected_orbits: self.protected.orbits(),
+            preview: &[],
+            sets: &sets_map,
+        };
+        let mut claimed = eval_stored_with(&exact, names, &stored, &situation)
+            .map_err(|err| FilterUnavailable::Refused(err.code))?;
+        self.apply_display_policy_buffers(&mut claimed);
+        Ok(Some(build_membership(&exact, None, &claimed)))
+    }
+
+    fn apply_display_policy_buffers(&self, claimed: &mut [Option<RuleScope>]) {
+        if self.filter_state.display_policy.show_reference_buffers {
+            if let Some(orbit) = self.working_orbit() {
+                if let Some(buffers) = self.kernel.orbit_buffers(orbit) {
+                    for pos in buffers {
+                        if pos < claimed.len() && claimed[pos].is_none() {
+                            claimed[pos] = Some(RuleScope::Reference);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The `FilterRef` of the currently applied durable definition (for `filter.save`), or `None` when none is
-    /// applied or it cannot be decoded for this model.
+    /// applied or it cannot be decoded/validated for this model.
     pub fn applied_filter_ref(&self) -> Option<FilterRef> {
         let def = self.applied_filter().ok()??;
-        let (job, digest) = self.filter_state.applied_jobs.get(&def.digest())?;
+        let expected = def.digest();
+        let (job, digest) = self.filter_state.applied_jobs.get(&expected)?;
+        if *digest != expected {
+            return None;
+        }
         Some(FilterRef { job: *job, digest: digest.clone() })
     }
 
@@ -441,7 +751,15 @@ impl<S: Store> CommandLayer<S> {
     pub fn draft_filter(&self) -> Option<DraftFilter> {
         let record = self.record(FILTER_DRAFT_RECORD)?;
         let draft = DraftFilter::from_payload(&record.payload).ok()?;
-        (draft.definition.model == self.revision.identity).then_some(draft)
+        if draft.definition.model != self.revision.identity {
+            return None;
+        }
+        if let Ok(names) = self.names_table_for_filter() {
+            if draft.definition.validate_semantics(names).is_err() {
+                return None;
+            }
+        }
+        Some(draft)
     }
 
     /// Builds the current versioned [`SavedFilterRef`] for saved filter `name` (`filter/saved/<encoded-name>`).
@@ -475,6 +793,10 @@ impl<S: Store> CommandLayer<S> {
 
     // ----- internal helpers invoked by layer.rs -----
 
+    pub(super) fn clear_filter_save_approval(&mut self) {
+        self.filter_state.save_replace_approval = None;
+    }
+
     fn filter_exact_context(&self) -> Option<Arc<Context>> {
         self.filter_state
             .exact
@@ -499,8 +821,12 @@ impl<S: Store> CommandLayer<S> {
         digest(&Value::Array(orbits))
     }
 
-    /// Current open fresh Ready/Presented operation preview identity and its net moved positions (A3 rule 10).
+    /// Current open fresh Ready/Presented operation preview identity and its net moved positions (A3 rule 10, P5-07).
+    /// When a replacement `operation.preview` job is queued (building), there is no open preview and no support.
     fn current_open_preview(&self) -> (OpenPreviewBasis, Vec<usize>) {
+        if let Some(building) = self.jobs.iter().find(|job| job.previews()) {
+            return (OpenPreviewBasis::Building { job: building.id }, Vec::new());
+        }
         let Some(p) = self.slot.as_ref() else {
             return (OpenPreviewBasis::None, Vec::new());
         };
@@ -531,7 +857,7 @@ impl<S: Store> CommandLayer<S> {
         (basis, positions)
     }
 
-    /// Resolves a `FilterRef` to either an issued candidate in this layer or a standing predicate completion.
+    /// Resolves a `FilterRef` to either an issued current candidate in this layer or a standing predicate completion.
     fn resolve_filter_source(&self, source: &Value) -> Result<ResolvedSource, Error> {
         let Some((job, expected_digest)) = filter::filter_ref(source) else {
             return Err(Error::new(code::NAMED_OBJECT_INVALID, "malformed filter reference"));
@@ -540,18 +866,20 @@ impl<S: Store> CommandLayer<S> {
             let matches = candidate.digest == expected_digest
                 && candidate.session == self.revision.session
                 && candidate.epoch == self.revision.epoch
-                && candidate.model == self.revision.identity;
+                && candidate.model == self.revision.identity
+                && self.filter_state.current_candidate == Some(job)
+                && self.filter_state.current_generation == candidate.generation;
             if matches {
                 return Ok(ResolvedSource {
                     resolved: ResolvedFilter { source: source.clone(), reads: Vec::new() },
-                    candidate: Some(candidate.clone()),
+                    candidate: Some((job, candidate.clone())),
                     draft: None,
                     legacy_layer: None,
                 });
             }
             return Err(Error::new(
                 code::NAMED_OBJECT_INVALID,
-                "the predicate candidate belongs to another epoch, session, model or digest",
+                "the predicate candidate belongs to another epoch, session, model, digest or superseded generation",
             ));
         }
         let Some(predicate) = self.predicates.get(&job).filter(|p| p.digest == expected_digest) else {
@@ -578,6 +906,12 @@ impl<S: Store> CommandLayer<S> {
                         c600_kernel::codes::IDENTITY_MISMATCH,
                         "the staged filter draft belongs to another model",
                     ));
+                }
+                if let Ok(names) = self.names_table_for_filter() {
+                    decoded
+                        .definition
+                        .validate_semantics(names)
+                        .map_err(StoredFilterError::into_command_error)?;
                 }
                 draft = Some(decoded);
             } else if name == STRUCTURE_LAYER_ROW {
@@ -634,6 +968,14 @@ impl<S: Store> CommandLayer<S> {
             || basis.display_policy != self.filter_state.display_policy
         {
             return false;
+        }
+        // P5-05: verify issuing candidate and generation are still current.
+        if let Some(cand_job) = basis.candidate_job {
+            if self.filter_state.current_candidate != Some(cand_job)
+                || self.filter_state.current_generation != basis.generation
+            {
+                return false;
+            }
         }
         if let Some(active) = &basis.active_filter {
             if RecordRead::of(&active.record, self.records.get(&active.record)) != *active {
@@ -721,6 +1063,7 @@ impl<S: Store> CommandLayer<S> {
             }
             FILTER_SAVE_ROW => {
                 let write = self.prepare_save_write(args)?;
+                self.filter_state.save_replace_approval = None;
                 self.filter_state.pending_writes.insert(job, write);
             }
             FILTER_PREVIEW_ROW => {
@@ -737,13 +1080,11 @@ impl<S: Store> CommandLayer<S> {
             .get("predicate")
             .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`filter.edit` requires `predicate`"))?;
         let resolved = self.resolve_filter_source(source)?;
-        let draft = if let Some(candidate) = resolved.candidate {
+        let draft = if let Some((_, candidate)) = resolved.candidate {
             let def = match candidate.kind {
                 FilterKind::Query => StoredFilter::query(candidate.model, candidate.rules, candidate.bindings),
                 FilterKind::Identity | FilterKind::Position => {
-                    // For a staged frozen candidate, store the query rules & kind in draft; members are frozen at
-                    // preview time. Keep kind as Query in draft or store empty members at current revision until
-                    // preview freezes them.
+                    // Unfrozen candidate staged for preview (`pre_frozen: false`, distinct from loaded empty frozen set).
                     StoredFilter::frozen(
                         candidate.model,
                         candidate.kind,
@@ -755,13 +1096,14 @@ impl<S: Store> CommandLayer<S> {
                     .map_err(StoredFilterError::into_command_error)?
                 }
             };
-            DraftFilter { definition: def, composition: candidate.composition }
+            DraftFilter { definition: def, composition: candidate.composition, pre_frozen: false }
         } else if let Some(draft) = resolved.draft {
             draft
         } else if let Some((cell, layer_idx)) = resolved.legacy_layer {
             DraftFilter {
                 definition: StoredFilter::from_legacy_layer(&self.revision.identity, cell, layer_idx),
                 composition: FilterComposition::Replace,
+                pre_frozen: false,
             }
         } else {
             return Err(Error::new(
@@ -808,7 +1150,6 @@ impl<S: Store> CommandLayer<S> {
             "orientation-wrong-in-orbit" => format!("{orbit_text} & orientation_wrong"),
             _ => unreachable!("preset_id restricts to known presets"),
         };
-        // If Names is available, verify canonical round-trip without mutating anything.
         let canonical = if let Ok(names) = self.names_table_for_filter() {
             names.read_filter(&expression, None).map_err(filter_refusal_error)?.text().to_owned()
         } else {
@@ -820,7 +1161,7 @@ impl<S: Store> CommandLayer<S> {
             vec![FilterBinding::Orbit(orbit as u64)],
         );
         Ok(PendingFilterWrite::Preset {
-            draft: DraftFilter { definition, composition: FilterComposition::Replace },
+            draft: DraftFilter { definition, composition: FilterComposition::Replace, pre_frozen: false },
         })
     }
 
@@ -852,13 +1193,24 @@ impl<S: Store> CommandLayer<S> {
                 format!("saved filter `{name}` version or digest no longer matches"),
             ));
         }
+        if let Ok(names) = self.names_table_for_filter() {
+            saved
+                .definition
+                .validate_semantics(names)
+                .map_err(StoredFilterError::into_command_error)?;
+        }
+        let pre_frozen = saved.definition.kind != FilterKind::Query;
         Ok(PendingFilterWrite::Load {
             saved_ref: SavedFilterRef {
                 name: name.to_owned(),
                 version,
                 digest: expected_digest.to_owned(),
             },
-            draft: DraftFilter { definition: saved.definition, composition: FilterComposition::Replace },
+            draft: DraftFilter {
+                definition: saved.definition,
+                composition: FilterComposition::Replace,
+                pre_frozen,
+            },
         })
     }
 
@@ -874,14 +1226,30 @@ impl<S: Store> CommandLayer<S> {
         let _ = self.resolve_applied_filter_ref(raw_predicate)?;
         let predicate = FilterRef::from_json(raw_predicate)
             .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`predicate` is not a FilterRef"))?;
-        let replace = args.get(REPLACE) == Some(&Value::Bool(true));
         let record_name = saved_filter_record(name);
-        if !replace && self.record(&record_name).is_some() {
-            return Err(Error::new(
-                code::SAVED_SET_EXISTS,
-                format!("a saved filter is already named `{name}`; pass `replace: true` to replace it"),
-            ));
-        }
+        let authorized_existing = if self.record(&record_name).is_some() {
+            let Some(approval) = self
+                .filter_state
+                .save_replace_approval
+                .as_ref()
+                .filter(|a| a.predicate == predicate && a.name == name)
+            else {
+                return Err(Error::new(
+                    code::SAVED_SET_EXISTS,
+                    format!("a saved filter is already named `{name}`; replacement requires explicit approval"),
+                ));
+            };
+            let current = self.saved_filter_ref(name);
+            if current.as_ref() != Some(&approval.existing) {
+                return Err(Error::new(
+                    code::REVISION_CHANGED,
+                    format!("saved filter `{name}` changed after replacement approval was granted"),
+                ));
+            }
+            Some(approval.existing.clone())
+        } else {
+            None
+        };
         let definition = self
             .applied_filter()
             .map_err(StoredFilterError::into_command_error)?
@@ -891,147 +1259,174 @@ impl<S: Store> CommandLayer<S> {
         Ok(PendingFilterWrite::Save {
             predicate,
             name: name.to_owned(),
-            replace,
+            authorized_existing,
             saved: SavedFilter { name: name.to_owned(), definition },
         })
     }
 
     /// Captures the full immutable [`FilterPreviewRequest`] and [`FilterPreviewBasis`] at `filter.preview` admission
-    /// (A3 rules 9–11), before any worker or evaluator runs.
+    /// (A3 rules 9–11, P5-02, P5-06, P5-07, P5-08, P5-09, P5-10, P5-12, P5-14), before any worker or evaluator runs.
     fn capture_preview(&self, job: u64, args: &BTreeMap<String, Value>) -> Result<PendingFilterPreview, Error> {
         let source = args
             .get("predicate")
             .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`filter.preview` requires `predicate`"))?;
         let resolved_source = self.resolve_filter_source(source)?;
 
-        // Legacy mock predicate (e.g. unit tests writing `("layer", [1])` without canonical `{cell, layer}`):
+        // P5-12: no production mock-predicate bypass — an unrecognized predicate has no preview.
         if resolved_source.candidate.is_none()
             && resolved_source.draft.is_none()
             && resolved_source.legacy_layer.is_none()
         {
-            let basis = FilterPreviewBasis {
-                session: self.revision.session.clone(),
-                epoch: self.revision.epoch,
-                model: self.revision.identity.clone(),
-                mode: self.revision.mode,
-                state: self.revision.state,
-                state_digest: self.state_digest().to_owned(),
-                generation: 0,
-                active_filter: None,
-                reads: resolved_source.resolved.reads.clone(),
-                deps: FilterAtomDeps::default(),
-                working_orbit: None,
-                selected_piece: None,
-                protection: None,
-                open_preview: None,
-                display_policy: self.filter_state.display_policy,
-            };
-            return Ok(PendingFilterPreview {
-                resolved: resolved_source.resolved,
-                basis,
-                request: None,
-                query_definition: None,
-                strict_completion: false,
-            });
+            return Err(Error::new(
+                code::NAMED_OBJECT_INVALID,
+                "the predicate carries no validated filter definition",
+            ));
         }
 
-        // Read the currently active filter record (if any).
+        // P5-06 & P5-09: always capture `filter.apply` RecordRead (including its absent version) and preserve
+        // `Unavailable` as a distinct state (never converting failed decode to `None`).
         let active_read = RecordRead::of(FILTER_APPLY_RECORD, self.records.get(FILTER_APPLY_RECORD));
-        let active_definition = match self.record(FILTER_APPLY_RECORD) {
-            None => None,
-            Some(record) => match StoredFilter::from_payload_for_model(&record.payload, &self.revision.identity) {
-                Ok(def) => Some(def),
-                Err(_) => None,
-            },
-        };
+        let active_state = self.applied_filter_state();
 
-        let (kind, composition, rules, bindings, generation, mut deps, is_legacy_layer) =
-            if let Some(candidate) = resolved_source.candidate {
-                (
-                    candidate.kind,
-                    candidate.composition,
-                    candidate.rules,
-                    candidate.bindings,
-                    candidate.generation,
-                    candidate.deps,
-                    false,
-                )
-            } else if let Some(draft) = resolved_source.draft {
+        let (
+            kind,
+            composition,
+            rules,
+            bindings,
+            generation,
+            candidate_job,
+            staged_frozen,
+            mut deps,
+            staged_stored_named,
+            legacy_layer,
+        ) = if let Some((cand_job, candidate)) = resolved_source.candidate {
+            (
+                candidate.kind,
+                candidate.composition,
+                candidate.rules,
+                candidate.bindings,
+                candidate.generation,
+                Some(cand_job),
+                None,
+                candidate.deps,
+                None,
+                None,
+            )
+        } else if let Some(draft) = resolved_source.draft {
+            if draft.pre_frozen {
+                // P5-02: loaded frozen definition evaluates its stored members directly and NEVER re-evaluates rules.
                 let mut deps = FilterAtomDeps::default();
-                if draft.definition.kind == FilterKind::Query || !draft.definition.rules.is_empty() {
-                    if let Ok(names) = self.names_table_for_filter() {
-                        for rule in &draft.definition.rules {
-                            let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
-                            deps.merge_filter(&parsed);
-                        }
-                    } else if draft.definition.as_layer_predicate().is_none() {
-                        return Err(Error::new(
-                            code::ROW_NOT_BUILT,
-                            "filter preview needs an exact model context (`set_filter_context`, `pin_menu`, or `set_filter_evaluator`)",
-                        ));
-                    }
+                if draft.definition.kind == FilterKind::Identity {
+                    deps.state = true;
                 }
+                (
+                    draft.definition.kind,
+                    draft.composition,
+                    draft.definition.rules.clone(),
+                    draft.definition.bindings.clone(),
+                    0,
+                    None,
+                    Some(draft.definition),
+                    deps,
+                    None,
+                    None,
+                )
+            } else {
+                let mut deps = FilterAtomDeps::default();
+                if let Ok(names) = self.names_table_for_filter() {
+                    for rule in &draft.definition.rules {
+                        let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
+                        deps.merge_filter(&parsed);
+                    }
+                } else if draft.definition.as_layer_predicate().is_none() {
+                    return Err(Error::new(
+                        code::ROW_NOT_BUILT,
+                        "filter preview needs an exact model context (`set_filter_context`, `pin_menu`, or `set_filter_evaluator`)",
+                    ));
+                }
+                let stored_named = if draft.definition.kind == FilterKind::Query
+                    && draft.definition.bindings.iter().any(|b| matches!(b, FilterBinding::Named { .. }))
+                {
+                    Some(draft.definition.clone())
+                } else {
+                    None
+                };
                 (
                     draft.definition.kind,
                     draft.composition,
                     draft.definition.rules,
                     draft.definition.bindings,
                     0,
+                    None,
+                    None,
                     deps,
-                    false,
+                    stored_named,
+                    None,
                 )
-            } else if let Some((cell, layer_idx)) = resolved_source.legacy_layer {
-                let def = StoredFilter::from_legacy_layer(&self.revision.identity, cell, layer_idx);
-                (
-                    FilterKind::Query,
-                    FilterComposition::Replace,
-                    def.rules,
-                    def.bindings,
-                    0,
-                    FilterAtomDeps::default(),
-                    true,
-                )
-            } else {
-                unreachable!("handled above")
-            };
+            }
+        } else if let Some((cell, layer_idx)) = resolved_source.legacy_layer {
+            let def = StoredFilter::from_legacy_layer(&self.revision.identity, cell, layer_idx);
+            (
+                FilterKind::Query,
+                FilterComposition::Replace,
+                def.rules,
+                def.bindings,
+                0,
+                None,
+                None,
+                FilterAtomDeps::default(),
+                None,
+                Some((cell, layer_idx)),
+            )
+        } else {
+            unreachable!("handled above")
+        };
 
-        if composition != FilterComposition::Replace && self.record(FILTER_APPLY_RECORD).is_some() && active_definition.is_none() {
+        if composition != FilterComposition::Replace && matches!(active_state, AppliedFilterState::Unavailable(_)) {
             return Err(Error::new(
                 code::NAMED_OBJECT_INVALID,
                 "cannot compose with an unavailable or legacy applied filter",
             ));
         }
 
+        let active_def = match &active_state {
+            AppliedFilterState::Active(def) => Some(def),
+            AppliedFilterState::None | AppliedFilterState::Unavailable(_) => None,
+        };
+
         // If an active query filter exists, collect its atom deps and set references too (needed for diff counts and
         // non-Replace composition).
-        if let Some(active_def) = &active_definition {
-            if active_def.kind == FilterKind::Query {
+        if let Some(active) = active_def {
+            if active.kind == FilterKind::Query {
                 if let Ok(names) = self.names_table_for_filter() {
-                    for rule in &active_def.rules {
+                    for rule in &active.rules {
                         let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
                         deps.merge_filter(&parsed);
                     }
                 }
+            } else if active.kind == FilterKind::Identity {
+                deps.state = true;
             }
         }
 
-        // Resolve named sets and saved query sets transitively (A3 rule 11).
-        let mut resolved_sets = BTreeMap::new();
-        let mut query_eval_order = Vec::new();
-        let mut set_reads: BTreeMap<String, RecordRead> = BTreeMap::new();
-        let mut visiting = Vec::new();
-        let mut visited = BTreeSet::new();
+        // Resolve named sets and saved query sets transitively via iterative bounded traversal (P5-08, P5-14).
         let initial_sets = deps.sets.clone();
-        for name in initial_sets {
-            self.resolve_named_set_transitive(
-                &name,
-                &mut deps,
-                &mut resolved_sets,
-                &mut query_eval_order,
-                &mut set_reads,
-                &mut visiting,
-                &mut visited,
-            )?;
+        let graph = self.resolve_named_sets_iterative(&initial_sets, &mut deps)?;
+
+        // P5-08: if previewing a loaded query draft with stored Named bindings, verify none changed silently.
+        if let Some(loaded_query) = &staged_stored_named {
+            // Check only bindings reachable from `loaded_query`'s own direct sets.
+            let mut loaded_deps = FilterAtomDeps::default();
+            if let Ok(names) = self.names_table_for_filter() {
+                for rule in &loaded_query.rules {
+                    let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
+                    loaded_deps.merge_filter(&parsed);
+                }
+            }
+            let loaded_initial = loaded_deps.sets.clone();
+            let loaded_graph = self.resolve_named_sets_iterative(&loaded_initial, &mut loaded_deps)?;
+            validate_stored_named_bindings(loaded_query, &loaded_graph.bindings)
+                .map_err(|detail| Error::new(code::NAMED_OBJECT_INVALID, detail))?;
         }
 
         if deps.working_orbit && self.working_orbit().is_none() {
@@ -1046,7 +1441,7 @@ impl<S: Store> CommandLayer<S> {
         for read in &resolved_source.resolved.reads {
             all_reads_map.insert(read.record.clone(), read.clone());
         }
-        for (name, read) in set_reads {
+        for (name, read) in graph.reads {
             all_reads_map.insert(name, read);
         }
         let all_reads: Vec<RecordRead> = all_reads_map.into_values().collect();
@@ -1065,9 +1460,7 @@ impl<S: Store> CommandLayer<S> {
             (None, Vec::new())
         };
 
-        // For legacy `structure.layer` with Replace, keep active_filter = None when no composition/diff requires it
-        // only if no active filter is set; otherwise bind active_filter so changes to active filter invalidate diff.
-        let bind_active = !is_legacy_layer || composition != FilterComposition::Replace;
+        // P5-06: always capture `active_filter: Some(active_read)` (including absent version) on EVERY route.
         let basis = FilterPreviewBasis {
             session: self.revision.session.clone(),
             epoch: self.revision.epoch,
@@ -1076,7 +1469,8 @@ impl<S: Store> CommandLayer<S> {
             state: self.revision.state,
             state_digest: self.state_digest().to_owned(),
             generation,
-            active_filter: bind_active.then_some(active_read),
+            candidate_job,
+            active_filter: Some(active_read),
             reads: all_reads,
             deps,
             working_orbit: working_basis,
@@ -1086,33 +1480,100 @@ impl<S: Store> CommandLayer<S> {
             display_policy: self.filter_state.display_policy,
         };
 
-        // Pre-compute durable Query definition (frozen kinds finalize their member list on preview completion).
-        let query_definition = if kind == FilterKind::Query {
-            let names_opt = self.names_table_for_filter().ok();
-            let composed_rules = compose_query_rules(names_opt, active_definition.as_ref(), &rules, composition)?;
-            let mut merged_bindings = bindings.clone();
-            if composition != FilterComposition::Replace {
-                if let Some(active_def) = &active_definition {
-                    merged_bindings.extend(active_def.bindings.iter().cloned());
-                }
-            }
-            for (name, input) in &resolved_sets {
-                match input {
-                    ResolvedSetInput::FrozenPieces(_) | ResolvedSetInput::FrozenPositions(_) => {
-                        merged_bindings.push(FilterBinding::Set(name.clone()));
-                    }
-                    ResolvedSetInput::Query { .. } => {
-                        merged_bindings.push(FilterBinding::Query(name.clone()));
-                    }
-                }
-            }
-            Some(StoredFilter::query(self.revision.identity.clone(), composed_rules, merged_bindings))
+        // P5-10: one canonical composition function for both preview evaluation and durable publication.
+        let names_opt = self.names_table_for_filter().ok();
+        let can_compose_rules = staged_frozen.is_none()
+            && (composition == FilterComposition::Replace
+                || active_def.is_none()
+                || active_def.is_some_and(|a| a.kind == FilterKind::Query));
+
+        let composed_rules = if can_compose_rules {
+            Some(compose_filter_rules(names_opt, active_def, &rules, composition)?)
+        } else if kind == FilterKind::Query {
+            // Query over frozen active without Replace is refused by compose_filter_rules.
+            Some(compose_filter_rules(names_opt, active_def, &rules, composition)?)
         } else {
             None
         };
 
+        // Build durable Query definition with full canonical object & transitive Named bindings (P5-08, P5-11).
+        let query_definition = if kind == FilterKind::Query {
+            let final_rules = composed_rules.clone().expect("query always has composed_rules");
+            let mut merged_bindings: Vec<FilterBinding> = Vec::new();
+            let mut query_direct_sets = Vec::new();
+            if let Some(names) = names_opt {
+                for rule in &final_rules {
+                    let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
+                    for obj in parsed.bound_objects() {
+                        if let Some(b) = FilterBinding::from_object(obj) {
+                            merged_bindings.push(b);
+                        }
+                    }
+                    for s in parsed.set_names() {
+                        query_direct_sets.push(s.to_owned());
+                    }
+                }
+            } else {
+                // Without Names (e.g. legacy `structure.layer` or preset), keep exact object bindings.
+                for b in &bindings {
+                    if b.is_object() {
+                        merged_bindings.push(b.clone());
+                    }
+                }
+                if composition != FilterComposition::Replace {
+                    if let Some(active) = active_def {
+                        for b in &active.bindings {
+                            if b.is_object() {
+                                merged_bindings.push(b.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            query_direct_sets.sort();
+            query_direct_sets.dedup();
+            if !query_direct_sets.is_empty() {
+                let mut tmp_deps = FilterAtomDeps::default();
+                let final_graph = self.resolve_named_sets_iterative(&query_direct_sets, &mut tmp_deps)?;
+                for binding in final_graph.bindings.into_values() {
+                    merged_bindings.push(binding);
+                }
+            }
+            merged_bindings.sort();
+            merged_bindings.dedup();
+            if merged_bindings.len() > MAX_FILTER_BINDINGS {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    format!("composed filter exceeds binding limit {MAX_FILTER_BINDINGS}"),
+                ));
+            }
+            Some(StoredFilter::query(self.revision.identity.clone(), final_rules, merged_bindings))
+        } else {
+            None
+        };
+
+        // P5-04: derive unforgeable per-opening request token covering opening, job, basis, and definition.
+        let def_digest = digest(&json::object([
+            ("bindings", Value::Array(bindings.iter().map(FilterBinding::to_json).collect())),
+            ("composition", Value::String(composition.as_str().to_owned())),
+            ("kind", Value::String(kind.as_str().to_owned())),
+            ("rules", Value::Array(rules.iter().map(FilterRule::to_json).collect())),
+            ("staged_frozen", staged_frozen.as_ref().map_or(Value::Null, StoredFilter::to_payload)),
+        ]));
+        let request_token = FilterRequestToken::new(sha256_hex(
+            format!(
+                "{}:{}:{}:{}",
+                self.filter_state.opening_token,
+                job,
+                basis.digest(),
+                def_digest
+            )
+            .as_bytes(),
+        ));
+
         let request = FilterPreviewRequest {
             job,
+            request_token: request_token.clone(),
             basis: basis.clone(),
             revision: self.revision.clone(),
             snapshot: self.current.clone(),
@@ -1120,139 +1581,342 @@ impl<S: Store> CommandLayer<S> {
             composition,
             rules,
             bindings,
-            active_definition,
+            staged_frozen,
+            composed_rules,
+            active_state,
             working_orbit: self.working_orbit(),
             selected_piece: self.filter_state.selected_piece,
             protected_orbits: self.protected.orbits().to_vec(),
             preview_positions,
-            sets: resolved_sets,
-            query_eval_order,
+            sets: graph.sets,
+            query_eval_order: graph.query_eval_order,
         };
 
         Ok(PendingFilterPreview {
+            request_token,
             resolved: resolved_source.resolved,
             basis,
-            request: Some(request),
+            request,
             query_definition,
-            strict_completion: true,
+            legacy_layer,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_named_set_transitive(
-        &self,
-        name: &str,
-        deps: &mut FilterAtomDeps,
-        resolved_sets: &mut BTreeMap<String, ResolvedSetInput>,
-        query_eval_order: &mut Vec<String>,
-        set_reads: &mut BTreeMap<String, RecordRead>,
-        visiting: &mut Vec<String>,
-        visited: &mut BTreeSet<String>,
-    ) -> Result<(), Error> {
-        if visiting.iter().any(|item| item == name) {
-            return Err(Error::new(
-                code::NAMED_OBJECT_INVALID,
-                format!("dependency cycle while resolving saved query `{name}`"),
-            ));
+    /// Checks all stored `FilterBinding::Named` dependencies of a durable `Query` against live records (P5-08).
+    fn verify_stored_query_dependencies(&self, stored: &StoredFilter) -> Result<(), String> {
+        let mut stored_named: BTreeMap<&str, (&FilterSetProvider, &FilterKind, &str, u64)> = BTreeMap::new();
+        for binding in &stored.bindings {
+            if let FilterBinding::Named { name, provider, kind, digest, version } = binding {
+                if stored_named.insert(name.as_str(), (provider, kind, digest.as_str(), *version)).is_some() {
+                    return Err(format!("duplicate named binding `{name}`"));
+                }
+            }
         }
-        if visited.contains(name) {
+        // If `Names` is available, perform full transitive graph resolution and exact binding comparison.
+        if let Ok(names) = self.names_table_for_filter() {
+            let mut deps = FilterAtomDeps::default();
+            for rule in &stored.rules {
+                let parsed = names.read_filter(&rule.text, None).map_err(|e| e.to_string())?;
+                deps.merge_filter(&parsed);
+            }
+            let initial = deps.sets.clone();
+            let graph = self
+                .resolve_named_sets_iterative(&initial, &mut deps)
+                .map_err(|e| e.detail)?;
+            validate_stored_named_bindings(stored, &graph.bindings)?;
             return Ok(());
         }
-        let set_key = saved_set_record(name);
-        let query_key = saved_filter_record(name);
-        set_reads
-            .entry(set_key.clone())
-            .or_insert_with(|| RecordRead::of(&set_key, self.records.get(&set_key)));
-        set_reads
-            .entry(query_key.clone())
-            .or_insert_with(|| RecordRead::of(&query_key, self.records.get(&query_key)));
-
-        let set_val = self.record(&set_key);
-        let query_val = self.record(&query_key);
-        match (set_val, query_val) {
-            (Some(_), Some(_)) => {
-                return Err(Error::new(
-                    code::NAMED_OBJECT_INVALID,
-                    format!("set name `{name}` is ambiguous between a saved set and a saved filter"),
-                ));
-            }
-            (None, None) => {
-                return Err(Error::new(
-                    code::NAMED_OBJECT_INVALID,
-                    format!("no saved set or saved query is named `{name}`"),
-                ));
-            }
-            (Some(value), None) => {
-                let stored = SavedSet::from_record(name, &self.revision.identity, &value.payload)?;
-                let members: Vec<usize> = stored.set.members.into_iter().map(|m| m as usize).collect();
-                if stored.set.kind == "identity" {
-                    deps.state = true;
-                    resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPieces(members));
-                } else {
-                    resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPositions(members));
+        // Without `Names`, still verify every stored `Named` binding directly against current workspace records!
+        for (name, (provider, kind, expected_digest, expected_version)) in stored_named {
+            let set_key = saved_set_record(name);
+            let query_key = saved_filter_record(name);
+            let set_entry = self.records.get(&set_key).filter(|e| e.value.is_some());
+            let query_entry = self.records.get(&query_key).filter(|e| e.value.is_some());
+            match (set_entry, query_entry) {
+                (Some(_), Some(_)) => {
+                    return Err(format!("named dependency `{name}` is now ambiguous between saved set and saved filter"));
                 }
-                visited.insert(name.to_owned());
-                Ok(())
-            }
-            (None, Some(value)) => {
-                let saved = SavedFilter::from_record(name, &self.revision.identity, &value.payload)
-                    .map_err(StoredFilterError::into_command_error)?;
-                match saved.definition.kind {
-                    FilterKind::Identity => {
-                        let members: Vec<usize> =
-                            saved.definition.members.unwrap_or_default().into_iter().map(|m| m as usize).collect();
-                        deps.state = true;
-                        resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPieces(members));
-                        visited.insert(name.to_owned());
-                        Ok(())
+                (None, None) => {
+                    return Err(format!("named dependency `{name}` no longer exists"));
+                }
+                (Some(entry), None) => {
+                    if *provider != FilterSetProvider::SavedSet {
+                        return Err(format!("named dependency `{name}` changed provider to saved_set"));
                     }
-                    FilterKind::Position => {
-                        let members: Vec<usize> =
-                            saved.definition.members.unwrap_or_default().into_iter().map(|m| m as usize).collect();
-                        resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPositions(members));
-                        visited.insert(name.to_owned());
-                        Ok(())
+                    let val = entry.value.as_ref().expect("present");
+                    let decoded = SavedSet::from_record(name, &self.revision.identity, &val.payload)
+                        .map_err(|e| e.detail)?;
+                    let actual_kind = if decoded.set.kind == "identity" {
+                        FilterKind::Identity
+                    } else {
+                        FilterKind::Position
+                    };
+                    let actual_digest = decoded.set.digest(&self.revision.identity);
+                    if actual_kind != *kind || actual_digest != expected_digest || entry.version != expected_version {
+                        return Err(format!("named set `{name}` changed kind, definition or version"));
                     }
-                    FilterKind::Query => {
-                        visiting.push(name.to_owned());
-                        let mut child_sets = Vec::new();
-                        {
-                            let names = self.names_table_for_filter()?;
-                            for rule in &saved.definition.rules {
-                                let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
-                                deps.merge_filter(&parsed);
-                                for child in parsed.set_names() {
-                                    child_sets.push(child.to_owned());
-                                }
-                            }
-                        }
-                        child_sets.sort();
-                        child_sets.dedup();
-                        for child in child_sets {
-                            self.resolve_named_set_transitive(
-                                &child,
-                                deps,
-                                resolved_sets,
-                                query_eval_order,
-                                set_reads,
-                                visiting,
-                                visited,
-                            )?;
-                        }
-                        visiting.pop();
-                        visited.insert(name.to_owned());
-                        query_eval_order.push(name.to_owned());
-                        resolved_sets
-                            .insert(name.to_owned(), ResolvedSetInput::Query { rules: saved.definition.rules });
-                        Ok(())
+                }
+                (None, Some(entry)) => {
+                    if *provider != FilterSetProvider::SavedFilter {
+                        return Err(format!("named dependency `{name}` changed provider to saved_filter"));
+                    }
+                    let val = entry.value.as_ref().expect("present");
+                    let saved = SavedFilter::from_record(name, &self.revision.identity, &val.payload)
+                        .map_err(|e| e.to_string())?;
+                    if saved.definition.kind != *kind
+                        || saved.digest() != expected_digest
+                        || entry.version != expected_version
+                    {
+                        return Err(format!("saved filter `{name}` changed kind, definition or version"));
                     }
                 }
             }
         }
+        Ok(())
     }
 
-    /// Completes a `filter.preview` job, checking the captured basis again before keeping the preview (A3 rule 12).
-    pub(super) fn complete_filter_preview(&mut self, program: &ProgramJob, result: ResultRef) -> Status {
+    /// Iterative, depth- and node-bounded transitive resolution of named sets and saved queries (P5-08, P5-14).
+    fn resolve_named_sets_iterative(
+        &self,
+        initial: &[String],
+        deps: &mut FilterAtomDeps,
+    ) -> Result<ResolvedNamedGraph, Error> {
+        struct Frame {
+            name: String,
+            depth: usize,
+            children: Vec<String>,
+            next_child: usize,
+            rules: Vec<FilterRule>,
+            stored_def: StoredFilter,
+        }
+
+        let mut resolved_sets: BTreeMap<String, ResolvedSetInput> = BTreeMap::new();
+        let mut query_eval_order: Vec<String> = Vec::new();
+        let mut set_reads: BTreeMap<String, RecordRead> = BTreeMap::new();
+        let mut named_bindings: BTreeMap<String, FilterBinding> = BTreeMap::new();
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut in_stack: BTreeSet<String> = BTreeSet::new();
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut discovered_nodes: BTreeSet<String> = BTreeSet::new();
+
+        let push_node = |name: &str,
+                             depth: usize,
+                             deps: &mut FilterAtomDeps,
+                             resolved_sets: &mut BTreeMap<String, ResolvedSetInput>,
+                             set_reads: &mut BTreeMap<String, RecordRead>,
+                             named_bindings: &mut BTreeMap<String, FilterBinding>,
+                             visited: &mut BTreeSet<String>,
+                             in_stack: &mut BTreeSet<String>,
+                             stack: &mut Vec<Frame>,
+                             discovered_nodes: &mut BTreeSet<String>|
+         -> Result<(), Error> {
+            if in_stack.contains(name) {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    format!("dependency cycle while resolving saved query `{name}`"),
+                ));
+            }
+            if depth > MAX_FILTER_CHAIN_DEPTH {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    format!("named query dependency chain exceeds maximum depth {MAX_FILTER_CHAIN_DEPTH}"),
+                ));
+            }
+            if visited.contains(name) {
+                return Ok(());
+            }
+            if discovered_nodes.insert(name.to_owned()) && discovered_nodes.len() > MAX_FILTER_GRAPH_NODES {
+                return Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    format!("named filter dependency graph exceeds limit {MAX_FILTER_GRAPH_NODES}"),
+                ));
+            }
+
+            let set_key = saved_set_record(name);
+            let query_key = saved_filter_record(name);
+            set_reads
+                .entry(set_key.clone())
+                .or_insert_with(|| RecordRead::of(&set_key, self.records.get(&set_key)));
+            set_reads
+                .entry(query_key.clone())
+                .or_insert_with(|| RecordRead::of(&query_key, self.records.get(&query_key)));
+
+            let set_entry = self.records.get(&set_key).filter(|e| e.value.is_some());
+            let query_entry = self.records.get(&query_key).filter(|e| e.value.is_some());
+
+            match (set_entry, query_entry) {
+                (Some(_), Some(_)) => Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    format!("set name `{name}` is ambiguous between a saved set and a saved filter"),
+                )),
+                (None, None) => Err(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    format!("no saved set or saved query is named `{name}`"),
+                )),
+                (Some(entry), None) => {
+                    let value = entry.value.as_ref().expect("present");
+                    let stored = SavedSet::from_record(name, &self.revision.identity, &value.payload)?;
+                    let set_digest = stored.set.digest(&self.revision.identity);
+                    let kind = if stored.set.kind == "identity" {
+                        deps.state = true;
+                        let members: Vec<usize> = stored.set.members.into_iter().map(|m| m as usize).collect();
+                        resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPieces(members));
+                        FilterKind::Identity
+                    } else {
+                        let members: Vec<usize> = stored.set.members.into_iter().map(|m| m as usize).collect();
+                        resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPositions(members));
+                        FilterKind::Position
+                    };
+                    named_bindings.insert(
+                        name.to_owned(),
+                        FilterBinding::Named {
+                            name: name.to_owned(),
+                            provider: FilterSetProvider::SavedSet,
+                            kind,
+                            digest: set_digest,
+                            version: entry.version,
+                        },
+                    );
+                    visited.insert(name.to_owned());
+                    Ok(())
+                }
+                (None, Some(entry)) => {
+                    let value = entry.value.as_ref().expect("present");
+                    let saved = SavedFilter::from_record(name, &self.revision.identity, &value.payload)
+                        .map_err(StoredFilterError::into_command_error)?;
+                    let saved_digest = saved.digest();
+                    named_bindings.insert(
+                        name.to_owned(),
+                        FilterBinding::Named {
+                            name: name.to_owned(),
+                            provider: FilterSetProvider::SavedFilter,
+                            kind: saved.definition.kind,
+                            digest: saved_digest,
+                            version: entry.version,
+                        },
+                    );
+                    match saved.definition.kind {
+                        FilterKind::Identity => {
+                            let members: Vec<usize> =
+                                saved.definition.members.unwrap_or_default().into_iter().map(|m| m as usize).collect();
+                            deps.state = true;
+                            resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPieces(members));
+                            visited.insert(name.to_owned());
+                            Ok(())
+                        }
+                        FilterKind::Position => {
+                            let members: Vec<usize> =
+                                saved.definition.members.unwrap_or_default().into_iter().map(|m| m as usize).collect();
+                            resolved_sets.insert(name.to_owned(), ResolvedSetInput::FrozenPositions(members));
+                            visited.insert(name.to_owned());
+                            Ok(())
+                        }
+                        FilterKind::Query => {
+                            let mut children = Vec::new();
+                            {
+                                let names = self.names_table_for_filter()?;
+                                saved
+                                    .definition
+                                    .validate_semantics(names)
+                                    .map_err(StoredFilterError::into_command_error)?;
+                                for rule in &saved.definition.rules {
+                                    let parsed = names.read_filter(&rule.text, None).map_err(filter_refusal_error)?;
+                                    deps.merge_filter(&parsed);
+                                    for child in parsed.set_names() {
+                                        children.push(child.to_owned());
+                                    }
+                                }
+                            }
+                            children.sort();
+                            children.dedup();
+                            in_stack.insert(name.to_owned());
+                            let rules = saved.definition.rules.clone();
+                            stack.push(Frame {
+                                name: name.to_owned(),
+                                depth,
+                                children,
+                                next_child: 0,
+                                rules,
+                                stored_def: saved.definition,
+                            });
+                            Ok(())
+                        }
+                    }
+                }
+            }
+        };
+
+        for root in initial {
+            push_node(
+                root,
+                1,
+                deps,
+                &mut resolved_sets,
+                &mut set_reads,
+                &mut named_bindings,
+                &mut visited,
+                &mut in_stack,
+                &mut stack,
+                &mut discovered_nodes,
+            )?;
+            while let Some(top) = stack.last_mut() {
+                if top.next_child < top.children.len() {
+                    let child = top.children[top.next_child].clone();
+                    let next_depth = top.depth + 1;
+                    top.next_child += 1;
+                    push_node(
+                        &child,
+                        next_depth,
+                        deps,
+                        &mut resolved_sets,
+                        &mut set_reads,
+                        &mut named_bindings,
+                        &mut visited,
+                        &mut in_stack,
+                        &mut stack,
+                        &mut discovered_nodes,
+                    )?;
+                } else {
+                    let finished = stack.pop().expect("nonempty");
+                    in_stack.remove(&finished.name);
+                    // P5-08: validate that every named dependency recorded in this saved query still matches
+                    // its current provider, kind, digest and version before accepting it.
+                    for binding in &finished.stored_def.bindings {
+                        if let FilterBinding::Named { name: dep_name, .. } = binding {
+                            if named_bindings.get(dep_name) != Some(binding) {
+                                return Err(Error::new(
+                                    code::NAMED_OBJECT_INVALID,
+                                    format!(
+                                        "saved query `{}` depends on `{dep_name}`, whose provider, kind, definition or version has changed",
+                                        finished.name
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    visited.insert(finished.name.clone());
+                    query_eval_order.push(finished.name.clone());
+                    resolved_sets.insert(finished.name, ResolvedSetInput::Query { rules: finished.rules });
+                }
+            }
+        }
+
+        Ok(ResolvedNamedGraph {
+            sets: resolved_sets,
+            query_eval_order,
+            reads: set_reads,
+            bindings: named_bindings,
+        })
+    }
+
+    /// Completes a `filter.preview` job, verifying the captured basis and checked evaluation result before retaining
+    /// the preview (A3 rule 12, P5-02, P5-03, P5-04).
+    pub(super) fn complete_filter_preview(
+        &mut self,
+        program: &ProgramJob,
+        output: &crate::JobOutput,
+        result: ResultRef,
+    ) -> Status {
         let Some(pending) = self.filter_state.pending_previews.remove(&program.job) else {
             return Status::Failed(Error::new(
                 code::STALE_FILTER_PREVIEW,
@@ -1263,52 +1927,111 @@ impl<S: Store> CommandLayer<S> {
             .filter_state
             .incoming_evaluation
             .take()
-            .filter(|(job, _)| *job == program.job)
+            .filter(|(job, eval)| *job == program.job && *eval.token() == pending.request_token)
             .map(|(_, eval)| eval);
 
-        // Recheck captured basis at completion (A3 rule 12).
+        // Recheck captured basis at completion (A3 rule 12, P5-05, P5-06, P5-07).
         let predicate_still_valid = self
             .resolve_filter_source(&pending.resolved.source)
             .is_ok_and(|now| now.resolved == pending.resolved);
         let basis_still_fresh = self.filter_basis_matches(&pending.basis) && predicate_still_valid;
         if !basis_still_fresh {
-            if pending.strict_completion {
-                return Status::Failed(Error::new(
-                    code::STALE_FILTER_PREVIEW,
-                    "a filter preview dependency changed while the count was running",
-                ));
-            }
-            // Legacy mock predicate path (`filter_apply.rs`): query completes but keeps no preview.
-            return Status::Completed(Completion {
-                kind: CompletionKind::Query,
-                revision: program.revision.clone(),
-                result: Some(result),
-            });
+            return Status::Failed(Error::new(
+                code::STALE_FILTER_PREVIEW,
+                "a filter preview dependency changed while the count was running",
+            ));
         }
 
-        // Finalize the checked durable definition (including frozen members for Identity/Position).
-        let definition = match (&pending.request, &pending.query_definition) {
-            (_, Some(def)) => Some(def.clone()),
-            (Some(req), None) if req.kind != FilterKind::Query => {
-                let Some(members) = eval.as_ref().and_then(|e| e.frozen_members.clone()) else {
-                    return Status::Failed(Error::new(
-                        code::NAMED_OBJECT_INVALID,
-                        "frozen filter preview completed without exact captured member IDs",
-                    ));
-                };
-                match StoredFilter::frozen(
-                    req.basis.model.clone(),
-                    req.kind,
-                    req.rules.clone(),
-                    req.bindings.clone(),
-                    members,
-                    req.revision.clone(),
-                ) {
-                    Ok(def) => Some(def),
-                    Err(err) => return Status::Failed(err.into_command_error()),
-                }
+        // P5-03: require a real checked count result tied to this request, OR for the pinned `.6cs` legacy
+        // `structure.layer` entry, validate its published view against `CommandLayer::layer_counts`.
+        let (counts, frozen_members) = if let Some(eval) = eval {
+            (eval.counts, eval.frozen_members)
+        } else if let Some((cell, layer_idx)) = pending.legacy_layer {
+            if !output.records.is_empty() || output.views.len() != 1 {
+                return Status::Failed(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "legacy layer filter preview must publish its exact layer counts view",
+                ));
             }
-            _ => None,
+            let Some((v_cell, v_layer, v_pieces, v_slots)) = decode_legacy_layer_counts_view(&output.views[0]) else {
+                return Status::Failed(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "malformed legacy layer counts view",
+                ));
+            };
+            let Ok(expected) = self.layer_counts(i64::from(cell), i64::from(layer_idx)) else {
+                return Status::Failed(Error::new(
+                    code::RETAINED_TOOL_NEEDS_JUMBLE_OFF,
+                    "cannot validate legacy layer counts in current mode",
+                ));
+            };
+            if v_cell != cell || v_layer != layer_idx || v_pieces != expected.pieces || v_slots != expected.slots {
+                return Status::Failed(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "legacy layer counts view does not match the captured cell and layer",
+                ));
+            }
+            let matched = CountPair { pieces: v_pieces, slots: v_slots };
+            let (added, removed) = match pending.request.active_state {
+                AppliedFilterState::None => (
+                    Some(CountPair::default()),
+                    Some(CountPair {
+                        pieces: PIECES.saturating_sub(v_pieces),
+                        slots: c600_jumble::model::NS.saturating_sub(v_slots),
+                    }),
+                ),
+                AppliedFilterState::Active(_) | AppliedFilterState::Unavailable(_) => (None, None),
+            };
+            let counts = FilterCounts {
+                matched,
+                work: matched,
+                visible: matched,
+                added,
+                removed,
+                reference_only: CountPair::default(),
+                mandatory_overlays: CountPair::default(),
+            };
+            (counts, None)
+        } else {
+            return Status::Failed(Error::new(
+                code::NAMED_OBJECT_INVALID,
+                "filter preview completed without a checked evaluation result",
+            ));
+        };
+
+        // Finalize the checked durable definition (preserving loaded frozen definitions verbatim for P5-02).
+        let req = &pending.request;
+        let definition = if let (Some(frozen), FilterComposition::Replace) = (&req.staged_frozen, req.composition) {
+            Some(frozen.clone())
+        } else if let Some(def) = &pending.query_definition {
+            Some(def.clone())
+        } else if req.kind != FilterKind::Query {
+            let Some(members) = frozen_members else {
+                return Status::Failed(Error::new(
+                    code::NAMED_OBJECT_INVALID,
+                    "frozen filter preview completed without exact captured member IDs",
+                ));
+            };
+            let mut frozen_bindings: Vec<FilterBinding> =
+                req.bindings.iter().filter(|b| b.is_object()).cloned().collect();
+            frozen_bindings.sort();
+            frozen_bindings.dedup();
+            match StoredFilter::frozen(
+                req.basis.model.clone(),
+                req.kind,
+                req.rules.clone(),
+                frozen_bindings,
+                members,
+                req.revision.clone(),
+            ) {
+                Ok(def) => Some(def),
+                Err(err) => return Status::Failed(err.into_command_error()),
+            }
+        } else {
+            return Status::Failed(Error::new(
+                code::NAMED_OBJECT_INVALID,
+                "filter preview produced no validated durable definition",
+            ));
         };
 
         let deps = FilterPreviewDeps {
@@ -1332,7 +2055,7 @@ impl<S: Store> CommandLayer<S> {
                 resolved: pending.resolved,
                 basis: pending.basis,
                 definition,
-                counts: eval.map(|e| e.counts),
+                counts: Some(counts),
             },
         );
         Status::Completed(Completion {
@@ -1342,7 +2065,8 @@ impl<S: Store> CommandLayer<S> {
         })
     }
 
-    /// Authoritative workspace record publication and ownership enforcement for filter rows (A1 rules 1–2, A2 rule 7).
+    /// Authoritative workspace record publication and ownership enforcement for filter rows (A1 rules 1–2, A2 rule 7,
+    /// P5-01, P5-12).
     pub(super) fn filter_workspace_writes(
         &mut self,
         program: &ProgramJob,
@@ -1357,16 +2081,12 @@ impl<S: Store> CommandLayer<S> {
         }
         match program.row.as_str() {
             FILTER_APPLY_ROW => {
-                // Only intercept when writing the reserved `filter.apply` record; legacy unit tests writing arbitrary
-                // non-reserved mock records (e.g. `filtered`) fall through to the generic workspace path.
-                if !output.records.contains_key(FILTER_APPLY_RECORD) {
-                    return Ok(None);
-                }
+                // P5-12: no generic-workspace bypass — `filter.apply` must write exclusively `filter.apply`.
                 let mut records = output.records;
                 let entry = records.remove(FILTER_APPLY_RECORD).filter(|_| records.is_empty()).ok_or_else(|| {
                     Error::new(
                         code::NAMED_OBJECT_INVALID,
-                        format!("`{FILTER_APPLY_ROW}` writes only `{FILTER_APPLY_RECORD}`"),
+                        format!("`{FILTER_APPLY_ROW}` must write only `{FILTER_APPLY_RECORD}`"),
                     )
                 })?;
                 let (preview_job, preview_epoch) = program
@@ -1381,16 +2101,25 @@ impl<S: Store> CommandLayer<S> {
                     .ok_or_else(|| {
                         Error::new(code::STALE_FILTER_PREVIEW, "the filter preview is no longer fresh")
                     })?;
+                if preview.counts.is_none() {
+                    return Err(Error::new(
+                        code::NAMED_OBJECT_INVALID,
+                        "the filter preview carries no checked count result",
+                    ));
+                }
                 let definition = preview.definition.clone().ok_or_else(|| {
                     Error::new(
                         code::NAMED_OBJECT_INVALID,
                         "the filter preview carries no validated durable filter definition",
                     )
                 })?;
-                // Validate model and canonical round-trip before durable publication.
+                // Validate model, limits, and canonical round-trip before durable publication.
                 let payload = definition.to_payload();
-                StoredFilter::from_payload_for_model(&payload, &self.revision.identity)
+                let checked = StoredFilter::from_payload_for_model(&payload, &self.revision.identity)
                     .map_err(StoredFilterError::into_command_error)?;
+                if let Ok(names) = self.names_table_for_filter() {
+                    checked.validate_semantics(names).map_err(StoredFilterError::into_command_error)?;
+                }
                 let value = RecordValue { payload, provenance: entry.provenance };
                 let result_digest = definition.digest();
                 Ok(Some((
@@ -1456,17 +2185,25 @@ impl<S: Store> CommandLayer<S> {
                 let pending = self.filter_state.pending_writes.remove(&program.job).ok_or_else(|| {
                     Error::new(code::NAMED_OBJECT_INVALID, "`filter.save` has no captured save")
                 })?;
-                let PendingFilterWrite::Save { predicate, name, replace, saved } = pending else {
+                let PendingFilterWrite::Save { predicate, name, authorized_existing, saved } = pending else {
                     return Err(Error::new(code::NAMED_OBJECT_INVALID, "mismatched pending filter write"));
                 };
                 // Recheck that `predicate` still names the currently applied definition.
                 let _ = self.resolve_applied_filter_ref(&predicate.to_json())?;
                 let record_name = saved_filter_record(&name);
-                if !replace && self.record(&record_name).is_some() {
-                    return Err(Error::new(
-                        code::SAVED_SET_EXISTS,
-                        format!("a saved filter is already named `{name}`; pass `replace: true` to replace it"),
-                    ));
+                if self.record(&record_name).is_some() {
+                    let Some(expected) = authorized_existing else {
+                        return Err(Error::new(
+                            code::SAVED_SET_EXISTS,
+                            format!("a saved filter is already named `{name}`; replacement requires explicit approval"),
+                        ));
+                    };
+                    if self.saved_filter_ref(&name).as_ref() != Some(&expected) {
+                        return Err(Error::new(
+                            code::REVISION_CHANGED,
+                            format!("saved filter `{name}` changed before replacement completed"),
+                        ));
+                    }
                 }
                 let provenance = single_provenance(output.records, &[record_name.as_str(), FILTER_SAVE_ROW])?;
                 let value = RecordValue { payload: saved.to_payload(), provenance };
@@ -1479,7 +2216,7 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Replays ownership checks for filter records (A1 rule 2).
+    /// Replays ownership checks and known-format result-digest verification for filter records (A1 rule 2, P5-11, P5-13).
     pub(super) fn check_filter_replay(&self, stored: &Transaction) -> Result<(), String> {
         match stored.kind {
             TransactionKind::Record => {
@@ -1498,21 +2235,79 @@ impl<S: Store> CommandLayer<S> {
                         ));
                     }
                 }
+                // P5-11: for known-format (`filter-1`) owning-row writes matching this model, verify that the stored
+                // payload decodes strictly and matches `stored.result`. Legacy `{epoch, job}`, unknown versions,
+                // wrong-model, and non-`filter-1` payloads stay preserved for distinct `Unavailable` reporting.
+                if matches!(
+                    stored.row.as_str(),
+                    FILTER_APPLY_ROW | FILTER_EDIT_ROW | FILTER_PRESET_ROW | FILTER_LOAD_ROW | FILTER_SAVE_ROW
+                ) {
+                    for write in &stored.records {
+                        if !is_reserved_filter_record(&write.name) {
+                            continue;
+                        }
+                        let Some(val) = &write.value else { continue };
+                        if !is_known_v1_for_model(&write.name, &val.payload, &self.revision.identity) {
+                            continue;
+                        }
+                        let payload_digest = digest(&val.payload);
+                        if stored.result.as_deref() != Some(payload_digest.as_str()) {
+                            return Err(format!(
+                                "filter transaction `{}` result digest does not match its `{}` payload",
+                                stored.row, write.name
+                            ));
+                        }
+                        if write.name == FILTER_APPLY_RECORD {
+                            let def = StoredFilter::from_payload_for_model(&val.payload, &self.revision.identity)
+                                .map_err(|e| format!("invalid filter.apply payload in journal: {e}"))?;
+                            if let Ok(names) = self.names_table_for_filter() {
+                                def.validate_semantics(names)
+                                    .map_err(|e| format!("inconsistent filter.apply semantics in journal: {e}"))?;
+                            }
+                        } else if write.name == FILTER_DRAFT_RECORD {
+                            let draft = DraftFilter::from_payload(&val.payload)
+                                .map_err(|e| format!("invalid filter/draft payload in journal: {e}"))?;
+                            if let Ok(names) = self.names_table_for_filter() {
+                                draft
+                                    .definition
+                                    .validate_semantics(names)
+                                    .map_err(|e| format!("inconsistent filter/draft semantics in journal: {e}"))?;
+                            }
+                        } else if let Some(saved_name) = filter::decode_saved_filter_name(&write.name) {
+                            let saved = SavedFilter::from_record(&saved_name, &self.revision.identity, &val.payload)
+                                .map_err(|e| format!("invalid saved filter payload in journal: {e}"))?;
+                            if let Ok(names) = self.names_table_for_filter() {
+                                saved
+                                    .definition
+                                    .validate_semantics(names)
+                                    .map_err(|e| format!("inconsistent saved filter semantics in journal: {e}"))?;
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
         Ok(())
     }
 
-    /// Updates filter tracking on adoption (and replay).
+    /// Updates filter tracking on adoption (and replay). Never redirects an existing reference to an inconsistent
+    /// payload (P5-11).
     pub(super) fn adopt_filter_transaction(&mut self, transaction: &Transaction) {
         if transaction.kind == TransactionKind::Workspace && transaction.row == FILTER_APPLY_ROW {
             if let (Some(job), Some(result)) = (transaction.job, &transaction.result) {
                 for write in &transaction.records {
                     if write.name == FILTER_APPLY_RECORD {
                         if let Some(val) = &write.value {
-                            if let Ok(def) = StoredFilter::from_payload(&val.payload) {
-                                self.filter_state.applied_jobs.insert(def.digest(), (job, result.clone()));
+                            if let Ok(def) = StoredFilter::from_payload_for_model(&val.payload, &self.revision.identity)
+                            {
+                                let expected = def.digest();
+                                let semantic_ok = self
+                                    .names_table_for_filter()
+                                    .map_or(true, |names| def.validate_semantics(names).is_ok());
+                                if *result == expected && semantic_ok {
+                                    self.filter_state.applied_jobs.insert(expected, (job, result.clone()));
+                                }
                             }
                         }
                     }
@@ -1521,7 +2316,7 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Drops pending filter captures when a job is cancelled (e.g. on state move or `job.stop`).
+    /// Drops pending filter captures when a job is cancelled (e.g. on state move, view supersession, or `job.stop`).
     pub(super) fn drop_pending_filter_job(&mut self, job: u64) {
         self.filter_state.pending_previews.remove(&job);
         self.filter_state.pending_writes.remove(&job);
@@ -1543,6 +2338,102 @@ impl<S: Store> CommandLayer<S> {
     /// Helper for checking `filter.apply` / `filter.edit` / `filter.preset` / `filter.load` / `filter.save` availability.
     pub(super) fn check_filter_binding(&self, row: &Row, args: &BTreeMap<String, Value>) -> Result<(), Error> {
         self.admit_filter_row(row, args)
+    }
+}
+
+/// Checks whether a record payload claims known format `filter-1` for this session's model (distinguishing known-format
+/// same-model payloads from legacy `{epoch, job}`, unknown versions, wrong-model, and non-filter payloads).
+fn is_known_v1_for_model(record_name: &str, payload: &Value, expected_model: &str) -> bool {
+    let Some(fields) = payload.as_object() else { return false };
+    if fields.get("format").and_then(Value::as_str) != Some(FILTER_FORMAT_V1) {
+        return false;
+    }
+    if record_name == FILTER_APPLY_RECORD {
+        fields.get("model").and_then(Value::as_str) == Some(expected_model)
+    } else {
+        fields
+            .get("definition")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("model"))
+            .and_then(Value::as_str)
+            == Some(expected_model)
+    }
+}
+
+/// Verifies that every `FilterBinding::Named` in `stored` matches the currently resolved transitive bindings and that
+/// no resolved dependency is missing from `stored.bindings` (P5-08).
+fn validate_stored_named_bindings(
+    stored: &StoredFilter,
+    resolved: &BTreeMap<String, FilterBinding>,
+) -> Result<(), String> {
+    let mut stored_named: BTreeMap<String, &FilterBinding> = BTreeMap::new();
+    for binding in &stored.bindings {
+        if let FilterBinding::Named { name, .. } = binding {
+            if stored_named.insert(name.clone(), binding).is_some() {
+                return Err(format!("duplicate named binding `{name}`"));
+            }
+        }
+    }
+    for (name, actual) in resolved {
+        match stored_named.get(name) {
+            None => {
+                return Err(format!("stored filter is missing named dependency binding `{name}`"));
+            }
+            Some(expected) if *expected != actual => {
+                return Err(format!(
+                    "named dependency `{name}` changed provider, kind, definition or version"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for name in stored_named.keys() {
+        if !resolved.contains_key(name) {
+            return Err(format!("stored filter carries stale named dependency binding `{name}`"));
+        }
+    }
+    Ok(())
+}
+
+/// Converts per-position scopes to an [`AppliedMembership`] with work/reference position and slot sets.
+fn build_membership(
+    exact: &Context,
+    layer: Option<(u32, u32)>,
+    claimed: &[Option<RuleScope>],
+) -> AppliedMembership {
+    let model = &exact.model;
+    let mut work_pieces = BTreeSet::new();
+    let mut reference_pieces = BTreeSet::new();
+    let mut visible_pieces = BTreeSet::new();
+    let mut work_slots = BTreeSet::new();
+    let mut visible_slots = BTreeSet::new();
+    for (pos, scope) in claimed.iter().enumerate() {
+        match scope {
+            Some(RuleScope::Work) => {
+                work_pieces.insert(pos as u32);
+                visible_pieces.insert(pos as u32);
+                for &slot in model.hosts(pos) {
+                    work_slots.insert(slot as u32);
+                    visible_slots.insert(slot as u32);
+                }
+            }
+            Some(RuleScope::Reference) => {
+                reference_pieces.insert(pos as u32);
+                visible_pieces.insert(pos as u32);
+                for &slot in model.hosts(pos) {
+                    visible_slots.insert(slot as u32);
+                }
+            }
+            None => {}
+        }
+    }
+    AppliedMembership {
+        layer,
+        work_pieces,
+        reference_pieces,
+        visible_pieces,
+        work_slots,
+        visible_slots,
     }
 }
 

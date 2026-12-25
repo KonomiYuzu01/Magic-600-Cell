@@ -352,6 +352,8 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         self.names.working_orbit = orbit;
+        // A filter's result stands on the orbit held when it was counted: going away and back ends it too.
+        self.filter_state.working_orbit_gen += 1;
         Ok(())
     }
 

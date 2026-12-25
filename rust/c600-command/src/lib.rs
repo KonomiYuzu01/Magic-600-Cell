@@ -679,14 +679,17 @@ pub use documents::{
     EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
-    decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
-    is_reserved_filter_record, legacy_layer_text, saved_filter_record, CountPair, DraftFilter, FilterAtomDeps,
-    FilterBinding, FilterComposition, FilterCounts, FilterDisplayPolicy, FilterEvaluation, FilterEvaluator,
-    FilterKind, FilterPreview, FilterPreviewBasis, FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterRule,
-    OpenPreviewBasis, ResolvedFilter, ResolvedSetInput, RuleScope, SavedFilter, SavedFilterRef, StoredFilter,
-    StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD,
-    FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS, FILTER_PRESET_ROW,
-    FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW, STRUCTURE_LAYER_ROW,
+    compose_filter_rules, compose_scope, decode_legacy_apply_ref, decode_legacy_layer_predicate,
+    decode_saved_filter_name, filter_record_owner_allows, is_reserved_filter_record, legacy_layer_text,
+    saved_filter_record, AppliedFilterState, AppliedMembership, CountPair, DraftFilter, FilterAtomDeps, FilterBinding,
+    FilterComposition, FilterCounts, FilterDisplayPolicy, FilterEvaluation, FilterEvaluator, FilterKind, FilterPreview,
+    FilterPreviewBasis, FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterRequestToken, FilterRule,
+    FilterSetProvider, FilterUnavailable, OpenPreviewBasis, ResolvedFilter, ResolvedSetInput, RuleScope, SavedFilter,
+    SavedFilterRef, StoredFilter, StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
+    FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS,
+    FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW,
+    MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES,
+    STRUCTURE_LAYER_ROW,
 };
 pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPreview};
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};

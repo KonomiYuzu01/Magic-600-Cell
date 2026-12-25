@@ -300,6 +300,118 @@ impl Filter {
             _ => None,
         }
     }
+
+    /// Checks a filter expression's character length, plain-character lexing, balanced boolean syntax and nesting
+    /// depth (`<= MAX_FILTER_LEVELS`) without constructing [`Names`] tables.
+    pub fn check_limits(text: &str) -> Result<(), FilterRefusal> {
+        if text.chars().nth(MAX_FILTER_CHARS).is_some() {
+            return Err(FilterRefusal::TooLong);
+        }
+        let tokens = tokens(text)?;
+        if tokens.is_empty() {
+            return Err(FilterRefusal::Empty);
+        }
+        let mut at = 0usize;
+        let mut level = 0usize;
+        fn take(tokens: &[Token<'_>], at: &mut usize, sign: &str, word: &str) -> bool {
+            let taken = match tokens.get(*at).copied() {
+                Some(Token::Sign(t)) => t == sign,
+                Some(Token::Word(t)) => !word.is_empty() && t.eq_ignore_ascii_case(word),
+                _ => false,
+            };
+            *at += usize::from(taken);
+            taken
+        }
+        fn parse_or(tokens: &[Token<'_>], at: &mut usize, level: &mut usize) -> Result<(), FilterRefusal> {
+            parse_and(tokens, at, level)?;
+            while take(tokens, at, "|", "or") {
+                parse_and(tokens, at, level)?;
+            }
+            Ok(())
+        }
+        fn parse_and(tokens: &[Token<'_>], at: &mut usize, level: &mut usize) -> Result<(), FilterRefusal> {
+            parse_test(tokens, at, level)?;
+            while take(tokens, at, "&", "and") {
+                parse_test(tokens, at, level)?;
+            }
+            Ok(())
+        }
+        fn parse_test(tokens: &[Token<'_>], at: &mut usize, level: &mut usize) -> Result<(), FilterRefusal> {
+            *level += 1;
+            if *level > MAX_FILTER_LEVELS {
+                return Err(FilterRefusal::TooDeep);
+            }
+            let res = if take(tokens, at, "!", "not") {
+                parse_test(tokens, at, level)
+            } else if take(tokens, at, "(", "") {
+                parse_or(tokens, at, level)?;
+                match tokens.get(*at).copied() {
+                    Some(Token::Sign(")")) => {
+                        *at += 1;
+                        Ok(())
+                    }
+                    Some(other) => Err(FilterRefusal::Expected { wanted: ')', found: other.text().to_owned() }),
+                    None => Err(FilterRefusal::StopsEarly),
+                }
+            } else {
+                match tokens.get(*at).copied() {
+                    Some(Token::Word(word)) => {
+                        *at += 1;
+                        let small = word.to_ascii_lowercase();
+                        if CellWord::read(&small).is_some()
+                            || matches!(small.as_str(), "layer" | "home_layer" | "set")
+                        {
+                            match tokens.get(*at).copied() {
+                                Some(Token::Sign("(")) => *at += 1,
+                                Some(other) => {
+                                    return Err(FilterRefusal::Expected { wanted: '(', found: other.text().to_owned() });
+                                }
+                                None => return Err(FilterRefusal::StopsEarly),
+                            }
+                            let mut args_seen = 0usize;
+                            loop {
+                                match tokens.get(*at).copied() {
+                                    Some(Token::Sign(")")) if args_seen > 0 => {
+                                        *at += 1;
+                                        break;
+                                    }
+                                    Some(Token::Sign("(")) => {
+                                        return Err(FilterRefusal::Unexpected("(".to_owned()));
+                                    }
+                                    Some(_) => {
+                                        *at += 1;
+                                        args_seen += 1;
+                                    }
+                                    None => return Err(FilterRefusal::StopsEarly),
+                                }
+                            }
+                        } else if Counted::read(&small).is_some() {
+                            match tokens.get(*at).copied() {
+                                Some(tok) if Comparison::read(tok.text()).is_some() => *at += 1,
+                                Some(_) => return Err(FilterRefusal::NotAComparison),
+                                None => return Err(FilterRefusal::StopsEarly),
+                            }
+                            match tokens.get(*at).copied() {
+                                Some(Token::Count(_)) => *at += 1,
+                                Some(_) => return Err(FilterRefusal::NotAComparison),
+                                None => return Err(FilterRefusal::StopsEarly),
+                            }
+                        }
+                        Ok(())
+                    }
+                    Some(other) => Err(FilterRefusal::Unexpected(other.text().to_owned())),
+                    None => Err(FilterRefusal::StopsEarly),
+                }
+            };
+            *level -= 1;
+            res
+        }
+        parse_or(&tokens, &mut at, &mut level)?;
+        if let Some(tok) = tokens.get(at) {
+            return Err(FilterRefusal::Unexpected(tok.text().to_owned()));
+        }
+        Ok(())
+    }
 }
 
 fn levels(node: &Node) -> usize {

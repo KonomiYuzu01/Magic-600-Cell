@@ -113,6 +113,9 @@ impl SavedSet {
         let Some(raw_members) = fields.get("members").and_then(Value::as_array) else {
             return Err(invalid("has no list of members"));
         };
+        if raw_members.len() > c600_kernel::PIECES {
+            return Err(invalid("has more members than pieces in the model"));
+        }
         let Some(members) = raw_members.iter().map(member).collect::<Option<Vec<u64>>>() else {
             return Err(invalid("has a member that is not a canonical piece or position"));
         };
