@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE))
 import check  # noqa: E402
 from driver import MESSAGES, PREPARE, Stop, Unit  # noqa: E402
 from paid import EFFORT, MODEL, blocks  # noqa: E402
+from window import Job  # noqa: E402
 
 SERVER = "k2"
 PREFIX = f"mcp__{SERVER}__"  # what the client puts before a tool's name
@@ -277,7 +278,8 @@ class Talk:
 @contextmanager
 def client(command: list[str], environment: dict[str, str], folder: Path, tools: list[dict], prompt: str, keep: Callable,
            clock=time) -> Iterator[Talk]:
-    """A client that is started for one conversation, in the `folder` of its own. `keep` writes down what it reports."""
+    """A client that is started for one conversation, in the `folder` of its own. `keep` writes down what it reports. It ends with all
+    that it started, a real client behind a shim included, when the conversation does or the driver."""
     key = secrets.token_hex(32)
     inbox, messages, answers = queue.Queue(), queue.Queue(), queue.Queue()
     talk = Talk(tools, inbox, messages, answers, keep, clock)
@@ -321,10 +323,10 @@ def client(command: list[str], environment: dict[str, str], folder: Path, tools:
             process.stdin.write(data)
             process.stdin.flush()
 
+        job = Job()
         with open(folder / "client.log", "ab") as log:
-            process = subprocess.Popen(  # in a group of its own, so that a person's Ctrl+C reaches the driver alone
-                [*command, *flags(tools, folder)], env=environment, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=log, creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            process = job.start([*command, *flags(tools, folder)], env=environment, cwd=folder, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=log)
         try:
             for work, *given in ((asks,), (reports,), (writes, messages, hand)):
                 threading.Thread(target=work, args=given, daemon=True).start()
@@ -332,7 +334,7 @@ def client(command: list[str], environment: dict[str, str], folder: Path, tools:
         finally:  # the threads end with their pipes
             messages.put(None)
             answers.put(None)
-            process.kill()
+            job.end()
             process.wait()
             try:
                 process.stdin.close()

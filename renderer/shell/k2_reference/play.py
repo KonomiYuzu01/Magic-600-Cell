@@ -5,12 +5,12 @@ session, and then the task. When a long unit goes on, the entry comes again.
     python -B renderer/shell/k2_reference/play.py UNIT.json
 
 `seal` comes once before the first unit of a run: it writes down every file of the program's folder with its size and digest, beside
-the ledger, which holds the digest of this list from then on. Before each entry and each task the folder is compared with the list. A
-file that is changed, new or gone stops the run.
+the ledger, which holds the digest of this list from then on. The folder is compared with the list before the first start of a unit, and
+after the entry and the task have closed the program. A file that is changed, new or gone stops the run.
 
 The file lies in the unit's own folder, outside of every checkout and of the program's reach. The evidence (`entry-1` and `evidence`)
-and the client's files go beside it, and the entry's world beside the unit's. The ledger of spend.py has to be there for every unit,
-because it holds the marks of the evidence. It holds:
+go beside it, and the entry's world and the client's folder beside the unit's world, whose path names nobody. The ledger of spend.py has
+to be there for every unit, because it holds the marks of the evidence. The file holds:
 
     unit          the name, <run>/<task>/<number>
     channel       "paid" (M3 and M6, with ANTHROPIC_API_KEY in the environment) or "subscription"
@@ -54,16 +54,19 @@ import serve  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
-from driver import ENTRY, Stop, Unit  # noqa: E402
+from driver import ENTRY, Stop, Unit, fault  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
 SEAL = "m600-k2-program/1"  # the format of the list of a program's files
 FIELDS = {"unit": str, "channel": str, "long": bool, "start": str, "world": str, "program": str, "command": list,
           "environment": dict, "ready": dict, "private": str, "client": list, "login": str}
 # What keeps the client from any tool, connector or page of its own, from asking for ours one by one, and from cutting off an answer
-# with a picture.
-CLIENT = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_DISABLE_ARTIFACT": "1",
-          "MAX_MCP_OUTPUT_TOKENS": "200000", "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1"}
+# with a picture; and then from telling the solver of the machine, the date, notes and memories. The names stand in the client's file;
+# what they do is not shown yet, and none was found there for the account's address (packet.md, section 2).
+CLIENT = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MAX_MCP_OUTPUT_TOKENS": "200000"} | {
+    f"CLAUDE_CODE_DISABLE_{name}": "1" for name in (
+        "ARTIFACT", "NONSTREAMING_FALLBACK", "ENVIRONMENT_INFO", "CURRENT_DATE", "CLAUDE_MDS", "AUTO_MEMORY", "ORG_MEMORY",
+        "GIT_INSTRUCTIONS", "BUNDLED_SKILLS", "POLICY_SKILLS")}
 
 
 def read(path: Path) -> tuple[dict, dict, dict]:
@@ -77,8 +80,8 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
     if not config["command"] or not str(config["command"][0]).startswith("{program}/") or ".." in Path(config["command"][0]).parts:
         raise Stop("fixture", "the command does not start a file of the program's folder")
-    if config["channel"] == "paid" and not os.environ.get(KEY):
-        raise Stop("fixture", f"{KEY} is not set")
+    if config["channel"] == "paid" and not paid.usable(os.environ.get(KEY, "")):
+        raise Stop("fixture", f"{KEY} is not set, or it is not one line of printable ASCII characters without spaces and quotation marks")
     if config["channel"] == "subscription":
         surroundings.signed(Path(config["login"]))
     state = check.load(Path(config["start"]) / f"{task['id']}.json")
@@ -115,7 +118,11 @@ def sealed(run: str, program: Path) -> str:
     data = spend.LEDGER.with_name("programs").joinpath(f"{run}.json").read_bytes()
     if rows != 1 or record.sha(data) != digest:
         raise Stop("damaged evidence", "the list of the program's files is not the one that was sealed")
-    listed, found = json.loads(data)["files"], surroundings.contents(program)
+    listed = json.loads(data)["files"]
+    try:
+        found = surroundings.contents(program)
+    except Stop as error:  # a link, or nothing at all: that was not so when it was sealed
+        raise Stop("wrong identity", error.note) from None
     if other := sorted(name for name in {*listed, *found} if listed.get(name) != found.get(name)):
         raise Stop("wrong identity", f"files of the program that are not as they were sealed: {len(other)}, the first is {other[0]}")
     return digest
@@ -159,18 +166,30 @@ class Parts:
         unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, window.Window(started, self.api, self.clock),
                     evidence, long=long, rest=rest, clock=self.clock)
         unit.back = unit.back if back is None else back
+        unit.same = lambda: sealed(self.config["unit"].split("/")[0], self.program)
         unit.search = self.search.at(world, *filled(world / "events"), {"the prompt": unit.prompt, "the note": unit.back or ""})
         return unit
 
 
-def channel(path: Path, config: dict, tools: list[dict]) -> Callable[[Unit], dict]:
-    """What plays a part. The subscription's client has shown before that, without anything of the unit, that it is the right one."""
-    if config["channel"] == "paid":
+def channel(parts: Parts, tools: list[dict]) -> Callable[[Unit], dict]:
+    """What plays a part. The subscription's client has shown before that, without anything of the unit, that it is the right one. It
+    works in a folder that names nobody and has nothing to tell; no private text may stand in its environment or in what it reports."""
+    if parts.config["channel"] == "paid":
         return lambda unit: paid.play(unit, paid.channel(unit, os.environ[KEY]))
-    folder = path.parent / "client"
-    folder.mkdir(exist_ok=True)
-    given = config["client"], surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": config["login"]}), folder
+    folder = parts.world.with_name(f"{parts.world.name}-client")
+    environment = surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": parts.config["login"]})
+
+    def clean(given: dict[str, str]) -> None:
+        if places := parts.search.texts(given):
+            raise Stop("private text in reach", "; ".join(places))
+    clean({f"the client's variable {name}": f"{name}={value}" for name, value in environment.items()})
+    if found := surroundings.beside(folder):
+        raise Stop("fixture", f"the client would read {found[0]} by itself")
+    for name in ("home/roaming", "home/local", "temp"):
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    given = parts.config["client"], environment, folder
     trial = serve.prove(*given, tools)
+    clean({"the client's report": json.dumps(trial, ensure_ascii=False)})
     return lambda unit: serve.play(unit, *given, trial)
 
 
@@ -193,9 +212,8 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
             whole.dead = Stop("driver died", "in the entry or right after it")
     if whole.dead:
         return whole.played(None)
-    run = config["unit"].split("/")[0]
-    sealed(run, parts.program)
-    plays = channel(path, config, whole.tools)
+    whole.same()
+    plays = channel(parts, whole.tools)
     if whole.evidence.rows:
         shutil.copytree(parts.world, place)
     else:  # an entry that was there before had its own world, and nobody has played in the unit's
@@ -206,11 +224,6 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" else {})
     asked |= {row["moment"] for row in record.read(path.parent / part)[0] if row["kind"] == "answer"}
     whole.moments |= dict.fromkeys(asked)
-    try:
-        sealed(run, parts.program)  # the program ran since the last time
-    except Stop as changed:
-        whole.dead = changed
-        return whole.played(None) | {"entry": first}
     return plays(whole) | {"entry": first}
 
 
@@ -223,7 +236,7 @@ def play(path: Path, rest=bool, api=None, clock=time) -> dict:
         try:
             spend.Ledger().carry()
         except (spend.Refused, OSError) as error:
-            result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": str(error),
+            result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": fault(error),
                        "also": [*result["also"], [result["reason"], result["note"]]]}
     return result
 
@@ -243,8 +256,8 @@ def main(argv: list[str]) -> int:
             if check.load(path).get("long"):
                 signal.signal(signal.SIGINT, rest)
             result = play(path, asked.is_set)
-    except (Stop, record.Damaged, spend.Refused, OSError, ValueError, KeyError) as error:
-        result = {"class": "not begun", "reason": str(error), "stops_run": getattr(error, "stops_run", True)}
+    except Exception as error:
+        result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}
     print(json.dumps(result, indent=1))
     return 2 if result["stops_run"] else 0 if result["class"] in ("finished", "paused", "sealed") else 1
 

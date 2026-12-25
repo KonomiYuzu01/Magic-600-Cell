@@ -39,6 +39,8 @@ NAMING = ("USERNAME", "USERDOMAIN", "COMPUTERNAME", "USERPROFILE", "ONEDRIVE")
 FOLDERS = ("events", "files", "home/roaming", "home/local", "temp")
 TIME = 1_767_225_600  # of every file at the start: 1 January 2026, in seconds since 1970
 SETTINGS = ("settings.json", "settings.local.json", "CLAUDE.md")  # with one of these a sign-in changes what the client does
+# What a client looks for in its working folder and in all folders above it, and tells the solver of by itself.
+BESIDE = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude", ".mcp.json", ".git")
 
 
 def environment(world: Path, added: dict[str, str], machine: dict[str, str] | None = None) -> dict[str, str]:
@@ -92,6 +94,11 @@ def contents(program: Path) -> dict[str, list]:
     if not found:
         raise Stop("fixture", "the program's folder holds no file")
     return found
+
+
+def beside(folder: Path) -> list[str]:
+    """What a client that works in this folder would find there or above it."""
+    return [str(place / name) for place in (folder, *folder.parents) for name in BESIDE if (place / name).exists()]
 
 
 def signed(folder: Path) -> None:

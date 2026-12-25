@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 import zlib
 from pathlib import Path
@@ -1504,6 +1505,41 @@ class Spending(unittest.TestCase):
             raise KeyboardInterrupt
         self.assertRaises(KeyboardInterrupt, spend.send, "run1/M3/1", body(10_000), interrupted)
         self.assertEqual(self.ledger.status()["open"], ["r1"])  # the ledger knows what an interrupted process does not
+
+    def test_r5_1_a_transports_exception_is_named_and_not_quoted(self):
+        for error in (ValueError("Invalid header value b'sk-fake'"), OSError(5, "sk-fake"), UnicodeEncodeError("latin-1", "sk-fake", 0, 1, "sk-fake")):
+            self.fresh()
+
+            def transport(payload, error=error):
+                raise error
+            with self.assertRaises(spend.Refused) as caught:
+                spend.send("run1/M3/1", body(10_000), transport)
+            self.assertTrue(str(caught.exception).endswith(f"r1 stays reserved: {type(error).__name__}"), caught.exception)
+            self.assertNotIn("sk-fake", "".join(traceback.format_exception(caught.exception)))
+            self.assertNotIn("sk-fake", self.path.read_text())
+
+    def test_r5_1_a_request_that_stays_here_costs_nothing(self):
+        """`late` is asked between the reservation and the transport: only then is it certain that nothing left."""
+        api = Api(usage(written=100, output=10))
+        with self.assertRaisesRegex(spend.NoReply, "^not sent: too late$") as caught:
+            spend.send("run1/M3/1", body(10_000), api, late=lambda: "too late")
+        status = self.ledger.status()
+        self.assertEqual((api.sent, caught.exception.sent, status["open"], status["reserved"], status["settled"]), ([], None, [], 0, 0))
+        self.assertEqual(status["units"]["run1/M3/1"]["requests"], 1)
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), api, late=lambda: None)[1]["id"], "r2")
+        # If the ledger cannot write that down, the reservation stays, and everything stops.
+        append = spend.Ledger._append
+
+        def fails(ledger, record, books):
+            if record["kind"] == "unsent":
+                raise OSError("the disk")
+            append(ledger, record, books)
+        with mock.patch.object(spend.Ledger, "_append", fails), self.assertRaises(spend.Damaged) as caught:
+            spend.send("run1/M3/1", body(10_000), api, late=lambda: "too late")
+        self.assertEqual((caught.exception.sent, self.ledger.status()["open"], len(api.sent)), ("r3", ["r3"], 1))
+        # Nothing but an open reservation can be given back.
+        for name in ("r1", "r2", "r9"):
+            self.assertRaises(KeyError, self.ledger._read().take, {"kind": "unsent", "id": name, "at": 5})
 
     def test_r4_01_both_caps_are_hard(self):
         # What is settled, every open bound and the new bound fit under the unit's cap before anything leaves. A reply without a

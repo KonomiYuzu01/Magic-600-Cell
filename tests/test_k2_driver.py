@@ -1,9 +1,14 @@
 """The driver of K2's solver-agent runs (renderer/shell/k2_reference: driver.py, record.py, window.py, surroundings.py, paid.py, serve.py,
 play.py, cards.py, tools.json), played by scripted models on the stand-ins of fakes.py: no window, no input, no network, no model.
 The spending ledger is a temporary one, and time passes only where a test lets it, except with the processes of the subscription's
-channel. R3-01 to R3-14 are the findings of the driver's third read, R4-01 to R4-19 those of the fourth. Standard library only.
+channel. R3-01 to R3-14 are the findings of the driver's third read, R4-01 to R4-19 those of the fourth, R5-1 to R5-5 those of the
+fifth. Standard library only.
 """
+import ast
+import contextlib
 import copy
+import http.client
+import io
 import itertools
 import json
 import os
@@ -50,6 +55,7 @@ RUN_STOPS = {"sample data", "wrong identity", "damaged evidence", "private text 
              "channel failure", "keys still down", "program still runs", "interrupted", "driver died"}
 NUMBERS = itertools.count(1)  # no two replies have the same id
 SECRET = "Ada Lovelace"  # what the private list of these tests holds
+FAKE = "sk-fake-5e1f0d"  # stands for an API key
 
 
 def start(task="M1", **more):
@@ -139,6 +145,14 @@ class Case(unittest.TestCase):
                 self.told.append(self.answer(unit, turn))
         return unit.played(talk, ask)
 
+    def hidden(self, *said):
+        """The fake key stands in no file of this test and in nothing of what was said."""
+        for path in self.folder.rglob("*"):
+            if path.is_file() and path.name != "lock":
+                self.assertNotIn(FAKE.encode(), path.read_bytes(), path.name)
+        for text in said:
+            self.assertNotIn(FAKE, text)
+
     def rows(self, *kinds):
         return [row for row in record.read(self.folder / "evidence")[0] if not kinds or row["kind"] in kinds]
 
@@ -198,6 +212,11 @@ class Packet(unittest.TestCase):
         for reason, (kind, stops_run) in driver.REASONS.items():
             self.assertIn(kind, " ".join(found[reason][0]).split(), reason)
             self.assertEqual(found[reason][1], stops_run, reason)
+
+    def test_r5_4_the_contract_wants_a_look_at_what_the_client_says_itself(self):
+        section = (FOLDER / "packet.md").read_text(encoding="utf-8").split("No unit of a formal run starts before", 1)[1].split("## 3.", 1)[0]
+        self.assertTrue(any(line.startswith("| ") and "adds to a conversation" in line and "address of its account" in line
+                            for line in section.splitlines()))
 
     def test_the_contract_says_the_drivers_numbers(self):
         packet = " ".join((FOLDER / "packet.md").read_text(encoding="utf-8").split())
@@ -1191,7 +1210,7 @@ class Windows(Case):
         """With a Python that has no window and starts another one."""
         quiet, api = Path(sys.base_prefix) / "pythonw.exe", window.Api()
         inner = "import os, time; open('inner', 'w').write(str(os.getpid())); time.sleep(900)"
-        for end in (api.end_job, lambda: api.CloseHandle(api.job)):  # the driver ends it, or dies
+        for end in (api.end_job, lambda: api.job.system.CloseHandle(api.job.handle)):  # the driver ends it, or dies
             process = api.start([str(quiet), "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-c', {inner!r}])"],
                                 dict(os.environ), self.folder)
             until = time.monotonic() + 300
@@ -1206,7 +1225,7 @@ class Windows(Case):
                 self.assertLess(time.monotonic(), until)
                 time.sleep(0.05)
             (self.folder / "inner").unlink()
-        api.job = None
+            api.job.handle = None
 
 
 class Paid(Case):
@@ -1262,6 +1281,64 @@ class Paid(Case):
         self.ends(self.played(self.unit("M6"), [[finish()]], {f"messages {n}": 529 for n in range(1, 5)}), "no reply")
         self.assertEqual((len(self.line.bodies), self.clock.now), (4, 181))  # after 30, 60 and 90 seconds
 
+    def test_r5_1_no_failure_is_told_in_its_own_words(self):
+        """What an exception of the connection says itself, or a server's answer, may hold the request's headers, and so the key."""
+        def answer(kind):
+            return json.dumps({"type": "error", "error": {"type": kind, "message": f"the key {FAKE}"}}).encode()
+        for place in ("connect 1", "messages 1", "answer 1", "read 1"):
+            for error, reason, words in ((ValueError(f"Invalid header value {FAKE!r}"), "budget refused", "ValueError"),
+                                         (UnicodeEncodeError("latin-1", FAKE, 0, 1, FAKE), "budget refused", "UnicodeEncodeError"),
+                                         (RuntimeError(FAKE), "budget refused", "RuntimeError"), (OSError(5, FAKE, FAKE), "finish", "OSError"),
+                                         (http.client.BadStatusLine(FAKE), "finish", "BadStatusLine")):
+                with self.subTest(place, error=type(error).__name__):
+                    self.told_without_key({place: error}, reason, words)
+        for given, reason, words in (((401, answer("authentication_error")), "budget refused", "HTTP 401, authentication_error"),
+                                     ((400, answer(FAKE)), "budget refused", "HTTP 400, another error"),
+                                     ((403, FAKE.encode()), "budget refused", "HTTP 403, another error"),
+                                     ((529, answer("overloaded_error")), "finish", "HTTP 529, overloaded_error"),
+                                     ((200, b"{" + FAKE.encode()), "budget refused", "JSONDecodeError")):
+            with self.subTest(given[0]):
+                self.told_without_key({"messages 1": given}, reason, words)
+
+    def told_without_key(self, faults, reason, words):
+        self.setUp()
+        result = self.played(self.unit("M6"), [[finish()], [finish()]], faults)
+        self.assertEqual(result["reason"], reason)
+        self.assertIn(words, [row["why"].split(": ")[-1] for row in self.rows("no reply", "no request")])
+        self.assertIn("r1", spend.Ledger().status()["open"])  # nobody knows what had left
+        self.hidden(json.dumps(result))
+
+    def test_r5_1_one_function_words_every_failure(self):
+        """In what a paid unit runs through, a caught exception is only handed on, looked into for its own fields, or given to `why` or
+        `fault`. Nobody puts it into a text."""
+        for name in ("paid.py", "driver.py", "play.py", "spend.py"):
+            tree = ast.parse((FOLDER / name).read_text(encoding="utf-8"))
+            if name == "spend.py":  # its other functions never see the transport
+                tree = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "send")
+            for handler in (one for one in ast.walk(tree) if isinstance(one, ast.ExceptHandler) and one.name):
+                for node in ast.walk(handler):
+                    used = [node.value] if isinstance(node, ast.FormattedValue) else node.args if isinstance(node, ast.Call) \
+                        and getattr(node.func, "id", getattr(node.func, "attr", "")) not in ("why", "fault", "isinstance", "append", "getattr", "come_back") else []
+                    for one in used:
+                        self.assertFalse(isinstance(one, ast.Name) and one.id == handler.name, f"{name}, line {one.lineno}")
+
+    def test_r5_1_only_what_never_left_gives_its_reservation_back(self):
+        """The limits are looked at once before the connection is opened: what stays here then has cost nothing for certain."""
+        reserve = spend.Ledger._reserve
+        delay = iter([61])
+
+        def slowly(*given):
+            self.clock.sleep(next(delay, 0))
+            return reserve(*given)
+        with mock.patch.object(spend.Ledger, "_reserve", slowly):
+            result = self.played(self.unit("M6", limits={"minutes": 3}), [[finish()]])
+        self.ends(result, "finish", "finished")
+        status = spend.Ledger().status()
+        self.assertEqual((status["open"], status["reserved"], len(self.rows("asked"))), ([], 0, 3))  # the first, the second and a question
+        self.assertEqual([(row["why"], row["open"]) for row in self.rows("no reply")], [("not sent: the limits have changed", None)])
+        self.assertEqual(len(self.line.bodies), 2)
+        self.assertIn('"kind":"unsent","id":"r1"', spend.LEDGER.read_text())
+
     def test_r3_13_every_request_ends_with_the_limits_of_its_moment(self):
         self.played(self.unit("M6"), [[act(press("U"))], [finish()]], {"messages 1": 529, "messages 2": 529})
         said = [" ".join(block["text"] for block in body["messages"][-1]["content"] if block["type"] == "text") for body in self.line.bodies]
@@ -1292,7 +1369,8 @@ class Paid(Case):
                     self.assertEqual(len(played), reason == "finish")
                     if played:  # its last words are the limits of its own moment
                         self.assertIn("1 minutes.", json.dumps(played[0]["messages"][-1]))
-                    self.assertIn("r1", spend.Ledger().status()["open"])  # nobody takes a reservation back
+                    # Only what stayed here before the connection was opened gives its reservation back.
+                    self.assertEqual("r1" in spend.Ledger().status()["open"], place != "reservation")
         self.setUp()  # the time that is left goes down to the connection itself, and nothing is added to it
         self.played(self.unit("M6", limits={"minutes": 1}), [[act({"do": "wait", "ms": 50_000})], [finish()]])
         self.assertEqual([round(seconds) for seconds, _ in itertools.groupby(self.line.waits)], [60, 9, 300])  # and the question has its own
@@ -1451,6 +1529,12 @@ class Paid(Case):
                 done += 1
         self.assertEqual((result["stops_run"], result["reason"]), (True, "budget refused"))
         self.assertGreater(done, 1)
+
+
+def alive(pid):
+    """Whether this process runs, on Windows."""
+    found = subprocess.run(["tasklist", "/fi", f"PID eq {pid}", "/fo", "csv", "/nh"], capture_output=True, creationflags=0x08000000).stdout
+    return f'"{pid}"'.encode() in found  # bytes: its words are not UTF-8
 
 
 class Subscription(Case):
@@ -1636,6 +1720,59 @@ class Subscription(Case):
             trial = serve.prove(*given, unit.tools)
             return serve.play(unit, *given, trial)
 
+    def gone(self, pid):
+        """Whether the process ends in the time that a full machine may take."""
+        until = time.monotonic() + self.LONG
+        while alive(pid):
+            if time.monotonic() > until:
+                return False
+            time.sleep(0.05)
+        return True
+    LONG = 120
+
+    # A shim: it only starts the real client, here one that never ends, and that writes down who it is.
+    INNER = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(900)"
+    SHIM = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {INNER!r}, 'inner'])"
+
+    def inner(self, folder, until=None):
+        until = time.monotonic() + self.LONG
+        while not (folder / "inner").exists() or not (pid := (folder / "inner").read_text()):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        self.addCleanup(lambda: alive(int(pid)) and os.kill(int(pid), 9))  # this test had started it
+        return int(pid)
+
+    @unittest.skipUnless(sys.platform == "win32", "a job is a thing of Windows")
+    def test_r5_5_a_client_ends_with_all_that_it_started(self):
+        folder, other = self.folder / "client", self.folder / "other"
+        folder.mkdir()
+        other.mkdir()
+        own = subprocess.Popen([sys.executable, "-c", self.INNER, "inner"], cwd=other)  # a client that somebody else runs
+        self.addCleanup(own.wait)
+        self.addCleanup(own.kill)
+        stranger = self.inner(other)
+        command = [sys.executable, "-c", self.SHIM]
+        with serve.client(command, dict(os.environ), folder, driver.tools(False), "A prompt.", lambda *_, **__: None):
+            pid = self.inner(folder)
+        self.assertTrue(self.gone(pid), "what the shim started is still there")
+        self.assertTrue(alive(stranger))
+        (folder / "inner").unlink()
+        code = f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(FOLDER)!r})
+import driver, serve
+with serve.client({command!r}, dict(os.environ), Path({str(folder)!r}), driver.tools(False), "A prompt.", lambda *_, **__: None):
+    time.sleep(900)
+"""
+        killed = subprocess.Popen([sys.executable, "-B", "-c", code])
+        self.addCleanup(killed.wait)
+        self.addCleanup(killed.kill)
+        pid = self.inner(folder)
+        killed.kill()
+        self.assertTrue(self.gone(pid), "a killed driver leaves its client")
+        self.assertTrue(alive(stranger))
+
     def given(self):
         """What the client was given: the prompt and the kinds of the blocks of each message."""
         return [(row["prompt"], [block["type"] for block in row["message"]]) for row in map(
@@ -1777,8 +1914,9 @@ class Play(Case):
         return path
 
     def plays(self, path, *turns, entry=(finish("I looked around."),), rest=bool, ask=None, prove=None):
-        """Plays the file. The test's own folder may name a person, so only the listed text is looked for."""
-        self.said = []
+        """Plays the file. The test's own folder may name a person, and a person's folders lie above it: only the listed text is looked
+        for, and only inside of the test's folder."""
+        self.said, beside = [], surroundings.beside
 
         def played(unit, *_):
             part = "task" if unit.task["brief"] else "entry"
@@ -1793,6 +1931,7 @@ class Play(Case):
                     self.answer(unit, turn() if callable(turn) else turn)
             return unit.played(talk, ask)
         with mock.patch.object(surroundings, "private", lambda path: path.read_text(encoding="utf-8").splitlines()), \
+                mock.patch.object(surroundings, "beside", lambda folder: [one for one in beside(folder) if str(self.folder) in one]), \
                 mock.patch.object(serve, "prove", prove or (lambda *given: [])), mock.patch.object(serve, "play", played):
             return play.play(path, rest, self.api, self.clock)
 
@@ -1872,9 +2011,56 @@ class Play(Case):
                     spoil()
                     return finish()
                 result = self.plays(path, finish(), entry=[spoils])
-                self.assertEqual((result["reason"], result["stops_run"], result["entry"]["reason"], len(self.started)), ("wrong identity", True, "finish", 1))
-                self.assertEqual([row["reason"] for row in self.log("evidence", "result")], ["wrong identity"])
+                self.assertEqual((result["reason"], result["stops_run"], result["also"], len(self.started)),
+                                 ("wrong identity", True, [["finish", "I see one turn."]], 1))
+                self.assertEqual([row["reason"] for row in self.log("entry-1", "result")], ["wrong identity"])
                 self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+
+    def test_r5_2_a_change_in_the_last_unit_is_seen(self):
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                self.setUp()
+                path = self.file()
+
+                def spoils():
+                    (self.folder / "program" / "game.exe").write_bytes(b"y")
+                    if killed:
+                        raise Died
+                    return finish()
+                if killed:
+                    self.assertRaises(Died, self.plays, path, spoils)
+                    result = self.plays(path)
+                    self.assertEqual(result["also"][0][0], "wrong identity")
+                else:
+                    result = self.plays(path, spoils)
+                    self.assertEqual((result["reason"], result["also"]), ("wrong identity", [["finish", "I see one turn."]]))
+                self.assertTrue(result["stops_run"])
+                self.assertIn("wrong identity", json.dumps(self.log("evidence", "result")))
+
+    def test_r5_3_a_link_and_an_emptied_folder_stop_the_run(self):
+        def link():
+            (self.folder / "outside").mkdir()
+            if sys.platform == "win32":
+                import _winapi
+                _winapi.CreateJunction(str(self.folder / "outside"), str(self.folder / "program" / "data"))
+                self.addCleanup(os.rmdir, self.folder / "program" / "data")
+            else:
+                (self.folder / "program" / "data").symlink_to(self.folder / "outside")
+
+        def empty():
+            (self.folder / "program" / "game.exe").unlink()
+
+        def lose():
+            empty()
+            (self.folder / "program").rmdir()
+        for spoil, words in ((link, "data in the program's folder is a link"), (empty, "holds no file"), (lose, "holds no file")):
+            with self.subTest(spoil.__name__):
+                self.setUp()
+                path = self.file()
+                spoil()
+                with self.assertRaisesRegex(Stop, words) as raised:
+                    self.plays(path, finish())
+                self.assertEqual((raised.exception.reason, raised.exception.stops_run), ("wrong identity", True))
 
     def test_r4_18_a_program_is_sealed_once_and_every_unit_names_the_list(self):
         path = self.file()
@@ -2027,6 +2213,87 @@ class Play(Case):
         self.assertRaisesRegex(Stop, "not alone", self.plays, path, finish(), prove=prove)
         self.assertEqual((self.started, self.world.exists()), ([], False))
         self.assertEqual(self.plays(path, finish())["reason"], "finish")  # it never began, so it can be played
+
+    def test_r5_4_the_client_works_where_nothing_names_a_person(self):
+        found, place = [], self.folder / "world-client"
+
+        def prove(command, environment, folder, tools):
+            found.append((environment, folder, sorted(one.relative_to(folder).as_posix() for one in folder.rglob("*"))))
+            return self.reports
+        self.reports = [{"kind": "init", "cwd": "somewhere"}]
+        self.assertEqual(self.plays(self.file(), finish(), prove=prove)["reason"], "finish")
+        environment, folder, inside = found[0]
+        self.assertEqual((folder, inside), (place, ["home", "home/local", "home/roaming", "temp"]))  # beside the world, whose path names nobody
+        for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+            self.assertTrue(environment[name].startswith(str(place)), name)
+        for name in ("ENVIRONMENT_INFO", "CURRENT_DATE", "CLAUDE_MDS", "AUTO_MEMORY", "ORG_MEMORY", "GIT_INSTRUCTIONS"):
+            self.assertEqual(environment.get(f"CLAUDE_CODE_DISABLE_{name}"), "1", name)
+        self.assertFalse({"USERNAME", "USERDOMAIN", "COMPUTERNAME", play.KEY} & set(environment))
+        # A private text in its environment, and one in what it reports.
+        for name, reports in ((f"login of {SECRET}", []), ("login", [{"type": "system", "subtype": "init", "account": {"name": SECRET}}])):
+            self.setUp()
+            (self.folder / name).mkdir()
+            self.reports, path = reports, self.file(login=str(self.folder / name))
+            with self.assertRaisesRegex(Stop, "private text 1") as raised:
+                self.plays(path, finish(), prove=prove)
+            self.assertEqual((raised.exception.reason, raised.exception.stops_run, self.started, self.world.exists()), ("private text in reach", True, [], False))
+            self.assertNotIn(SECRET, str(raised.exception))
+
+    def test_r5_4_no_file_beside_the_client_speaks_to_it(self):
+        deep = self.folder / "a" / "b"
+        deep.mkdir(parents=True)
+        found = lambda: [one for one in surroundings.beside(deep) if str(self.folder) in one]
+        self.assertEqual(found(), [])
+        for place in (deep, self.folder):
+            for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"):
+                (place / name).write_text("x")
+                self.assertEqual(found(), [str(place / name)])
+                (place / name).unlink()
+            for name in (".claude", ".git"):
+                (place / name).mkdir()
+                self.assertEqual(found(), [str(place / name)])
+                (place / name).rmdir()
+        path = self.file()
+        (self.folder / "CLAUDE.md").write_text("x")
+        self.assertRaisesRegex(Stop, "CLAUDE.md by itself", self.plays, path, finish())
+        self.assertEqual((self.started, self.world.exists()), ([], False))
+
+    def test_r5_1_a_key_that_is_none_is_refused_and_never_shown(self):
+        """In every form in which one gets out of a file or a shell, through the whole program, with the standard library's own connection
+        up to the socket."""
+        class Socket:
+            def settimeout(self, _):
+                pass
+
+            def sendall(self, data):
+                raise OSError(repr(data))  # with all headers
+
+            def close(self):
+                pass
+
+        class Honest(http.client.HTTPSConnection):
+            def connect(self):
+                self.sock = Socket()
+        channel, real = paid.channel, play.play
+        for number, key in enumerate((f"{FAKE}\n", f"{FAKE}\r", f"{FAKE}\r\n", f"\n{FAKE}", f"{FAKE}\0", f"{FAKE}\u00e9", f"\u4e2d{FAKE}", f"{FAKE}\x7f",
+                                      f'"{FAKE}"', f"'{FAKE}'", f" {FAKE}", f"{FAKE}\t", f"{FAKE} {FAKE}", "", FAKE)):
+            with self.subTest(number):
+                self.setUp()
+                path, out, err = self.file("M6", channel="paid"), io.StringIO(), io.StringIO()
+                with mock.patch.object(os, "environ", dict(os.environ) | {play.KEY: key}), \
+                        mock.patch.object(surroundings, "private", lambda path: [SECRET]), \
+                        mock.patch.object(paid, "channel", lambda unit, key: channel(unit, key, Honest)), \
+                        mock.patch.object(play, "play", lambda path, rest: real(path, rest, self.api, self.clock)), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    play.main([str(path)])
+                result = json.loads(out.getvalue())
+                self.hidden(out.getvalue(), err.getvalue())
+                if key == FAKE:  # a good one, whose connection breaks with every header in the exception's text
+                    self.assertEqual([row["why"] for row in self.log("entry-1", "no reply")], ["OSError"] * 4)
+                    continue
+                self.assertEqual((result["class"], self.started, self.world.exists()), ("not begun", [], False))
+                self.assertIn(f"{play.KEY} is not set, or", result["reason"])
+                self.assertEqual(spend.Ledger().status()["units"], {})  # nothing was reserved
 
     def test_a_paid_unit_pays_for_its_entry_too(self):
         path = self.file("M6", channel="paid")

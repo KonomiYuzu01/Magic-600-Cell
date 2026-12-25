@@ -356,7 +356,8 @@ class Connection(Faulty):
         self.headers.append(headers)
         self.bodies.append(asked)
         fault = self.at("messages")
-        self.status, self.data = (fault, b"{}") if type(fault) is int else (200, fault or json.dumps(self.reply(asked)).encode())
+        self.status, self.data = fault if type(fault) is tuple else (fault, b"{}") if type(fault) is int else (
+            200, fault or json.dumps(self.reply(asked)).encode())
         self.length = len(self.data)
 
     def reply(self, asked):

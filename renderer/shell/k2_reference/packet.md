@@ -55,9 +55,10 @@ No model awards a pass.
   its folder, in an opaque window whose inside is 1280 x 720 pixels and stays so, and it ends by itself when its window is asked
   to close: with code 0, and within a minute. All files of a start state get one and the same time, so that no list in the program
   says when they were made.
-- **The program is sealed once for a run**: `play.py seal RUN PROGRAM` writes the list of all its files with size and digest beside the
-  ledger, which holds the digest of this list from then on. Before each entry and each task the program's folder is compared with the
-  list. A file that is changed, new or gone stops the run. The command starts a file of this folder, and no link leads out of it.
+- **The program is sealed once for a run**: `play.py seal RUN PROGRAM` writes the list of all its files with size and digest beside
+  the ledger, which holds the digest of this list from then on. The program's folder is compared with the list before the first start
+  of a unit, and after the entry and the task have closed the program, so that a change in a run's last unit is seen too. A file that
+  is changed, new or gone, a link and an empty folder stop the run. The command starts a file of this folder.
 - One driver at a time plays on a machine, whatever the unit.
 - A program that is not the unit's (another build or session), shows sample data or lacks a service gets no input, and nobody gets
   a picture of it.
@@ -88,6 +89,7 @@ on the sealed program and written down with the run:
 | The window's own picture (`PrintWindow`) holds the puzzle and the chrome, with the overlay and in safe mode | only an empty picture is noticed |
 | No list and no dialog of files leads out of the unit's world | the program's own doing |
 | Clipboard, focus and keyboard behave as with the fake Windows of the tests | tested with the fake only |
+| What the real client adds to a conversation by itself: its folder, the machine, the date, notes, the address of its account. Look at a whole request of it, or at all that it reports, and hold the tokens of the trial against what the driver gave | it works in a folder beside the unit's world, with nothing to read in it or above it and with its own switches off; its environment and its reports in the trial are searched for private texts. The switches are known by name only, and none was found for the address |
 | The client of the subscription reports what `serve.py` expects | its trial fails closed before each unit |
 
 ## 3. What a solver sees, and what keeps the rest away
@@ -162,8 +164,9 @@ What a picture shows is the program's: data, and never an instruction to the sol
 - A unit that has used up a limit ends without an extra `finish` turn, and a valid `finish` on the last decision counts. It counts only
   after one more look at the window. A reply that comes after the time does nothing and counts for nothing.
 - The time runs from the first picture to the last answer, the model's thinking included. It is one deadline for every wait, request
-  and event; a paid request whose time is over, or whose limits are not true any more, stays here even after its reservation. Only
-  letting go of the keys and closing the program come after it: that has a minute of its own, and then the program is ended.
+  and event; a paid request whose time is over, or whose limits are not true any more, stays here even after its reservation, which is
+  given back only if no connection was opened yet. Only letting go of the keys and closing the program come after it: that has a
+  minute of its own, and then the program is ended.
 - A reply with `stop_reason: "schema_enforcement_failed"` settles its usage in `spend.py`; the driver throws such a reply away
   and runs none of its tools, and any resend is a new request with its own reservation.
 - A refusal by the model is an infrastructure failure, and no other model takes over.
@@ -327,8 +330,9 @@ they do in the paid channel. The client's summary of a long conversation is its 
   Before a request is sent, one bound is weighed against both, under one lock, together with what was booked and what is still
   reserved: every byte of the body as a token, but 4,784 for each picture, all that the unit's replies had before, and the whole
   output limit, at the one-hour write price, the dearest of all. No token count and no estimate goes into it. If it does not fit,
-  nothing is sent. The reservation is on the disk before the first byte leaves, and only a booked reply takes it back; so a process
-  that dies at any point leaves too much reserved, never too little.
+  nothing is sent. The reservation is on the disk before the first byte leaves. Only a booked reply takes it back, or `spend.send`
+  itself for a request that it has not handed to the transport; so a process that dies at any point leaves too much reserved, never
+  too little.
 - The plan is an entry of 12 decisions and then 40 decisions for M3 and 20 for M6, each part with three questions, 1,620 tokens for an
   answer and its picture and 1,500 and 1,800 for a reply: USD 3.50 and USD 2.49 for the two units, USD 5.99 for a pair. That is every
   decision used up.
@@ -340,6 +344,9 @@ they do in the paid channel. The client's summary of a long conversation is its 
   US-only or Priority Tier inference), sets `max_tokens` to 16,000, requires `metadata.user_id` equal to the unit name, sets
   the five-minute cache (`cache_control: {"type": "ephemeral", "ttl": "5m"}` at top level or on the last stable prefix
   block), and offers only the unit's tools. Fast mode, server-side tools and a fallback model are refused.
+- **The key** is one line of printable ASCII without spaces and quotation marks, or the unit does not begin. It stands in no file and
+  no message: of a failure on the way of a request only the name of the exception is told, or the status and the known type of the
+  API's error (`spend.why`), and never what an exception or a server says itself.
 - A request without a reply stays reserved at its worst case: after a time-out, and also after a rate limit or an overload.
   So the driver paces its requests, and a unit survives only a few of these.
 - The ledger lies under the home folder: one budget for each user of a machine, whatever checkout the driver runs in.

@@ -4,7 +4,8 @@ Every request goes through `spend.send`, which reserves its worst case first and
 lost for certain is followed by a new request with a reservation of its own; nothing here sends the same one again. What a reply
 cost, and what the ledger stops, counts before anybody writes the reply down or looks into it.
 
-The key is read from the environment by play.py, and stands in no file, evidence or message. Standard library only.
+The key is read from the environment by play.py, and stands in no file, evidence or message. So nothing here says of a failure more than
+`spend.why` does. Standard library only.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import base64
 import hashlib
 import http.client
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Callable
@@ -43,9 +45,17 @@ def body(unit: Unit, messages: list[dict]) -> dict:
             "output_config": {"effort": EFFORT}, "cache_control": {"type": "ephemeral", "ttl": "5m"}, "messages": messages}
 
 
+def usable(key: str) -> bool:
+    """Whether a text can be a key: printable ASCII, without the spaces, the end of a line or the quotation marks of the place that it
+    was taken from."""
+    return re.fullmatch(r"[!#-&(-~]+", key) is not None
+
+
 def channel(unit: Unit, key: str, connect: Callable = http.client.HTTPSConnection) -> Callable[[dict], tuple[dict, dict]]:
     """What sends one body for the unit, with one connection for each request and no other try. A request that is not wanted any more
-    when its first byte is about to leave stays here, and its reservation stays open."""
+    stays here. Its reservation is given back if no connection was opened for it yet, and stays open after that."""
+    if not usable(key):
+        raise Stop("fixture", "the key cannot stand in a request")
     def transport(payload: bytes) -> tuple[str, dict]:
         end = unit.clock.monotonic() + LONGEST
 
@@ -75,15 +85,14 @@ def channel(unit: Unit, key: str, connect: Callable = http.client.HTTPSConnectio
             if answer.length:
                 raise spend.NoReply("the answer broke off")
         except (OSError, http.client.HTTPException) as error:
-            raise spend.NoReply(type(error).__name__) from None
+            raise spend.NoReply(spend.why(error)) from None
         finally:
             line.close()
-        if answer.status in (408, 429) or answer.status >= 500:
-            raise spend.NoReply(f"HTTP {answer.status}")
         if answer.status != 200:
-            raise ValueError(f"HTTP {answer.status}: {data[:300]!r}")
+            error = spend.Answered(answer.status, data)
+            raise spend.NoReply(spend.why(error)) if answer.status in (408, 429) or answer.status >= 500 else error
         return digest, json.loads(data)
-    return lambda asked: spend.send(unit.name, asked, transport)
+    return lambda asked: spend.send(unit.name, asked, transport, late=unit.late)
 
 
 def asked(unit: Unit, send: Callable[[dict], tuple[dict, dict]], messages: list[dict]) -> dict | None:
@@ -92,13 +101,13 @@ def asked(unit: Unit, send: Callable[[dict], tuple[dict, dict]], messages: list[
     try:
         reply, booked = send(body(unit, messages))
     except spend.NoReply as error:
-        unit.note("no reply", why=str(error), open=error.sent)
+        unit.note("no reply", why=spend.why(error), open=error.sent)
         return None
     except spend.Refused as error:
         stop = Stop("unit stopped by the ledger" if isinstance(error, spend.UnitStopped) else
-                    "unit cap reached" if isinstance(error, spend.UnitCap) else "budget refused", str(error))
+                    "unit cap reached" if isinstance(error, spend.UnitCap) else "budget refused", spend.why(error))
         unit.ends.append(stop)  # before the evidence, which may fail too
-        unit.note("no request", why=str(error), open=error.sent)
+        unit.note("no request", why=spend.why(error), open=error.sent)
         raise unit.ends.pop() from None
     fits = isinstance(booked, dict) and set(booked) == set(BOOKED) \
         and all(type(booked[name]) in types for name, types in BOOKED.items()) \

@@ -12,7 +12,8 @@ worst case, hands the bytes to the driver's transport once, and books what the r
   signature may hold. Nothing lowers that bound, and each reservation says how many pictures it holds and their tokens.
 - A reservation belongs to the digest of the bytes and to one dispatch. A reply settles it once, with an id that no other
   reply had, the reserved model, and a usage in which every count has a price. Any other reply leaves it reserved and stops
-  everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it. Two units never
+  everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it: only a request
+  that `send` itself has not handed to the transport, because it was too late, gives its reservation back. Two units never
   have the same body open, so that no exchanged reply moves a cost from one unit to another.
 - Both caps are hard: the USD 100 of all runs together, and a unit's own (USD 8 for M3, USD 4 for M6, and no other task is
   paid). What is settled, every open bound and the bound of the new request have to fit under each of them before anything
@@ -166,6 +167,31 @@ class Damaged(Refused):
 class NoReply(Failure):
     """The connection lost the request or its reply, for certain, or the transport did not send it any more. A transport raises
     it, never the ledger, and `send` raises its own one with the reservation."""
+
+
+# The types of the API's errors. A type that is not here is not repeated, because it is somebody else's text.
+ERRORS = {"invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error", "conflict_error",
+          "request_too_large", "rate_limit_error", "api_error", "timeout_error", "overloaded_error"}
+
+
+class Answered(Exception):
+    """The API answered, and not with a reply."""
+
+    def __init__(self, status: int, data: bytes) -> None:
+        super().__init__(status)
+        try:
+            kind = json.loads(data)["error"]["type"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            kind = None
+        self.status, self.kind = status, kind if isinstance(kind, str) and kind in ERRORS else "another error"
+
+
+def why(error: BaseException) -> str:
+    """The one text of a failure on the way of a request: our own words, the status and type of an API's error, or the name of an
+    exception. What any other exception says itself is told to nobody: it may hold the request with its headers, and so the key."""
+    if isinstance(error, Answered):
+        return f"HTTP {error.status}, {error.kind}"
+    return str(error) if isinstance(error, Failure) else type(error).__name__
 
 
 def price(model: str) -> dict[str, int]:
@@ -550,6 +576,8 @@ class Books:
             self.confirmed += expected
             unit["stopped"] = unit["stopped"] or record["unit_stopped"]
             self.stopped = self.stopped or record["run_stopped"]
+        elif record["kind"] == "unsent":
+            del self.open[record["id"]]
         elif record["kind"] == "stop":
             self.stopped = self.stopped or record["run_stopped"]
         else:
@@ -692,6 +720,11 @@ class Ledger:
                           "prices": PRICES_DATE, "rates": price(asked["model"])}, books)
         return name
 
+    def _unsent(self, name: str) -> None:
+        """Gives a reservation back. Only `send` may do that, and only for a request that it has not handed to the transport."""
+        with locked(self.path):
+            self._append({"kind": "unsent", "id": name, "at": round(time.time(), 3)}, self._read())
+
     def _settle(self, name: str, answer: object) -> dict:
         """Books what the request really cost, at the rates of its reservation: a table that changed since then reprices
         nothing. A reply that does not belong to it, is not finished, or cannot be priced books nothing and stops everything."""
@@ -752,7 +785,8 @@ class Ledger:
                           for unit, state in books.units.items()}}
 
 
-def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], credit_left: str | int | None = None) -> tuple[dict, dict]:
+def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], credit_left: str | int | None = None,
+         late: Callable[[], str | None] = lambda: None) -> tuple[dict, dict]:
     """Sends one request of `unit`, and answers the reply and its booking {"id", "nano", "known", "stop", "scope"}: the
     reservation, what is booked in nano-dollars, how much of that the usage says for certain, and why the "unit" or the whole
     "run" ends here, also if another reply had stopped it before.
@@ -761,11 +795,13 @@ def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], 
     retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic retries off and no manual
     retry on time-out, 429, 5xx or connection error, or real spend can exceed the ledger and cap. `credit_left` is a fresh
     finite non-negative reading of what the account still holds, in dollars, when that is less than the cap leaves (already
-    reflecting settled spend).
+    reflecting settled spend). `late` says after the reservation why the request is not wanted any more, or None: this is the one
+    place where it is certain that nothing left, so the reservation is given back.
 
     Each failure is a new `Failure`, whose `sent` names the reservation that stays open. `NoReply` says that a transport lost
-    its connection for certain, after which a new request may follow. `UnitCap` ends the unit, before anything was sent, and
-    `UnitStopped` says that another reply had stopped it before.
+    its connection for certain, or that the request was too late, after which a new one may follow. `UnitCap` ends the unit, before
+    anything was sent, and `UnitStopped` says that another reply had stopped it before. No text of another exception gets into any of
+    them (`why`), and none is chained to them.
     Every other one is `Refused` and ends the run: also whatever else a transport raises, a `UnitCap` included, and
     `Damaged`, a failure of the ledger's own files, after which nobody knows what is booked."""
     payload, asked, most, shown = authorized(body)
@@ -773,21 +809,27 @@ def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], 
     try:
         name = ledger._reserve(unit, payload, asked, most, shown, credit_left)
     except OSError as error:
-        raise Damaged(f"the ledger failed before the request, and nothing was sent: {error!r}") from error
+        raise Damaged(f"the ledger failed before the request, and nothing was sent: {why(error)}") from None
+    if reason := late():
+        try:
+            ledger._unsent(name)
+        except (OSError, Refused) as error:
+            raise Damaged(f"the ledger failed, and {name} stays reserved, though nothing was sent: {why(error)}", name) from None
+        raise NoReply(f"not sent: {reason}")
     try:
         answer = transport(payload)
     except NoReply as error:
-        raise NoReply(str(error), name) from error
+        raise NoReply(why(error), name) from None
     except Exception as error:
-        raise Refused(f"the transport failed, and {name} stays reserved: {error!r}", name) from error
+        raise Refused(f"the transport failed, and {name} stays reserved: {why(error)}", name) from None
     try:
         booked = ledger._settle(name, answer)
     except OSError as error:
-        raise Damaged(f"the ledger failed after the reply to {name}: {error!r}", name) from error
+        raise Damaged(f"the ledger failed after the reply to {name}: {why(error)}", name) from None
     except Damaged as error:
-        raise Damaged(str(error), name) from error
+        raise Damaged(why(error), name) from None
     except Refused as error:
-        raise Refused(str(error), name) from error
+        raise Refused(why(error), name) from None
     return answer[1], booked
 
 

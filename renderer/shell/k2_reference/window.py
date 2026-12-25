@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -274,6 +275,50 @@ class Window:
 
 # ---- Windows -----------------------------------------------------------------------------------------------------------
 
+class Job:
+    """One program that ends with all that it started when the driver ends, in whatever way that happens: the system ends a job when its
+    last handle closes, and only the driver has one. Nothing is ever in it but what was started here."""
+
+    def __init__(self) -> None:
+        self.process = self.handle = None
+
+    def start(self, command: list[str], **given) -> subprocess.Popen:
+        """Starts it as a group of its own, so that a person's Ctrl+C reaches the driver alone."""
+        if sys.platform != "win32":
+            self.process = subprocess.Popen(command, start_new_session=True, **given)
+            return self.process
+        handle, number, out = ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p
+        self.system, native = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
+        for library, name, result, *arguments in (
+                (self.system, "CreateJobObjectW", handle, out, ctypes.c_wchar_p), (self.system, "CloseHandle", number, handle),
+                (self.system, "SetInformationJobObject", number, handle, number, out, number),
+                (self.system, "AssignProcessToJobObject", number, handle, handle),
+                (self.system, "TerminateJobObject", number, handle, number), (native, "NtResumeProcess", number, handle)):
+            getattr(library, name).restype, getattr(library, name).argtypes = result, arguments
+        self.handle = self.system.CreateJobObjectW(None, None)
+        limits = bytearray(144)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        struct.pack_into("<I", limits, 16, 0x2000)  # kill on close
+        try:
+            self.process = subprocess.Popen(command, creationflags=0x204, **given)  # suspended until it is in the job
+            process = int(self.process._handle)
+            if not self.handle or not self.system.SetInformationJobObject(self.handle, 9, bytes(limits), len(limits)) \
+                    or not self.system.AssignProcessToJobObject(self.handle, process) or native.NtResumeProcess(process):
+                self.process.kill()
+                raise OSError(ctypes.get_last_error(), "the program cannot be put into a job")
+        except OSError:
+            self.end()
+            raise
+        return self.process
+
+    def end(self) -> None:
+        if self.handle:
+            self.system.TerminateJobObject(self.handle, 1)
+            self.system.CloseHandle(self.handle)
+            self.handle = None
+        elif sys.platform != "win32" and self.process and self.process.poll() is None:
+            os.killpg(self.process.pid, 9)
+
+
 class Api:
     """The calls of Windows, each with its types, and nothing that decides."""
 
@@ -298,41 +343,24 @@ class Api:
                 "CreateCompatibleDC": (handle, handle), "CreateDIBSection": (handle, handle, out, number, out, handle, number),
                 "SelectObject": (handle, handle, handle), "DeleteObject": (number, handle), "DeleteDC": (number, handle),
                 "GdiFlush": (number,)},
-            "kernel32": {
-                "CreateJobObjectW": (handle, out, text), "SetInformationJobObject": (number, handle, number, out, number),
-                "AssignProcessToJobObject": (number, handle, handle), "TerminateJobObject": (number, handle, number),
-                "CloseHandle": (number, handle)},
-            "dwmapi": {"DwmGetWindowAttribute": (number, handle, number, out, number)},
-            "ntdll": {"NtResumeProcess": (number, handle)}}
+            "dwmapi": {"DwmGetWindowAttribute": (number, handle, number, out, number)}}
         for library, functions in types.items():
             dll = ctypes.WinDLL(library, use_last_error=True)
             for name, (result, *arguments) in functions.items():
                 function = getattr(dll, name)
                 function.restype, function.argtypes = result, arguments
                 setattr(self, name, function)
-        self.job = None
+        self.job = Job()
         self.SetThreadDpiAwarenessContext(-4)  # pixels are pixels, on every screen
 
     def start(self, command: list[str], environment: dict, folder: Path) -> subprocess.Popen:
-        """Starts the program inside a new job, which ends all of it when its last handle closes: ours. It is a group of its own
-        too, so that a person's Ctrl+C reaches the driver alone."""
-        self.job = self.CreateJobObjectW(None, None)
-        limits = bytearray(144)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-        struct.pack_into("<I", limits, 16, 0x2000)  # kill on close
-        process = subprocess.Popen(command, env=environment, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, creationflags=0x204)  # suspended until it is in the job
-        if not self.job or not self.SetInformationJobObject(self.job, 9, bytes(limits), len(limits)) \
-                or not self.AssignProcessToJobObject(self.job, int(process._handle)) \
-                or self.NtResumeProcess(int(process._handle)):
-            process.kill()
-            raise OSError(ctypes.get_last_error(), "the program cannot be put into a job")
-        return process
+        """Starts the program inside a new job."""
+        self.job = Job()
+        return self.job.start(command, env=environment, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
 
     def end_job(self) -> None:
-        if self.job:
-            self.TerminateJobObject(self.job, 1)
-            self.CloseHandle(self.job)
-            self.job = None
+        self.job.end()
 
     def windows(self, pid: int) -> list[int]:
         """The visible top windows of a process."""

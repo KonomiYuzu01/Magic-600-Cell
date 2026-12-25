@@ -34,6 +34,7 @@ import re
 import struct
 import sys
 import time
+import traceback
 import unicodedata
 from pathlib import Path
 from typing import Callable
@@ -43,6 +44,7 @@ sys.path.insert(0, str(HERE))
 
 import check  # noqa: E402
 import record  # noqa: E402
+import spend  # noqa: E402
 
 SIZE, ROWED = (1280, 720), (1280, 900)
 WITHIN = {"x": SIZE[0], "to_x": SIZE[0], "y": SIZE[1], "to_y": SIZE[1]}
@@ -101,6 +103,17 @@ class Exited(Exception):
     def __init__(self, code: int) -> None:
         super().__init__(code)
         self.code = code
+
+
+def fault(error: BaseException) -> str:
+    """What is written down of a failure: our own words, or the name of the exception and the last places that it came through. What
+    another exception says itself may hold anything, so that is told to nobody (`spend.why`)."""
+    if isinstance(error, Stop):
+        return f"{error.reason}: {error.note}"
+    if isinstance(error, (record.Damaged, spend.Failure)):
+        return str(error)
+    places = [f"{Path(frame.f_code.co_filename).name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__)]
+    return " < ".join([spend.why(error), *places[:-4:-1]])
 
 
 # ---- what the solver asks for ------------------------------------------------------------------------------------------
@@ -253,6 +266,7 @@ class Unit:
         self.earlier, self.began, self.until = rows[-1]["active"] if rows else 0.0, None, 0.0
         self.sent, self.opened, self.told, self.frame, self.size = False, False, "", None, 0
         self.ends, self.unknown, self.dead = [], None, None
+        self.same = lambda: None  # raises if the program's files are not those that it was sealed with
         if rows:
             self.again(rows)
 
@@ -288,7 +302,7 @@ class Unit:
         try:
             return step(*given, **fields)
         except Exception as error:
-            raise Stop("damaged evidence", repr(error)) from None
+            raise Stop("damaged evidence", fault(error)) from None
 
     def note(self, kind: str, **fields: object) -> str:
         return self.kept(self.evidence.put, kind, active=round(self.seconds(), 3), **fields)
@@ -552,7 +566,7 @@ class Unit:
         except KeyboardInterrupt:
             end = Stop("interrupted")
         except Exception as error:
-            end = Stop("driver error", repr(error))
+            end = Stop("driver error", fault(error))
         return self.end(end, ask)
 
     def close(self) -> None:
@@ -578,18 +592,19 @@ class Unit:
 
     def end(self, stop: Stop, ask: Callable[[list], str] | None = None) -> dict:
         """The end is written down first. Then happens what has to, however the unit ended: no key is down, the program has ended,
-        and what it left is sealed. A step that fails does not keep the next one from its turn. After the questions the result says
-        what the unit's end is with all that came to it."""
+        what it left is sealed, and its own files are those of the run. A step that fails does not keep the next one from its turn.
+        After the questions the result says what the unit's end is with all that came to it."""
         self.earlier, self.began = self.seconds(), None
         self.ends.append(stop)
         for step, reason in ((lambda: self.note("end", **self.became()), "damaged evidence"), (self.let_go, "keys still down"),
-                             (self.close, "program still runs"), (self.seal, "damaged evidence"), (lambda: self.ask(ask), "driver error")):
+                             (self.close, "program still runs"), (self.seal, "damaged evidence"), (self.same, "wrong identity"),
+                             (lambda: self.ask(ask), "driver error")):
             try:
                 step()
             except Stop as error:
                 self.ends.append(error)
             except (Exception, KeyboardInterrupt) as error:
-                self.ends.append(Stop(reason, repr(error)))
+                self.ends.append(Stop(reason, fault(error)))
         try:
             return self.became() | {"head": self.note("result", **self.became())}
         except Stop as late:  # nobody can trust the evidence, whatever else happened
@@ -611,7 +626,7 @@ class Unit:
             try:
                 answer = ask([self.kept(self.evidence.picture, frame), text] if frame else [text])
             except (Exception, KeyboardInterrupt) as error:
-                self.note("no answer", moment=moment, why=repr(error))
+                self.note("no answer", moment=moment, why=fault(error))
                 if isinstance(error, Stop) and error.stops_run:
                     raise
                 return
