@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-25] decision | How the program feels in the hands, at every level
+Recorded in [owner-decisions-2026-12-25-solver-run-first-feel](decisions/owner-decisions-2026-12-25-solver-run-first-feel.md): every level of the solver runs judges the feel for a real person who has just entered the program. The working form is `docs/progress/1.0/k2-first-feel.md`.
+
 ## [2026-12-24] update | The expert unit is played by the agent throughout
 The draft in `docs/progress/1.0/k2-expert-units.md` no longer lets the driver repeat shown inputs on the other orbits: every start and every commit is the solver's own, as the [solving-aid boundary](decisions/owner-decisions-2026-12-06-solving-aid-boundary.md) asks. The owner's thresholds are unchanged.
 
