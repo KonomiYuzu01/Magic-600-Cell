@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] update | The expert unit is played by the agent throughout
+The draft in `docs/progress/1.0/k2-expert-units.md` no longer lets the driver repeat shown inputs on the other orbits: every start and every commit is the solver's own, as the [solving-aid boundary](decisions/owner-decisions-2026-12-06-solving-aid-boundary.md) asks. The owner's thresholds are unchanged.
+
 ## [2026-12-24] decision | No deadline for now, no cut corners
 The owner set the release target aside while development goes on and ruled out cut corners: [owner-decisions-2026-12-24-no-deadline](decisions/owner-decisions-2026-12-24-no-deadline.md). `AGENTS.md`, the briefing and the wiring plan follow.
 
