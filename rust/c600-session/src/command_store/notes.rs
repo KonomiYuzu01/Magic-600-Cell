@@ -4,11 +4,12 @@
 //! bound to it by the order and the SHA-256 of the frame's payload. The file decides nothing. A line counts only when
 //! its order and its digest fit the journal, so a cut, foreign, doubled or missing line, or a file that does not read,
 //! is an action whose time and origin are not known, and no damage. A line is not synced: a power cut can take the last
-//! ones, and the next line then starts after a line end of its own.
+//! ones, and the next line then starts after a line end of its own. An opening reads at most [`NOTE_BYTES`] for each
+//! action of the journal and one more, and what stands behind is not recorded.
 
 use std::collections::BTreeMap;
 
-use c600_command::Note;
+use c600_command::{Note, NOTE_BYTES};
 
 use super::{Inner, JournalStore};
 
@@ -67,9 +68,11 @@ impl Inner {
         let bytes = match &self.notes {
             End::Held(lines) => lines.clone(),
             _ => {
-                let Ok(bytes) = self.journal.read(NOTES) else { return BTreeMap::new() };
+                let limit = NOTE_BYTES * (self.held.transactions.len() + 1);
+                let Ok(bytes) = self.journal.read_start(NOTES, limit) else { return BTreeMap::new() };
                 let bytes = bytes.unwrap_or_default();
-                self.notes = if bytes.last().is_none_or(|&end| end == b'\n') { End::Whole } else { End::Open };
+                let ended = bytes.len() < limit && bytes.last().is_none_or(|&end| end == b'\n');
+                self.notes = if ended { End::Whole } else { End::Open };
                 bytes
             }
         };

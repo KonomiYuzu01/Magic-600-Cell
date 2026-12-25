@@ -4,12 +4,14 @@
 
 mod common;
 
+use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use c600_command::{CommandLayer, Secret, Shell, Status, Store, Table};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
+use c600_session::command_store::SessionDisk;
 use c600_session::disk::{Disk, Fault, FsDisk, MemDisk};
 use c600_session::{journal, JournalStore, NOTES};
 
@@ -186,6 +188,72 @@ fn a_line_that_does_not_fit_the_journal_is_an_entry_without_a_note() {
     assert_eq!(session.noted(), (vec![], 0));
 }
 
+/// The file is read up to 4 KiB for each action of the journal and one more, so a file that something else let grow
+/// costs an opening no more than that. What stands behind is not recorded.
+#[test]
+fn what_stands_behind_the_bound_of_the_file_is_not_recorded() {
+    let session = Session::new(3);
+    let disk = session.disk.clone();
+    drop(session);
+    let good = lines(&disk);
+    let [a, b, c] = good.as_slice() else { panic!("three lines") };
+    let bound = 4 * 4_096;
+    let filled = |to: usize| [a.as_str(), b, &"x".repeat(to - 1 - a.len() - b.len()), "\n"].concat();
+    for (name, bytes, noted) in [
+        ("a line up to the bound", filled(bound - c.len()) + c, vec![1, 2, 3]),
+        ("a line over the bound", filled(bound - c.len() + 2) + c, vec![1, 2]),
+        ("a line behind the bound", filled(bound) + c, vec![1, 2]),
+        ("a cut line behind the bound", filled(bound) + &c[..40], vec![1, 2]),
+    ] {
+        disk.overwrite(NOTES, bytes.as_bytes());
+        let mut store = JournalStore::open(Box::new(disk.clone())).unwrap();
+        let read = store.notes();
+        assert_eq!(read.keys().copied().collect::<Vec<_>>(), noted, "{name}");
+        // The next line does not join what stands at the end of the file, read or not.
+        assert!(store.note(&read[&1]), "{name}");
+        drop(store);
+        assert_eq!(file(&disk).unwrap().lines().last(), Some(a.trim_end()), "{name}");
+    }
+}
+
+/// A disk whose notes are too large to be read whole.
+struct Grown(MemDisk);
+
+impl Disk for Grown {
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        assert_ne!(name, NOTES, "the whole file is read");
+        self.0.read(name)
+    }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.0.read_start(name, limit)
+    }
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.append(name, bytes)
+    }
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.create(name, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.0.truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.0.sync(name)
+    }
+    fn lock(&mut self) -> io::Result<()> {
+        self.0.lock()
+    }
+}
+
+/// The bound holds down to the disk of the session, through the layers that the host opens a session with.
+#[test]
+fn no_opening_reads_the_whole_file() {
+    let session = Session::new(2);
+    let disk = session.disk.clone();
+    drop(session);
+    let opening = SessionDisk::lock_disk(Box::new(Grown(disk))).unwrap().prepare();
+    assert_eq!(JournalStore::open(Box::new(opening)).unwrap().notes().len(), 2);
+}
+
 /// A power cut takes the notes that the system had not written yet, and may cut the last one. The journal keeps every
 /// action, and the next note starts a line of its own.
 #[test]
@@ -302,6 +370,11 @@ fn the_notes_stand_in_the_session_folder() {
     drop(layer);
     let text = std::fs::read_to_string(folder.join("notes")).unwrap();
     assert_eq!((text.lines().count(), text.ends_with('\n')), (2, true));
+    for disk in [&mut FsDisk::new(&folder).unwrap() as &mut dyn Disk, &mut SessionDisk::read_only(&folder).unwrap()] {
+        assert_eq!(disk.read_start(NOTES, 9).unwrap().as_deref(), Some(&text.as_bytes()[..9]));
+        assert_eq!(disk.read_start(NOTES, 1 << 20).unwrap().as_deref(), Some(text.as_bytes()));
+        assert_eq!(disk.read_start("none", 9).unwrap(), None);
+    }
     let mut store = JournalStore::open(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
     assert_eq!(store.notes().len(), 2);
     drop(store);

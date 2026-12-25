@@ -695,6 +695,9 @@ impl Disk for ReadOnlyFsDisk {
             Err(e) => Err(e),
         }
     }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        crate::disk::file_start(&name.split('/').fold(self.root.clone(), |path, part| path.join(part)), limit)
+    }
     fn append(&mut self, _name: &str, _bytes: &[u8]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only session disk"))
     }
@@ -813,6 +816,9 @@ impl Disk for SessionDisk {
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.disk().read(name)
     }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.disk().read_start(name, limit)
+    }
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self.disk().append(name, bytes)?;
         let (n, rollback) = JOURNAL_FAULT.get();
@@ -910,6 +916,9 @@ impl Disk for PendingOpen {
     }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.disk.read(name)
+    }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.disk.read_start(name, limit)
     }
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         if let Some(buffer) = self.pending().as_mut() {

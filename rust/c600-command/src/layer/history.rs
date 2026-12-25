@@ -34,6 +34,7 @@ pub(super) struct Ledger {
     /// How many actions of this opening have no note because it could not be written.
     pub(super) unnoted: u64,
     pub(super) clock: Option<fn() -> std::time::SystemTime>,
+    pub(super) proposed: notes::Proposed,
     pub(super) states: earlier::States,
 }
 
@@ -402,11 +403,13 @@ impl<S: Store> CommandLayer<S> {
     /// (only it knows whether a previous solve exists). For partial undo, move defaults
     /// to one letter back. Copy returns the recorded recipe directly. Preview
     /// returns only a draft, never a token or permission to execute it.
+    /// A word handed out from an entry that is not known to be the solver's
+    /// own is remembered, so that its next commit is not noted as typed.
     ///
     /// The shell sends only row and args. If confirm is true, it must first
     /// ask the solver, then add confirm:true to args before minting a token.
     /// The row rechecks every hint (UNDO_SUPERSEDED), revision and protection.
-    pub fn history_action(&self, request: &Value) -> Result<Value, Error> {
+    pub fn history_action(&mut self, request: &Value) -> Result<Value, Error> {
         let history = list(request)?;
         let order = natural(request, "entry").ok_or_else(form)?;
         let action = request.get("action").and_then(Value::as_str).ok_or_else(form)?;
@@ -434,7 +437,14 @@ impl<S: Store> CommandLayer<S> {
             _ if history == History::Layout => return Err(form()),
             "rollback" => self.roll_action(order),
             "partial" => self.partial_action(order, keep),
-            "copy" | "preview" => self.word_action(order, action == "preview", true),
+            "copy" | "preview" => {
+                let word = self.word_action(order, action == "preview", true);
+                if !matches!(self.origin_at(order), Some(notes::Origin::Turn | notes::Origin::Typed)) {
+                    // A copy is the draft itself; a preview has it in its arguments.
+                    self.propose(word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word));
+                }
+                word
+            }
             "save" => unavailable(NO_SAVE),
             "branch" => unavailable(NO_BRANCH),
             _ => return Err(form()),

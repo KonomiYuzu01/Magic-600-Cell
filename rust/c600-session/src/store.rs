@@ -107,6 +107,11 @@ impl Store {
         self.disk.read(name)
     }
 
+    pub(crate) fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.reads += 1;
+        self.disk.read_start(name, limit)
+    }
+
     /// Appends one record as a frame and syncs it.
     pub(crate) fn append(&mut self, payload: &[u8]) -> Result<(), Fate> {
         let bytes = journal::frame(payload);

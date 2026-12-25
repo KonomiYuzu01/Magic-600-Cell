@@ -12,18 +12,26 @@
 #[cfg(feature = "mem-disk")]
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "mem-disk")]
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::store::JOURNAL;
 
-/// The operations a store needs. Every call but [`Disk::read`] and [`Disk::lock`] is a write and counts toward the
-/// write index of a `MemDisk`.
+/// The operations a store needs. Every call but [`Disk::read`], [`Disk::read_start`] and [`Disk::lock`] is a write and
+/// counts toward the write index of a `MemDisk`.
 pub trait Disk: Send {
     /// The whole file, or `None` if it does not exist.
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    /// The first `limit` bytes of the file, or all of a shorter one, or `None` if it does not exist. This default reads
+    /// the whole file. A disk over real files reads no more than the limit, and a disk over another disk passes the
+    /// call on.
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = self.read(name)?;
+        bytes.iter_mut().for_each(|bytes| bytes.truncate(limit));
+        Ok(bytes)
+    }
     /// Appends bytes at the end of the file, creating it if needed.
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
     /// Writes the file whole, replacing any earlier contents.
@@ -36,6 +44,18 @@ pub trait Disk: Send {
     /// (KN4.1). A lock that another opener holds is refused with `io::ErrorKind::WouldBlock`. Every disk implements
     /// it; there is no default that takes no lock (finding E2).
     fn lock(&mut self) -> io::Result<()>;
+}
+
+/// [`Disk::read_start`] of the file at `path`.
+pub(crate) fn file_start(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// The name of a directory's lock file, which [`FsDisk`] creates empty and never removes.
@@ -125,6 +145,10 @@ impl Disk for FsDisk {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        file_start(&self.path(name), limit)
     }
 
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {

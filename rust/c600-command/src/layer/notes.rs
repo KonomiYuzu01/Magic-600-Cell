@@ -15,13 +15,16 @@ const VERSION: i64 = 1;
 /// The longest line of a note, its end not counted. A longer one is no note.
 pub const NOTE_BYTES: usize = 4_096;
 const DAY: u64 = 86_400;
+/// How many proposed words are remembered ([`Proposed`]).
+const PROPOSED: usize = 4_096;
 
 /// Where the word or the change of an action came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// One press of a twist row.
     Turn,
-    /// The letters that the solver entered: an inline word, or the three phases of the operation draft.
+    /// The letters that the solver entered: an inline word, or the three phases of the operation draft. A word that the
+    /// layer proposed is not one of them ([`Proposed`]).
     Typed,
     /// One saved macro, whole, at the version its record had.
     Macro {
@@ -128,7 +131,9 @@ pub struct Note {
 
 impl Note {
     /// The note as a store keeps it: one line of canonical JSON, `{"digest", "order", "origin", "utc", "v"}`, bound to
-    /// its action by `digest`, the SHA-256 of the action's journal record. `None` for a line over [`NOTE_BYTES`].
+    /// its action by `digest`, the SHA-256 of the action's journal record. `None` for a line over [`NOTE_BYTES`]. The
+    /// one free text in it is the name of a macro's record. A later kind that names a document, as [`Origin::Script`]
+    /// does, puts the document's name in and never a path.
     pub fn line(&self, digest: &str) -> Option<String> {
         let line = self.to_json(digest).canonical();
         (line.len() <= NOTE_BYTES).then(|| line + "\n")
@@ -165,6 +170,22 @@ impl Note {
     }
 }
 
+/// The words that this opening of the session handed out and that the solver is not known to have entered, by their
+/// literal digests ([`Preview::literal`]), the oldest first. A draft does not say where its letters come from, so a word
+/// equal to one of these is not known to be typed.
+#[derive(Default)]
+pub(super) struct Proposed(VecDeque<String>);
+
+impl Proposed {
+    fn add(&mut self, word: String) {
+        self.0.retain(|known| *known != word);
+        self.0.push_back(word);
+        if self.0.len() > PROPOSED {
+            self.0.pop_front();
+        }
+    }
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The computer's clock, which a test replaces.
     pub fn set_wall_clock(&mut self, clock: fn() -> SystemTime) {
@@ -198,6 +219,15 @@ impl<S: Store> CommandLayer<S> {
         self.ledger.notes.get(&order)?.origin.clone()
     }
 
+    /// Remembers the word of an inline draft that the layer hands out ([`Proposed`]).
+    pub(super) fn propose(&mut self, draft: &Value) {
+        let recipe = draft.get("recipe").and_then(|recipe| self.kernel.recipe(recipe).ok());
+        if let Some(letters) = recipe.and_then(|recipe| self.kernel.letters(&recipe).ok()) {
+            let letters: Vec<i64> = letters.into_iter().map(i64::from).collect();
+            self.ledger.proposed.add(crate::macros::literal_digest(Alphabet::Full, &letters));
+        }
+    }
+
     /// Where the action comes from, as far as the layer knows it; it never guesses. A step back or forward comes from
     /// where the action that it moves over came from.
     fn origin_of(&self, adoption: &Adoption) -> Option<Origin> {
@@ -218,6 +248,7 @@ impl<S: Store> CommandLayer<S> {
                 let of = self.nodes.get(&entry)?.recipe.as_ref()?.primitive_count();
                 Some(self.origin_at(entry)?.part(kept as u64, of as u64))
             }
+            // After the join with claude/k2-p4p the preview says where its word came from, and the origin is read there.
             JUMBLE_WORD_ROW => self.is_repair(&node?.twists).then_some(Origin::Repair),
             _ => Some(Origin::Workspace),
         }
@@ -230,7 +261,10 @@ impl<S: Store> CommandLayer<S> {
             None => Some(Origin::Typed),
             Some(resolved) => record_origin(resolved, &self.records),
         };
-        origin.filter(|origin| *origin != Origin::Typed || (p.caller == Caller::Shell && p.source.is_none()))
+        origin.filter(|origin| {
+            let entered = p.caller == Caller::Shell && p.source.is_none();
+            *origin != Origin::Typed || (entered && !self.ledger.proposed.0.contains(&p.literal))
+        })
     }
 
     /// Whether `word` is a row of the repair list that the solver asked for at this state: x at the cap of the list, y
@@ -407,6 +441,17 @@ mod tests {
         // A part of a part is a part of the whole word, and the whole word is no part.
         assert_eq!(saved.clone().part(5, 9).part(2, 5), saved.clone().part(2, 9));
         assert_eq!(saved.clone().part(9, 9), saved);
+    }
+
+    #[test]
+    fn only_the_newest_proposed_words_are_remembered() {
+        let mut proposed = Proposed::default();
+        (0..PROPOSED).for_each(|word| proposed.add(word.to_string()));
+        proposed.add("0".into()); // Proposed again, so it is the newest.
+        proposed.add("one more".into());
+        assert_eq!(proposed.0.len(), PROPOSED);
+        let known = |word: &str| proposed.0.iter().any(|known| known == word);
+        assert!(known("0") && !known("1") && known("2") && known("one more"));
     }
 
     #[test]

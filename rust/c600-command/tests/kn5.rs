@@ -746,6 +746,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // LP4-9 (`src/layer/playback.rs`): the host's recorder and module versions, and EV4.20's step action.
         ("set_recorder", false),
         ("set_module_versions", false),
+        // It reads the step's draft and remembers its word as proposed, for the note of its commit (P4).
+        ("step_draft", false),
         ("begin_step", false),
     ];
     let expected: Vec<(String, bool)> = expected.iter().map(|(name, hook)| ((*name).to_owned(), *hook)).collect();

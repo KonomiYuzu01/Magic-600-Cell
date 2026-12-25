@@ -180,7 +180,7 @@ fn with(mut value: Value, key: &str, field: Value) -> Value {
 }
 
 impl Fixture {
-    fn resolve(&self, page: &Value, order: i64, action: &str) -> Value {
+    fn resolve(&mut self, page: &Value, order: i64, action: &str) -> Value {
         self.layer.history_action(&select(page, order, action)).unwrap()
     }
 
@@ -383,7 +383,7 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
     f.layer.serve_row(timer, overlay()).unwrap();
     f.complete(timer, Some("shared"));
     f.complete(timer, None);
-    let check = |f: &Fixture| {
+    let check = |f: &mut Fixture| {
         let moves = page(&f.layer, "moves");
         assert_eq!(get(entry(&moves, 1), "ended_by"), &Value::Int(4));
         let layout = page(&f.layer, "layout");
@@ -397,9 +397,9 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
             }
         }
     };
-    check(&f);
+    check(&mut f);
     f.reopen();
-    check(&f);
+    check(&mut f);
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn agh03_explore_and_recovery_invalidate_pages_and_actions() {
     let mut f = Fixture::new();
     f.commit(&[1]);
     f.commit(&[2]);
-    let check = |f: &Fixture, p: &Value| {
+    let check = |f: &mut Fixture, p: &Value| {
         let next = request("moves", 1, get(p, "next").clone(), get(p, "reading").clone());
         assert_eq!(f.layer.history_page(&next).err().map(|e| e.code), Some(code::REVISION_CHANGED));
         let action = select(p, 2, "undo");
@@ -419,13 +419,13 @@ fn agh03_explore_and_recovery_invalidate_pages_and_actions() {
     let first = request("moves", 1, Value::Null, Value::Null);
     let old = f.layer.history_page(&first).unwrap();
     f.ok(EXPLORE_ROW, object([("on", Value::Bool(true))]));
-    check(&f, &old);
+    check(&mut f, &old);
     f.ok(EXPLORE_ROW, object([("on", Value::Bool(false))]));
     let old = f.layer.history_page(&first).unwrap();
     f.layer.store_mut().inject.push_back(Fate::Unknown);
     let args = object([("record", text("note")), ("payload", text("x")), ("provenance", text("ok"))]);
     assert_eq!(f.invoke(RECORD_ROW, args).status, Status::UnknownOutcome);
-    check(&f, &old);
+    check(&mut f, &old);
 }
 
 #[test]
@@ -725,7 +725,8 @@ fn partial_undo_names_the_original_word_and_rechecks_protection() {
     assert_eq!(p, page(&f.layer, "moves"));
     f.protect(&[]);
     let p = page(&f.layer, "moves");
-    assert!(matches!(f.send(&f.resolve(&p, 1, "partial"), false).status, Status::Committed(_)));
+    let action = f.resolve(&p, 1, "partial");
+    assert!(matches!(f.send(&action, false).status, Status::Committed(_)));
     assert_eq!(f.layer.head_entry(), Some((1, 1)));
 }
 
@@ -786,9 +787,13 @@ fn identity_preserves_both_redo_stacks_and_a_turn_has_a_real_witness() {
     assert_eq!(get(entry(&p, 5), "witness.event"), &text("e5"));
     assert_eq!(get(entry(&p, 1), "ended_by"), &Value::Int(5));
     assert_eq!(get(&page(&f.layer, "layout"), "head.redo.args.hint.target"), &Value::Int(2));
+    // The turn is the solver's own, so its word stays the solver's when it is proposed again.
+    let again = f.resolve(&p, 5, "preview");
+    f.commit_draft(get(&again, "args").clone());
+    assert_eq!(get(entry(&page(&f.layer, "moves"), 6), "origin"), &Origin::Typed.to_json());
     f.ok("jumble.on", object([("revision", f.layer.revision().to_json())]));
     let p = page(&f.layer, "moves");
-    assert_eq!(get(entry(&p, 6), "class"), &text("jumble_on"));
+    assert_eq!(get(entry(&p, 7), "class"), &text("jumble_on"));
     assert_eq!(get(&p, "head.inside"), &Value::Null);
     assert_eq!(get(&f.resolve(&p, 5, "preview"), "unavailable"), &text(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
     let menu = Menu::from_record(&context, get(&json::parse(&fixture).unwrap(), "menu")).unwrap();
@@ -832,7 +837,7 @@ fn an_opening_and_reset_replay_and_recovery_exposes_only_the_valid_prefix() {
     assert_eq!(get(entry(&p, 3), "witness.event"), &text("e3"));
     let mut store = f.layer.store().clone();
     store.log[2].post.clear();
-    let opened = CommandLayer::open(kernel(), Table::h08(), secret(), store).unwrap();
+    let mut opened = CommandLayer::open(kernel(), Table::h08(), secret(), store).unwrap();
     assert!(opened.recovery().is_some());
     let p = page(&opened, "moves");
     assert_eq!(entries(&p).len(), 2);
@@ -993,6 +998,53 @@ fn an_operation_draft_is_typed_unless_it_holds_a_word_of_another_record() {
     f.commit_draft(object([("draft", solving::draft_ref())])); // 5
     f.origin("moves", 2, Some(Origin::Typed));
     f.origin("moves", 5, None);
+}
+
+/// Nobody is known to have entered a word that the layer proposed again, however its steps are written. A word whose
+/// own entry says that the solver made it stays the solver's, and so does a word that no action handed out.
+#[test]
+fn a_word_that_was_proposed_again_is_not_typed() {
+    let mut f = Fixture::new();
+    f.layer.set_wall_clock(noon);
+    let again = |f: &mut Fixture, order: i64| {
+        let page = page(&f.layer, "moves");
+        let action = f.resolve(&page, order, "preview");
+        f.commit_draft(get(&action, "args").clone());
+    };
+    f.keep("words/mine", &[8, 9]); // 1
+    f.commit_draft(record_draft("words/mine")); // 2
+    f.commit(&[1, 2, 3]); // 3
+    again(&mut f, 2); // 4
+    again(&mut f, 4); // 5
+    again(&mut f, 3); // 6
+    f.commit(&[1, 2, 3]); // 7
+    f.ok(PARTIAL_UNDO_ROW, object([("entry", Value::Int(7)), ("move", Value::Int(1))])); // 8
+    let page = page(&f.layer, "moves");
+    assert_eq!(get(&f.resolve(&page, 8, "copy"), "recipe"), &word(&[-3, -2]));
+    let steps = [word(&[-3]), word(&[-2])].iter().flat_map(|w| w.as_array().unwrap().to_vec()).collect();
+    f.commit_draft(draft_args(&Value::Array(steps))); // 9
+    f.phase("Core", ("text", "word[-3, -2]")); // 10
+    f.commit_draft(object([("draft", solving::draft_ref())])); // 11
+    f.commit(&[-3]); // 12
+    for (order, origin) in [
+        (2, None),
+        (3, Some(Origin::Typed)),
+        (4, None),
+        (5, None),
+        (6, Some(Origin::Typed)),
+        (7, Some(Origin::Typed)),
+        (8, Some(Origin::Typed.part(1, 3))),
+        (9, None),
+        (11, None),
+        (12, Some(Origin::Typed)),
+    ] {
+        f.origin("moves", order, origin);
+    }
+    // What was handed out is remembered for one opening.
+    f.reopen();
+    f.layer.set_wall_clock(noon);
+    f.commit(&[8, 9]); // 13
+    f.origin("moves", 13, Some(Origin::Typed));
 }
 
 #[test]
@@ -1188,6 +1240,50 @@ fn a_state_behind_a_jumble_crossing_is_read_from_the_nearest_stored_one() {
     };
     check(&mut f);
     f.step("session.undo");
+    check(&mut f);
+    let store = f.layer.store().clone();
+    f.layer = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, context.clone(), menu()).unwrap();
+    assert_eq!(f.layer.recovery(), None);
+    check(&mut f);
+}
+
+/// Each exit from Jumble is the only way to the entries behind it, and only the newest 16 keep their state, live and
+/// after a replay. An entry behind an older one says that its state is gone; the page still lists it.
+#[test]
+fn only_the_newest_exits_keep_their_state() {
+    use c600_jumble::{twist::Menu, Context};
+    let context = Arc::new(Context::load(&repository().join("assets")).unwrap());
+    let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let fixture = json::parse(&fixture).unwrap();
+    let menu = || Menu::from_record(&context, get(&fixture, "menu")).unwrap();
+    let mut f = Fixture::new();
+    f.layer.pin_menu(context.clone(), menu()).unwrap();
+    let mut states = vec![(0, f.layer.snapshot().clone())];
+    for round in 0..18 {
+        f.commit(&[round + 1]); // 1, 4, 7 ...
+        states.push((f.layer.position().order, f.layer.snapshot().clone()));
+        for row in ["jumble.on", "jumble.off"] {
+            f.ok(row, object([("revision", f.layer.revision().to_json())]));
+        }
+        states.push((f.layer.position().order, f.layer.snapshot().clone())); // 3, 6, 9 ...
+    }
+    let newest = f.layer.history_state(&f.at(54)).unwrap();
+    assert!(std::ptr::eq(newest.labels(), f.layer.snapshot().labels()), "the head's own state is not kept twice");
+    // Behind the two oldest exits, entries 3 and 6, stand one word each.
+    let gone = [3, 4, 6, 7];
+    states.retain(|(entry, _)| !gone.contains(entry));
+    let check = |f: &mut Fixture| {
+        f.read_states(&states);
+        for entry in gone {
+            let error = f.layer.history_state(&f.at(entry)).unwrap_err();
+            assert_eq!(error.code, code::REVISION_GONE, "entry {entry}");
+            let detail = "The state of this entry is no longer kept. Only the 16 newest exits from Jumble keep theirs.";
+            assert_eq!(error.detail, detail);
+        }
+        let error = f.layer.history_state(&f.at(5)).unwrap_err();
+        assert_eq!(error.code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+        assert_eq!(entries(&page(&f.layer, "moves")).len(), 54);
+    };
     check(&mut f);
     let store = f.layer.store().clone();
     f.layer = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, context.clone(), menu()).unwrap();

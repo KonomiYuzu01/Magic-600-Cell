@@ -329,11 +329,15 @@ fn checkpoint(source: &Path, destination: &Path) -> Result<(), Failure> {
     if source.join(INVENTORY).try_exists().map_err(fail)? {
         exclusive(&destination.join(INVENTORY), &fs::read(source.join(INVENTORY)).map_err(fail)?).map_err(fail)?;
     }
-    // The notes decide nothing: a copy without them is still the whole solve, with times and origins not recorded.
-    if let Ok(notes) = fs::read(source.join(NOTES)) {
-        let _ = fs::write(destination.join(NOTES), notes);
-    }
     exclusive(&destination.join("journal"), &fs::read(source.join("journal")).map_err(fail)?).map_err(fail)?;
+    // The notes decide nothing: a copy without them is still the whole solve, with times and origins not recorded. So
+    // they come last, and on a full disk they give back the room that they took.
+    if let Ok(notes) = fs::read(source.join(NOTES)) {
+        let copy = destination.join(NOTES);
+        if fs::write(&copy, notes).is_err() {
+            let _ = fs::remove_file(copy);
+        }
+    }
     let backup = SessionDisk::read_only(destination).map_err(store_error)?;
     intact(&backup)?;
     guard.publish()
