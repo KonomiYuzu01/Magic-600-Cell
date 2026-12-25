@@ -12,7 +12,8 @@
 # - The fast tier runs on every pull request and should finish in about 10 to 15 minutes.
 #   A pull request that changes only Markdown in the documentation trees runs the light
 #   checks in one shard. Any other pull request runs the checks of its changed area
-#   (owner, 19 November 2026), without the ones recorded at over 180 seconds on this
+#   (owner, 19 November 2026; the tests of renderer/bridge also run for a changed file
+#   that they read), without the ones recorded at over 180 seconds on this
 #   runner (FAST_BUDGET_SECONDS), which wait for the full tier. The mechanics,
 #   persistence, process-ownership and agent-rules checks run whenever the change selects
 #   them, however long they take.

@@ -86,9 +86,10 @@ class SelectChecksTests(unittest.TestCase):
         self.assertEqual(heavy(["work/experiments/renderer-wj/ref_x.json"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-sb/cameras.json"]), {core, looklab})
         self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
-        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2})
+        # The command table is also compiled into crates that renderer/bridge builds.
+        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2, ffi})
         self.assertEqual(heavy(["renderer/shell/k2_reference/fixtures.py"]), {k2})
-        self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2})
+        self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2, ffi})
         self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
 
     def test_heavy_checks_are_listed_and_not_light(self):
@@ -390,7 +391,7 @@ class RustPackagesTests(unittest.TestCase):
         self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-kernel"])
         # A member whose name starts like another's is told apart, and each package is named once.
         self.assertEqual(rh.rust_packages(["rust/c600-jumble-tool/src/a.rs", "rust/c600-jumble/src/b.rs",
-                                           "rust/c600-jumble/tests/c.rs", "core.py"]),
+                                           "rust/c600-jumble/tests/c.rs", "server.py"]),
                          ["c600-jumble", "c600-jumble-tool"])
         self.assertEqual(rh.rust_packages(["rust/c600-ir/README.md"]), ["c600-ir"])
 
@@ -401,8 +402,8 @@ class RustPackagesTests(unittest.TestCase):
                 self.assertIsNone(rh.rust_packages(["rust/c600-kernel/src/lib.rs", path]))
 
     def test_a_change_outside_the_rust_code_runs_no_cargo_test(self):
-        for changed in (["core.py"], ["rusty/a.rs", "docs/wiki/log.md"], ["tests/test_language_rust.py"],
-                        ["rust/README.md"]):
+        for changed in (["server.py"], ["rusty/a.rs", "docs/wiki/log.md"], ["tests/test_language_rust.py"],
+                        ["rust/README.md"], ["README.md"]):
             with self.subTest(changed=changed):
                 self.assertEqual(rh.rust_packages(changed), [])
 
@@ -448,8 +449,8 @@ class RustPackagesTests(unittest.TestCase):
                 (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true", "-p c600-ir -p c600-kernel",
                  ["c600-ir", "c600-kernel"], fast),
                 (["rust/Cargo.lock"], "true", "--workspace", None, fast),
-                (["core.py"], "false", "", [], fast),
-                (["session.py"], "false", "", [], []),
+                (["server.py"], "false", "", [], []),
+                (["session.py"], "true", "-p c600-migrate", ["c600-migrate"], []),
                 (["docs/wiki/log.md"], "false", "", [], [])):
             with self.subTest(changed=changed):
                 mode, _, checks, _ = rh.plan(changed, set())
@@ -460,6 +461,125 @@ class RustPackagesTests(unittest.TestCase):
         # The full tier runs the exact same Rust shards as the fast tier's whole-workspace run.
         mode, _, checks, _ = rh.plan(["rust/Cargo.lock"], set())
         self.assertEqual(rh.linux_jobs(mode, ["rust/Cargo.lock"], checks)["rust_shards"], full_shards)
+
+
+class OutsideInputTests(unittest.TestCase):
+    """A file outside rust/ that a crate compiles in or reads selects that crate, and a bridge input the bridge's
+    tests."""
+
+    TABLE = "docs/progress/1.0/command-table.json"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.members = rh.rust_workspace()
+
+    def packages(self, *changed):
+        return rh.rust_packages(list(changed), members=self.members)
+
+    def bridge(self, *changed):
+        return rh.heavy_check_runs("tests/test_render_ffi.py", list(changed))
+
+    def test_the_command_table_selects_the_crates_that_compile_it_in_and_their_dependents(self):
+        selected = self.packages(self.TABLE)
+        # c600-command and c600-migrate compile it in; c600-session and c600-tools depend on c600-command.
+        self.assertLessEqual({"c600-command", "c600-migrate", "c600-session", "c600-tools"}, set(selected))
+        self.assertNotIn("c600-kernel", selected)
+        jobs = rh.linux_jobs("pr", [self.TABLE], [])
+        self.assertEqual(jobs["rust"], "true")
+        self.assertEqual(jobs["packages"], " ".join(f"-p {name}" for name in selected))
+        self.assertTrue(self.bridge(self.TABLE))
+
+    def test_every_file_compiled_in_from_outside_its_workspace_selects_the_crate(self):
+        """Read here with a plain search of its own, so that the selection's parsing is not its own witness."""
+        pattern = re.compile(r'^(?!\s*//).*?\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"', re.MULTILINE)
+        found = {"rust": set(), "renderer/bridge": set()}
+        for workspace, inputs in found.items():
+            for source in (ROOT / workspace).rglob("*.rs"):
+                if {"vendor", "target"} & set(source.parts):
+                    continue
+                for name in pattern.findall(source.read_text(encoding="utf-8")):
+                    place = Path(os.path.normpath(source.parent / name)).relative_to(ROOT).as_posix()
+                    if not place.startswith(workspace + "/"):
+                        inputs.add((source.relative_to(ROOT).as_posix(), place))
+        self.assertIn(("rust/c600-command/src/table.rs", self.TABLE), found["rust"])
+        for source, place in sorted(found["rust"]):
+            with self.subTest(source=source, place=place):
+                holder = [package["name"] for directory, package in self.members.items()
+                          if source.startswith(directory)]
+                self.assertLessEqual(set(holder), set(self.packages(place)))
+        for source, place in sorted(found["renderer/bridge"]):
+            with self.subTest(source=source, place=place):
+                self.assertTrue(self.bridge(place))
+
+    def test_files_read_at_run_time_select_the_crate(self):
+        for path, crate in (
+                ("schemas/customisation-overlay.schema.json", "c600-overlay"),
+                ("assets/model.npz", "c600-kernel"),
+                ("research/jumbling/fixtures/wj-I_a.json", "c600-jumble"),
+                # A literal that names a folder, one that a format! string completes, and a chain of joins.
+                ("research/jumbling/restoration/19-height-depth-framework/records/x.json", "c600-archive"),
+                ("renderer/acceptance/stages/x.hlsl", "c600-render"),
+                ("work/experiments/language-lx/inputs/oracle/O06.json.gz", "c600-kernel")):
+            with self.subTest(path=path):
+                self.assertIn(crate, self.packages(path))
+        self.assertTrue(self.bridge("renderer/shell/k2_reference/scripts/B5.json"))
+        self.assertTrue(self.bridge("tools/looklab/data/design/command-labels.json"))
+
+    def test_a_file_that_no_crate_reads_selects_nothing(self):
+        for path in ("README.md", "docs/progress/1.0/k2-plan.md", "docs/wiki/log.md", "server.py",
+                     "tools/wiki/lint.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.packages(path), [])
+                self.assertFalse(self.bridge(path))
+
+    def test_the_bridge_follows_only_the_crates_that_it_builds(self):
+        linked = rh.linked_crates()
+        self.assertIn("rust/c600-command/", linked)
+        self.assertNotIn("rust/c600-migrate/", linked)
+        # c600-migrate alone compiles core.py in, and renderer/bridge does not build it.
+        self.assertEqual(self.packages("core.py"), ["c600-migrate"])
+        self.assertFalse(self.bridge("core.py"))
+
+    def test_the_folder_of_one_segment_that_counts_whole_is_there(self):
+        for folder in rh._WHOLE_FOLDERS:
+            self.assertTrue((ROOT / folder).is_dir(), folder)
+
+    def test_the_reads_of_a_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["low", "high", "user", "other"]\n',
+                "low/Cargo.toml": '[package]\nname = "low"\n',
+                "high/Cargo.toml": '[package]\nname = "high"\n[dependencies]\nlow = { path = "../low" }\n',
+                "user/Cargo.toml": '[package]\nname = "user"\n[dev-dependencies]\nhigh = { path = "../high" }\n',
+                "other/Cargo.toml": '[package]\nname = "other"\n',
+                "low/src/lib.rs": 'pub const A: &str = include_str!("../../../data/a.json");\n'
+                                  '// include_str!("../../../data/comment.json") and "data/comment.json"\n',
+                "low/tests/t.rs": '#[path = "../../other/tests/support.rs"]\nmod support;\n',
+                "high/src/lib.rs": "", "user/src/lib.rs": "", "other/src/lib.rs": "",
+                "other/tests/support.rs": 'fn read() { root().join("data").join("b.json"); }\n',
+            })
+            # Compiled in by low's library: its dependents too, and one step of development dependency. The file need
+            # not be there: a renamed or deleted one is noticed by its old name.
+            self.assertEqual(rh.rust_packages(["data/a.json"], root), ["high", "low", "user"])
+            # Read by tests only, one of them another crate's file taken in with #[path]: no dependents.
+            self.assertEqual(rh.rust_packages(["data/b.json"], root), ["low", "other"])
+            self.assertEqual(rh.rust_packages(["data/comment.json", "data/new-name.json"], root), [])
+
+    def test_a_renamed_file_that_is_compiled_in_is_noticed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "docs" / "progress" / "1.0").mkdir(parents=True)
+            (root / self.TABLE).write_text("{}\n", encoding="utf-8")
+            git(root, "init", "-q", "-b", "main")
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "base")
+            base = git(root, "rev-parse", "HEAD")
+            git(root, "mv", self.TABLE, "docs/progress/1.0/renamed.json")
+            git(root, "commit", "-qm", "rename")
+            changed = rh.changed_files(base, root)
+        self.assertIn(self.TABLE, changed)
+        self.assertIn("c600-command", self.packages(*changed))
 
 
 class DispatchTierTests(unittest.TestCase):
@@ -1004,7 +1124,7 @@ class LinuxRustShardTests(unittest.TestCase):
             self.assertEqual((jobs["rust"], jobs["packages"], json.loads(jobs["rust_shards"])),
                              ("true", "--workspace", whole))
         with mock.patch.object(rh, "rust_workspace", side_effect=AssertionError("asked without a Rust change")):
-            self.assertEqual(rh.linux_jobs("pr", ["core.py"], [])["rust"], "false")
+            self.assertEqual(rh.linux_jobs("pr", ["server.py"], [])["rust"], "false")
             self.assertEqual(rh.linux_jobs("docs-only", ["docs/wiki/log.md"], [])["rust_shards"], "[]")
 
     def test_timings_that_are_not_numbers_are_put_aside(self):

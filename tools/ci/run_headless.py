@@ -18,8 +18,10 @@ ones whose recorded time on the Windows runner is over FAST_BUDGET_SECONDS;
 those wait for the full tier. The mechanics, persistence, process-ownership and
 agent-rules checks always run when the change selects them, however long they
 take. The Linux workflow runs `cargo test` only for the Rust workspace members
-that hold a changed file, or the whole workspace when a file of the workspace
-itself changes (rust_packages).
+that hold a changed file or read a changed file outside rust/, the latter with
+their dependents, or the whole workspace when a file of the workspace itself
+changes (rust_packages). The check of the renderer/bridge workspace also runs for
+a changed file that its tests read (bridge_reads).
 
 The full tier runs every check. It runs on every push to main, every night,
 for a pull request that changes the CI itself or whose diff cannot be read, and
@@ -37,6 +39,7 @@ Usage: python tools/ci/run_headless.py [--list] [--base COMMIT] [--tier fast|ful
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -44,6 +47,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -323,6 +327,141 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tools/looklab/check.py": ("tools/looklab/", "tools/tastelab/", "assets/", "docs/progress/1.0/command-table.json",
                                "work/experiments/renderer-sb/"),
 }
+# A crate also reads files outside its own tree: it compiles some in (include_str!, include_bytes!), and its code and
+# tests open others at run time. A change of such a file selects the crate, so the reads are derived from the Rust
+# sources, never listed by hand:
+# - every include_str!, include_bytes! and include! of a literal path, resolved against the source file;
+# - every string literal that spells a path from the repository's root, with or without leading "../", and every
+#   chain of .join("...") or .push("..."). A literal of two or more segments also counts for the files under it, and so
+#   does the part before a "{" in a format! string. A literal that names a MANIFEST.json counts for its folder, since
+#   the manifest names the files beside it;
+# - the same in a file that a source takes in with #[path] or include!, on behalf of that source.
+# A literal of one segment counts for that one file only: "research", "docs", "tools" and "work" are also folder names
+# inside a session and field names. So the one folder of one segment that a crate reads whole, the model's, is listed
+# below. A path that is put together from names that are not literals is not seen.
+_WHOLE_FOLDERS = ("assets",)
+# Comments (group 1), raw strings (3), strings (4) and character literals of Rust source. A string is matched whole, so
+# "//" inside one starts no comment.
+_RUST_TOKEN = re.compile(
+    r"""(?=[/"'br])(?:(//[^\n]*|/\*.*?\*/)|\bb?r(\#*)"(.*?)"\2|"((?:[^"\\]|\\.)*)"|'(?:\\[^'\n]+|[^\\'\n])')""", re.DOTALL)
+_INCLUDED = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\n]+)"')
+_TAKEN_IN = re.compile(r'(?:\binclude!\s*\(\s*|#\[path\s*=\s*)"([^"\n]+\.rs)"')
+_JOINED = re.compile(r'(?:\.\s*(?:join|push)\(\s*"[^"\n]*"\s*\)\s*){2,}')
+_QUOTED = re.compile(r'"([^"\n]*)"')
+# A crate's folders whose sources only its own tests, examples and benchmarks build: no other crate sees what they read.
+_OWN_TARGETS = ("tests", "examples", "benches")
+# The Windows check that runs the tests of the second workspace, renderer/bridge.
+_BRIDGE_CHECK = "tests/test_render_ffi.py"
+
+
+def _path_entry(literal: str) -> str:
+    """The repository path that a string literal may spell, or "" if it spells none."""
+    head, brace, _ = literal.partition("{")
+    if brace:
+        head = head.rpartition("/")[0]
+    entry = re.sub(r"^(?:\.{0,2}/)+", "", head).rstrip("/")
+    if entry.endswith("MANIFEST.json"):
+        entry = entry.rpartition("/")[0] or entry
+    return entry
+
+
+@functools.lru_cache(maxsize=None)
+def _file_reads(source: Path, root: Path) -> tuple[frozenset[str], tuple[Path, ...]]:
+    """The paths one Rust source file reads, and the source files it takes in."""
+    try:
+        text = source.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return frozenset(), ()
+    literals: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        if match.group(1):
+            return " "
+        literals.extend(value for value in match.group(3, 4) if value is not None)
+        return match.group(0)
+
+    code = _RUST_TOKEN.sub(keep, text)
+    literals += ["/".join(_QUOTED.findall(chain)) for chain in _JOINED.findall(code)]
+    entries = {_path_entry(literal) for literal in literals}
+    # Most sources take nothing in; the word test is far cheaper than the two searches.
+    for included in _INCLUDED.findall(code) if "include" in code else ():
+        place = Path(os.path.normpath(source.parent / included))
+        if place.is_relative_to(root):
+            entries.add(place.relative_to(root).as_posix())
+    names = _TAKEN_IN.findall(code) if "include!" in code or "#[path" in code else []
+    taken = (Path(os.path.normpath(source.parent / name)) for name in names)
+    return frozenset(entries - {""}), tuple(taken)
+
+
+def _reads(entries: frozenset[str], path: str) -> bool:
+    return any(path == entry or (("/" in entry or entry in _WHOLE_FOLDERS) and path.startswith(entry + "/"))
+               for entry in entries)
+
+
+def reading_sources(changed: list[str], tree: str, root: Path = ROOT) -> tuple[str, ...]:
+    """The Rust source files under `tree` that read one of the `changed` paths outside rust/, themselves or through a
+    file they take in, as repository paths, sorted."""
+    outside = tuple(path for path in changed if not path.startswith("rust/"))
+    return _search(outside, tree, Path(os.path.abspath(root))) if outside else ()
+
+
+# One plan asks the same question several times: once per part of the bridge's check, and again for the Linux jobs.
+@functools.lru_cache(maxsize=None)
+def _search(changed: tuple[str, ...], tree: str, root: Path) -> tuple[str, ...]:
+    found: list[str] = []
+    for directory, subdirectories, names in os.walk(root / tree):
+        subdirectories[:] = [name for name in subdirectories if name not in ("target", "vendor")]
+        for name in names:
+            if not name.endswith(".rs"):
+                continue
+            source = Path(directory, name)
+            pending, seen = [source], {source}
+            while pending:
+                entries, taken = _file_reads(pending.pop(), root)
+                if any(_reads(entries, path) for path in changed):
+                    found.append(source.relative_to(root).as_posix())
+                    break
+                new = [other for other in taken if other not in seen]
+                pending += new
+                seen.update(new)
+    return tuple(sorted(found))
+
+
+def linked_crates(root: Path = ROOT) -> set[str]:
+    """The directories of the crates under rust/ that renderer/bridge builds, from the manifests' path dependencies:
+    every dependency of its own crates, then the normal and build dependencies of each crate reached."""
+    root = Path(os.path.abspath(root))
+    bridge = root / "renderer" / "bridge"
+    pending = [(manifest.parent, True) for manifest in (bridge / "Cargo.toml", *bridge.glob("*/Cargo.toml"))]
+    seen: set[Path] = set()
+    while pending:
+        place, own = pending.pop()
+        try:
+            manifest = tomllib.loads((place / "Cargo.toml").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if own else ())
+        for table in (manifest, *manifest.get("target", {}).values()):
+            for kind in kinds:
+                for dependency in table.get(kind, {}).values():
+                    if isinstance(dependency, dict) and "path" in dependency:
+                        other = Path(os.path.normpath(place / dependency["path"]))
+                        if other not in seen and other.is_relative_to(root / "rust"):
+                            seen.add(other)
+                            pending.append((other, False))
+    return {place.relative_to(root).as_posix() + "/" for place in seen}
+
+
+def bridge_reads(changed: list[str], root: Path = ROOT) -> bool:
+    """True if the tests of renderer/bridge read a changed file outside rust/: through its own sources, or through the
+    sources of the language's crates that it builds (their tests are not built there)."""
+    if reading_sources(changed, "renderer/bridge", root):
+        return True
+    sources = reading_sources(changed, "rust", root)
+    return any(source.startswith(crate) and source[len(crate):].split("/")[0] not in _OWN_TARGETS
+               for crate in (linked_crates(root) if sources else ()) for source in sources)
+
+
 # A change under these trees changes the CI itself and runs every check.
 CI_TREES = ("tools/ci/", ".github/")
 
@@ -334,7 +473,9 @@ def _in(path: str, entry: str) -> bool:
 def heavy_check_runs(check: str, changed: list[str]) -> bool:
     """True if a pull request that changes `changed` runs the heavy check `check`."""
     areas = (check,) + HEAVY_AREAS[check]
-    return any(_in(path, entry) for path in changed for entry in areas)
+    if any(_in(path, entry) for path in changed for entry in areas):
+        return True
+    return check == _BRIDGE_CHECK and bridge_reads(changed)
 
 
 def changed_files(base: str, root: Path = ROOT) -> list[str] | None:
@@ -831,21 +972,45 @@ def rust_shards(
     return result
 
 
+def _reader_packages(sources: tuple[str, ...], members: dict[str, dict]) -> set[str]:
+    """The packages whose tests a change of what `sources` read can turn red: the members that hold those sources, and,
+    for a source that is not only the member's own tests, the members that depend on it, through any number of normal
+    and build dependencies and then at most one development dependency."""
+    own: set[str] = set()
+    built: set[str] = set()
+    for source in sources:
+        for directory, package in members.items():
+            if source.startswith(directory):
+                inside = source[len(directory):].split("/")[0]
+                (own if inside in _OWN_TARGETS else built).add(package["name"])
+
+    def users(names: set[str], development: bool) -> set[str]:
+        return {package["name"] for package in members.values()
+                for dependency in package.get("dependencies") or []
+                if dependency["name"] in names and (dependency.get("kind") == "dev") is development}
+
+    while more := users(built, False) - built:
+        built |= more
+    return own | built | users(built, True)
+
+
 def rust_packages(
     changed: list[str], root: Path = ROOT, members: dict[str, dict] | None = None,
 ) -> list[str] | None:
-    """The workspace packages a fast-tier `cargo test` runs: those whose member directory holds a changed file,
-    sorted. None means the whole workspace: a file of the workspace itself changed (rust/Cargo.toml,
-    rust/Cargo.lock, rust/.cargo/, rust/vendor/ or any other non-Markdown file outside the members), or Cargo cannot
-    list the members. An empty list means no cargo test. `members` is `rust_workspace(root)`, if it is at hand."""
+    """The workspace packages a fast-tier `cargo test` runs, sorted: those whose member directory holds a changed
+    file, and those that read a changed file outside rust/, with their dependents (_reader_packages). None means the
+    whole workspace: a file of the workspace itself changed (rust/Cargo.toml, rust/Cargo.lock, rust/.cargo/,
+    rust/vendor/ or any other non-Markdown file outside the members), or Cargo cannot list the members. An empty list
+    means no cargo test. `members` is `rust_workspace(root)`, if it is at hand."""
     paths = [path for path in changed if path.startswith("rust/")]
-    if not paths:
+    sources = reading_sources(changed, "rust", root)
+    if not paths and not sources:
         return []
     if members is None:
         members = rust_workspace(root)
     if members is None:
         return None
-    packages: set[str] = set()
+    packages = _reader_packages(sources, members)
     for path in paths:
         owners = [package["name"] for directory, package in members.items() if path.startswith(directory)]
         if owners:
@@ -865,7 +1030,8 @@ def linux_jobs(
     """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, its parallel
     shards, and the J1 comparisons among the selected checks (so a deferred comparison waits for the full
     tier too)."""
-    rust = mode == "full" or (mode == "pr" and any(path.startswith("rust/") for path in changed or []))
+    rust = mode == "full" or (mode == "pr" and (
+        any(path.startswith("rust/") for path in changed or []) or bool(reading_sources(changed or [], "rust", root))))
     members = rust_workspace(root) if rust else None
     packages: list[str] | None = []
     if rust:
