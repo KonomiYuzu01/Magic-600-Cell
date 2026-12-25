@@ -25,20 +25,22 @@
 
 mod filter;
 mod old;
+mod old_address;
 mod read;
 mod turns;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use c600_jumble::model::{CELL_SLOTS, NP, NS, POLES};
 use c600_jumble::q5::{dot, Vec4, Q5};
 use c600_jumble::Context;
 use c600_kernel::{Kernel, ORBITS};
 
-pub use filter::{ChoiceRefusal, Filter, FilterRefusal, Members, Situation, Working, MAX_FILTER_CHARS, MAX_FILTER_LEVELS};
+pub use filter::{ChoiceRefusal, Filter, FilterRefusal, Members, Situation, MAX_FILTER_CHARS, MAX_FILTER_LEVELS};
 pub use old::OldFilterRefusal;
+pub use old_address::{OldAddressRefusal, OLD_EDITION};
 pub use read::{read_cell, read_orbit, Kind, Refusal, EDITION, MAX_NAME_BYTES};
 pub use turns::{
     menu_turns, moves_text, short_twists_text, turns, turns_and_moves_text, twists_text, word_text, Move, Turn,
@@ -115,6 +117,7 @@ pub struct Names {
     regions: Vec<Region>,
     region_of: HashMap<(usize, String), usize>,
     orbits: Vec<Orbit>,
+    old_addresses: OnceLock<Result<old_address::OldAddresses, NamesError>>,
 }
 
 impl Names {
@@ -180,7 +183,7 @@ impl Names {
                 orbits[other].twin = Some((one, second));
             }
         }
-        Ok(Names { kernel, exact, regions, region_of, orbits })
+        Ok(Names { kernel, exact, regions, region_of, orbits, old_addresses: OnceLock::new() })
     }
 
     /// The model that the names and addresses belong to.

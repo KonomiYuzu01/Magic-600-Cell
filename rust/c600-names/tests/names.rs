@@ -1,17 +1,21 @@
 //! Comprehensive tests for `c600-names` (K2, package N1): `notation-names.md` and `notation.md`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_jumble::model::{CELL_SLOTS, NP, NS, POLES};
 use c600_jumble::nu::{I_A_MENU_IDENTITY, I_A_ORDER_DIGEST};
+use c600_jumble::q5::{dot, matmul, matvec, transpose, Mat4, Vec4, Q5};
+use c600_jumble::twist::Menu;
 use c600_jumble::Context;
 use c600_kernel::{Kernel, ORBITS};
 use c600_names::{
     menu_turns, moves_text, read_cell, read_orbit, short_twists_text, turns, turns_and_moves_text, twists_text,
-    word_text, ChoiceRefusal, CopyForm, FilterRefusal, Kind, Members, Move, Names, Object, OldFilterRefusal, Refusal,
-    Situation, TurnRefusal, Working, MAX_FILTER_CHARS, MAX_FILTER_LEVELS, MAX_NAME_BYTES,
+    word_text, ChoiceRefusal, CopyForm, FilterRefusal, Kind, Members, Move, Names, Object, OldAddressRefusal,
+    OldFilterRefusal, Refusal, Situation, TurnRefusal, MAX_FILTER_CHARS, MAX_FILTER_LEVELS, MAX_NAME_BYTES,
+    OLD_EDITION,
 };
 
 struct Fixture {
@@ -35,7 +39,7 @@ fn fixture() -> &'static Fixture {
     })
 }
 
-fn solved_situation<'a>(f: &'a Fixture, working: Option<Working>, sets: &'a BTreeMap<String, Members>) -> Situation<'a> {
+fn solved_situation<'a>(f: &'a Fixture, working: Option<usize>, sets: &'a BTreeMap<String, Members>) -> Situation<'a> {
     static SOLVED: OnceLock<c600_kernel::Snapshot> = OnceLock::new();
     let state = SOLVED.get_or_init(|| f.kernel.solved());
     Situation { state, working, selected: None, protected_orbits: &[], preview: &[], sets }
@@ -332,7 +336,7 @@ fn notation_4_5_all_41_accepted_and_62_refused() {
     let other_m = "0".repeat(64);
     let working = Some(30);
     let sets = BTreeMap::new();
-    let sit = solved_situation(f, Some(Working { orbit: 30, buffers: [0, 1] }), &sets);
+    let sit = solved_situation(f, Some(30), &sets);
 
     // ---- 41 ACCEPTED ----
     let mut accepted = 0usize;
@@ -836,10 +840,12 @@ fn filter_evaluation_state_predicates_and_refusals() {
         c600_kernel::Derivation::Derived(d) => d.state,
         c600_kernel::Derivation::Refused(_) => panic!(),
     };
-    let working = Working { orbit: 30, buffers: [1000, 894] };
+    // O30's real fixed buffers from the retained execution tree (notation.md §3.7: @C3.cba = 1133, @C573.bca = 170094).
+    assert_eq!(n.read_position("@O30.C3.cba", None), Ok(1133));
+    assert_eq!(n.read_position("@O30.C573.bca", None), Ok(170094));
     let sit = Situation {
         state: &after,
-        working: Some(working),
+        working: Some(30),
         selected: Some(1000),
         protected_orbits: &[30],
         preview: &[894],
@@ -851,7 +857,10 @@ fn filter_evaluation_state_predicates_and_refusals() {
     assert_eq!(count_chosen(&eval("none")), 0);
     assert_eq!(count_chosen(&eval("active")), 7200);
     assert_eq!(count_chosen(&eval("protected")), 7200);
-    assert_eq!(count_chosen(&eval("buffer")), 2);
+    let buf = eval("buffer");
+    assert_eq!(count_chosen(&buf), 2);
+    assert!(buf[1133] && buf[170094] && !buf[1000]);
+    assert_eq!(count_chosen(&eval("buffer & @O30.C3.bad")), 0);
     assert_eq!(count_chosen(&eval("preview")), 1);
     assert!(eval("preview")[894]);
     assert_eq!(count_chosen(&eval("selected")), 1);
@@ -1020,4 +1029,400 @@ fn defect_non_comparison_after_counted_word_at_end() {
     // Missing comparison at end of input is still StopsEarly.
     assert_eq!(f.names.read_filter("rank", Some(30)), Err(FilterRefusal::StopsEarly));
     assert_eq!(f.names.read_filter("rank =", Some(30)), Err(FilterRefusal::StopsEarly));
+}
+
+#[test]
+fn n1_02_buffer_refuses_out_of_range_orbit() {
+    let f = fixture();
+    let solved = f.kernel.solved();
+    let sets = BTreeMap::new();
+    let bad_orbit = Situation {
+        state: &solved,
+        working: Some(ORBITS),
+        selected: None,
+        protected_orbits: &[],
+        preview: &[],
+        sets: &sets,
+    };
+    let flt_active = f.names.read_filter("active", None).unwrap();
+    let flt_buffer = f.names.read_filter("buffer", None).unwrap();
+    assert_eq!(f.names.choose(&flt_active, &bad_orbit).err(), Some(ChoiceRefusal::OutOfRange));
+    assert_eq!(f.names.choose(&flt_buffer, &bad_orbit).err(), Some(ChoiceRefusal::OutOfRange));
+}
+
+#[test]
+fn n1_03_old_shell_depths_16_to_30_hint_selects_nothing() {
+    let f = fixture();
+    for depth in 16..=30 {
+        let input = format!("shell(C3, {depth})");
+        let err = f.names.read_filter(&input, Some(30)).expect_err(&format!("{input} must be refused"));
+        let msg = err.to_string();
+        assert!(msg.contains("selects nothing") && msg.contains("none"), "unexpected hint for {input}: {msg}");
+        assert!(!msg.contains("layer("), "hint for {input} must not recommend layer: {msg}");
+        assert_eq!(f.names.translate_filter(&input).unwrap().text(), "none");
+    }
+    // Depths 0 to 15 still give the layer hint (and notation.md §4.5 text).
+    for depth in [0usize, 1, 15] {
+        let input = format!("shell(C3, {depth})");
+        let err = f.names.read_filter(&input, Some(30)).expect_err(&format!("{input} must be refused"));
+        assert_eq!(err.to_string(), "old word that counts from 0: old shell(C3, d) is layer(C4, Ld)");
+    }
+}
+
+/// Independent helper: exact corner vectors V_a, V_b, V_c, V_d of cell C1 from the retained model alone.
+fn independent_c1_corners(exact: &Context) -> [Vec4; 4] {
+    let model = &exact.model;
+    let mut vertices: Vec<Vec<u16>> = (0..CELL_SLOTS)
+        .map(|r| model.slot_piece[r] as usize)
+        .filter(|&p| model.orbit_id[p] == 34)
+        .map(|p| {
+            let mut h = model.hosts(p).to_vec();
+            h.sort_unstable();
+            h
+        })
+        .collect();
+    assert_eq!(vertices.len(), 4);
+    let (half, third) = (&model.rotperms[0], &model.rotperms[1]);
+    let img = |perm: &[u16], idx: usize| -> usize {
+        let mut mapped: Vec<u16> = vertices[idx].iter().map(|&c| perm[usize::from(c)]).collect();
+        mapped.sort_unstable();
+        vertices.iter().position(|v| *v == mapped).expect("vertex image in C1")
+    };
+    let d = (0..4).find(|&i| img(third, i) == i).expect("fixed corner d");
+    let a = img(half, d);
+    let c = img(third, a);
+    let b = img(third, c);
+    assert_eq!(img(third, b), a);
+    assert_eq!(img(half, b), c);
+    let corners = [a, b, c, d].map(|i| {
+        std::array::from_fn(|k| {
+            vertices[i].iter().fold(Q5::zero(), |sum, &cell| sum.add(&model.poles[usize::from(cell)][k]))
+        })
+    });
+    // All four corners lie at the exact same radius from the origin.
+    let r2 = dot(&corners[0], &corners[0]);
+    for v in &corners[1..] {
+        assert_eq!(dot(v, v), r2);
+    }
+    vertices.clear();
+    corners
+}
+
+#[test]
+fn n1_01_old_04_address_reader_sweeps_every_orbit_and_refusals() {
+    let f = fixture();
+    let n = &f.names;
+    let m = n.model_id();
+
+    // Fixture produced by running `work/experiments/magic600-04/mathematical_names.py`.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("old_addresses_04.json");
+    let bytes = fs::read(&path).expect("read old_addresses_04.json");
+    let json = c600_kernel::json::parse(&bytes).expect("parse old_addresses_04.json");
+    assert_eq!(json.get("naming_version").and_then(|v| v.as_str()), Some(OLD_EDITION));
+    assert_eq!(json.get("model_id").and_then(|v| v.as_str()), Some(m));
+
+    let entries = json.get("entries").and_then(|v| v.as_array()).expect("entries array");
+    let mut seen_orbits = BTreeSet::new();
+    for entry in entries {
+        let kind = entry.get("kind").and_then(|v| v.as_str()).unwrap();
+        let id = entry.get("id").and_then(|v| v.as_i64()).unwrap() as usize;
+        let orbit = entry.get("orbit").and_then(|v| v.as_i64()).unwrap();
+        let addr = entry.get("address").and_then(|v| v.as_str()).unwrap();
+        let expected = match kind {
+            "Piece" => Object::Piece(id),
+            "Position" => Object::Position(id),
+            "Slot" => Object::Slot(id),
+            other => panic!("unexpected kind {other}"),
+        };
+        assert_eq!(n.read_old_address(addr), Ok(expected), "0.4 address failed: {addr}");
+        seen_orbits.insert(orbit);
+    }
+    // Every orbit is swept: -1 (fixed centres) and 0..34 (all 35 moving orbits).
+    let expected_orbits: BTreeSet<i64> = (-1..ORBITS as i64).collect();
+    assert_eq!(seen_orbits, expected_orbits);
+
+    // Exact failing case from FINDINGS2.md: position 1000.
+    let pos1000 = format!(
+        "Magic600.Position|incidence-address-v1|{m}|⟨φ³,0,−(φ−1),−φ⟩ / 2S·16C·1 / u1: T⁻¹ H T"
+    );
+    assert_eq!(n.read_old_address(&pos1000), Ok(Object::Position(1000)));
+    // ASCII T^-1 spelling accepted by mathematical_names.py._parse_address also resolves.
+    let pos1000_ascii_word = pos1000.replace("T⁻¹", "T^-1");
+    assert_eq!(n.read_old_address(&pos1000_ascii_word), Ok(Object::Position(1000)));
+    // Leading/trailing spaces and tabs are dropped.
+    assert_eq!(n.read_old_address(&format!(" \t{pos1000} ")), Ok(Object::Position(1000)));
+
+    // Modern reader stays unchanged: refuses genuine 0.4 address as NotPlain and ASCII edition as OtherEdition.
+    assert_eq!(n.read_address(&pos1000), Err(Refusal::NotPlain));
+    assert_eq!(
+        n.read_address(&format!("Magic600.Position|incidence-address-v1|{m}|@O30.C3.bad")),
+        Err(Refusal::OtherEdition("incidence-address-v1".to_owned()))
+    );
+
+    // Refusals: wrong model digest, wrong witness, another edition, bad header, bounds.
+    let other_m = "0".repeat(64);
+    assert_eq!(
+        n.read_old_address(&pos1000.replace(m, &other_m)),
+        Err(OldAddressRefusal::OtherModel)
+    );
+    assert_eq!(
+        n.read_old_address(&n.copy(Object::Position(1000), CopyForm::Typed).unwrap()),
+        Err(OldAddressRefusal::OtherEdition("corner-letters-v1".to_owned()))
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("incidence-address-v1", "incidence-address-v2")),
+        Err(OldAddressRefusal::OtherEdition("incidence-address-v2".to_owned()))
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("Magic600.Position", "Magic600.Cell")),
+        Err(OldAddressRefusal::AddressKind)
+    );
+    assert_eq!(
+        n.read_old_address("Magic600.Position|incidence-address-v1|only-three"),
+        Err(OldAddressRefusal::AddressParts)
+    );
+    assert_eq!(
+        n.read_old_address(&format!("Magic600.Position|incidence-address-v1|{m}|⟨φ³,0,−(φ−1),−φ⟩ / 2S·16C·1")),
+        Err(OldAddressRefusal::WitnessParts)
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("⟨φ³,0,−(φ−1),−φ⟩", "⟨0,0,0,0⟩")),
+        Err(OldAddressRefusal::UnknownPole)
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("2S·16C·1", "2S·16C·C2")),
+        Err(OldAddressRefusal::UnknownWitness)
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("u1: T⁻¹ H T", "u2: T⁻¹ H T")),
+        Err(OldAddressRefusal::UnknownWitness)
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("u1: T⁻¹ H T", "T⁻¹ H T")),
+        Err(OldAddressRefusal::UnknownWitness)
+    );
+    assert_eq!(
+        n.read_old_address(&pos1000.replace("u1: T⁻¹ H T", "u1: H H")),
+        Err(OldAddressRefusal::UnknownWitness)
+    );
+    assert_eq!(n.read_old_address(""), Err(OldAddressRefusal::Empty));
+    assert_eq!(n.read_old_address(&"a".repeat(MAX_NAME_BYTES + 1)), Err(OldAddressRefusal::TooLong));
+    assert_eq!(n.read_old_address(&format!("{pos1000}\n")), Err(OldAddressRefusal::ControlChar));
+}
+
+#[test]
+fn n1_04_menu_items_and_3600_products_match_wj_ia_fixture() {
+    let f = fixture();
+    let fixture_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("research/jumbling/fixtures/wj-I_a.json");
+    let bytes = fs::read(&fixture_path).expect("read wj-I_a.json");
+    let root = c600_kernel::json::parse(&bytes).expect("parse wj-I_a.json");
+    let menu_val = root.get("menu").expect("menu field in wj-I_a.json");
+    let menu = Menu::from_record(&f.exact, menu_val).expect("load menu I_a from wj-I_a.json");
+    assert_eq!(menu.identity, I_A_MENU_IDENTITY);
+    assert_eq!(menu.order, I_A_ORDER_DIGEST);
+    assert_eq!(menu.items.len(), 60);
+
+    let mats: Vec<&Mat4> = menu.items.iter().map(|(_, m)| m).collect();
+    let mat_index: HashMap<Mat4, usize> = mats.iter().enumerate().map(|(i, m)| ((*m).clone(), i)).collect();
+
+    // 1. Exact rotation angle for every item from cos(theta) = (tr(M) - 2)/2 in Q(sqrt5).
+    let expected_angles: Vec<u16> = mats
+        .iter()
+        .map(|m| {
+            let trace = (0..4).fold(Q5::zero(), |s, i| s.add(&m[i][i]));
+            let cos = trace.sub(&Q5::int(2)).mul(&Q5::of(1, 0, 2));
+            if cos == Q5::int(1) {
+                0
+            } else if cos == Q5::of(-1, 1, 4) {
+                72
+            } else if cos == Q5::of(-1, 0, 2) {
+                120
+            } else if cos == Q5::of(-1, -1, 4) {
+                144
+            } else if cos == Q5::int(-1) {
+                180
+            } else {
+                panic!("unexpected cosine in I_a: {cos:?}");
+            }
+        })
+        .collect();
+
+    // 2. Identify the five conjugate A_4 subgroups [H_0, H_a, H_b, H_c, H_d] purely from matrices and C1 corners.
+    let h0: Vec<usize> = (0..60)
+        .filter(|&i| f.exact.kplus.index_of_matrix(mats[i], &f.exact.model).is_some())
+        .collect();
+    assert_eq!(h0.len(), 12);
+
+    let conj = |g: &Mat4, sub: &[usize]| -> Vec<usize> {
+        let gt = transpose(g);
+        let mut out: Vec<usize> = sub.iter().map(|&h| mat_index[&matmul(&matmul(g, mats[h]), &gt)]).collect();
+        out.sort_unstable();
+        out
+    };
+    let mut all_subs: BTreeSet<Vec<usize>> = BTreeSet::new();
+    for g in &mats {
+        all_subs.insert(conj(g, &h0));
+    }
+    assert_eq!(all_subs.len(), 5);
+
+    let corners = independent_c1_corners(&f.exact);
+    let mut subgroups: Vec<Vec<usize>> = Vec::with_capacity(5);
+    subgroups.push(h0.clone());
+    for corner in &corners {
+        let third_turns: Vec<usize> = h0
+            .iter()
+            .copied()
+            .filter(|&h| expected_angles[h] == 120 && &matvec(mats[h], corner) == corner)
+            .collect();
+        assert_eq!(third_turns.len(), 2);
+        let matched: Vec<Vec<usize>> = all_subs
+            .iter()
+            .filter(|sub| *sub != &h0 && third_turns.iter().all(|t| sub.binary_search(t).is_ok()))
+            .cloned()
+            .collect();
+        assert_eq!(matched.len(), 1);
+        subgroups.push(matched.into_iter().next().unwrap());
+    }
+    assert_eq!(subgroups.iter().collect::<BTreeSet<_>>().len(), 5);
+
+    const MARKS: [char; 5] = ['0', 'a', 'b', 'c', 'd'];
+    let format_cycles = |perm: [usize; 5]| -> String {
+        let (mut text, mut seen) = (String::new(), [false; 5]);
+        for start in 0..5 {
+            if seen[start] || perm[start] == start {
+                continue;
+            }
+            text.push('(');
+            let mut m = start;
+            while !seen[m] {
+                seen[m] = true;
+                text.push(MARKS[m]);
+                m = perm[m];
+            }
+            text.push(')');
+        }
+        text
+    };
+
+    let expected_cycles: Vec<String> = mats
+        .iter()
+        .map(|g| {
+            let perm: [usize; 5] = std::array::from_fn(|k| {
+                let image = conj(g, &subgroups[k]);
+                subgroups.iter().position(|s| *s == image).expect("conjugate in the 5 A_4 subgroups")
+            });
+            format_cycles(perm)
+        })
+        .collect();
+
+    // Compare all 60 items by number, cycles and angle against wj-I_a.json.
+    for item in 0..60 {
+        let one = menu_turns(I_A_MENU_IDENTITY, I_A_ORDER_DIGEST, &[(0, item)]).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].cycles(), expected_cycles[item], "item {item} cycles disagree with wj-I_a.json");
+        assert_eq!(one[0].angle(), expected_angles[item], "item {item} angle disagrees with wj-I_a.json");
+    }
+
+    // Compare all 3,600 ordered products (a then b -> matrix M_b * M_a) with wj-I_a.json matrices.
+    for a in 0..60 {
+        for b in 0..60 {
+            let prod = matmul(mats[b], mats[a]);
+            let c = mat_index[&prod];
+            let pair = menu_turns(I_A_MENU_IDENTITY, I_A_ORDER_DIGEST, &[(0, a), (0, b)]).unwrap();
+            assert_eq!(pair.len(), 1);
+            assert_eq!(
+                pair[0].cycles(),
+                expected_cycles[c],
+                "product ({a}, {b}) -> item {c} cycles disagree with wj-I_a.json"
+            );
+            assert_eq!(
+                pair[0].angle(),
+                expected_angles[c],
+                "product ({a}, {b}) -> item {c} angle disagrees with wj-I_a.json"
+            );
+        }
+    }
+}
+
+#[test]
+fn n1_05_nearest_first_corner_order_matches_retained_geometry() {
+    let f = fixture();
+    let n = &f.names;
+    let model = &f.exact.model;
+    let corners = independent_c1_corners(&f.exact);
+    const LETTERS: [char; 4] = ['a', 'b', 'c', 'd'];
+
+    // Check ALL 433 regions of C1 (every orbit, the centre, and every region whose corners are not equally near)
+    // directly from the exact Q(sqrt5) polytope vertices in `exact.regions`, independent of `c600-names`.
+    let mut orbits_checked = BTreeSet::new();
+    let mut non_equal_checked = 0usize;
+
+    for region in 0..CELL_SLOTS {
+        let piece = model.slot_piece[region] as usize;
+        let orbit = model.orbit_id[piece];
+        orbits_checked.insert(orbit);
+
+        let k_orbit = f.exact.regions.orbit_of[piece] as usize;
+        let transport = f.exact.regions.transport[piece];
+        let r_mat = f.exact.kplus.matrix(transport, model);
+        let rep_verts = &f.exact.regions.rep_vertices[k_orbit];
+
+        // Exact sum of the piece's vertices lying on facet C1 (dot(n_0, v) == |n|^2).
+        let mut sum: Vec4 = [Q5::zero(), Q5::zero(), Q5::zero(), Q5::zero()];
+        let mut on_c1 = 0usize;
+        for v in rep_verts {
+            let tv = matvec(r_mat, v);
+            if dot(&model.poles[0], &tv) == model.nn {
+                for k in 0..4 {
+                    sum[k] = sum[k].add(&tv[k]);
+                }
+                on_c1 += 1;
+            }
+        }
+        assert!(on_c1 > 0, "region {region} (piece {piece}) has no vertices on C1");
+
+        // All four corners share the same norm, so larger dot(sum, V_i) means strictly nearer to corner i.
+        let scores: [Q5; 4] = std::array::from_fn(|i| dot(&sum, &corners[i]));
+        let mut distinct: Vec<Q5> = Vec::new();
+        for s in &scores {
+            if !distinct.contains(s) {
+                distinct.push(s.clone());
+            }
+        }
+        // Descending order: nearest first.
+        distinct.sort_by(|a, b| b.cmp(a));
+
+        let expected_letters = if distinct.len() == 1 {
+            "0".to_owned()
+        } else {
+            non_equal_checked += 1;
+            // Drop the farthest group; sort equally near letters alphabetically within each group.
+            let mut out = String::new();
+            for level in &distinct[..distinct.len() - 1] {
+                for i in 0..4 {
+                    if &scores[i] == level {
+                        out.push(LETTERS[i]);
+                    }
+                }
+            }
+            out
+        };
+
+        let expected_short = format!("C1.{expected_letters}");
+        assert_eq!(
+            n.short(Object::Piece(piece)).as_deref(),
+            Some(expected_short.as_str()),
+            "nearest-first geometry disagreed at C1 region {region} (piece {piece}, orbit {orbit})"
+        );
+    }
+
+    // All 35 moving orbits plus the fixed centre (-1) and all 432 non-centre regions were checked.
+    let expected_orbits: BTreeSet<i16> = (-1..ORBITS as i16).collect();
+    assert_eq!(orbits_checked, expected_orbits);
+    assert_eq!(non_equal_checked, CELL_SLOTS - 1);
+
+    // Explicit failing case from FINDINGS2.md: O10.C1.ab is piece 22 and O10.C1.ba is piece 162.
+    assert_eq!(n.display(Object::Piece(22)).as_deref(), Some("O10.C1.ab"));
+    assert_eq!(n.display(Object::Piece(162)).as_deref(), Some("O10.C1.ba"));
 }

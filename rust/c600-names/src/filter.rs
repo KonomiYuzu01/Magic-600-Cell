@@ -18,6 +18,8 @@ pub const MAX_FILTER_LEVELS: usize = 40;
 
 /// The last layer around a cell.
 pub(crate) const LAST_LAYER: usize = 15;
+/// 0.4's last depth of `shell`; depths 16 to 30 select nothing (`notation.md`, 4.4).
+pub(crate) const LAST_SHELL: usize = 30;
 
 /// A filter that a reader accepted. Its names are bound: a name typed without its orbit keeps the orbit that was the
 /// working orbit then.
@@ -271,10 +273,20 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>, FilterRefusal> {
 }
 
 /// What 0.4 called a thing that has another spelling now.
-fn old_word(word: &str, argument: Option<&str>) -> Option<FilterRefusal> {
-    let new = match word.to_ascii_lowercase().as_str() {
+fn old_word(word: &str, argument: Option<&str>, depth: Option<&str>) -> Option<FilterRefusal> {
+    let small = word.to_ascii_lowercase();
+    let new = match small.as_str() {
         "cap" => "cap_of",
-        "shell" => "layer",
+        "shell" => {
+            if depth
+                .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|d| d.parse::<usize>().ok())
+                .is_some_and(|d| (LAST_LAYER + 1..=LAST_SHELL).contains(&d))
+            {
+                return Some(FilterRefusal::OldWord("old word shell with depth 16 to 30 selects nothing; write none"));
+            }
+            "layer"
+        }
         "home" | "home_has" => "home_cell",
         "current" | "current_has" => "cell",
         "color" => return Some(FilterRefusal::OldWord("write home_cell(…); colour is only a class")),
@@ -373,11 +385,14 @@ impl<'r> Reader<'r> {
             Token::Word(word) => word,
             other => return Err(FilterRefusal::Unexpected(other.text().to_owned())),
         };
-        let argument = match self.tokens.get(self.at..) {
-            Some([Token::Sign("("), argument, ..]) => Some(argument.text()),
-            _ => None,
+        let (argument, depth) = match self.tokens.get(self.at..) {
+            Some([Token::Sign("("), argument, Token::Sign(","), depth, ..]) => {
+                (Some(argument.text()), Some(depth.text()))
+            }
+            Some([Token::Sign("("), argument, ..]) => (Some(argument.text()), None),
+            _ => (None, None),
         };
-        if let Some(refusal) = old_word(word, argument) {
+        if let Some(refusal) = old_word(word, argument, depth) {
             return Err(refusal);
         }
         let small = word.to_ascii_lowercase();
@@ -464,8 +479,8 @@ fn unquoted(token: &str) -> String {
 pub struct Situation<'s> {
     /// The state, on the lattice.
     pub state: &'s Snapshot,
-    /// The working orbit and its two buffer positions, for `active` and `buffer`.
-    pub working: Option<Working>,
+    /// The working orbit, for `active` and `buffer`; its two buffer positions are the model's.
+    pub working: Option<usize>,
     /// The selected piece, for `selected`, which chooses nothing without one.
     pub selected: Option<usize>,
     /// The orbits protected whole, for `protected`.
@@ -474,13 +489,6 @@ pub struct Situation<'s> {
     pub preview: &'s [usize],
     /// The sets that [`Filter::set_names`] lists, by name.
     pub sets: &'s BTreeMap<String, Members>,
-}
-
-/// The working orbit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Working {
-    pub orbit: usize,
-    pub buffers: [usize; 2],
 }
 
 /// The members of a set by its name.
@@ -678,7 +686,7 @@ impl Names {
                 State::OrientationWrong => each(&|at| held.piece[at] == at && !held.solved[at]),
                 State::CellWrong => each(&|at| !held.cells_right[at]),
                 State::Active => {
-                    let orbits = listed(&[now.working.ok_or(ChoiceRefusal::NoWorkingOrbit)?.orbit], ORBITS)?;
+                    let orbits = listed(&[now.working.ok_or(ChoiceRefusal::NoWorkingOrbit)?], ORBITS)?;
                     each(&|at| orbits.get(model.orbit_id[at] as usize) == Some(&true))
                 }
                 State::Protected => {
@@ -686,7 +694,10 @@ impl Names {
                     each(&|at| orbits.get(model.orbit_id[at] as usize) == Some(&true))
                 }
                 State::Selected => Ok(of_homes(listed(now.selected.as_slice(), NP)?)),
-                State::Buffer => listed(&now.working.ok_or(ChoiceRefusal::NoWorkingOrbit)?.buffers, NP),
+                State::Buffer => {
+                    let orbit = now.working.ok_or(ChoiceRefusal::NoWorkingOrbit)?;
+                    listed(&self.kernel.orbit_buffers(orbit).ok_or(ChoiceRefusal::OutOfRange)?, NP)
+                }
                 State::Preview => listed(now.preview, NP),
             },
         }
