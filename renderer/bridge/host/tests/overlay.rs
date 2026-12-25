@@ -19,7 +19,7 @@ use std::sync::Arc;
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
-use c600_overlay::{Overlay, WriteStep, FILE, VERSIONS};
+use c600_overlay::{Overlay, Store, WriteStep, FILE, LOCK, VERSIONS};
 use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::overlay::*;
@@ -504,7 +504,7 @@ fn an_unstarted_kernel_check_fails_closed() {
 }
 
 #[test]
-fn a_failed_commit_rolls_back_the_open_sessions_keys_and_digest() {
+fn a_stale_commit_keeps_the_other_writers_keys_and_digest() {
     let run = Run::create("c1-rollback", &checkout().join("assets"));
     run.open(0);
     run.ok(run.session());
@@ -516,8 +516,11 @@ fn a_failed_commit_rolls_back_the_open_sessions_keys_and_digest() {
     std::fs::write(run.user().join(FILE), FULL).unwrap();
     assert_eq!(run.commit(id), M6H_E_HOST);
     assert!(run.error().contains("changed after this preview was made"), "{}", run.error());
-    assert_eq!(field(&run.state(), "digest"), field(&shipped, "digest"));
-    assert!(!run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), "F8 was rolled back");
+    let state = run.state();
+    assert_ne!(field(&state, "digest"), field(&shipped, "digest"));
+    assert_eq!(field(&state, "applied/digest"), field(&state, "digest"));
+    assert_eq!(field(&state, "applied/look/density"), string("compact"));
+    assert!(!run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), "refused F8 was installed");
 }
 
 #[test]
@@ -822,7 +825,7 @@ fn a_new_session_checks_the_menu_before_it_writes() {
 }
 
 #[test]
-fn preview_compares_against_the_really_applied_state_after_tool_registration() {
+fn preview_refreshes_the_applied_state_after_tool_registration() {
     let run = Run::create("c1-20-preview-baseline", &checkout().join("assets"));
     run.open(0);
     run.ok(run.session());
@@ -841,15 +844,14 @@ fn preview_compares_against_the_really_applied_state_after_tool_registration() {
         m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ch.as_ptr(), ch.len())
     });
 
-    // Preview an empty overlay: it must report removal of the active F8 window binding.
+    // The refresh has already dropped F8. Preview still lists its removal from the file.
     let empty = r#"{"format": "magic600-overlay", "version": 1}"#;
     let (code, _id) = run.preview(empty);
     run.ok(code);
     let preview = run.answer();
-    let changes = field(&preview, "changes");
-    let places: Vec<&str> =
-        changes.as_array().unwrap().iter().filter_map(|c| c.get("place").and_then(Value::as_str)).collect();
-    assert!(places.contains(&"keymap.global.F8"), "preview hid removal of active F8 binding: {places:?}");
+    assert_eq!(field(&preview, "changes"), Value::Array(vec![]));
+    assert_eq!(field(&field(&preview, "stored").as_array().unwrap()[0], "place"), string("keymap.global.F8"));
+    assert_eq!(left(&field(&run.state(), "applied")), [("keymap[0]".to_owned(), "conflict".to_owned())]);
 }
 
 #[test]
@@ -1445,8 +1447,9 @@ fn overlay_inverse_uses_checked_base() {
     std::fs::write(run.user().join(FILE), FULL).unwrap();
     run.press(UNDO);
     let state = run.state();
-    assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("other"), Value::Null));
-    assert!(field(&state, "fault").as_str().unwrap().contains("changed after this preview was made"));
+    assert_eq!(field(&state, "recorded"), string("other"));
+    assert_eq!(field(&state, "applied/look/density"), string("compact"));
+    assert!(field(&state, "fault").as_str().unwrap().contains("changed"));
     assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
     run.refused(RETRY, "no change waits");
     assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
@@ -1838,8 +1841,10 @@ fn a_layout_is_shown_again_after_a_restart_until_the_window_says_so() {
 
     let run = again(run);
     asks(&run, "learn");
-    assert_eq!(field(&run.shown("solve"), "recorded"), string("unconfirmed"), "another layout confirms nothing");
-    let state = run.shown("learn");
+    let current = field(&run.state(), "applied");
+    let wrong = json::object([("layout", string("solve")), ("token", field(&current, "token"))]);
+    assert_eq!(field(&run.confirm(&wrong), "recorded"), string("unconfirmed"), "another layout confirms nothing");
+    let state = run.confirm(&current);
     assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("in-use"), Value::Null));
     let run = again(run);
     let state = run.state();
@@ -1940,7 +1945,7 @@ fn a_change_with_a_part_without_effect_is_incomplete() {
         run.ok(run.preview(&density("comfortable")).0);
         see(&run);
         match by_retry {
-            true => drop(run.apply(RETRY, None).unwrap()),
+            true => run.refused(RETRY, "no change waits"),
             false => assert_eq!(left(&run.lay()), []),
         }
         let state = run.state();
@@ -2297,7 +2302,6 @@ fn a_second_layout_step_waits_until_the_first_is_in_force() {
         assert_eq!((shown(&run), run.f8()), (string("learn"), true), "the last redo shows its layout, {posted}");
         assert_eq!(held(&run), with);
     }
-    run.shown("learn");
     let (file, folder) = (run.file(), run.folder.clone());
     drop(run);
     let run = Run::again(&folder, 0);
@@ -2353,8 +2357,8 @@ fn eligibility_and_installed_keys_are_both_current() {
     assert_eq!(run.recorded(), string("incomplete"));
     run.lay();
     run.register("see", "F7");
-    assert_eq!(run.recorded(), string("incomplete"));
-    run.apply(RETRY, None).unwrap();
+    assert_eq!(run.recorded(), string("in-use"));
+    run.refused(RETRY, "no change waits");
     run.register("other", "F8");
     assert_eq!(run.recorded(), string("incomplete"));
     run.lay();
@@ -2380,21 +2384,17 @@ fn same_name_separate_confirmations() {
 }
 
 #[test]
-fn retry_rechecks_even_an_unchanged_destination() {
+fn retry_rechecks_the_file_after_preview() {
     let (run, _) = scripted("c2-retry-stale");
-    run.register("see", "F7");
-    run.apply(&f8_op(r#""bind", "target": "tool.mine.see""#), None).unwrap();
-    run.enter("one");
-    run.lay();
-    run.register("see", "F7");
+    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
     let id = run.prepared(RETRY);
     let mut b = c600_overlay::Store::open(&run.user(), false);
-    b.commit(b.prepare(Overlay::default()).unwrap()).unwrap();
+    b.commit(b.prepare(Overlay::parse(FULL.as_bytes()).unwrap()).unwrap()).unwrap();
     let after = run.file();
     assert_eq!(run.commit(id), M6H_E_HOST);
     assert_eq!(field(&run.answer(), "code"), string("stale"));
     assert_eq!(run.file(), after);
-    assert_eq!(run.recorded(), string("pending"));
+    assert_eq!(run.recorded(), string("other"));
 }
 
 #[test]
@@ -2410,11 +2410,12 @@ fn selection_over_duplicates_keeps_the_original_bytes() {
     run.enter("one");
     let applied = run.apply(&use_layout("learn"), None).unwrap();
     assert_eq!(left(&applied), [("keymap[1]".to_owned(), "duplicate".to_owned())]);
-    run.shown("learn");
+    run.confirm(&applied);
     for (key, id) in [(UNDO, "solve"), (REDO, "learn")] {
         run.press(key);
-        assert_eq!(field(&run.state(), "applied/layout"), string(id));
-        run.shown(id);
+        let applied = field(&run.state(), "applied");
+        assert_eq!(field(&applied, "layout"), string(id));
+        run.confirm(&applied);
     }
     run.enter("one");
     assert_eq!(field(&run.state(), "applied"), Value::Null);
@@ -2445,15 +2446,15 @@ fn delayed_learn_cannot_confirm_a_redo() {
     run.press(REDO);
     let latest = field(&run.state(), "applied");
     assert_ne!(first.get("token"), latest.get("token"));
-    let confirm =
-        |answer: &Value| json::object([("layout", string("learn")), ("token", field(answer, "token"))]).canonical();
-    run.shown(&confirm(&first));
-    run.shown("learn");
+    run.confirm(&first);
     run.enter("one");
-    assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
-    run.shown(&confirm(&latest));
+    let current = field(&run.state(), "applied");
+    assert_eq!(field(&current, "layout"), string("learn"));
+    run.confirm(&latest);
+    assert_eq!(field(&run.state(), "applied"), current);
+    run.confirm(&current);
     run.enter("one");
-    assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
 }
 
 #[test]
@@ -2495,8 +2496,8 @@ fn identical_mixed_endpoints_ignore_old_notes() {
 }
 
 #[test]
-fn late_writer_after_journal_refuses_even_a_layout_only_preview() {
-    for request in [studio(), use_layout("learn")] {
+fn late_writer_after_journal_refuses_settings_publication() {
+    for request in [studio(), mixed("comfortable")] {
         let (run, _) = scripted("c2-race");
         let id = run.prepared(&request);
         let before = run.journal("one");
@@ -2541,4 +2542,542 @@ fn copied_journal_does_not_inherit_the_window_confirmation() {
     run.confirm(&current);
     run.enter("one");
     assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+// Orders from the C2 read, exercised through the same host as the window.
+
+fn external(run: &Run, file: Overlay) {
+    let mut store = Store::open(&run.user(), false);
+    store.commit(store.prepare(file).unwrap()).unwrap();
+}
+
+fn mixed(preset: &str) -> String {
+    script(&format!(
+        r#"{{"op":"use_layout","id":"learn","version":1}},{{"op":"density","preset":"{preset}","version":1}}"#
+    ))
+}
+
+#[test]
+fn agc01_another_window_finishes_a_theme_or_mixed_change() {
+    for (name, request, selection) in
+        [("agc01-theme", density("compact"), false), ("agc01-mixed", mixed("compact"), true)]
+    {
+        let (run, _) = scripted(name);
+        let before = field(&run.state(), "digest");
+        run.apply(&request, Some(WriteStep::PublishOverlay)).unwrap_err();
+        assert_eq!(run.recorded(), string("pending"));
+        let mut target = Overlay::default();
+        target.theme.density = Some("compact".into());
+        external(&run, target);
+        let state = run.state();
+        assert_eq!(field(&state, "applied/look/density"), string("compact"));
+        assert_ne!(field(&state, "digest"), before);
+        assert_eq!(field(&state, "digest"), field(&state, "applied/digest"));
+        if selection {
+            assert_eq!(field(&state, "recorded"), string("unconfirmed"));
+            assert_eq!(field(&state, "applied/layout"), string("learn"));
+            run.confirm(&field(&state, "applied"));
+        }
+        assert_eq!(run.recorded(), string("in-use"));
+        assert_eq!(field(&run.state(), "applied"), Value::Null);
+        assert_eq!(run.preview(RETRY).0, M6H_E_HOST);
+    }
+}
+
+#[test]
+fn agc01_removed_layout_is_never_handed_over() {
+    let (run, _) = scripted("agc01-mine");
+    run.apply(FULL, None).unwrap();
+    run.apply(&use_layout("mine"), None).unwrap();
+    run.enter("one");
+    external(&run, Overlay::default());
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("incomplete"));
+    assert_eq!(field(&state, "applied").get("layout"), None);
+    assert_eq!(left(&field(&state, "applied")), [("layout".to_owned(), "unknown-layout".to_owned())]);
+}
+
+#[test]
+fn agc02_undo_layout_then_pending_settings() {
+    let (run, _) = scripted("agc02-ready");
+    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    assert_eq!(run.recorded(), string("pending"));
+    run.apply(&use_layout("learn"), None).unwrap();
+    assert_eq!(run.recorded(), string("pending"));
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!(field(&state, "applied/layout"), string("solve"));
+    assert_eq!(field(&state, "recorded"), string("pending"));
+    let before = run.journal("one").len();
+    run.press(UNDO);
+    assert!(run.journal("one").len() > before);
+    assert_eq!(run.recorded(), string("in-use"));
+    assert_eq!(run.file(), None);
+}
+
+#[test]
+fn agc03_mixed_choice_survives_later_settings_and_reopen() {
+    let (run, _) = scripted("agc03-mixed");
+    let applied = run.apply(&mixed("comfortable"), None).unwrap();
+    assert_eq!(field(&applied, "layout"), string("learn"));
+    run.apply(&density("compact"), None).unwrap();
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("unconfirmed"));
+    assert_eq!(field(&state, "applied/layout"), string("learn"));
+    run.confirm(&field(&state, "applied"));
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn agc04_locked_damage_lays_defaults_and_keeps_the_bytes() {
+    let run = Run::create("agc04-lay", &checkout().join("assets"));
+    std::fs::create_dir_all(run.user()).unwrap();
+    let damaged = br#"{"format":"magic600-overlay""#;
+    std::fs::write(run.user().join(FILE), damaged).unwrap();
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(run.user().join(LOCK)).unwrap();
+    lock.lock().unwrap();
+    let opened = run.open(0);
+    drop(lock);
+    assert_eq!(field(&run.lay(), "look"), json::object([]));
+    assert_eq!(field(&opened, "file"), string("unreadable"));
+    assert_eq!(field(&run.state(), "file"), string("unreadable"));
+    assert_eq!(run.file().unwrap(), damaged);
+}
+
+#[test]
+fn agc04_damage_between_open_and_lay_has_no_applied_fallback_yet() {
+    let run = Run::create("agc04-after-open", &checkout().join("assets"));
+    external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+    run.open(0);
+    let path = run.user().join(FILE);
+    std::fs::write(&path, b"{").unwrap();
+    assert_eq!(field(&run.lay(), "look"), json::object([]));
+    std::fs::write(&path, F8).unwrap();
+    run.enter("one");
+    let current = run.state();
+    assert!(run.f8());
+    std::fs::write(&path, b"{").unwrap();
+    assert_eq!(field(&run.lay(), "digest"), field(&current, "digest"));
+    assert!(run.f8());
+    assert_eq!(run.file().unwrap(), b"{");
+}
+
+#[test]
+fn agc05_layout_only_does_not_publish_or_lock_the_file() {
+    let (run, _) = scripted("agc05-late");
+    let id = run.prepared(&use_layout("learn"));
+    let mut b = Store::open(&run.user(), false);
+    let mut writes = Vec::new();
+    // SAFETY: the fixture owns the host. The second store only touches the file.
+    commit_with_hook(unsafe { &mut *run.host }, id, &mut |at| {
+        writes.push(at);
+        if at == WriteStep::LockFolder {
+            b.commit(b.prepare(Overlay::parse(FULL.as_bytes()).unwrap()).unwrap()).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(writes.is_empty());
+    assert_eq!(field(&run.answer(), "layout"), string("learn"));
+    assert_eq!(run.recorded(), string("in-use"));
+    assert_eq!(run.file(), None);
+}
+
+#[test]
+fn agc05_layout_only_checks_existence_before_journalling() {
+    let (run, _) = scripted("agc05-base");
+    run.apply(FULL, None).unwrap();
+    let id = run.prepared(&use_layout("mine"));
+    let before = run.journal("one");
+    external(&run, Overlay::default());
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert_eq!(field(&run.answer(), "recorded"), string("no"));
+    assert_eq!(run.journal("one"), before);
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), Value::Null);
+    assert_eq!(field(&state, "applied").get("layout"), None);
+
+    let id = run.prepared(&use_layout("learn"));
+    external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+    let file = run.file();
+    run.ok(run.commit(id));
+    assert_eq!(field(&run.answer(), "layout"), string("learn"));
+    assert_eq!(field(&run.answer(), "look/density"), string("compact"));
+    assert_eq!(run.file(), file);
+}
+
+#[test]
+fn agc06_bare_id_cannot_confirm_a_redo() {
+    let (run, _) = scripted("agc06-bare");
+    let first = run.apply(&use_layout("learn"), None).unwrap();
+    run.confirm(&first);
+    run.press(UNDO);
+    run.state();
+    run.press(REDO);
+    assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
+    for bad in ["learn", r#"{"layout":"learn"}"#, r#"{"layout":"learn","token":"t","extra":1}"#] {
+        // SAFETY: a live host and readable bytes.
+        assert_ne!(unsafe { m6h_overlay_shown(run.host, bad.as_ptr(), bad.len()) }, M6H_OK);
+        assert!(run.error().contains("token"));
+    }
+    run.confirm(&first);
+    run.enter("one");
+    let current = field(&run.state(), "applied");
+    assert_eq!(field(&current, "layout"), string("learn"));
+    run.confirm(&current);
+    run.enter("one");
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+}
+
+#[test]
+fn agc07_unreachable_redo_does_not_block_a_layout() {
+    let (run, _) = scripted("agc07-other");
+    run.apply(&density("compact"), None).unwrap();
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("in-use"));
+    external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+    assert_eq!(run.recorded(), string("other"));
+    assert_eq!(run.preview(RETRY).0, M6H_E_HOST);
+    assert_eq!(field(&run.apply(&use_layout("learn"), None).unwrap(), "layout"), string("learn"));
+    assert_eq!(run.recorded(), string("other"));
+}
+
+#[test]
+fn agc08_external_undo_destination_is_already_in_force() {
+    let (run, _) = scripted("agc08-settle");
+    let original = field(&run.state(), "digest");
+    run.apply(&density("compact"), None).unwrap();
+    external(&run, Overlay::default());
+    let before = run.file();
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!(field(&state, "fault"), Value::Null);
+    assert_eq!(field(&state, "recorded"), string("in-use"));
+    assert_eq!(field(&state, "digest"), original);
+    assert_eq!(field(&state, "applied/look"), json::object([]));
+    assert_eq!(run.file(), before);
+}
+
+#[test]
+fn agc09_no_customisation_has_no_status() {
+    let run = Run::create("agc09-safe", &checkout().join("assets"));
+    run.open(1);
+    run.lay();
+    run.enter("one");
+    assert_eq!(run.recorded(), Value::Null);
+    assert_eq!(field(&run.state(), "file"), string("safe-mode"));
+
+    let run = Run::create("agc09-prelay", &checkout().join("assets"));
+    run.open(0);
+    run.enter("one");
+    assert_eq!(run.recorded(), Value::Null);
+    std::fs::create_dir_all(run.user()).unwrap();
+    std::fs::write(run.user().join(FILE), b"{").unwrap();
+    let state = run.state();
+    assert_eq!(field(&state, "file"), string("unreadable"));
+    assert_eq!(field(&state, "recorded"), Value::Null);
+}
+
+#[test]
+fn agc09_unreadable_confirmation_preserves_pending_settings() {
+    let (run, _) = scripted("agc09-receipt");
+    run.apply(&use_layout("learn"), None).unwrap();
+    std::fs::create_dir(run.folder.join("one/layout.shown")).unwrap();
+    assert_eq!(run.recorded(), string("unconfirmed"));
+    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("pending"));
+    assert_eq!(field(&state, "applied/layout"), string("learn"));
+}
+
+#[cfg(windows)]
+#[test]
+fn agc10_read_only_overlay_and_journal() {
+    let (run, _) = scripted("ro-overlay");
+    run.apply(&density("compact"), None).unwrap();
+    let path = run.user().join(FILE);
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut perms = original.clone();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+
+    // Writing over read-only overlay.json fails cleanly at PublishOverlay -> pending, file intact.
+    let res = run.apply(&density("comfortable"), None);
+    assert!(res.is_err());
+    assert_eq!(field(&run.answer(), "code"), string("not-written"));
+    assert_eq!(field(&run.state(), "recorded"), string("pending"));
+
+    std::fs::set_permissions(&path, original).unwrap();
+
+    // Read-only journal file: script preview succeeds, commit returns unknown fate, overlay.json untouched.
+    let (run2, _) = scripted("ro-journal-v2");
+    let jpath = run2.folder.join("one").join(JOURNAL);
+    let original = std::fs::metadata(&jpath).unwrap().permissions();
+    let mut jperms = original.clone();
+    jperms.set_readonly(true);
+    std::fs::set_permissions(&jpath, jperms).unwrap();
+
+    let id = run2.prepared(&density("compact"));
+    let committed = run2.commit_failing(id, None);
+    let code = field(&run2.answer(), "code");
+    let rec = field(&run2.state(), "recorded");
+    let exists = run2.user().join(FILE).exists();
+
+    std::fs::set_permissions(&jpath, original).unwrap();
+
+    assert!(committed.is_err());
+    assert_eq!(code, string("unknown"));
+    assert_eq!(rec, string("unknown"));
+    assert!(!exists);
+}
+
+// The journal, current file (even its previous link) and absence of a receipt
+// coincide before a retry and after another window undoes that retry.
+#[test]
+fn agc03_external_file_undo_erases_the_only_evidence_of_publication() {
+    let (run, _) = scripted("agc03-external-undo");
+    run.apply(F8, None).unwrap();
+    run.apply(&mixed("comfortable"), Some(WriteStep::PublishOverlay)).unwrap_err();
+    let before = (run.journal("one"), run.file());
+    assert_eq!(run.recorded(), string("pending"));
+    let answer = run.apply(RETRY, None).unwrap();
+    assert_eq!(field(&answer, "layout"), string("learn"));
+    let mut b = Store::open(&run.user(), false);
+    b.commit(b.undo().unwrap()).unwrap();
+    assert_eq!((run.journal("one"), run.file()), before);
+    assert!(!run.folder.join("one/layout.shown").exists());
+    run.enter("one");
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("pending"));
+    assert_eq!(field(&state, "applied").get("layout"), None);
+}
+
+// Orders drive the host's CommandLayer, journal, Store and window acknowledgements.
+// Each row states the expected answer directly, independent of the host's digest tests.
+mod orders {
+    use super::*;
+    use std::time::Instant;
+    use Op::*;
+
+    #[derive(Debug, Copy, Clone)]
+    enum Op {
+        Settings,
+        Layout,
+        Both,
+        BackToSolve,
+        Undo,
+        Redo,
+        Reopen,
+        Same,
+        Start,
+        Other,
+        Remove,
+        Crash,
+        Damage,
+        Repair,
+        Old,
+        Foreign,
+        Right,
+        Mine,
+        Preview,
+        CommitStale,
+        ScriptPreview,
+        #[cfg(windows)]
+        ReadOnly,
+    }
+
+    type Row = (Op, &'static str, &'static str);
+    const HISTORY: &[Row] = &[
+        (Settings, "in-use", ""),
+        (Layout, "in-use", "learn"),
+        (Right, "in-use", ""),
+        (BackToSolve, "in-use", "solve"),
+        (Undo, "in-use", "learn"),
+        (Undo, "in-use", "solve"),
+        (Undo, "in-use", ""),
+        (Redo, "in-use", ""),
+        (Redo, "in-use", "learn"),
+        (Redo, "in-use", "solve"),
+        (Reopen, "unconfirmed", "solve"),
+        (Old, "unconfirmed", "solve"),
+        (Foreign, "unconfirmed", "solve"),
+        (Right, "in-use", ""),
+        (Reopen, "in-use", ""),
+    ];
+    const WRITERS: &[Row] = &[
+        (Crash, "pending", ""),
+        (Reopen, "pending", ""),
+        (Layout, "pending", "learn"),
+        (Undo, "pending", "solve"),
+        (Undo, "in-use", ""),
+        (Redo, "in-use", ""),
+        (Same, "in-use", ""),
+        (Start, "pending", ""),
+        (Other, "other", ""),
+        (Mine, "other", "mine"),
+        (Remove, "pending", ""),
+        (Reopen, "pending", ""),
+    ];
+    const DAMAGED: &[Row] = &[
+        (Preview, "", ""),
+        (Other, "", ""),
+        (CommitStale, "", ""),
+        (ScriptPreview, "", ""),
+        (Start, "", ""),
+        (CommitStale, "", ""),
+        (Other, "", ""),
+        (Mine, "in-use", "mine"),
+        (Damage, "unknown", ""),
+        (Repair, "in-use", ""),
+        (Reopen, "unconfirmed", "mine"),
+        (Remove, "incomplete", ""),
+        (Reopen, "incomplete", ""),
+    ];
+    const CHOICE: &[Row] = &[
+        (Both, "in-use", "learn"),
+        (Settings, "in-use", ""),
+        (Reopen, "unconfirmed", "learn"),
+        (Right, "in-use", ""),
+        (Reopen, "in-use", ""),
+        #[cfg(windows)]
+        (ReadOnly, "pending", ""),
+        #[cfg(windows)]
+        (Reopen, "pending", ""),
+    ];
+
+    fn exercise(name: &str, rows: &[Row], cut: Option<(usize, &str)>) {
+        let (mut run, _) = scripted(name);
+        let mut delivered = Value::Null;
+        let mut old = Value::Null;
+        let mut saved = None;
+        let mut preview = 0;
+        for (index, &(op, status, layout)) in rows.iter().enumerate() {
+            let mut reply = None;
+            let mut state = None;
+            let before = run.journal("one").len();
+            match op {
+                Settings => reply = Some(run.apply(&density("compact"), None).unwrap()),
+                Layout => reply = Some(run.apply(&use_layout("learn"), None).unwrap()),
+                Mine => reply = Some(run.apply(&use_layout("mine"), None).unwrap()),
+                Both => reply = Some(run.apply(&mixed("comfortable"), None).unwrap()),
+                BackToSolve => {
+                    let request = mixed("comfortable")
+                        .replace(r#""id":"learn""#, r#""id":"solve""#)
+                        .replace(r#""layout": "solve""#, r#""layout": "learn""#);
+                    reply = Some(run.apply(&request, None).unwrap());
+                }
+                #[cfg(windows)]
+                ReadOnly => {
+                    let path = run.user().join(FILE);
+                    let original = std::fs::metadata(&path).unwrap().permissions();
+                    let mut ro = original.clone();
+                    ro.set_readonly(true);
+                    std::fs::set_permissions(&path, ro).unwrap();
+                    let bytes = run.file();
+                    let result = run.apply(&density("comfortable"), None);
+                    std::fs::set_permissions(&path, original).unwrap();
+                    assert!(result.is_err());
+                    assert_eq!(run.file(), bytes);
+                }
+                Crash => {
+                    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
+                    assert_eq!(run.file(), None);
+                }
+                Undo => run.press(UNDO),
+                Redo => run.press(REDO),
+                Reopen => {
+                    let folder = run.folder.clone();
+                    drop(run);
+                    run = Run::again(&folder, 0);
+                    run.enter("one");
+                }
+                Same => {
+                    let mut file = Overlay::default();
+                    file.theme.density = Some("compact".into());
+                    external(&run, file);
+                }
+                Start | Remove => external(&run, Overlay::default()),
+                Other => external(&run, Overlay::parse(FULL.as_bytes()).unwrap()),
+                Damage => {
+                    saved = run.file();
+                    std::fs::write(run.user().join(FILE), b"{").unwrap();
+                }
+                Repair => std::fs::write(run.user().join(FILE), saved.take().unwrap()).unwrap(),
+                Old => state = Some(run.confirm(&old)),
+                Foreign => state = Some(run.shown(r#"{"layout":"solve","token":"foreign"}"#)),
+                Right => state = Some(run.confirm(&delivered)),
+                Preview => preview = run.prepared(F8),
+                ScriptPreview => preview = run.prepared(&density("comfortable")),
+                CommitStale => {
+                    assert_eq!(run.told(preview, None), "stale false no");
+                    assert_eq!(run.journal("one").len(), before);
+                }
+            }
+            if matches!(op, Settings | Layout | Both | BackToSolve | Mine | Undo | Redo | Crash) {
+                assert!(run.journal("one").len() > before, "{name} {index} {op:?}");
+            }
+            let bytes = run.file();
+            let state = state.unwrap_or_else(|| run.state());
+            if !matches!(op, Undo | Redo) {
+                assert_eq!(run.file(), bytes, "{name} {index} {op:?} wrote on observation");
+            }
+            let answer = reply.unwrap_or_else(|| field(&state, "applied"));
+            let expected = if status.is_empty() { Value::Null } else { string(status) };
+            assert_eq!(field(&state, "recorded"), expected, "{name} {index} {op:?}");
+            assert_eq!(answer.get("layout").and_then(Value::as_str).unwrap_or(""), layout, "{name} {index} {op:?}");
+            if !layout.is_empty() {
+                assert!(answer.get("token").is_some());
+                if delivered.get("token") != answer.get("token") {
+                    old = std::mem::replace(&mut delivered, answer);
+                }
+            }
+            if let Some((_, expected_layout)) = cut.filter(|(after, _)| *after == index) {
+                run.enter("one");
+                let again = run.state();
+                if !expected_layout.is_empty() {
+                    assert_eq!(field(&again, "recorded"), string("unconfirmed"));
+                    assert_eq!(field(&again, "applied/layout"), string(expected_layout));
+                    old = std::mem::replace(&mut delivered, field(&again, "applied"));
+                    if !matches!(rows[index + 1].0, Reopen | Right) {
+                        run.confirm(&delivered);
+                    }
+                } else {
+                    assert_eq!(field(&again, "recorded"), string("in-use"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agc10_fast() {
+        let start = Instant::now();
+        for (name, rows) in [("history", HISTORY), ("writers", WRITERS), ("file", DAMAGED), ("choice", CHOICE)] {
+            exercise(&format!("agc10-{name}"), rows, None);
+        }
+        eprintln!("4 orders, maximum depth 15 in {:?}", start.elapsed());
+    }
+
+    #[test]
+    #[ignore = "full tier: reopen after each prefix of three changes and their undo and redo"]
+    fn agc10_prefixes() {
+        let start = Instant::now();
+        // Undo and redo of settings alone (6, 7) still owe the selection from 5.
+        for cut in [
+            (0, ""),
+            (1, "learn"),
+            (3, "solve"),
+            (4, "learn"),
+            (5, "solve"),
+            (6, "solve"),
+            (7, "solve"),
+            (8, "learn"),
+            (9, "solve"),
+        ] {
+            exercise("agc10-full", HISTORY, Some(cut));
+        }
+        eprintln!("9 orders with an extra reopen in {:?}", start.elapsed());
+    }
 }

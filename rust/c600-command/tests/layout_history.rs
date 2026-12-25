@@ -755,7 +755,7 @@ fn interleaved_move_layout_undo_reopen() {
     }
     assert_eq!(g.record(OVERLAY_RECORD), f.layer.record(OVERLAY_RECORD));
     assert_eq!(g.take_overlay_step(), None, "a replayed step publishes nothing");
-    let last = g.overlay_step().expect("the last step").clone();
+    let last = g.settings_step().expect("the last step").clone();
     assert_eq!((last.back, last.from(), last.to()), (true, content("c").as_str(), content("b").as_str()));
 
     // The redo leads from b to c; the undo of the first change leads from b to a.
@@ -803,14 +803,13 @@ fn a_second_layout_step_waits_for_the_first() {
     let back = f.layer.take_overlay_step().expect("the first undo is still there");
     assert_eq!(back.parts(), &layout("solve"));
 
-    // The host could not put it in force: only its own way back is open, although the overlay is the first change's.
-    f.layer.set_overlay(Some(content("b")), true);
-    assert_eq!(code_of(&f.press("Ctrl+Alt+KeyZ").unwrap()), code::REVISION_CHANGED);
-    assert_eq!(f.durable(), before);
+    // A guarded settings step stays reachable in both directions through a layout-only action.
     for keys in ["Ctrl+Alt+KeyY", "Ctrl+Alt+KeyZ"] {
+        f.layer.set_overlay(Some(content("b")), true);
         assert!(committed(&f.press(keys).unwrap()), "{keys}");
-        f.publish("b");
+        assert!(f.layer.take_overlay_step().unwrap().change.layout_only());
     }
+    f.layer.set_overlay(Some(content("b")), true);
     assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
 }
@@ -890,7 +889,7 @@ fn an_older_record_under_the_reserved_name_is_plain_data() {
     assert_eq!(g.revision().digest, f.layer.revision().digest);
     assert_eq!(g.record("overlay/notes"), Some(&record("mine")));
     assert_eq!(g.record(OVERLAY_RECORD).map(|record| &record.payload), Some(&payload));
-    assert_eq!((g.overlay_step().cloned(), g.take_overlay_step()), (None, None));
+    assert_eq!((g.settings_step().cloned(), g.take_overlay_step()), (None, None));
 
     // The move, then the older `overlay/change`, are undone as any record is, and publish nothing.
     let mut shell = Shell::new(Secret::fixed(SECRET), "again");
@@ -901,7 +900,7 @@ fn an_older_record_under_the_reserved_name_is_plain_data() {
     }
     assert_eq!(g.record(OVERLAY_RECORD), None);
     assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
-    assert_eq!((g.record("overlay/theme").cloned(), g.overlay_step().cloned()), (None, None));
+    assert_eq!((g.record("overlay/theme").cloned(), g.settings_step().cloned()), (None, None));
     assert_eq!(g.take_overlay_step(), None);
     let args = json::object([("payload", text("x")), ("provenance", text("block")), ("record", text("overlay/notes"))]);
     assert_eq!(
@@ -985,7 +984,7 @@ fn only_a_confirmed_change_writes_the_record() {
         let mut plain = g.layer.store().clone();
         edit(&mut plain.log[0]);
         let plain = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), plain).unwrap();
-        assert_eq!((plain.recovery(), plain.overlay_step()), (None, None));
+        assert_eq!((plain.recovery(), plain.settings_step()), (None, None));
     }
 }
 

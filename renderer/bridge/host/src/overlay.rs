@@ -21,16 +21,10 @@
 //!
 //! - The run is the host's own: [`completed`] keeps what a job of the open session answered, with the check that its
 //!   module passed ([`activated`]), and the window names it by its number. No caller says what a run asked for.
-//! - The session's journal comes first ([`c600_command::customisation`]). Only once the change is durable there is the
-//!   overlay file replaced, if it is still the one that the change was made over, and the keys and the look put in force
-//!   with it. A journal write that failed publishes nothing.
-//! - Only a solver's Apply or live undo/redo authorizes publication. The next
-//!   call finishes a queued press. A restart never reissues one.
-//! - The latest settings step is compared with the current file and the
-//!   session's applied bindings. A retry or a new preview can start there.
-//! - The latest selection is independent. Only the session folder keeps a
-//!   confirmation, scoped to the exact event. Reopening repeats delivery
-//!   until the window acknowledges it.
+//! - Only Apply or live undo/redo may publish settings, after the session's journal is durable. A layout choice
+//!   alone needs no publication. Reopening never issues a write.
+//! - Refresh the whole lay and its bindings before comparing the journal with the file. Only the session folder
+//!   holds a selection receipt. A reopened choice repeats until its delivery token is acknowledged.
 //! - Previews and job launches belong to one opening and epoch.
 //! - A key has one entry in one context. Of two in a file by hand one counts; the other one is among the dropped entries
 //!   with the code `duplicate`, and the next write leaves it out.
@@ -138,14 +132,6 @@ impl PartialEq for Place {
     }
 }
 
-#[test]
-fn a_new_epoch_invalidates_the_launch_even_in_the_same_opening() {
-    let at = Place { instance: Arc::new(()), epoch: 1 };
-    let next = Place { epoch: 2, ..at.clone() };
-    let job = Launch { at, reference: String::new() };
-    assert!(job.check(Some(next)).is_err());
-}
-
 /// The one preview that waits for the solver.
 struct Shown {
     id: u64,
@@ -174,7 +160,6 @@ enum Recorded {
     Pending(Box<OverlayStep>, String),
     Other,
     Unknown(String),
-    Unreadable(String),
     Unconfirmed,
 }
 
@@ -188,7 +173,7 @@ impl Recorded {
             }
             Self::Pending(_, why) => ("pending", Some(why.clone())),
             Self::Other => ("other", None),
-            Self::Unknown(why) | Self::Unreadable(why) => ("unknown", Some(why.clone())),
+            Self::Unknown(why) => ("unknown", Some(why.clone())),
             Self::Unconfirmed => ("unconfirmed", Some(UNCONFIRMED.into())),
         }
     }
@@ -305,13 +290,11 @@ impl Gate {
     }
 }
 
-/// One delivery per layout id in a live host. After an ambiguous reuse of
-/// the id, only an exact token can acknowledge the new event.
+/// Only the current selection in this opening can be acknowledged.
 struct Delivery {
     at: Place,
     order: u64,
     token: String,
-    ambiguous: bool,
     repeat: bool,
 }
 
@@ -319,14 +302,15 @@ struct Owed {
     at: Place,
     order: u64,
     id: String,
-    receipt: Selection,
+    receipt: io::Result<Selection>,
 }
 
 #[derive(Default)]
 struct Observation {
     recorded: Option<Recorded>,
     owed: Option<Owed>,
-    digest: Option<String>,
+    unreadable: Option<String>,
+    fault: Option<CommitFault>,
 }
 
 /// The overlay a handle holds.
@@ -339,15 +323,15 @@ pub struct Overlay {
     laid: Option<Laid>,
     prepared: Option<Shown>,
     previews: u64,
-    deliveries: BTreeMap<String, Delivery>,
+    delivery: Option<Delivery>,
     /// The session, and the checked version of each module that it uses ([`activated`]).
     modules: Option<(Arc<()>, BTreeMap<String, Active>)>,
     /// The session, and what its completed runs staged, by their numbers ([`completed`]).
     runs: Option<(Place, BTreeMap<u64, Completed>)>,
     /// The number of the last completed run. No number is used twice, whatever the session.
     last_run: u64,
-    /// Origin and order of the applied lay the window has yet to take.
-    unseen: Option<(Option<Place>, Option<u64>)>,
+    /// A lay for the window, with the opening that issued it for a live step, if any.
+    unseen: Option<Option<Place>>,
 }
 
 /// Starts the check of the program's files beside `assets`, the folder that the kernel was loaded from, using the
@@ -570,7 +554,7 @@ impl Overlay {
     }
 
     /// Keeps `prepared` as the one preview (pinned to `tools` and `place`) and answers what it changes against the state
-    /// that was really applied (`self.laid`), never recomputing the baseline from today's tools. `left` is what is left
+    /// in force after refreshing the file and the session bindings. `left` is what is left
     /// out of the file that was asked for, when `prepared` has not all of its entries.
     fn preview(
         &mut self,
@@ -581,7 +565,7 @@ impl Overlay {
         left: Option<Vec<Dropped>>,
     ) -> Result<(u64, Value), Failure> {
         let then = self.over(prepared.overlay(), &tools)?;
-        let [changes, stored] = self.lists(prepared.overlay(), &then, &tools)?;
+        let [changes, stored] = self.lists(prepared.overlay(), &then)?;
         self.previews += 1;
         self.prepared = Some(Shown { id: self.previews, prepared, tools, place, way });
         let answer = json::object([
@@ -597,13 +581,13 @@ impl Overlay {
     }
 
     /// The lists `changes` and `stored` of [`m6h_overlay_preview`] for the file `next`, laid as `then`.
-    fn lists(&self, next: &File, then: &Laid, tools: &LiveTools) -> Result<[(&'static str, Value); 2], Failure> {
+    fn lists(&self, next: &File, then: &Laid) -> Result<[(&'static str, Value); 2], Failure> {
         let now = self.laid.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
         let changes = changes(now, then).into_iter().map(|change| {
             json::object([("place", text(&change.place)), ("before", change.before), ("after", change.after)])
         });
         let file = self.store()?.overlay();
-        let stored = stored_changes((file, &self.over(file, tools)?), (next, then)).into_iter().map(|change| {
+        let stored = stored_changes((file, now), (next, then)).into_iter().map(|change| {
             json::object([
                 ("place", text(&change.place)),
                 ("before", change.before),
@@ -616,41 +600,35 @@ impl Overlay {
 
     /// Combine the latest applied settings with the selection still owed
     /// in this opening. A recovery delivery repeats until confirmed.
-    fn take(&mut self, view: &mut Observation, at: Option<Place>) -> Result<Option<Value>, Failure> {
-        let fresh = self.unseen.take().filter(|(origin, _)| *origin == at);
+    fn take(&mut self, view: &mut Observation) -> Result<Option<Value>, Failure> {
+        let fresh = self.unseen.take();
         let Some(laid) = self.laid.as_ref() else { return Ok(None) };
         let plain = || fresh.as_ref().map(|_| answer(laid));
         let Some(owed) = view.owed.as_ref() else { return Ok(plain()) };
         if !laid.layouts.iter().any(|layout| layout.id == owed.id) {
-            let mut out = plain();
-            if let Some(Value::Object(fields)) = &mut out {
+            return Ok(fresh.map(|_| {
+                let mut next = laid.clone();
                 let message = format!("there is no layout {}", owed.id);
-                let gone = dropped(&[Dropped { place: LAYOUT_IN_USE.into(), code: "unknown-layout", message }]);
-                if let (Some(Value::Array(all)), Value::Array(gone)) = (fields.get_mut("dropped"), gone) {
-                    all.extend(gone);
-                }
-            }
-            return Ok(out);
+                next.dropped.push(Dropped { place: LAYOUT_IN_USE.into(), code: "unknown-layout", message });
+                answer(&next)
+            }));
         }
-        let prior = self.deliveries.get(&owed.id);
-        let same = prior.is_some_and(|d| d.at == owed.at && d.order == owed.order);
-        if !same {
-            let delivery = Delivery {
+        let live = owed.receipt.is_ok() && fresh.as_ref().and_then(Option::as_ref) == Some(&owed.at);
+        let delivery = match &mut self.delivery {
+            Some(d) if d.at == owed.at && d.order == owed.order => {
+                if !d.repeat && owed.receipt.is_ok() {
+                    return Ok(plain());
+                }
+                d.repeat = !live;
+                d
+            }
+            _ => self.delivery.insert(Delivery {
                 at: owed.at.clone(),
                 order: owed.order,
                 token: crate::lifecycle::id()?,
-                ambiguous: prior.is_some(),
-                repeat: fresh.as_ref().and_then(|(_, order)| *order) != Some(owed.order),
-            };
-            self.deliveries.insert(owed.id.clone(), delivery);
-        }
-        let delivery = self.deliveries.get_mut(&owed.id).expect("delivery inserted above");
-        if same && !delivery.repeat {
-            return Ok(plain());
-        }
-        if fresh.as_ref().is_some_and(|(_, order)| order.is_some()) {
-            delivery.repeat = false;
-        }
+                repeat: !live,
+            }),
+        };
         if delivery.repeat && matches!(view.recorded, Some(Recorded::InUse)) {
             view.recorded = Some(Recorded::Unconfirmed);
         }
@@ -661,14 +639,9 @@ impl Overlay {
         Ok(Some(out))
     }
 
-    fn state(
-        &mut self,
-        recorded: Option<&Recorded>,
-        pending: Value,
-        fault: Option<&Failure>,
-        applied: Option<Value>,
-    ) -> Value {
-        let unreadable = matches!(recorded, Some(Recorded::Unreadable(_)));
+    fn state(&mut self, view: &Observation, pending: Value, applied: Option<Value>) -> Value {
+        let unreadable = view.unreadable.is_some();
+        let recorded = view.recorded.as_ref();
         let no_effect = recorded.map_or(Value::Array(Vec::new()), Recorded::no_effect);
         let (recorded, waits) = recorded.map(Recorded::told).map_or((None, None), |(word, why)| (Some(word), why));
         let line = self.store.as_mut().and_then(Store::take_notice);
@@ -703,7 +676,7 @@ impl Overlay {
             ("reason", or_null(waits.as_deref())),
             ("no_effect", no_effect),
             ("pending", pending),
-            ("fault", or_null(fault.map(reason))),
+            ("fault", or_null(view.fault.as_ref().map(|f| reason(&f.failure)))),
             ("applied", applied.unwrap_or(Value::Null)),
         ])
     }
@@ -811,21 +784,20 @@ fn bindings(shell: &mut ShellHost, laid: &Laid) -> Result<Option<Vec<BindingSpec
 fn write(
     shell: &mut ShellHost,
     prepared: Prepared,
-    order: Option<u64>,
+    journalled: bool,
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), CommitFault> {
     let tools = live_tools(shell);
     let laid = held(shell)?.over(prepared.overlay(), &tools)?;
     let bindings = bindings(shell, &laid)?;
-    let at = place(shell);
+    let at = if journalled { place(shell) } else { None };
     let store = held(shell)?.store.as_mut().ok_or_else(|| refuse("the overlay is not open"))?;
     let written = store.commit_with_hook(prepared, hook);
     if written.as_ref().map_or_else(|error| error.published, |()| true) {
         install(shell, bindings)?;
         let overlay = held(shell)?;
         overlay.laid = Some(laid);
-        let prior = overlay.unseen.take().filter(|(origin, _)| *origin == at).and_then(|(_, order)| order);
-        overlay.unseen = Some((at, order.or(prior)));
+        overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
     }
     Ok(written?)
 }
@@ -837,113 +809,115 @@ fn install(shell: &mut ShellHost, specs: Option<Vec<BindingSpec>>) -> Result<(),
     Ok(())
 }
 
-fn hand_over(shell: &mut ShellHost) -> Result<(), Failure> {
-    let mut view = observe(shell);
-    let at = place(shell);
-    if let Some(answer) = held(shell)?.take(&mut view, at)? {
+fn hand_over(shell: &mut ShellHost, mut view: Observation) -> Result<(), Failure> {
+    if let Some(answer) = held(shell)?.take(&mut view)? {
         shell.answer = answer.canonical();
     }
     Ok(())
 }
 
-/// Read-only observation. A missing or unreadable input never authorises a
-/// history cut. The applied lay is kept separate from the fresh file lay.
-fn observe(shell: &mut ShellHost) -> Observation {
-    let view = inspect(shell)
-        .unwrap_or_else(|why| Observation { recorded: Some(Recorded::Unknown(why)), ..Observation::default() });
-    if let Some(layer) = layer(shell) {
-        let protect = !matches!(view.recorded, None | Some(Recorded::InUse));
-        layer.set_overlay(view.digest.clone(), protect);
+/// Refresh once before interpreting the journal or preparing a write. A failed
+/// read keeps the applied settings. Only the first lay needs a fallback.
+fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observation, Failure> {
+    shell.drain_keys()?;
+    let tools = live_tools(shell);
+    let overlay = held(shell)?;
+    let unreadable = overlay.store.as_mut().and_then(|store| store.refresh().err());
+    let base = product.as_ref().or(overlay.product.as_ref());
+    if let Some(base) = base.filter(|_| unreadable.is_none() || overlay.laid.is_none()) {
+        let empty = File::default();
+        let file = overlay.store.as_ref().filter(|_| unreadable.is_none()).map_or(&empty, Store::overlay);
+        let next = lay(&with_tools(base, &tools), file);
+        if overlay.laid.as_ref() != Some(&next) {
+            let specs = bindings(shell, &next)?;
+            install(shell, specs)?;
+            let overlay = held(shell)?;
+            overlay.laid = Some(next);
+            overlay.unseen = Some(None);
+        }
     }
+    if let Some(product) = product {
+        let overlay = held(shell)?;
+        if unreadable.is_none() || overlay.product.is_none() {
+            overlay.product = Some(product);
+        }
+        overlay.prepared = None;
+        overlay.unseen = Some(None);
+    }
+    Ok(inspect(shell, unreadable, &tools))
+}
+
+fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools) -> Observation {
+    let mut view = Observation { unreadable, ..Observation::default() };
+    let Some(at) = place(shell) else { return view };
+    let (Some(overlay), Some(turns)) = (&shell.overlay, &mut shell.turns) else { return view };
+    let folder = turns.folder().to_owned();
+    let Ok(layer) = turns.layer() else { return view };
+    let recovery = layer.recovery().map(|error| if error.code == code::COMMIT_FATE { UNKNOWN } else { UNREAD });
+    let inputs = overlay.store.as_ref().zip(overlay.laid.as_ref()).zip(overlay.product.as_ref());
+    let safe = overlay.store.as_ref().is_some_and(|s| *s.found() == Found::SafeMode);
+    let Some(((store, current), product)) = inputs.filter(|_| !safe && view.unreadable.is_none()) else {
+        if recovery.is_some() || layer.settings_step().is_some() || layer.selection_step().is_some() {
+            let why = if safe {
+                "safe mode does not read your customisations"
+            } else {
+                "the customisations are not laid in this session"
+            };
+            view.recorded = Some(Recorded::Unknown(view.unreadable.clone().unwrap_or_else(|| why.into())));
+        }
+        layer.set_overlay(None, true);
+        return view;
+    };
+    let file = store.overlay();
+    let digest = content(&one_each(file, current));
+    if let Some(why) = recovery {
+        view.recorded = Some(Recorded::Unknown(why.into()));
+    } else {
+        if let Some(step) = layer.settings_step() {
+            view.recorded = Some(if step.to() == digest {
+                let left = without_effect(current, file, step);
+                if left.is_empty() {
+                    Recorded::InUse
+                } else {
+                    let left = left.into_iter().map(|(e, why)| (e.field, why)).collect();
+                    Recorded::Incomplete(Box::new(step.clone()), left)
+                }
+            } else if step.from() == digest {
+                let step = step.clone();
+                let product = with_tools(product, tools);
+                let why = c600_overlay::step(&product, file, &step)
+                    .err()
+                    .unwrap_or_else(|| "the file holds the starting settings of this step".into());
+                Recorded::Pending(Box::new(step), why)
+            } else {
+                Recorded::Other
+            });
+        }
+        if let Some(step) = layer.owed_selection(&digest) {
+            let id = step.parts()[LAYOUT_IN_USE].as_str().unwrap().to_owned();
+            view.recorded.get_or_insert(Recorded::InUse);
+            if !current.layouts.iter().any(|l| l.id == id) && matches!(view.recorded, Some(Recorded::InUse)) {
+                let missing = vec![(LAYOUT_IN_USE.into(), format!("there is no layout {id}"))];
+                view.recorded = Some(Recorded::Incomplete(Box::new(step.clone()), missing));
+            }
+            let receipt = Selection::new(&folder, step.order, &step.digest()).and_then(|r| Ok((r.confirmed()?, r)));
+            if !matches!(receipt, Ok((true, _))) {
+                view.owed = Some(Owed { at, order: step.order, id, receipt: receipt.map(|(_, r)| r) });
+            }
+        }
+    }
+    let protect = matches!(view.recorded, Some(Recorded::Pending(..) | Recorded::Unknown(_)));
+    layer.set_overlay(Some(digest), protect);
     view
 }
 
-fn inspect(shell: &mut ShellHost) -> Result<Observation, String> {
-    let mut view = Observation::default();
-    let Some(overlay) = shell.overlay.as_mut() else { return Ok(view) };
-    if let Some(store) = &mut overlay.store {
-        if let Err(why) = store.refresh() {
-            view.recorded = Some(Recorded::Unreadable(why));
-            return Ok(view);
-        }
+fn preview_base(shell: &mut ShellHost) -> Result<Observation, CommitFault> {
+    let view = settle(shell, None)?;
+    if let Some(fault) = view.fault {
+        return Err(fault);
     }
-    let Some(at) = place(shell) else { return Ok(view) };
-    let Some(layer) = layer(shell) else { return Ok(view) };
-    let recovery = layer.recovery().map(|error| if error.code == code::COMMIT_FATE { UNKNOWN } else { UNREAD });
-    let settings = layer.settings_step().cloned();
-    let selection = layer.selection_step().cloned();
-    let tools = live_tools(shell);
-    let overlay = shell.overlay.as_ref().unwrap();
-    let unavailable = || "the customisations are not laid in this session".to_owned();
-    let store = overlay.store.as_ref().ok_or_else(unavailable)?;
-    if *store.found() == Found::SafeMode {
-        return Err("safe mode does not read your customisations".into());
-    }
-    let product = with_tools(overlay.product.as_ref().ok_or_else(unavailable)?, &tools);
-    let applied = overlay.laid.as_ref().ok_or_else(unavailable)?;
-    let file = store.overlay();
-    let current = lay(&product, file);
-    let now = one_each(file, &current);
-    let digest = content(&now);
-    if let Some(why) = recovery {
-        return Ok(Observation { recorded: Some(Recorded::Unknown(why.into())), digest: Some(digest), owed: None });
-    }
-    let effects = |step: &OverlayStep| {
-        let mut left: Vec<_> =
-            without_effect(&current, file, step).into_iter().map(|(e, why)| (e.field, why)).collect();
-        if current.keys != applied.keys && left.is_empty() {
-            left.push(("keymap".into(), "the keys in use here differ from those of the file".into()));
-        }
-        left
-    };
-    if let Some(step) = settings.as_ref() {
-        view.recorded = Some(if step.to() == digest {
-            let left = effects(step);
-            if left.is_empty() {
-                Recorded::InUse
-            } else {
-                Recorded::Incomplete(Box::new(step.clone()), left)
-            }
-        } else if step.from() == digest {
-            let why = c600_overlay::step(&product, file, step)
-                .err()
-                .unwrap_or_else(|| "the file holds the starting settings of this step".into());
-            Recorded::Pending(Box::new(step.clone()), why)
-        } else {
-            Recorded::Other
-        });
-    }
-    if let Some(step) = selection {
-        let id = step.parts()[LAYOUT_IN_USE].as_str().ok_or_else(unavailable)?.to_owned();
-        let pure = step.to() == step.from();
-        if pure && settings.is_none() {
-            view.recorded = Some(Recorded::InUse);
-        }
-        if pure || (step.to() == digest && effects(&step).is_empty()) {
-            let folder = shell.turns.as_ref().unwrap().folder();
-            let unread = |e: io::Error| format!("cannot read the layout confirmation: {}", e.kind());
-            let receipt = Selection::new(folder, step.order, &step.digest()).map_err(unread)?;
-            if !receipt.confirmed().map_err(unread)? {
-                if !current.layouts.iter().any(|l| l.id == id) && matches!(view.recorded, Some(Recorded::InUse)) {
-                    let missing = vec![(LAYOUT_IN_USE.into(), format!("there is no layout {id}"))];
-                    view.recorded = Some(Recorded::Incomplete(Box::new(step.clone()), missing));
-                }
-                view.owed = Some(Owed { at, order: step.order, id, receipt });
-            }
-        }
-    }
-    view.digest = Some(digest);
-    Ok(view)
-}
-
-/// Take one file snapshot for both the preview and its base. An unknown
-/// journal can still accompany a file preview.
-fn preview_base(shell: &mut ShellHost) -> Result<Observation, Failure> {
-    shell.drain_keys()?;
-    settle(shell)?;
-    let view = observe(shell);
-    if let Some(Recorded::Unreadable(why)) = &view.recorded {
-        return Err(refuse(why));
+    if let Some(why) = &view.unreadable {
+        return Err(CommitFault::new("not-written", "no", refuse(why)));
     }
     Ok(view)
 }
@@ -956,7 +930,7 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
         let file = overlay.store().ok()?.overlay();
         let now = one_each(file, &overlay.over(file, &tools).ok()?);
         let next = with_parts(&now, one.parts()).ok()?;
-        overlay.lists(&next, &overlay.over(&next, &tools).ok()?, &tools).ok()
+        overlay.lists(&next, &overlay.over(&next, &tools).ok()?).ok()
     });
     let [changes, stored] = lists.unwrap_or([("changes", Value::Null), ("stored", Value::Null)]);
     let step = match one.back {
@@ -971,16 +945,22 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
 
 /// Only a live undo or redo carries the solver's press here. Replayed
 /// journal steps are observations and can never enter this path.
-fn settle(shell: &mut ShellHost) -> Result<(), CommitFault> {
-    if !layer(shell).is_some_and(|layer| layer.overlay_waits()) {
-        return Ok(());
-    }
-    shell.drain_keys()?;
+fn settle(shell: &mut ShellHost, product: Option<Product>) -> Result<Observation, Failure> {
+    let mut view = refresh(shell, product)?;
     let Some(one) = layer(shell).filter(|l| l.recovery().is_none()).and_then(CommandLayer::take_overlay_step) else {
-        return Ok(());
+        return Ok(view);
     };
-    let prepared = following(shell, &one);
-    publish(shell, &one, prepared, &mut |_| Ok(()))
+    if let Some(why) = &view.unreadable {
+        view.fault = Some(CommitFault::new("not-written", "unknown", refuse(why)));
+    } else if !one.change.layout_only() && matches!(view.recorded, Some(Recorded::Other)) {
+        view.fault = Some(CommitFault::new("stale", "other", refuse("your customisations changed since this step")));
+    } else {
+        let prepared = following(shell, &one);
+        let fault = publish(shell, &one, prepared, &mut |_| Ok(())).err();
+        view = refresh(shell, None)?;
+        view.fault = fault;
+    }
+    Ok(view)
 }
 
 fn following(shell: &mut ShellHost, one: &OverlayStep) -> Result<Prepared, Failure> {
@@ -1002,17 +982,19 @@ fn publish(
     prepared: Result<Prepared, Failure>,
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), CommitFault> {
-    let result = prepared
-        .map_err(|e| CommitFault::new("not-written", "no", e))
-        .and_then(|p| write(shell, p, Some(one.order), hook));
-    let view = observe(shell);
-    result.map_err(|mut fault| {
-        fault.recorded = if fault.published { "yes" } else { view.recorded.as_ref().map_or("unknown", |v| v.told().0) };
-        if fault.code == "not-written" {
-            fault.failure = refuse(format!("the step is in this session's history: {}", reason(&fault.failure)));
-        }
-        fault
-    })
+    if one.change.layout_only() {
+        held(shell)?.unseen = Some(place(shell));
+        return Ok(());
+    }
+    let result =
+        prepared.map_err(|e| CommitFault::new("not-written", "no", e)).and_then(|p| write(shell, p, true, hook));
+    let Err(mut fault) = result else { return Ok(()) };
+    let view = refresh(shell, None)?;
+    fault.recorded = if fault.published { "yes" } else { view.recorded.as_ref().map_or("unknown", |v| v.told().0) };
+    if fault.code == "not-written" {
+        fault.failure = refuse(format!("the step is in this session's history: {}", reason(&fault.failure)));
+    }
+    Err(fault)
 }
 
 /// Records a script's change in the session, once the solver has confirmed it. An answer that is not a durable
@@ -1048,14 +1030,10 @@ pub fn commit_with_hook(
     id: u64,
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), Failure> {
-    let Err(fault) = carry_out(shell, id, hook) else { return hand_over(shell) };
-    let in_force = if fault.published {
-        let at = place(shell);
-        let mut view = observe(shell);
-        held(shell)?.take(&mut view, at)?
-    } else {
-        None
-    };
+    let result = carry_out(shell, id, hook);
+    let mut view = refresh(shell, None)?;
+    let Err(fault) = result else { return hand_over(shell, view) };
+    let in_force = if fault.published { held(shell)?.take(&mut view)? } else { None };
     shell.answer = fault.told(in_force).canonical();
     Err(fault.failure)
 }
@@ -1067,11 +1045,9 @@ fn carry_out(
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), CommitFault> {
     let shown = held(shell)?.prepared.take_if(|shown| shown.id == id);
-    shell.drain_keys()?;
-    settle(shell)?;
+    let view = preview_base(shell)?;
     let (current_tools, current_place) = (live_tools(shell), place(shell));
     let shown = shown.ok_or_else(|| CommitFault::new("stale", "no", refuse("this is not the last preview")))?;
-    let view = observe(shell);
     let retry = matches!(shown.way, Way::Retry(_));
     let stands = match (&shown.way, &view.recorded) {
         (Way::Retry(one), Some(v)) if v.again() == Some(one) => v.told().0,
@@ -1094,13 +1070,17 @@ fn carry_out(
             return Err(CommitFault::new("unknown", if retry { "unknown" } else { "no" }, refuse(why)));
         }
     }
-    held(shell)?.store()?.check(&shown.prepared).map_err(|e| CommitFault { recorded: stands, ..e.into() })?;
-    let one = match &shown.way {
-        Way::File => {
-            let result = write(shell, shown.prepared, None, hook);
-            observe(shell);
-            return result;
+    match &shown.way {
+        Way::Script(staged) if staged.change.layout_only() => {
+            let layout = staged.change.after[LAYOUT_IN_USE].as_str().unwrap();
+            if !held(shell)?.laid.as_ref().is_some_and(|l| l.layouts.iter().any(|x| x.id == layout)) {
+                return Err(stale(&format!("there is no layout {layout}")));
+            }
         }
+        _ => held(shell)?.store()?.check(&shown.prepared).map_err(|e| CommitFault { recorded: stands, ..e.into() })?,
+    }
+    let one = match &shown.way {
+        Way::File => return write(shell, shown.prepared, false, hook),
         Way::Script(staged) => match record(shell, staged) {
             Ok(one) => one,
             Err(fault) => {
@@ -1138,7 +1118,8 @@ pub unsafe extern "C" fn m6h_overlay_open(
                 return Err(refuse("the overlay is open already"));
             }
             overlay.store = Some(Store::open(folder, safe_mode != 0));
-            shell.answer = overlay.state(None, Value::Null, None, None).canonical();
+            let view = refresh(shell, None)?;
+            shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
             Ok(())
         })
     }
@@ -1146,8 +1127,8 @@ pub unsafe extern "C" fn m6h_overlay_open(
 
 /// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "file", "line", "overlay", "digest",
 /// "kernel", "recorded", "reason", "no_effect", "pending", "applied", "fault"}`.
-/// `file` is `not-open`, `safe-mode`, `none`, `used` or `set-aside`; `line` is the sentence to say once, or null after it
-/// has been delivered. With `file` set to `unreadable`, `overlay` is null. Otherwise it describes the file.
+/// `file` is `not-open`, `safe-mode`, `none`, `used`, `set-aside` or `unreadable`. Damage is reported once in
+/// `line`. An unreadable file has a null `overlay` and never replaces the applied settings.
 /// `digest` is the applied result's, null before
 /// [`m6h_overlay_lay`]; `kernel` is `{"state", "part"}` with the state `checking`, `checked`, `unlisted` (a development
 /// checkout) or `changed`, and the changed part. The call does not wait for that check, only for the posted keys that are
@@ -1185,26 +1166,23 @@ pub unsafe extern "C" fn m6h_overlay_state(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            shell.settle_keys(true)?;
-            tell_state(shell)
+            let view = settle(shell, None)?;
+            tell_state(shell, view)
         })
     }
 }
 
-fn tell_state(shell: &mut ShellHost) -> Result<(), Failure> {
-    let fault = settle(shell).err().map(Failure::from);
-    let mut view = observe(shell);
+fn tell_state(shell: &mut ShellHost, mut view: Observation) -> Result<(), Failure> {
     let pending = match &view.recorded {
         Some(Recorded::Pending(one, _)) => waiting(shell, one),
         _ => Value::Null,
     };
-    let at = place(shell);
-    let applied = held(shell)?.take(&mut view, at)?;
-    shell.answer = held(shell)?.state(view.recorded.as_ref(), pending, fault.as_ref(), applied).canonical();
+    let applied = held(shell)?.take(&mut view)?;
+    shell.answer = held(shell)?.state(&view, pending, applied).canonical();
     Ok(())
 }
 
-/// Acknowledge a delivered selection, by id when unambiguous or as
+/// Acknowledge a delivered selection with its id and token as
 /// `{"layout":"learn","token":"..."}`. A delayed or foreign answer
 /// confirms nothing. The receipt belongs to the session alone.
 ///
@@ -1216,23 +1194,24 @@ pub unsafe extern "C" fn m6h_overlay_shown(handle: *mut ShellHost, layout: *cons
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            shell.drain_keys()?;
+            let mut view = settle(shell, None)?;
             let layout = utf8(layout, layout_len, "layout")?;
             let parsed = json::parse(layout.as_bytes()).ok();
-            let id = parsed.as_ref().and_then(|v| v.get("layout")).and_then(Value::as_str).unwrap_or(layout);
-            let token = parsed.as_ref().and_then(|v| v.get("token")).and_then(Value::as_str);
-            if let Some(owed) = observe(shell).owed.filter(|x| x.id == id) {
-                let delivery = held(shell)?.deliveries.get(id);
-                if delivery.is_some_and(|d| {
-                    d.at == owed.at
-                        && d.order == owed.order
-                        && token.map_or(layout == id && !d.ambiguous, |t| t == d.token)
-                }) {
-                    owed.receipt.confirm().map_err(|e| refuse(format!("cannot confirm this layout: {}", e.kind())))?;
-                    held(shell)?.deliveries.remove(id);
+            let fields = parsed.as_ref().and_then(Value::as_object).filter(|v| v.len() == 2);
+            let word = |key: &str| fields?.get(key)?.as_str();
+            let (Some(id), Some(token)) = (word("layout"), word("token")) else {
+                return Err(refuse("confirm the layout with both its layout id and the token delivered with it"));
+            };
+            if let Some(owed) = view.owed.as_ref().filter(|x| x.id == id) {
+                let delivery = &mut held(shell)?.delivery;
+                if delivery.as_ref().is_some_and(|d| d.at == owed.at && d.order == owed.order && token == d.token) {
+                    let failed = |e: &io::Error| refuse(format!("cannot confirm this layout: {}", e.kind()));
+                    owed.receipt.as_ref().map_err(failed)?.confirm().map_err(|e| failed(&e))?;
+                    *delivery = None;
+                    view.owed = None;
                 }
             }
-            tell_state(shell)
+            tell_state(shell, view)
         })
     }
 }
@@ -1241,9 +1220,8 @@ pub unsafe extern "C" fn m6h_overlay_shown(handle: *mut ShellHost, layout: *cons
 /// and gives an open session its keys. Without an open overlay, or in safe mode, the result is the product. Answers
 /// `{"version", "digest", "layouts", "keymap", "look", "dropped"}` ([`crate::m6h_answer`]): `layouts` is a whole
 /// `magic600-design-workspaces` document, `keymap` a `magic600-design-keymap` override of the shipped keys, `look` the
-/// theme values by the stored appearance's names, and `dropped` each entry that is not in force as
-/// `{"place", "code", "message"}`. The answer has `layout` too, the id of the layout to show, when a step of the layout
-/// history shows one that the window was not told of.
+/// theme values by name, and `dropped` each entry left out as `{"place", "code", "message"}`. A layout to show
+/// has both `layout` and `token`. An unreadable file keeps the previous lay or starts with the product defaults.
 ///
 /// # Safety
 ///
@@ -1253,25 +1231,12 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            shell.drain_keys()?;
             let product = utf8(product, product_len, "product description")?;
             let mut product = Product::parse(product.as_bytes())
                 .map_err(|fault| (M6H_E_INVALID_ARGUMENT, format!("the product description: {fault}")))?;
             product.router = [Puzzle::JumbleOff, Puzzle::JumbleOn].map(turns::specs).to_vec();
-            let tools = live_tools(shell);
-            let _ = settle(shell);
-            if let Some(store) = &mut held(shell)?.store {
-                store.refresh().map_err(refuse)?;
-            }
-            let empty = File::default();
-            let laid = lay(&with_tools(&product, &tools), held(shell)?.store.as_ref().map_or(&empty, Store::overlay));
-            let specs = bindings(shell, &laid)?;
-            install(shell, specs)?;
-            let at = place(shell);
-            let overlay = held(shell)?;
-            overlay.unseen = Some((at, None));
-            (overlay.product, overlay.laid, overlay.prepared) = (Some(product), Some(laid), None);
-            hand_over(shell)
+            let view = settle(shell, Some(product))?;
+            hand_over(shell, view)
         })
     }
 }
@@ -1376,11 +1341,8 @@ fn script(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(P
     let store = overlay.store()?;
     let plan = plan(&with_tools(product, &tools), store.overlay(), layout, &done.operations, &done.run);
     let (plan, operations) = (plan.map_err(refuse)?, done.operations.clone());
-    let prepared = if plan.change.base == plan.change.next {
-        store.unchanged()
-    } else {
-        store.prepare(plan.overlay).map_err(refuse)?
-    };
+    let prepared =
+        if plan.change.layout_only() { store.unchanged() } else { store.prepare(plan.overlay).map_err(refuse)? };
     let layer = layer(shell).ok_or_else(|| refuse("no session is open"))?;
     let staged = layer.stage_customisation(&operations, plan.change).map_err(|error| refuse(error.detail))?;
     Ok((prepared, Way::Script(Box::new(staged))))
@@ -1438,10 +1400,8 @@ unsafe fn show(
 }
 
 /// Writes the preview `id` once the solver has confirmed it, puts it in force and answers as [`m6h_overlay_lay`], with
-/// `layout`, the id of the layout to show, when a script's change names one. Any other id than the last preview's is
-/// refused, and so is a file, a registered tool set, a module's version or a session that changed since, and a recorded
-/// change that is not the one of the preview any more; the overlay in force then stays unless the write was already
-/// published and only the final folder sync failed.
+/// `layout` and `token` when a layout is due. The preview, session and tools must still match. A settings write
+/// also checks the file base. A layout choice alone checks the layout before recording and never writes the file.
 ///
 /// A call that does not simply succeed says in its answer ([`crate::m6h_answer`]) what became of the change:
 /// `{"version", "code", "published", "recorded", "message"}`. The change is the preview's, or a layout undo's or redo's

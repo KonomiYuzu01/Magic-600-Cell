@@ -3840,10 +3840,10 @@ impl<S: Store> CommandLayer<S> {
         match self.store.transact(&pending.transaction) {
             Fate::Durable => {
                 let adoption = self.limbo.take().expect("the action being written");
-                let receipt = self.adopt(adoption);
+                let (receipt, step) = self.adopt(adoption);
                 self.recovery = before;
-                if self.desk.last.as_ref().is_some_and(|step| step.order == self.order) {
-                    self.desk.live = self.desk.last.clone();
+                if step.is_some() {
+                    self.desk.live = step;
                 }
                 Ok((receipt.job, receipt.status))
             }
@@ -3916,7 +3916,7 @@ impl<S: Store> CommandLayer<S> {
     /// Step 10: applies a durable action, stores its durable receipt and returns it. Only an action that moves the
     /// puzzle ends the pending preview (committed when it is the one committed, discarded otherwise) and cancels the
     /// jobs on the replaced revision, except file jobs (KN5.18).
-    fn adopt(&mut self, adoption: Adoption) -> Receipt {
+    fn adopt(&mut self, adoption: Adoption) -> (Receipt, Option<OverlayStep>) {
         let Adoption { transaction, state, protected, head, tree, preview, side } = adoption;
         let moved = state.is_some() || !matches!(side, Side::Stay);
         match side {
@@ -3991,7 +3991,7 @@ impl<S: Store> CommandLayer<S> {
             self.policy = policy;
         }
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
-        self.desk.follow(&transaction);
+        let step = self.desk.follow(&transaction);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -4052,7 +4052,7 @@ impl<S: Store> CommandLayer<S> {
             self.end_revision(preview);
         }
         self.generation += 1;
-        receipt
+        (receipt, step)
     }
 
     /// Drops the actions of `history`'s stacks that a write of `cut` reaches ([`cut_stack`]), with their changes.
@@ -4955,11 +4955,6 @@ impl<S: Store> CommandLayer<S> {
         self.desk.approve(reference)
     }
 
-    /// The last change of the customisations in the journal, or its undo or redo.
-    pub fn overlay_step(&self) -> Option<&OverlayStep> {
-        self.desk.last.as_ref()
-    }
-
     /// Last event changing settings, independently of layout-only actions.
     pub fn settings_step(&self) -> Option<&OverlayStep> {
         self.desk.settings.as_ref()
@@ -4968,6 +4963,11 @@ impl<S: Store> CommandLayer<S> {
     /// Last event selecting a layout, including undo and redo.
     pub fn selection_step(&self) -> Option<&OverlayStep> {
         self.desk.selection.as_ref()
+    }
+
+    /// Latest selection supported by the file or by a later starting point in this journal.
+    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
     }
 
     /// Whether a step of this run waits for the host to take it.

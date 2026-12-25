@@ -19,14 +19,11 @@
 //!   which a replay computes again. Names under `overlay/` are this record's: no other row or job writes one. A session
 //!   from before this rule may hold one that another row wrote, or an entry that served one of the nine; it is plain
 //!   data there, and never a step.
-//! - `layout.undo` and `layout.redo` step it like any other step of the layout history. They are refused unless the
-//!   overlay in force is one of the change's own two, so an older session never steps over a newer customisation.
-//! - The layer writes no overlay file. The host publishes a step after it is durable
-//!   ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step)) and says whether the overlay in force
-//!   has it ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Until then no other change is staged or
-//!   stepped; a step that the host could not publish can only be taken back. A reopen rebuilds the history and gives
-//!   the host nothing to publish; [`CommandLayer::overlay_step`](crate::CommandLayer::overlay_step) tells it the last
-//!   step, to compare with the file.
+//! - A layout choice alone can be stepped independently. A settings step requires one of its two settings, and a
+//!   protected settings entry keeps its way back even across intervening layout choices.
+//! - The host takes each live step once ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step))
+//!   and reports the current file ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Replay rebuilds
+//!   the latest settings and selection independently and never asks the host to publish.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -387,6 +384,11 @@ pub struct Change {
 }
 
 impl Change {
+    /// A choice with no settings to write or restore.
+    pub fn layout_only(&self) -> bool {
+        self.base == self.next && self.after.len() == 1 && self.after.contains_key(LAYOUT)
+    }
+
     /// The record's payload.
     pub fn to_payload(&self) -> Value {
         let text = |text: &String| Value::String(text.clone());
@@ -553,8 +555,14 @@ pub(crate) struct Place<'a> {
     pub revision: u64,
 }
 
-/// The layer's side of the customisations. Nothing here is durable but the changes and [`Desk::last`], which a replay
-/// rebuilds.
+/// Index each journal action by the latest order in each direction. These
+/// are positions in the journal, independent of any file or delivery.
+struct Action {
+    change: Change,
+    forward: u64,
+    backward: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Desk {
     /// What tells this layer from every other one: two openings of one session have two.
@@ -567,9 +575,7 @@ pub(crate) struct Desk {
     /// The change that the solver's press approved; the next invocation of one of the nine rows takes it.
     pub approved: Option<Reference>,
     /// The changes of the journal, by the order of the action that made each.
-    changes: BTreeMap<u64, Change>,
-    /// The last step in the journal.
-    pub last: Option<OverlayStep>,
+    changes: BTreeMap<u64, Action>,
     /// Latest directional events, independent even when an undo leaves neither on the undo stack.
     pub settings: Option<OverlayStep>,
     pub selection: Option<OverlayStep>,
@@ -585,27 +591,41 @@ impl Desk {
     }
 
     /// Follows an action as the layer adopts it, live or replayed.
-    pub fn follow(&mut self, transaction: &Transaction) {
+    pub fn follow(&mut self, transaction: &Transaction) -> Option<OverlayStep> {
+        let order = transaction.order;
         let (action, back) = match (transaction.kind, transaction.target) {
-            (TransactionKind::Workspace, _) => (transaction.order, false),
+            (TransactionKind::Workspace, _) => {
+                let change = change_in(transaction).ok()??;
+                self.changes.insert(order, Action { change, forward: order, backward: 0 });
+                (order, false)
+            }
             (TransactionKind::Undo, Some(action)) => (action, true),
             (TransactionKind::Redo, Some(action)) => (action, false),
-            _ => return,
+            _ => return None,
         };
-        if let Ok(Some(change)) = change_in(transaction) {
-            self.changes.insert(action, change);
+        let entry = self.changes.get_mut(&action)?;
+        if back {
+            entry.backward = order;
+        } else {
+            entry.forward = order;
         }
-        if let Some(change) = self.changes.get(&action).cloned() {
-            let step = OverlayStep { order: transaction.order, action, back, change };
-            if step.from() != step.to() {
-                self.settings = Some(step.clone());
-            }
-            if step.parts().contains_key("layout") {
-                self.selection = Some(step.clone());
-            }
-            self.last = Some(step);
-            self.overlay = None;
+        let step = OverlayStep { order, action, back, change: entry.change.clone() };
+        if step.from() != step.to() {
+            self.settings = Some(step.clone());
         }
+        if step.parts().contains_key(LAYOUT) {
+            self.selection = Some(step.clone());
+        }
+        self.overlay = None;
+        Some(step)
+    }
+
+    /// Does a later journal step start at this selection's destination?
+    pub fn continued(&self, step: &OverlayStep) -> bool {
+        self.changes.values().any(|a| {
+            (a.forward > step.order && a.change.base == step.to())
+                || (a.backward > step.order && a.change.next == step.to())
+        })
     }
 
     /// A new preview may supersede an unresolved change. History moves still protect its way back.
@@ -616,7 +636,7 @@ impl Desk {
         }
         if self.overlay.as_ref().is_some_and(|(_, guard)| *guard)
             && action.is_some()
-            && self.last.as_ref().map(|s| s.action) != action
+            && self.settings.as_ref().map(|s| s.action) != action
         {
             return Err(Error::new(code::REVISION_CHANGED, BEHIND));
         }
@@ -632,17 +652,17 @@ impl Desk {
         if matches!(self.overlay, Some((_, false))) {
             return None;
         }
-        self.settings.as_ref().or(self.last.as_ref()).map(|s| s.action)
+        self.settings.as_ref().map(|s| s.action)
     }
 
     /// Whether the change of `action` may be taken back or made again. An action that is no change of the
     /// customisations always may.
     pub fn may_step(&self, action: u64) -> Result<(), Error> {
-        let Some(change) = self.changes.get(&action) else { return Ok(()) };
-        self.ready(Some(action))?;
-        if change.base == change.next && self.overlay.is_some() {
-            return Ok(());
+        let Some(Action { change, .. }) = self.changes.get(&action) else { return Ok(()) };
+        if change.layout_only() {
+            return self.ready(None);
         }
+        self.ready(Some(action))?;
         self.in_force(&[&change.base, &change.next])
     }
 
@@ -706,7 +726,9 @@ impl Desk {
             return Err(stale());
         }
         self.ready(None)?;
-        self.in_force(&[&staged.change.base])?;
+        if !staged.change.layout_only() {
+            self.in_force(&[&staged.change.base])?;
+        }
         Ok(staged.change.clone())
     }
 

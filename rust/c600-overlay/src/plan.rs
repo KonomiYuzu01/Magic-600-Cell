@@ -118,8 +118,7 @@ pub fn step(product: &Product, current: &Overlay, step: &OverlayStep) -> Result<
     let normalized = one_each(current, &raw);
     let now = content(&normalized);
     // Keep raw entries paired with their own lay when there is no write.
-    let pure = step.from() == step.to() && step.parts().len() == 1 && step.parts().contains_key(LAYOUT_IN_USE);
-    if pure || step.to() == now {
+    if step.change.layout_only() || step.to() == now {
         if let Some((_, reason)) = without_effect(&raw, current, step).into_iter().next() {
             return Err(reason);
         }

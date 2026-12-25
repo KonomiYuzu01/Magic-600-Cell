@@ -459,7 +459,7 @@ impl Store {
             return Err(CommitError::changed());
         }
 
-        if prepared.bytes.is_empty() && prepared.overlay == self.overlay {
+        if prepared.bytes.is_empty() {
             return Ok(());
         }
         if let Some(twice) = twice(&prepared.overlay) {
