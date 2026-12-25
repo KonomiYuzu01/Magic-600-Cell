@@ -1,0 +1,332 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B2",
+ "task": "M2",
+ "title": "Two histories and the second day",
+ "start": {
+  "text": "Solved, no locks, saved layout L0 with the history view already open, both histories empty, one script document with unsaved changes.",
+  "sessions": {"solve": {"state": "S", "moves": [], "layout": []}}
+ },
+ "twin": "A new session in which the solver repeats the turns. The journal is another one.",
+ "operands": {
+  "T1.cap": {"type": "CapId", "given_by": "script", "value": 0},
+  "T1.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": 2},
+  "T2.cap": {"type": "CapId", "given_by": "script", "value": 0},
+  "T2.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": 3}
+ },
+ "note": "L1 is one density step, because opening or closing the history view is a layout step itself. Nothing is locked, saved or added to a draft between steps 9 and 14, because every such workspace write empties the move redo (F3).",
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "S",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T1.cap"}, "rotation": {"operand": "T1.rotation"}},
+   "gives": {"entry": "JournalEntry"},
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "layout": [null, null], "check": ["One commit."]}
+  },
+  {
+   "id": "2a",
+   "command": "camera.rotate",
+   "mark": "-",
+   "arguments": {"view": {"value": "global"}, "rotation": {"free": "any turn that moves the view"}},
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "layout": [null, null], "check": ["No history entry."]},
+   "note": "The text marks it as a shell function."
+  },
+  {
+   "id": "2b",
+   "command": "camera.zoom",
+   "mark": "-",
+   "arguments": {"view": {"value": "global"}, "scale": {"free": "any other scale"}},
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "layout": [null, null], "check": ["No history entry."]},
+   "note": "The text marks it as a shell function."
+  },
+  {
+   "id": "3",
+   "act": "view filter on, display only",
+   "mark": "0",
+   "needs": "P5",
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", null],
+    "layout": [null, null],
+    "check": ["No history entry (N4)."]
+   }
+  },
+  {
+   "id": "4",
+   "command": "density.preset.set",
+   "mark": "R",
+   "needs": "C2",
+   "arguments": {"preset": {"free": "the next step"}},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", null],
+    "layout": ["L1", null],
+    "check": ["One layout step and no move entry."]
+   }
+  },
+  {
+   "id": "5",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T2.cap"}, "rotation": {"operand": "T2.rotation"}},
+   "expect": {"outcome": "done", "state": "ab", "moves": ["b", null], "layout": ["L1", null], "check": ["One commit."]}
+  },
+  {
+   "id": "6a",
+   "command": "view.open",
+   "on": "entry a in the history view",
+   "mark": "S",
+   "needs": "P3",
+   "arguments": {"view": {"program": "new view"}, "source": {"from": "1.entry"}},
+   "gives": {"view": "ViewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "ab",
+    "moves": ["b", null],
+    "layout": ["L1", null],
+    "check": ["The history view shows a while the live pair shows ab."]
+   },
+   "note": "The engine's ViewSourceRef names a built-in or an overlay source (rust/c600-command/src/view.rs), so P3 has to say how a History entry becomes one."
+  },
+  {
+   "id": "6b",
+   "command": "explore.set",
+   "mark": "ok",
+   "arguments": {"on": {"value": true}},
+   "expect": {
+    "outcome": "done",
+    "state": "ab",
+    "moves": ["b", null],
+    "layout": ["L1", null],
+    "check": ["Commits are paused."]
+   }
+  },
+  {
+   "id": "7",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T1.cap"}, "rotation": {"operand": "T1.rotation"}},
+   "expect": {
+    "outcome": "refused",
+    "state": "ab",
+    "moves": ["b", null],
+    "layout": ["L1", null],
+    "check": ["The message says that commits are paused."]
+   }
+  },
+  {
+   "id": "8a",
+   "command": "explore.set",
+   "mark": "ok",
+   "arguments": {"on": {"value": false}},
+   "expect": {
+    "outcome": "done",
+    "state": "ab",
+    "moves": ["b", null],
+    "layout": ["L1", null],
+    "check": ["Commits are possible again."]
+   }
+  },
+  {
+   "id": "8b",
+   "command": "view.committed",
+   "mark": "D",
+   "needs": "P4",
+   "arguments": {"view": {"from": "6a.view"}},
+   "undo": "none",
+   "expect": {
+    "outcome": "done",
+    "state": "ab",
+    "moves": ["b", null],
+    "layout": ["L1", null],
+    "check": ["The view shows the present state."]
+   },
+   "note": "Without this row the way round is to select the newest entry (section F)."
+  },
+  {
+   "id": "9",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": ["L1", null],
+    "check": ["Only the move history changed."]
+   }
+  },
+  {
+   "id": "10",
+   "command": "layout.undo",
+   "key": "Ctrl+Alt+Z",
+   "mark": "S",
+   "needs": "P4",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": [null, "L1"],
+    "check": ["Only the layout history changed."]
+   }
+  },
+  {
+   "id": "11",
+   "command": "operation.execute",
+   "key": "Ctrl+Enter",
+   "mark": "S",
+   "needs": "P1",
+   "arguments": {},
+   "omits": ["preview"],
+   "expect": {
+    "outcome": "refused",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": [null, "L1"],
+    "check": ["The message says that nothing is previewed."]
+   }
+  },
+  {
+   "id": "12a",
+   "command": "app.exit",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": [null, "L1"],
+    "check": ["The process has really ended."]
+   }
+  },
+  {
+   "id": "12b",
+   "act": "start a new process on the same session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", "b"], "layout": [null, "L1"], "check": ["The epoch is new."]}
+  },
+  {
+   "id": "12c",
+   "command": "session.resume",
+   "mark": "R",
+   "needs": "P2",
+   "arguments": {"session": {"program": "session"}},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": [null, "L1"],
+    "check": [
+     "Unsaved text, layout and locks are back.",
+     "The head and both redo targets are the same.",
+     "Old permissions and previews are refused.",
+     "The camera need not survive."
+    ]
+   }
+  },
+  {
+   "id": "13",
+   "command": "layout.redo",
+   "key": "Ctrl+Alt+Y",
+   "mark": "S",
+   "needs": "P4",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": ["L1", null],
+    "check": ["Only the layout history changed."]
+   }
+  },
+  {
+   "id": "14",
+   "command": "session.redo",
+   "key": "Ctrl+Y",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "ab",
+    "moves": ["b", null],
+    "layout": ["L1", null],
+    "check": ["Only the move history changed."]
+   }
+  },
+  {
+   "id": "15a",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "a",
+    "moves": ["a", "b"],
+    "layout": ["L1", null],
+    "check": ["Only the move history changed."]
+   }
+  },
+  {
+   "id": "15b",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "S",
+    "moves": [null, "a"],
+    "layout": ["L1", null],
+    "check": ["Only the move history changed."]
+   }
+  },
+  {
+   "id": "16",
+   "command": "layout.undo",
+   "key": "Ctrl+Alt+Z",
+   "mark": "S",
+   "needs": "P4",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "S",
+    "moves": [null, "a"],
+    "layout": [null, "L1"],
+    "check": ["Only the layout history changed."]
+   }
+  },
+  {
+   "id": "17",
+   "command": "view.reset",
+   "mark": "R",
+   "needs": "P4",
+   "arguments": {"view": {"value": "global"}},
+   "expect": {"outcome": "done", "state": "S", "moves": [null, "a"], "layout": [null, "L1"], "check": ["No history entry."]}
+  }
+ ],
+ "companions": [
+  {"id": "branch-keeps-layout-redo", "text": "Branch after two undos: only the lost turn's redo goes, the layout redo stays."}
+ ],
+ "must_fail": []
+}

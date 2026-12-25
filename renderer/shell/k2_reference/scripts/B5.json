@@ -1,0 +1,195 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B5",
+ "task": "M5",
+ "title": "Follow a piece, keep a filter",
+ "start": {
+  "text": "A fixed legal scramble; a named piece Q; a turn T that moves Q; a draft in the work area that conflicts with a lock.",
+  "sessions": {"solve": {"state": "q0", "moves": ["prepared"], "layout": []}}
+ },
+ "twin": "The old count kept on screen. The number is still right, because a layer counts places and not pieces, but nothing was evaluated again.",
+ "operands": {
+  "Q": {"type": "PieceId", "given_by": "brief", "value": null, "until": "P10"},
+  "filter.cell": {"type": "CellId", "given_by": "brief", "value": 1},
+  "filter.layer": {"type": "Nat", "given_by": "brief", "value": 2},
+  "T.cap": {"type": "CapId", "given_by": "script", "value": null, "until": "P10"},
+  "T.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": null, "until": "P10"},
+  "filter.name": {"type": "Text", "given_by": "script", "value": "near one"}
+ },
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "q0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1a",
+   "command": "object.locate",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"object": {"operand": "Q"}, "view": {"value": "global"}},
+   "expect": {
+    "outcome": "done",
+    "state": "q0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Q and its place are shown."]
+   }
+  },
+  {
+   "id": "1b",
+   "command": "object.locate",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"object": {"operand": "Q"}, "view": {"value": "local"}},
+   "expect": {
+    "outcome": "done",
+    "state": "q0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The same piece and place as in Global."]
+   }
+  },
+  {
+   "id": "2a",
+   "command": "structure.layer",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {"cell": {"operand": "filter.cell"}, "layer": {"operand": "filter.layer"}},
+   "gives": {"filter": "FilterRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "q0",
+    "moves": ["layer", null],
+    "layout": [null, null],
+    "check": ["The filter is that layer around that cell."]
+   },
+   "note": "A second run of this command voids the reference and its preview (rust/c600-command/tests/filter_apply.rs)."
+  },
+  {
+   "id": "2b",
+   "command": "filter.preview",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {"predicate": {"from": "2a.filter"}, "revision": {"program": "revision"}},
+   "gives": {"preview": "FilterPreviewRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "q0",
+    "moves": ["layer", null],
+    "layout": [null, null],
+    "check": ["Places and counts equal the kernel's."]
+   }
+  },
+  {
+   "id": "3",
+   "command": "filter.save",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"predicate": {"from": "2a.filter"}, "name": {"operand": "filter.name"}},
+   "gives": {"filter": "SavedFilterRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "q0",
+    "moves": ["saved filter", null],
+    "layout": [null, null],
+    "check": ["One workspace write that holds cell and layer, not a job number."]
+   }
+  },
+  {
+   "id": "4a",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T.cap"}, "rotation": {"operand": "T.rotation"}},
+   "expect": {
+    "outcome": "done",
+    "state": "q1",
+    "moves": ["T", null],
+    "layout": [null, null],
+    "check": ["One commit, and Q has moved."]
+   }
+  },
+  {
+   "id": "4b",
+   "command": "filter.apply",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {"preview": {"from": "2b.preview"}},
+   "expect": {
+    "outcome": "refused",
+    "code": "KN5:stale.filter_preview",
+    "state": "q1",
+    "moves": ["T", null],
+    "layout": [null, null],
+    "check": ["Nothing changed."]
+   }
+  },
+  {
+   "id": "5a",
+   "command": "filter.load",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"filter": {"from": "3.filter"}},
+   "gives": {"filter": "FilterRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "q1",
+    "moves": ["loaded filter", null],
+    "layout": [null, null],
+    "check": ["The saved cell and layer are back."]
+   }
+  },
+  {
+   "id": "5b",
+   "command": "filter.preview",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {"predicate": {"from": "5a.filter"}, "revision": {"program": "revision"}},
+   "gives": {"preview": "FilterPreviewRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "q1",
+    "moves": ["loaded filter", null],
+    "layout": [null, null],
+    "check": ["The count is of the present state."]
+   }
+  },
+  {
+   "id": "5c",
+   "command": "filter.apply",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {"preview": {"from": "5b.preview"}},
+   "expect": {
+    "outcome": "done",
+    "state": "q1",
+    "moves": ["applied filter", null],
+    "layout": [null, null],
+    "check": ["The pieces shown are the present ones.", "One entry for each durable write.", "The conflict is still visible."]
+   }
+  },
+  {
+   "id": "6",
+   "act": "filter off",
+   "mark": "0",
+   "needs": "P5",
+   "expect": {
+    "outcome": "done",
+    "state": "q1",
+    "moves": ["applied filter", null],
+    "layout": [null, null],
+    "check": ["The same state digest."]
+   }
+  }
+ ],
+ "companions": [],
+ "must_fail": []
+}

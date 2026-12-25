@@ -106,7 +106,7 @@ internal static partial class Program
         using var glossary = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/glossary/terms.json")));
         Sequence(learn.Levels.Select(level => (level.Id, level.Name)), glossary.RootElement.GetProperty("levels").EnumerateArray()
             .Select(level => (level.GetProperty("id").GetString()!, level.GetProperty("name").GetString()!)));
-        Equal(learn.Levels.Sum(level => level.Terms.Count), 298);
+        Equal(learn.Levels.Sum(level => level.Terms.Count), 309);
         foreach (HelpLevel level in learn.Levels)
             Check(level.Terms.All(term => term.Level == level.Id), "a term is shown under the wrong level");
 

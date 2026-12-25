@@ -21,7 +21,7 @@ The puzzle is solved **one orbit at a time**, in an order that follows the colla
 ### 3.1 Buffers and stars
 
 - Two buffer **positions** A and B are fixed for the orbit. Their **occupants** change whenever a star runs; a buffer is a place, not a piece.
-- A star for target X has the target action (A B X); its inverse acts as (A X B). It is setup⁻¹ · relocation⁻¹ · seed · relocation · setup, where the setup uses only caps that touch neither A nor B.
+- A star for target X has the target action (A B X); its inverse acts as (A X B). It is setup′ · relocation′ · seed · relocation · setup, where the setup uses only caps that touch neither A nor B.
 - Cost example from the report: the O33 seed is 46 primitives, 56 with its relocation; a target setup of depth d gives 56 + 2d moves. The report's guarded setup tables cover every oriented non-buffer state of every orbit (for O34, 118 × 60 = 7,080 states). Under the owner's boundary the program may propose such setups for a target the solver names (section 7).
 
 ### 3.2 Placement
@@ -46,7 +46,7 @@ When all non-buffer positions are right, a lone swap of A and B cannot remain: e
 
 Suggested stages, not a forced sequence; returning is allowed, and new position errors change the displayed stage at once:
 1. **Position finish:** remaining cycles, buffer occupants, Home.
-2. **Non-buffer orientation:** correct pieces in place with orientation transfers P_X(q) = K_{X,q} K_X⁻¹, which fix positions and move the inverse orientation change to a buffer; both ends are shown.
+2. **Non-buffer orientation:** correct pieces in place with orientation transfers P_X(q) = K_{X,q} K_X′, which fix positions and move the inverse orientation change to a buffer; both ends are shown.
 3. **Buffer A:** full occupant and orientation, with its collateral on B checked.
 4. **Buffer B:** only the final buffer can keep a residual, and the orbit's orientation group limits it: none for the trivial, C2 and C5 groups; inside the rotation subgroup for D5; for A5 a finite certified table covers the required residuals.
    - A **permitted nonidentity residual** (D5 rotation, A5 element) is not solved. The solver inspects the exact residual and its inverse, selects a correction macro, for example the report's final-buffer construction, the commutator [P_X(q), P_Y(r)] of two orientation transfers, which expands to eight stars and changes only that buffer's orientation on the target orbit, reviews its complete effect against every protected object, and executes it.
@@ -68,7 +68,7 @@ Recorded in the 0.4 product brief as the core loop:
 | Find piece and buffers | Where the target's piece is, A and B occupants, the cells involved, Home vs current structure | Looks; switches between following the piece and watching a fixed position | Piece-focused tracking, Local view |
 | Relate the two places | Where the piece and the target are on the whole polytope, shared cells, distance | Orients themself | Global view (adjacency routes are navigation, not move sequences) |
 | Choose or enter a macro | Macros of this orbit by use (star, pure cycle, orientation), with their effects | Picks, records or types a macro | Macro base, keyboard |
-| Bind roles and compose | Piece, target, A/B roles, reference frame; Prepare, Macro and Cleanup phases | Fills the roles, composes the three phases (Cleanup may be the inverse of Prepare), inverts a selected segment | Work sheet, phase editor |
+| Bind roles and compose | Piece, target, A/B roles, reference frame; Prepare, Core and Cleanup phases | Fills the roles, composes the three phases (Cleanup may be the inverse of Prepare), inverts a selected segment | Work sheet, phase editor |
 | Prepare (setup) | Proposed setups that keep the buffers fixed; grip, cells, legal twist directions, the key for each | Takes, edits or enters a setup, as a draft phase or as live turns | Setup search, Grip and Twist keys, onscreen keyboard |
 | Check | Star or other cycle, its direction, frame changes, orientation, collateral, protection of the complete operation | Reads; edits preparation | Complete-effect analysis on all labels, protection check (Net or Strict) |
 | Execute and review | Before and after residuals, protected damage, buffer change | Commits; undoes if needed | Preview, commit, undo, residual change |
@@ -78,7 +78,7 @@ Recorded in the 0.4 product brief as the core loop:
 ### 4.1 Rules of the loop
 
 - **Draft and live input are separate.** In a draft, grips and twists append steps to the chosen phase and update a predicted view; the committed state does not change. A live twist is an immediate complete operation under the active protection. Temporary motion of protected pieces is allowed only inside a reviewed complete draft; a live turn cannot borrow the cleanup of a future draft.
-- **The complete operation is what counts.** A macro body may conflict with protection while the complete Prepare / Macro / Cleanup preserves it, and the reverse; analysis and review always cover the complete operation, on all 259,800 labels, including filtered-out regions.
+- **The complete operation is what counts.** A macro body may conflict with protection while the complete Prepare / Core / Cleanup preserves it, and the reverse; analysis and review always cover the complete operation, on all 259,800 labels, including filtered-out regions.
 - **Permission is not progress.** A legal, protection-preserving operation may execute without completing the chosen goal; the goal is then reported as unmet. Preparation is never blocked for not improving the goal.
 - **Reuse never reuses a review.** A saved work sheet keeps its roles, phases, reference and macro versions; reused with another target it is analysed again, and a role or target mismatch or a protection conflict is shown, never silently retargeted.
 

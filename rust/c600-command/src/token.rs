@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
@@ -33,8 +32,7 @@ impl fmt::Debug for Secret {
 
 static LAUNCHES: AtomicU64 = AtomicU64::new(0);
 
-/// 32 fresh bytes from the standard library's random hasher keys, the clock, the process ID and a counter, hashed with
-/// SHA-256. This is a headless draft; a product build takes an operating-system source.
+/// Headless launches and epoch tags. Product secrets use the platform's OS source.
 fn fresh() -> [u8; 32] {
     let mut seed = Vec::with_capacity(64);
     for _ in 0..4 {
@@ -42,8 +40,6 @@ fn fresh() -> [u8; 32] {
         hasher.write_u64(LAUNCHES.fetch_add(1, Ordering::Relaxed));
         seed.extend_from_slice(&hasher.finish().to_le_bytes());
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    seed.extend_from_slice(&now.to_le_bytes());
     seed.extend_from_slice(&std::process::id().to_le_bytes());
     sha256(&seed)
 }
@@ -67,6 +63,11 @@ pub fn fresh_epoch(taken: &BTreeSet<u64>) -> u64 {
 }
 
 impl Secret {
+    /// The trusted host supplies the operating system's random source. Never fall back on failure.
+    pub fn from_os(source: impl FnOnce() -> std::io::Result<[u8; 32]>) -> std::io::Result<Secret> {
+        source().map(Secret)
+    }
+
     /// A fresh secret for this launch ([`fresh`]'s draft source).
     pub fn launch() -> Secret {
         Secret(fresh())

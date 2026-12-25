@@ -327,6 +327,8 @@ designs no surface for them.
   ui, IBM Plex Serif for content (annotations, script docs, teaching text), Lilex for code, notation and identifiers.
   Each role has its own small closed size ramp; number fields use tabular figures; type metrics are the same in every
   theme family and look. No commissioned house face. (default; ramps tuned)
+  Amended by the owner on 24 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)): formulas and the written names of cells, pieces and turns are set
+  in IBM Plex Sans; code stays in Lilex, and no maths face is added.
 - **ADR-D01.48** Maths symbols are plain Unicode entered with a backslash input method, not typeset inline. A notation
   check on the face chain is the acceptance for charter D6; if the three faces fail it, a maths face joins the chain.
   Viewport labels use a separate rendering path. (framework for Unicode; the fallback is conditional)

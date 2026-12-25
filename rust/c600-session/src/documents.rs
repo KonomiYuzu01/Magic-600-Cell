@@ -577,6 +577,8 @@ pub struct DocumentStore {
     session_file: String,
     /// The document the live session was last saved as, where it is saved from then on.
     saved_as: Option<String>,
+    /// [`DocumentStore::exit_by_journal`].
+    by_journal: bool,
     preferences: Option<String>,
     documents: BTreeMap<String, Doc>,
     untitled: u64,
@@ -600,6 +602,7 @@ impl DocumentStore {
             own: None,
             session_file: session_file.to_owned(),
             saved_as: None,
+            by_journal: false,
             preferences: None,
             documents: BTreeMap::new(),
             untitled: 0,
@@ -626,6 +629,12 @@ impl DocumentStore {
     /// names them. Only `file.document.save_as` of the live session puts its log among the documents.
     pub fn set_session_files(&mut self, own: Box<dyn Files>) {
         self.own = Some(own);
+    }
+
+    /// Lets a session that converts to no log, one with Jumble on, exit with its journal alone (K2 P3): for a host whose
+    /// session keeps its journal in a lasting folder. No log keeps the open documents then, so unsaved ones stop the exit.
+    pub fn exit_by_journal(&mut self) {
+        self.by_journal = true;
     }
 
     /// Where the live session's log is saved.
@@ -1076,7 +1085,19 @@ impl Documents for DocumentStore {
     }
 
     fn exit(&mut self) -> Result<Value, Error> {
-        let mut answer = self.write_session(self.saved_as.clone())?;
+        let mut answer = match self.write_session(self.saved_as.clone()) {
+            Err(error) if self.by_journal && error.code == layer_code::ROW_NOT_BUILT => {
+                let unsaved = self.documents.values().filter(|doc| doc.dirty()).count();
+                if unsaved > 0 {
+                    return Err(Error::new(
+                        layer_code::CONFIRMATION_REQUIRED,
+                        format!("this session has no log to keep unsaved documents ({unsaved}): save or close them first"),
+                    ));
+                }
+                json::object([("document", text(SESSION_DOCUMENT)), ("file", Value::Null), ("sha256", Value::Null)])
+            }
+            written => written?,
+        };
         if let Value::Object(fields) = &mut answer {
             fields.insert("documents".to_owned(), Value::Int(self.documents.len() as i64));
         }

@@ -1,0 +1,151 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B7",
+ "task": "M7",
+ "title": "Into Jumble and back",
+ "start": {
+  "text": "Solved, no locks, pinned I_a menu, Jumble off.",
+  "sessions": {"solve": {"state": "d0", "moves": [], "layout": []}}
+ },
+ "twin": "Rebuilding poses from labels on the switch. The path is lost.",
+ "operands": {
+  "J1.cap": {"type": "CapId", "given_by": "script", "value": 57},
+  "J1.letter": {"type": "PinnedMenuLetter", "given_by": "script", "value": 17}
+ },
+ "note": "M7 tests one jumbling turn only; if the generator cannot prove that one turn already blocks the exit, stop with a clear reason instead of falling back to eight records.",
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "jumble.on",
+   "mark": "ok",
+   "arguments": {"revision": {"program": "revision"}},
+   "expect": {
+    "outcome": "done",
+    "state": "jumble-0",
+    "moves": ["crossing", null],
+    "layout": [null, null],
+    "check": ["A crossing with its witness."]
+   }
+  },
+  {
+   "id": "2",
+   "command": "jumble.twist.menu",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "J1.cap"}, "letter": {"operand": "J1.letter"}, "revision": {"program": "revision"}},
+   "expect": {
+    "outcome": "done",
+    "state": "jumble-1",
+    "moves": ["jumbling turn", null],
+    "layout": [null, null],
+    "check": ["The poses are off the lattice."]
+   },
+   "note": "The first record of the I_a journal."
+  },
+  {
+   "id": "3",
+   "command": "jumble.off",
+   "mark": "ok",
+   "arguments": {"revision": {"program": "revision"}},
+   "expect": {
+    "outcome": "refused",
+    "code": "KN5:input.jumble_off_pieces_off_lattice",
+    "state": "jumble-1",
+    "moves": ["jumbling turn", null],
+    "layout": [null, null],
+    "check": ["No entry.", "The message leads to the pieces."]
+   }
+  },
+  {
+   "id": "4a",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "jumble-0",
+    "moves": ["crossing", "jumbling turn"],
+    "layout": [null, null],
+    "check": ["The turn is taken back."]
+   }
+  },
+  {
+   "id": "4b",
+   "command": "jumble.off",
+   "mark": "ok",
+   "arguments": {"revision": {"program": "revision"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["exit", null],
+    "layout": [null, null],
+    "check": ["An exit record.", "Solved labels."]
+   }
+  },
+  {
+   "id": "5a",
+   "command": "app.exit",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["exit", null],
+    "layout": [null, null],
+    "check": ["The process has really ended."]
+   },
+   "note": "app.exit must not fail over the log it cannot write (N7)."
+  },
+  {
+   "id": "5b",
+   "act": "start a new process on the same session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["exit", null],
+    "layout": [null, null],
+    "check": ["The epoch is new."]
+   }
+  },
+  {
+   "id": "5c",
+   "command": "session.resume",
+   "mark": "R",
+   "needs": "P2",
+   "arguments": {"session": {"program": "session"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["exit", null],
+    "layout": [null, null],
+    "check": [
+     "Crossing, undone turn and exit are in the durable record.",
+     "The transactions are read, because the journal query leaves the undone turn out (F6)."
+    ]
+   }
+  }
+ ],
+ "companions": [
+  {
+   "id": "blocked-turn-leads-to-pieces",
+   "text": "After eight I_a records, primitive 3 at grip 1 is blocked and leads to the pieces in the way (rust/c600-command/tests/jumble_twist_menu.rs)."
+  }
+ ],
+ "must_fail": []
+}

@@ -944,7 +944,8 @@ internal static partial class Program
 
     // A14 (ADR-D03.30; T3-M2-2): E steps the Target to the next unfinished position and passes Buffer A and Buffer B,
     // as Shift+E does, so the step never makes an ill-formed tuple. Naming a buffer's position outright is the
-    // solver's own act: its ill-formed tuple is kept and shown, never corrected.
+    // solver's own act: its ill-formed tuple is kept and shown, never corrected. K2 P0 (R3): the step runs by its name,
+    // the argument "next", and with no argument Set Target names nothing (K2P0Tests).
     private static void D03A14TheTargetStepPassesTheBuffers()
     {
         var demo = new SolvingDemo(Atlas); SolvingState state = demo.State;
@@ -955,7 +956,7 @@ internal static partial class Program
         for (int i = 0; i < free.Length; i++)
         {
             int from = state.Target!.Value;
-            Equal(demo.SetTarget(null), null, "E");
+            Equal(demo.SetTarget("next"), null, "E");
             Equal(state.Target, free.Where(p => p > from).DefaultIfEmpty(free[0]).First(), "E's step from " + OrbitAtlas.Position(from));
             Equal(state.Problems().Count, 0, "E left an ill-formed tuple");
             seen.Add(state.Target!.Value);
@@ -967,7 +968,7 @@ internal static partial class Program
         int a = state.BufferA!.Value;
         Equal(demo.SetTarget(OrbitAtlas.Position(a)), null, "naming Buffer A's position");
         Equal(state.Problems().Single().Text, "Target and Buffer A are one position", "the named Target's tuple");
-        Equal(demo.SetTarget(null), null, "E from a buffer");
+        Equal(demo.SetTarget("next"), null, "E from a buffer");
         Equal(state.Target, free.Where(p => p > a).DefaultIfEmpty(free[0]).First(), "E's step from Buffer A");
         Equal(state.Problems().Count, 0, "E from a buffer left an ill-formed tuple");
 
@@ -977,10 +978,10 @@ internal static partial class Program
         Equal(open.Count, 2, "the endgame's unfinished positions");
         int home = Enumerable.Range(0, state.Facts.Pieces).First(p => !open.Contains(p));
         (state.Target, state.BufferA, state.BufferB) = (home, open[0], open[1]);
-        Equal(demo.SetTarget(null), "every unfinished position in this orbit is a buffer", "E with only buffers left");
+        Equal(demo.SetTarget("next"), "every unfinished position in this orbit is a buffer", "E with only buffers left");
         Equal(state.Target, home, "a refused step moved the Target");
         state.BufferB = null;
-        Equal(demo.SetTarget(null), null, "E with one buffer cleared");
+        Equal(demo.SetTarget("next"), null, "E with one buffer cleared");
         Equal(state.Target, open[1], "E's step to the one free position");
     }
 

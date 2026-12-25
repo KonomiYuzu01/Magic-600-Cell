@@ -559,8 +559,8 @@ def page(doc: dict, path: dict | None = None) -> str:
            "and are provisional until the owner decides the learning path; the UI locations are the planned surfaces of "
            "solving-workflow section 4, not a layout. Diagrams are rendered locally with the Mermaid CLI; sources and "
            "digests are in `diagrams/`. The language's entries come from chapter 04 section 6 of the language "
-           "architecture (EV5.14, EV5.15, EV5.18). The mathematician reviewed every entry, step and key on 24 November "
-           "2026 (EV5.14); each entry's review line says what they found.", ""]
+           "architecture (EV5.14, EV5.15, EV5.18). The mathematician reviewed every entry, step and key of 24 November "
+           "2026 (EV5.14); each entry's review line says what they found, or that a row added or reworded since waits.", ""]
     out += ["## Levels", "", "| Level | Name | Workflow step |", "|---|---|---|"]
     out += [f"| {lv['id']} | {lv['name']} | {lv['workflow']} |" for lv in doc["levels"]]
     if doc.get("homonyms"):

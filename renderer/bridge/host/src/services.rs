@@ -140,6 +140,7 @@ fn documents(
     let files = Box::new(folders.clone());
     let mut store = DocumentStore::new(place.kernel.clone(), Table::h08(), history, files, SESSION_LOG);
     store.set_session_files(Box::new(FsFiles::new(&saves)));
+    store.exit_by_journal();
     Ok((folders, SharedDocuments::new(store)))
 }
 

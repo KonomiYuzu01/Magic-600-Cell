@@ -92,7 +92,8 @@ public static class ObjectRows
     // The located object's box in a view's block map. No Library record has this name: a name holds no colon
     // (LibraryModel.NameRule).
     public const string Mark = ":located";
-    public const string Form = "it takes a piece such as pc0012 or a position such as p0012 of the working orbit";
+    // K2 P0 (R6 of ADR-D03's acceptance): schematic, as the palette's forms are: it offers no piece and no position.
+    public const string Form = "it takes a piece pc#### or a position p#### of the working orbit";
     public const string Nothing = "nothing is selected; object.locate with a piece or a position selects one";
 
     // The piece or the position the argument names in the state's working orbit, or null: "pc" and digits is a piece,

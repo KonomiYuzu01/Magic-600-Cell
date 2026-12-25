@@ -6,6 +6,21 @@ using Godot;
 
 namespace Magic600.Shell;
 
+// Who writes which file of the shell (K2's wiring round 1, package P1). The later packages work beside each other, so
+// each has files of its own, and none edits Shell.cs, ShellChrome.cs or ShellAdapters.cs: these call the package's adapter
+// (ShellAdapters.cs), whose defaults say "not in this build". The host's exports of a package are declared the same way.
+//
+//   Package                                     adapter                      exports                    panel
+//   P2 the session's lifecycle                  ShellAdapters.Lifecycle.cs   HostLibrary.Lifecycle.cs   D02/ShellSession.cs
+//   P3 documents, recorder and views            ShellAdapters.Services.cs    HostLibrary.Services.cs    D02/ShellDocuments.cs
+//   P8 research                                 ShellAdapters.Research.cs    HostLibrary.Research.cs    D02/ShellResearch.cs
+//   C1 the overlay file and safe mode, and      ShellAdapters.Overlay.cs     HostLibrary.Overlay.cs     none
+//   C2 the layouts, keymap and theme over it
+//
+// Layout and keymap code belongs to C1 and C2; a panel's code belongs to the panel's own package.
+// Shell.Results.cs and tools/looklab/app/Chrome/Model/Receipts.cs hold what the window knows of a command: it comes from
+// the host's receipts alone, and no package reads m6h_receipts or m6h_jobs beside them.
+
 /// <summary>
 /// The shell's root node. The window's background is transparent, so that the core's composition layer beneath the
 /// window shows through where the UI draws nothing (route B, accepted for now by the owner on 18 Nov 2026, pending
@@ -225,6 +240,7 @@ public partial class Shell : Control
                 D03.RowsC.Sample = () => _chrome?.Sample;
             }
             WireGrip();
+            AttachResults(_chrome);
             if (_echo is { } echo)
             {
                 MoveChild(echo, -1);
@@ -358,7 +374,9 @@ public partial class Shell : Control
         var session = System.Environment.GetEnvironmentVariable("M600_SESSION_DIR");
         var menu = System.Environment.GetEnvironmentVariable("M600_TWIST_MENU");
         var withSession = !string.IsNullOrEmpty(session) && !string.IsNullOrEmpty(menu);
-        if (puzzle != EventLog.Puzzles[0] && !withSession)
+        // K2 P1: a build with the session's lifecycle (P2) opens sessions later too, so the exact model loads with it.
+        var opens = withSession || ShellAdapters.Lifecycle.Missing is null;
+        if (puzzle != EventLog.Puzzles[0] && !opens)
         {
             // The jumbled puzzle exists only in a session: the host enters it with jumble.on at the session's start.
             throw new NotSupportedException(
@@ -366,7 +384,7 @@ public partial class Shell : Control
         }
         // Charter E3's startup (a draft): the host loads the model on threads of its own while the core's surface
         // opens, and with a session the exact model the session's twist menu reads.
-        Require(hostLibrary, "m6h_preload", hostLibrary.Preload(assets, withSession, out _preload));
+        Require(hostLibrary, "m6h_preload", hostLibrary.Preload(assets, opens, out _preload));
         var hwnd = DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle);
         var window = (IntPtr)hwnd;
         _size = DisplayServer.WindowGetSize();
@@ -439,7 +457,17 @@ public partial class Shell : Control
             _gcCount = GC.CollectionCount(0);
             _startup = StartupLog.FromEnvironment();
         }
-        if (withSession)
+        if (ShellAdapters.Lifecycle.Start(hostLibrary, _host) is { } started)
+        {
+            _openRevision = started.Revision;
+            _startWords = started.Why;
+            _session = started.Revision != 0;
+            if (_session)
+            {
+                _startup?.SessionOpened(EventLog.Now());
+            }
+        }
+        else if (withSession)
         {
             var fixture = System.Environment.GetEnvironmentVariable("M600_SESSION_FIXTURE");
             var puzzleCode = (uint)Array.IndexOf(EventLog.Puzzles, puzzle);
@@ -588,7 +616,8 @@ public partial class Shell : Control
             D02.ShellJumble.BindParts = chromeParts;
             try
             {
-                _chrome?.Committed(chord, answer.EngineRevision);
+                // K2 P1: the History dock, the echo and what can run follow the receipt; the chord says nothing.
+                TakeReceipts();
             }
             finally
             {
@@ -615,12 +644,12 @@ public partial class Shell : Control
         else if (answer.Press == HostLibrary.PressRefused)
         {
             _log?.Press(qpc, handled, 0);
-            _chrome?.Refused(chord);
+            TakeReceipts();
             D02.ShellTurn.Refused();
         }
         else if (answer.Press == HostLibrary.PressOther)
         {
-            _chrome?.Stepped(chord);
+            TakeReceipts();
             // An undo or redo also hands out a revision whose adoption is pending (the host defers its head as for a
             // twist), so LF1's slice and status sends cover it: its first frame never draws without the status bytes.
             if (answer.EngineRevision != 0) D02.ShellStyle.Committed(answer.EngineRevision);
@@ -1271,6 +1300,7 @@ public partial class Shell : Control
     public override void _Process(double delta)
     {
         Note(Mark.Shell);
+        _chrome?.FrameBegan();
         if (_uiFrames)
         {
             _nodesAtShell = Count(Performance.Monitor.ObjectNodeCount);
@@ -1286,6 +1316,8 @@ public partial class Shell : Control
         // Local is drawn, the surface covers the bounding box of both openings, and each is a pane of the frame.
         PollKeys(library);
         FollowLocalCap(library);
+        TakeReceipts();
+        FollowJobs(library);
         Note(Mark.Keys);
         var global = _chrome is { } framed ? framed.Opening() : new Rect2I(Vector2I.Zero, DisplayServer.WindowGetSize());
         repairPreview?.Tick();
@@ -1424,6 +1456,7 @@ public partial class Shell : Control
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
             _adoptedRevision = frame.EngineRevision;
+            _chrome?.Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);
             repairPreview?.Follow();
             D02.ShellTurn.Framed(frame.EngineRevision);
             D02.ShellStatus.Framed(frame);
@@ -1444,13 +1477,9 @@ public partial class Shell : Control
         }
         else if (code == HostLibrary.Unavailable)
         {
-            code = library.Recover(_host);
-            if (code == HostLibrary.Ok)
-            {
-                _log?.SwapChain(surface.SwapChain());
-            }
+            FollowRecovery(library);
         }
-        if (code != HostLibrary.Ok)
+        else
         {
             GD.PushWarning($"frame: {code}: {library.LastError(_host)}");
         }
@@ -1471,6 +1500,7 @@ public partial class Shell : Control
                     EachModule(module => module.OnPresented(row));
                 }
                 _shownRevision = Math.Max(_shownRevision, _presented[i].EngineRevision);
+                Confirmed(_presented[i].Sequence);
                 if (_firstShown is null && _firstSubmitted is { } first && _presented[i].Sequence >= first)
                 {
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);
@@ -1547,6 +1577,7 @@ public partial class Shell : Control
             }
         }
         Note(Mark.Bind);
+        StepPackages();
         if (_uiFrames)
         {
             _nodesAtBind = Count(Performance.Monitor.ObjectNodeCount);
@@ -1689,6 +1720,7 @@ public partial class Shell : Control
         // Brief SF2: every posted key is committed and answered before the session closes.
         if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
         PollKeys(library);
+        ShellAdapters.Each(adapter => (adapter as ILifecycleAdapter)?.Closing(library, _host));
         _session = false;
         if (_log is null && _startup is null) return;
         var code = library.CloseSession(_host, _shownRevision, out var pass);
@@ -1747,6 +1779,7 @@ public partial class Shell : Control
         // Brief SF2: every posted key is committed and answered before the session closes.
         if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
         PollKeys(library);
+        ShellAdapters.Each(adapter => (adapter as ILifecycleAdapter)?.Closing(library, _host));
         _session = false;
         ProcessMode = ProcessModeEnum.Disabled;
         WindowHook.Remove();
@@ -1874,6 +1907,11 @@ public partial class Shell : Control
         _startup = null;
         _log?.Dispose();
         _log = null;
+        if (_attached)
+        {
+            _attached = false;
+            ShellAdapters.Each(adapter => adapter.Detach());
+        }
         if (_host != IntPtr.Zero && _hostLibrary is { } library)
         {
             library.Destroy(_host);

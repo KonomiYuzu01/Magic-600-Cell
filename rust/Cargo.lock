@@ -262,6 +262,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-names"
+version = "0.0.0"
+dependencies = [
+ "c600-jumble",
+ "c600-kernel",
+]
+
+[[package]]
 name = "c600-platform"
 version = "0.0.0"
 

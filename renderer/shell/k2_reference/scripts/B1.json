@@ -1,0 +1,183 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B1",
+ "task": "M1",
+ "title": "One turn, seen first",
+ "start": {
+  "text": "Solved, Jumble off, policy Net, no locks, both histories empty.",
+  "sessions": {"solve": {"state": "d0", "moves": [], "layout": []}}
+ },
+ "twin": "A live turn, undo and redo. It ends at d1 without any preview.",
+ "operands": {
+  "T1.cap": {"type": "CapId", "given_by": "script", "value": 0},
+  "T1.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": 2}
+ },
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "refused",
+    "state": "d0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["A message names the empty move history."]
+   }
+  },
+  {
+   "id": "2a",
+   "command": "help.open",
+   "key": "F1",
+   "on": "the preview control",
+   "mark": "S",
+   "needs": "P0",
+   "arguments": {"topic": {"program": "focus"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The help of that control is open."]
+   }
+  },
+  {
+   "id": "2b",
+   "command": "transient.close",
+   "key": "Escape",
+   "mark": "S",
+   "needs": "P0",
+   "arguments": {},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The focus is back on the control."]
+   }
+  },
+  {
+   "id": "3",
+   "command": "operation.phase.append_twist",
+   "mark": "R",
+   "needs": "P4",
+   "arguments": {"cap": {"operand": "T1.cap"}, "rotation": {"operand": "T1.rotation"}, "phase": {"value": "Core"}},
+   "gives": {"draft": "ResolvedDraftRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["draft", null],
+    "layout": [null, null],
+    "check": ["The draft holds one letter."]
+   }
+  },
+  {
+   "id": "4",
+   "command": "operation.preview",
+   "mark": "S",
+   "needs": "P4",
+   "arguments": {"draft": {"from": "3.draft"}},
+   "gives": {"preview": "PreviewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["draft", null],
+    "layout": [null, null],
+    "check": ["The preview is presented.", "Its effect equals the kernel's."]
+   }
+  },
+  {
+   "id": "5",
+   "command": "operation.execute",
+   "key": "Ctrl+Enter",
+   "mark": "S",
+   "needs": "P1",
+   "arguments": {"preview": {"from": "4.preview"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d1",
+    "moves": ["turn", null],
+    "layout": [null, null],
+    "check": ["One commit, bound to the preview of step 4."]
+   }
+  },
+  {
+   "id": "6a",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d0",
+    "moves": ["draft", "turn"],
+    "layout": [null, null],
+    "check": ["The redo target is the commit of step 5."]
+   }
+  },
+  {
+   "id": "6b",
+   "command": "session.redo",
+   "key": "Ctrl+Y",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d1",
+    "moves": ["turn", null],
+    "layout": [null, null],
+    "check": ["The state digest is d1 again."]
+   }
+  },
+  {
+   "id": "7a",
+   "command": "camera.rotate",
+   "mark": "-",
+   "arguments": {"view": {"value": "global"}, "rotation": {"free": "any turn that moves the view"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d1",
+    "moves": ["turn", null],
+    "layout": [null, null],
+    "check": ["The camera moved.", "No history entry."]
+   },
+   "note": "B2 calls the camera rows shell functions; the text gives this one no mark."
+  },
+  {
+   "id": "7b",
+   "command": "view.reset",
+   "key": "R",
+   "on": "the Global view",
+   "mark": "R",
+   "needs": "P4",
+   "arguments": {"view": {"value": "global"}},
+   "expect": {
+    "outcome": "done",
+    "state": "d1",
+    "moves": ["turn", null],
+    "layout": [null, null],
+    "check": ["The opening view is back.", "No history entry."]
+   },
+   "note": "R does something else in the Local view (N5)."
+  }
+ ],
+ "companions": [
+  {"id": "held-key-and-stray-typing", "text": "Hold V, lose focus, release, return; type with no field selected."}
+ ],
+ "must_fail": []
+}
