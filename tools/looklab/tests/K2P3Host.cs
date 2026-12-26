@@ -574,6 +574,14 @@ internal static partial class Program
         public FileQuestion? Dialog { get; private set; }
         public string? DialogFolder { get; private set; }
         public int Dialogs { get; private set; }
+        // The solver closes the window (ServicesAdapter.Leaves): whether it goes at once, and how often it went on by itself later.
+        // Closes: how often the dialog was asked to close. DialogUp: whether its window is there to be asked. Tick: a tenth of a second.
+        public int Closes { get; private set; }
+        public int Went { get; private set; }
+        public bool DialogUp = true;
+        private readonly Queue<Action> later = new();
+        public bool Shuts() => Files.Leaves(() => Went++, () => { if (DialogUp) Closes++; return DialogUp; }, later.Enqueue);
+        public void Tick(int times = 1) { for (; times > 0; times--) for (int due = later.Count; due > 0; due--) later.Dequeue()(); }
         // A row as the solver runs it in the window (ServicesAdapter.Execute). Why nothing happened, or null.
         public string? Picks(string row, string? argument = null)
         {
