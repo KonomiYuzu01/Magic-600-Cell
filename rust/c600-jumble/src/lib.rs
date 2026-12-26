@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 pub mod b64;
+pub mod completion;
 pub mod corrections;
 pub mod dd;
 pub mod eval;
@@ -51,7 +52,8 @@ pub mod state;
 pub mod twist;
 
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Mutex, OnceLock};
 
 use c600_kernel::{IdentityBlock, Puzzle, Refusal};
 
@@ -94,8 +96,11 @@ pub struct Context {
     pub model: Model,
     pub kplus: KPlus,
     pub regions: Regions,
-    /// The observation tables, built on first use ([`observe::tables`]).
+    /// The observation tables, built on first use ([`observe::tables`]); the mutex serialises concurrent builders so
+    /// a cancelled build is discarded and two uncancelled callers still build once.
     observe: OnceLock<Result<observe::Tables, String>>,
+    observe_build: Mutex<()>,
+    observe_builds: AtomicU64,
     /// ν's labelling and frame groups, built on first use ([`nu::tables`]).
     nu: OnceLock<Result<nu::Tables, String>>,
     /// The certified exposed-face geometry, built on first use ([`faces::geometry`]).
@@ -108,7 +113,16 @@ impl Context {
         let model = Model::load(assets)?;
         let kplus = KPlus::build(&model)?;
         let regions = Regions::build(&model, &kplus)?;
-        Ok(Context { model, kplus, regions, observe: OnceLock::new(), nu: OnceLock::new(), faces: OnceLock::new() })
+        Ok(Context {
+            model,
+            kplus,
+            regions,
+            observe: OnceLock::new(),
+            observe_build: Mutex::new(()),
+            observe_builds: AtomicU64::new(0),
+            nu: OnceLock::new(),
+            faces: OnceLock::new(),
+        })
     }
 
     /// The jumbling identity block of a state with this menu (free mode: no menu digests).

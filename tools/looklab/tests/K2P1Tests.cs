@@ -392,7 +392,7 @@ internal static partial class Program
         {
             "SendRow(command, argument, asked); break;", "gate.Run(command, argument, asked, gated)", "package.Execute(command, argument, asked); break;",
             "history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);", "radial.Chosen += entry => RunEntry(entry.Command, entry.Argument, \"radial menu\");",
-            "contextMenu.Chosen += entry => RunEntry(entry.Command, entry.Argument, \"context menu\");", ": UserEvent.Click(from));", ": UserEvent.Click(\"command palette\"));",
+            "contextMenu.Chosen += entry => RunEntry(entry.Command, entry.Argument, \"context menu\");", ": UserEvent.Click(from) with { Saw = menuSaw });", ": UserEvent.Click(\"command palette\") with { Saw = menuSaw });",
             "RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));", "void Execute(string command, string? argument) => ExecuteAt(command, argument, null);",
         }) Check(chrome.Contains(hands, StringComparison.Ordinal), "the shell lost " + hands);
         Check(results.Contains("chrome.RunAsked, Gate.Send, Switched);", StringComparison.Ordinal) && seat.Contains("Action<string, string?, UserEvent?> Run, Func<string, string, UserEvent?, SentCall> Send", StringComparison.Ordinal), "a package sends without saying who asked");

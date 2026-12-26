@@ -12,16 +12,24 @@ use c600_kernel::{
     request::{menu_request, Binding, MenuPin, Operation},
     Kernel,
 };
-use c600_session::{command_store::SessionDisk, disk::FsDisk, JournalStore};
-use std::fs;
+use c600_session::{
+    command_store::SessionDisk,
+    disk::{Disk, FsDisk},
+    JournalStore, NOTES,
+};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::{fs, io};
 
 pub fn text(s: &str) -> Value {
     Value::String(s.into())
 }
 pub fn v<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap()
+}
+
+fn ints(list: &[i64]) -> Value {
+    Value::Array(list.iter().copied().map(Value::Int).collect())
 }
 
 fn repository() -> PathBuf {
@@ -56,6 +64,50 @@ impl Provenance for Reader {
     fn admit(&self, _: &[u8]) -> Result<(), Error> {
         Ok(())
     }
+    fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, Error> {
+        Ok("block".into())
+    }
+}
+
+/// The folder of a solve. The next write to the notes fails once a fault is set, after as many of its bytes landed as
+/// the fault says of its length.
+struct Folder {
+    disk: FsDisk,
+    fault: Fault,
+}
+type Fault = Arc<Mutex<Option<fn(usize) -> usize>>>;
+
+impl Disk for Folder {
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.disk.read(name)
+    }
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.disk.read_start(name, limit)
+    }
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let fault = if name == NOTES { self.fault.lock().unwrap().take() } else { None };
+        let Some(landed) = fault else { return self.disk.append(name, bytes) };
+        self.disk.append(name, &bytes[..landed(bytes.len())])?;
+        Err(io::Error::other("injected"))
+    }
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.disk.create(name, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.disk.truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.disk.sync(name)
+    }
+    fn lock(&mut self) -> io::Result<()> {
+        self.disk.lock()
+    }
+}
+
+/// The orders of the actions whose origin the product knows when it opens the folder.
+pub fn known(folder: &Path) -> Vec<i64> {
+    let mut store = JournalStore::open(Box::new(SessionDisk::existing(folder).unwrap())).unwrap();
+    c600_command::Store::notes(&mut store).into_iter().filter(|(_, n)| n.origin.is_some()).map(|n| n.0 as i64).collect()
 }
 
 pub struct Solve {
@@ -63,11 +115,15 @@ pub struct Solve {
     shell: Shell,
     menu: Menu,
     folder: PathBuf,
+    fault: Fault,
+    versions: i64,
 }
 
 impl Solve {
     pub fn new(folder: &Path) -> Self {
-        let disk = SessionDisk::lock_disk(Box::new(FsDisk::new(folder).unwrap())).unwrap();
+        let fault = Fault::default();
+        let disk = Folder { disk: FsDisk::new(folder).unwrap(), fault: fault.clone() };
+        let disk = SessionDisk::lock_disk(Box::new(disk)).unwrap();
         let store = JournalStore::create(Box::new(disk)).unwrap();
         let mut layer = CommandLayer::new(
             kernel(),
@@ -81,17 +137,19 @@ impl Solve {
         layer.pin_menu(ctx(), menu()).unwrap();
         layer.set_provenance(Box::new(Reader));
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
-        Self { layer, shell: Shell::new(secret(), "test"), menu: menu(), folder: folder.into() }
+        Self { layer, shell: Shell::new(secret(), "test"), menu: menu(), folder: folder.into(), fault, versions: 0 }
     }
 
     pub fn reopen(self) -> Self {
-        let Self { layer, folder, shell, menu: pin } = self;
+        let Self { layer, folder, shell, menu: pin, fault, versions } = self;
         drop(layer);
         let store = JournalStore::open(Box::new(SessionDisk::existing(&folder).unwrap())).unwrap();
-        let layer =
+        let mut layer =
             CommandLayer::open_with_menu(kernel(), Table::h08().with_drafts(), secret(), store, ctx(), menu()).unwrap();
         assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
-        Self { layer, folder, shell, menu: pin }
+        layer.set_provenance(Box::new(Reader));
+        layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
+        Self { layer, folder, shell, menu: pin, fault, versions }
     }
 
     pub fn send(&mut self, row: &str, args: Value) -> Receipt {
@@ -113,6 +171,34 @@ impl Solve {
         assert!(matches!(self.layer.finish_program_job_with(job, Ok(output)).unwrap().status, Status::Completed(_)));
     }
 
+    /// The next note's write reports a failure, after `landed` of its bytes, given their number, reached the file.
+    pub fn fail_note(&self, landed: fn(usize) -> usize) {
+        *self.fault.lock().unwrap() = Some(landed);
+    }
+
+    pub fn set(&mut self, record: &str, payload: &str) {
+        let args = [("record", text(record)), ("payload", text(payload)), ("provenance", text("block"))];
+        self.send("workspace.set", object(args));
+    }
+
+    pub fn reset(&mut self) {
+        self.send("session.reset", object([("session", text("proof-a")), ("confirm", Value::Bool(true))]));
+    }
+
+    /// Saves `moves` as the macro `m`, puts it into the empty draft, plays it and empties the draft again.
+    pub fn play(&mut self, moves: &[i64]) {
+        let recipe = Value::Array(vec![object([("kind", text("word")), ("moves", ints(moves))])]);
+        let word = object([("recipe", recipe)]);
+        self.send("macro.save", object([("confirm", Value::Bool(true)), ("name", text("m")), ("word", word)]));
+        self.versions += 1;
+        let revision = object([("record", text("macro/m")), ("version", Value::Int(self.versions))]);
+        self.send("macro.add", object([("macro", revision), ("phase", text("Core"))]));
+        let preview = self.preview(object([("draft", c600_command::solving::draft_ref())]));
+        self.send("operation.execute", object([("preview", preview)]));
+        let empty = object([("text", text("word[]"))]);
+        self.send("operation.phase.edit", object([("phase", text("Core")), ("word", empty)]));
+    }
+
     fn preview(&mut self, args: Value) -> Value {
         let id = self.send("operation.preview", args).job.unwrap();
         assert_eq!(self.layer.run_jobs(), 1);
@@ -121,10 +207,7 @@ impl Solve {
     }
 
     pub fn word(&mut self, moves: &[i64]) {
-        let recipe = Value::Array(vec![object([
-            ("kind", text("word")),
-            ("moves", Value::Array(moves.iter().copied().map(Value::Int).collect())),
-        ])]);
+        let recipe = Value::Array(vec![object([("kind", text("word")), ("moves", ints(moves))])]);
         let preview = self.preview(draft_args(&recipe));
         self.send("operation.execute", object([("preview", preview)]));
     }
@@ -166,7 +249,7 @@ impl Solve {
         (fields.remove("cap").unwrap(), Value::Object(fields))
     }
 
-    pub fn turn(&mut self, m: i64) {
+    fn item(&self, m: i64) -> (Value, Value) {
         let c = (m.unsigned_abs() as usize - 1) / 2;
         let exact = ctx();
         let item = self
@@ -176,12 +259,51 @@ impl Solve {
             .iter()
             .position(|t| t.kidx.and_then(|k| exact.kplus.a4_word(c, k)) == Some(vec![m]))
             .unwrap();
-        let (cap, rotation) = self.binding(c, item);
+        self.binding(c, item)
+    }
+
+    pub fn turn(&mut self, m: i64) {
+        let (cap, rotation) = self.item(m);
         self.send("twist.apply", object([("cap", cap), ("rotation", rotation)]));
     }
 
-    // M8's two real menu letters followed by the first actual repair at 57.
-    pub fn repair(&mut self) {
+    /// The same turn with Jumble on.
+    pub fn pose(&mut self, m: i64) {
+        let (cap, letter) = self.item(m);
+        let revision = self.layer.revision().to_json();
+        self.send("jumble.twist.menu", object([("cap", cap), ("letter", letter), ("revision", revision)]));
+    }
+
+    /// One stretch of a long solve, 17 actions: a macro, a typed word, turns, a note and steps of both histories.
+    pub fn stretch(&mut self, i: i64) {
+        let letter = |j: i64| 1 + (i * 97 + j) * 179 % 1200;
+        self.play(&(0..40).map(letter).collect::<Vec<_>>());
+        self.word(&(40..70).map(|j| -letter(j)).collect::<Vec<_>>());
+        (70..75).for_each(|j| self.turn(letter(j)));
+        self.set("sample", &format!("stretch {i}"));
+        self.layout();
+        for row in ["layout.undo", "session.undo", "session.undo", "session.redo", "layout.redo", "session.redo"] {
+            self.step(row);
+        }
+    }
+
+    /// One episode of Jumble, 12 actions or, with the repair, 14: turns and a word that stay, and exact turns off the
+    /// lattice that go. The program's search for a repair takes longer the further the solve is.
+    pub fn episode(&mut self, i: i64, repair: bool) {
+        let letter = |j: i64| 1 + (i * 97 + j) * 179 % 1200;
+        self.cross("jumble.on");
+        (75..80).for_each(|j| self.pose(letter(j)));
+        let word = (80..92).map(|j| self.item(letter(j))).collect();
+        self.jumble_word(word);
+        let turns = if repair { self.repair() } else { self.off_lattice() };
+        for _ in 0..turns {
+            self.step("session.undo");
+        }
+        self.cross("jumble.off");
+    }
+
+    // M8's two real menu letters.
+    fn off_lattice(&mut self) -> usize {
         for record in &v(v(fixture(), "journal"), "records").as_array().unwrap()[..2] {
             let t = Twist::from_record(&ctx(), record).unwrap();
             let item = self.menu.for_cap(&ctx(), t.grip).unwrap().iter().position(|i| i.matrix == t.matrix).unwrap();
@@ -191,6 +313,12 @@ impl Solve {
                 object([("cap", cap), ("letter", letter), ("revision", self.layer.revision().to_json())]),
             );
         }
+        2
+    }
+
+    // These two followed by the first actual repair at 57: three actions.
+    pub fn repair(&mut self) -> usize {
+        self.off_lattice();
         let job = self
             .send(
                 "jumble.repair.list",
@@ -206,14 +334,13 @@ impl Solve {
         let list = self.layer.repair_list(job).unwrap();
         let row = v(list, "rows").as_array().unwrap()[0].as_array().unwrap();
         let n = |i: usize| row[i].as_i64().unwrap() as usize;
-        let letters = Value::Array(
-            [(57, n(0)), (n(1), n(2)), (57, n(3))]
-                .map(|(c, i)| {
-                    let (cap, letter) = self.binding(c, i);
-                    object([("cap", cap), ("letter", letter)])
-                })
-                .to_vec(),
-        );
+        self.jumble_word([(57, n(0)), (n(1), n(2)), (57, n(3))].map(|(c, i)| self.binding(c, i)).to_vec());
+        3
+    }
+
+    fn jumble_word(&mut self, word: Vec<(Value, Value)>) {
+        let letters = word.into_iter().map(|(cap, letter)| object([("cap", cap), ("letter", letter)]));
+        let letters = Value::Array(letters.collect());
         let preview = self.preview(object([("draft", object([("letters", letters.clone())]))]));
         self.send(
             "jumble.word.commit",

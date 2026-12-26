@@ -333,6 +333,12 @@ impl StraddlerSet {
 
 type Anchors = Arc<Vec<(usize, Vec<u32>)>>;
 
+/// Saved `State` cache fields so a multi-step read can leave caches unchanged on cancellation.
+pub(crate) struct CacheSnapshot {
+    groups: Option<Arc<Vec<(u32, Vec<u32>)>>>,
+    anchors: HashMap<u32, Anchors>,
+}
+
 /// A configuration: the pose of every piece, an optional twist menu, and caches that never change a result.
 #[derive(Clone)]
 pub struct State {
@@ -433,18 +439,41 @@ impl State {
         self.pose_id.iter().filter(|&&id| id != 0).count()
     }
 
+    /// Whether the off-lattice pose groups are cached, and how many pose anchor splits are cached.
+    pub fn cache_state(&self) -> (bool, usize) {
+        (self.groups.is_some(), self.anchors.len())
+    }
+
+    pub(crate) fn cache_snapshot(&self) -> CacheSnapshot {
+        CacheSnapshot { groups: self.groups.clone(), anchors: self.anchors.clone() }
+    }
+
+    pub(crate) fn restore_cache(&mut self, snap: CacheSnapshot) {
+        self.groups = snap.groups;
+        self.anchors = snap.anchors;
+    }
+
     fn invalidate(&mut self) {
         self.groups = None;
         self.anchors.clear();
     }
 
-    /// The off-lattice pose groups: ascending pose id, members ascending.
-    fn groups(&mut self) -> Arc<Vec<(u32, Vec<u32>)>> {
+    /// The off-lattice pose groups: ascending pose id, members ascending. Checks `cancel` every 4,096 pieces when
+    /// scanning off-lattice poses and stores the cache only on completion.
+    fn groups_until(&mut self, cancel: Cancel) -> Result<Arc<Vec<(u32, Vec<u32>)>>, Halt> {
         if let Some(g) = &self.groups {
-            return g.clone();
+            return Ok(g.clone());
+        }
+        if self.poses.iter().all(|p| p.kidx().is_some()) {
+            let empty = Arc::new(Vec::new());
+            self.groups = Some(empty.clone());
+            return Ok(empty);
         }
         let mut members: Vec<Vec<u32>> = vec![Vec::new(); self.poses.len()];
         for (p, &id) in self.pose_id.iter().enumerate() {
+            if p % 4096 == 0 {
+                cancel.check()?;
+            }
             if self.poses[id as usize].kidx().is_none() {
                 members[id as usize].push(p as u32);
             }
@@ -453,7 +482,7 @@ impl State {
             members.into_iter().enumerate().filter(|(_, m)| !m.is_empty()).map(|(id, m)| (id as u32, m)).collect();
         let groups = Arc::new(groups);
         self.groups = Some(groups.clone());
-        groups
+        Ok(groups)
     }
 
     /// The anchor split of a pose group: repeatedly the cap held by the most remaining members (lowest pole on a tie),
@@ -501,6 +530,7 @@ impl State {
     }
 
     /// [`State::classify`], which `cancel` ends before the first item and between pose groups, anchors and pieces.
+    /// A cancelled call leaves `self`'s caches unchanged.
     pub fn classify_until(
         &mut self,
         ctx: &Context,
@@ -511,6 +541,30 @@ impl State {
         cancel: Cancel,
     ) -> Result<Classification, Halt> {
         cancel.check()?;
+        let had_groups = self.groups.is_some();
+        let mut added_anchors: Vec<u32> = Vec::new();
+        let res = self.classify_inner(ctx, e, need_inside, stop_at_straddle, budget, cancel, &mut added_anchors);
+        if matches!(res, Err(Halt::Cancelled)) {
+            if !had_groups {
+                self.groups = None;
+            }
+            for pid in added_anchors {
+                self.anchors.remove(&pid);
+            }
+        }
+        res
+    }
+
+    fn classify_inner(
+        &mut self,
+        ctx: &Context,
+        e: usize,
+        need_inside: bool,
+        stop_at_straddle: bool,
+        budget: Option<u64>,
+        cancel: Cancel,
+        added_anchors: &mut Vec<u32>,
+    ) -> Result<Classification, Halt> {
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(e);
         let mut inside: Vec<u32> = Vec::new();
@@ -525,10 +579,14 @@ impl State {
                 }
             }
         }
-        let groups = self.groups();
+        let groups = self.groups_until(cancel)?;
         for (pid, members) in groups.iter() {
             cancel.check()?;
+            let had = self.anchors.contains_key(pid);
             let anchors = self.anchors(ctx, *pid, members)?;
+            if !had {
+                added_anchors.push(*pid);
+            }
             let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[e]));
             for (anchor, sub) in anchors.iter() {
                 cancel.check()?;
@@ -798,6 +856,7 @@ impl State {
     }
 
     /// [`State::straddler_set`], which `cancel` ends before the first item and between pose groups, anchors and pieces.
+    /// A cancelled call leaves `self`'s caches unchanged.
     pub fn straddler_set_until(
         &mut self,
         ctx: &Context,
@@ -809,14 +868,40 @@ impl State {
         if cap >= crate::model::POLES {
             return Err(Halt::Failed(format!("cap {cap} is outside 0..599")));
         }
+        let had_groups = self.groups.is_some();
+        let mut added_anchors: Vec<u32> = Vec::new();
+        let res = self.straddler_set_inner(ctx, cap, budget, cancel, &mut added_anchors);
+        if matches!(res, Err(Halt::Cancelled)) {
+            if !had_groups {
+                self.groups = None;
+            }
+            for pid in added_anchors {
+                self.anchors.remove(&pid);
+            }
+        }
+        res
+    }
+
+    fn straddler_set_inner(
+        &mut self,
+        ctx: &Context,
+        cap: usize,
+        budget: Option<u64>,
+        cancel: Cancel,
+        added_anchors: &mut Vec<u32>,
+    ) -> Result<StraddlerSet, Halt> {
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(cap);
         cl.counts.signature = (NP - self.off_lattice_count()) as u64;
         let mut certificates = Vec::new();
-        let groups = self.groups();
+        let groups = self.groups_until(cancel)?;
         for (pid, members) in groups.iter() {
             cancel.check()?;
+            let had = self.anchors.contains_key(pid);
             let anchors = self.anchors(ctx, *pid, members)?;
+            if !had {
+                added_anchors.push(*pid);
+            }
             let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[cap]));
             for (anchor, sub) in anchors.iter() {
                 cancel.check()?;

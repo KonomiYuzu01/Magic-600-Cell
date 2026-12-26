@@ -10,9 +10,9 @@ use std::sync::{Arc, OnceLock};
 use c600_command::keys::default_specs;
 use c600_command::layer::EXPLORE_ROW;
 use c600_command::{
-    code, draft_args, Caller, CommandLayer, Direction, Error, HeadlessFrames, Invocation, JobOutput, Kind, MemoryStore,
-    Overlay, PreviewState, Profile, Provenance, Receipt, RecordValue, Revision, Secret, Shell, Status, Table,
-    TransactionKind, ONE_KEY_ROW, RECORD_ROW,
+    code, draft_args, Caller, CancelReason, CommandLayer, Direction, Error, HeadlessFrames, Invocation, JobOutput,
+    Kind, MemoryStore, Overlay, PreviewState, Profile, Provenance, Receipt, RecordValue, Revision, Secret, Shell,
+    Status, Table, TransactionKind, ONE_KEY_ROW, RECORD_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot};
@@ -276,6 +276,25 @@ fn the_press_replaces_the_pending_preview() {
     let refused = f.shell.send(&mut f.layer, stale.unwrap());
     assert_eq!(code_of(&refused), code::NO_FRESH_PREVIEW, "the replaced preview's press");
     f.unchanged(order, &digest);
+    assert_eq!(f.digest(), reached(&[1]));
+}
+
+/// So does one that a worker still computes: it ends as superseded by the press, which commits, and what the worker gives
+/// is nobody's. A press that builds no preview leaves it.
+#[test]
+fn the_press_takes_the_place_of_a_preview_that_is_computed() {
+    let mut f = fixture(&[]);
+    f.keep("own", &[1]);
+    let sent = f.shell.invoke(&mut f.layer, "operation.preview", draft_args(&word(&[5, 7, 9]))).unwrap();
+    let job = f.layer.take_preview_job(1).expect("a long word goes to the worker");
+    assert!(!committed(&f.one_key("nothing")));
+    assert_eq!(f.layer.computing(), Some((job.id(), 3)));
+    let pressed = f.one_key("own");
+    assert!(committed(&pressed), "{:?}", pressed.status);
+    let ended = f.layer.outcome(&sent.command, &sent.request).expect("its receipt");
+    assert_eq!(ended.status, Status::Cancelled(CancelReason::Superseded(pressed.command)));
+    assert_eq!(f.layer.preview_state(job.id()), Some(PreviewState::Replaced));
+    assert_eq!((f.layer.computing(), f.layer.finish_preview_job(job.run())), (None, None));
     assert_eq!(f.digest(), reached(&[1]));
 }
 

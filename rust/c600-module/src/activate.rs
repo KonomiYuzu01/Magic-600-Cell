@@ -216,33 +216,50 @@ impl Modules {
     /// and creates the module's candidate (EV1.11). Nothing is active after a check that was not active before it; a
     /// refusal stores nothing (EV1.7). The entries must be functions of the root module.
     pub fn check(&self, manifest: &[u8], lock: &[u8], files: &Files, entries: &[Entry]) -> Result<Candidate, Refusal> {
-        let closure = verify(manifest, lock, files, &self.identity)?;
+        self.check_with_origin(manifest, lock, files, entries, None).map_err(|(error, _)| error)
+    }
+
+    /// Also binds managed import and origin evidence, retaining the failing entry as data.
+    pub(crate) fn check_with_origin<'a>(
+        &self,
+        manifest: &[u8],
+        lock: &[u8],
+        files: &Files,
+        entries: &'a [Entry],
+        origin: Option<[u8; 32]>,
+    ) -> Result<Candidate, (Refusal, Option<&'a str>)> {
+        let closure = verify(manifest, lock, files, &self.identity).map_err(|e| (e, None))?;
         let module = closure.manifest.module.clone();
         if entries.is_empty() {
-            return Err(refuse(CONTRACT_MISMATCH, format!("a check of `{module}` names no entry (EV1.11; draft)")));
+            return Err((
+                refuse(CONTRACT_MISMATCH, format!("a check of `{module}` names no entry (EV1.11; draft)")),
+                None,
+            ));
         }
         let mut approved = BTreeMap::new();
         for entry in entries {
+            let at_entry = |e| (e, Some(entry.function.as_str()));
             if entry.module != module {
                 let detail = format!(
                     "the entry `{}.{}` is not a function of the root module `{module}` (draft)",
                     entry.module, entry.function
                 );
-                return Err(refuse(CONTRACT_MISMATCH, detail));
+                return Err(at_entry(refuse(CONTRACT_MISMATCH, detail)));
             }
             let (contract, checker) = (self.contract.clone(), self.checker.clone());
             let approval = match &self.policy {
-                Some(policy) => approve_under(&closure, entry.clone(), contract, checker, policy)?,
-                None => approve(&closure, entry.clone(), contract, checker)?,
-            };
-            let ready = load(&closure, &approval)?;
+                Some(policy) => approve_under(&closure, entry.clone(), contract, checker, policy),
+                None => approve(&closure, entry.clone(), contract, checker),
+            }
+            .map_err(at_entry)?;
+            let ready = load(&closure, &approval).map_err(at_entry)?;
             if approved.insert(entry.function.clone(), ready).is_some() {
                 let detail = format!("the check names the entry `{module}.{}` twice (draft)", entry.function);
-                return Err(refuse(CONTRACT_MISMATCH, detail));
+                return Err(at_entry(refuse(CONTRACT_MISMATCH, detail)));
             }
         }
-        let lowered = relower(&closure)?;
-        let record = record(&closure, &approved, &self.identity, &self.contract, &self.checker);
+        let lowered = relower(&closure).map_err(|e| (e, None))?;
+        let record = record(&closure, &approved, &self.identity, &self.contract, &self.checker, origin);
         let version = Arc::new(Version {
             module: module.clone(),
             reference: CheckReference(sha256(&record)),
@@ -396,6 +413,7 @@ fn record(
     identity: &Identity,
     contract: &Pin,
     checker: &Pin,
+    origin: Option<[u8; 32]>,
 ) -> Vec<u8> {
     let mut approvals: Vec<[u8; 32]> = entries.values().map(|r| r.approval().digest()).collect();
     approvals.sort();
@@ -408,7 +426,7 @@ fn record(
             ("source", digest_ref("source", &m.source)),
         ])
     });
-    let payload = Json::object([
+    let mut payload = Json::object([
         ("approvals", Json::List(approvals.iter().map(|d| digest_ref("content", d)).collect())),
         ("checker", checker.json()),
         ("closure", digest_ref("content", &closure.digest)),
@@ -418,6 +436,9 @@ fn record(
         ("module", Json::text(&closure.manifest.module)),
         ("modules", Json::List(modules.collect())),
     ]);
+    if let (Some(digest), Json::Object(fields)) = (origin, &mut payload) {
+        fields.insert("origin".into(), digest_ref("content", &digest));
+    }
     provenance::canonical(&Json::object([
         ("format", Json::text(CHECK_REFERENCE_FORMAT)),
         ("identity", identity.json().clone()),

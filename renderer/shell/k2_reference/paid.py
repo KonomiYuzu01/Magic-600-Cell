@@ -95,9 +95,16 @@ def channel(unit: Unit, key: str, connect: Callable = http.client.HTTPSConnectio
     return lambda asked: spend.send(unit.name, asked, transport, late=unit.late)
 
 
+def picture(messages: list[dict]) -> str | None:
+    """The digest of the last picture in a request, read back from what is sent: with this one before it the solver replies."""
+    parts = (part for message in reversed(messages) for block in reversed(message["content"]) for part in reversed(block.get("content") or [block]))
+    data = next((part["source"]["data"] for part in parts if part.get("type") == "image"), None)
+    return data and hashlib.sha256(base64.b64decode(data)).hexdigest()
+
+
 def asked(unit: Unit, send: Callable[[dict], tuple[dict, dict]], messages: list[dict]) -> dict | None:
     """The reply to one request, or None if it was lost."""
-    unit.note("asked", messages=len(messages))
+    unit.note("asked", messages=len(messages), picture=picture(messages))
     try:
         reply, booked = send(body(unit, messages))
     except spend.NoReply as error:

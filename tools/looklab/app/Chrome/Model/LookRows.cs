@@ -16,6 +16,7 @@ public sealed record ZoomAsk(string? View, int Notch, double? Factor);
 public static class CameraRows
 {
     public const string ZoomRow = "camera.zoom", CenterRow = "camera.center";
+    public const string ResetRow = "view.reset";
     public const string ZoomForm = "it takes in, out or a factor of the opening zoom such as 2, after global or local where a view is named";
     public const string CenterForm = "it takes global or local, or nothing for the view the keys go to; a cell to centre on is not in this build yet";
 
@@ -70,6 +71,19 @@ public static class CameraRows
         string view = named ?? routed;
         return panned(view) ? null : $"{Title(view)}'s picture is in the middle of its pane already";
     }
+
+    // K2 P4-09, Reset view: the view's turn, spin, zoom and pan go back to the opening picture. It runs whether or not the
+    // view has moved: a reason would hand its key to the session's router, which has another row on it.
+    public const string ResetForm = "it takes global or local, or nothing for the view the keys go to";
+    public static string? ResetReason(string? argument, bool localDrawn) =>
+        !Center(argument, out string? view) ? ResetForm : view == ViewPresets.Local && !localDrawn ? ViewPanes.NotDrawn : null;
+
+    // The view a reset acts on: the one it names, or the one the keys go to.
+    public static string Resets(string? argument, string routed) => Center(argument, out string? view) && view != null ? view : routed;
+
+    // Linked views turn with one camera, so a reset of either turns both back; the zoom and the pan are its own view's.
+    public static string Opened(string view, bool linked) => $"{Title(view)}: the opening view is back"
+        + (linked ? $", and {Title(view == ViewPresets.Local ? ViewPresets.Global : ViewPresets.Local)} turned with it" : "");
 
     public static string Centred(string view) => $"{Title(view)}: the picture is back in the middle of its pane";
 }

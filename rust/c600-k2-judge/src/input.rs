@@ -3,7 +3,7 @@
 //! frame. The outer reader owns continuity, including epochs and the very last byte.
 use super::*;
 use c600_session::{command_store::SessionDisk, disk::Disk, journal, JournalStore, NOTES};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, SeekFrom};
 
 struct Window {
     disk: SessionDisk,
@@ -66,17 +66,88 @@ pub(crate) fn frame(reader: &mut impl BufRead) -> Result<Option<Frame>> {
     Ok(Some(Frame { bytes, value, hash }))
 }
 
+/// The longest line of the notes, without its end. The product reads this much of the file for each action and one more.
+const LINE: u64 = 4096;
+
+/// Where the lines of the notes start that name an action, by its order. As in the product, a line counts only when its
+/// order and its digest fit an action of the journal, and two that fit one action are none. Every other line, such as
+/// the empty one after a write that failed or the line of a frame that the journal lost, says nothing.
+struct Notes {
+    file: BufReader<File>,
+    lines: Vec<(u64, u64)>,
+    /// How many lines hold anything, and how many of them have been counted for their actions.
+    written: u64,
+    counted: u64,
+}
+
+impl Notes {
+    fn open(file: File, actions: u64) -> Result<Self> {
+        let mut file = BufReader::new(file);
+        let mut reader = (&mut file).take(LINE.saturating_mul(actions.saturating_add(1)));
+        let (mut at, mut lines, mut written) = (0, Vec::new(), 0);
+        loop {
+            let mut line = Vec::new();
+            let mut size = (&mut reader).take(LINE + 1).read_until(b'\n', &mut line)?;
+            if size == 0 {
+                break;
+            }
+            if line.last() != Some(&b'\n') {
+                size += reader.skip_until(b'\n')?;
+            }
+            written += u64::from(line != b"\n");
+            lines.extend(note(&line).map(|(order, ..)| (order, at)));
+            at += size as u64;
+        }
+        lines.sort_unstable();
+        Ok(Self { file, lines, written, counted: 0 })
+    }
+
+    fn origin(&mut self, hash: &str, order: u64) -> Result<Value> {
+        let first = self.lines.partition_point(|line| line.0 < order);
+        let mut found = None;
+        for &(_, at) in self.lines[first..].iter().take_while(|line| line.0 == order) {
+            self.file.seek(SeekFrom::Start(at))?;
+            let mut line = Vec::new();
+            (&mut self.file).take(LINE + 1).read_until(b'\n', &mut line)?;
+            let (_, digest, origin) = note(&line).ok_or_else(|| bad("the notes changed"))?;
+            if digest == hash && found.replace(origin).is_some() {
+                return Err(missing(format!("the origin of action {order} has two notes")));
+            }
+        }
+        let origin = found
+            .filter(|origin| *origin != Value::Null)
+            .ok_or_else(|| missing(format!("the origin of action {order} is not recorded")))?;
+        check_origin(&origin)?;
+        self.counted += 1;
+        Ok(origin)
+    }
+}
+
+/// The order, the digest and the origin of a line, with or without its end. A line in any other form is none.
+fn note(line: &[u8]) -> Option<(u64, String, Value)> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let note = json::parse(Some(line).filter(|line| line.len() as u64 <= LINE)?).ok()?;
+    let fits = note.as_object()?.len() == 5
+        && note.canonical().as_bytes() == line
+        && note.get("utc")?.as_str()?.len() == 20
+        && note.get("v")? == &Value::Int(1);
+    let order = u64::try_from(note.get("order")?.as_i64()?).ok()?;
+    fits.then_some((order, note.get("digest")?.as_str()?.to_owned(), note.get("origin")?.clone()))
+}
+
 pub(crate) struct Input {
     disk: SessionDisk,
     genesis: Vec<u8>,
-    notes: Option<BufReader<File>>,
+    notes: Option<Notes>,
 }
 
 impl Input {
-    pub fn open(folder: &Path, first: Frame, kernel: &Kernel) -> Result<(Self, Vec<i32>)> {
-        let disk = SessionDisk::read_only(folder).map_err(|e| bad(e.detail))?;
+    /// `actions` is how many the solve has.
+    pub fn open(folder: &Path, first: Frame, kernel: &Kernel, actions: u64) -> Result<(Self, Vec<i32>)> {
+        let disk =
+            SessionDisk::read_only(folder).map_err(|e| refused("the folder is not taken for a solve", e.code))?;
         let window = Window { disk: disk.clone(), bytes: first.bytes.clone() };
-        let h = JournalStore::inspect(Box::new(window)).map_err(|e| bad(e.detail))?;
+        let h = JournalStore::inspect(Box::new(window)).map_err(|e| refused("the start does not read", e.code))?;
         let g = h.genesis;
         ensure(
             h.damaged.is_none() && g.profile.name() == "solving" && g.identity == kernel.identity(),
@@ -87,7 +158,7 @@ impl Input {
         let state = kernel.state_from_labels(g.labels).ok_or_else(|| bad("invalid genesis labels"))?;
         ensure(state.digest() == g.digest && labels_hash(state.labels()) == g.digest, "genesis digest")?;
         let notes = match File::open(folder.join(NOTES)) {
-            Ok(file) => Some(BufReader::new(file)),
+            Ok(file) => Some(Notes::open(file, actions)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
@@ -98,41 +169,18 @@ impl Input {
         let mut bytes = self.genesis.clone();
         bytes.extend_from_slice(&frame.bytes);
         let window = Window { disk: self.disk.clone(), bytes };
-        let h = JournalStore::inspect(Box::new(window)).map_err(|e| bad(e.detail))?;
+        let h = JournalStore::inspect(Box::new(window)).map_err(|e| refused("the record does not read", e.code))?;
         ensure(h.damaged.is_none(), "unreadable transaction or missing/damaged referenced object")
     }
 
     // Notes are separate, fallible evidence. Do not guess an origin from the row.
     pub fn origin(&mut self, hash: &str, order: u64) -> Result<Value> {
-        let reader = self.notes.as_mut().ok_or_else(|| missing("missing origin notes"))?;
-        let mut line = Vec::new();
-        reader.take(4097).read_until(b'\n', &mut line)?;
-        if line.pop() != Some(b'\n') {
-            return Err(missing("missing or torn origin note"));
-        }
-        let note = json::parse(&line).map_err(|_| bad("invalid origin note"))?;
-        ensure(
-            note.as_object().is_some_and(|o| o.len() == 5)
-                && note.canonical().as_bytes() == line
-                && string(&note, "utc")?.len() == 20
-                && nat(&note, "v")? == 1
-                && nat(&note, "order")? == order
-                && string(&note, "digest")? == hash,
-            "origin note does not bind this action",
-        )?;
-        let origin = field(&note, "origin")?;
-        if origin == &Value::Null {
-            return Err(missing("origin not recorded"));
-        }
-        check_origin(origin)?;
-        Ok(origin.clone())
+        self.notes.as_mut().ok_or_else(|| missing("missing origin notes"))?.origin(hash, order)
     }
 
-    pub fn finish(&mut self) -> Result<()> {
-        if let Some(notes) = &mut self.notes {
-            ensure(notes.fill_buf()?.is_empty(), "extra origin note")?;
-        }
-        Ok(())
+    /// How many lines of the notes say nothing about this journal, once every action has its origin.
+    pub fn ignored(&self) -> u64 {
+        self.notes.as_ref().map_or(0, |notes| notes.written - notes.counted)
     }
 }
 

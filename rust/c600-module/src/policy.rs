@@ -33,7 +33,7 @@ use crate::code::NOT_GRANTED;
 use crate::{refuse, Closure, Refusal};
 
 /// The shipped modules, by name and source: `c600-library`'s base and research-tier modules.
-const SHIPPED: [(&str, &str); 21] = {
+pub(crate) const SHIPPED: [(&str, &str); 21] = {
     use c600_library::research as r;
     use c600_library::*;
     [
