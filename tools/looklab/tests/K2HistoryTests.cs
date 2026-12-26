@@ -44,6 +44,8 @@ internal static partial class Program
         public int Reads;
         // What happens under a reading: a key that was on its way ends first.
         public Action? Meanwhile;
+        // Another answer than the recorded one, by its name.
+        public Func<string, string, string> Says = (_, answer) => answer;
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
             Reads++;
@@ -51,7 +53,7 @@ internal static partial class Program
             JsonNode asked = JsonNode.Parse(request.Json)!;
             string name = Now.FirstOrDefault(name => JsonNode.DeepEquals(K2HistRecord.Value[name].Request, asked)) ?? throw new Exception("the host was never asked " + request.Json);
             Meanwhile?.Invoke();
-            return request.Read(K2HistRecord.Value[name].Answer, present);
+            return request.Read(Says(name, K2HistRecord.Value[name].Answer), present);
         }
     }
 
@@ -213,6 +215,16 @@ internal static partial class Program
         // A jump that stopped: what is left of it, and the words of what was done, from the receipt.
         (history, host) = K2HistOpen(4, "stopped first", "stopped resume"); SolveRollback left = history.Moves.Shown!.Rollback!;
         Equal((SolveHistoryWords.Stopped(left), left.Target, history.Steps(1)), ("The jump stopped after 2 of 3 steps", 1L, 1L)); history.Press("session.rollback", "history:1", host); Equal(history.Asked!.Yes, "Go back 1 step");
+        // The entry that it goes to stands on a page that is not read yet.
+        host.Says = (name, answer) =>
+        {
+            if (name != "stopped first") return answer;
+            JsonNode shorter = JsonNode.Parse(answer)!; JsonArray rows = shorter["value"]!["entries"]!.AsArray(); rows.RemoveAt(3); shorter["value"]!["next"] = 2;
+            return shorter.ToJsonString();
+        };
+        history.Take(K2HistReceipt("stopped first")); history.Step(host, false); Sequence(K2HistRows(history.Moves), new long[] { 4, 3, 2 }, "the page without the entry");
+        Equal((history.Why("session.rollback", "history:1"), history.Steps(1)), ((string?)null, 1L)); history.Press("session.rollback", "history:1", host); Equal(history.Asked!.Yes, "Go back 1 step");
+        Equal(history.Why("session.undo", "history:1"), SolveHistory.NoEntry, "an undo of an entry that is not on the page");
         Equal(SolveHistory.Jumped(K2HistReceipt("stopped first", "session.rollback", HistoryWay.Undo, 2)), "Went back 2 steps"); Equal(SolveHistory.Jumped(K2HistReceipt("stopped first", "session.undo", HistoryWay.Undo, 1)), null, "a step back is no jump");
     }
 
