@@ -1797,6 +1797,30 @@ fn menu_required_before_writing() {
     assert!(next.capture(|| None).is_err());
     next.restore_with_menu(Some(&m)).unwrap();
     assert_eq!(next.with(|s| s.document(id)).unwrap().get("contents"), Some(&text("selected")));
+    drop(next);
+
+    // A read that failed for a while is tried again with the menu that it had, and the texts join those of that time.
+    let saves = s.path.join("saves");
+    let selected = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let archive = saves.join(selected.get("file").unwrap().as_str().unwrap());
+    let mut store = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        s.layer.store().history_reader(),
+        Box::new(Folders::new(&s.path).unwrap()),
+        "session.c600log",
+    );
+    store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    let mut later = SharedDocuments::new(store);
+    fs::rename(&archive, tmp.file("aside")).unwrap();
+    assert!(later.restore_with_menu(Some(&m)).is_err());
+    let doc = later.create(DocumentKind::Script).unwrap();
+    assert_eq!(doc.get("document").unwrap().as_str().unwrap(), id);
+    assert!(later.exit().is_err());
+    fs::rename(tmp.file("aside"), &archive).unwrap();
+    later.exit().unwrap();
+    assert_eq!(later.with(|s| s.document(&format!("{id}-2"))).unwrap().get("contents"), Some(&text("selected")));
+    assert_eq!(later.with(|s| s.open_documents().len()), 2);
 }
 
 #[test]

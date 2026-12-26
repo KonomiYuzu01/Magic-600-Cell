@@ -63,19 +63,30 @@ impl Snapshot {
         Ok(hex(&hash.finish()))
     }
 
+    /// Refuses a document of a kind that this version does not know.
     pub(crate) fn from_log(log: c600_log::Log) -> Result<Self> {
+        let (snapshot, unknown) = Self::known(log);
+        unknown.map_or(Ok(snapshot), Err)
+    }
+
+    /// The documents of a log without those of an unknown kind, and the error that names the last of these.
+    pub(crate) fn known(log: c600_log::Log) -> (Self, Option<Error>) {
         use c600_log::DocumentIdentity::*;
         let mut ids = BTreeSet::new();
         let mut tabs = vec![];
+        let mut unknown = None;
         for doc in log.documents {
             let (id, name) = match doc.identity {
                 Path(s) => (inventory::key(&s, &mut ids), Some(inventory::leaf(&s).unwrap_or("document").to_owned())),
                 Untitled(s) => (inventory::key(&s, &mut ids), None),
             };
-            let kind = DocumentKind::named(&doc.kind).ok_or_else(|| bad(format!("unknown document kind for {id}")))?;
+            let Some(kind) = DocumentKind::named(&doc.kind) else {
+                unknown = Some(bad(format!("unknown document kind for {id}")));
+                continue;
+            };
             tabs.push(Tab { id, name, kind, saved: doc.saved, dirty: doc.dirty, contents: Arc::new(doc.contents) });
         }
-        Ok(Self { tabs, active: None, preferences: log.preferences })
+        (Self { tabs, active: None, preferences: log.preferences }, unknown)
     }
 
     pub(super) fn filter_settings(&mut self) -> bool {

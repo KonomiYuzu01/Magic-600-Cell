@@ -1121,6 +1121,10 @@ struct Check {
 #[derive(Default)]
 struct Drafts {
     opening: generation::Opening,
+    /// The SHA-256 of the session's log in its solve folder, as this opening read, kept or wrote it last.
+    seen: Option<String>,
+    /// Why the last look at that log failed.
+    unseen: Option<Error>,
     /// Inventory represented by the last complete restore, save or selection.
     saved_inventory: u64,
     /// The documents that came back.
@@ -1400,7 +1404,7 @@ impl DocumentStore {
         json::object([
             ("back", names(&self.drafts.back)),
             ("kept", names(&self.drafts.kept)),
-            ("unread", self.drafts.opening.error().map_or(Value::Null, error_json)),
+            ("unread", self.drafts.opening.error().or(self.drafts.unseen.as_ref()).map_or(Value::Null, error_json)),
         ])
     }
 
@@ -1427,10 +1431,7 @@ impl DocumentStore {
         saved: Option<String>,
     ) -> String {
         let number = self.number();
-        let numbered = (2u64..).map(|n| format!("{name}-{n}"));
-        let mut names = std::iter::once(name.to_owned()).chain(numbered);
-        let free = |id: &String| !id.is_empty() && id != SESSION_DOCUMENT && !self.documents.contains_key(id);
-        let id = names.find(free).unwrap_or_default();
+        let id = self.unused_id(name);
         let digest = sha256_hex(&contents);
         let doc = Doc {
             number,
@@ -1445,6 +1446,14 @@ impl DocumentStore {
         };
         self.documents.insert(id.clone(), doc);
         id
+    }
+
+    /// `name`, or one made from it while another document has that.
+    fn unused_id(&self, name: &str) -> String {
+        let numbered = (2u64..).map(|n| format!("{name}-{n}"));
+        let mut names = std::iter::once(name.to_owned()).chain(numbered);
+        let free = |id: &String| !id.is_empty() && id != SESSION_DOCUMENT && !self.documents.contains_key(id);
+        names.find(free).unwrap_or_default()
     }
 
     /// The document `document` while it is the opening `number` still.
@@ -2014,7 +2023,7 @@ fn write_log(
     let there = done.is_ok() || files.read_at(&place.name, &place.at).is_ok_and(|found| found == bytes);
     held.with(|s| {
         match drafts {
-            Some(dirty) if there => s.drafts.held = dirty,
+            Some(dirty) if there => (s.drafts.held, s.drafts.seen) = (dirty, Some(hash)),
             None if done.is_ok() => s.saved_as = Some((place, Some(hash))),
             _ => {}
         }
@@ -2042,8 +2051,8 @@ fn save_log(
 }
 
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
-    generation::require(held)?;
     let chosen = held.with(|s| Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone()))))?;
+    generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let (place, drafts) = match chosen {
         Some(place) => (place, None),
@@ -2058,12 +2067,12 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
 /// A draft's name, kind and contents.
 type Draft = (String, DocumentKind, Vec<u8>);
 
-/// Even a nominally clean document must come back if no file has its contents.
-fn drafts(held: &mut impl Held, place: &Place, writing: bool) -> Result<(Vec<Draft>, Option<String>), Error> {
+/// The bytes of the session's own log, if it is there, for a look or before `writing` over it.
+fn own_log(held: &mut impl Held, place: &Place, writing: bool) -> Result<Option<Vec<u8>>, Error> {
     let files = held.with(|s| Ok(s.own()))?;
     let name = &place.name;
     if !files.exists(name)? {
-        return Ok((Vec::new(), None));
+        return Ok(None);
     }
     let bytes = files.read_at(name, &place.at).map_err(|error| {
         // Windows reports access denied when the destination is a directory.
@@ -2072,6 +2081,12 @@ fn drafts(held: &mut impl Held, place: &Place, writing: bool) -> Result<(Vec<Dra
         }
         error
     })?;
+    Ok(Some(bytes))
+}
+
+/// Even a nominally clean document must come back if no file has its contents.
+fn drafts(held: &mut impl Held, place: &Place, writing: bool) -> Result<(Vec<Draft>, Option<String>), Error> {
+    let Some(bytes) = own_log(held, place, writing)? else { return Ok((Vec::new(), None)) };
     let drafts = read_drafts(&bytes);
     let whole = drafts.as_ref().is_some_and(|drafts| drafts.iter().all(Option::is_some));
     let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
@@ -2108,7 +2123,7 @@ fn keep(held: &mut impl Held, kind: &str, bytes: &[u8]) -> Result<String, Error>
 /// come back. In the session's turn.
 fn forget(held: &mut impl Held, written: &mut Vec<Value>) -> Result<(), Error> {
     if held.with(|s| Ok(s.private.is_some()))? {
-        generation::require(held)?;
+        generation::require(held, false)?;
         let input = held.with(|s| {
             if s.unsaved() == 0 && s.drafts.saved_inventory != s.inventory {
                 generation::Input::take(s)
@@ -2268,7 +2283,7 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
 }
 
 fn checkpoint(held: &mut impl Held) -> Result<String, Error> {
-    generation::require(held)?;
+    in_turn(held, 0, |held| generation::require(held, false))?;
     let bytes = held.with(|s| Ok(s.live()))?.bytes()?;
     keep(held, "checkpoint", &bytes)
 }
@@ -2276,7 +2291,7 @@ fn checkpoint(held: &mut impl Held) -> Result<String, Error> {
 /// Log the complete inventory. Changes during either write require a fresh snapshot.
 fn exit(held: &mut impl Held) -> Result<Value, Error> {
     in_turn(held, 0, |held| {
-        generation::require(held)?;
+        generation::require(held, true)?;
         let mut written = Vec::new();
         for _ in 0..3 {
             let ((live, snapshot), generation, journal) =
@@ -2435,7 +2450,9 @@ impl SharedDocuments {
         self.with(|s| s.live()).log()
     }
 
-    /// Read the selected generation before permitting writes. Retry explicitly after failure.
+    /// Brings back the texts of the session's last save ([`DocumentStore::drafts`]) and looks at its log, before anything is
+    /// written. When either does not read now, the next save or exit tries again, and writes nothing before. After a stop
+    /// or an uncertain selection only another call goes on.
     pub fn restore(&self) -> Result<(), Error> {
         self.restore_with_menu(None)
     }

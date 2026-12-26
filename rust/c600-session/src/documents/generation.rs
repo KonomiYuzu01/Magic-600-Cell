@@ -12,7 +12,7 @@ use crate::persist::{
 use c600_kernel::IdentityBlock;
 use c600_platform::legacy::{entry_metadata, EntryMetadata};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const SELECTED: &str = "recovery.json";
 const STAGED: &str = "documents";
@@ -23,21 +23,23 @@ const NUMBERED: &str = "numbered";
 pub(super) enum Opening {
     #[default]
     Pending,
-    Unread(Error),
+    /// It failed, with this menu. The next save or exit reads again.
+    Unread(Error, Option<IdentityBlock>),
+    /// It was stopped, or a selection is uncertain. Only an explicit restore goes on.
+    Refused(Error),
     Ready(Head),
 }
 impl Opening {
     pub(super) fn error(&self) -> Option<&Error> {
-        if let Self::Unread(e) = self {
-            Some(e)
-        } else {
-            None
+        match self {
+            Self::Unread(e, _) | Self::Refused(e) => Some(e),
+            Self::Pending | Self::Ready(_) => None,
         }
     }
     pub(super) fn ready(&self) -> Result<&Head, Error> {
         match self {
             Self::Pending => Err(Error::new(FORMAT, "read the document generation before saving")),
-            Self::Unread(e) => Err(e.clone()),
+            Self::Unread(e, _) | Self::Refused(e) => Err(e.clone()),
             Self::Ready(head) => Ok(head),
         }
     }
@@ -228,125 +230,196 @@ pub(crate) fn folder_tabs(
     Ok((tabs, raw))
 }
 
+/// Reads the session's texts: those of the selection, and without one those of the native log. The place of that log is
+/// claimed first, so that no earlier opening still writes a generation. A read that failed is not one without texts.
 pub(super) fn restore(
     held: &mut impl Held,
     menu: Option<&IdentityBlock>,
     stop: &AtomicBool,
     make: bool,
 ) -> Result<(), Error> {
-    let (ready, history, kernel, places, generation) = held.with(|s| {
-        Ok((s.drafts.opening.ready().is_ok(), s.history.clone(), s.model.kernel.clone(), s.places.clone(), s.inventory))
-    })?;
-    if ready {
-        return check_stop(stop);
+    if held.with(|s| Ok(s.drafts.opening.ready().is_ok()))? {
+        check_stop(stop)?;
+        return look(held, stop, make);
     }
     let attempt = (|| {
         check_stop(stop)?;
-        let disk = Fs::new(places, crate::fresh::one_name);
-        let private = held.with(|s| Ok(s.private.clone()))?;
-        let Loaded { head, tabs } = match &private {
-            Some(folder) => load(&history, &Backup::new(&kernel, menu, &disk), folder, stop)?,
-            None => Loaded { head: Head::default(), tabs: None },
-        };
+        let (private, history, kernel, places) =
+            held.with(|s| Ok((s.private.clone(), s.history.clone(), s.model.kernel.clone(), s.places.clone())))?;
         let place = claim(held, make)?;
-        let tabs = match (tabs, &private, &place) {
-            // Generation zero is an existing native log. Read all the tabs
-            // before permitting the first numbered save, even clean ones.
-            (None, Some(_), Some(place)) => {
-                let files = held.with(|s| Ok(s.own()))?;
-                if files.exists(&place.name)? {
-                    let bytes = files.read_at(&place.name, &place.at)?;
-                    let log = c600_log::read(&bytes).map_err(from_problem)?;
-                    Some(Tabs::from_log(log)?)
-                } else {
-                    None
-                }
-            }
-            (tabs, _, _) => tabs,
-        };
-        let Some(snapshot) = tabs else {
-            let (drafts, kept) = match place {
-                Some(p) if private.is_none() => drafts(held, &p, make)?,
-                _ => (vec![], None),
-            };
+        let Some(folder) = private else { return standalone(held, place, stop, make) };
+        let disk = Fs::new(places, crate::fresh::one_name);
+        let Loaded { head, tabs } = load(&history, &Backup::new(&kernel, menu, &disk), &folder, stop)?;
+        let Some(tabs) = tabs else {
+            look(held, stop, make)?;
             return held.with(|s| {
-                check_stop(stop)?;
-                s.drafts.held = !drafts.is_empty();
-                for (name, kind, contents) in drafts {
-                    let id = s.insert(&name, kind, None, contents, None);
-                    s.drafts.back.push(id);
-                }
-                s.drafts.kept.extend(kept);
                 s.drafts.opening = Opening::Ready(head);
                 Ok(())
             });
         };
-        let mut prepared = Vec::new();
-        for tab in snapshot.tabs {
-            let mut hash = c600_digest::Sha256::new();
-            for piece in tab.contents.chunks(4 << 20) {
-                check_stop(stop)?;
-                hash.update(piece);
-            }
-            prepared.push((tab, c600_digest::hex(&hash.finish())));
-        }
-        held.with(|s| {
-            check_stop(stop)?;
-            if s.inventory != generation || !s.documents.is_empty() {
-                return Err(stale());
-            }
-            for (tab, digest) in prepared {
-                let number = s.number();
-                let sure = !tab.dirty || tab.saved.as_ref() != Some(&digest);
-                s.drafts.back.push(tab.id.clone());
-                s.documents.insert(
-                    tab.id,
-                    Doc {
-                        number,
-                        edit: number,
-                        kind: tab.kind,
-                        file: None,
-                        detached: tab.name,
-                        contents: tab.contents,
-                        saved: tab.saved,
-                        digest,
-                        sure,
-                    },
-                );
-            }
-            s.active = snapshot.active;
-            s.drafts.held = !s.documents.is_empty();
-            s.drafts.opening = Opening::Ready(head);
-            s.inventory += 1;
-            s.drafts.saved_inventory = s.inventory;
-            Ok(())
-        })
+        join(held, tabs, stop, |s| s.drafts.opening = Opening::Ready(head))
     })();
     if let Err(error) = &attempt {
         held.with(|s| {
-            s.drafts.opening = Opening::Unread(error.clone());
+            s.drafts.opening = match stop.load(Ordering::Acquire) {
+                true => Opening::Refused(error.clone()),
+                false => Opening::Unread(error.clone(), menu.cloned()),
+            };
             Ok(())
         })?;
+        return attempt;
     }
-    attempt
+    // The selected texts are back by now, whatever becomes of the log.
+    look(held, stop, make)
 }
 
-/// Non-session Files adapters have only the original native store. They can
-/// perform their first read synchronously, including a retry after an I/O error.
-pub(super) fn require(held: &mut impl Held) -> Result<(), Error> {
-    let private = held.with(|s| {
-        if let Some(folder) = &s.private {
-            return Ok(Some((folder.clone(), s.drafts.opening.ready()?.clone())));
+/// Files adapters without a solve folder have the native log alone, and no selection.
+fn standalone(held: &mut impl Held, place: Option<Place>, stop: &AtomicBool, make: bool) -> Result<(), Error> {
+    let (drafts, kept) = place.map_or(Ok((vec![], None)), |place| drafts(held, &place, make))?;
+    held.with(|s| {
+        check_stop(stop)?;
+        s.drafts.held = !drafts.is_empty();
+        for (name, kind, contents) in drafts {
+            let id = s.insert(&name, kind, None, contents, None);
+            s.drafts.back.push(id);
         }
-        Ok(None)
+        s.drafts.kept.extend(kept);
+        s.drafts.opening = Opening::Ready(Head::default());
+        Ok(())
+    })
+}
+
+/// Looks at the native log of a solve folder. A save writes over it and the first selection hides it, so each of them
+/// comes after a look that found the bytes which this opening read, kept or wrote itself. Until there is a selection the
+/// log's texts are the session's, and they join the open ones. A log that does not read whole is kept in a file beside it.
+/// An error says nothing about the log: it stays, and the next look reads it.
+fn look(held: &mut impl Held, stop: &AtomicBool, make: bool) -> Result<(), Error> {
+    if held.with(|s| Ok(s.private.is_none()))? {
+        return Ok(());
+    }
+    let looked = (|| {
+        let Some(place) = claim(held, make)? else { return Ok(()) };
+        let Some(bytes) = own_log(held, &place, make)? else { return Ok(()) };
+        let (seen, selected) = held.with(|s| {
+            let selected = s.drafts.opening.ready().ok().and_then(|head| head.current.clone());
+            Ok((s.drafts.seen.clone(), selected))
+        })?;
+        let digest = sha256_hex(&bytes);
+        if seen.as_ref() == Some(&digest) {
+            return Ok(());
+        }
+        let (tabs, whole) = if selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&digest)) {
+            // The save that made the selection wrote these bytes.
+            (Tabs::default(), true)
+        } else if let Ok(log) = c600_log::read(&bytes) {
+            let (tabs, unknown) = Tabs::known(log);
+            (tabs, unknown.is_none())
+        } else {
+            (Tabs::default(), false)
+        };
+        let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
+        let record = |s: &mut DocumentStore| {
+            s.drafts.seen = Some(digest);
+            s.drafts.kept.extend(kept);
+        };
+        if selected.is_none() && !tabs.tabs.is_empty() {
+            return join(held, tabs, stop, record);
+        }
+        held.with(|s| {
+            record(s);
+            Ok(())
+        })
+    })();
+    held.with(|s| {
+        s.drafts.unseen = looked.as_ref().err().cloned();
+        Ok(())
     })?;
-    if let Some((folder, head)) = private {
-        let root = FsFiles::inside(&folder, "saves").map_err(storage)?.root(false).map_err(storage)?;
-        if root.as_ref().map(Head::read).transpose()?.unwrap_or_default() != head {
-            return Err(stale());
+    looked
+}
+
+/// Puts texts that were read beside the documents that are open by then, all or none, with `record`. An open document
+/// keeps its id and its text. One that came back under the same id gets another, unless it is the same text.
+fn join(
+    held: &mut impl Held,
+    snapshot: Tabs,
+    stop: &AtomicBool,
+    record: impl FnOnce(&mut DocumentStore),
+) -> Result<(), Error> {
+    let mut prepared = Vec::new();
+    for tab in snapshot.tabs {
+        let mut hash = c600_digest::Sha256::new();
+        for piece in tab.contents.chunks(4 << 20) {
+            check_stop(stop)?;
+            hash.update(piece);
         }
-    } else {
-        restore(held, None, &AtomicBool::new(false), true)?;
+        prepared.push((tab, c600_digest::hex(&hash.finish())));
+    }
+    held.with(|s| {
+        check_stop(stop)?;
+        let alone = s.documents.is_empty();
+        let mut active = snapshot.active.clone();
+        for (tab, digest) in prepared {
+            if s.documents.get(&tab.id).is_some_and(|doc| doc.digest == digest) {
+                continue;
+            }
+            let id = s.unused_id(&tab.id);
+            if snapshot.active.as_ref() == Some(&tab.id) {
+                active = Some(id.clone());
+            }
+            let number = s.number();
+            let sure = !tab.dirty || tab.saved.as_ref() != Some(&digest);
+            s.drafts.back.push(id.clone());
+            s.documents.insert(
+                id,
+                Doc {
+                    number,
+                    edit: number,
+                    kind: tab.kind,
+                    file: None,
+                    detached: tab.name,
+                    contents: tab.contents,
+                    saved: tab.saved,
+                    digest,
+                    sure,
+                },
+            );
+        }
+        s.inventory += 1;
+        if alone {
+            s.active = active;
+            s.drafts.saved_inventory = s.inventory;
+        } else if s.active.is_none() {
+            s.active = active;
+        }
+        record(s);
+        Ok(())
+    })
+}
+
+/// Before anything is saved: the texts of the session are read, and so is its log when the save writes over it (`own`) or
+/// when no selection has its texts yet. What failed is tried again here. A stopped read, one that nobody tried and an
+/// uncertain selection wait for [`restore`].
+pub(super) fn require(held: &mut impl Held, own: bool) -> Result<(), Error> {
+    let go = AtomicBool::new(false);
+    let (private, failed) = held.with(|s| {
+        let failed = match &s.drafts.opening {
+            Opening::Unread(_, menu) => Some(menu.clone()),
+            _ => None,
+        };
+        Ok((s.private.clone(), failed))
+    })?;
+    let Some(folder) = private else { return restore(held, None, &go, true) };
+    if let Some(menu) = failed {
+        // Its error is in the opening, or in the look when only the log does not read.
+        let _ = restore(held, menu.as_ref(), &go, own);
+    }
+    let head = held.with(|s| s.drafts.opening.ready().cloned())?;
+    let root = FsFiles::inside(&folder, "saves").map_err(storage)?.root(false).map_err(storage)?;
+    if root.as_ref().map(Head::read).transpose()?.unwrap_or_default() != head {
+        return Err(stale());
+    }
+    if own || head.current.is_none() {
+        look(held, &go, own)?;
     }
     Ok(())
 }
@@ -401,6 +474,9 @@ pub(super) fn publish(
     pending: &mut Pending,
 ) -> Result<(), Error> {
     let (places, old) = held.with(|s| Ok((s.places.clone(), s.drafts.opening.ready()?.clone())))?;
+    if old.current.is_none() {
+        look(held, &AtomicBool::new(false), false)?;
+    }
     let files = FsFiles::of(root.clone());
     let place = places.acquire(&files, SELECTED)?.ok_or_else(stale)?;
     let next = old.next(artifact)?;
@@ -438,7 +514,7 @@ pub(super) fn publish(
         }
         let error = Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain");
         return held.with(|s| {
-            s.drafts.opening = Opening::Unread(error.clone());
+            s.drafts.opening = Opening::Refused(error.clone());
             Err(error)
         });
     }
