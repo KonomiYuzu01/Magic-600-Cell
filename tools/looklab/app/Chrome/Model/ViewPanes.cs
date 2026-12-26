@@ -50,6 +50,10 @@ public static class ViewPanes
         return new PaneLayout(surface, openings.Select(o => o with { Rect = o.Rect.Offset(-left, -top) }).ToArray());
     }
 
+    // K2 P4-05: whether an opening lies in the window with all of it; what lies outside is on no screen.
+    public static bool Inside(PaneRect window, PaneRect opening) => !opening.IsEmpty
+        && opening.X >= window.X && opening.Y >= window.Y && opening.Right <= window.Right && opening.Bottom <= window.Bottom;
+
     // Two side-by-side panes of one view's opening (B20's held split, B21's antipode chart): the left takes the floor
     // of half the width, the right the rest.
     public static IReadOnlyList<PaneSpec> Split(PaneSpec opening)

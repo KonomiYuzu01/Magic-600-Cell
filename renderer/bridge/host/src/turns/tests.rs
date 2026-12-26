@@ -2,10 +2,10 @@
 //! rows: a step of the layout history, and the commands a playback dispatches. The services are the tests' own.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use c600_command::filter::{CountPair, FilterComposition, FilterKind, FILTER_PREVIEW_ROW};
+use c600_command::filter::{CountPair, FilterComposition, FilterKind, FILTER_APPLY_ROW, FILTER_PREVIEW_ROW};
 use c600_command::{
     Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
     RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
@@ -14,6 +14,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
 use super::{Puzzle, Turns};
+use crate::filters::Applied;
 use crate::results::{Outcome, Source, Step};
 
 /// A provenance reader that accepts every block.
@@ -164,8 +165,6 @@ fn a_playback_s_commands_each_get_a_step() {
 #[test]
 fn a_typed_filter_is_counted_and_reported_by_its_own_request() {
     let (mut turns, folder) = open("filter");
-    let entry = Overlay { module: "c600/view".into(), entry: "filter_preview".into() };
-    turns.layer.as_deref_mut().expect("the layer").serve_row(FILTER_PREVIEW_ROW, entry).expect("a served row");
     let preview = |turns: &mut Turns, text: &str, generation| {
         let layer = turns.layer.as_deref_mut().expect("the layer");
         let (kind, whole) = (FilterKind::Query, FilterComposition::Replace);
@@ -193,6 +192,70 @@ fn a_typed_filter_is_counted_and_reported_by_its_own_request() {
     let last = steps.last().expect("the count's step");
     let value = last.result.as_ref().map(|typed| typed.value.clone());
     assert_eq!((last.outcome, value), (Outcome::NoEffect, Some(counts.to_json())));
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// No frame waits for an evaluation: while the worker is held back, the session goes on, turns are made and the applied filter
+/// is `Counting`. What the worker then gives of an earlier state is never the applied filter of the present one.
+#[test]
+fn a_frame_never_waits_for_an_evaluation_and_no_old_one_lands() {
+    let (mut turns, folder) = open("gate");
+    let until = |turns: &mut Turns, done: &dyn Fn(&mut Turns) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !done(turns) {
+            assert!(Instant::now() < deadline, "it does not end");
+            turns.run_jobs().expect("the jobs go on");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let layer = turns.layer.as_deref_mut().expect("the layer");
+    let typed = layer.prepare_filter("O30 & cell(C3)", None, FilterKind::Query, FilterComposition::Replace, 0);
+    let args =
+        json::object([("predicate", typed.expect("a filter").to_json()), ("revision", layer.revision().to_json())]);
+    let sent = turns.invoke(FILTER_PREVIEW_ROW, args).expect("the row is sent");
+    let Status::Running(job) = sent.status else { panic!("{:?}", sent.status) };
+    until(&mut turns, &|turns| turns.live_jobs().is_empty());
+    let counted = turns.layer.as_deref().and_then(|layer| layer.filter_preview(job)).expect("the count").reference();
+
+    // Another thread holds the worker back and lets it go if this one waits for it.
+    let gate = turns.counts.gate.clone();
+    let (held, holds) = mpsc::channel();
+    let (go, gone) = mpsc::channel::<()>();
+    let watch = std::thread::spawn(move || {
+        let gate = gate.lock();
+        held.send(()).expect("the test goes on");
+        let in_time = gone.recv_timeout(Duration::from_secs(60)).is_ok();
+        drop(gate);
+        in_time
+    });
+    holds.recv().expect("the gate is held");
+    turns.invoke(FILTER_APPLY_ROW, json::object([("preview", counted)])).expect("the row is sent");
+    let counting = |turns: &mut Turns| matches!(turns.filters_now().expect("a session").applied, Applied::Counting(_));
+    for _ in 0..3 {
+        for _ in 0..5 {
+            turns.run_jobs().expect("the jobs go on");
+            assert!(counting(&mut turns), "nothing is shown before it is evaluated");
+        }
+        assert!(turns.counts.running.is_some(), "a worker has it");
+        turns.key_down("KeyJ", false).expect("a turn");
+        turns.key_up("KeyJ").expect("the key is up");
+        assert!(counting(&mut turns), "and nothing of the state before the turn");
+    }
+    go.send(()).expect("the watch goes on");
+    assert!(watch.join().expect("the watch"), "a frame waited for the worker");
+
+    let ready = |turns: &mut Turns| {
+        let digest = turns.layer.as_deref().expect("the layer").revision().digest.clone();
+        match turns.filters_now().expect("a session").applied {
+            Applied::Ready(_, selection) => {
+                assert_eq!(selection.state().digest(), digest, "it is of the present state");
+                true
+            }
+            _ => false,
+        }
+    };
+    until(&mut turns, &ready);
     drop(turns);
     let _ = std::fs::remove_dir_all(folder);
 }

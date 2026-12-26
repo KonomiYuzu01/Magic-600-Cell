@@ -1145,6 +1145,36 @@ fn menu_letters(word: &[Twist]) -> Value {
     json::object([("letters", Value::Array(word.iter().map(letter).collect()))])
 }
 
+/// The pending preview is read by its number alone, on both puzzles and as the job's typed result gives it; any other number
+/// has nothing. The read commits nothing and shows nothing. `preview_answers.rs` reads a preview that no receipt names.
+#[test]
+fn the_pending_preview_is_read_by_its_number() {
+    for (puzzle, word) in
+        [(M6H_PUZZLE_JUMBLE_OFF, letters(&[1, -2, 3])), (M6H_PUZZLE_JUMBLE_ON, menu_letters(&twists(4)))]
+    {
+        let run = Run::new(puzzle);
+        let read = |id: u64| {
+            // SAFETY: a live handle.
+            run.ok(unsafe { m6h_preview_result(run.host, id) });
+            run.answer()
+        };
+        assert_eq!(read(0), Value::Null, "nothing is pending");
+        let receipt = run.draft(word);
+        let (id, head) = (number(&receipt, &["job"]) as u64, run.head());
+        let (now, typed) = (read(id), run.result(&receipt));
+        for field in ["type", "stale", "value", "effect"] {
+            assert_eq!(member(&now, &[field]), member(&typed, &[field]), "{field}");
+        }
+        assert_eq!((number(&now, &["preview"]) as u64, member(&now, &["stale"])), (id, &Value::Bool(false)));
+        assert_eq!([read(id - 1), read(id + 1)], [Value::Null, Value::Null], "another number");
+        assert_eq!((run.head(), member(&run.state(), &["presented"])), (head, &Value::Bool(false)), "a read is no act");
+        run.protect(&[3]);
+        assert_eq!(member(&read(id), &["stale"]), &Value::Bool(true), "another protection");
+        run.clear();
+        assert_eq!(read(id), Value::Null, "a dropped preview");
+    }
+}
+
 /// A word longer than a repair is drawn as the engine's poses and commits with exactly the arguments its answer gave,
 /// and only once a frame showed it.
 #[test]

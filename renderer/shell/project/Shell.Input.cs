@@ -1,0 +1,182 @@
+using System.Linq;
+using Godot;
+using Magic600.Chrome;
+using Magic600.Shell.D02;
+
+namespace Magic600.Shell;
+
+/// <summary>
+/// K2 P2, the window's half of "who gets a key or a drag" (the table is <see cref="InputRoutes"/>): it reads where the keyboard
+/// and the pointer are, asks the table and keeps the view that was chosen (<see cref="ViewChoice"/>).
+/// </summary>
+internal sealed class WindowInput
+{
+    private readonly ChromeFrame _frame;
+    private readonly System.Func<KeyMapPanel?> _keyMap;
+    private readonly System.Func<TuningPanel?> _tuning;
+    private readonly InputRoutes _routes = new();
+    private readonly ReadiedStop _ready = new();
+
+    internal WindowInput(ChromeFrame frame, System.Func<KeyMapPanel?> keyMap, System.Func<TuningPanel?> tuning, bool kept)
+    {
+        _frame = frame;
+        _keyMap = keyMap;
+        _tuning = tuning;
+        frame.Choice = Views = new ViewChoice(kept);
+        frame.KeyWaits = SayFirst;
+    }
+
+    /// <summary>The view that the letters and digits go to.</summary>
+    internal ViewChoice Views { get; }
+
+    /// <summary>A run that brings a session of its own, or the sample: nobody sits before it who could choose a view.</summary>
+    internal static bool Measured => ShellChrome.SampleOn || System.Environment.GetEnvironmentVariable("M600_MEASURED") == "1";
+
+    private static bool IsMenu(ChromeOverlay? overlay) => overlay is RadialOverlay or ContextMenuOverlay;
+
+    private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
+
+    /// <summary>Whether Esc closes something that lies nearer than the preview.</summary>
+    internal bool BeforePreview => EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _tuning() is { InView: true, Model.Pending: true });
+
+    /// <summary>Where the keyboard is now.</summary>
+    internal InputPlace Place()
+    {
+        var owner = _frame.GetViewport()?.GuiGetFocusOwner();
+        var overlay = _frame.OpenOverlay;
+        var view = Views.Kept || (Views.Chosen is { } chosen
+            && (owner == null || (chosen == ViewChoice.Local ? _frame.Local : _frame.Global).IsAncestorOf(owner)));
+        return InputRoutes.Place(_frame.KeyCapture != null || (overlay != null && !IsMenu(overlay)), IsMenu(overlay), owner is TextEdit, owner is LineEdit,
+            owner is IOwnKeys, view, owner != null);
+    }
+
+    /// <summary>Once a step: a text, a panel or a dialog that took the keyboard ends the choice, and so does a view that no
+    /// longer shows.</summary>
+    internal void Follow()
+    {
+        if (Views.Chosen is not { } chosen) return;
+        if (InputRoutes.EndsChoice(Place()) || (chosen == ViewChoice.Local && _frame.LocalHide.Hidden)) Views.End();
+    }
+
+    /// <summary>A view's key, or a row, chooses it.</summary>
+    internal void Choose(string view) => _frame.Choose(view);
+
+    /// <summary>Whether nobody gets this key. typed: it belongs to a run of typed text, which has its own words.</summary>
+    internal bool NobodyTakes(InputEventKey key, bool typed)
+    {
+        if (Views.Kept || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return false;
+        var route = _routes.Key((long)key.PhysicalKeycode, key.Pressed, key.Echo, () =>
+        {
+            Follow();
+            return (Place(), Ask(key));
+        });
+        if (route.To != InputTo.Nobody) return false;
+        if (route.Say && !typed) SayFirst(OS.GetKeycodeString(key.Keycode));
+        return true;
+    }
+
+    private KeyAsk Ask(InputEventKey key)
+    {
+        var bare = OS.GetKeycodeString(key.Keycode);
+        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, bare);
+        var code = KeyChord.Code(key.PhysicalKeycode);
+        var rows = _frame.Keys?.Bindings.Where(b => b.Key == name && b.Command.Length > 0).ToArray() ?? [];
+        var viewOnly = rows.Any(b => b.Context is "global-view" or "local-view") && _frame.Keys?.Resolve(name, _frame.KeyContexts()) == null;
+        return new(InputRoutes.Single(key.CtrlPressed, key.AltPressed, key.MetaPressed, bare, code),
+            key.Keycode is Key.Enter or Key.KpEnter && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed, viewOnly,
+            rows.Length > 0 || _frame.HostKeys.ContainsKey(name) || (code != null && ShellTurn.ItemOf(KeyChord.Chord(key, code)) != null));
+    }
+
+    private void SayFirst(string key)
+    {
+        string? Bound(string command, string? argument) =>
+            _frame.Keys?.Bindings.FirstOrDefault(b => b.Context == Keymap.Global && b.Command == command && b.Argument == argument)?.Key;
+        _frame.Say(ViewChoice.First(Bound(ViewChoice.GlobalRow, null), _frame.LocalDrawn ? Bound(ViewChoice.LocalRow, ViewChoice.Choose) : null), true);
+    }
+
+    /// <summary>A button of the pointer goes down: a press in a view chooses it, a press on anything else ends the choice, and
+    /// a menu of the view leaves it. True when the press, up to its release, is the view's. drawn: the view that is drawn
+    /// under the pointer.</summary>
+    internal bool Press(InputEventMouseButton down, string? drawn)
+    {
+        var over = _frame.OverlayAt(down.Position);
+        var onMap = KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * down.Position);
+        if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
+        else if (!IsMenu(over)) Views.End();
+        var on = over != null ? (IsMenu(over) ? PressOn.Menu : PressOn.Dialog) : drawn != null && !onMap ? PressOn.View : PressOn.Panel;
+        var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
+        return _routes.Press((long)down.ButtonIndex, on, drawn, (down.ButtonMask & ~own & (MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle)) != 0);
+    }
+
+    /// <summary>The view whose press this release ends, or null.</summary>
+    internal string? Release(MouseButton button) => _routes.Release((long)button);
+
+    /// <summary>Whether the button that is down went down in a view.</summary>
+    internal bool Dragging => _routes.Dragging;
+
+    /// <summary>Whether an overlay has the pointer there.</summary>
+    internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null;
+
+    internal void EndDrag() => _routes.EndDrag();
+
+    /// <summary>The window lost the focus.</summary>
+    internal void LetGo()
+    {
+        _routes.LetGo();
+        Views.End();
+    }
+
+    internal void Readied(int? job) => _ready.Readied(job, Engine.GetFramesDrawn());
+
+    /// <summary>Whether a job's stop is ready and no frame has shown that yet. A scripted run sends its keys as it always did.</summary>
+    internal bool TooSoon(int? armed) => !Views.Kept && armed != null && !_ready.Seen(armed, Engine.GetFramesDrawn());
+}
+
+public partial class Shell
+{
+    /// <summary>
+    /// K2 P2 (the owner's picks B1.5, B1.6 and H2.4): the one gate of the pointer's buttons and wheel. Only a press that went
+    /// down in a drawn view, with nothing over it, turns, pans, carries or clicks there, and it does so to its release. True
+    /// when the views have no part in this event; <see cref="ViewAt"/>, <see cref="Turn(InputEvent)"/> and
+    /// <see cref="Pan"/> then answer nothing.
+    /// </summary>
+    private bool RoutePointer(InputEvent input, bool let)
+    {
+        if (_chrome is not { } chrome) return false;
+        var routes = chrome.Routes;
+        var others = false;
+        switch (input)
+        {
+            case InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown or MouseButton.WheelLeft or MouseButton.WheelRight } wheel:
+                others = routes.Covered(wheel.Position);
+                break;
+            case InputEventMouseButton { Pressed: true } down:
+                others = !routes.Press(down, ViewAt(down.Position) switch { null => null, HostLibrary.Local => ViewChoice.Local, _ => ViewChoice.Global });
+                break;
+            case InputEventMouseButton up:
+                var from = routes.Release(up.ButtonIndex);
+                others = from == null || let;
+                if (others) break;
+                if (up.ButtonIndex == MouseButton.Left && _viewDrag.Carrying) DropOnLocal(from!, up.Position);
+                // Something opened over the view while the button was down: the camera and the pan end, and it is no click.
+                else if (routes.Covered(up.Position))
+                {
+                    EndGestures();
+                    others = true;
+                }
+                break;
+            case InputEventMouseMotion { ButtonMask: not 0 }:
+                others = !routes.Dragging;
+                break;
+        }
+        _menuPointer |= others;
+        return others;
+    }
+
+    /// <summary>H2.4: the selected piece, dragged out of Global and let go over Local, is what Local frames.</summary>
+    private void DropOnLocal(string from, Vector2 at)
+    {
+        if (from == ViewChoice.Local || _chrome is not { } chrome || chrome.Routes.Covered(at) || !ReferenceEquals(chrome.Frame.ViewUnder(at), chrome.Frame.Local)) return;
+        if (ShellLocal.Aim() is int cell) chrome.Frame.Say($"Local frames cell {cell}, the selected sticker's cell");
+    }
+}

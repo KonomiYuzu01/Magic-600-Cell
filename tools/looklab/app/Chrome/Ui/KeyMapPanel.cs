@@ -240,14 +240,16 @@ public sealed partial class KeyMapPanel : PanelContainer
         if (frame.Keys is not { } keys) return;
         IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();
         (bool ctrl, bool alt, bool shift) = ModifiersOverride ?? (Input.IsKeyPressed(Key.Ctrl), Input.IsKeyPressed(Key.Alt), Input.IsKeyPressed(Key.Shift) && !Shown.Held);
+        string? place = ContextsOverride == null ? frame.KeyPlace : null; bool waits = place != null && frame.KeysWait;
         string gripNow = grip is { Ready: true } g ? $"{g.Cap}:{g.Frame}:{string.Join(",", g.KeyMeanings.Select(k => k.Item))}" : "-";
-        string now = string.Join("/", contexts) + $"|{ctrl}{alt}{shift}|{string.Join(",", down.OrderBy(k => k, StringComparer.Ordinal))}|{keySet}|{keys.Bindings.Count}|{Host.Count}|{frame.Tokens.GetHashCode()}|{gripNow}|{Disclosure.Version}|{StopArmed?.Invoke() == true}";
+        string now = string.Join("/", contexts) + $"|{ctrl}{alt}{shift}|{string.Join(",", down.OrderBy(k => k, StringComparer.Ordinal))}|{keySet}|{keys.Bindings.Count}|{Host.Count}|{frame.Tokens.GetHashCode()}|{gripNow}|{Disclosure.Version}|{StopArmed?.Invoke() == true}|{place}";
         Vector2 room = GetParent() is Control parent ? parent.Size : new Vector2(1600, 900);
         if (now != seen || Caps.Count == 0)
         {
             seen = now; Caps = KeyMapModel.Arm(KeyMapModel.Disclose(KeyMapModel.Mark(KeyMapModel.Caps(keys, registry, contexts, ctrl, alt, shift, down, (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(Host), seats, grip), Changed, ctrl, alt, shift),
                 keys, contexts, ctrl, alt, shift, Disclosure), keys, contexts, ctrl, alt, shift, StopArmed?.Invoke() == true);
-            head.Text = "  " + KeyMapModel.Header(keySet, contexts, ctrl, alt, shift, grip);
+            if (waits) Caps = KeyMapModel.Waiting(Caps, ctrl, alt);
+            head.Text = "  " + KeyMapModel.Header(keySet, contexts, ctrl, alt, shift, grip, place);
             board.Unit = Math.Clamp(room.X * .86f / 13.2f, 46, 96); board.CustomMinimumSize = new Vector2(board.Unit * 13.2f, board.Unit * .82f * KeyMapModel.Rows.Count); board.QueueRedraw();
         }
         if (Visible && Changed.Count > 0) marksSeen = true;

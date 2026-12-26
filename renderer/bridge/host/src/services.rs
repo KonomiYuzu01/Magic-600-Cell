@@ -45,6 +45,10 @@
 //! `status` and `"exists": true` beside it. The window asks the solver, and sends the row again with `"replace": true` in the
 //! expectation, which only these two rows know. A file that another document or operation has is refused in every case, with
 //! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
+//!
+//! `filter.save` writes over no saved filter by itself either. Where one has the name, the refused receipt
+//! (`KN5:input.saved_set_exists`) has it as `"existing": {"name", "version", "digest"}`, and the row is sent again with that very
+//! object as `"replace"`: another filter that has the name by then is not replaced, and the answer has that one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,6 +59,7 @@ use c600_command::documents::{
     DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
     DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
 };
+use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
@@ -65,6 +70,7 @@ use c600_session::JournalStore;
 use c600_tools::views::{self, SessionViews};
 use c600_tools::workspace::{self, Reader};
 
+use crate::filters;
 use crate::results::Refusal;
 use crate::turns::Puzzle;
 use crate::{utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW};
@@ -263,6 +269,7 @@ pub struct SessionPlace<'a> {
 /// written: the replay of a session that may still be refused passes here.
 pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>) -> Result<Services, Refusal> {
     let mut services = Services { reader: Some(workspace::install(layer)), ..Services::default() };
+    filters::install(layer)?;
     layer.set_module_versions(Box::new(services.versions.clone()));
     match documents(layer, place) {
         Ok((folders, documents)) => {
@@ -322,9 +329,9 @@ fn documents(
 /// A program job that the package ran, by its ID, and its output or the error that ended it.
 pub type Finished = (u64, Result<JobOutput, Error>);
 
-/// Brings the views to the session's revision. None of the layer's program jobs is this package's, and the documents'
-/// jobs are the layer's own, on their own thread. It runs on the frame thread or the key worker. Views that cannot follow
-/// keep what they show, and [`m6h_services`] says why.
+/// Brings the views to the session's revision, and ends the jobs of the rows that the host serves itself
+/// ([`filters::run_jobs`]). The documents' jobs are the layer's own, on their own thread. It runs on the frame thread or the
+/// key worker. Views that cannot follow keep what they show, and [`m6h_services`] says why.
 pub fn run_jobs(services: &mut Services, layer: &mut CommandLayer<JournalStore>) -> Result<Vec<Finished>, Refusal> {
     if let Some(views) = &mut services.views {
         match views.follow(layer) {
@@ -335,7 +342,7 @@ pub fn run_jobs(services: &mut Services, layer: &mut CommandLayer<JournalStore>)
             }
         }
     }
-    Ok(Vec::new())
+    Ok(filters::run_jobs(layer))
 }
 
 fn failed(error: Error) -> Failure {
@@ -351,11 +358,11 @@ fn open(shell: &mut ShellHost) -> Result<&mut Services, Failure> {
     Ok(services)
 }
 
-fn text(value: &str) -> Value {
+pub(crate) fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
 
-fn why(error: &Error) -> Value {
+pub(crate) fn why(error: &Error) -> Value {
     json::object([("code", text(error.code)), ("message", text(&error.detail))])
 }
 
@@ -579,11 +586,20 @@ fn replaces(row: &str) -> bool {
     matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW)
 }
 
-fn expectation(bytes: &str, need: Needs, replaces: bool) -> Result<Value, Failure> {
+/// Whether the expectation of `row` may say `replace` with `given`.
+fn may_replace(row: &str, given: &Value) -> bool {
+    match row {
+        FILTER_SAVE_ROW => SavedFilterRef::from_json(given).is_some(),
+        _ => replaces(row) && *given == Value::Bool(true),
+    }
+}
+
+/// The expectation in `bytes` for `row`, or for a call that sends none (an empty one).
+fn expectation(bytes: &str, need: Needs, row: &str) -> Result<Value, Failure> {
     let v = json::parse(bytes.as_bytes()).map_err(|_| invalid())?;
     name(&v, "opening")?;
     let whole = |mut names: Vec<&str>| {
-        names.extend((replaces && v.get("replace") == Some(&Value::Bool(true))).then_some("replace"));
+        names.extend(v.get("replace").is_some_and(|given| may_replace(row, given)).then_some("replace"));
         exact(&v, &names)
     };
     let valid = match need {
@@ -713,7 +729,7 @@ pub unsafe extern "C" fn m6h_edit_document_on(
         };
         let mut copied = crate::M6H_OK;
         let code = with_host(handle, |shell| {
-            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, false)?;
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, "")?;
             let id = name(expect.get("document").ok_or_else(invalid)?, "document")?;
             let contents = match (contents.is_null(), contents_len) {
                 (true, 0) => "",
@@ -816,7 +832,7 @@ pub(super) unsafe fn invoke(
             let need = needs(row);
             let expected = match expect {
                 Some((ptr, len)) => {
-                    let expected = expectation(utf8(ptr, len, "expect")?, need.ok_or_else(invalid)?, replaces(row))?;
+                    let expected = expectation(utf8(ptr, len, "expect")?, need.ok_or_else(invalid)?, row)?;
                     if let Some(d) = expected.get("document") {
                         if args.get("document") != d.get("document") {
                             return Err(invalid());
@@ -826,7 +842,8 @@ pub(super) unsafe fn invoke(
                 }
                 None => None,
             };
-            let asks = replaces(row) && expected.as_ref().is_some_and(|e| e.get("replace").is_none());
+            let replace = expected.as_ref().and_then(|e| e.get("replace")).cloned();
+            let asks = replaces(row) && expected.is_some() && replace.is_none();
             shell.drain_keys()?;
             admission.after_drain(&shell.opening);
             let services = shell.turns.as_mut().map(|turns| turns.services());
@@ -844,6 +861,13 @@ pub(super) unsafe fn invoke(
                 return crate::lifecycle::route(shell, row, &args);
             }
             let turns = shell.turns()?;
+            let name = args.get("name").and_then(Value::as_str).filter(|_| row == FILTER_SAVE_ROW).map(str::to_owned);
+            if let (Some(_), Some(existing)) = (&name, replace.as_ref().and_then(SavedFilterRef::from_json)) {
+                let predicate = args.get("predicate").and_then(FilterRef::from_json).ok_or_else(invalid)?;
+                // Where the solver agreed to replace another filter than the one that is there, the row says so itself.
+                let _ =
+                    turns.layer().map_err(|e| (M6H_E_SESSION, e))?.approve_filter_save_replace(&predicate, &existing);
+            }
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
             let receipt = match asking {
                 Some(docs) => docs.asking(|| turns.invoke(row, args)),
@@ -861,6 +885,12 @@ pub(super) unsafe fn invoke(
             let exists = |e: &Error| asks && e.code == c600_command::code::CONFIRMATION_REQUIRED;
             if let (Value::Object(fields), Status::Refused(error)) = (&mut answer, &receipt.status) {
                 fields.extend(exists(error).then(|| ("exists".to_owned(), Value::Bool(true))));
+                if let Some(name) = name.filter(|_| error.code == c600_command::code::SAVED_SET_EXISTS) {
+                    let existing =
+                        shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.saved_filter_destination(&name).ok());
+                    let existing = existing.flatten().map_or(Value::Null, |existing| existing.to_json());
+                    fields.insert("existing".to_owned(), existing);
+                }
             }
             shell.answer = answer.canonical();
             let _ = shell.sync_preview();
@@ -879,7 +909,7 @@ pub unsafe extern "C" fn m6h_bind_document_on(handle: *mut ShellHost, expect: *c
     // SAFETY: the contract above.
     unsafe {
         with_host(handle, |shell| {
-            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, false)?;
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, "")?;
             shell.drain_keys()?;
             let services = shell.turns.as_mut().map(|t| t.services());
             if let Some(stale) = difference(&shell.opening, services.as_deref(), &expect) {

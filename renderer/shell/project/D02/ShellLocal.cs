@@ -237,6 +237,15 @@ public static class ShellLocal
     /// </summary>
     public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, SelectedCell);
 
+    /// <summary>K2 P2 (H2.4): the selected piece was dropped on Local, which frames its cell. Answers the cell, or none while
+    /// the selection has none.</summary>
+    public static int? Aim()
+    {
+        if (SelectedCell is not int cell) return null;
+        Plan.Aim(cell);
+        return cell;
+    }
+
     /// <summary>
     /// D02-22: the selected sticker's cell at the adopted revision. While D02 binds each adopted revision, a selection
     /// drawn at an earlier one gives no cell, so Local frames the current cap until a fresh pick, never the cell the

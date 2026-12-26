@@ -917,3 +917,20 @@ pub unsafe extern "C" fn m6h_preview_state(handle: *mut ShellHost) -> i32 {
         })
     }
 }
+
+/// What the pending preview `id` is and does, whoever made it: `{"type", "preview", "stale", "value", "effect"}`, with the
+/// preview's summary as `value` and `c600_command::Preview::effect_json` as `effect`; null when `id` is not pending. The
+/// window reads every preview this way, by the number that [`m6h_preview_state`] gives: a preview that a run made has no
+/// receipt of its own. The read changes nothing, and a commit still takes the solver's own act.
+///
+/// # Safety
+/// The handle is live and exclusively owned.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_preview_result(handle: *mut ShellHost, id: u64) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            shell.answer = shell.turns_read()?.preview_result(id).map_err(session)?.canonical();
+            Ok(())
+        })
+    }
+}

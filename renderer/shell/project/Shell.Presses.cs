@@ -13,7 +13,10 @@ public partial class Shell
     /// <summary>What the solver sees now: the open solve, the revision that the views drew and the preview that a presented frame
     /// showed.</summary>
     internal Sight Seen() => new(_openRevision, _adoptedRevision,
-        _session && _hostLibrary is { } library && library.KeyFacts(_host, out var facts) == HostLibrary.Ok ? facts.OnScreen : 0);
+        _session && _hostLibrary is { } library && library.KeyFacts(_host, out var facts) == HostLibrary.Ok ? facts.OnScreen : 0)
+    {
+        Working = repairPreview?.Stage.Working?.Id ?? 0,
+    };
 
     /// <summary>What the session holds once the keys on their way have ended: its opening, its head and its pending preview. A
     /// head that the host does not name is none that anybody saw.</summary>
@@ -26,8 +29,8 @@ public partial class Shell
             return new(opened, _adoptedRevision, 0);
         }
         var head = library.PreviewReport(_host) == HostLibrary.Ok ? NumberIn(library.Answer(_host), "head_revision") : null;
-        var pending = library.PreviewState(_host) == HostLibrary.Ok ? NumberIn(library.Answer(_host), "preview") : null;
-        return new(opened, head ?? ulong.MaxValue, pending ?? 0);
+        var pending = library.PreviewState(_host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(_host)) : null;
+        return new(opened, head ?? ulong.MaxValue, pending?.Id ?? 0) { Working = pending?.Working?.Id ?? 0 };
     }
 
     private static ulong? NumberIn(string answer, string field)

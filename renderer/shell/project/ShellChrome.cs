@@ -68,6 +68,8 @@ public sealed class ShellChrome
     internal TuningPanel? Tuning { get; }
     /// <summary>Whether sample mode is on: launch.py --sample sets M600_SAMPLE=1.</summary>
     public static bool SampleOn => System.Environment.GetEnvironmentVariable("M600_SAMPLE") == "1";
+    /// <summary>K2 P2: who gets a key or a press of the pointer (<see cref="InputRoutes"/>).</summary>
+    internal WindowInput Routes { get; }
     public const string SampleWords = "Sample mode: the strip, the rail, the draft line, the Library, the inspector, Problems, Console, Tasks, the scripts, History (sample) and Research hold sample data. The views, History, the revision and the history position are this session's.";
     private readonly bool _live;
     // ADR-D01.41: the rotation link's state from the host: null with no Local view, true linked, false unlinked.
@@ -318,7 +320,7 @@ public sealed class ShellChrome
             _ when ShellSession.Handles(command) => ShellSession.Unavailable(command),
             _ when ShellExplore.Handles(command) => ShellExplore.Unavailable(argument),
             _ when ShellScene.Handles(command) => null,
-            _ when preview != null && ShellPreview.Handles(command) => preview.Unavailable(command),
+            _ when preview != null && (ShellPreview.Handles(command) || ShellPreview.Cuts(command, argument)) => preview.Unavailable(command, argument),
             _ when ShellStatus.Handles(command) => null,
             // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
             // the "Show all" switch is a row of a palette that is open over a selection.
@@ -352,6 +354,7 @@ public sealed class ShellChrome
             _ when sample != null && sample.Handles(command) => sample.Unavailable(command, argument),
             // ADR-D01's Local row: the Local hide, where the frame draws Local (the D02 product).
             ViewPanes.LocalRow => frame.LocalDrawn ? null : ViewPanes.NotDrawn,
+            ViewChoice.GlobalRow => null,
             // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
             _ when ShellRows.Answers(command, argument) => ShellRows.Unavailable(command, argument),
             _ => NotHere,
@@ -424,6 +427,8 @@ public sealed class ShellChrome
         {
             keyMap = sample.Keys;
         }
+        // K2 P2: the letters and digits go to the view that was chosen, and one table says who gets a key or a press.
+        Routes = new WindowInput(frame, () => keyMap, () => Tuning, WindowInput.Measured);
         // K2 P0 (R4 of ADR-D03's acceptance): the window's lost focus lets a held radial menu and a held key map go; their
         // keys' releases never arrive. The endless time keeps the release from being the short press that pins the map.
         keyHold.FocusLost += () =>
@@ -518,11 +523,13 @@ public sealed class ShellChrome
             if (presses.Old(press) is { } old)
             {
                 frame.Say($"{registry.Commands[command].Label}: {old}", true);
+                preview?.Refused(command, old);
                 return;
             }
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
+                preview?.Refused(command, why);
                 return;
             }
             // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
@@ -538,7 +545,7 @@ public sealed class ShellChrome
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
                 case var own when asked == RowsA.DockPress && ShellRows.Handles(own, argument): ShellRows.Execute(command, argument, asked); break;
-                case var p when preview != null && ShellPreview.Handles(p):
+                case var p when preview != null && (ShellPreview.Handles(p) || ShellPreview.Cuts(p, argument)):
                     preview.Execute(command, argument, asked);
                     break;
                 // B28: the research rows (a rename is workspace.set research.names:<ref>=<name>), before workspace.set.
@@ -562,6 +569,9 @@ public sealed class ShellChrome
                 case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;
                 case "command.find": palette.Open(); break;
                 case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;
+                // K2 P2 (the owner's pick B1.7): the keys that choose a view. A chosen view shows, so Local comes back.
+                case ViewChoice.GlobalRow: Routes.Choose(ViewChoice.Global); break;
+                case ViewPanes.LocalRow when argument == ViewChoice.Choose: frame.LocalHide.Set(false); Routes.Choose(ViewChoice.Local); break;
                 case ViewPanes.LocalRow: frame.LocalHide.Toggle(); frame.Say(frame.LocalHide.Hidden ? "Local hidden" : "Local shown"); break;
                 case "keymap.preset.set": UseKeySet(argument); break;
                 case "menu.context.open" when contextMenu != null && contextMenus != null:
@@ -599,6 +609,8 @@ public sealed class ShellChrome
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
                     // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
+                    // K2 P2 (the owner's pick B1.3): then the preview goes, before any job's stop is made ready (EscOrder).
+                    else if (_preview is { Pending: true }) ExecuteAt(ShellPreview.CancelRow, null, null, asked);
                     // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.
                     // K2 P1: outside sample mode the jobs are the session's.
                     else if (sample != null ? (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest()) : (Feed.Jobs.Feedback.ArmsFirst ? EscStops(Feed.Jobs.Feedback) : Feed.Jobs.Feedback.CancelLatest())) { }
@@ -667,9 +679,11 @@ public sealed class ShellChrome
         bool EscStops(FeedbackModel feedback)
         {
             TaskItem? job = feedback.Tasks.LastOrDefault(t => t.State == TaskState.Running);
+            // K2 P2: an Esc that comes before a frame has shown the readiness stops nothing.
+            if (Routes.TooSoon(feedback.Armed)) return true;
             switch (EscArm.Press(feedback))
             {
-                case EscStep.Armed: frame.Say(EscArm.ArmedWords(job!)); return true;
+                case EscStep.Armed: Routes.Readied(feedback.Armed); frame.Say(EscArm.ArmedWords(job!)); return true;
                 // K2 P1: a host's job has stopped only once the host says so.
                 case EscStep.Stopped when feedback.Asks != null: if (EscArm.AskedWords(feedback, job!) is { } asked) frame.Say(asked); return true;
                 case EscStep.Stopped: frame.Say(EscArm.StoppedWords(job!)); return true;
@@ -829,6 +843,8 @@ public sealed class ShellChrome
         _ownKey = window == null ? null : window.OwnKey;
         frame.KeyCommand += binding =>
         {
+            // K2 P2: Esc closes what lies nearer than the preview first.
+            if (binding.Command == ShellPreview.CancelRow && Routes.BeforePreview) binding = binding with { Command = KeyMapModel.StopRow, Label = null };
             // ADR-D03.30 (A14): X on a hovered rail cell is that orbit's lock, and the key's notice names the row that ran.
             Binding row = sample?.KeyRow(binding) ?? binding;
             RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
@@ -1366,7 +1382,11 @@ public sealed class ShellChrome
     private readonly HashSet<Key> _stray = new();
     // When the last frame's process step began: a key is timed when it is handled, so a long frame hides when it was pressed.
     private double _steppedAt;
-    internal void FrameBegan() => _steppedAt = Time.GetTicksMsec() / 1000.0;
+    internal void FrameBegan()
+    {
+        _steppedAt = Time.GetTicksMsec() / 1000.0;
+        Routes.Follow();
+    }
 
     private void ReadTyping(InputEvent input)
     {
@@ -1394,6 +1414,8 @@ public sealed class ShellChrome
         _previewKeys.Clear();
         _typed.End();
         _stray.Clear();
+        Routes.LetGo();
+        _stopArm?.Disarm();
         Frame.EndCapture();
     }
 
@@ -1405,7 +1427,9 @@ public sealed class ShellChrome
         ReadTyping(input);
         if (_stopArm is not { Armed: not null } jobs) return;
         if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }
-        if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
+        // K2 P2 (the owner's pick B1.3): any other key, a modifier too, and an Esc that closes something else.
+        if (input is not InputEventKey { Pressed: true, Echo: false } key) return;
+        if (Frame.OpenOverlay != null || Routes.BeforePreview) { jobs.Disarm(); return; }
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
         if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
@@ -1425,15 +1449,20 @@ public sealed class ShellChrome
             return true;
         }
         if (_previewKeys.ContainsKey(key.PhysicalKeycode)) return true;
-        if (_preview is not { Pending: true }) return false;
+        if (_preview is not { Holds: true }) return false;
         // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
         // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
         // K2 P4-02: its row is the one that it has now, and it waits for its turn among the session's keys (Shell.OwnKey).
         if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;
+        if (binding.Command == ShellPreview.CancelRow && Routes.BeforePreview) return false;
         _previewKeys.Add(key.PhysicalKeycode, binding);
         if (!key.Echo) _ownKey?.Invoke(key, name, binding);
         return true;
     }
+
+    /// <summary>K2 P2: whether nobody gets this key (<see cref="InputRoutes"/>). The solver was told so where it means something.
+    /// A run of typed text has its own words.</summary>
+    internal bool NobodyTakes(InputEventKey key) => Routes.NobodyTakes(key, _stray.Contains(key.PhysicalKeycode));
 
     /// <summary>The row that the window's key map gives a key press now, or null.</summary>
     internal string? RowOf(InputEventKey key) =>
