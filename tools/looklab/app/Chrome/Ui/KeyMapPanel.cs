@@ -223,6 +223,14 @@ public sealed partial class KeyMapPanel : PanelContainer
         if (Visible) Refresh();
     }
 
+    // K2 P4-09: the release of a key that is let go in another window never comes here.
+    public override void _Notification(int what)
+    {
+        if (what != NotificationWMWindowFocusOut && what != NotificationApplicationFocusOut) return;
+        down.Clear();
+        if (IsInsideTree() && Visible) Refresh();
+    }
+
     public override void _Process(double delta) { Watch(); if (Visible) Refresh(); }
 
     public void Refresh()

@@ -485,7 +485,9 @@ public static class ShellJumble
         {
             Safe.Report(error);
         }
-        inspector.SelectPiece(new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, Feed.State.Mode, sample));
+        // K2 P4-03: a pick chooses a cap and turns nothing. What the cap's turns would do is the host's word.
+        inspector.SelectPiece(new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, Feed.State.Mode, sample)
+            { Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
     }
 
     /// <summary>ADR-D01.67: the Target key names the cell of the current selection.</summary>
@@ -529,8 +531,12 @@ public static class ShellJumble
             frame.SetTopStrip(strip);
             frame.Rebuilt += strip.Refresh;
             ShellPick.SelectionChanged += InspectPicked;
+            // K2 P4-02: a click that came too late says so at the edge of the view that was clicked.
+            Action<ulong?> lost = view => frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, Presses.ClickMoved, true);
+            ShellPick.ClickLost += lost;
             frame.TreeExiting += () =>
             {
+                ShellPick.ClickLost -= lost;
                 ShellPick.SelectionChanged -= InspectPicked;
                 _pickInspector = null;
             };

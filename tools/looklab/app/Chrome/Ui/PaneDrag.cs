@@ -136,6 +136,12 @@ public sealed partial class PaneDragLayer : Control
         }
     }
 
+    // K2 P4-09: a drag ends with the window's focus and drops nothing; the release that follows is no drop.
+    public override void _Notification(int what)
+    {
+        if (what == NotificationWMWindowFocusOut && Pane != null) End(false);
+    }
+
     // The drag follows the pointer wherever it goes, so a frame that is laid out again under it loses nothing.
     public override void _Input(InputEvent e)
     {

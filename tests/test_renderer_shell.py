@@ -573,7 +573,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("KeyChord.Code(key.PhysicalKeycode)", shell)
         # P4-02: the facts of a press are taken when the key goes down, before the motion queue can hold it back, and the
         # key is posted with them.
-        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc)"):shell.index("private void SendTurn(")]
+        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null)"):shell.index("private void SendTurn(")]
         self.assertLess(turn.index("library.KeyFacts(_host, out facts)"), turn.index("D02.ShellMotion.TryQueue(input, SendTurn)"))
         self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket)", shell)
         self.assertEqual(shell.count("library.KeyPost("), 1)
@@ -2822,9 +2822,11 @@ class D02Repair(unittest.TestCase):
         preview = text(PROJECT / "D02" / "ShellPreview.cs")
         self.assertNotIn("jumble.twist.menu", preview)
         self.assertNotIn("PreviewArgs(", preview)
-        self.assertEqual(preview.count("library.Invoke("), 1)
-        self.assertIn("library.Invoke(host, WordCommit.Row, args, out _)", preview)
-        self.assertIn("string? error = CommitWord(preview.CommitArgs());", preview)
+        # K2 P4-02: the call goes through the session's gate, with the solver's action behind it, and by no other way.
+        self.assertEqual(preview.count("library.Invoke("), 0)
+        self.assertEqual(preview.count("send(WordCommit.Row, "), 1)
+        self.assertIn("return WordCommit.Refused(send(WordCommit.Row, args, asked));", preview)
+        self.assertIn("string? error = CommitWord(preview.CommitArgs(), asked);", preview)
         self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
         self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
         self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)

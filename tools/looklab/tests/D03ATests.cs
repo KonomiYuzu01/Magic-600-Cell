@@ -939,7 +939,7 @@ internal static partial class Program
         // The frame decides which key a pending preview takes (ChromeFrame.PreviewKey, which the d03-ui lane drives);
         // the shell names the rows.
         Check(shell.Contains("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", StringComparison.Ordinal)
-            && shell.Contains("if (Frame.PreviewKey(name, PreviewRow) == null) return false;", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
+            && shell.Contains("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
     }
 
     // A14 (ADR-D03.30; T3-M2-2): E steps the Target to the next unfinished position and passes Buffer A and Buffer B,
