@@ -28,6 +28,7 @@ use c600_kernel::Kernel;
 
 use super::{fail, invalid, nothing_unsaved, respond, Asked, Replayed};
 use crate::computing::Worker;
+use crate::evidence::{Fate, Held, Solve, Work};
 use crate::preload::{self, ExactLoad};
 use crate::results::{JobRow, Outcome, Source, Step, M6H_JOB_OPENING};
 use crate::{overlay, Failure, ShellHost};
@@ -81,6 +82,8 @@ pub(super) struct Ground {
     /// The transactions before the part that is replayed now, and those of all parts when there are several.
     part: (u64, Option<u64>),
     watch: Option<Watch>,
+    /// What is sent to a solve that is made, for the record of the run.
+    pub(super) held: Held,
 }
 
 impl Ground {
@@ -95,6 +98,7 @@ impl Ground {
             course: Arc::default(),
             part: (0, None),
             watch: None,
+            held: Held::default(),
         }
     }
 
@@ -179,6 +183,8 @@ struct Now {
     files: Option<Value>,
     course: Arc<Course>,
     ready: Option<(Asked, Box<Replayed>)>,
+    /// The opening, for the record of the run: work of no solve, as it outlives the one that is open.
+    work: Work,
 }
 
 /// The openings of one handle.
@@ -198,6 +204,9 @@ impl Drop for Openings {
     /// Stops the worker, which the end of its handle waits for.
     fn drop(&mut self) {
         self.stop();
+        if let Some(now) = &mut self.now {
+            std::mem::take(&mut now.work).end(Fate::Cancelled);
+        }
     }
 }
 
@@ -227,7 +236,8 @@ impl Openings {
         self.issued += 1;
         let number = FIRST + self.issued;
         let course = Arc::clone(&job.1.course);
-        self.now = Some(Now { job: number, row: row.to_owned(), files, course, ready: None });
+        let work = Solve::job(Some(&format!("opening/{number}")));
+        self.now = Some(Now { job: number, row: row.to_owned(), files, course, ready: None, work });
         if self.worker.is_none() {
             self.worker = Worker::start("c600-shell-opening", compute);
         }
@@ -311,7 +321,8 @@ impl ShellHost {
 
     /// The opening ends without its solve: its one receipt.
     fn end_opening(&mut self, failure: Failure, stop: bool) {
-        let Some(Now { job, row, .. }) = self.openings.now.take() else { return };
+        let Some(Now { job, row, work, .. }) = self.openings.now.take() else { return };
+        work.end(if stop { Fate::Cancelled } else { Fate::Refused });
         self.opening_receipt(job, row, Some((&failure.1, stop)));
         self.openings.ended = Some((job, failure));
     }
@@ -366,11 +377,12 @@ impl ShellHost {
         }
         // The open solve has a say as it is now, and may be asked again: the opening waits.
         nothing_unsaved(self)?;
-        let Some(Now { row, files, ready: Some((asked, ready)), .. }) = self.openings.now.take() else {
+        let Some(Now { row, files, ready: Some((asked, ready)), work, .. }) = self.openings.now.take() else {
             return Err(fail("the opening has no solve"));
         };
         self.lifecycle.taking = Some(job);
         let entered = asked.enter(self, *ready);
+        work.end(if entered.is_ok() { Fate::Completed } else { Fate::Refused });
         // The receipt of the new session has the number, unless no session began.
         if self.lifecycle.taking.take().is_some() {
             self.opening_receipt(job, row, entered.as_ref().err().map(|why| (why.1.as_str(), false)));

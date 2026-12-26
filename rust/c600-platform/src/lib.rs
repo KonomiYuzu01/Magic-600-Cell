@@ -171,6 +171,17 @@ fn flushable_directory(options: &mut OpenOptions) {
 #[cfg(not(windows))]
 fn flushable_directory(_: &mut OpenOptions) {}
 
+/// The writing end of the pipe that this process inherited as the handle `number`, for its parent to read. No child of
+/// this process inherits it. The caller names each handle once and uses the number no more.
+///
+/// Elsewhere than on Windows this always refuses: no program is started there with such a pipe.
+pub fn inherited_pipe(number: usize) -> io::Result<File> {
+    #[cfg(windows)]
+    return if number == 0 { Err(io::ErrorKind::InvalidInput.into()) } else { ffi::inherited(number).map(File::from) };
+    #[cfg(not(windows))]
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("no pipe is inherited as {number} here")))
+}
+
 /// Keeps the console program that `command` starts from opening a console window of its own, and returns `command`.
 ///
 /// On Windows a console program started by a program that has no console, such as the shell, gets a new console
