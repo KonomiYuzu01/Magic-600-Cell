@@ -1242,12 +1242,12 @@ internal static partial class Program
 
     private static void K2C2NotKeptIsWhole()
     {
-        // One of each: a layout of the program's, one that was saved under a name, a value of the look, and the three that the file has no place for.
+        // One of each: a layout of the program's, one that was saved under a name, a value of the look, and the four that the file has no place for.
         const string rearranged = "layouts.solve | panes rearranged | as shipped | Not kept", saved = "layouts.my-blocks | new | none | Not kept";
         var host = new K2C1Host(); var window = new K2C1Window(host); string shipped = window.Tabs; double ratio = window.Model.PairRatio;
-        window.Arrange(.7); window.SaveAs("My Blocks"); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => { a.HighContrast = true; a.ReducedMotion = true; a.Rewards = !a.Rewards; });
+        window.Arrange(.7); window.SaveAs("My Blocks"); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => { a.HighContrast = true; a.ReducedMotion = true; a.Rewards = !a.Rewards; a.PieceButtons = false; });
         string[] Lines(IEnumerable<OwnChange> own) => own.Select(change => change.Place + (change.CanKeep ? "" : " | " + change.Note)).ToArray();
-        string[] without = { "theme.contrast | Cannot be kept yet", "theme.motion | Cannot be kept yet", "theme.rewards | Cannot be kept yet" };
+        string[] without = { "theme.buttons | Cannot be kept yet", "theme.contrast | Cannot be kept yet", "theme.motion | Cannot be kept yet", "theme.rewards | Cannot be kept yet" };
         Sequence(Lines(window.Overlay.NotKept), new[] { "layouts.my-blocks", "layouts.solve", "theme.density" }.Concat(without), "what closing lets go: " + string.Join("; ", window.Own));
         Check(window.Own.Contains(rearranged) && window.Own.Contains(saved), "the two layouts: " + string.Join("; ", window.Own));
         // Kept, it is a layout of the file: one tab, nothing moves, no step, and what cannot be kept is still said.

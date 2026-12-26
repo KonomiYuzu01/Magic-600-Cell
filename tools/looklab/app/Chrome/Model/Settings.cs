@@ -35,7 +35,7 @@ public static class SettingsList
     public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";
     public const string AppearanceArea = "Appearance", MotionArea = "Motion", KeysArea = "Keys", TuningArea = "Tuning";
     public const string AppearancePanel = "appearance", KeysPanel = "keymap";
-    public const string KeySetControl = "KeyMapSet", DisclosureControl = "KeyMapDisclosure", OwnControl = "KeyMapOwn", RewardsControl = "Rewards";
+    public const string KeySetControl = "KeyMapSet", DisclosureControl = "KeyMapDisclosure", OwnControl = "KeyMapOwn", RewardsControl = "Rewards", ButtonsControl = "PieceButtonsSwitch";
     public const string NeedsSetting = "it needs a setting, such as appearance.density";
 
     // An id in words: blackLevel reads "Black level".
@@ -65,6 +65,7 @@ public static class SettingsList
         Add("appearance.character", AppearanceArea, "Comparison character", AppearancePanel, "OtherCharacter", OnOff(look.OtherCharacter), OnOff(false));
         Add("appearance.scene", AppearanceArea, "Scene look", AppearancePanel, ChoiceControl("Scene look"), Title(look.SceneLook), Title(ThemeFamily.SceneLooks[0]));
         Add("appearance.rewards", AppearanceArea, "Rewards", AppearancePanel, RewardsControl, OnOff(look.Rewards), OnOff(true));
+        Add("appearance.buttons", AppearanceArea, "Buttons beside a piece", AppearancePanel, ButtonsControl, OnOff(look.PieceButtons), OnOff(true));
         Add("motion.reduced", MotionArea, "Reduced motion", AppearancePanel, "ReducedMotion", OnOff(look.ReducedMotion), OnOff(false));
         if (keys != null) all.AddRange(OfKeys(keys));
         foreach (string id in ThemeFamily.KnobIds)

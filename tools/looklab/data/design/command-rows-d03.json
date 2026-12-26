@@ -285,6 +285,16 @@
    ],
    "note": "Loads a layout file's layouts as saved layouts and shows the first, as one layout-history step. A file that fails its check loads nothing. Argument: the file's name.",
    "request": "CR-D03-25"
+  },
+  {
+   "id": "appearance.piece_buttons.set",
+   "label": "Buttons beside a piece",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Shows or hides the four buttons beside the selected piece: target, follow, pin and protect. Argument: on or off; none toggles.",
+   "request": "K2"
   }
  ]
 }
