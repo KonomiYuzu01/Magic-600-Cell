@@ -161,9 +161,25 @@ public sealed partial class ResearchPane : VBoxContainer
         laying = true;
         bar.MaxValue = lines.Count; bar.Page = Math.Max(1, count - 1); bar.Value = First;
         laying = false;
+        // A box that is typed in while the lines are made anew keeps the keys: they would go to the puzzle otherwise.
+        var typing = GetViewport()?.GuiGetFocusOwner() as LineEdit;
+        var (at, caret) = typing != null && List.IsAncestorOf(typing) ? (typing.GetMeta("research_box", "").AsString(), typing.CaretColumn) : ("", 0);
         SessionWidgets.Clear(List);
         for (int i = First; i < Math.Min(lines.Count, First + count); i++) List.AddChild(Line(t, model, lines[i]));
         if (lines.Count == 0) List.AddChild(ChromeWidgets.Text(model.Nothing, "DimLabel"));
+        if (at.Length > 0 && List.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().FirstOrDefault(b => b.GetMeta("research_box", "").AsString() == at) is { } box) { box.GrabFocus(); box.CaretColumn = caret; }
+    }
+
+    // A form's box with the button that sends it. What stands in it is the value: the model has every stroke, so the box may
+    // be made anew at any time; changed is what else of the form a stroke changes.
+    private LineEdit Box(TokenSet t, ResearchModel model, ResearchLine line, ResearchControl control, string name, int width, string tip, Button set, Action? changed = null)
+    {
+        var box = new LineEdit { Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
+        box.SetMeta("research_box", line.Ref + " " + control.Argument);
+        box.TextChanged += text => { model.Type(line, control, text); changed?.Invoke(); };
+        box.TextSubmitted += text => { box.ReleaseFocus(); Send(control.Row, control.Argument + text); };
+        set.Pressed += () => Send(control.Row, control.Argument + box.Text);
+        return box;
     }
 
     private static Label Wrapped(string text, string variation = "")
@@ -188,7 +204,7 @@ public sealed partial class ResearchPane : VBoxContainer
         button.Name = "Research" + string.Concat(control.Label.Split(' ').Select(w => w.Length > 0 ? char.ToUpperInvariant(w[0]) + w[1..] : w));
         button.SetMeta("research_row", control.Row);
         button.Disabled = control.Why != null;
-        if (control.Why == null && !control.TakesText) button.Pressed += () => Send(control.Row, control.Argument);
+        if (!control.TakesText) button.Pressed += () => Send(control.Row, control.Argument);
         return button;
     }
 
@@ -233,13 +249,9 @@ public sealed partial class ResearchPane : VBoxContainer
                 {
                     if (control.TakesText)
                     {
-                        var box = new LineEdit { Name = "ResearchNameBox", PlaceholderText = "Your name for it", Text = model.Names.TryGetValue(line.Ref!, out string? named) ? named : "",
-                            CustomMinimumSize = new Vector2(t.Px("space.4") * 8, 0), TooltipText = "Your own name for this record or part: it changes no digest and no row (ADR-D02.3)" };
                         Button set = ChromeWidgets.Tool(control.Label, $"Name it (the row {control.Row}, the record {ResearchRows.NamesRecord})");
                         set.SetMeta("research_row", control.Row);
-                        set.Pressed += () => Send(control.Row, control.Argument + box.Text);
-                        box.TextSubmitted += text => Send(control.Row, control.Argument + text);
-                        row.AddChild(box); row.AddChild(set);
+                        row.AddChild(Box(t, model, line, control, "ResearchNameBox", 8, "Your own name for this record or part: it changes no digest and no row (ADR-D02.3)", set)); row.AddChild(set);
                         continue;
                     }
                     row.AddChild(Act(control, control.Row is ResearchRows.Copy or ResearchRows.Save
@@ -252,20 +264,27 @@ public sealed partial class ResearchPane : VBoxContainer
                 // B29: the next run's declaration: seed, depth and budget fields, each sending research.run.declare,
                 // and Start, unavailable with its reason until the budget (then the seed and the depth) is declared.
                 var column = new VBoxContainer { Name = "ResearchDeclare", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-                column.AddChild(Wrapped(line.Text));
-                var fields = new HFlowContainer { Name = "ResearchDeclareFields", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-                foreach (ResearchControl control in controls)
+                Label head = Wrapped(line.Text), state = Wrapped(line.Verdict ?? "", "DimLabel"); state.Name = "ResearchDeclareState";
+                column.AddChild(head);
+                ResearchControl go = controls.First(c => !c.TakesText);
+                string Tip(ResearchControl of) => of.Why is { } why ? $"{of.Label}: {why}" : model.Live ? $"{of.Label} (the row {of.Row})" : $"Start the declared run (the row {of.Row})";
+                Button start = Act(go, Tip(go));
+                // A stroke changes the form's words and its last button where they stand: the box keeps the caret.
+                void Typed()
                 {
-                    if (!control.TakesText) { fields.AddChild(Act(control, model.Live ? $"{control.Label} (the row {control.Row})" : $"Start the declared run (the row {control.Row})")); continue; }
-                    var box = new LineEdit { Name = "ResearchField" + control.Label, Text = control.Value ?? "", PlaceholderText = control.Hint ?? (control.Label == "Seed" ? "7401 to 7499" : control.Label == "Depth" ? "twists" : "steps"),
-                        CustomMinimumSize = new Vector2(t.Px("space.4") * 5, 0), TooltipText = $"{control.Label}: declared before the run starts (the row {control.Row})" };
-                    Button set = Act(control, $"Declare the {control.Label.ToLowerInvariant()} (the row {control.Row})");
-                    set.Pressed += () => Send(control.Row, control.Argument + box.Text);
-                    box.TextSubmitted += text => Send(control.Row, control.Argument + text);
-                    fields.AddChild(box); fields.AddChild(set);
+                    lines = model.Lines();
+                    if (lines.FirstOrDefault(l => l.Kind == line.Kind && l.Ref == line.Ref) is not { } now) return;
+                    ResearchControl can = model.Controls(now).First(c => !c.TakesText);
+                    head.Text = now.Text; state.Text = now.Verdict ?? ""; start.Disabled = can.Why != null; start.TooltipText = Tip(can);
                 }
+                var fields = new HFlowContainer { Name = "ResearchDeclareFields", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                foreach (ResearchControl control in controls.Where(c => c.TakesText))
+                {
+                    Button set = Act(control, $"Declare the {control.Label.ToLowerInvariant()} (the row {control.Row})");
+                    fields.AddChild(Box(t, model, line, control, "ResearchField" + control.Label, 5, $"{control.Label}: declared before the run starts (the row {control.Row})", set, Typed)); fields.AddChild(set);
+                }
+                fields.AddChild(start);
                 column.AddChild(fields);
-                Label state = Wrapped(line.Verdict ?? "", "DimLabel"); state.Name = "ResearchDeclareState";
                 column.AddChild(state);
                 return column;
             }

@@ -48,8 +48,8 @@ internal sealed class ResearchLive : IResearchHost
     {
         switch (action)
         {
-            case ResearchDesk.OpenAction: Choose(FileDialog.FileModeEnum.OpenDir, "Research folder", files => Open(files[0])); break;
-            case ResearchDesk.LastAction when Desk.LastFolder is { } last: Open(last); break;
+            case ResearchDesk.OpenAction: Choose(FileDialog.FileModeEnum.OpenDir, "Research folder", files => Desk.Open(files[0], Session(files[0]) == true)); break;
+            case ResearchDesk.LastAction: Desk.OpenLast(); break;
             case ResearchDesk.CloseAction: Desk.Close(); break;
             case ResearchDesk.StopAction: Desk.Halt(); break;
             case ResearchDesk.FilesAction: Choose(FileDialog.FileModeEnum.OpenFiles, "Files", files => Desk.Add(files)); break;
@@ -59,7 +59,7 @@ internal sealed class ResearchLive : IResearchHost
     }
 
     // A folder with a session's journal is opened again; the host says what is wrong with any other that is not empty.
-    private void Open(string folder) => Desk.Open(folder, File.Exists(Path.Combine(folder, "journal")) || File.Exists(Path.Combine(folder, "research", "session")));
+    public bool? Session(string folder) => !Directory.Exists(folder) ? null : File.Exists(Path.Combine(folder, "journal")) || File.Exists(Path.Combine(folder, "research", "session"));
 
     // One dialog at a time. What it gives is for the opening that it was asked in: after a close it is dropped.
     private void Choose(FileDialog.FileModeEnum mode, string title, Action<string[]> chosen, string? name = null)
