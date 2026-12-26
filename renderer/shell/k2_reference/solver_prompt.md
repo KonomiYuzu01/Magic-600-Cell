@@ -65,3 +65,23 @@ This is about all that you have just done.
 <!-- questions:start -->
 Answer in words, and use no tool. What did you expect? What happened? How was it? What would you do now?
 <!-- questions:end -->
+
+## The report on how the program feels
+
+The last question of a task, the same for every level; the entry has none. `feel.json` holds the form, and `feel.py` takes the answer back. An
+answer that does not fit is asked for once more, with what is wrong with it in place of `{what}`, in words that quote nothing of it.
+
+<!-- report:start -->
+One last thing, for the people who build this program: a report on how it feels in the hands. Think of a person who knew what you knew when
+you began. Use no tool, and answer with one JSON object and nothing else. It has two lists.
+`suggestions` holds at most 10 changes, the weightiest first; large changes are welcome. Each has `moment` (when it was), `seen` (what the
+picture showed, or a number or a note of yours), `feels` (what this person feels there: "lost", "slowed", "tired", "bored" or "pleased"),
+`cause` (the likely cause), `change` (what you would change), `helped` (how one would see that it helped) and `gives_up` (true if this person
+would give up there, false if not).
+`keep` holds at most 20 things that feel right already and must not change. Each has `moment`, `seen` and `why`.
+A list may be empty.
+<!-- report:end -->
+
+<!-- again:start -->
+That is not the form yet: {what}. Answer once more with the whole JSON object and nothing else.
+<!-- again:end -->

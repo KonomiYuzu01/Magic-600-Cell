@@ -29,6 +29,17 @@ from pathlib import Path
 WHY = {"cut": "max_tokens", "refusal": "refusal", "broken": "schema_enforcement_failed"}
 
 
+# What a solver answers to the form of the report (feel.py).
+REPORT = json.dumps({"suggestions": [{"moment": "the first turn", "seen": "nothing moved for a while", "feels": "slowed", "cause": "no sign of work",
+                                      "change": "show that it computes", "helped": "nobody presses twice", "gives_up": False}],
+                     "keep": [{"moment": "the task", "seen": "undo", "why": "it takes back what I did"}]})
+
+
+def last(message):
+    """The turn for a message after the planned ones: words, and the report for its form."""
+    return {"stop_reason": "end_turn", "content": [{"type": "text", "text": REPORT}]} if "one JSON object" in json.dumps(message) else []
+
+
 def reply(turn, number, prefix=""):
     """A whole reply with an id of its own, and an id for each of its calls."""
     if isinstance(turn, dict):
@@ -94,7 +105,8 @@ def client(flags):
         report(**{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [{"name": "k2", "status": "connected"}],
                   "model": model, "apiKeySource": "none"} | plan["init"] | ({} if trial else plan["late"]))
         while True:
-            turn = next(turns, [])
+            turn = next(turns, None)
+            turn = last(line) if turn is None else turn
             if turn == "gone":
                 os._exit(3)
             whole = reply(turn, next(numbers), "mcp__k2__")
@@ -168,11 +180,15 @@ def shown(png):
 
 class Program(Faulty):
     """A program that is nothing but its session's journal: a key that is pressed is a turn, which it writes down and shows, and
-    Alt+F4 closes it. "lost" as the answer of `do` is an input that never arrived and of which nobody knows."""
+    Alt+F4 closes it. "lost" as the answer of `do` is an input that never arrived and of which nobody knows.
+
+    P puts up a preview, `slow` seconds later, and Enter commits the one that stands then, as a turn with its number, whether anybody has
+    seen it or not. A picture shows it as "?" and its number. `silent` is a program that does not count its previews."""
 
     def __init__(self, world, clock, faults=None, **ready):
         self.journal, self.clock, self.faults, self.ready = world / "session" / "journal", clock, faults or {}, READY | ready
         self.running, self.code, self.down, self.done, self.sent, self.size = False, 0, [], [], [], driver.SIZE
+        self.slow, self.silent, self.coming, self.committed = 0.05, False, [], 0
         self.journal.parent.mkdir(parents=True, exist_ok=True)
 
     def turns(self):
@@ -190,18 +206,29 @@ class Program(Faulty):
 
     def open(self):
         fault = self.at("open")
-        self.running, self.code = True, 0
+        self.running, self.code, self.coming, self.committed = True, 0, [], 0
         return self.ready if fault is None else fault
 
     def alive(self):
         if not self.running:
             raise driver.Exited(self.code)
 
+    def previews(self):
+        self.at("previews")
+        if self.silent:
+            raise driver.Stop("incomplete evidence", "the program does not say when it puts up a preview")
+        return sum(at <= self.clock.monotonic() for at in self.coming)
+
+    def standing(self):
+        """The number of the preview that stands now, if one does."""
+        return number if (number := self.previews()) > self.committed else None
+
     def see(self):
         fault = self.at("see")
         self.alive()
         self.clock.sleep(1)
-        return fault or picture(" ".join(self.turns()), self.size), {"answer": 0.1, "row": []}
+        there = [f"?{self.standing()}"] if self.standing() else []
+        return fault or picture(" ".join(self.turns() + there), self.size), {"answer": 0.1, "row": [], "previews": self.previews()}
 
     def went(self):
         sent, self.sent = self.sent, []
@@ -222,6 +249,12 @@ class Program(Faulty):
             self.down.remove(action["key"])
         elif action["do"] == "press" and action["key"] == "F4":
             self.running = False
+        elif action["do"] == "press" and action["key"] == "P":
+            self.coming.append(self.clock.monotonic() + self.slow)
+        elif action["do"] == "press" and action["key"] == "Enter":
+            if number := self.standing():
+                self.committed = number
+                self.turn(f"P{number}")
         elif action["do"] == "press":
             self.turn("+".join([*action["with"], action["key"]]))
         return fault or driver.DONE
@@ -366,7 +399,8 @@ class Connection(Faulty):
         used = {"input_tokens": 0, "cache_creation_input_tokens": now - read, "cache_read_input_tokens": read, "output_tokens": self.output,
                 "cache_creation": {"ephemeral_5m_input_tokens": now - read, "ephemeral_1h_input_tokens": 0}}
         self.kept = now
-        return reply(next(self.turns, []), number) | {"type": "message", "role": "assistant", "model": asked["model"], "usage": used}
+        turn = next(self.turns, None)
+        return reply(last(asked["messages"][-1]) if turn is None else turn, number) | {"type": "message", "role": "assistant", "model": asked["model"], "usage": used}
 
     def getresponse(self):
         self.at("answer")

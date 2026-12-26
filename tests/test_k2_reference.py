@@ -922,10 +922,10 @@ class Spending(unittest.TestCase):
         cases = {name: (spend.planned("M3", times, cached), spend.planned("M6", times, cached))
                  for name, times, cached in spend.CASES}
         self.assertEqual({name: tuple(f"{value:.2f}" for value in (*pair, sum(pair))) for name, pair in cases.items()},
-                         {"expected": ("3.50", "2.49", "5.99"), "twice the tokens": ("6.74", "4.72", "11.46"),
-                          "three times": ("9.98", "6.95", "16.93"), "the cache never hits": ("21.41", "10.65", "32.06")})
+                         {"expected": ("3.57", "2.56", "6.13"), "twice the tokens": ("6.89", "4.86", "11.75"),
+                          "three times": ("10.20", "7.16", "17.36"), "the cache never hits": ("22.18", "11.16", "33.34")})
         self.assertEqual([f"{7 * sum(cases[name]):.1f}" for name in ("expected", "twice the tokens", "three times")],
-                         ["41.9", "80.2", "118.5"])
+                         ["42.9", "82.2", "121.5"])
         self.assertEqual(spend.estimate(100, 1, 10, 5), {"write": 110, "read": 0, "output": 5, "usd": 0.00065})
 
     def test_the_formula_counts_the_growing_prompts(self):

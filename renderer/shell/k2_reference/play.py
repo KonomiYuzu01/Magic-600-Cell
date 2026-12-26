@@ -9,7 +9,7 @@ the ledger, which holds the digest of this list from then on. The folder is comp
 after the entry and the task have closed the program. A file that is changed, new or gone stops the run.
 
 The file lies in the unit's own folder, outside of every checkout and of the program's reach. The evidence (`entry-1` and `evidence`)
-go beside it, and the entry's world and the client's folder beside the unit's world, whose path names nobody. The ledger of spend.py has
+go beside it, and the entry's world and the client's folders beside the unit's world, whose path names nobody. The ledger of spend.py has
 to be there for every unit, because it holds the marks of the evidence. The file holds:
 
     unit          the name, <run>/<task>/<number>
@@ -22,7 +22,8 @@ to be there for every unit, because it holds the marks of the evidence. The file
                   surroundings.py gives it
     ready         what the program has to say of itself: build, session and services
     private       the list of the person's private texts (surroundings.py)
-    client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription)
+    client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription). It lies
+                  outside of the person's home folder, whose path names the person: the client's environment holds the path
 
 `{world}`, `{program}` and `{events}` stand in command and environment for the folders; each start of the program has a new folder
 {events}, into which the program writes `ready.json` (driver.READY) once it takes input. The program's window opens on this
@@ -54,7 +55,7 @@ import serve  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
-from driver import ENTRY, Stop, Unit, fault  # noqa: E402
+from driver import ENTRY, REASONS, Stop, Unit, fault  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
 SEAL = "m600-k2-program/1"  # the format of the list of a program's files
@@ -171,26 +172,44 @@ class Parts:
         return unit
 
 
+def readable(report: object) -> object:
+    """A report without what only the API can read: a signature, and thinking that it keeps to itself. A short private text may stand in so
+    many random letters by chance."""
+    if isinstance(report, dict):
+        sealed = {"signature"} | ({"data"} if report.get("type") == "redacted_thinking" else set())
+        return {name: readable(value) for name, value in report.items() if name not in sealed}
+    return [readable(one) for one in report] if isinstance(report, list) else report
+
+
 def channel(parts: Parts, tools: list[dict]) -> Callable[[Unit], dict]:
-    """What plays a part. The subscription's client has shown before that, without anything of the unit, that it is the right one. It
-    works in a folder that names nobody and has nothing to tell; no private text may stand in its environment or in what it reports."""
+    """What plays a part. The subscription's client has shown before that, without anything of the unit, that it is the right one. Each
+    conversation, the trial included, has a new folder that names nobody and has nothing to tell, whatever the client left in an earlier
+    one; no private text may stand in its environment or in what it reports."""
     if parts.config["channel"] == "paid":
         return lambda unit: paid.play(unit, paid.channel(unit, os.environ[KEY]))
-    folder = parts.world.with_name(f"{parts.world.name}-client")
-    environment = surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": parts.config["login"]})
 
     def clean(given: dict[str, str]) -> None:
         if places := parts.search.texts(given):
             raise Stop("private text in reach", "; ".join(places))
-    clean({f"the client's variable {name}": f"{name}={value}" for name, value in environment.items()})
-    if found := surroundings.beside(folder):
-        raise Stop("fixture", f"the client would read {found[0]} by itself")
-    for name in ("home/roaming", "home/local", "temp"):
-        (folder / name).mkdir(parents=True, exist_ok=True)
-    given = parts.config["client"], environment, folder
-    trial = serve.prove(*given, tools)
-    clean({"the client's report": json.dumps(trial, ensure_ascii=False)})
-    return lambda unit: serve.play(unit, *given, trial)
+
+    def place() -> tuple[list[str], dict[str, str], Path]:
+        folder = next(one for number in itertools.count(1) if not (one := parts.world.with_name(f"{parts.world.name}-client-{number}")).exists())
+        environment = surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": parts.config["login"]})
+        clean({f"the client's variable {name}": f"{name}={value}" for name, value in environment.items()})
+        if found := surroundings.beside(folder):
+            raise Stop("fixture", f"the client would read {found[0]} by itself")
+        for name in ("home/roaming", "home/local", "temp"):
+            (folder / name).mkdir(parents=True)
+        return parts.config["client"], environment, folder
+    first, *places = place(), place(), place()  # for the trial, the entry and the task: nothing can fail here once a part has begun
+    trial = serve.prove(*first, tools)
+    clean({"the client's report": json.dumps(readable(trial), ensure_ascii=False)})
+    return lambda unit: serve.play(unit, *places.pop(0), trial)
+
+
+def rested(end: dict) -> bool:
+    """Whether a long unit goes on after an entry with this end: nothing stopped the run but a person, or the driver's death."""
+    return all(reason in ("interrupted", "driver died") or not REASONS[reason][1] for reason in (end["reason"], *(one for one, _ in end["also"])))
 
 
 def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) -> dict:
@@ -206,7 +225,7 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         asked |= {row["moment"] for row in kept.rows if row["kind"] == "answer"}
         if kept.rows and kept.rows[-1]["kind"] != "result":
             parts.unit(ENTRY, place, kept).played(None)
-        elif kept.rows and kept.rows[-1]["stops_run"] and not (long and kept.rows[-1]["reason"] in ("interrupted", "driver died")):
+        elif kept.rows and kept.rows[-1]["stops_run"] and not (long and rested(kept.rows[-1])):
             raise Stop("incomplete evidence", "the unit has ended")
         if kept.rows and not long and not whole.dead:
             whole.dead = Stop("driver died", "in the entry or right after it")
@@ -221,7 +240,7 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
             surroundings.prepare(world, parts.start / task["id"], state)
     first = plays(parts.unit(ENTRY, place, parts.evidence(part, place), whole.back))
     if first["stops_run"]:
-        return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" else {})
+        return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" and not first["also"] else {})
     asked |= {row["moment"] for row in record.read(path.parent / part)[0] if row["kind"] == "answer"}
     whole.moments |= dict.fromkeys(asked)
     return plays(whole) | {"entry": first}

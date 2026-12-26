@@ -686,6 +686,27 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(finalize(broken), 5, "an existing output is never replaced")
         self.assertEqual((broken / "refusal.json").read_bytes(), before)
 
+    def test_the_expected_card_is_the_one_that_the_gate_runs_on(self):
+        """The gate runs on the RTX 4080 SUPER (owner, 23 December 2026). A run on the laptop's card counts too, but has to be named."""
+        sys.path.insert(0, str(ROOT / "tools" / "perf" / "d02"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools" / "perf" / "d02"))
+        import gate_conditions
+        new, old = "NVIDIA GeForce RTX 4080 SUPER", "NVIDIA GeForce RTX 4070 Laptop GPU"
+        self.assertEqual(fr.DEFAULT_ADAPTER, new)
+        self.assertEqual(set(gate_conditions.STOCK_MEMORY_MHZ), {new, old})  # each card of the gate has its stock memory clock
+        for card, named, code in ((new, None, 0), (old, None, 5), (old, old, 0), (new, old, 5)):
+            with self.subTest(card=card, named=named):
+                run = write_run(self.base / f"{card[-5:]}-{named}".replace(" ", "-"), "wj", menu="I_b", run_id="c9-card")
+                harness = read(run / "harness.json")
+                harness["environment"]["adapter"] = card
+                write_json(run / "harness.json", harness)
+                self.assertEqual(finalize(run, adapter=named), code)
+                if code:
+                    self.assertIn("adapter", read(run / "refusal.json")["reasons"])
+                else:  # the evidence names the card
+                    record = read(run / "run.json")
+                    self.assertEqual((record["environment"]["adapter"], record["l2"]["expected_adapter"]), (card, card))
+
     def check_record(self, name, scene, menu, mode, record, expected_code=0):
         directory = self.base / name
         directory.mkdir()

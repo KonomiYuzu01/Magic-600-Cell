@@ -1,0 +1,54 @@
+{
+ "format": "m600-k2-feel/1",
+ "text": "docs/progress/1.0/k2-first-feel.md",
+ "people": [
+  {"level": "newcomer", "units": ["M1", "M11"], "person": "has turned a cube, never a puzzle in four dimensions",
+   "asks": ["What am I looking at?", "What happens if I do this?", "Can I take it back?"]},
+  {"level": "practitioner", "units": ["M2", "M4", "M5", "M7"], "person": "knows the window, has made some turns",
+   "asks": ["Where was I yesterday?", "Where is the thing that I used last time?"]},
+  {"level": "solver", "units": ["M3", "M8", "M10"], "person": "solves by a method, thinks in pieces and orbits",
+   "asks": ["How fast do I get from what I want to a preview of it?"]},
+  {"level": "expert", "units": ["M6"], "person": "writes scripts, comes from other puzzle programs",
+   "asks": ["Do my hands find their keys?", "Does my own tool feel like a part of the program?"]},
+  {"level": "researcher", "units": ["M9"], "person": "wants an answer that can be checked",
+   "asks": ["What is known, what is open, and where do I see why?"]},
+  {"level": "ES", "units": ["ES"], "person": "works for days",
+   "asks": ["Does the hundredth orbit step tire me, or did the program learn with me?"]},
+  {"level": "EJ", "units": ["EJ"], "person": "looks for a pattern",
+   "asks": ["Can I play with what I see until I understand it?"]}
+ ],
+ "moments": [
+  {"name": "the entry", "when": "after the free time", "sign": "the entry has ended", "text": "whole"},
+  {"name": "the first turn", "when": "after the first turn that worked", "sign": "the session's journal has grown", "text": "moment"},
+  {"name": "the first surprise", "when": "after the first surprise or dead end",
+   "sign": "a list was refused, an action was not done, or the picture did not change", "text": "moment"},
+  {"name": "the task", "when": "after each task", "sign": "the task has ended", "text": "whole"},
+  {"name": "the end", "when": "at the end", "sign": "the questions about the task are answered", "text": "report"}
+ ],
+ "questions": ["What did you expect?", "What happened?", "How was it?", "What would you do now?"],
+ "report": {
+  "suggestions": {"most": 10, "fields": {"moment": "text", "seen": "text", "feels": ["lost", "slowed", "tired", "bored", "pleased"],
+                                         "cause": "text", "change": "text", "helped": "text", "gives_up": "yes or no"}},
+  "keep": {"most": 20, "fields": {"moment": "text", "seen": "text", "why": "text"}}
+ },
+ "measures": [
+  {"name": "first turn", "what": "seconds, decisions and actions until the session's journal grew for the first time", "from": "driver",
+   "note": "the journal also grows for a lock or a layout; whether it was a turn, the recorder says"},
+  {"name": "answer", "what": "seconds from the last input of a list to the first visible answer of the window: the middle one and the longest",
+   "from": "driver"},
+  {"name": "wrong tries", "what": "lists that the driver refused, actions that were not done for certain, and lists after which the picture was the same",
+   "from": "driver"},
+  {"name": "hand changes", "what": "changes between keyboard and pointer from one action to the next", "from": "driver"},
+  {"name": "first wanted result", "what": "seconds to the first result that was wanted", "from": "recorder",
+   "needs": "the command that each input started, and its outcome"},
+  {"name": "words on the screen", "what": "words on the screen, and words that had to be read, before the first action", "from": "recorder",
+   "needs": "the visible texts at each picture"},
+  {"name": "refused by the program", "what": "actions that the program refused", "from": "recorder", "needs": "each refusal with its input"},
+  {"name": "look-ups", "what": "helps, tips and searches that were opened", "from": "recorder", "needs": "the panel or help that each input opened"},
+  {"name": "ways back", "what": "undos, and steps out of a panel or a mode", "from": "recorder", "needs": "the command that each input started"},
+  {"name": "kept in mind", "what": "things that had to be kept in mind from one place to the next", "from": "recorder",
+   "needs": "the visible texts at each picture, and a reader"},
+  {"name": "again", "what": "the same numbers when a thing is done for the second and the fifth time", "from": "recorder",
+   "needs": "the command that each input started"}
+ ]
+}

@@ -837,14 +837,15 @@ def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], 
 # (1,518) and its words, and those of a reply. The first and the third come from played units (tests/test_k2_driver.py). Before the
 # task comes the entry with its own decisions, and after each of the two come the questions.
 PLAN = {"M3": (12_000, 40, 1_620, 1_500), "M6": (15_000, 20, 1_620, 1_800)}
-ENTRY, QUESTIONS = 12, 3
+ENTRY, QUESTIONS, REPORT = 12, 3, 1  # decisions of an entry, questions after each part, and after the task the report's form
 CASES = (("expected", 1, True), ("twice the tokens", 2, True), ("three times", 3, True), ("the cache never hits", 1, False))
 
 
 def planned(task: str, times: int = 1, cached: bool = True) -> float:
     """The most that a planned unit costs, with `times` the tokens of each decision; the prefix stays."""
     prefix, decisions, observation, reply = PLAN[task]
-    return sum(estimate(prefix, turns + QUESTIONS, times * observation, times * reply, cached)["usd"] for turns in (ENTRY, decisions))
+    return sum(estimate(prefix, turns, times * observation, times * reply, cached)["usd"]
+               for turns in (ENTRY + QUESTIONS, decisions + QUESTIONS + REPORT))
 
 
 def main(argv: list[str] | None = None) -> int:
