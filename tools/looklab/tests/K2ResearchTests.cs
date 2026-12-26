@@ -24,6 +24,11 @@ internal static partial class Program
         ("K2ResearchOffersTheSolveNothing", K2ResearchOffersTheSolveNothing),
         ("K2ResearchTheElevenRowsGoOutAsTheHostTakesThem", K2ResearchTheElevenRowsGoOutAsTheHostTakesThem),
         ("K2ResearchARunIsShownStoppedAndReadAgain", K2ResearchARunIsShownStoppedAndReadAgain),
+        ("K2ResearchAFirstImportFindsTheArchivesNames", K2ResearchAFirstImportFindsTheArchivesNames),
+        ("K2ResearchWhatStandsInABoxIsTheValue", K2ResearchWhatStandsInABoxIsTheValue),
+        ("K2ResearchALastFolderThatIsGoneSaysSo", K2ResearchALastFolderThatIsGoneSaysSo),
+        ("K2ResearchWhatADialogAskedTooLateIsSaid", K2ResearchWhatADialogAskedTooLateIsSaid),
+        ("K2ResearchABusyHostIsAskedMoreSlowly", K2ResearchABusyHostIsAskedMoreSlowly),
     };
 
     private const string ResearchR01 = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json";
@@ -31,7 +36,8 @@ internal static partial class Program
     private static JsonObject ResearchCases() => JsonNode.Parse(Read("tests/host_research_answers.json"))!.AsObject();
 
     // The recorded host: a row ends with the case that Reads names for it, once Ends lets it. The state of the session is
-    // the recorded opening's with the names of a revision and of the data that a test sets.
+    // the recorded opening's with the names of a revision and of the data that a test sets. As in the host, the inventory is
+    // empty until an import has ended (Imported), a manifest that is granted lists its names, and an import counts by them.
     private sealed class ResearchPlay : IResearchHost
     {
         public readonly JsonObject Cases = ResearchCases();
@@ -45,7 +51,9 @@ internal static partial class Program
         };
         public string Opening = "open", Data = "data 1", Off = "";
         public string? Refuses, Code;
-        public bool Ends = true, Files = true;
+        public bool Ends = true, Files = true, Imported, Lane, Again;
+        public bool? Holds = true;
+        public bool Occupied;
         public int Live;
         private readonly JsonObject grants = new();
         private readonly Dictionary<string, string> rows = new();
@@ -53,13 +61,16 @@ internal static partial class Program
         private ulong job = 200;
 
         private ResearchReply Told(string call, JsonNode? answer) { Calls.Add(call); return new(answer!.ToJsonString(), null); }
-        public ResearchReply Open(string folder, bool again) => Refuses is { } why ? new(null, why) : Told("open", new JsonObject { ["job"] = ++job });
+        public string[] Lists => Cases["manifest, granted"]!["lists"]!.AsArray().Select(n => (string)n!).ToArray();
+        public bool? Session(string folder) => Holds;
+        public ResearchReply Open(string folder, bool again) { Again = again; return Refuses is { } why ? new(null, why) : Told("open", new JsonObject { ["job"] = ++job }); }
         public ResearchReply Close() { Check(Live == 0, "the close waits for a job"); return Told("close", new JsonObject()); }
         public ResearchReply Cancel(ulong of) { stopped.Add("c" + of); return Told("cancel " + of, new JsonObject()); }
 
         public ResearchReply Grant(string name, string path, bool write)
         {
             grants[name] = new JsonObject { ["job"] = ++job, ["name"] = name, ["state"] = "loading", ["sha256"] = write ? null : new string('a', 64) };
+            if (path.EndsWith("MANIFEST.json", StringComparison.Ordinal)) grants[name]!["lists"] = Cases["manifest, granted"]!["lists"]!.DeepClone();
             Data = "data " + job;
             return Told("grant " + name, new JsonObject { ["job"] = job });
         }
@@ -73,14 +84,23 @@ internal static partial class Program
 
         public ResearchReply Invoke(string row, string args)
         {
+            if (Lane) { Calls.Add("invoke " + row); return new(null, "KN7:busy.lane_full: a job runs"); }
             Sent.Add((row, args)); rows["c" + ++job] = row;
             return Told("invoke " + row, new JsonObject { ["command"] = "c" + job, ["request"] = "r", ["job"] = job });
         }
 
         public ResearchReply Read(string command, string request)
         {
-            JsonNode reading = Cases[stopped.Contains(command) ? "import, stopped" : Ends ? Reads[rows[command]] : "claims, stale"]!.DeepClone();
+            string row = rows[command], ended = row == ResearchRows.Records && !Imported ? "inventory, empty" : Reads[row];
+            JsonNode reading = Cases[stopped.Contains(command) ? "import, stopped" : Ends ? ended : "claims, stale"]!.DeepClone();
             if (!Ends && !stopped.Contains(command)) reading["state"] = "loading";
+            else if (Occupied) { reading["state"] = "busy"; reading["code"] = "KN7:busy.lane_full"; reading["answer"] = null; }
+            else if (ended == "import")
+            {
+                string[] members = JsonNode.Parse(Sent.Last(s => s.Row == row).Args)!["members"]!.AsArray().Select(n => (string)n!).ToArray();
+                JsonNode totals = reading["answer"]!["answer"]!["totals"]!; int present = members.Intersect(Lists).Count();
+                (totals["present"], totals["missing"], totals["unlisted"], Imported) = (present, Lists.Length - present, members.Length - present, true);
+            }
             reading["current_research"] = Data; reading["current_revision"] = Cases["open"]!["revision"]!.DeepClone();
             return Told("read " + command, reading);
         }
@@ -135,7 +155,7 @@ internal static partial class Program
     // Never 1.
     private static void K2ResearchTheSampleAndTheLiveNeverMix()
     {
-        var window = new ResearchWindow().Open();
+        var window = new ResearchWindow().Open(); window.Host.Imported = true;
         string all = window.Everything();
         Check(!Regex.IsMatch(all, "synthetic|sample|evidence:|seed|budget", RegexOptions.IgnoreCase), "a live window has the sample's words: " + Regex.Match(all, ".*(synthetic|sample|evidence:|seed|budget).*", RegexOptions.IgnoreCase));
         foreach (string draft in ResearchRows.Drafts.Append(ResearchRows.Name))
@@ -271,7 +291,7 @@ internal static partial class Program
             (@"\\server\Ada\x.json: gone", "x.json: gone"), ("`/home/ada/runs/x.json` is not a file", "`x.json` is not a file"), ("`private notes/menu.json` is not granted", "`menu.json` is not granted"),
             ("the row `research.runs` wants 15/macro:research/jumbling/a.json#/q11", "the row `research.runs` wants 15/macro:research/jumbling/a.json#/q11"),
         }) Equal(desk.Clean(said), clean, said);
-        window.Host.Reads[ResearchRows.Runs] = "import, not granted";
+        window.Host.Reads[ResearchRows.Runs] = "import, not granted"; window.Host.Imported = true;
         string all = window.Everything();
         Check(!Regex.IsMatch(all, @"Ada|Users|O'Neil|\\|private notes|letters|[A-Z]:/"), "a place of the disk is shown: " + Regex.Match(all, @".*(Ada|Users|O'Neil|\\|private notes|letters|[A-Z]:/).*"));
         // The window gives a path to the host and to its own file, and to no line and no log.
@@ -282,7 +302,7 @@ internal static partial class Program
     // Never 6: what the pane can send is the eleven rows, an opening in place and a copy; a copy says that the solve refuses it.
     private static void K2ResearchOffersTheSolveNothing()
     {
-        var window = new ResearchWindow().Open(); var rows = new HashSet<string>();
+        var window = new ResearchWindow().Open(); var rows = new HashSet<string>(); window.Host.Imported = true;
         foreach (var (_, row) in ResearchRows.Tabs)
         {
             window.Run(row, null); window.Step();
@@ -353,5 +373,119 @@ internal static partial class Program
         // An opening and a file end in the list of tasks too, and an unknown job has no end that is made up.
         Equal(desk.EndOf(201), TaskState.Ok); Equal(desk.EndOf(9999), null);
         host.Files = false; desk.Add(new[] { ResearchHome + "z.json" }); window.Step(2); Equal(desk.Line, "first · files 1 · adding files"); Check(desk.Awaits, "a file on its way is not followed");
+    }
+
+    // In a new folder nothing is known of the archive: the manifest says the names, wherever it lies beside the files.
+    private static void K2ResearchAFirstImportFindsTheArchivesNames()
+    {
+        const string one = "research/jumbling/restoration/16-six-jams/README.md", other = "research/jumbling/restoration/17-routing-in-driver/README.md";
+        string place = ResearchHome + @"archive\";
+        string[] files = { place + one.Replace('/', '\\'), place + other.Replace('/', '\\'), ResearchHome + @"notes\x.json", ResearchHome + @"letters\x.json" };
+        foreach (var (manifest, name) in new[] { (place + @"work\experiments\language-lx\envelope-facts\MANIFEST.json", "work/experiments/language-lx/envelope-facts/MANIFEST.json"), (place + "MANIFEST.json", "MANIFEST.json"), (ResearchHome + @"Downloads\MANIFEST.json", "MANIFEST.json") })
+            foreach (bool together in new[] { false, true })
+            {
+                var window = new ResearchWindow(); ResearchPlay host = window.Host; ResearchDesk desk = window.Desk;
+                Check(host.Lists.Contains(one) && host.Lists.Contains(other), "the recorded manifest does not list the two files");
+                host.Reads[ResearchRows.Claims] = "claims"; window.Open(); window.Run(ResearchRows.Records, null); window.Step(); Equal(window.Model.Records.Count, 0);
+                desk.Add(together ? files.Append(manifest) : files); window.Step(); desk.ImportBy(manifest); window.Step();
+                JsonNode sent = JsonNode.Parse(host.Sent.Single(s => s.Row == ResearchDesk.Import).Args)!;
+                Equal(string.Join(", ", sent["members"]!.AsArray().Select(m => (string)m!).Order(StringComparer.Ordinal)), string.Join(", ", one, other, "x (2).json", "x.json"), "the members beside " + manifest[ResearchHome.Length..]);
+                Equal((string)sent["manifest"]!, name);
+                Equal(window.Said.Last(s => s.StartsWith("Research: import", StringComparison.Ordinal)), $"Research: imported 2 · missing {host.Lists.Length - 2} · unlisted 2");
+                Check(window.Model.Records.Count > 0 && desk.Files.Count(f => f.State == "ready") == 5, "the inventory or the files after the import");
+                Check(!Regex.IsMatch(window.Screen(), @"Ada|notes|letters|Downloads"), "a place of the disk is shown");
+            }
+        // A name that the check's form takes is one file's: the second of two is typed with its number.
+        var two = new ResearchWindow().Open(); two.Desk.Add(files); two.Step();
+        Equal(two.Desk.FileOf("x.json"), "x.json"); Equal(two.Desk.FileOf("x (2).json"), "x (2).json");
+        // The same file again, and another copy of one member, are no third file.
+        two.Desk.ImportBy(place + "MANIFEST.json"); two.Step(); int count = two.Desk.Files.Count;
+        two.Desk.Add(new[] { files[3], ResearchHome + @"copy\" + one.Replace('/', '\\') }); two.Step(); Equal(two.Desk.Files.Count, count);
+        Check(two.Said.Contains("README.md: in place of the earlier file of this name"), "a member's other copy came in without a word");
+    }
+
+    // A form's boxes are made anew by every change of the pane, so the model has what stands in them, and it is the value.
+    private static void K2ResearchWhatStandsInABoxIsTheValue()
+    {
+        const string digest = "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472";
+        (ResearchLine Line, ResearchControl Box) Box(ResearchModel model, ResearchLineKind kind, string label)
+        {
+            ResearchLine line = model.Lines().First(l => l.Kind == kind && model.Controls(l).Any(c => c.TakesText && c.Label == label));
+            return (line, model.Controls(line).First(c => c.Label == label));
+        }
+        void Types(ResearchModel model, ResearchLineKind kind, string label, string text) { var (line, box) = Box(model, kind, label); model.Type(line, box, text); }
+        string Stands(ResearchModel model, ResearchLineKind kind, string label) { var (line, box) = Box(model, kind, label); return model.Text(line, box); }
+
+        var window = new ResearchWindow().Open(); LiveResearch live = window.Model; const ResearchLineKind form = ResearchLineKind.Declare;
+        window.Run(ResearchRows.Open, ResearchClaimR01); Equal(Stands(live, form, "Certificate"), ResearchR01);
+        Types(live, form, "Digest", digest); Types(live, form, "Inputs", "jams=jams.json ");
+        // Another field's button, an answer that arrives, another line opened and this one again.
+        window.Run(ResearchRows.CheckRun, "level=labels"); window.Desk.Read(ResearchRows.Claims); window.Step(); window.Run(ResearchRows.Open, ResearchClaimR01); window.Run(ResearchRows.Open, ResearchClaimR01);
+        Equal(Stands(live, form, "Digest"), digest, "the typed digest"); Equal(Stands(live, form, "Inputs"), "jams=jams.json ", "the typed inputs"); Equal(Stands(live, form, "Level"), "labels");
+        // The check takes what stands there, without a button for each field.
+        window.Run(ResearchRows.CheckRun, ResearchClaimR01); window.Step(); JsonNode sent = JsonNode.Parse(window.Host.Sent.Last(s => s.Row == ResearchRows.CheckRun).Args)!;
+        Equal((string)sent["digest"]!, digest); Equal((string)sent["level"]!, "labels"); Equal((string)sent["inputs"]!["jams"]!, "jams.json");
+        Types(live, form, "Digest", ""); window.Run(ResearchRows.CheckRun, ResearchClaimR01, false); Equal(window.Said[^1], "fill in digest");
+        // Another claim has its own form.
+        string another = ResearchModel.Ref(live.Claims.First(c => ResearchModel.Ref(c) != ResearchClaimR01)); Types(live, form, "Digest", digest); window.Run(ResearchRows.Open, another); Equal(Stands(live, form, "Digest"), "");
+
+        // The sample's declaration is drawn by the same code: a box that names no seed of the pool declares none.
+        ResearchModel sample = ResearchSample(); sample.Execute(ResearchRows.Runs, null);
+        Types(sample, form, "Budget", "4096"); Types(sample, form, "Depth", "40"); Types(sample, form, "Seed", "9"); sample.Execute(ResearchRows.Runs, null);
+        Equal(Stands(sample, form, "Seed"), "9", "the typed seed"); Equal(sample.StartRefusal(), SeedPool.Words(9)); Equal(sample.Declared.Seed, null);
+        Types(sample, form, "Seed", "7430"); Equal(sample.StartRefusal(), null); Equal(sample.Declared, new RunDeclaration(7430, 40, new RunBudget(4096)));
+        Types(sample, form, "Seed", ""); Check(sample.StartRefusal() != null, "an empty box declares the earlier seed");
+        Check(sample.Execute(ResearchRows.Declare, "seed=7431").Done, "the row declares no seed"); Equal(Stands(sample, form, "Seed"), "7431", "the box after the row");
+        // The name of a record: what is typed stays until it is set.
+        sample.Execute(ResearchRows.Records, null); sample.Execute(ResearchRows.Open, ResearchModel.Ref(sample.Records[0]));
+        Types(sample, ResearchLineKind.Actions, "Name", "mine"); sample.Execute(ResearchRows.Copy, ResearchModel.Ref(sample.Records[0])); Equal(Stands(sample, ResearchLineKind.Actions, "Name"), "mine", "the typed name");
+        var name = Box(sample, ResearchLineKind.Actions, "Name"); Check(sample.Rename(name.Line.Ref!, " mine "), "no name was given"); Equal(Stands(sample, ResearchLineKind.Actions, "Name"), "mine");
+
+        // The pane makes every box in one place, which reads the model, tells it each stroke and gives the focus back.
+        string pane = Read("app/Chrome/Ui/ResearchPane.cs"); Equal(Regex.Matches(pane, "new LineEdit").Count, 1, "the places where a box is made");
+        foreach (string part in new[] { "Text = model.Text(line, control)", "box.TextChanged += text => { model.Type(line, control, text);", "GuiGetFocusOwner()", ".GrabFocus()", ".CaretColumn = " }) Check(pane.Contains(part, StringComparison.Ordinal), "the pane's box lacks " + part);
+    }
+
+    private static void K2ResearchALastFolderThatIsGoneSaysSo()
+    {
+        var window = new ResearchWindow().Open(); ResearchDesk desk = window.Desk; desk.Close(); window.Step();
+        foreach (bool? holds in new bool?[] { null, false })
+        {
+            window.Host.Holds = holds; window.Host.Calls.Clear(); desk.OpenLast(); window.Step();
+            Check(!window.Host.Calls.Contains("open"), "a new session was started where the last one was"); Equal(desk.Phase, DeskPhase.Closed);
+            Equal(desk.Line, "not open: the last folder is not there, choose another"); Check(desk.Controls().Any(c => c.Action == ResearchDesk.OpenAction && c.Why == null), "no folder can be chosen");
+        }
+        window.Host.Holds = true; desk.OpenLast(); window.Step(); Equal(desk.Phase, DeskPhase.Open); Check(window.Host.Again, "the last session was not opened again");
+        // The window asks its host for the folder, and opens the last one by the desk alone.
+        string live = System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "renderer/shell/project/ResearchLive.cs"));
+        Check(live.Contains("Desk.OpenLast()") && live.Contains("Directory.Exists(folder)"), "the window opens the last folder another way");
+    }
+
+    // A file dialog may stand open while another job begins.
+    private static void K2ResearchWhatADialogAskedTooLateIsSaid()
+    {
+        var window = new ResearchWindow().Open(); ResearchDesk desk = window.Desk; window.Host.Imported = true;
+        window.Run(ResearchRows.Runs, null); window.Step(); window.Host.Ends = false; window.Run(ResearchRows.Reproduce, ResearchModel.Ref(window.Model.Runs[0])); window.Step(2);
+        foreach (Action chosen in new Action[] { () => desk.Export(ResearchRows.Save, ResearchR01, ResearchHome + "a.zip"), () => desk.ImportBy(ResearchHome + "MANIFEST.json") })
+        {
+            window.Said.Clear(); int files = desk.Files.Count; chosen();
+            Equal(string.Join("|", window.Said), "Research: " + ResearchDesk.Busy); Equal(desk.Files.Count, files);
+        }
+    }
+
+    private static void K2ResearchABusyHostIsAskedMoreSlowly()
+    {
+        foreach (bool lane in new[] { false, true })
+        {
+            var window = new ResearchWindow().Open(); ResearchPlay host = window.Host; ResearchDesk desk = window.Desk;
+            void Minute() { host.Calls.Clear(); for (int i = 0; i < 600; i++) desk.Step(window.Now += .1); }
+            (host.Lane, host.Occupied) = (lane, !lane); window.Run(ResearchRows.Runs, null); Minute();
+            int asked = host.Calls.Count(c => c.StartsWith("invoke", StringComparison.Ordinal)); Check(asked is > 5 and < 25, "a busy host is asked " + asked + " times in a minute");
+            Equal(desk.Line, "first · the host is busy"); Check(desk.Controls().Any(c => c.Action == ResearchDesk.StopAction), "no way to stop the asking");
+            // It answers when the host is free again, and Stop ends the asking.
+            (host.Lane, host.Occupied) = (false, false); Minute(); Equal(desk.Line, "first"); Equal(window.Model.Runs.Count, 1);
+            (host.Lane, host.Occupied) = (lane, !lane); desk.Read(ResearchRows.Runs); Minute(); desk.Halt(); Minute();
+            Check(!host.Calls.Any(c => c.StartsWith("invoke", StringComparison.Ordinal)), "a stopped reading is still asked for"); Equal(desk.Line, "first");
+        }
     }
 }

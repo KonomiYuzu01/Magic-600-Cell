@@ -243,7 +243,17 @@ fn the_windows_tests_have_the_hosts_own_answers() {
     kept.keep("import, not granted", research.ended(&missing));
     for name in [MANIFEST, R01_CHECK] {
         research.grant(name, &archive().join(name));
-        research.granted(name);
+        let mut granted = at(&research.granted(name), "grants").get(name).unwrap().clone();
+        if name == MANIFEST {
+            // Two files of one name in two folders are among the names that stay.
+            let Value::Object(fields) = &mut granted else { panic!("{}", granted.canonical()) };
+            let Some(Value::Array(lists)) = fields.get_mut("lists") else { panic!("a manifest lists no names") };
+            assert_eq!(lists.len(), 632);
+            lists.retain(|name| name.as_str().is_some_and(|n| n.contains("/R01") || n.ends_with("/README.md")));
+            kept.keep("manifest, granted", granted);
+        } else {
+            assert_eq!(granted.get("lists"), None, "a file that is no manifest lists names");
+        }
     }
     let imported = research.invoke("research.archive.import", &import(&[R01, R01_CHECK]));
     kept.keep("import, asked", text(&import(&[R01, R01_CHECK]).canonical()));

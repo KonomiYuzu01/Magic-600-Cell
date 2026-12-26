@@ -662,19 +662,27 @@ public class ResearchModel
     // depth, or the budget. A seed outside the pool, or a field that is no positive number, is refused.
     public (bool Done, string Words) Declare(string? argument)
     {
-        if (ResearchRows.ParseField(argument) is not { } parsed) return (false, "declare seed=<7401 to 7499>, depth=<twists> or budget=<steps>");
-        var (field, value) = parsed;
-        if (value <= 0 || value > int.MaxValue && field != "budget") return (false, $"{field} takes a positive whole number");
-        if (field == "seed" && !SeedPool.Contains((int)value)) return (false, SeedPool.Words(value));
+        if (Undeclared(argument) is { } why) return (false, why);
+        Take(argument!); Hold(null, argument![..(argument!.IndexOf('=') + 1)], null);
+        Tab = ResearchTab.Runs; Ask(ResearchRows.Runs);
+        Raise();
+        return (true, "declared " + DeclaredLine());
+    }
+
+    private static string? Undeclared(string? argument) =>
+        ResearchRows.ParseField(argument) is not var (field, value) ? "declare seed=<7401 to 7499>, depth=<twists> or budget=<steps>"
+        : value <= 0 || value > int.MaxValue && field != "budget" ? $"{field} takes a positive whole number"
+        : field == "seed" && !SeedPool.Contains((int)value) ? SeedPool.Words(value) : null;
+
+    private void Take(string argument)
+    {
+        var (field, value) = ResearchRows.ParseField(argument)!.Value;
         Declared = field switch
         {
             "seed" => Declared with { Seed = (int)value },
             "depth" => Declared with { Depth = (int)value },
             _ => Declared with { Budget = new RunBudget(value) },
         };
-        Tab = ResearchTab.Runs; Ask(ResearchRows.Runs);
-        Raise();
-        return (true, "declared " + DeclaredLine());
     }
 
     public string DeclaredLine() =>
@@ -686,9 +694,10 @@ public class ResearchModel
         });
 
     // Why the next run cannot start, or null: it needs its budget declared first, then a seed and a depth.
-    public string? StartRefusal() => Declared.Budget == null ? ResearchWords.NoBudget
+    public string? StartRefusal() => ResearchRows.Fields.Select(f => Typed(null, f + "=") is { } text && text.Trim().Length > 0 ? Undeclared(f + "=" + text) : null).FirstOrDefault(why => why != null)
+        ?? (Declared.Budget == null ? ResearchWords.NoBudget
         : Declared.Seed == null ? "declare a seed of the pool before the run starts"
-        : Declared.Depth == null ? "declare a depth before the run starts" : null;
+        : Declared.Depth == null ? "declare a depth before the run starts" : null);
 
     // Starts the declared run through research.run.start. The run records its budget; one that reached it is
     // budget-stopped ("not found within budget"), never a verdict. Nothing is committed: History shows no run.
@@ -774,6 +783,7 @@ public class ResearchModel
     {
         if (!reference.StartsWith(RecordRef, StringComparison.Ordinal) && !reference.StartsWith(PartRef, StringComparison.Ordinal) || !Known(reference)) return false;
         if (string.IsNullOrWhiteSpace(name)) names.Remove(reference); else names[reference] = name.Trim();
+        Hold(reference, ResearchRows.NameArgument(reference, ""), null);
         Raise();
         return true;
     }
@@ -847,14 +857,33 @@ public class ResearchModel
     public static IReadOnlyList<ResearchControl> TabControls() =>
         ResearchRows.Tabs.Select(t => new ResearchControl(t.Tab.ToString(), t.Row, null)).ToArray();
 
+    // What stands in the boxes of the pane's forms, by the object and the control's argument. It is the value: the pane may
+    // make a box anew at any time, and what the form sends is what stands there. A box that nobody typed in has the control's.
+    private readonly Dictionary<string, string> texts = new(StringComparer.Ordinal);
+    protected string? Typed(string? reference, string argument) => texts.GetValueOrDefault(reference + " " + argument);
+    protected void Hold(string? reference, string argument, string? text) { if (text == null) texts.Remove(reference + " " + argument); else texts[reference + " " + argument] = text; }
+    public string Text(ResearchLine line, ResearchControl control) => Typed(line.Ref, control.Argument!) ?? control.Value ?? "";
+
+    public void Type(ResearchLine line, ResearchControl control, string text)
+    {
+        Hold(line.Ref, control.Argument!, text);
+        if (control.Row != ResearchRows.Declare) return;
+        // The box declares its field, or nothing: the earlier value does not stand behind a text that names none.
+        Declared = control.Argument switch { "seed=" => Declared with { Seed = null }, "depth=" => Declared with { Depth = null }, _ => Declared with { Budget = null } };
+        if (Undeclared(control.Argument + text) == null) Take(control.Argument + text);
+    }
+
+    private static string? Number(long? value) => value?.ToString(CultureInfo.InvariantCulture);
+
     // The controls a line carries; the pane draws exactly these and nothing else that acts.
     public virtual IReadOnlyList<ResearchControl> Controls(ResearchLine line)
     {
         if (line.Kind == ResearchLineKind.Declare)
             return new[]
             {
-                new ResearchControl("Seed", ResearchRows.Declare, "seed=", true), new ResearchControl("Depth", ResearchRows.Declare, "depth=", true),
-                new ResearchControl("Budget", ResearchRows.Declare, "budget=", true), new ResearchControl("Start", ResearchRows.Start, null, Why: StartRefusal()),
+                new ResearchControl("Seed", ResearchRows.Declare, "seed=", true) { Value = Number(Declared.Seed), Hint = "7401 to 7499" },
+                new ResearchControl("Depth", ResearchRows.Declare, "depth=", true) { Value = Number(Declared.Depth), Hint = "twists" },
+                new ResearchControl("Budget", ResearchRows.Declare, "budget=", true) { Value = Number(Declared.Budget?.Steps), Hint = "steps" }, new ResearchControl("Start", ResearchRows.Start, null, Why: StartRefusal()),
             };
         if (line.Ref is not { } reference) return Array.Empty<ResearchControl>();
         if (line.Kind == ResearchLineKind.Actions && reference.StartsWith(RunRef, StringComparison.Ordinal))
@@ -876,7 +905,7 @@ public class ResearchModel
             case ResearchLineKind.Actions:
                 var controls = new List<ResearchControl>();
                 if (!reference.StartsWith(ClaimRef, StringComparison.Ordinal))
-                    controls.Add(new ResearchControl("Name", ResearchRows.Name, ResearchRows.NameArgument(reference, ""), true));
+                    controls.Add(new ResearchControl("Name", ResearchRows.Name, ResearchRows.NameArgument(reference, ""), true) { Value = names.GetValueOrDefault(reference), Hint = "Your name for it" });
                 controls.Add(new ResearchControl("Copy", ResearchRows.Copy, reference));
                 if (RecordOf(reference) is { } record) controls.Add(new ResearchControl("Save", ResearchRows.Save, Ref(record)));
                 else if (ClaimOf(reference) is { } claim && Records.FirstOrDefault(r => r.Name == claim.Path) is { } source)

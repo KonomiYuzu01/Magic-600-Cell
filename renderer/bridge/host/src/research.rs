@@ -558,8 +558,9 @@ fn process(host: &mut Host<'static>, layer: &Shared, control: &mut Shell, ticket
     };
     // The file the name stands for now: after a failed or cancelled replacement, still the earlier one.
     let hash = host.grant().digest(&name).filter(|_| reading).map(str::to_owned);
+    let lists = host.grant().lists(&name).filter(|_| reading && state == "ready");
     let digest = host.research();
-    let answer = json::object([
+    let mut answer = json::object([
         ("job", Value::Int(job as i64)),
         ("name", Value::String(name.clone())),
         ("state", Value::String(state.into())),
@@ -568,6 +569,9 @@ fn process(host: &mut Host<'static>, layer: &Shared, control: &mut Shell, ticket
         ("detail", detail),
         ("research", Value::String(digest.clone())),
     ]);
+    if let (Value::Object(fields), Some(lists)) = (&mut answer, lists) {
+        fields.insert("lists".into(), Value::Array(lists.into_iter().map(Value::String).collect()));
+    }
     Snapshot::Grant { job, name, digest, answer }
 }
 struct Session {
@@ -1138,7 +1142,8 @@ pub unsafe extern "C" fn m6h_research_close(handle: *mut ShellHost) -> i32 {
 /// session's own file grant. Returns {version, name, job, research, state: loading}.
 /// Poll status.grants[name]: `sha256` is the file that the name stands for, beside `state` ready, error or cancelled. A
 /// replacement that failed or was cancelled keeps the earlier file, so its digest stands beside the error's code, and
-/// `detail` says why it failed; null says that the name holds no file.
+/// `detail` says why it failed; null says that the name holds no file. A corpus manifest that is ready also has `lists`:
+/// the archive's names, by which an import pairs the files granted for reading with the manifest's entries.
 ///
 /// # Safety
 ///
