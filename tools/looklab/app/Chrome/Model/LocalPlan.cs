@@ -31,7 +31,11 @@ public sealed class LocalPlan
     public bool BySelection { get; private set; }
 
     private int? named, selected;
-    private bool selectionNewer;
+    private bool selectionNewer, aimed;
+
+    // K2 P2 (the owner's pick H2.4): the selected piece was dropped on Local, which frames its cell now: over a cap that was
+    // named after the pick, and with auto-framing off. The next pick or naming goes by the rule again.
+    public void Aim(int cell) { selected = cell; selectionNewer = aimed = true; }
 
     // namedCap: the Jumble naming; hostCap: the Jumble host's LocalCap.Shown; selectedCell: the cell the selected
     // sticker occupies (none with nothing selected or off the lattice). The base puzzle reads neither cap.
@@ -40,15 +44,16 @@ public sealed class LocalPlan
         if (Jumble && namedCap != named)
         {
             named = namedCap;
-            selectionNewer = false;
+            selectionNewer = aimed = false;
         }
         Cap = Jumble ? namedCap ?? hostCap : Default;
         if (selectedCell != selected)
         {
             selected = selectedCell;
-            selectionNewer = selectedCell != null;
+            selectionNewer = selectedCell != null; aimed = false;
         }
         BySelection = AutoFrame && selectionNewer && selected != null;
+        BySelection |= aimed && selected != null;
         Framed = BySelection ? selected : Cap;
         return Framed;
     }

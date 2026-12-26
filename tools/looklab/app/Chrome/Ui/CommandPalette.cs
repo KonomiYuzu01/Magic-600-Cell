@@ -12,6 +12,8 @@ public abstract partial class ChromeOverlay : Control
     protected PanelContainer Panel { get; } = new() { ThemeTypeVariation = "OverlayBox" };
     protected Func<TokenSet> Tokens { get; }
     public bool IsOpen => Visible;
+    // K2 P2: whether the pointer is this overlay's there: everywhere, or on its panel alone while it is docked in the frame.
+    public bool Covers(Vector2 at) => IsOpen && (MouseFilter != MouseFilterEnum.Ignore || Panel.GetGlobalRect().HasPoint(at));
     public MotionTable? Motions { get; set; }
     public event Action? Closed;
     // K2 P4-02: raised as it opens.

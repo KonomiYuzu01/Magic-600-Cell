@@ -344,6 +344,11 @@ public sealed partial class ChromeFrame : Control
     private Keymap? keys;
     public Keymap? Keys { get => keys; set { keys = value; dirty = true; } }
     public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);
+    // K2 P2: the overlay and the view under a point of the window, or none.
+    private Vector2 Inside(Vector2 window) => GetCanvasTransform().AffineInverse() * window;
+    public ChromeOverlay? OverlayAt(Vector2 window) => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.Covers(Inside(window)));
+    public ViewFrame? ViewUnder(Vector2 window) =>
+        new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));
     // The commands that still act while an overlay is open; every other key waits until it is closed.
     public ISet<string> OverlayCommands { get; } = new HashSet<string>(StringComparer.Ordinal);
     private string Hint(string tooltip, string command, string? argument) =>
@@ -821,7 +826,7 @@ public sealed partial class ChromeFrame : Control
 
     // A key's notice: the line above the views, and the same line in the status line of the view the key was routed
     // to (the hovered view), until the notice clears.
-    public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);
+    public void SayKey(string line, bool warning = false) => SayIn(Made == null ? HoveredView : RoutedView, line, warning);
 
     // ADR-D03 D6 (ADR-D03.37): the same for a line that was routed to a view by other means (the command bar's echo).
     public void SayIn(ViewFrame? view, string line, bool warning = false)
@@ -832,8 +837,34 @@ public sealed partial class ChromeFrame : Control
     }
 
     // ADR-D03 D6 (ADR-D03.36): the view a key or the command bar is routed to: the hovered view, else the view hovered
-    // last, else Global.
-    public ViewFrame RoutedView => HoveredView is { } hovered && IsInstanceValid(hovered) ? hovered : focusedContext == "local-view" ? Local : Global;
+    // last, else Global. K2 P2: where a view is chosen, it is the view chosen last, wherever the pointer is.
+    public ViewFrame RoutedView => Made is { } choice ? (choice.Last == ViewChoice.Local ? Local : Global) : PointedView;
+    private ViewFrame PointedView => HoveredView is { } hovered && IsInstanceValid(hovered) ? hovered : focusedContext == "local-view" ? Local : Global;
+
+    // K2 P2 (the owner's pick B1.7): set, the letters and digits go to the view that the solver chose and to no other, and
+    // that view wears the border. Null, as in Look Lab, and a kept choice, that of a measured or scripted run, leave the
+    // keys with the view under the pointer.
+    private ViewChoice? choice;
+    private ViewChoice? Made => choice is { Kept: false } ? choice : null;
+    public ViewChoice? Choice
+    {
+        get => choice;
+        set { if (choice != null) choice.Changed -= ShowChoice; choice = value; if (value != null) value.Changed += ShowChoice; ShowChoice(); }
+    }
+
+    // A view is chosen: a text or a panel that had the keyboard lets go of it. A kept choice moves no focus.
+    public void Choose(string view)
+    {
+        if (Choice is not { } chosen) return;
+        if (!chosen.Kept && IsInsideTree()) GetViewport().GuiReleaseFocus();
+        chosen.Take(view);
+    }
+
+    private void ShowChoice()
+    {
+        if (Made is not { } chosen) return;
+        foreach (ViewFrame view in new[] { Global, Local }) if (view != null && IsInstanceValid(view)) view.SetFocused(chosen.Chosen == view.ViewName);
+    }
 
     private void ClearKeyNote()
     {
@@ -851,7 +882,7 @@ public sealed partial class ChromeFrame : Control
     public void ShowFullText(Control? under)
     {
         string? full = under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;
-        ViewFrame? view = full == null ? null : RoutedView;
+        ViewFrame? view = full == null ? null : PointedView;
         if (full == FullTextShown && ReferenceEquals(view, fullIn)) return;
         if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;
         FullTextShown = full; fullIn = view;
@@ -859,11 +890,17 @@ public sealed partial class ChromeFrame : Control
     }
 
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
-    // (ADR-D01.19). A key typed into a text field never arrives here.
+    // (ADR-D01.19). A key typed into a text field never arrives here. K2 P2: with a choice, to the chosen view alone.
     public IReadOnlyList<string> KeyContexts() =>
-        Keymap.Chain(Contexts != null && OpenOverlay == null ? Contexts() : null,
+        Made is { } made ? Keymap.Chain(Contexts != null && OpenOverlay == null ? Contexts() : null, ViewChoice.Context(made.Chosen), null)
+        : Keymap.Chain(Contexts != null && OpenOverlay == null ? Contexts() : null,
             HoveredView == null ? null : ReferenceEquals(HoveredView, Global) ? "global-view" : "local-view", focusedContext,
             ViewKeysWithoutHover?.Invoke() == true ? "global-view" : null);
+    // K2 P2: the chosen view as the key map names it, or null with no choice to make; and whether letters wait for one.
+    public string? KeyPlace => Made is { } made ? KeyMapModel.ChosenPlace(made.Chosen, KeyContexts()) : null;
+    public bool KeysWait => Made is { Chosen: null };
+    // A letter or a digit that no control took and that no view may have: the host says what to do first.
+    public Action<string>? KeyWaits { get; set; }
 
     // ADR-D03.36 (the read of block 3): while the host says so, a view key goes to the view keys are routed to, Global,
     // although no view is hovered and none was. The shell says so while the pointer is on a rail cell, so X there works
@@ -939,10 +976,12 @@ public sealed partial class ChromeFrame : Control
     public bool Press(string key)
     {
         if (KeyCapture is { } capture) { KeyCapture = null; capture(key); return true; }
-        if ((OpenOverlay == null || HostKeysOverOverlays.Contains(key)) && HostKeys.TryGetValue(key, out Action? host)) { Safe.Raise(host); return true; }
+        bool waits = OpenOverlay == null && KeysWait && InputRoutes.Single(key);
+        if (!waits && (OpenOverlay == null || HostKeysOverOverlays.Contains(key)) && HostKeys.TryGetValue(key, out Action? host)) { Safe.Raise(host); return true; }
         ChromeOverlay? overlay = OpenOverlay;
         if (overlay != null && overlay.Key(key)) return true;
         if (KeyHeldBack?.Invoke(key) == true) return false;
+        if (waits) { KeyWaits?.Invoke(key); return false; }
         if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return false;
         if (overlay != null && !OverlayCommands.Contains(binding.Command)) return false;
         Safe.Raise(KeyCommand, binding);
@@ -1084,6 +1123,7 @@ public sealed partial class ChromeFrame : Control
         Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
         if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
+        ShowChoice();
         // The views would like PairShare of the centre's height: the strips, the rail and the bottom dock give way first.
         pairWant = () => (int)Math.Floor(centre.Size.Y * FrameFit.PairShare);
         Control pair = Model.OnlyPairShown ? PairControl() : Node(Model.Centre);
@@ -1341,8 +1381,8 @@ public sealed partial class ChromeFrame : Control
     private void Hover(ViewFrame? view)
     {
         if (ReferenceEquals(view, HoveredView)) return;
-        if (HoveredView != null && IsInstanceValid(HoveredView)) HoveredView.SetFocused(false);
-        HoveredView = view; view?.SetFocused(true);
+        if (Made == null && HoveredView != null && IsInstanceValid(HoveredView)) HoveredView.SetFocused(false);
+        HoveredView = view; if (Made == null) view?.SetFocused(true);
         if (view != null) focusedContext = ReferenceEquals(view, Global) ? "global-view" : "local-view";
     }
 
