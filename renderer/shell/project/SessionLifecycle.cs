@@ -103,10 +103,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
     public MixWish? Mix { get; init; }
 }
 
-internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside }
+internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside, Listed }
 
-/// <summary>How a row went: it asked, the host switched, the window is to close, it did not run, or the practice copy goes on in a
-/// window of its own. Words: why not, why it asks again, or the host's notice.</summary>
+/// <summary>How a row went: it asked, the host switched, the window is to close, it did not run, the practice copy goes on in a
+/// window of its own, or the list of the user's solves is to open. Words: why not, why it asks again, or the host's notice.</summary>
 internal sealed record SolveCall(SolveEnd End, string? Words = null);
 
 /// <summary>Whose picture is on the screen. An opening shows its own once a frame draws its revision; until then the picture is
@@ -236,6 +236,9 @@ internal sealed class SessionLifecycle
     public Func<ISolveTexts?> Texts { get; set; } = () => null;
     /// <summary>What else a switch would lose, by name: words that the solver typed and did not enter.</summary>
     public Func<IReadOnlyList<string>> Drops { get; set; } = () => Array.Empty<string>();
+    /// <summary>The folder of a solve in the list of the user's solves, by its name there, or null where the list has none. Null: the
+    /// window has no list, and session.resume needs a folder.</summary>
+    public Func<string, string?>? Listed { get; set; }
     /// <summary>The whole change of the window to <see cref="Open"/>, made before anything else is done for that solve: another
     /// opening, no solve, or a reset in the open one.</summary>
     public Action Changed { get; set; } = () => { };
@@ -319,7 +322,7 @@ internal sealed class SessionLifecycle
             New or Resume when Measured => MeasuredRun,
             New or Resume when Open.Practice => InPractice,
             New when given != null && PuzzleOf(given) == null => Puzzles,
-            Resume when given == null => NeedsFolder,
+            Resume when given == null => Listed == null ? NeedsFolder : null,
             Practice when Open.Copy && !Open.Practice => InACopy,
             Practice when given == null && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle == Jumbling ? NeedsJumbleOff : null,
             _ => null,
@@ -348,12 +351,12 @@ internal sealed class SessionLifecycle
     }
 
     /// <summary>
-    /// Runs a row. session.resume goes to the host, and app.exit asks the window for its close, at the solver's own key or click.
-    /// The other three ask first, and only the press of the question's own button sends one, with the confirmation the host asks
-    /// for: no other call can confirm. Where the open solve has unsaved texts, that one question names them too, also for
-    /// session.resume. Only a new solve whose puzzle was not named with the row asks for that first (<see cref="Choose"/>), and
-    /// about the texts after it. A practice copy without a fixture leaves nothing, so its question names no texts: the copy opens in
-    /// <see cref="Beside"/>, and while it is there the row brings it forward.
+    /// Runs a row. session.resume goes to the host, or shows the list of solves where it names none, and app.exit asks the window
+    /// for its close, at the solver's own key or click. The other three ask first, and only the press of the question's own button
+    /// sends one, with the confirmation the host asks for: no other call can confirm. Where the open solve has unsaved texts, that
+    /// one question names them too, also for session.resume. Only a new solve whose puzzle was not named with the row asks for that
+    /// first (<see cref="Choose"/>), and about the texts after it. A practice copy without a fixture leaves nothing, so its
+    /// question names no texts: the copy opens in <see cref="Beside"/>, and while it is there the row brings it forward.
     /// </summary>
     public SolveCall Run(string command, string? argument, UserEvent? asked)
     {
@@ -363,7 +366,7 @@ internal sealed class SessionLifecycle
         if (given == AgainArgument && command == Practice) return asked is { Kind: "click", Input: QuestionInput } ? Copied(true) : new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);
         if (command == Practice && given == null && !Open.Practice) return !Beside!.Stands ? AsksCopy() : asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : new SolveCall(SolveEnd.Beside, Beside.Forward());
         if (command is Resume or Exit)
-            return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : command == Exit ? new SolveCall(SolveEnd.Leaves) : Send(command, given);
+            return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : command == Exit ? new SolveCall(SolveEnd.Leaves) : given == null ? new SolveCall(SolveEnd.Listed) : Send(command, given);
         SolveCall? leaving = Leaving(command, given);
         return leaving == null || command == New && given == null && leaving.End == SolveEnd.Asked ? Asking(command, given, Array.Empty<HeldDocument>()) : leaving;
     }
@@ -601,7 +604,8 @@ internal sealed class SessionLifecycle
         switch (command)
         {
             case New: json.WriteString("puzzle", PuzzleOf(given) ?? Standard); break;
-            case Resume: json.WriteString("session", given); break;
+            // The question and the Console know a solve of the list by its name alone.
+            case Resume: json.WriteString("session", Listed?.Invoke(given!) ?? given); break;
             case Reset: json.WriteString("session", Open.Session); break;
             case Practice when beside != null: json.WriteString("session", beside); json.WriteBoolean("open", false); break;
             case Practice when Open.Practice: json.WriteString("session", Open.PracticeOf); json.WriteString("fixture", Open.PracticeFixture); break;
