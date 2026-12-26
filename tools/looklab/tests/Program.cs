@@ -484,6 +484,7 @@ internal static partial class Program
         tests.AddRange(K2P4ViewTests());
         tests.AddRange(K2P4WindowTests());
         tests.AddRange(K2P4PreviewTests());
+        tests.AddRange(K2P4AnswerTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

@@ -59,16 +59,20 @@ public sealed class Presses
     public string? Old(RowPress press)
     {
         if (opening() != press.Seen.Opening) return SessionRows.OtherSession;
-        bool picture = OfPicture(press.Row, press.Argument), preview = OfPreview(press.Row) && (press.Seen.Preview != 0 || press.Seen.Working != 0);
+        bool picture = OfPicture(press.Row, press.Argument), commits = Commits(press.Row), preview = OfPreview(press.Row) && (press.Seen.Preview != 0 || press.Seen.Working != 0);
         if (!picture && !preview) return null;
         Sight now = stands();
         if (now.Opening != press.Seen.Opening) return SessionRows.OtherSession;
         if (picture && now.Revision != press.Seen.Revision) return Moved;
-        // K2 P4-05: while a word is worked out a cancel ends that work and nothing else, so it is for the work that was seen.
-        if (preview && !Commits(press.Row) && now.Working != press.Seen.Working) return press.Seen.Working != 0 ? HostPreview.WorkEnded : Replaced;
-        if (!preview || now.Preview == press.Seen.Preview) return null;
+        if (!preview) return null;
+        // K2 P4-05: while a word is worked out a cancel ends that work and nothing else, so it is for the work that was seen, whatever
+        // the older preview beside it is and whether a frame showed that one. A commit is refused in that time (the preview says why),
+        // and does not take what has come of the word since.
+        if (press.Seen.Working != 0) return now.Working == press.Seen.Working ? null : commits ? Replaced : HostPreview.WorkEnded;
+        if (!commits && now.Working != 0) return Replaced;
+        if (now.Preview == press.Seen.Preview) return null;
         // What a cancel would take away is gone already, which its own reason says.
-        return now.Preview != 0 ? Replaced : Commits(press.Row) ? Gone : null;
+        return now.Preview != 0 ? Replaced : commits ? Gone : null;
     }
 
     /// <summary>Why a press does nothing at the state that it meets, or null when it runs.</summary>

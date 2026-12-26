@@ -2,11 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Magic600.Chrome;
 
 // K2 wiring package P4-05: the preview that the window shows is the one that the host holds. The tests follow the list "what
-// must never happen" of the package, line by line. The rules are run here against the host's answers (m6h_preview_state,
-// m6h_job_result); that the shell uses them, and in which order, is read from its source, as in K2P4WindowTests.
+// must never happen" of the package, line by line. The rules are run here against the host's answers, which it
+// wrote itself (K2P4AnswerTests); that the shell uses them, and in which order, is read from its source, as in K2P4WindowTests.
 // Program.cs registers this list once.
 internal static partial class Program
 {
@@ -32,27 +33,22 @@ internal static partial class Program
     private static string K2P4Between(string text, string from, string to) => text.Split(from)[1].Split(to)[0];
     private static string K2P4Method(string head) => K2P4Between(Repo(K2P4PreviewSource), head, "\n        }\n");
 
-    // An answer of m6h_preview_state.
-    private static string K2P4State(ulong? id, bool presented = false, int remaining = 0, string end = "null", string computing = "null") =>
-        "{\"computing\":" + computing + ",\"end\":" + end + ",\"interval_ms\":250,\"origin\":null,\"presented\":" + (presented ? "true" : "false")
-        + ",\"preview\":" + (id is { } number ? number.ToString() : "null") + ",\"remaining_ms\":" + remaining + ",\"sequence\":null}";
-    private static string K2P4End(ulong id, string state) => "{\"code\":null,\"event\":null,\"preview\":" + id + ",\"state\":\"" + state + "\"}";
-    private static string K2P4Work(ulong id, int letters) => "{\"letters\":" + letters + ",\"preview\":" + id + "}";
-
     // A staged repair as preview 7, over a host whose answer the test sets.
     private sealed class K2P4Preview
     {
-        public string Host = K2P4State(7, true);
+        public string Host;
         public int Head = 300, Changes;
         public readonly PreviewModel Model;
         public readonly RepairPreview Preview;
         public readonly RepairStage Stage;
         private readonly Action stage;
-        public K2P4Preview()
+        // The staged word's preview is number `own`.
+        public K2P4Preview(ulong own = 7)
         {
+            Host = K2P4State(own, true);
             var ledger = new BoundaryLedger(); var (list, steps) = RepairAt150(ledger);
             Stage = new RepairStage(ledger, () => true); Model = new PreviewModel { Head = () => Head };
-            Preview = new RepairPreview(Stage, ledger, Model, () => 0, word => PreviewFacts(7, word.Count) with
+            Preview = new RepairPreview(Stage, ledger, Model, () => 0, word => PreviewFacts(own, word.Count) with
                 { MenuLetters = word.Select(l => "{\"item\":" + l.Item + "}").ToArray() }, wordCommit: () => null);
             Model.Truth = () => HostPreview.Refusal(HostPreview.Read(Host), Preview.Facts?.Id ?? 0);
             stage = () => Stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
@@ -62,12 +58,6 @@ internal static partial class Program
         public string? Refusal => Preview.CommitRefusal(UserEvent.Key("Ctrl+Enter"));
         public bool Follow(string state) { Host = state; return Preview.Follow(HostPreview.Read(state)!); }
     }
-
-    // The result of a program's long word, as m6h_job_result gives it.
-    private static string K2P4Result(ulong id, string commit = "null", string conflicts = "[]", bool stale = false, string origin = "{\"kind\":\"script\",\"document\":null,\"source\":null}") =>
-        "{\"version\":1,\"type\":\"preview\",\"stale\":" + (stale ? "true" : "false") + ",\"value\":{\"id\":" + id + ",\"primitive_count\":500,\"end\":\"after\",\"commit_args\":" + commit
-        + "},\"effect\":{\"preview\":" + id + ",\"moved\":{\"stickers\":90,\"pieces\":30,\"orbits\":[{\"orbit\":0,\"stickers\":60,\"pieces\":20},{\"orbit\":7,\"stickers\":30,\"pieces\":10}]},\"protected\":[3],\"conflicts\":"
-        + conflicts + ",\"origin\":" + origin + "}}";
 
     // Line 1: a commit of something that the solver did not see.
     private static void K2P4ACommitNeedsAPresentedPreview()
@@ -80,7 +70,7 @@ internal static partial class Program
         run.Host = K2P4State(7, true); Check(!run.Model.Settling(0), "the window's own clock holds a commit back");
         run.Host = "nothing that reads"; Equal(run.Refusal, HostPreview.Unread, "an answer that does not read"); Equal(HostPreview.Read("[]"), null); Equal(HostPreview.Read("{}"), null);
         string truth = Repo(K2P4PreviewSource);
-        Check(truth.Contains("Model.Truth = () => waits() ? HostPreview.KeysFirst : HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0);", StringComparison.Ordinal), "a commit is not judged by the host");
+        Check(truth.Contains("Model.Truth = () => waits() ? HostPreview.KeysFirst : HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0, Away());", StringComparison.Ordinal), "a commit is not judged by the host");
         Check(truth.Contains("library.PreviewState(host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(host)) : null;", StringComparison.Ordinal), "the host's answer is not read anew");
         foreach (string words in new[] { HostPreview.NotShown, HostPreview.Unread, HostPreview.KeysFirst, HostPreview.OutOfDate, HostPreview.Committed, HostPreview.WorkEnded, HostPreview.AtWork(500), HiddenEffect.Line(3, true)!, HiddenEffect.Line(0, true)! })
             Equal(RowWords.Plain(words), words, "the window's words");
@@ -99,14 +89,14 @@ internal static partial class Program
         using (JsonDocument args = JsonDocument.Parse(run.Preview.CommitArgs()!)) Equal((args.RootElement.GetProperty("preview").GetUInt64(), args.RootElement.GetProperty("post").GetString()), (7UL, "after"));
         Equal(run.Preview.CommitRow, WordCommit.Row);
         run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!);
-        Equal((run.Preview.CommitRow, run.Preview.CommitArgs(), run.Preview.Facts!.AfterDigest), ("operation.execute", "{\"preview\":9}", "after"));
+        Equal((run.Preview.CommitRow, run.Preview.CommitArgs(), run.Preview.Facts!.AfterDigest), ("operation.execute", "{\"preview\":9}", K2P4Cases()["program"]!["result"]!["value"]!["end"]!.GetValue<string>()));
         run.Host = K2P4State(7, true); Equal(run.Refusal, Presses.Replaced, "the earlier preview is committed for the shown one"); run.Host = K2P4State(9, true); Equal(run.Refusal, null);
-        run.Preview.Take(HostWord.Read(K2P4Result(9, "{\"preview\":9,\"post\":\"x\"}"), 9)!); Equal((run.Preview.CommitRow, run.Preview.CommitArgs()), (WordCommit.Row, "{\"preview\":9,\"post\":\"x\"}"));
+        run.Preview.Take(HostWord.Read(K2P4MenuResult(9), 9)!); Equal((run.Preview.CommitRow, run.Preview.CommitArgs()), (WordCommit.Row, JsonDocument.Parse(K2P4MenuResult(9)).RootElement.GetProperty("value").GetProperty("commit_args").GetRawText()), "the host's own call");
         // A result of another preview, an old one and one that is gone say nothing of this preview.
-        Equal(HostWord.Read(K2P4Result(8), 9), null); Equal(HostWord.Read(K2P4Result(9, stale: true), 9), null); Equal(HostWord.Read("null", 9), null);
-        foreach (string part in new[] { "\"value\":{\"id\":", "\"effect\":{\"preview\":" }) { Check(K2P4Result(9).Contains(part + "9", StringComparison.Ordinal), part); Equal(HostWord.Read(K2P4Result(9).Replace(part + "9", part + "8"), 9), null, "one half of the result is another preview's"); }
+        Equal(HostWord.Read(K2P4Result(8), 9), null); Equal(HostWord.Read(K2P4Result(9, ("stale", true)), 9), null); Equal(HostWord.Read("null", 9), null);
+        foreach (string part in new[] { "value.id", "effect.preview" }) Equal(HostWord.Read(K2P4Result(9, (part, 8)), 9), null, "one half of another preview: " + part);
         // A word that would move a protected orbit is shown and not committed.
-        run.Preview.Take(HostWord.Read(K2P4Result(9, conflicts: "[3]"), 9)!); Check(run.Refusal!.Contains("orbit 3", StringComparison.Ordinal), "a conflict that the host found is committed");
+        run.Preview.Take(HostWord.Read(K2P4Result(9, ("effect.conflicts", new[] { 3 })), 9)!); Check(run.Refusal!.Contains("orbit 3", StringComparison.Ordinal), "a conflict that the host found is committed");
         K2P4InOrder(K2P4Method("private void Commit(UserEvent? asked)"), "a commit", "preview.CommitRefusal(asked)", "CommitWord(preview.CommitArgs(), asked)", "facts.AfterDigest.Length > 0 && actual != facts.AfterDigest");
     }
 
@@ -162,8 +152,8 @@ internal static partial class Program
         run = new K2P4Preview(); run.Follow(K2P4State(null, end: K2P4End(7, "committed"))); Check(run.Model.Done, "a preview that a key of the session committed");
         // Another preview of the host takes its place: its result is asked for, and the staged word's preview is not pending any more.
         run = new K2P4Preview(); Check(run.Follow(K2P4State(9)), "the host's own preview is not shown"); Equal((run.Model.Pending!.Status, run.Model.Pending.Reason), (PreviewStatus.Stale, Presses.Replaced), "the replaced preview still looks pending until the new one is read"); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!);
-        Equal((run.Preview.Facts!.Id, run.Model.Pending!.Moves.Count, run.Model.Pending.MovedTotal, run.Model.Pending.WholeOnly, run.Model.Scrub), (9UL, 500, (int?)30, true, 500));
-        Sequence(run.Model.Pending.Effects.Select(e => (e.Orbit, e.Moved)), new[] { ("Orbit 0", 20), ("Orbit 7", 10) }, "the whole effect");
+        Equal((run.Preview.Facts!.Id, run.Model.Pending!.Moves.Count, run.Model.Pending.MovedTotal, run.Model.Pending.WholeOnly, run.Model.Scrub), (9UL, 500, (int?)4371, true, 500));
+        Equal((run.Model.Pending.Effects.Count, run.Model.Pending.Effects.Sum(e => e.Moved)), (35, 4371), "the whole effect"); Sequence(run.Model.Pending.Effects.Take(2).Select(e => (e.Orbit, e.Moved)), new[] { ("Orbit 0", 6), ("Orbit 1", 29) }, "the host's own rows");
         Check(!run.Follow(K2P4State(9, true)), "the host's preview is taken again"); run.Stage.Word.Clear(); Equal(run.Preview.Facts?.Id, 9UL, "the end of the staged word takes another preview along");
         run.Preview.Cancel(); Equal((run.Preview.Facts, run.Model.Pending), ((RepairPreviewFacts?)null, (Preview?)null), "the host's preview cannot be dropped");
         // What the views and the bar call it.
@@ -186,7 +176,7 @@ internal static partial class Program
         K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "PreviewOpenings(global, area, layout)", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\bmoved = mask\b").Count, 1, "the moved pieces come from two places");
         // The effect is the host's own rows, whole; a word that changes nothing says so.
-        string none = K2P4Result(9).Replace("[{\"orbit\":0,\"stickers\":60,\"pieces\":20},{\"orbit\":7,\"stickers\":30,\"pieces\":10}]", "[]").Replace("\"pieces\":30", "\"pieces\":0");
+        string none = K2P4Result(9, ("effect.moved.orbits", Array.Empty<int>()), ("effect.moved.pieces", 0));
         Equal(HostWord.Read(none, 9)!.Facts.Effects.Sum(e => e.Moved), 0); Equal(HostWord.Read(none, 9)!.Facts.Effects.Count, 1, "a word without an effect cannot be shown");
         Equal(HostWord.Read(K2P4Result(9).Replace("\"effect\":{", "\"other\":{"), 9), null, "a preview without its effect is shown");
     }
@@ -206,12 +196,6 @@ internal static partial class Program
         Check(!own.Contains("Slice", StringComparison.Ordinal) && !own.Contains("Hide", StringComparison.Ordinal), "the preview's panes take a filter or a slice");
     }
 
-    // The receipt of a preview row that ended so.
-    private static CommandReceipt K2P4Told(string outcome)
-    {
-        SessionFeed feed = K2P1Feed(); var session = new K2P1Session(); feed.Take(session.Open()); feed.Take(session.Did("operation.preview", "step", outcome: outcome)); return feed.Last!;
-    }
-
     // Line 8: a commit up to step k that takes another part than the one shown, or one that the host did not check as a word of
     // its own. The host cuts the first letters into a preview of its own (operation.preview's part), with its own number, check
     // and picture. So the cut commits nothing, and the commit always takes the whole of what is shown.
@@ -226,7 +210,7 @@ internal static partial class Program
         Equal(run.Preview.PartRefusal(100), null); Equal(run.Preview.PartArgs(100), "{\"draft\":{\"part\":{\"first\":100,\"preview\":9}}}");
         Equal(run.Preview.PartRefusal(99), RepairPreview.OtherPart, "a press for another part than the one shown"); run.Model.SetScrub(0); Equal(run.Preview.PartRefusal(0), RepairPreview.NoPart); run.Model.SetScrub(500); Equal(run.Preview.PartRefusal(500), RepairPreview.NoPart, "the whole word is a part");
         run.Model.SetScrub(100); run.Model.Work(new WordAtWork(12, 40)); Equal(run.Preview.PartRefusal(100), HostPreview.AtWork(40), "a part of an older preview"); run.Model.Work(null);
-        run.Model.MarkDone(); Equal(run.Preview.PartRefusal(100), HostPreview.Committed); run.Model.MarkStale("old"); Equal(run.Preview.PartRefusal(100), "old"); run.Preview.Cancel(); Equal(run.Preview.PartRefusal(100), RepairPreview.NoPreview);
+        run.Model.MarkDone(); Equal(run.Preview.PartRefusal(100), HostPreview.Committed); run.Model.MarkStale("old"); Equal(run.Preview.PartRefusal(100), "old"); run.Preview.Leave(); Equal(run.Preview.PartRefusal(100), RepairPreview.NoPreview);
         Equal((PreviewWords.FirstOf(PreviewWords.First(100)), PreviewWords.FirstOf("macro:first:3"), PreviewWords.FirstOf("first:-3"), PreviewWords.FirstOf(null)), ((int?)100, (int?)null, (int?)null, (int?)null));
         // The cut is one call with the solver behind it, and it commits nothing.
         string cut = K2P4Method("private void Cut(string? argument, UserEvent? asked)"); K2P4InOrder(cut, "a cut", "if (asked == null)", "return;", "if (preview.PartRefusal(first) is { } why)", "return;", "send(PreviewWords.BuildRow, preview.PartArgs(first), asked)");
@@ -249,7 +233,7 @@ internal static partial class Program
         run.Follow(K2P4State(null, end: K2P4End(7, "committed"))); Check(run.Model.Pending != null, "the host's answer takes the picture away before the new one is drawn");
         run.Model.SetScrub(1); Equal(run.Model.Scrub, 3, "the picture leaves the preview's end");
         string commit = K2P4Method("private void Commit(UserEvent? asked)"), follow = K2P4Method("internal void Follow()");
-        K2P4InOrder(commit, "a commit", "preview.Cancel();", "return;", "Model.MarkDone();", "closing = revision;"); Check(!commit.Split("Model.MarkDone();")[1].Contains("Cancel()", StringComparison.Ordinal), "the pane goes at the commit"); K2P4InOrder(follow, "the frame after it", "closing is { } awaited && revision() >= awaited", "leaves = true;", "preview.Cancel();", "leaves = false;");
+        K2P4InOrder(commit, "a commit", "preview.Leave();", "return;", "Model.MarkDone();", "closing = revision;"); Check(!commit.Split("Model.MarkDone();")[1].Contains("Leave()", StringComparison.Ordinal), "the pane goes at the commit"); K2P4InOrder(follow, "the frame after it", "closing is { } awaited && revision() >= awaited", "leaves = true;", "preview.Leave();", "leaves = false;");
         Check(K2P4Method("internal void Tick()").Contains("if (Model.Done ||", StringComparison.Ordinal), "a scrub is drawn after the commit");
         Check(K2P4Between(Repo(K2P4PreviewSource), "internal static StatusPatterns.PreviewFeed StatusAt(ulong revision)", ";").Contains("current.Model.Done && (ulong)done.Head != revision ? default", StringComparison.Ordinal), "the new state's first frame marks the moved pieces as out of date");
     }
@@ -306,10 +290,10 @@ internal static partial class Program
         run = new K2P4Preview(); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); Check(run.Stage.Word.Letters.Count > 0, "the staged word"); run.Preview.Forget(); Equal((run.Stage.Word.Letters.Count, run.Preview.Foreign), (0, (HostWord?)null), "the earlier solve's staged word stays");
         string switched = Repo(K2P4Shell + "Shell.Results.cs").Split("private void Switched(ulong revision)")[1].Split("\n    }")[0]; K2P4InOrder(switched, "a switch", "repairPreview?.Forget();", "_openRevision = revision;");
         Check(!switched.Contains("Run?.Invoke(", StringComparison.Ordinal), "the switch asks the solve that is open now to drop a preview");
-        string forget = K2P4Method("internal void Forget()"); K2P4InOrder(forget, "the end of a solve", "leaves = true;", "preview.Forget();", "leaves = false;", "made = null;", "closing = null;");
+        string forget = K2P4Method("internal void Forget()"); K2P4InOrder(forget, "the end of a solve", "leaves = true;", "preview.Forget();", "leaves = false;", "unread = 0;", "closing = null;");
         Check(K2P4Method("private void Changed()").Contains("if (!leaves && !Clear())", StringComparison.Ordinal), "the earlier solve's end drops a preview of this one");
-        // The numbers of the previews start again in each solve: a result is for the opening that it came in.
-        Check(K2P4Method("private void Take(HostPreview now)").Contains("made is { } result && result.Preview == id && result.Opening == opening()", StringComparison.Ordinal), "a result of the earlier solve is shown for this one's preview");
+        // The numbers of the previews start again in each solve: the host answers for the solve that is open, so nothing of an earlier one is kept.
+        foreach (string kept in new[] { @"\bmade\s*=", @"\.Received\b", @"\bDigest\)\?" }) Check(!System.Text.RegularExpressions.Regex.IsMatch(Repo(K2P4PreviewSource), kept), "a result of the earlier solve can be shown for this one's preview: " + kept);
     }
 
     // Line 13: the program commits, chooses, ranks or steps by itself.
@@ -320,16 +304,18 @@ internal static partial class Program
         foreach (string state in new[] { K2P4State(7, true), K2P4State(null), K2P4State(9), K2P4State(7, true, computing: K2P4Work(9, 5)) }) run.Follow(state); Equal(run.Model.Done, false, "following the host commits");
         // The preview says where its word came from, by the host's own name for it. A word from a source that the window does not
         // know, such as a research run, is shown and not committed.
-        foreach (var (origin, name) in new[] { ("null", "Unnamed source"), ("{\"kind\":\"typed\"}", "Typed word"), ("{\"kind\":\"script\"}", "Program"), ("{\"kind\":\"macro\",\"record\":\"macro:x\",\"version\":2}", "Saved macro"),
-            ("{\"kind\":\"repair\"}", RepairPreview.Repairs), ("{\"kind\":\"import\"}", "Import"), ("{\"kind\":\"part\",\"first\":3,\"of\":7,\"from\":{\"kind\":\"script\"}}", "First 3 of 7, Program") })
+        foreach (var (origin, name) in new[] { (null, "Unnamed source"), (K2P4Origin("turn"), "Turn"), (K2P4Origin("typed"), "Typed word"), (K2P4Origin("script"), "Program"), (K2P4Origin("macro"), "Saved macro"),
+            (K2P4Origin("repair"), RepairPreview.Repairs), (K2P4Origin("import"), "Import"), (K2P4Origin("part", "script"), "First 3 of 7, Program") })
         {
-            HostWord word = HostWord.Read(K2P4Result(9, origin: origin), 9)!; Equal((word.Source, word.Refusal), (name, (string?)null)); run.Preview.Take(word); Equal(run.Model.Pending!.Source, name, "the preview's source");
+            HostWord word = HostWord.Read(K2P4Result(9, ("effect.origin", origin)), 9)!; Equal((word.Source, word.Refusal), (name, (string?)null)); run.Preview.Take(word); Equal(run.Model.Pending!.Source, name, "the preview's source");
         }
-        foreach (string origin in new[] { "{\"kind\":\"research\"}", "{\"kind\":\"workspace\"}", "{\"kind\":\"part\",\"first\":3,\"of\":7,\"from\":{\"kind\":\"research\"}}" })
+        // The host has no name for a research run. Should it ever give one, or preview a step of the workspace, the window commits nothing of it.
+        JsonNode research = K2P4Origin("typed"), part = K2P4Origin("part", "typed"); research["kind"] = "research"; part["from"]!["kind"] = "research";
+        foreach (JsonNode origin in new[] { research, part, K2P4Origin("workspace"), K2P4Origin("part", "workspace") })
         {
-            run = new K2P4Preview { Host = K2P4State(9, true) }; run.Preview.Take(HostWord.Read(K2P4Result(9, origin: origin), 9)!); Equal(run.Refusal, HostWord.UnknownSource, origin); Equal(run.Preview.PartRefusal(run.Model.Scrub), HostWord.UnknownSource, origin);
+            run = new K2P4Preview { Host = K2P4State(9, true) }; run.Preview.Take(HostWord.Read(K2P4Result(9, ("effect.origin", origin)), 9)!); Equal(run.Refusal, HostWord.UnknownSource, origin.ToJsonString()); Equal(run.Preview.PartRefusal(run.Model.Scrub), HostWord.UnknownSource, origin.ToJsonString());
         }
-        Equal(HostWord.Read(K2P4Result(9).Replace("\"origin\"", "\"other\""), 9), null, "a word without a source is shown as if it had one"); run.Preview.Take(HostWord.Read(K2P4Result(9, origin: "{\"kind\":\"repair\"}"), 9)!); run.Model.SetScrub(1); Equal(run.Preview.PartRefusal(1), RepairPreview.WholeRepair, "a part of a repair that the host previewed");
+        Equal(HostWord.Read(K2P4Result(9).Replace("\"origin\"", "\"other\""), 9), null, "a word without a source is shown as if it had one"); run.Preview.Take(HostWord.Read(K2P4Result(9, ("effect.origin", K2P4Origin("repair"))), 9)!); run.Model.SetScrub(1); Equal(run.Preview.PartRefusal(1), RepairPreview.WholeRepair, "a part of a repair that the host previewed");
         string source = Repo(K2P4PreviewSource);
         foreach (string method in new[] { "internal void Tick()", "internal void Follow()", "private void Take(HostPreview now)", "private void Changed()", "internal void Forget()" })
             foreach (string act in new[] { "send(", "CommitWord(", "Commit(", "SetScrub(", "BuildPreview(", ".Invoke(" }) Check(!K2P4Method(method).Contains(act, StringComparison.Ordinal), method + " acts by itself: " + act);

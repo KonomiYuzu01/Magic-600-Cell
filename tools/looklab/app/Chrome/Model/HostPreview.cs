@@ -47,15 +47,16 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
 
     private bool Is(ulong shown, string state) => End is { } end && end.Id == shown && end.State == state;
 
-    /// <summary>Why the host would not commit the preview <paramref name="shown"/> now, or null.</summary>
-    public static string? Refusal(HostPreview? now, ulong shown) => now switch
+    /// <summary>Why the host would not commit the preview <paramref name="shown"/> now, or null. <paramref name="away"/> is why the
+    /// window cannot show the end of it (<see cref="PreviewPlace.Away"/>).</summary>
+    public static string? Refusal(HostPreview? now, ulong shown, string? away = null) => now switch
     {
         null => Unread,
         { Working: { } word } => AtWork(word.Letters),
         { Id: null } => now.Is(shown, "committed") ? Committed : Presses.Gone,
         _ when now.Id != shown => Presses.Replaced,
         _ when now.Is(shown, "stale") => OutOfDate,
-        { Presented: false } => NotShown,
+        { Presented: false } => away ?? NotShown,
         { Remaining: > 0 } => PreviewModel.JustChanged,
         _ => null,
     };
@@ -74,7 +75,7 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
 
 /// <summary>
 /// K2 P4-05: a preview that the host built of a word which the window did not stage, such as a program's draft: what it moves
-/// and the call that commits it, all from the job's typed result (m6h_job_result). The window works out nothing of it.
+/// and the call that commits it, all from the host's answer for the preview's number (m6h_preview_result). The window works out nothing of it.
 /// </summary>
 public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source, string Row, string Args, string? Refusal)
 {
@@ -148,6 +149,23 @@ public static class HiddenEffect
     }
 }
 
+/// <summary>K2 P4-05: where the preview stands in the window. The host says that no frame showed the whole of it, and the window
+/// alone knows why: <paramref name="Shown"/> is the side that its pane shows, <paramref name="At"/> the letter that it stands at.</summary>
+public readonly record struct PreviewPlace(bool Visible, bool Fits, PreviewSide Shown, bool Flipped, int At, int Letters)
+{
+    /// <summary>Why no frame can show the preview's end as it stands now, with what brings it back, or null: then the next frames
+    /// show it.</summary>
+    public string? Away => this switch
+    {
+        { Visible: false } => "the preview's pane is not on the screen; open the preview view to see the result",
+        { Fits: false } => PreviewWords.NoRoom,
+        { Shown: PreviewSide.Before, Flipped: true } => "the flip is held, so the preview shows the state before the word; let go of it to see the result",
+        { Shown: PreviewSide.Before } => "the preview shows only the state before the word; switch it to After to see the result",
+        _ when At < Letters => FormattableString.Invariant($"the preview stands at letter {At:N0} of {Letters:N0}; move its slider to the end to see the whole result"),
+        _ => null,
+    };
+}
+
 /// <summary>K2 P4-05: the window's words for a preview and the calls that name it by its number.</summary>
 public static class PreviewWords
 {
@@ -168,6 +186,11 @@ public static class PreviewWords
         _ => RowWords.Plain(sent.Why ?? sent.Receipt?.Message) ?? "the session did not build a preview of these letters",
     };
     public static string Named(ulong id) => "{\"preview\":" + id.ToString(CultureInfo.InvariantCulture) + "}";
+
+    /// <summary>Whether the refusal ends by itself within some frames.</summary>
+    public static bool Settles(string? refusal) => refusal is PreviewModel.JustChanged or HostPreview.NotShown;
+    /// <summary>What the Commit button says of itself.</summary>
+    public static string CommitTip(string? refusal, string what, string keys) => refusal is null or HostPreview.KeysFirst ? $"Commit whole {what} ({keys})" : "Commit is off: " + refusal;
 
     /// <summary>What the bar, the panel and the views call the preview now, with its colour. Only a preview that stands is
     /// called pending.</summary>

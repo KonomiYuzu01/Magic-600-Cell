@@ -177,17 +177,24 @@ public sealed class RepairPreview
         Model.Discard();
     }
 
+    // The preview is dropped. Staged letters that waited behind another word's preview have their own again: a build, and no commit.
     public void Cancel()
     {
-        if (Foreign == null) word.Clear();
+        if (Foreign == null || Model.Done || word.Letters.Count == 0) Leave();
+        else Rebuild();
+    }
+
+    // The preview's state is gone, or its pane is closed: the staged letters go with it.
+    public void Leave()
+    {
+        word.Clear();
         Drop();
     }
 
     // K2 P4-05: another solve opens. The preview and the word at work are the earlier one's.
     public void Forget()
     {
-        word.Clear();
-        Drop();
+        Leave();
         Model.Refuse(null);
         Model.Work(null);
     }

@@ -17,8 +17,9 @@ namespace Magic600.Shell.D02
         internal const string Pane = "preview", CommitRow = "operation.preview.commit", CancelRow = "operation.preview.cancel",
             ScrubRow = "view.preview.scrub", OpenRow = "view.preview.open", OverlayRow = "preview.overlay.script.toggle";
         private const string SidePrefix = "preview.side.";
-        private const string NotRead = "The session holds a preview whose effect could not be read, so it is not shown and cannot be committed.";
-        // The frames that the receipt and the picture of a finished preview may take.
+        private const string NotRead = "The session holds a preview whose effect could not be read, so it is not shown and cannot be committed; Esc drops it.";
+        private static readonly (string Text, string Colour) NotReadMark = ("Preview not readable", "severity.error");
+        // The frames that the picture of a finished preview may take.
         private const int Tries = 120;
         private static ShellPreview? active;
 
@@ -37,8 +38,7 @@ namespace Magic600.Shell.D02
         // K2 P4-05: whether a key is on its way or no session is open: the host's answer would wait for the key.
         private readonly Func<bool> waits;
         private readonly PreviewOrder order = new();
-        // The newest preview's job, whose typed result says what it moves, with the opening of the solve that it was made in.
-        private (ulong Preview, ulong Opening, string Command, string Digest)? made;
+        // The host's preview that the window cannot show, or 0.
         private ulong unread;
         private int tries;
         // The revision whose first frame the committed preview's picture waits for.
@@ -66,8 +66,9 @@ namespace Magic600.Shell.D02
         // ADR-D03.17 by a key: the model whose stage the flip row flips (RowsC.Compared).
         internal PreviewModel Stage => Model;
         internal bool Pending => Model.Pending != null;
-        /// <summary>Whether the preview's keys are read: a preview stands, or the host works a word out.</summary>
-        internal bool Holds => Pending || Model.Working != null;
+        private bool Unshown => unread != 0 && !Pending;
+        /// <summary>Whether the preview's keys are read: a preview stands, also one that cannot be shown, or the host works a word out.</summary>
+        internal bool Holds => Pending || Model.Working != null || unread != 0;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
         internal static byte[]? Overlay => active?.overlay;
@@ -83,7 +84,7 @@ namespace Magic600.Shell.D02
 
         internal ShellPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar, HostLibrary library, IntPtr host,
             Func<ulong> revision, Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute,
-            Func<string, string, UserEvent?, SentCall?> send, Func<ulong> opening, Func<bool> waits, SessionFeed feed)
+            Func<string, string, UserEvent?, SentCall?> send, Func<ulong> opening, Func<bool> waits)
         {
             this.frame = frame; this.bar = bar; this.library = library; this.host = host;
             this.motion = motion; this.committed = committed; this.send = send; this.opening = opening; this.revision = revision; this.waits = waits;
@@ -95,14 +96,13 @@ namespace Magic600.Shell.D02
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
             preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
                 protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing);
-            Model.Truth = () => waits() ? HostPreview.KeysFirst : HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0);
-            feed.Received += Built;
+            Model.Truth = () => waits() ? HostPreview.KeysFirst : HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0, Away());
             panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };
             panel.Command += execute;
             Model.Changed += Changed;
             frame.Model.Changed += () =>
             {
-                if (Pending && !frame.Model.IsOpen(Pane)) preview.Cancel();
+                if (Pending && !frame.Model.IsOpen(Pane)) preview.Leave();
             };
             frame.Rebuilt += Dress;
             frame.Recoloured += () => { Dress(); ShellStyle.Invalidate(); };
@@ -133,7 +133,7 @@ namespace Magic600.Shell.D02
         internal string? Unavailable(string command, string? argument = null) => command switch
         {
             OverlayRow => null,
-            CommitRow => Model.CommitRefusal(Now()),
+            CommitRow => Unshown ? NotRead : Model.CommitRefusal(Now()),
             PreviewWords.BuildRow => preview.PartRefusal(PreviewWords.FirstOf(argument) ?? 0),
             CancelRow => Model.Done ? HostPreview.Committed : Holds ? null : "No preview is staged.",
             _ => Pending ? null : "No preview is staged.",
@@ -146,6 +146,7 @@ namespace Magic600.Shell.D02
                 case CommitRow: Commit(asked); break;
                 case PreviewWords.BuildRow: Cut(argument, asked); break;
                 case CancelRow when Model.Working is { } word: EndWork(word, asked); break;
+                case CancelRow when Unshown: DropUnread(asked); break;
                 case CancelRow: preview.Cancel(); break;
                 case ScrubRow when asked != null: if (preview.Scrub(argument, asked) is { } still) Refuse(ScrubRow, still); break;
                 case ScrubRow: Refuse(ScrubRow, RepairPreview.NeedsSolver); break;
@@ -218,15 +219,12 @@ namespace Magic600.Shell.D02
             return true;
         }
 
-        // The receipt of a finished preview job names its typed result.
-        private void Built(CommandReceipt receipt)
-        {
-            if (receipt is { Row: "operation.preview", Command: { } command, Result: ("preview", var digest) } && (receipt.Job ?? receipt.Preview) is { } id)
-                made = (id, opening(), command, digest);
-        }
+        // Why no pane shows the whole end of the preview, or null: then a frame that is on its way does. The outline comes before the pane.
+        private string? Away() => order.Result && Model.Pending is { } shown
+            ? new PreviewPlace(panel.IsVisibleInTree(), panel.Fits, comparison, Model.Flipped, Model.Scrub, shown.Moves.Count).Away : null;
 
-        // The window follows the host's pending preview. One that the window did not stage is shown from its typed result, which
-        // can come some frames after it; until it is shown it cannot be committed, since no pane draws it.
+        // The window follows the host's pending preview. One that the window did not stage, whoever made it, is shown from the host's
+        // answer for its number; until it is shown it cannot be committed, since no pane draws it.
         private void Take(HostPreview now)
         {
             bool show;
@@ -234,6 +232,11 @@ namespace Magic600.Shell.D02
             try { show = preview.Follow(now); }
             finally { leaves = false; }
             if (Model.Done && closing is null) closing = HeadRevision() ?? revision() + 1;
+            if (unread != 0 && now.Id != unread)
+            {
+                unread = 0;
+                Dress();
+            }
             if (!show || now.Id is not { } id || id == unread)
             {
                 tries = 0;
@@ -241,12 +244,12 @@ namespace Magic600.Shell.D02
             }
             // The host draws it once the views draw the state that it was built on.
             if (HeadRevision() != revision()) return;
-            HostWord? word = made is { } result && result.Preview == id && result.Opening == opening()
-                && library.JobResult(host, result.Command, "", result.Digest) == HostLibrary.Ok ? HostWord.Read(library.Answer(host), id) : null;
+            HostWord? word = library.PreviewResult(host, id) == HostLibrary.Ok ? HostWord.Read(library.Answer(host), id) : null;
             if (word == null || library.PreviewMoved(host, id, new byte[ShellStyle.PieceCount]) != HostLibrary.Ok)
             {
                 if (++tries < Tries) return;
                 unread = id;
+                Dress();
                 frame.Say(NotRead, true);
                 return;
             }
@@ -263,9 +266,9 @@ namespace Magic600.Shell.D02
             leaves = true;
             try { preview.Forget(); }
             finally { leaves = false; }
-            made = null;
             unread = 0; tries = 0;
             closing = null;
+            Dress();
         }
 
         // Why a press about the preview did nothing: in the frame's line, and at the bar and the pane, where the press was made.
@@ -282,7 +285,7 @@ namespace Magic600.Shell.D02
         }
 
         // The first letters up to the shown one become a preview of their own, which the host checks and a frame shows before it can
-        // be committed. Its receipt brings it (Built, Take); this one is out of date from then on.
+        // be committed. The host's next answer brings it (Take); this one is out of date from then on.
         private void Cut(string? argument, UserEvent? asked)
         {
             if (asked == null)
@@ -312,6 +315,24 @@ namespace Magic600.Shell.D02
             if (HostNow() is { } now) Take(now);
             if (Model.Working == word) Refuse(CancelRow, RowWords.Plain(sent?.Why ?? sent?.Receipt?.Message) ?? WordCommit.NotOpen);
             else frame.Say(HostPreview.Ended(word.Letters));
+        }
+
+        // The host's preview that the window cannot show has nothing but its number, so the host's clear is all there is to do.
+        private void DropUnread(UserEvent? asked)
+        {
+            if (asked == null)
+            {
+                Refuse(CancelRow, RepairPreview.NeedsSolver);
+                return;
+            }
+            if (!Clear())
+            {
+                Refuse(CancelRow, RowWords.Plain(library.LastError(host)) ?? HostPreview.Unread);
+                return;
+            }
+            unread = 0;
+            Dress();
+            frame.Say("The preview that could not be read is dropped; nothing else was changed");
         }
 
         private void Open()
@@ -386,7 +407,7 @@ namespace Magic600.Shell.D02
                 closing = null;
                 // The host has dropped its picture itself; a clear would end a word that it works out by now.
                 leaves = true;
-                try { preview.Cancel(); }
+                try { preview.Leave(); }
                 finally { leaves = false; }
             }
             Model.Follow();
@@ -427,7 +448,8 @@ namespace Magic600.Shell.D02
             {
                 var pixels = new PaneRect((int)Math.Round(rect.Position.X), (int)Math.Round(rect.Position.Y),
                     (int)Math.Floor(rect.Size.X), (int)Math.Floor(rect.Size.Y));
-                if (!pixels.IsEmpty) yield return new(before ? "Preview before" : "Preview after", pixels);
+                // One without an area does not fit (Room), and the bar says so.
+                yield return new(before ? "Preview before" : "Preview after", pixels);
             }
         }
 
@@ -472,7 +494,7 @@ namespace Magic600.Shell.D02
 
         private void Dress()
         {
-            dressed = PreviewWords.Of(Model);
+            dressed = Unshown ? NotReadMark : PreviewWords.Of(Model);
             foreach (var mark in marks)
                 if (GodotObject.IsInstanceValid(mark)) { ChromeWidgets.Detach(mark); mark.QueueFree(); }
             marks.Clear();
@@ -548,7 +570,7 @@ namespace Magic600.Shell.D02
                     Model.MarkStale(error);
                     return;
                 }
-                preview.Cancel();
+                preview.Leave();
                 return;
             }
             // The pane keeps the end of the word until a frame draws the new state (Follow), so the picture does not jump back.
@@ -636,11 +658,11 @@ namespace Magic600.Shell
         private PaneSpec[] previewPanes = Array.Empty<PaneSpec>(), panedPreview = Array.Empty<PaneSpec>();
 
         internal D02.ShellPreview? AttachPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar,
-            Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute, Func<string, string, UserEvent?, SentCall?> send, SessionFeed feed) =>
+            Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute, Func<string, string, UserEvent?, SentCall?> send) =>
             // K2 P2: a window that starts without a solve can open one later, and the preview attaches only here.
             (_session || ShellAdapters.Lifecycle.Missing is null) && _hostLibrary is { } library
                 ? repairPreview = new D02.ShellPreview(frame, jumble, bar, library, _host, () => _adoptedRevision, motion, committed, execute, send, () => _openRevision,
-                    () => !_session || KeysWaiting, feed)
+                    () => !_session || KeysWaiting)
                 : null;
 
         private (Rect2I Area, PaneLayout? Layout) PreviewOpenings(Rect2I global, Rect2I area, PaneLayout? main)

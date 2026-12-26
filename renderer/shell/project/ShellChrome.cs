@@ -981,7 +981,7 @@ public sealed class ShellChrome
                         long before = Sent();
                         try { return owner.Gate?.Send(row, args, asked); }
                         finally { if (asked == null) besides += Sent() - before; }
-                    }, Feed);
+                    });
                 // PV-7: the bar's operation.execute commits this preview (RowsA).
                 RowsA.Presented = preview;
                 // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview

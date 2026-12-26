@@ -143,6 +143,8 @@ public sealed partial class CommitBar : PanelContainer
     private Label? position;
     // What the bar shows of the settle interval (ADR-D01.9): null until FollowSettle has read it for the painted bar.
     private bool? shownSettling;
+    // Why the commit is off, as the bar says it.
+    private string? shownWhy;
     private Control? lamp;
     public bool Settling => shownSettling == true;
     // The acceptance run of 8 December 2026 (A8): a click on Commit said what it committed only in the frame's notice,
@@ -206,12 +208,13 @@ public sealed partial class CommitBar : PanelContainer
     {
         if (Clock == null || Model.Pending is not { WholeOnly: true } p || !IsInstanceValid(Commit)) return;
         string? refusal = Model.CommitRefusal(Clock());
-        // A key is on its way for some frames only: the button stays, and a click in that time is answered in words.
+        // A key is on its way for some frames only: the bar stays as it is, and a click in that time is answered in words.
+        if (refusal == HostPreview.KeysFirst && shownSettling != null) return;
         Commit.Disabled = refusal != null && refusal != HostPreview.KeysFirst;
-        Commit.TooltipText = refusal == null ? $"Commit whole {(p.Source == RepairPreview.Repairs ? "repair" : "word")} ({CommitKeys})" : "Commit is off: " + refusal;
-        bool settling = refusal is PreviewModel.JustChanged or HostPreview.NotShown;
-        if (shownSettling == settling) return;
-        shownSettling = settling;
+        Commit.TooltipText = PreviewWords.CommitTip(refusal, p.Source == RepairPreview.Repairs ? "repair" : "word", CommitKeys);
+        bool settling = PreviewWords.Settles(refusal);
+        if (shownSettling == settling && shownWhy == refusal) return;
+        (shownSettling, shownWhy) = (settling, refusal);
         // What held the last press back is over.
         if (!settling) Model.Refuse(null);
         TokenSet t = tokens();
@@ -267,7 +270,7 @@ public sealed partial class CommitBar : PanelContainer
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
         Preview? p = painted = Model.Pending;
         if (!ReferenceEquals(naming, p)) { naming = null; named = ""; }
-        position = null; lamp = null; shownSettling = null; shownMark = Mark; refusal = RefusalLabel(t, Model); part = null;
+        position = null; lamp = null; shownSettling = null; shownWhy = null; shownMark = Mark; refusal = RefusalLabel(t, Model); part = null;
         State = ChromeWidgets.Text("", "MicroLabel"); Reason = ChromeWidgets.Text("", "DimLabel", true);
         // A new preview takes the commit line's place for good.
         if (p != null) LastCommit = null;
@@ -464,6 +467,7 @@ public sealed partial class PreviewPanel : VBoxContainer
 
     // K2 P4-05: whether the drawn panes lie in the window.
     private bool fits = true;
+    public bool Fits => fits;
     public void SetRoom(bool room) { if (room == fits) return; fits = room; StageStatus(); }
 
     private void StageStatus()
