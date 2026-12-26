@@ -211,6 +211,10 @@ internal static partial class Program
     {
         K2MwSession at = K2MwCopy(); at.Pending = 7; Equal(K2MwDo(at, "move:0:2"), null); Sequence(at.Took(), new[] { "operation.preview.cancel", "operation.phase.edit", "operation.preview" }, "the preview of before goes first, then the phase, then its preview");
         Equal((K2MwSeen(at), at.Pending), ("-7 12 3 40", 41ul)); Sequence(at.Word(), new[] { -7, 12, 3, 40 }); at.Pending = null; at.Working = 41; Equal(K2MwDo(at, "out:0"), null, "a preview that is still worked out"); Equal((at.Working, at.Pending, K2MwSeen(at)), (null, 42ul, "12 3 40"));
+        // A preview from before the copy, held or at work, goes as the copy opens: the bar commits nothing that is not on the screen.
+        K2MwSession before = K2MwCopy(); before.Macros.Blocks.Close(); before.Macros.Blocks.Begin(before.Macros.List.Shown!.Macros[0], "Core"); before.Pending = 7; before.Working = 8;
+        before.Macros.Copied(before.Send, before.Preview); Equal((before.Pending, before.Working), ((ulong?)null, (ulong?)null), "a preview of another word stands beside the blocks"); Sequence(before.Took(), new[] { "operation.preview.cancel", "operation.preview.cancel" });
+        before.Silent = true; before.Macros.Copied(before.Send, before.Preview); Equal(before.Macros.Refused, HostPreview.Unread);
         // One that cannot be dropped, or of which nobody knows, keeps the blocks as they are; so does a phase that is not written, and then there is no preview.
         at.Took(); at.Refuses = "operation.preview.cancel"; Equal((K2MwDo(at, "out:0"), K2MwSeen(at)), ("the disk is full", "12 3 40")); Sequence(at.Took(), new[] { "operation.preview.cancel" }); at.Refuses = null; at.Silent = true; Equal((K2MwDo(at, "out:0"), K2MwSeen(at)), (HostPreview.Unread, "12 3 40")); Equal(at.Took().Length, 0);
         at.Silent = false; at.Refuses = "operation.phase.edit"; Equal((K2MwDo(at, "out:0"), K2MwSeen(at), at.Pending), ("the disk is full", "12 3 40", null)); Equal(at.Macros.Refused, "the disk is full", "the panel does not say why");

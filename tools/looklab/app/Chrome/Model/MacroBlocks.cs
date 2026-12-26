@@ -98,6 +98,10 @@ public sealed class MacroBlocks
     }
     public string? Why(string argument) => After(argument) == null ? Moved : null;
 
+    // Drops the preview that is held and the one at work. Why one still stands, or null.
+    internal static string? Drop(Func<string, string, string?> sent, Func<HostPreview?> preview) => preview() is not { } held ? HostPreview.Unread
+        : new[] { held.Working?.Id, held.Id }.OfType<ulong>().Select(id => sent(SolveMix.CancelRow, PreviewWords.Named(id))).FirstOrDefault(why => why != null);
+
     // Why a press was not carried out, or why its preview was not made, or null.
     internal string? Change(string argument, Func<string, string, SentCall> send, Func<HostPreview?> preview)
     {
@@ -107,9 +111,7 @@ public sealed class MacroBlocks
         int[] letters = Letters(after.Blocks).ToArray();
         // Where only a muted block moved or went the word is the same, and so is its preview.
         if (Letters(now!).SequenceEqual(letters)) { Keep(after.Blocks, after.At); return null; }
-        if (preview() is not { } held) return HostPreview.Unread;
-        foreach (ulong id in new[] { held.Working?.Id, held.Id }.OfType<ulong>())
-            if (Sent(SolveMix.CancelRow, PreviewWords.Named(id)) is { } still) return still;
+        if (Drop(Sent, preview) is { } still) return still;
         string steps = letters.Length == 0 ? "" : $"{{\"kind\":\"word\",\"moves\":[{string.Join(",", letters.Select(letter => SolveMacroWords.Number(letter)))}]}}";
         if (Sent(SolveMacros.EmptyRow, $"{{\"phase\":\"{Phase}\",\"word\":{{\"recipe\":[{steps}]}}}}") is { } not) return not;
         Keep(after.Blocks, after.At);

@@ -153,6 +153,10 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             {
                 seat.Frame.Say(done);
             }
+            else if (press.Copy != null)
+            {
+                _macros.Copied((of, with) => Send(of, with, false), Preview);
+            }
             // A receipt says its own refusal.
             else if (sent.Receipt is null && _macros.Refused is { } not)
             {

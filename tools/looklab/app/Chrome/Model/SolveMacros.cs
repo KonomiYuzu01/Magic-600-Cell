@@ -400,6 +400,12 @@ public sealed class SolveMacros
         string? why = Why(EmptyRow, argument) ?? Blocks.Change(argument, send, preview); Refused = RowWords.Plain(why); Safe.Raise(Changed); return why;
     }
 
+    // A copy opens: a preview from before, of this macro alone or of another, is not of the blocks on the screen, and goes.
+    public void Copied(Func<string, string, SentCall> send, Func<HostPreview?> preview)
+    {
+        if (Blocks.Wants && RowWords.Plain(MacroBlocks.Drop((row, args) => SolveHistory.NotRun(send(row, args)), preview)) is { } why) { Refused = why; Safe.Raise(Changed); }
+    }
+
     // The first press asks for the name; the next one, with a name, saves. A name that a macro has asks once more, and says so.
     private MacroPress Save(Match save)
     {
