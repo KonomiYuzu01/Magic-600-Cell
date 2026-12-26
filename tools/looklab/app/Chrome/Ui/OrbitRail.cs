@@ -330,13 +330,15 @@ internal sealed partial class RailCells : Control
         Font font = GetThemeFont("font", "MicroLabel"); int fontSize = FontSize;
         // What is of the state before a change is drawn as that until the next reading.
         Color Ink(string token) => t.C(rail.Source.Earlier ? "state.stale" : token);
+        // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit.
+        int cut = font.GetStringSize("O00", HorizontalAlignment.Left, -1, fontSize).X > step ? 1 : 0;
         // Static facts of the hovered cell only: never lit from the state.
         IReadOnlyList<int> touches = Hover is { } hv ? atlas.Orbits[hv].Touches : Array.Empty<int>(), touchedBy = Hover is { } hw ? atlas.TouchedBy(hw) : Array.Empty<int>();
         for (int i = 0; i < all.Count; i++)
         {
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
             float line = fontSize + 2;
-            DrawString(font, new Vector2(x, line - 1), cell.Id, HorizontalAlignment.Center, step, fontSize, t.C("rail.cell.id"));
+            DrawString(font, new Vector2(x, line - 1), cell.Id[cut..], HorizontalAlignment.Center, step, fontSize, t.C("rail.cell.id"));
             // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
             // pixel higher, so its ticks end above the track.
             if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))
