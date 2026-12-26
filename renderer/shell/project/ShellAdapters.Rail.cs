@@ -34,11 +34,11 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
     private SolveOrbit? _page;
     private OrbitPageView? _view;
     // The pick in the views that the page has heard of.
-    private D02.ShellPick.Picked? _picked;
+    private (D02.ShellPick.Picked? Pick, int Click) _picked;
 
     public string? Missing => null;
 
-    public OrbitPlace? Chosen => _page?.Chosen;
+    public OrbitPlace? Chosen => _rail?.IsVisibleInTree() == true ? _page?.Chosen : null;
 
     public Control? Part(ChromeFrame frame, CommandRegistry registry)
     {
@@ -107,7 +107,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         }
         _model?.Close();
         _page?.Close();
-        (_seat, _model, _rail, _page, _view, _picked) = (null, null, null, null, null, null);
+        (_seat, _model, _rail, _page, _view, _picked) = (null, null, null, null, null, default);
     }
 
     /// <summary>At most one reading, after the frame is submitted, and none while the rail is out of sight, a turn moves or a
@@ -129,9 +129,12 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
     // older picture names none.
     private void Follow(SolveOrbit page, int orbit)
     {
-        if (D02.ShellPick.Selection == _picked || ShellAdapters.Strip.Places() is not { } places) return;
-        _picked = D02.ShellPick.Selection;
-        page.Pick(_picked is { Slot: { } slot } now && now.Revision == (ulong)D02.ShellJumble.Feed.State.Revision && places.Position((int)slot) is { } at && places.Orbit(at) == orbit
+        var heard = (D02.ShellPick.Selection, D02.ShellPick.Clicks);
+        if (heard == _picked || ShellAdapters.Strip.Places() is not { } places) return;
+        // The state of the picture that was clicked may be read a frame later.
+        if (heard.Selection?.Revision > (ulong)D02.ShellJumble.Feed.State.Revision) return;
+        _picked = heard;
+        page.Pick(_picked.Pick is { Slot: { } slot } now && now.Revision == (ulong)D02.ShellJumble.Feed.State.Revision && places.Position((int)slot) is { } at && places.Orbit(at) == orbit
             ? new OrbitPlace(at, (int)now.Piece) : null);
     }
 

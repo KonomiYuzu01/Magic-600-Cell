@@ -226,7 +226,10 @@ internal static partial class Program
         host.Page.Pick(new(90, 90)); host.Page.Open(7); Equal(host.Page.Chosen, null, "the choice goes into another orbit"); host.Page.Open(null); host.Page.Pick(new(90, 90)); Equal(host.Page.Chosen, null, "a place is chosen on no page"); host = K2OrbitOpen(one => one.Mode = "jumble_on"); host.Page.Pick(new(90, 90)); Equal(host.Page.Chosen, null);
         Equal(OrbitPlace.Words(90, null), "90 · holds not known"); StripPlaces places = StripPlaces.Load(Path.Combine(Root, "assets")); foreach (int position in new[] { 115, 2712, 175618 }) foreach (int slot in places.Slots(position)) Equal(places.Position(slot), (int?)position); Equal((places.Position(-1), places.Position(259800)), ((int?)null, (int?)null));
         // The pick must be of the picture that the head has, and of a place in the opened orbit.
-        string own = Repo(K2P4Shell + "ShellAdapters.Rail.cs"); K2P4InOrder(own, "a pick", "if (!waits) Follow(page, orbit);", "now.Revision == (ulong)D02.ShellJumble.Feed.State.Revision", "places.Position((int)slot) is { } at", "places.Orbit(at) == orbit");
+        string own = Repo(K2P4Shell + "ShellAdapters.Rail.cs"); K2P4InOrder(own, "a pick", "if (!waits) Follow(page, orbit);", "var heard = (D02.ShellPick.Selection, D02.ShellPick.Clicks);", "if (heard == _picked", "heard.Selection?.Revision > (ulong)D02.ShellJumble.Feed.State.Revision) return;", "_picked = heard;", "now.Revision == (ulong)D02.ShellJumble.Feed.State.Revision", "places.Position((int)slot) is { } at", "places.Orbit(at) == orbit");
+        // A click on what is selected already chooses it again, after a press on a line; and out of sight nothing is chosen for the key.
+        K2P4InOrder(Repo(K2P4Shell + "D02/ShellPick.cs"), "a click", "if (take?.Invoke(picked) != true)", "Clicks++;", "if (Selection != picked)");
+        Check(own.Contains("public OrbitPlace? Chosen => _rail?.IsVisibleInTree() == true ? _page?.Chosen : null;", StringComparison.Ordinal), "a place out of sight is named by the key");
     }
 
     // The window's side, which needs Godot, by its source.

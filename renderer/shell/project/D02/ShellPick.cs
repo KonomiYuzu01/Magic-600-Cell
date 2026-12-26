@@ -35,6 +35,9 @@ public static class ShellPick
     /// <summary>The selection, or none.</summary>
     public static Picked? Selection { get; private set; }
 
+    /// <summary>How many clicks have selected something or nothing: a click on what is selected already is one more.</summary>
+    public static int Clicks { get; private set; }
+
     /// <summary>K2: where the host says that the selected piece and the followed ones are in the picture that is shown.</summary>
     public static Magic600.Chrome.PiecePlaces Places { get; } = new();
 
@@ -214,11 +217,15 @@ public static class ShellPick
                 {
                     _hits++;
                 }
-                if (take?.Invoke(picked) != true && Selection != picked)
+                if (take?.Invoke(picked) != true)
                 {
-                    Selection = picked;
-                    SelectionChanged?.Invoke();
-                    changed = true;
+                    Clicks++;
+                    if (Selection != picked)
+                    {
+                        Selection = picked;
+                        SelectionChanged?.Invoke();
+                        changed = true;
+                    }
                 }
             }
             else if (hoverAt == _hover)
