@@ -471,6 +471,38 @@ fn a_practice_copy_earns_nothing() {
     assert_eq!(play("session.new"), (false, 2), "the same in a solve");
 }
 
+/// Never: a role of one solve is shown for another (`layer/roles.rs`). An import begins a solve without one and its undo
+/// gives them back; a practice copy opens a journal of its own, so it cannot begin where a role stands already.
+#[test]
+fn an_import_and_a_practice_copy_begin_without_roles() {
+    let name = |f: &mut Solve| {
+        f.done("orbit.switch", json::object([("orbit", Value::Int(33))]));
+        f.done("buffer.assign", json::object([("role", text("A")), ("position", Value::Int(115))]));
+        f.layer.roles().unwrap()
+    };
+    let none = |f: &Solve| {
+        let roles = f.layer.roles().unwrap();
+        assert_eq!((roles.orbit, roles.target, roles.buffers, roles.certified), (None, None, [None, None], None));
+    };
+    let mut f = Solve::new();
+    f.session("session.new");
+    let named = name(&mut f);
+    f.import(&[1, 2]);
+    none(&f);
+    none(&f.reopened());
+    f.undo();
+    assert_eq!((f.layer.roles().unwrap(), f.reopened().layer.roles().unwrap()), (named.clone(), named));
+
+    let args = [("session", text("solve")), ("fixture", text("start")), ("confirm", Value::Bool(true))];
+    let refused = f.press("session.practice", json::object(args));
+    assert!(matches!(&refused.status, Status::Refused(error) if error.code == code::NOT_GRANTED), "{refused:?}");
+    let mut copy = Solve::new();
+    copy.session("session.practice");
+    none(&copy);
+    let named = name(&mut copy);
+    assert_eq!(copy.reopened().layer.roles().unwrap(), named);
+}
+
 /// 1. A turn that restores colours and labels at once earns only the full moment; one that restores the colours alone
 /// earns the small one, with the number of pieces left, and the full one stays to be earned.
 #[test]

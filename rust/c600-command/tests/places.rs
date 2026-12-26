@@ -5,21 +5,17 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use c600_command::keys::default_specs;
-use c600_command::layer::{roles, solving};
+use c600_command::layer::solving;
 use c600_command::{code, Caller, CommandLayer, Invocation, MemoryStore, Overlay, Secret, Shell, Status, Table};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
 const SECRET: [u8; 32] = [7; 32];
 
-/// The rows that have a place in `layer/roles.rs` and `layer/setups.rs`, or in the host, with arguments of their forms.
+/// The rows that have a place in `layer/setups.rs`, or in the host, with arguments of their forms.
 fn prepared() -> Vec<(&'static str, Value)> {
     let one = |name, value| json::object([(name, value)]);
-    let role = Value::String("A".into());
     vec![
-        ("orbit.switch", one("orbit", Value::Int(3))),
-        ("buffer.assign", json::object([("role", role), ("position", Value::Int(7))])),
-        ("protection.orbit.unlock", json::object([("orbit", Value::Int(3)), ("confirm", Value::Bool(true))])),
         ("setup.search", one("for", Value::String("target".into()))),
         ("setup.row.use", one("row", Value::String("{\"node\":1}".into()))),
         ("operation.cleanup.from_prepare", one("draft", solving::draft_ref())),
@@ -69,14 +65,13 @@ fn a_prepared_row_is_refused_as_before_and_leaves_nothing() {
         let entry = palette.entries().iter().find(|entry| entry.row == row).expect(row);
         assert_eq!(entry.availability, Err(code::ROW_NOT_BUILT), "{row}");
     }
-    assert_eq!((roles::working_orbit(&layer), roles::buffers(&layer)), (None, [None, None]));
 }
 
-/// Never: a language module takes the place of a row that decides a role or fills the draft, before the row is built.
+/// Never: a language module takes the place of a row that fills the draft, before the row is built.
 #[test]
 fn no_entry_serves_a_row_that_waits_for_the_layer() {
     let mut table = Table::h08().with_drafts();
-    for row in &prepared()[..6] {
+    for row in &prepared()[..3] {
         let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
         assert_eq!(table.serve_row(row.0, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{}", row.0);
     }

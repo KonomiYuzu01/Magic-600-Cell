@@ -24,7 +24,7 @@ use c600_command::filter::{
     FILTER_EDIT_ROW, FILTER_LOAD_ROW, FILTER_PRESETS, FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVE_ROW,
     STRUCTURE_LAYER_ROW,
 };
-use c600_command::{code, CommandLayer, Error, JobOutput, Object, Overlay, ProgramJob, RecordValue};
+use c600_command::{code, CommandLayer, Error, JobOutput, Object, Overlay, ProgramJob, RecordValue, Status};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ORBITS, PIECES};
 use c600_session::JournalStore;
@@ -841,11 +841,45 @@ pub unsafe extern "C" fn m6h_filter_mask(
     }
 }
 
+/// Presses `orbit.switch` for the solver, on the way of every ordinary row (`services.rs`), and says in words which roles of
+/// the orbit before it let go, or why it is refused.
+fn switch(shell: &mut ShellHost, orbit: Option<usize>) -> Result<Result<Value, Error>, Failure> {
+    let Some(orbit) = orbit else {
+        let words = "the working orbit is left by a switch to another orbit";
+        return Ok(Err(Error::new(code::NAMED_OBJECT_INVALID, words)));
+    };
+    let turns = shell.turns()?;
+    let roles = turns.layer().map_err(|error| (M6H_E_SESSION, error))?.roles().map_err(engine)?;
+    let sent = turns.send("orbit.switch", json::object([("orbit", number(orbit))]));
+    shell.reconcile();
+    let answered = sent.map_err(|error| (M6H_E_HOST, error))?;
+    let _ = shell.sync_preview();
+    let [a, b] = roles.buffers;
+    let held = [("the Target", roles.target.is_some()), ("buffer A", a.is_some()), ("buffer B", b.is_some())];
+    let gone: Vec<&str> = held.into_iter().filter_map(|(role, held)| held.then_some(role)).collect();
+    let words = match gone.as_slice() {
+        [] => None,
+        [one] => Some(format!("Let go: {one}. Undo brings it back.")),
+        [all @ .., last] => Some(format!("Let go: {} and {last}. Undo brings them back.", all.join(", "))),
+    };
+    Ok(match answered.map(|receipt| receipt.status) {
+        Ok(Status::Completed(_)) => Ok(words.map_or(Value::Null, Value::String)),
+        Ok(Status::Refused(error) | Status::Failed(error)) | Err(error) => Err(error),
+        Ok(status) => return Err((M6H_E_HOST, format!("the switch of the orbit ended {}", status.name()))),
+    })
+}
+
 /// Says what `active` and `buffer` (`working_orbit`), and `selected` (`selected_piece`) mean in a filter, and whether the working
 /// orbit's buffers are shown for reference beside a filter that leaves them out (`reference_buffers`). The request (UTF-8 JSON,
-/// `len` bytes) names any of the three; an ID or null. It writes nothing, moves nothing and changes no filter; one that
-/// reads what changed is evaluated again. The answer is `{"version", "opening", "refused": null, "context"}` as they are now, or
-/// `{"refused"}` for an ID that does not exist, with nothing changed.
+/// `len` bytes) names any of the three; an ID or null. It moves nothing and changes no filter; one that reads what changed is
+/// evaluated again. The answer is `{"version", "opening", "refused": null, "context", "let_go"}` as they are now, or
+/// `{"refused"}` with nothing changed.
+///
+/// The working orbit is the solver's record (`roles.rs`), so another number is a press of `orbit.switch`: one action of the
+/// history, with its receipt, refused as any row is. It lets the Target and the buffers of the orbit before go, and
+/// `let_go` says which in words, or is null when nothing went; one undo brings all back. The number that stands already
+/// writes nothing. No orbit is no number to switch to: null is refused while one stands. The call is for a press of the
+/// solver alone, never for a refresh.
 ///
 /// # Safety
 ///
@@ -865,10 +899,19 @@ pub unsafe extern "C" fn m6h_filter_context(handle: *mut ShellHost, request: *co
             let layer = shell.turns()?.layer().map_err(|error| (M6H_E_SESSION, error))?;
             let there = |id: Option<Option<usize>>, end| id.flatten().is_none_or(|id| id < end);
             let fields = if there(orbit, ORBITS) && there(piece, PIECES) {
+                // The switch comes first: where it is refused, nothing else changes either.
+                let let_go = match orbit.filter(|orbit| *orbit != layer.working_orbit()) {
+                    Some(orbit) => match switch(shell, orbit)? {
+                        Ok(let_go) => let_go,
+                        Err(error) => {
+                            answer(shell, refused(&error));
+                            return Ok(());
+                        }
+                    },
+                    None => Value::Null,
+                };
+                let layer = shell.turns()?.layer().map_err(|error| (M6H_E_SESSION, error))?;
                 // Setting what stands already would end the counts that read it.
-                if let Some(orbit) = orbit.filter(|orbit| *orbit != layer.working_orbit()) {
-                    layer.set_filter_working_orbit(orbit).map_err(engine)?;
-                }
                 if let Some(piece) = piece.filter(|piece| *piece != layer.selected_piece()) {
                     layer.set_selected_piece(piece).map_err(engine)?;
                 }
@@ -876,7 +919,7 @@ pub unsafe extern "C" fn m6h_filter_context(handle: *mut ShellHost, request: *co
                 if let Some(policy) = policy.filter(|policy| *policy != layer.filter_display_policy()) {
                     layer.set_filter_display_policy(policy);
                 }
-                json::object([("refused", Value::Null), ("context", context_json(layer))])
+                json::object([("refused", Value::Null), ("context", context_json(layer)), ("let_go", let_go)])
             } else {
                 refused(&Error::new(code::NAMED_OBJECT_INVALID, "no orbit or no piece has this ID"))
             };

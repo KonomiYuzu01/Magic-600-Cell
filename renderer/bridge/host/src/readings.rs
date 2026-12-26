@@ -14,7 +14,8 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
-//! | `solve.roles`, `solve.unfinished`, `setup.rows`, `input.route` | not built yet: `roles.rs`, `setups.rs`, `route.rs` |
+//! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `setup.rows`, `input.route` | not built yet: `setups.rs`, `route.rs` |
 //!
 //! ## An answer
 //!

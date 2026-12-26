@@ -963,6 +963,13 @@ impl Kernel {
         self.model.trees.get(orbit).map(|tree| tree.buffers)
     }
 
+    /// The position of the third piece of `orbit`'s certified star, beside its two buffers, from the root of its
+    /// execution tree.
+    pub fn orbit_third(&self, orbit: usize) -> Option<usize> {
+        let slot = *self.model.trees.get(orbit)?.frames.first()?.first()?;
+        Some(self.model.slot_piece[slot as usize] as usize)
+    }
+
     /// Normalizes a recipe in 0.4's JSON form, a list of `{"kind": "word", "moves": [...]}` and
     /// `{"kind": "star", "orbit": o, "node": n, "sign": s}` steps, with 0.4's checks, order and texts.
     pub fn recipe(&self, value: &Value) -> Result<Recipe, Refusal> {

@@ -1145,7 +1145,9 @@ fn a_filter_answers_a_slot_by_its_place_and_a_piece_by_its_identity() {
             })
         }),
     ];
-    session.layer.set_working_orbit(Some(30)).unwrap();
+    let orbit = json::object([("orbit", json::Value::Int(30))]);
+    let switched = session.shell.invoke(&mut session.layer, "orbit.switch", orbit).unwrap();
+    assert!(matches!(switched.status, Status::Completed(_)), "{switched:?}");
     for (at, ((what, rules, kind, shows_buffers, selects), word)) in cases.into_iter().zip(words).enumerate() {
         let policy = FilterDisplayPolicy { show_reference_buffers: shows_buffers };
         session.layer.set_filter_display_policy(policy);
@@ -1158,7 +1160,7 @@ fn a_filter_answers_a_slot_by_its_place_and_a_piece_by_its_identity() {
         let store = session.layer.store().clone();
         let mut reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
         serve_filters(&mut reopened);
-        reopened.set_working_orbit(Some(30)).unwrap();
+        assert_eq!(reopened.working_orbit(), Some(30));
         reopened.set_filter_display_policy(policy);
         assert_eq!(Applied::read(&reopened), Applied::read(&session.layer), "{what}, after a reopen");
     }

@@ -514,8 +514,10 @@ fn no_filter_changes_without_an_entry() {
     assert_eq!(word(&list(&first, "rules")[0], "text"), "O30 & cell(C3)");
 
     let prepared = run.prepare(r#"{"text":"O34"}"#);
-    run.call(m6h_filter_context, r#"{"working_orbit":12,"selected_piece":5,"reference_buffers":true}"#);
+    run.call(m6h_filter_context, r#"{"selected_piece":5,"reference_buffers":true}"#);
     assert_eq!((applied(&run), run.receipts().len()), (first.clone(), receipts), "neither is an entry");
+    run.call(m6h_filter_context, r#"{"working_orbit":12}"#);
+    assert_eq!((applied(&run), run.receipts().len()), (first.clone(), receipts + 1), "the working orbit is one");
     run.count(&run.prepare(r#"{"text":"O34"}"#));
     assert_eq!(applied(&run), first, "a count changes no filter");
     let text = |text: &str| Value::String(text.to_owned());

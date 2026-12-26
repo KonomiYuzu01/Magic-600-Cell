@@ -1484,7 +1484,7 @@ pub struct FilterPreviewBasis {
     pub active_filter: Option<RecordRead>,
     pub reads: Vec<RecordRead>,
     pub deps: FilterAtomDeps,
-    /// Captured `(generation, value)` when `deps.working_orbit` or `display_policy.show_reference_buffers`.
+    /// Captured `(version of its record, value)` when `deps.working_orbit` or `display_policy.show_reference_buffers`.
     pub working_orbit: Option<(u64, Option<usize>)>,
     /// Captured `(generation, value)` when `deps.selected`.
     pub selected_piece: Option<(u64, Option<usize>)>,

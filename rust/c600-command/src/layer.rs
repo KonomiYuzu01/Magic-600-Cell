@@ -1426,6 +1426,9 @@ impl<S: Store> CommandLayer<S> {
         if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
             return Err(unadmitted("a solving row must write one record"));
         }
+        if roles::row(&stored.row) {
+            self.replay_role_action(stored).map_err(|detail| unadmitted(&detail))?;
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1543,7 +1546,7 @@ impl<S: Store> CommandLayer<S> {
                 if stored.row == GRIP_REBIND_ROW || stored.row == MACRO_SAVE_ROW {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
-                if stored.records.iter().any(|write| reserved_by_row(&write.name)) {
+                if !roles::switches(&stored.row) && stored.records.iter().any(|write| reserved_by_row(&write.name)) {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
                 if customisation::change_in(stored).is_err() {
@@ -6798,11 +6801,11 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
+    if roles::row(&transaction.row) || roles::reserved(name) {
+        return roles::owns(transaction, name);
+    }
     if solving::reserved(name) {
         return solving::row(&transaction.row) || setups::row(&transaction.row);
-    }
-    if roles::reserved(name) {
-        return roles::row(&transaction.row);
     }
     let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
     match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
