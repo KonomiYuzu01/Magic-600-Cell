@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, draft_args, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error, Fate, Genesis,
-    HeadlessFrames, History, ImportPlan, JobOutput, LogFormat, MemoryStore, Moment, MomentKind, Overlay, Provenance,
-    Receipt, RecordValue, Reopen, Reserved, Secret, Shell, Status, Store, Table, Transaction, JUMBLE_OFF_ROW,
-    JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, LOG_IMPORT_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    code, draft_args, solving, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error, Fate, Genesis,
+    HeadlessFrames, History, ImportPlan, LogFormat, MemoryStore, Moment, MomentKind, Provenance, Receipt, Reopen,
+    Reserved, Secret, Shell, Status, Store, Table, Transaction, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
+    LOG_IMPORT_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW, SCRAMBLE_ROW,
 };
 use c600_jumble::completion::{self as jumbling, CompletionFacts, LeftPiece};
 use c600_jumble::{q5, rotation, twist::Menu, Context};
@@ -20,7 +20,6 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const SCRAMBLE: &str = "session.scramble";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -285,7 +284,6 @@ impl Solve {
             layer.pin_menu(ctx(), menu()).unwrap();
         }
         layer.set_provenance(Box::new(Reader));
-        layer.serve_row(SCRAMBLE, Overlay { module: "tools/full".into(), entry: "scramble".into() }).unwrap();
         Solve { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() }
     }
 
@@ -309,7 +307,11 @@ impl Solve {
     }
 
     fn preview(&mut self, letters: &[i64]) -> Value {
-        let receipt = self.press("operation.preview", draft_args(&word(letters)));
+        self.preview_of(draft_args(&word(letters)))
+    }
+
+    fn preview_of(&mut self, args: Value) -> Value {
+        let receipt = self.press("operation.preview", args);
         let Status::Running(id) = receipt.status else { panic!("{:?}", receipt.status) };
         self.layer.run_jobs();
         self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
@@ -350,18 +352,17 @@ impl Solve {
         self.done(LOG_IMPORT_ROW, json::object([("checked", checked().to_json()), ("confirm", Value::Bool(true))]))
     }
 
-    /// Stages the scramble `letters` as the row's job will: a record that holds the word.
-    fn stage(&mut self, letters: &[i64]) {
-        let args = json::object([("seed", text("1")), ("length", Value::Int(1)), ("phase", text("macro"))]);
-        let receipt = self.press(SCRAMBLE, args);
-        let Status::Running(job) = receipt.status else { panic!("{:?}", receipt.status) };
-        self.layer.take_program_job().unwrap();
-        let payload = Value::Array(letters.iter().copied().map(Value::Int).collect());
-        let value = RecordValue { payload, provenance: "block".into() };
-        let records = [("scramble".to_owned(), value)].into_iter().collect();
-        let output = JobOutput { value: Value::Null, views: Vec::new(), records };
-        let done = self.layer.finish_program_job_with(job, Ok(output)).unwrap();
-        assert!(landed(&done), "{:?}", done.status);
+    /// Stages the scramble of `length` turns from `seed` and gives its letters.
+    fn stage(&mut self, seed: i64, length: i64) -> Vec<i64> {
+        let args = json::object([("seed", Value::Int(seed)), ("length", Value::Int(length)), ("phase", text("Core"))]);
+        self.done(SCRAMBLE_ROW, args);
+        self.layer.current_draft().unwrap().concat()
+    }
+
+    /// Commits the draft, where the scramble stands, and gives its order.
+    fn scramble(&mut self) -> u64 {
+        let args = self.preview_of(json::object([("draft", solving::draft_ref())]));
+        self.done("operation.execute", args)
     }
 
     fn jumble(&mut self, on: bool) -> u64 {
@@ -460,11 +461,14 @@ fn a_practice_copy_earns_nothing() {
         f.session(row);
         f.import(&[1, 2]);
         f.turn(&[-2, -1]);
+        let word = f.stage(7, 3);
+        f.scramble();
+        f.turn(&back(&word));
         f.reopens(row);
-        (f.layer.completion().practice, f.moments().len())
+        (f.layer.completion().practice, f.layer.position().moments.len())
     };
     assert_eq!(play("session.practice"), (true, 0));
-    assert_eq!(play("session.new"), (false, 1), "the same in a solve");
+    assert_eq!(play("session.new"), (false, 2), "the same in a solve");
 }
 
 /// 1. A turn that restores colours and labels at once earns only the full moment; one that restores the colours alone
@@ -638,11 +642,11 @@ fn the_undo_of_the_opening_leaves_the_first_solve() {
 fn a_scramble_begins_a_solve() {
     let mut f = Solve::new();
     f.session("session.new");
-    f.stage(&[1, 2, 3]);
-    let begun = f.turn(&[1, 2, 3]);
+    let word = f.stage(7, 3);
+    let begun = f.scramble();
     let reading = f.layer.completion();
     assert_eq!((reading.solve, reading.start, reading.moments), (begun, SolveStart::Mixed, vec![]));
-    let turn = f.turn(&[-3, -2, -1]);
+    let turn = f.turn(&back(&word));
     assert_eq!(f.moments(), [(Complete, turn)]);
     f.reopens("a scramble");
     f.undo();
@@ -652,12 +656,85 @@ fn a_scramble_begins_a_solve() {
     // A scramble that finishes the puzzle by chance earns nothing, and a word the solver wrote is a turn.
     let mut f = Solve::new();
     f.import(&[4]);
-    f.stage(&[-4]);
-    let begun = f.turn(&[-4]);
+    assert_eq!(f.stage(4440, 1), [-4]);
+    let begun = f.scramble();
     assert_eq!((f.layer.completion().solve, f.moments()), (begun, vec![]));
     let import = f.import(&[4]);
     let turn = f.turn(&[1, -1, -4]);
     assert_eq!((f.layer.completion().solve, f.moments()), (import, vec![(Complete, turn)]));
+}
+
+/// 1. A practice copy is one for the whole session: also when its opening is undone and a mixed log is imported after it.
+#[test]
+fn a_practice_copy_stays_one_when_its_opening_is_undone() {
+    let mut f = Solve::new();
+    f.session("session.practice");
+    f.undo();
+    assert!(f.layer.completion().practice, "the opening is undone");
+    f.import(&[1, 2]);
+    f.turn(&[-2, -1]);
+    assert_eq!((f.layer.completion().practice, f.moments()), (true, vec![]));
+    assert_eq!(f.layer.position().moments, []);
+    f.reopens("the copy again");
+}
+
+/// 3. A partial undo inside a reset goes back to the solve before it, as the reset's undo does: whoever steps back into
+/// the mixed puzzle and finishes it is told so. The undo of the partial undo is in the reset's solve again.
+#[test]
+fn a_partial_undo_of_a_reset_goes_back_to_the_solve_before() {
+    let play = |keep: usize| {
+        let mut f = Solve::new();
+        let import = f.import(&[1, 2, 3]);
+        let reset = f.session("session.reset");
+        assert_eq!((f.layer.completion().solve, f.layer.completion().start), (reset, SolveStart::AtHome));
+        let args = json::object([("entry", Value::Int(reset as i64)), ("move", Value::Int(keep as i64))]);
+        f.done(PARTIAL_UNDO_ROW, args);
+        let stands = || (import, SolveStart::Mixed);
+        assert_eq!((f.layer.completion().solve, f.layer.completion().start), stands(), "keeps {keep}");
+        f.reopens("stepped back");
+        f.undo();
+        assert_eq!((f.layer.completion().solve, f.layer.completion().start), (reset, SolveStart::AtHome));
+        f.redo();
+        assert_eq!((f.layer.completion().solve, f.layer.completion().start), stands(), "again, keeps {keep}");
+        // The reset's word is -3, -2, -1: what it has not done yet is left to the solver.
+        let turn = f.turn(&[-3, -2, -1][keep..]);
+        assert_eq!(f.moments(), [(Complete, turn)], "keeps {keep}");
+        f.reopens("finished");
+    };
+    play(0);
+    play(1);
+
+    // A second reset, of a puzzle that is home, turns nothing, so the first one can still be stepped back into.
+    let mut f = Solve::new();
+    let import = f.import(&[1, 2, 3]);
+    let reset = f.session("session.reset");
+    f.session("session.reset");
+    f.done(PARTIAL_UNDO_ROW, json::object([("entry", Value::Int(reset as i64)), ("move", Value::Int(1))]));
+    assert_eq!((f.layer.completion().solve, f.layer.completion().start), (import, SolveStart::Mixed));
+    // One that steps back inside a mixed log stays in its solve.
+    f.undo();
+    let import = f.import(&[4, 5]);
+    f.done(PARTIAL_UNDO_ROW, json::object([("entry", Value::Int(import as i64)), ("move", Value::Int(1))]));
+    assert_eq!((f.layer.completion().solve, f.layer.completion().start), (import, SolveStart::Mixed));
+    f.reopens("inside the log");
+}
+
+/// 4. Only the first commit of a staged scramble begins a solve. The same word again, while the scramble still stands in
+/// its record, is a turn like another; a commit that was undone was none.
+#[test]
+fn a_staged_scramble_begins_one_solve() {
+    let mut f = Solve::new();
+    f.session("session.new");
+    assert_eq!(f.stage(2104, 1), [1]);
+    let begun = f.scramble();
+    f.undo();
+    let again = f.scramble();
+    assert_eq!((f.layer.completion().solve, f.layer.completion().start), (again, SolveStart::Mixed));
+    assert!(again > begun);
+    // The half-turn is its own inverse, so the scramble itself brings the puzzle home.
+    let turn = f.scramble();
+    assert_eq!((f.layer.completion().solve, f.moments()), (again, vec![(Complete, turn)]));
+    f.reopens("the scramble again");
 }
 
 /// 5. The facts are of the head that the reading names, or are said to be unknown.

@@ -462,6 +462,7 @@ const LAYER_ROWS: [&str; 43] = [
     crate::layer::solving::TARGET_ROW,
     crate::layer::solving::APPEND_ROW,
     crate::layer::solving::EDIT_ROW,
+    crate::layer::scramble::SCRAMBLE_ROW,
     crate::view::VIEW_OPEN_ROW,
     crate::view::VIEW_CLOSE_ROW,
     crate::layer::EXPLORE_ROW,

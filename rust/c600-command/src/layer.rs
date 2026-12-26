@@ -184,6 +184,7 @@ mod origins;
 mod playback;
 pub mod preview;
 mod run_preview;
+pub mod scramble;
 pub mod solving;
 
 use computing::Held;

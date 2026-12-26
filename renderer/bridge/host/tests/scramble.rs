@@ -1,0 +1,333 @@
+//! K2, the scramble of a new solve over the C interface (draft): an empty folder, a new solve, the row, its preview, the
+//! solver's commit, and the same solve opened again.
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{fs, ptr};
+
+use c600_kernel::json::{self, Value};
+use c600_render::FakeCore;
+use c600_shell_host::lifecycle::m6h_lifecycle;
+use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
+use c600_shell_host::readings::m6h_solve_read;
+use c600_shell_host::*;
+use common::{functions, previews, support::SIZE, Shim};
+
+/// The flag of a pane that draws the puzzle as it is after the preview.
+const AFTER: u32 = 2;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn at<'a>(value: &'a Value, keys: &str) -> &'a Value {
+    keys.split('/').fold(value, |value, key| value.get(key).unwrap_or_else(|| panic!("no {key} in {value:?}")))
+}
+
+fn read(call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
+    let mut size = 0;
+    assert_eq!(call(ptr::null_mut(), 0, &mut size), M6H_E_INVALID_ARGUMENT);
+    let mut bytes = vec![0; size as usize];
+    assert_eq!(call(bytes.as_mut_ptr(), size, &mut size), M6H_OK);
+    bytes.pop();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// An empty folder of the test's own.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("scramble-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Temp(root)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+struct Run(*mut ShellHost, *mut Shim);
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // SAFETY: the host and the shim that `new` made, each ended once.
+        unsafe {
+            m6h_destroy(self.0);
+            drop(Box::from_raw(self.1));
+        }
+    }
+}
+
+impl Run {
+    fn new() -> Run {
+        let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+        let assets = repo().join("assets");
+        let assets = assets.to_str().unwrap();
+        let (mut host, mut table) = (ptr::null_mut(), functions());
+        table.frame_submit_panes = previews::submit_panes;
+        // SAFETY: a table and a shim that outlive the host, readable bytes and a writable handle.
+        unsafe {
+            assert_eq!(m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
+            let run = Run(host, shim);
+            run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
+            let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+            run.ok(m6h_set_camera(host, camera.as_ptr()));
+            run.ok(m6h_preview_bind(host, Some(previews::poses), Some(previews::transform)));
+            run
+        }
+    }
+
+    #[track_caller]
+    fn ok(&self, code: i32) {
+        // SAFETY: a live handle and a buffer of the length that is given.
+        assert_eq!(code, M6H_OK, "{}", read(|b, n, s| unsafe { m6h_last_error(self.0, b, n, s) }));
+    }
+
+    fn answer(&self) -> Value {
+        // SAFETY: as in `ok`.
+        json::parse(read(|b, n, s| unsafe { m6h_answer(self.0, b, n, s) }).as_bytes()).unwrap()
+    }
+
+    /// Opens the solve in `folder`, or makes it there.
+    fn open(&self, row: &str, folder: &Path) -> Value {
+        let menu = repo().join("research/jumbling/fixtures/wj-I_a.json");
+        let mut args = vec![("session", text(folder.to_str().unwrap())), ("menu", text(menu.to_str().unwrap()))];
+        args.extend((row == "session.new").then_some(("confirm", Value::Bool(true))));
+        args.extend((row == "session.resume").then_some(("puzzle", text("jumble-on"))));
+        let args = Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect());
+        let request = json::object([("row", text(row)), ("args", args)]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_lifecycle(self.0, request.as_ptr(), request.len()) });
+        let answer = self.answer();
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_set_pane(self.0, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0) });
+        self.install();
+        answer
+    }
+
+    /// Lets the core finish its work and the host install what waits for it.
+    fn install(&self) {
+        for _ in 0..2 {
+            // SAFETY: a live handle, and the shim, which the host uses only inside its calls.
+            unsafe {
+                (*self.1).fake.complete();
+                self.ok(m6h_pump(self.0));
+            }
+        }
+    }
+
+    /// Draws the pane as the puzzle is, or as it is after the preview.
+    fn after(&self, preview: bool) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_set_pane_flags(self.0, 0, if preview { AFTER } else { 0 }) });
+    }
+
+    fn status(&self) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_lifecycle(self.0, b"{}".as_ptr(), 2) });
+        self.answer()
+    }
+
+    fn close(&self) {
+        let mut pass = 0;
+        // SAFETY: a live handle and a writable answer.
+        self.ok(unsafe { m6h_close_session(self.0, 0, &mut pass) });
+        assert_eq!(pass, 1);
+    }
+
+    fn invoke(&self, row: &str, args: Value) -> Value {
+        let (args, mut job) = (args.canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        self.ok(unsafe { m6h_invoke(self.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        self.answer()
+    }
+
+    fn scramble(&self, seed: Value, length: Value) -> Value {
+        self.invoke("session.scramble", json::object([("seed", seed), ("length", length), ("phase", text("Core"))]))
+    }
+
+    /// Previews the draft and shows it; the preview's number.
+    fn preview(&self) -> u64 {
+        self.previewed().0
+    }
+
+    /// Previews the draft and shows it; the preview's number, the time of the press, and the longest frame until the
+    /// preview is there.
+    fn previewed(&self) -> (u64, Duration, Duration) {
+        let draft = json::object([("record", text("solving/draft"))]);
+        let start = Instant::now();
+        let receipt = self.invoke("operation.preview", json::object([("draft", draft)]));
+        let press = start.elapsed();
+        assert_eq!(at(&receipt, "status/name"), &text("running"), "{receipt:?}");
+        let mut longest = Duration::ZERO;
+        loop {
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_preview_state(self.0) });
+            if at(&self.answer(), "computing") == &Value::Null {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            let start = Instant::now();
+            self.frame();
+            longest = longest.max(start.elapsed());
+        }
+        self.install();
+        self.after(true);
+        self.frame();
+        (at(&receipt, "job").as_i64().unwrap() as u64, press, longest)
+    }
+
+    /// One frame, shown.
+    fn frame(&self) {
+        let (mut rows, mut count) = (vec![M6hPresented::default(); 16], 0);
+        // SAFETY: a live handle, writable rows of the count that is given, and the shim, which the host uses only inside
+        // its calls.
+        unsafe {
+            self.ok(m6h_frame(self.0, &mut M6hFrame::default()));
+            let fake = &mut (*self.1).fake;
+            fake.complete();
+            let last = fake.submitted.len() as u64;
+            assert!(fake.show(last));
+            self.ok(m6h_read_presented(self.0, rows.as_mut_ptr(), 16, &mut count));
+        }
+    }
+
+    fn execute(&self, preview: u64) -> Value {
+        let receipt = self.invoke("operation.execute", json::object([("preview", Value::Int(preview as i64))]));
+        self.after(false);
+        receipt
+    }
+
+    fn read(&self, request: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_solve_read(self.0, request.as_ptr(), request.len()) });
+        at(&self.answer(), "value").clone()
+    }
+
+    /// Whether the solve started mixed, whether it is finished, how many pieces are left, and the action that began it.
+    fn completion(&self) -> [Value; 4] {
+        let value = self.read(r#"{"after":null,"at":null,"limit":0,"read":"solve.completion"}"#);
+        ["solve/start", "facts/complete", "facts/left", "solve/entry"].map(|key| at(&value, key).clone())
+    }
+
+    /// Where the newest commit's word came from, as the history says it.
+    fn origin(&self) -> Value {
+        let page = self.read(r#"{"at":null,"before":null,"history":"moves","limit":10,"read":"history.page"}"#);
+        let entries = at(&page, "entries").as_array().unwrap().to_vec();
+        let commit = entries.iter().find(|entry| at(entry, "row") == &text("operation.execute"));
+        at(commit.expect("a commit"), "origin").clone()
+    }
+}
+
+/// From an empty folder to a mixed solve, and that solve opened again. The receipt of the row says the seed and the
+/// length, also when the program chose them, and nothing is mixed before the solver commits.
+#[test]
+fn a_new_solve_is_scrambled_and_opens_again_mixed() {
+    let folder = Temp::new("new");
+    let run = Run::new();
+    run.open("session.new", &folder.0.join("solve"));
+    let receipt = run.scramble(Value::Null, Value::Null);
+    let made = at(&receipt, "scramble").clone();
+    assert_eq!((at(&made, "length"), at(&made, "phase")), (&Value::Int(1_000), &text("Core")));
+    assert_eq!(at(&made, "generator"), &text("c600-scramble-1"));
+    let seed = at(&made, "seed").as_i64().unwrap();
+    assert!((0..1 << 32).contains(&seed));
+    assert_eq!(run.completion()[..2], [text("home"), Value::Bool(true)], "the row moves no piece");
+
+    // A second one is refused, and its receipt names no scramble as its own.
+    let refused = run.scramble(Value::Int(1), Value::Int(5));
+    assert_eq!((at(&refused, "status/name"), refused.get("scramble")), (&text("refused"), None));
+
+    let preview = run.preview();
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(run.completion()[..2], [text("home"), Value::Bool(true)], "nor does its preview");
+    let committed = run.execute(preview);
+    assert_eq!(at(&committed, "status/name"), &text("committed"), "{committed:?}");
+    let mixed = run.completion();
+    assert_eq!(mixed[..2], [text("mixed"), Value::Bool(false)]);
+    assert!(mixed[2].as_i64().unwrap() > 100_000, "{mixed:?}");
+    let origin = run.origin();
+    assert_eq!((at(&origin, "kind"), at(&origin, "seed")), (&text("scramble"), &Value::Int(seed)));
+    assert_eq!(at(&origin, "length"), &Value::Int(1_000));
+
+    run.close();
+    drop(run);
+    let run = Run::new();
+    run.open("session.resume", &folder.0.join("solve"));
+    assert_eq!((run.completion(), run.origin()), (mixed, origin));
+    run.close();
+}
+
+/// Not a check: how long the frame thread and the worker take for a scramble. Run it alone in a release build.
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_a_scramble_by_length() {
+    let folder = Temp::new("time");
+    let run = Run::new();
+    let mut solves = 0;
+    for (length, policy) in [(1_000, "net"), (10_000, "net"), (10_000, "strict")] {
+        let mut times: Vec<(&str, Vec<Duration>)> = Vec::new();
+        let mut told = |name: &'static str, time: Duration| match times.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, all)) => all.push(time),
+            None => times.push((name, vec![time])),
+        };
+        for round in 0..7 {
+            solves += 1;
+            let solve = folder.0.join(format!("solve-{solves}"));
+            run.open("session.new", &solve);
+            if policy == "strict" {
+                run.invoke(
+                    "protection.policy.set",
+                    json::object([("policy", text("strict")), ("confirm", Value::Bool(true))]),
+                );
+                let orbits = Value::Array(vec![Value::Int(-1)]);
+                run.invoke("protection.orbit.set", json::object([("orbits", orbits), ("confirm", Value::Bool(true))]));
+            }
+            run.frame();
+            let start = Instant::now();
+            run.scramble(Value::Int(round), Value::Int(length));
+            told("the row", start.elapsed());
+            let start = Instant::now();
+            run.frame();
+            told("the frame after the row", start.elapsed());
+            let start = Instant::now();
+            let (preview, press, longest) = run.previewed();
+            told("until the preview is there", start.elapsed());
+            told("the preview's press", press);
+            told("the longest frame meanwhile", longest);
+            std::thread::sleep(Duration::from_millis(250));
+            let start = Instant::now();
+            let committed = run.execute(preview);
+            told("the commit", start.elapsed());
+            assert_eq!(at(&committed, "status/name"), &text("committed"), "{committed:?}");
+            let start = Instant::now();
+            run.frame();
+            told("the frame after the commit", start.elapsed());
+            run.close();
+            let start = Instant::now();
+            run.open("session.resume", &solve);
+            told("the solve opened again", start.elapsed());
+            let hint = at(&run.status(), "mechanical/undo").clone();
+            let start = Instant::now();
+            let undone = run.invoke("session.undo", json::object([("hint", hint)]));
+            told("the undo", start.elapsed());
+            assert_eq!(at(&undone, "status/name"), &text("committed"), "{undone:?}");
+            run.close();
+        }
+        for (name, mut times) in times {
+            times.sort();
+            let [least, middle] = [times[0], times[times.len() / 2]].map(|time| time.as_secs_f64() * 1e3);
+            println!("{length} letters, {policy}, {name}: {least:.1} ms least, {middle:.1} ms middle of 7");
+        }
+    }
+}

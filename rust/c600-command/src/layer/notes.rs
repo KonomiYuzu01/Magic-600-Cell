@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_jumble::q5::Mat4;
 
+use super::scramble::Scramble;
 use super::*;
 use crate::documents::LOG_IMPORT_ROW;
 
@@ -49,6 +50,8 @@ pub enum Origin {
     /// A row of the repair list at the cap that the solver named.
     Repair,
     Import,
+    /// A scramble that the program drew and the solver committed ([`super::scramble`]).
+    Scramble(Scramble),
     /// The first `first` of the `of` letters of a word from `from`, which is never a part itself ([`Origin::part`]).
     Part {
         first: u64,
@@ -92,6 +95,10 @@ impl Origin {
             }
             Origin::Repair => ("repair", vec![]),
             Origin::Import => ("import", vec![]),
+            Origin::Scramble(made) => {
+                let known = [("generator", text(&made.generator)), ("length", Value::Int(made.length as i64))];
+                ("scramble", known.into_iter().chain([("seed", Value::Int(made.seed as i64))]).collect())
+            }
             Origin::Part { first, of, from } => {
                 let counts = [("first", Value::Int(*first as i64)), ("of", Value::Int(*of as i64))];
                 ("part", counts.into_iter().chain([("from", from.to_json())]).collect())
@@ -125,6 +132,7 @@ impl Origin {
             }
             "repair" => Origin::Repair,
             "import" => Origin::Import,
+            "scramble" => Origin::Scramble(Scramble::read(value)?),
             "part" => Origin::Part {
                 first: nat("first")?,
                 of: nat("of").filter(|of| nat("first").is_some_and(|first| first < *of))?,
@@ -365,11 +373,14 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The origin of entry `order`: what its note says, or that it is a script's where the note is missing or knows none
-    /// and the block of the entry's journal record, which is the authority on who made the word, names a program.
+    /// The origin of entry `order`: what its note says. Where the note is missing or knows none, that it is a script's
+    /// when the block of the entry's journal record, which is the authority on who made the word, names a program, and
+    /// that it is a scramble when the journal says so ([`super::completion`]).
     pub(super) fn origin_at(&self, order: u64) -> Option<Origin> {
         let noted = self.ledger.notes.get(&order).and_then(|note| note.origin.clone());
-        noted.or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
+        noted
+            .or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
+            .or_else(|| self.scramble_at(order).cloned().map(Origin::Scramble))
     }
 
     /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with and the name
@@ -507,6 +518,9 @@ impl<S: Store> CommandLayer<S> {
     /// The origin of a word that a draft took from records, as far as they say it. A word that a run chose is a script's,
     /// of the program that made it if the records name one.
     pub(super) fn record_origin(&self, caller: &Caller, resolved: &ResolvedDraft) -> Option<Origin> {
+        if let Some((_, made)) = self.staged_scramble().filter(|_| resolved.source == solving::draft_ref()) {
+            return Some(Origin::Scramble(made));
+        }
         if matches!(caller, Caller::Runtime { .. }) {
             return Some(script(&self.source_of(Some(resolved)).unwrap_or(Value::Null), None));
         }
