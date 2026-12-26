@@ -27,6 +27,8 @@ c600-ir = { path = "../../../rust/c600-ir" }
 c600-kernel = { path = "../../../rust/c600-kernel" }
 c600-module = { path = "../../../rust/c600-module" }
 c600-overlay = { path = "../../../rust/c600-overlay" }
+# K2 J3: the pipe of a run's private record, which this process inherits (src/evidence.rs).
+c600-platform = { path = "../../../rust/c600-platform" }
 c600-render = { path = "../../../rust/c600-render" }
 c600-render-ffi = { path = ".." }
 # K2 P8: the research panel's host and rows, for the research session (src/research.rs).

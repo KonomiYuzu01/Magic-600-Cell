@@ -14,6 +14,10 @@
 //!   the thread of an earlier one has a limit ([`crate::documents::TURN_LIMIT`]). An export takes its destination when its
 //!   row is admitted, so the row is refused at once when another operation or a document has the file, and gives it back
 //!   before its outcome is told or when it is cancelled ([`Documents::reserve`]).
+//! - `file.session.backup` (K2 P9) is such a job, on the worker alone, since nothing else could stop it. Its admission
+//!   reads the solve's moment and lets the service pin its own and take the destination, all in one call, so no action
+//!   comes between them. What it then holds is the moment of its admission, however the solver goes on. A stop and the
+//!   publication ask one decision ([`JobEnd::decide`]), and the end is told once ([`BackupEnd`]).
 //! - `file.log.import` is the explicit commit (ADR-D01.82): its confirm gate and its file check come before the token
 //!   is spent, then the commit steps run as `twist.apply`'s do. Before the commit the recovery checkpoint is written
 //!   and every playback state is stopped; the commit is one retained move whose word is the legal witness from the
@@ -24,24 +28,32 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use c600_kernel::json::Value;
-use c600_kernel::Derivation;
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
+use c600_kernel::json::{self, Value};
+use c600_kernel::{Derivation, Kernel};
 
 use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, Reserved, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW,
-    LOG_EXPORT_ROW, LOG_IMPORT_ROW,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, Reserved, SolveMoment,
+    BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
 };
 use crate::forms;
 use crate::receipt::{code, digest, CancelReason, Completion, CompletionKind, Error, ResultRef, Status};
-use crate::store::Store;
-use crate::table::{Lane, Row};
+use crate::store::{Reopen, Store};
+use crate::table::{Lane, Row, Table};
+use crate::token::Secret;
 
 /// No proved path joins the session's head and the log's saved state (chapter 13: a target branch lacks a proved
 /// journal navigation path): the log does not start at this session's start, or the line from the head back to the start
 /// crosses a node that holds no retained word.
 const BRANCH_PATH_UNPROVED: &str = "KN4:input.branch_path_unproved";
+
+/// The words of a backup's `publication` ([`CommandLayer::backup_result`]).
+const PUBLISHED: &str = "published";
+const UNCERTAIN: &str = "uncertain";
+const UNKNOWN: &str = "unknown";
 
 /// The layer's document state: the host's service, the answers its rows gave and the last import's checkpoint.
 #[derive(Default)]
@@ -56,6 +68,8 @@ pub(super) struct Docs {
     held: Option<Job>,
     /// Each answer by the digest its receipt's result names (draft): transient, as a comparison is.
     results: BTreeMap<String, Value>,
+    /// The results of the backups that published or may have, by their jobs.
+    backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
 }
@@ -73,6 +87,7 @@ impl Late {
     fn status(&self) -> Option<Status> {
         Some(match self.publication.get()? {
             Err(error) => Status::Failed(error.clone()),
+            Ok(answer) if unknown(answer) => Status::UnknownOutcome,
             Ok(answer) => Status::Completed(Completion {
                 kind: self.kind.clone(),
                 revision: self.revision.clone(),
@@ -108,14 +123,24 @@ struct Run {
 struct Ending {
     reserved: Reserved,
     publication: crate::documents::Publication,
+    end: Arc<JobEnd>,
+    /// What a backup's admission said of it: one that breaks after it was let write may be there.
+    backup: Option<Value>,
     answer: Option<Result<Value, Error>>,
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
         drop(self.reserved.take());
-        let lost = || Err(Error::new(code::ENGINE_LOST, "the document job's thread ended"));
-        let _ = self.publication.set(self.answer.take().unwrap_or_else(lost));
+        let lost = || {
+            let error = Error::new(code::ENGINE_LOST, "the document job's thread ended");
+            match self.backup.take().filter(|_| !self.end.decide()) {
+                Some(admitted) => backup(BackupEnd::Unknown(error), &admitted),
+                None => Err(error),
+            }
+        };
+        let answer = self.answer.take().unwrap_or_else(lost);
+        let _ = self.publication.set(answer);
     }
 }
 
@@ -154,12 +179,18 @@ impl Worker {
             return Some((kind(row), Err(Error::new(code::LANE_FULL, "the document worker is still busy"))));
         }
         let publication = self.end.begin();
-        let ending = Ending { reserved: reserved.clone(), publication: publication.clone(), answer: None };
-        let (service, name, given) = (self.service.clone(), row.to_owned(), args.clone());
+        let ending = Ending {
+            reserved: reserved.clone(),
+            publication: publication.clone(),
+            end: self.end.clone(),
+            backup: (row == BACKUP_ROW).then(|| args.clone()),
+            answer: None,
+        };
+        let (service, name, given, end) = (self.service.clone(), row.to_owned(), args.clone(), self.end.clone());
         let work = move || {
             let mut ending = ending;
             let mut service = service.lock().unwrap_or_else(PoisonError::into_inner);
-            ending.answer = Some(answer(service.as_mut(), &name, &given, &ending.reserved).1);
+            ending.answer = Some(answer(service.as_mut(), &name, &given, &ending.reserved, &end).1);
         };
         match std::thread::Builder::new().name("document-job".to_owned()).spawn(work) {
             Ok(thread) => {
@@ -173,7 +204,7 @@ impl Worker {
     /// Cancels the run, if its handle has not begun to write or keep what it made, and answers whether it did. The file
     /// that the job had is free then, though its thread still works: it writes nothing any more.
     fn cancel(&self) -> bool {
-        let first = self.end.decide();
+        let first = self.end.stop();
         if let Some(run) = self.run.as_ref().filter(|_| first) {
             drop(run.reserved.take());
         }
@@ -221,15 +252,39 @@ fn kind(row: &str) -> CompletionKind {
     }
 }
 
-/// What `service` answers a document job, whose admission took `reserved`.
-fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reserved) -> Answer {
+/// What `service` answers a document job, whose admission took `reserved` and whose end `end` decides.
+fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reserved, end: &JobEnd) -> Answer {
     let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default();
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
+        BACKUP_ROW => backup(service.backup_reserved(reserved, end.stopped(), &mut || end.decide()), args),
         _ => service.export_reserved(reserved),
     };
     (kind(row), answer)
+}
+
+/// The result of a backup that ended as `end` says, with the file and the basis of its admission. One that certainly did
+/// not publish has none.
+fn backup(end: BackupEnd, admitted: &Value) -> Result<Value, Error> {
+    let (publication, manifest, problem) = match end {
+        BackupEnd::NotPublished(error) => return Err(error),
+        BackupEnd::Published(manifest) => (PUBLISHED, manifest, None),
+        BackupEnd::Uncertain(manifest, error) => (UNCERTAIN, manifest, Some(error)),
+        BackupEnd::Unknown(error) => (UNKNOWN, Value::Null, Some(error)),
+    };
+    let text = |s: &str| Value::String(s.to_owned());
+    let problem = problem.map(|e| json::object([("code", text(e.code)), ("detail", text(&e.detail))]));
+    let mut result = admitted.as_object().cloned().unwrap_or_default();
+    result.insert("publication".to_owned(), text(publication));
+    result.insert("manifest".to_owned(), manifest);
+    result.insert("problem".to_owned(), problem.unwrap_or(Value::Null));
+    Ok(Value::Object(result))
+}
+
+/// Whether `answer` is a backup's that may or may not be there: its job has no known outcome, though it ended.
+fn unknown(answer: &Value) -> bool {
+    answer.get("basis").is_some() && answer.get("publication").and_then(Value::as_str) == Some(UNKNOWN)
 }
 
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
@@ -238,7 +293,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
-    matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW)
+    matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -341,10 +396,51 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn reconcile_documents(&mut self) {
         let Some((key, late)) = self.docs.late.take_if(|(_, late)| late.publication.get().is_some()) else { return };
         if let Some(Ok(answer)) = late.publication.get() {
-            self.docs.results.insert(digest(answer), answer.clone());
+            self.keep_answer(Some(late.id), answer.clone());
         }
         self.settle(&key, late.status().expect("its answer is there"));
         self.generation += 1;
+    }
+
+    /// What backup `job` published or may have published, `None` for any other: its `file`, the `basis` that it holds, its
+    /// `publication` (`published`, `uncertain` when it may not outlast a loss of power, or `unknown`), the service's
+    /// `manifest`, and the `problem` of the last two. The receipt of an unknown one is `unknown_outcome` and stays so: it is
+    /// for the solver to look at the file, and nothing tries again by itself.
+    pub fn backup_result(&self, job: u64) -> Option<&Value> {
+        self.docs.backups.get(&job)
+    }
+
+    /// Whether backup `job` is certainly there and holds the solve, its workspace and its documents as they are now. Every
+    /// action after its admission ends that, also one that an undo took back, and so does a recovery, whose last action may
+    /// or may not be in the journal.
+    pub fn backup_is_current(&self, job: u64) -> bool {
+        let certain = |result: &&Value| result.get("publication").and_then(Value::as_str) == Some(PUBLISHED);
+        let result = self.backup_result(job).filter(|_| self.recovery.is_none());
+        let Some(result) = result.filter(certain) else { return false };
+        let now = self.docs.service.as_ref().and_then(|service| service.backup_moment().ok());
+        now.is_some_and(|texts| result.get("basis") == Some(&basis(&self.solve_moment(), &texts)))
+    }
+
+    /// [`CommandLayer::open_with_menu_while`] for a history that nobody has seen open yet, such as a restored backup's: it
+    /// gives a layer only when every transaction replayed and the store read them all, and never one in recovery. A stop is
+    /// heard before the next transaction. Without a layer the store has got nothing, not even an epoch, unless the write of
+    /// the epoch is what failed.
+    pub fn open_strict(
+        kernel: Arc<Kernel>,
+        table: Table,
+        secret: Secret,
+        store: S,
+        pin: Option<(Arc<Context>, Menu)>,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<CommandLayer<S>, Error>
+    where
+        S: Reopen,
+    {
+        let layer = Self::open_inner(kernel, table, secret, store, pin, goes_on)?;
+        match &layer.recovery {
+            None => Ok(layer),
+            Some(error) => Err(error.clone()),
+        }
     }
 
     /// The recovery checkpoint the last `file.log.import` wrote before it committed (ADR-D01.82), while this layer runs.
@@ -358,6 +454,9 @@ impl<S: Store> CommandLayer<S> {
     /// for the import the commit lane and Jumble off.
     pub(super) fn document_gates(&self, row: &Row) -> Result<(), Error> {
         self.documents_needed(&row.id)?;
+        if row.id == BACKUP_ROW {
+            return self.backup_gate(row);
+        }
         if document_job(&row.id) {
             return self.exclusive_free();
         }
@@ -386,6 +485,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == LOG_IMPORT_ROW {
             return self.import(caller, invocation, request);
         }
+        if row.id == BACKUP_ROW {
+            return self.admit_backup(caller, invocation, row, args);
+        }
         if document_job(&row.id) {
             self.exclusive_free()?;
             let service = self.docs.service.as_mut().expect("checked above");
@@ -397,15 +499,7 @@ impl<S: Store> CommandLayer<S> {
                 Reserved::default()
             };
             let id = self.next_job();
-            if let Some(worker) = &mut self.docs.worker {
-                // Its wait for an earlier thread, if there is one, begins now.
-                worker.waits(id);
-            }
-            let kind = JobKind::Document { row: row.id.clone(), args: invocation.args.clone(), reserved };
-            let (command, scope) = (invocation.command.clone(), caller.scope());
-            self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind });
-            self.generation += 1;
-            return Ok((Some(id), Status::Running(id)));
+            return Ok(self.queue_document_job(id, caller, invocation, invocation.args.clone(), reserved));
         }
         let service = self.docs.service.as_mut().expect("checked above");
         let (kind, answer) = match row.id.as_str() {
@@ -430,15 +524,98 @@ impl<S: Store> CommandLayer<S> {
         Ok((None, self.document_answer(kind, None, answer)))
     }
 
+    fn queue_document_job(
+        &mut self,
+        id: u64,
+        caller: &Caller,
+        invocation: &Invocation,
+        args: Value,
+        reserved: Reserved,
+    ) -> (Option<u64>, Status) {
+        if let Some(worker) = &mut self.docs.worker {
+            // Its wait for an earlier thread, if there is one, begins now.
+            worker.waits(id);
+        }
+        let kind = JobKind::Document { row: invocation.row.clone(), args, reserved };
+        let (command, scope) = (invocation.command.clone(), caller.scope());
+        self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind });
+        self.generation += 1;
+        (Some(id), Status::Running(id))
+    }
+
+    /// Whether a backup can be made now: the service makes one, on a worker, of an open solve whose head is the recorded
+    /// one, and neither the exclusive lane nor a commit is in the way.
+    fn backup_gate(&self, row: &Row) -> Result<(), Error> {
+        match (&self.docs.service, &self.docs.worker) {
+            (Some(service), Some(_)) => service.backup_ready()?,
+            _ => return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's document worker", row.id))),
+        }
+        self.lifecycle_gate(row)?;
+        self.commit_lane()
+    }
+
+    /// The solve's half of a backup's basis, now.
+    fn solve_moment(&self) -> SolveMoment {
+        let at = self.position();
+        let pinned = |twists: &crate::twist::Twists| (twists.menu.identity.clone(), twists.menu.order.clone());
+        SolveMoment {
+            revision: at.revision,
+            order: at.order,
+            moves: at.moves,
+            layout: at.layout,
+            protected: self.protected.orbits().to_vec(),
+            policy: self.policy,
+            menu: self.twists.as_ref().map(pinned),
+        }
+    }
+
+    /// `file.session.backup {session, destination}` (K2 P9), the solver's alone. Refused, writing and keeping nothing: a
+    /// recovery and a run before this; what [`CommandLayer::backup_gate`] says; another session than the open one
+    /// (`KN4:input.unknown_session`); a `destination` that is not a file of an opened folder, a path among them
+    /// (`KN5:input.argument_form`); and the service's own refusal, which is that the folder is not open or another has the
+    /// file. The job's number is of this opening alone.
+    fn admit_backup(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        row: &Row,
+        args: &BTreeMap<String, Value>,
+    ) -> Result<(Option<u64>, Status), Error> {
+        self.backup_gate(row)?;
+        if text(args, "session") != self.revision.session {
+            return refused(code::UNKNOWN_SESSION, "another session is open");
+        }
+        let destination = text(args, "destination");
+        if !in_a_folder(destination) {
+            return refused(code::ARGUMENT_FORM, "`destination` names a file of an opened folder, not a path");
+        }
+        let solve = self.solve_moment();
+        let service = self.docs.service.as_mut().expect("the gate looked");
+        let (texts, reserved) = service.reserve_backup(&solve, destination)?;
+        let id = self.next_opening_job()?;
+        let admitted =
+            json::object([("file", Value::String(destination.to_owned())), ("basis", basis(&solve, &texts))]);
+        Ok(self.queue_document_job(id, caller, invocation, admitted, reserved))
+    }
+
+    /// Keeps an answer for [`CommandLayer::document_result`], and a backup's for [`CommandLayer::backup_result`] too.
+    fn keep_answer(&mut self, job: Option<u64>, answer: Value) {
+        if let Some(job) = job.filter(|_| answer.get("basis").is_some()) {
+            self.docs.backups.insert(job, answer.clone());
+        }
+        self.docs.results.insert(digest(&answer), answer);
+    }
+
     /// A completion whose result digests `answer`, which the layer keeps for [`CommandLayer::document_result`].
     fn document_answer(&mut self, kind: CompletionKind, job: Option<u64>, answer: Value) -> Status {
         let result = ResultRef { job, digest: digest(&answer) };
-        self.docs.results.insert(result.digest.clone(), answer);
+        self.keep_answer(job, answer);
         Status::Completed(Completion { kind, revision: self.revision.clone(), result: Some(result) })
     }
 
     /// Runs a document job and settles its receipt: `completed(query)` for a compile or a check, `completed(file)` for
-    /// an export, or `failed` with the service's error. A job that the worker still runs stays in the queue
+    /// an export or a backup, `unknown_outcome` for a backup that may or may not be there, or `failed` with the service's
+    /// error. A job that the worker still runs stays in the queue
     /// ([`CommandLayer::keep_document_job`]).
     pub(super) fn run_document_job(&mut self, id: u64, key: &Key, row: &str, args: &Value, reserved: &Reserved) {
         if let Err(error) = self.documents_needed(row) {
@@ -447,7 +624,9 @@ impl<S: Store> CommandLayer<S> {
         }
         let answered = match (&mut self.docs.worker, &mut self.docs.service) {
             (Some(worker), _) => worker.answer(id, row, args, reserved),
-            (None, service) => service.as_mut().map(|service| answer(service.as_mut(), row, args, reserved)),
+            (None, service) => {
+                service.as_mut().map(|service| answer(service.as_mut(), row, args, reserved, &JobEnd::default()))
+            }
         };
         let Some((kind, answer)) = answered else {
             let kind = JobKind::Document { row: row.to_owned(), args: args.clone(), reserved: reserved.clone() };
@@ -456,6 +635,10 @@ impl<S: Store> CommandLayer<S> {
             return;
         };
         let status = match answer {
+            Ok(answer) if unknown(&answer) => {
+                self.keep_answer(Some(id), answer);
+                Status::UnknownOutcome
+            }
             Ok(answer) => self.document_answer(kind, Some(id), answer),
             Err(error) => Status::Failed(error),
         };

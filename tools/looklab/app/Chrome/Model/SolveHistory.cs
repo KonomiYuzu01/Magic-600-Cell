@@ -330,7 +330,7 @@ public static class SolveHistoryWords
     {
         "macro" => $"macro {(origin.Record ?? "").Split('/', 2)[^1]}, version {origin.Version?.ToString(CultureInfo.InvariantCulture)}",
         "script" => origin.Document == null ? "script" : "script " + origin.Document,
-        "typed" or "repair" or "import" => origin.Kind,
+        "typed" or "repair" or "import" or "scramble" => origin.Kind,
         "part" => $"first {origin.First?.ToString(CultureInfo.InvariantCulture)} of {SolveHistory.Counted(origin.Of ?? 0, "turn")}" + (Origin(origin.From) is { } from ? ", " + from : ""),
         _ => null,
     };

@@ -369,6 +369,105 @@ fn a_reset_ends_at_solved_and_a_start_is_the_first_action() {
     }
 }
 
+/// A solve that a scramble began, solved again by the solver's own turns, undone, redone and scrambled once more.
+#[test]
+fn a_scramble_is_replayed_and_solved_again() {
+    let copy = Copy::new("scramble");
+    let mut s = Solve::new(&copy.folder);
+    s.send("session.new", object([("session", text("proof-a")), ("confirm", Value::Bool(true))]));
+    let word = s.scramble(7, 3); // 2 stages it, 3 commits it
+    let mut s = s.reopen();
+    // A half-turn undoes itself.
+    word.iter().rev().for_each(|&m| s.turn(if m % 2 == 0 { -m } else { m })); // 4 to 6
+    for _ in 0..4 {
+        s.step("session.undo"); // 7 to 10
+    }
+    s.step("session.redo"); // 11
+    s.reset(); // 12
+    s.play_draft(c600_command::solving::draft_ref()); // 13
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    assert_eq!(a.len(), 13);
+    assert_eq!((v(a[1], "row"), v(a[1], "kind")), (&text("session.scramble"), &text("record")));
+    assert_eq!(v(a[1], "after"), v(a[0], "after"), "the row moves nothing");
+    let made = object([
+        ("kind", text("scramble")),
+        ("generator", text("c600-scramble-1")),
+        ("length", Value::Int(3)),
+        ("seed", Value::Int(7)),
+    ]);
+    let steps = Value::Array(word.iter().copied().map(Value::Int).collect());
+    for order in [3, 13] {
+        let row = a[order - 1];
+        assert_eq!((v(row, "kind"), v(row, "origin"), v(row, "steps")), (&text("word"), &made, &steps), "{order}");
+    }
+    for order in [10, 11] {
+        assert_eq!((v(a[order - 1], "target"), v(a[order - 1], "origin")), (&Value::Int(3), &made), "{order}");
+    }
+    assert_eq!(v(a[5], "after"), v(a[0], "after"), "solved again");
+    assert_ne!(v(a[2], "after"), v(a[0], "after"));
+}
+
+/// The origin of a scramble has the fields that the product writes, each of its type and in its range, and no other.
+/// A part of a scramble is no origin, since a scramble is committed and undone only as a whole.
+#[test]
+fn a_scramble_s_origin_has_its_own_fields_and_no_other() {
+    let copy = Copy::new("scramble-origin");
+    let mut s = Solve::new(&copy.folder);
+    s.scramble(7, 2);
+    let mut expect = s.close();
+    // Nothing here needs the exact model, which takes the most time to load.
+    let Value::Object(fields) = &mut expect else { panic!() };
+    fields.remove("jumble");
+    let notes = copy.folder.join("notes");
+    let whole = fs::read_to_string(&notes).unwrap();
+    let line = whole.lines().find(|line| line.contains("c600-scramble-1")).unwrap();
+    let judge = |name: &str, exit: i32, edit: &dyn Fn(&mut Value)| {
+        let mut note = json::parse(line.as_bytes()).unwrap();
+        edit(change(&mut note, "origin"));
+        fs::write(&notes, whole.replace(line, &note.canonical())).unwrap();
+        let said = v(&copy.judge(&expect, exit), "first_difference").canonical();
+        println!("{name}: {said}");
+        said
+    };
+    fn put(origin: &mut Value, key: &str, value: Option<Value>) {
+        let Value::Object(fields) = origin else { panic!() };
+        fields.remove(key);
+        fields.extend(value.map(|value| (key.to_owned(), value)));
+    }
+    judge("as written", 0, &|_| ());
+    judge("a later generator, the longest word and the largest seed", 0, &|origin| {
+        put(origin, "generator", Some(text("c600-scramble-2")));
+        put(origin, "length", Some(Value::Int(10_000)));
+        put(origin, "seed", Some(Value::Int(i64::MAX)));
+    });
+    for key in ["generator", "length", "seed"] {
+        assert!(judge("a missing field", 2, &|origin| put(origin, key, None)).contains(key));
+        assert!(judge("null", 2, &|origin| put(origin, key, Some(Value::Null))).contains(key));
+    }
+    let wrong = [
+        ("generator", text("")),
+        ("generator", Value::Int(1)),
+        ("length", text("2")),
+        ("length", Value::Int(0)),
+        ("length", Value::Int(10_001)),
+        ("seed", text("7")),
+        ("seed", Value::Int(-1)),
+    ];
+    for (key, value) in wrong {
+        let said = judge("a wrong field", 2, &|origin| put(origin, key, Some(value.clone())));
+        assert!(said.contains(key), "{said}");
+    }
+    let said = judge("another field", 2, &|origin| put(origin, "phase", Some(text("Core"))));
+    assert!(said.contains("origin fields"), "{said}");
+    let said = judge("a part of it", 2, &|origin| {
+        let from = origin.clone();
+        let part = [("kind", text("part")), ("first", Value::Int(1)), ("of", Value::Int(2)), ("from", from)];
+        *origin = object(part);
+    });
+    assert!(said.contains("part origin"), "{said}");
+}
+
 #[test]
 fn each_action_is_the_shells() {
     let copy = Copy::new("caller");

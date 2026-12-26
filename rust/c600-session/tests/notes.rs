@@ -1,13 +1,19 @@
 #![forbid(unsafe_code)]
 //! The notes of time and origin beside the journal (P4, part 2). They decide nothing: whatever stands in the file, the
 //! session opens as its journal says, and an action whose note does not fit is an action without a note.
+//!
+//! What must never happen (K2 P9):
+//! - an action that gets no note is waited for, or passes for one whose time is known
+//!   ([`an_action_that_gets_no_note_is_waited_for_no_longer`]);
+//! - a stop of a strict opening is heard later than one entry, or it or a history that does not replay whole leaves a layer
+//!   or a byte behind ([`a_strict_opening_is_whole_or_leaves_nothing`]).
 
 mod common;
 
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use c600_command::{CommandLayer, Secret, Shell, Status, Store, Table};
+use c600_command::{code, CommandLayer, Error, Fate, Secret, Shell, Status, Store, Table};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -442,4 +448,82 @@ fn ten_thousand_notes_on_a_disk() {
     println!("reading 10,000 lines: {:?}", read.elapsed());
     drop(store);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn an_action_that_gets_no_note_is_waited_for_no_longer() {
+    let settled = |s: &Session| s.layer.store().history_reader().basis().map(|_| ());
+    let mut session = Session::new(1);
+    assert_eq!(settled(&session), Ok(()));
+    // No note can hold a time before 1970, so the layer makes none.
+    session.layer.set_wall_clock(|| UNIX_EPOCH - Duration::from_secs(1));
+    session.act(8);
+    assert_eq!(settled(&session), Ok(()), "a backup waits for a note that never comes");
+    assert_eq!(session.noted(), (vec![1], 1), "no time is made up for it");
+    // The disk refuses the next one.
+    session.layer.set_wall_clock(noon);
+    session.disk.fail_write(session.disk.writes() + 2, Fault::Error);
+    session.act(9);
+    assert_eq!((settled(&session), session.noted()), (Ok(()), (vec![1], 2)));
+    session.act(10);
+    assert_eq!((settled(&session), session.noted()), (Ok(()), (vec![1, 4], 2)));
+    let history = session.layer.store().history_reader().history().unwrap();
+    assert_eq!(session.reopen().noted(), (vec![1, 4], 0));
+
+    // A note that is still to come is waited for, and only its own action's word ends that.
+    let mut store = JournalStore::create(Box::new(MemDisk::new())).unwrap();
+    assert_eq!(store.begin(&history.genesis), Fate::Durable);
+    let reader = store.history_reader();
+    let waits = || reader.basis().map(|_| ()).unwrap_err().code;
+    for action in &history.transactions[..2] {
+        assert_eq!(store.transact(action), Fate::Durable);
+        assert_eq!(waits(), code::LANE_FULL);
+        store.no_note(action.order + 1);
+        store.no_note(action.order - 1);
+        assert_eq!(waits(), code::LANE_FULL);
+        store.no_note(action.order);
+        assert!(reader.basis().is_ok());
+    }
+}
+
+#[test]
+fn a_strict_opening_is_whole_or_leaves_nothing() {
+    let session = Session::new(4);
+    let disk = session.disk.clone();
+    drop(session);
+    let journal = |disk: &MemDisk| disk.clone().read("journal").unwrap().unwrap();
+    type Opened = Result<CommandLayer<JournalStore>, Error>;
+    let open = |disk: &MemDisk, goes_on: &mut dyn FnMut(usize, usize) -> bool| -> Opened {
+        let store = JournalStore::open(Box::new(disk.clone())).unwrap();
+        CommandLayer::open_strict(common::kernel(), Table::h08(), Secret::fixed([7; 32]), store, None, goes_on)
+    };
+    let before = journal(&disk);
+    for stop in 0..=4 {
+        let mut asked = Vec::new();
+        let opened = open(&disk, &mut |done, of| {
+            asked.push((done, of));
+            done < stop
+        });
+        assert_eq!(opened.err().map(|e| e.code), Some(code::BY_USER), "stopped at {stop}");
+        assert_eq!(asked, (0..=stop).map(|done| (done, 4)).collect::<Vec<_>>(), "it is heard before the next entry");
+        assert_eq!(journal(&disk), before, "stopped at {stop}");
+    }
+    let layer = open(&disk, &mut |_, _| true).unwrap();
+    assert_eq!((layer.position().order, layer.recovery()), (4, None));
+    drop(layer);
+
+    // A history with a hole opens as a recovery that shows what stands before it. A strict opening gives no layer.
+    let mut payloads = journal::scan(&before).payloads;
+    let hole = payloads.iter().position(|payload| {
+        let order = json::parse(payload).unwrap().get("transaction").and_then(|t| t.get("order").cloned());
+        order == Some(Value::Int(2))
+    });
+    payloads.remove(hole.unwrap());
+    disk.overwrite("journal", &payloads.iter().flat_map(|payload| journal::frame(payload)).collect::<Vec<_>>());
+    let before = journal(&disk);
+    assert!(open(&disk, &mut |_, _| true).is_err());
+    assert_eq!(journal(&disk), before);
+    let store = JournalStore::open(Box::new(disk.clone())).unwrap();
+    let layer = CommandLayer::open(common::kernel(), Table::h08(), Secret::fixed([7; 32]), store).unwrap();
+    assert!(layer.recovery().is_some());
 }

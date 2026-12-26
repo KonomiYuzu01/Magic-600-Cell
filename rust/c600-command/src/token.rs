@@ -44,6 +44,12 @@ fn fresh() -> [u8; 32] {
     sha256(&seed)
 }
 
+/// 32 random bits: the seed of a scramble whose seed the solver does not say.
+pub(crate) fn random_bits() -> u32 {
+    let bytes = fresh();
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
 /// A fresh engine epoch for an open or a restart: 63 random bits, at least 2 and none of `taken`, whatever secret the
 /// launch holds (L10). Epoch 1 is a new session's first.
 pub fn fresh_epoch(taken: &BTreeSet<u64>) -> u64 {

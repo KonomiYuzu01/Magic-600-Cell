@@ -122,6 +122,10 @@ impl Capture {
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
+    /// Names the journal's settled bytes and the notes and handed-out words beside them ([`c600_command::TextsMoment`]).
+    pub fn journal(&self) -> String {
+        self.basis.name()
+    }
     pub fn is_current(&self) -> bool {
         self.history.prefix().is_ok_and(|p| self.basis.matches(&self.history, &p))
             && (self.current_workspace)() == self.workspace

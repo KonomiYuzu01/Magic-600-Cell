@@ -534,6 +534,9 @@ impl<S: Store> CommandLayer<S> {
         let Some((_, applied)) = self.head_entry().filter(|&(entry, n)| entry == order && n > 0) else {
             return unavailable(code::UNDO_SUPERSEDED);
         };
+        if let Err(error) = self.may_undo_part(order) {
+            return unavailable(error.code);
+        }
         let keep = keep.unwrap_or(applied as u64 - 1);
         if keep >= applied as u64 {
             return unavailable(code::UNDO_SUPERSEDED);

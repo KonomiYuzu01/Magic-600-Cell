@@ -1,0 +1,596 @@
+//! K2 J3: the host's half of the private record of a solver run. The journal says what a solve became, and this what no
+//! journal holds: which work began, how it ended, and which solves were opened. The rows and their meaning are in
+//! `rust/c600-k2-judge/README.md`, "The stream".
+//!
+//! A driver that keeps such a record starts the program with `M600_EVIDENCE="<launch> <handle>"`: the number of the
+//! launch and the writing end of a pipe that this process inherited. Without the variable there is no [`Record`], and
+//! with it no queue, no thread and no look at the clock; every call here returns at once.
+//!
+//! - **By construction.** [`Solve::begin`] is the one place where work begins. Its [`Work`] ends once: by its receipt,
+//!   by its drop, or with its solve. A [`Solve`] closes when it is dropped. The record itself knows what goes on, so
+//!   that nothing ends twice and its last row leaves nothing open.
+//! - **No text.** A [`Row`] holds whole numbers, digests and the words of the format, and no other type.
+//! - **Nobody waits.** A row goes into a queue of [`WAITING`] places without a wait, and a thread writes it to the
+//!   pipe. Once a row found no place, or nobody reads, the record is lost: its last row says so, if it still can. Only
+//!   the end of the last host waits, for at most the sum of [`PATIENCE`].
+//! - **Whole or lost.** What has no row loses the record ([`lose`]): a call that panicked, and a research session.
+//!
+//! Headless tests show the rows and their order, and nothing of a window.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use c600_command::journal::event_order;
+use c600_command::{CancelReason, CommandLayer, CompletionKind, Error as LayerError, Receipt, Shell, Status};
+use c600_digest::{hex, sha256};
+use c600_kernel::json::{self, Value};
+use c600_session::command_store::JournalStore;
+
+const VARIABLE: &str = "M600_EVIDENCE";
+/// The rows that wait for the writer at most.
+const WAITING: usize = 1 << 14;
+/// How long the writer rests when no row waits. It never sleeps on a lock that a host's thread takes.
+const REST: Duration = Duration::from_millis(4);
+/// The bytes that the writer gathers before it writes.
+const PART: usize = 1 << 15;
+/// What the end of the last host gives the reader, and then the writer that is told to stop.
+const PATIENCE: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(300)];
+
+type Digest = [u8; 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Dispatch,
+    Job,
+}
+
+const KINDS: [&str; 2] = ["dispatch", "job"];
+
+/// How work ended, in the words of the format ([`FATES`]). A command whose job goes on is `Running`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fate {
+    Running,
+    Committed,
+    Completed,
+    Refused,
+    Failed,
+    Cancelled,
+    Superseded,
+    Unknown,
+}
+
+const FATES: [&str; 8] =
+    ["running", "committed", "completed", "refused", "failed", "cancelled", "superseded", "unknown_outcome"];
+
+impl Fate {
+    /// The fate that `receipt` tells of work that `landed` something in the journal or not.
+    fn of(receipt: &Receipt, landed: bool) -> Fate {
+        match &receipt.status {
+            _ if goes_on(receipt) => Fate::Running,
+            Status::Committed(_) if landed => Fate::Committed,
+            Status::Committed(_) | Status::Accepted | Status::Completed(_) => Fate::Completed,
+            Status::Refused(_) if !landed => Fate::Refused,
+            Status::Refused(_) | Status::Failed(_) => Fate::Failed,
+            Status::Cancelled(CancelReason::Superseded(_)) => Fate::Superseded,
+            Status::Cancelled(_) => Fate::Cancelled,
+            Status::UnknownOutcome | Status::Running(_) => Fate::Unknown,
+        }
+    }
+}
+
+/// What a row says beside its place in the launch.
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    Opening { opening: u64, genesis: Digest, epoch: u64 },
+    Closing { opening: u64 },
+    Begin { work: Kind, id: u64, opening: u64, command: Option<Digest> },
+    Action { work: Kind, id: u64, order: u64, state: Digest },
+    End { work: Kind, id: u64, fate: Fate },
+    Stop { lost: u64, works: [u64; 2] },
+}
+
+struct Line {
+    seq: u64,
+    at: u64,
+    row: Row,
+}
+
+fn int(number: u64) -> Value {
+    Value::Int(number as i64)
+}
+
+fn text(word: &str) -> Value {
+    Value::String(word.to_owned())
+}
+
+impl Line {
+    fn body(&self, launch: u64) -> String {
+        let digest = |digest: &Digest| Value::String(hex(digest));
+        let named = |work: Kind| text(KINDS[work as usize]);
+        let (kind, own) = match &self.row {
+            Row::Opening { opening, genesis, epoch } => {
+                ("opening", vec![("opening", int(*opening)), ("genesis", digest(genesis)), ("epoch", int(*epoch))])
+            }
+            Row::Closing { opening } => ("closing", vec![("opening", int(*opening))]),
+            Row::Begin { work, id, opening, command } => {
+                let command = command.as_ref().map_or(Value::Null, digest);
+                let own = [("work", named(*work)), ("id", int(*id)), ("opening", int(*opening)), ("command", command)];
+                ("begin", own.into())
+            }
+            Row::Action { work, id, order, state } => {
+                let own = [("work", named(*work)), ("id", int(*id)), ("order", int(*order)), ("state", digest(state))];
+                ("action", own.into())
+            }
+            Row::End { work, id, fate } => {
+                ("end", vec![("work", named(*work)), ("id", int(*id)), ("fate", text(FATES[*fate as usize]))])
+            }
+            Row::Stop { lost, .. } => ("stop", vec![("lost", int(*lost))]),
+        };
+        let place = [("at", int(self.at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(launch))];
+        let fields = own.into_iter().chain(place).chain([("seq", int(self.seq))]);
+        Value::Object(fields.map(|(name, value)| (name.to_owned(), value)).collect()).canonical()
+    }
+}
+
+/// The record of this launch, which all its hosts share.
+pub(crate) struct Record {
+    hosts: AtomicUsize,
+    state: Mutex<State>,
+}
+
+struct State {
+    /// `None` after the last row.
+    out: Option<(SyncSender<Line>, JoinHandle<()>)>,
+    seq: u64,
+    at: u64,
+    lost: u64,
+    openings: u64,
+    /// The works that began, by kind, whether or not their rows arrived.
+    begun: [u64; 2],
+    /// The work that goes on, and the opening it belongs to.
+    works: BTreeMap<(Kind, u64), u64>,
+    open: Vec<u64>,
+}
+
+impl State {
+    /// The one way of a row to the writer. After the first that is lost none is handed over.
+    fn tell(&mut self, row: Row) {
+        let Some((rows, _)) = &self.out else { return };
+        self.seq += 1;
+        self.at = self.at.max(os::now());
+        if self.lost > 0 || rows.try_send(Line { seq: self.seq, at: self.at, row }).is_err() {
+            self.lost += 1;
+        }
+    }
+
+    fn end(&mut self, work: (Kind, u64), fate: Fate) {
+        if self.works.remove(&work).is_some() {
+            self.tell(Row::End { work: work.0, id: work.1, fate });
+        }
+    }
+
+    /// Closes the opening, with what still goes on in it. The opening 0 has no row of its own.
+    fn close(&mut self, opening: u64) {
+        let left: Vec<_> = self.works.iter().filter(|(_, of)| **of == opening).map(|(work, _)| *work).collect();
+        left.into_iter().for_each(|work| self.end(work, Fate::Unknown));
+        if let Some(at) = self.open.iter().position(|open| *open == opening) {
+            self.open.remove(at);
+            self.tell(Row::Closing { opening });
+        }
+    }
+}
+
+static RECORD: OnceLock<Option<Record>> = OnceLock::new();
+
+/// Reads the variable and takes it away from every child.
+fn start() -> Option<Record> {
+    let given = std::env::var_os(VARIABLE)?;
+    std::env::remove_var(VARIABLE);
+    let (launch, handle) = given.to_str()?.split_once(' ')?;
+    let launch = launch.parse().ok()?;
+    Record::over(c600_platform::inherited_pipe(handle.parse().ok()?).ok()?, launch)
+}
+
+fn record() -> Option<&'static Record> {
+    RECORD.get()?.as_ref()
+}
+
+/// The record can not be whole any more: something happened that no row tells.
+pub(crate) fn lose() {
+    record().inspect(|record| record.lose());
+}
+
+impl Record {
+    fn over(pipe: File, launch: u64) -> Option<Record> {
+        let (rows, waiting) = sync_channel(WAITING);
+        let writer = std::thread::Builder::new().name("c600-shell-evidence".to_owned());
+        let writer = writer.spawn(move || drop(write(&waiting, pipe, launch))).ok()?;
+        let (out, works, open) = (Some((rows, writer)), BTreeMap::new(), Vec::new());
+        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open };
+        Some(Record { hosts: AtomicUsize::new(0), state: Mutex::new(state) })
+    }
+
+    /// The producers' own lock: held for a few assignments, and never taken by the writer.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lose(&self) {
+        let mut state = self.state();
+        state.seq += 1;
+        state.lost += 1;
+    }
+
+    /// The last row, and the end of the writer. A reader that does not read is given up.
+    fn stop(&self) {
+        let mut state = self.state();
+        for opening in state.open.clone().into_iter().chain([0]) {
+            state.close(opening);
+        }
+        let Some((rows, writer)) = state.out.take() else { return };
+        let row = Row::Stop { lost: state.lost, works: state.begun };
+        let mut last = Line { seq: state.seq + 1, at: state.at.max(os::now()), row };
+        drop(state);
+        let asked = Instant::now();
+        while let Err(TrySendError::Full(line)) = rows.try_send(last) {
+            if asked.elapsed() > PATIENCE[0] {
+                break;
+            }
+            last = line;
+            std::thread::sleep(REST);
+        }
+        drop(rows);
+        while !writer.is_finished() && asked.elapsed() < PATIENCE[0] + PATIENCE[1] {
+            if asked.elapsed() > PATIENCE[0] {
+                os::cancel(&writer);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if writer.is_finished() {
+            let _ = writer.join();
+        }
+    }
+}
+
+/// The writer's thread: one body a line, and after the last row what the host counted. An error ends it, and with it
+/// every later row is lost.
+fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
+    let mut part = String::new();
+    loop {
+        let line = match rows.try_recv() {
+            Ok(line) => Some(line),
+            Err(TryRecvError::Empty) if part.is_empty() => {
+                std::thread::sleep(REST);
+                continue;
+            }
+            Err(TryRecvError::Disconnected) if part.is_empty() => return Ok(()),
+            Err(_) => None,
+        };
+        if let Some(line) = &line {
+            let body = line.body(launch);
+            part += &body;
+            part.push('\n');
+            if let Row::Stop { works, .. } = line.row {
+                let works = json::object([0, 1].map(|kind| (KINDS[kind], int(works[kind]))));
+                let ends = [("last", text(&hex(&sha256(body.as_bytes())))), ("rows", int(line.seq)), ("works", works)];
+                part += &(json::object(ends).canonical() + "\n");
+            }
+        }
+        if line.is_none() || part.len() >= PART {
+            pipe.write_all(part.as_bytes())?;
+            part.clear();
+        }
+    }
+}
+
+/// One host of the launch, the first of which starts the record. Its drop comes after everything else of it: the last
+/// one's ends the record.
+pub(crate) struct Host(Option<&'static Record>);
+
+impl Host {
+    pub(crate) fn new() -> Host {
+        let record = RECORD.get_or_init(start).as_ref();
+        if let Some(record) = record {
+            record.hosts.fetch_add(1, Ordering::SeqCst);
+        }
+        Host(record)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(record) = self.0.filter(|record| record.hosts.fetch_sub(1, Ordering::SeqCst) == 1) {
+            record.stop();
+        }
+    }
+}
+
+/// A piece of work that began, and that ends once.
+#[derive(Default)]
+#[must_use]
+pub(crate) struct Work(Option<(&'static Record, (Kind, u64))>);
+
+impl Work {
+    pub(crate) fn is_told(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn end(mut self, fate: Fate) {
+        self.ended(fate);
+    }
+
+    fn ended(&mut self, fate: Fate) {
+        if let Some((record, work)) = self.0.take() {
+            record.state().end(work, fate);
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        self.ended(Fate::Unknown);
+    }
+}
+
+type Layer = CommandLayer<JournalStore>;
+
+/// Whether the command of `receipt` has not ended: it runs, or its job still waits. An `accepted` without a job is the
+/// layer's last word on a view row.
+pub(crate) fn goes_on(receipt: &Receipt) -> bool {
+    match receipt.status {
+        Status::Running(_) => true,
+        Status::Accepted => receipt.job.is_some(),
+        _ => false,
+    }
+}
+
+/// The durable actions after `told` that `receipt`, or the `steps` of its rollback, tell of, when the solve stands at
+/// the order `after`; `None` when they do not follow on `told`. A receipt that is given again tells nothing new.
+fn landed(steps: &[Receipt], receipt: &Receipt, after: u64, told: &mut u64) -> Option<Vec<(u64, Digest)>> {
+    let mut actions = Vec::new();
+    for step in if steps.is_empty() { std::slice::from_ref(receipt) } else { steps } {
+        let (order, state) = match &step.status {
+            Status::Committed(commit) => (event_order(&commit.event)?, &commit.post),
+            // The receipt of a durable record does not name its action, which is the one that came.
+            Status::Completed(done) if done.kind == CompletionKind::Workspace => (after, &done.revision.digest),
+            _ => continue,
+        };
+        if order > *told {
+            *told = Some(order).filter(|order| *order == *told + 1)?;
+            actions.push((order, digest(state)?));
+        }
+    }
+    Some(actions)
+}
+
+fn digest(text: &str) -> Option<Digest> {
+    let mut digest = [0; 32];
+    (text.len() == 64 && text.is_ascii()).then_some(())?;
+    for (byte, at) in digest.iter_mut().zip((0..64).step_by(2)) {
+        *byte = u8::from_str_radix(&text[at..at + 2], 16).ok()?;
+    }
+    Some(digest)
+}
+
+/// The digest of the first frame of the journal in `folder`, which stands behind the frame's payload.
+fn genesis(folder: &Path) -> io::Result<Digest> {
+    let (mut journal, mut length, mut digest) = (File::open(folder.join("journal"))?, [0; 4], [0; 32]);
+    journal.read_exact(&mut length)?;
+    journal.seek(SeekFrom::Start(8 + u64::from(u32::from_le_bytes(length))))?;
+    journal.read_exact(&mut digest)?;
+    Ok(digest)
+}
+
+/// A solve as the record sees it. Work of no solve belongs to the default one, whose opening is 0.
+pub(crate) struct Solve {
+    record: Option<&'static Record>,
+    genesis: Option<Digest>,
+    opening: u64,
+    /// The order of its last action that has a row.
+    told: u64,
+}
+
+impl Default for Solve {
+    fn default() -> Solve {
+        Solve { record: record(), genesis: None, opening: 0, told: 0 }
+    }
+}
+
+impl Solve {
+    /// The solve in `folder` at the order `told`. The host may still give it back: what is sent to it before it is open
+    /// belongs to no opening.
+    pub(crate) fn of(folder: &Path, told: u64) -> Solve {
+        let record = record();
+        Solve { record, genesis: record.and_then(|_| genesis(folder).ok()), opening: 0, told }
+    }
+
+    /// The host has the solve, and its journal has the frame of the opening with this epoch.
+    pub(crate) fn open(&mut self, epoch: u64) {
+        let Some(record) = self.record.filter(|_| self.opening == 0) else { return };
+        let Some(genesis) = self.genesis else { return record.lose() };
+        let mut state = record.state();
+        state.openings += 1;
+        self.opening = state.openings;
+        state.open.push(self.opening);
+        state.tell(Row::Opening { opening: self.opening, genesis, epoch });
+    }
+
+    /// Begins the command that is sent with this ID, or that was refused before it got one.
+    pub(crate) fn dispatch(&self, command: Option<&str>) -> Work {
+        self.begin(Kind::Dispatch, command)
+    }
+
+    /// Begins a job that no command of a solve started, with its ID if it has one.
+    pub(crate) fn job(command: Option<&str>) -> Work {
+        Solve::default().begin(Kind::Job, command)
+    }
+
+    fn begin(&self, work: Kind, command: Option<&str>) -> Work {
+        let Some(record) = self.record else { return Work::default() };
+        let command = command.map(|command| sha256(command.as_bytes()));
+        let mut state = record.state();
+        if state.out.is_none() {
+            return Work::default();
+        }
+        state.begun[work as usize] += 1;
+        let id = state.begun[work as usize];
+        state.works.insert((work, id), self.opening);
+        state.tell(Row::Begin { work, id, opening: self.opening, command });
+        Work(Some((record, (work, id))))
+    }
+
+    /// Ends `work` as its receipt says, after its actions; without a receipt it was refused. The solve stands at the
+    /// order `after`. The answer is the job of a command that goes on.
+    pub(crate) fn answer(&mut self, layer: &Layer, work: Work, receipt: Option<&Receipt>, after: u64) -> Work {
+        if self.record.is_none() {
+            return Work::default();
+        }
+        let steps = receipt.map(|receipt| layer.rollback_steps(&receipt.command)).unwrap_or_default();
+        self.ends(&steps, work, receipt, after)
+    }
+
+    fn lose(&self) {
+        if let Some(record) = self.record {
+            record.lose();
+        }
+    }
+
+    fn ends(&mut self, steps: &[Receipt], work: Work, receipt: Option<&Receipt>, after: u64) -> Work {
+        let Some(receipt) = receipt else {
+            work.end(Fate::Refused);
+            return Work::default();
+        };
+        let Some(actions) = landed(steps, receipt, after, &mut self.told) else {
+            self.lose();
+            return Work::default();
+        };
+        let fate = Fate::of(receipt, !actions.is_empty());
+        for (order, state) in actions {
+            match work.0 {
+                Some((record, (work, id))) if self.opening != 0 => {
+                    record.state().tell(Row::Action { work, id, order, state });
+                }
+                _ => self.lose(),
+            }
+        }
+        work.end(fate);
+        if goes_on(receipt) {
+            self.begin(Kind::Job, Some(&receipt.command))
+        } else {
+            Work::default()
+        }
+    }
+
+    /// Everything that ended is told, and the solve stands at the order `after`. An action that no work owned up to
+    /// has no row.
+    pub(crate) fn stands(&mut self, after: u64) {
+        if let Some(record) = self.record.filter(|_| self.told != after) {
+            self.told = after;
+            record.lose();
+        }
+    }
+}
+
+impl Drop for Solve {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.filter(|_| self.opening != 0) {
+            record.state().close(self.opening);
+        }
+    }
+}
+
+/// What is sent to a solve while it is made beside its place, each with its answer and the order after it. Its rows
+/// wait until the solve stands: before, nobody can say whether a journal will hold them. If it is taken back, they are
+/// told as cancelled work of no solve.
+#[derive(Default)]
+pub(crate) struct Held(RefCell<Vec<(Option<Receipt>, u64)>>);
+
+impl Held {
+    /// [`Shell::invoke`].
+    pub(crate) fn invoke(
+        &self,
+        shell: &mut Shell,
+        layer: &mut Layer,
+        row: &str,
+        args: Value,
+    ) -> Result<Receipt, LayerError> {
+        let answer = shell.invoke(layer, row, args);
+        if record().is_some() {
+            self.0.borrow_mut().push((answer.as_ref().ok().cloned(), layer.position().order));
+        }
+        answer
+    }
+
+    /// The solve stands in `folder` with everything that was sent to it in its first epoch, which is over. It would not
+    /// stand if a job there had not completed.
+    pub(crate) fn stand(self, folder: &Path) {
+        let mut solve = Solve::of(folder, 0);
+        solve.open(1);
+        for (receipt, after) in self.0.take() {
+            let work = solve.dispatch(receipt.as_ref().map(|receipt| &*receipt.command));
+            solve.ends(&[], work, receipt.as_ref(), after).end(Fate::Completed);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for (receipt, _) in self.0.take() {
+            let refused = receipt.as_ref().is_none_or(|receipt| matches!(receipt.status, Status::Refused(_)));
+            let work = Solve::default().dispatch(receipt.as_ref().map(|receipt| &*receipt.command));
+            work.end(if refused { Fate::Refused } else { Fate::Cancelled });
+        }
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::thread::JoinHandle;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(ticks: *mut i64) -> i32;
+        fn CancelSynchronousIo(thread: *mut c_void) -> i32;
+    }
+
+    /// The clock that the driver reads as `perf_counter_ns`, whose zero every process shares.
+    pub(super) fn now() -> u64 {
+        let (mut ticks, mut second) = (0, 1);
+        // SAFETY: both write one integer and cannot fail on the systems that this program runs on.
+        unsafe {
+            QueryPerformanceCounter(&mut ticks);
+            QueryPerformanceFrequency(&mut second);
+        }
+        (i128::from(ticks) * 1_000_000_000 / i128::from(second)) as u64
+    }
+
+    /// Ends the write that `writer` waits in, so that no thread of this library outlives it.
+    pub(super) fn cancel(writer: &JoinHandle<()>) {
+        // SAFETY: the handle is the live thread's own; without a write that waits the call does nothing.
+        unsafe { CancelSynchronousIo(writer.as_raw_handle()) };
+    }
+}
+
+/// No program is started with a record here ([`c600_platform::inherited_pipe`]); the tests of the queue run.
+#[cfg(not(windows))]
+mod os {
+    pub(super) fn now() -> u64 {
+        std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos() as u64)
+    }
+
+    pub(super) fn cancel(_: &std::thread::JoinHandle<()>) {}
+}
+
+#[cfg(test)]
+mod tests;

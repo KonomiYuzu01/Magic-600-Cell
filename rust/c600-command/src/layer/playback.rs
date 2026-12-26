@@ -398,7 +398,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Reads an invocation of the shell's channel into a step before it is dispatched (EV4.10, EV4.11, PS1.30); `None`
     /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
-    /// selection is no step of the work either: it changes no record, and the step that adds the macro names it.
+    /// selection is no step of the work either: it changes no record, and the step that adds the macro names it. Nor is a
+    /// scramble ([`CommandLayer::scrambles`]).
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -407,7 +408,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> Option<RecordedStep> {
         self.rec.capture.as_ref()?;
         let unrecorded = recording_row(&invocation.row) || invocation.row == super::library::MACRO_SELECT_ROW;
-        if !matches!(caller, Caller::Shell) || unrecorded {
+        if !matches!(caller, Caller::Shell) || unrecorded || self.scrambles(invocation) {
             return None;
         }
         let row = self.table.row(&invocation.row)?;
@@ -781,7 +782,8 @@ impl<S: Store> CommandLayer<S> {
     /// transient `completed(app)`. A job that waits never runs; one the host runs publishes nothing when it is reported
     /// ([`CommandLayer::finish_program_job`]). A playback's state stops with `KN7:cancelled.by_user`, keeping a pending
     /// child for the next play's reconciliation. A job that is not live is refused with `KN5:input.row_not_built`, and
-    /// so is every job of a layer with neither a recorder nor a live job. A playback's stop whose write rolls back stops
+    /// so is every job of a layer with neither a recorder nor a live job, and a document job that already writes, which
+    /// ends as it would have ([`CommandLayer::stop_document_job`]). A playback's stop whose write rolls back stops
     /// nothing: the job stays live and the answer is `failed` with the write's error. One whose fate is unknown ends the
     /// job, whose receipt is `cancelled(by_user)`, and answers `unknown_outcome`: a state the recorder still holds
     /// `running` stops with `KN5:resource_limit.engine_lost` at the next play or open.
@@ -800,6 +802,9 @@ impl<S: Store> CommandLayer<S> {
             // The stopped job may be the pending child of a playback (EV4.20).
             self.reconcile_children();
             return Ok((None, answer));
+        }
+        if self.jobs.iter().any(|live| live.id == job) {
+            return refused(code::ROW_NOT_BUILT, format!("too late to stop job {job}, which is about to end"));
         }
         self.recorder_needed(row)?;
         let Some(play) = self.rec.plays.remove(&job) else {

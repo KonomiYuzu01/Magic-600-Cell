@@ -21,6 +21,7 @@ use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
+use crate::evidence::Held;
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
@@ -182,6 +183,8 @@ struct Made {
     digest: String,
     /// What the open solve must still be told of it.
     start: Option<Value>,
+    /// What was sent to it so far, for the record of the run.
+    held: Held,
 }
 
 struct RouteOutcome {
@@ -676,7 +679,7 @@ fn practice(
 ) -> Result<(), Failure> {
     if fixture.puzzle == Puzzle::JumbleOn {
         let revision = layer.revision().to_json();
-        press(shell, layer, "jumble.on", json::object([("revision", revision)]))?;
+        press(&ground.held, shell, layer, "jumble.on", json::object([("revision", revision)]))?;
     }
     for (done, committed) in fixture.committed.iter().enumerate() {
         if !ground.goes_on(done, fixture.committed.len()) {
@@ -690,13 +693,13 @@ fn practice(
         }
         let row = if let Some(letters) = args.get("letters").cloned() {
             // The word commits only as the preview it names (K2 P4, rule 2).
-            let preview = rebuild_word(shell, layer, letters)?;
+            let preview = rebuild_word(&ground.held, shell, layer, letters)?;
             args.insert("preview".into(), Value::Int(preview as i64));
             "jumble.word.commit"
         } else {
             fixture.puzzle.twist_row()
         };
-        press(shell, layer, row, Value::Object(args))?;
+        press(&ground.held, shell, layer, row, Value::Object(args))?;
     }
     if head_digest(layer) != fixture.digest || !layer.protected().orbits().is_empty() {
         return Err(fail("the practice head or protection differs from its fixture"));
@@ -711,9 +714,14 @@ fn practice(
 /// decides here: `session.practice` replays the letters of a fixture file, in the file's order, into a new practice
 /// session that no window shows yet, and the session opens only if it reaches the digest that the file names. The
 /// words of a solve never come this way.
-fn rebuild_word(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>, letters: Value) -> Result<u64, Failure> {
+fn rebuild_word(
+    held: &Held,
+    shell: &mut Shell,
+    layer: &mut CommandLayer<JournalStore>,
+    letters: Value,
+) -> Result<u64, Failure> {
     let draft = json::object([("draft", json::object([("letters", letters)]))]);
-    let receipt = shell.invoke(layer, "operation.preview", draft).map_err(store_error)?;
+    let receipt = held.invoke(shell, layer, "operation.preview", draft).map_err(store_error)?;
     layer.run_jobs();
     let ended = layer.outcome(&receipt.command, &receipt.request).unwrap_or(receipt);
     let job = checked(ended)?.job;
@@ -727,12 +735,13 @@ fn rebuild_word(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>, lette
 }
 
 fn press(
+    held: &Held,
     shell: &mut Shell,
     layer: &mut CommandLayer<JournalStore>,
     row: &str,
     args: Value,
 ) -> Result<Receipt, Failure> {
-    checked(shell.invoke(layer, row, args).map_err(store_error)?)
+    checked(held.invoke(shell, layer, row, args).map_err(store_error)?)
 }
 
 /// A new solve or practice copy that was asked for, and where it goes.
@@ -805,16 +814,20 @@ fn stage(
         Ok((ready, filled.digest))
     });
     match opened {
-        Ok((ready, digest)) => Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None }) }),
+        Ok((ready, digest)) => {
+            let held = std::mem::take(&mut ground.held);
+            Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, held }) })
+        }
         Err((code, why)) => Err((code, fresh.fail(why))),
     }
 }
 
 /// Publishes the new solve, opens it in its place under its lock and switches to it.
 fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Box<Ready>, made: Made) -> Result<RouteOutcome, Failure> {
-    let Made { fresh, digest, .. } = made;
+    let Made { fresh, digest, held, .. } = made;
     let (unfinished, source) = (fresh.beside().to_vec(), shell.lifecycle.active.clone());
     let built = fresh.publish(|| Ok(())).map_err(fail)?;
+    held.stand(&plan.folder);
     // The new solve exists from here on. Until it is open the earlier one stays the active one.
     if plan.row == "session.new" {
         if let Some(from) = &source {
@@ -944,7 +957,7 @@ fn fill(
     }
     // One shell for all of it: two on one secret would mint the same tokens.
     let mut trusted = Shell::new(launch, "start");
-    let receipt = press(&mut trusted, &mut layer, row, start)?;
+    let receipt = press(&ground.held, &mut trusted, &mut layer, row, start)?;
     layer.pin_menu(exact, first_menu).map_err(store_error)?;
     if let Some(fixture) = &fixture {
         practice(ground, &mut trusted, &mut layer, fixture)?;
@@ -952,7 +965,7 @@ fn fill(
         ground.part(2 * steps, 3 * steps + 1);
     } else if puzzle == Puzzle::JumbleOn {
         let revision = layer.revision().to_json();
-        press(&mut trusted, &mut layer, "jumble.on", json::object([("revision", revision)]))?;
+        press(&ground.held, &mut trusted, &mut layer, "jumble.on", json::object([("revision", revision)]))?;
     }
     let mut initial = args.get("inventory").cloned().unwrap_or_else(empty_inventory);
     if let Value::Object(fields) = &mut initial {

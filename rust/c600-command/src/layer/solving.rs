@@ -7,9 +7,11 @@
 //! duplicating their letters or detaching them from admission. The phase is a list of instructions, not a
 //! generic word. Like the grip map it has a reserved writer, and every referenced word still goes through
 //! the ordinary record reader at preview. Even absent phases enter the read set. A saved macro is a part of
-//! the same kind (P4-04, [`super::library`]): its pin, and its letters read again at each preview.
+//! the same kind (P4-04, [`super::library`]): its pin, and its letters read again at each preview. A scramble is the
+//! only part of the whole draft ([`super::scramble`]): its letters, and what it says of itself.
 
 use super::library::MACRO_ADD_ROW;
+use super::scramble::{Scramble, SCRAMBLE_ROW};
 use super::*;
 use crate::Shell;
 
@@ -24,8 +26,11 @@ pub const DRAFT: &str = "solving/draft";
 const PHASES: [(&str, &str); 3] =
     [("Prepare", "solving/draft/prepare"), ("Core", "solving/draft/core"), ("Cleanup", "solving/draft/cleanup")];
 
+/// The member of a phase's part that says that its letters are a scramble.
+pub(super) const SCRAMBLED: &str = "scramble";
+
 pub(super) fn row(id: &str) -> bool {
-    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | MACRO_ADD_ROW)
+    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | MACRO_ADD_ROW | SCRAMBLE_ROW)
 }
 
 pub(super) fn reserved(name: &str) -> bool {
@@ -121,8 +126,16 @@ fn parts(record: &RecordValue) -> Option<&[Value]> {
     record.payload.get("parts")?.as_array()
 }
 
-/// The letters that the solver entered as the part `item`, which names no record.
+/// The parts of each phase of `layer`'s draft, with the phase's name.
+pub(super) fn phases<S: Store>(layer: &CommandLayer<S>) -> [(&'static str, &[Value]); 3] {
+    PHASES.map(|(phase, name)| (phase, layer.record(name).and_then(parts).unwrap_or_default()))
+}
+
+/// The letters that the solver entered as the part `item`, which names no record and is no scramble.
 fn entered(item: &Value) -> Option<Vec<i64>> {
+    if item.get(SCRAMBLED).is_some() {
+        return None;
+    }
     item.get("letters")?.as_array()?.iter().map(Value::as_i64).collect()
 }
 
@@ -177,6 +190,9 @@ impl<S: Store> CommandLayer<S> {
     }
 
     pub(super) fn solving_gate(&self, id: &str) -> Result<(), Error> {
+        if id == SCRAMBLE_ROW {
+            return self.scramble_mode();
+        }
         self.retained_mode()?;
         if id == APPEND_ROW && self.twists.is_none() {
             return Err(Error::new(code::ROW_NOT_BUILT, "appending a twist needs the host's pinned twist menu"));
@@ -257,9 +273,12 @@ impl<S: Store> CommandLayer<S> {
             let mut items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
             items.push(self.added_part(operand)?);
             items
+        } else if id == SCRAMBLE_ROW {
+            vec![self.scramble_part(args)?]
         } else {
             self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?
         };
+        self.keeps_apart(id, &items)?;
         self.phases(Some(&mut Vec::new()), Some((name, &items)))?;
         Ok((name, phase_value(id, name, items)))
     }
@@ -316,7 +335,8 @@ impl<S: Store> CommandLayer<S> {
                 let moves = item
                     .get("letters")
                     .and_then(Value::as_array)
-                    .filter(|a| !a.is_empty() && item.as_object().is_some_and(|o| o.len() == 1))
+                    .filter(|a| !a.is_empty())
+                    .filter(|_| item.as_object().is_some_and(|o| o.len() == 1) || Scramble::of_part(item).is_some())
                     .ok_or_else(|| invalid("a phase part needs letters or a pinned record"))?;
                 for m in moves {
                     letters.push(m.as_i64().ok_or_else(|| invalid("invalid phase letter"))?);
@@ -334,6 +354,9 @@ impl<S: Store> CommandLayer<S> {
     /// replay does not know those words.
     pub(super) fn phase_word(&self, value: &RecordValue, admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
         let items = parts(value).ok_or_else(|| invalid("invalid phase"))?;
+        if items.iter().any(|item| item.get(SCRAMBLED).is_some()) {
+            return Err(invalid("a scramble is not saved as a macro"));
+        }
         let mut reads = Vec::new();
         let letters = self.read_phase(items, admit.then_some(&mut reads))?;
         if let Some(whole) = self.entered_again(items).filter(|_| admit) {
@@ -483,7 +506,12 @@ impl<S: Store> CommandLayer<S> {
             return Err(bad());
         }
         let items = parts(value).ok_or_else(bad)?;
+        self.keeps_apart(&tx.row, items).map_err(|_| bad())?;
+        if items.iter().any(|item| item.get(SCRAMBLED).is_some()) != (tx.row == SCRAMBLE_ROW) {
+            return Err(bad());
+        }
         match tx.row.as_str() {
+            SCRAMBLE_ROW if items.len() == 1 => {}
             EDIT_ROW if items.len() <= 1 => {
                 let source = items.first().and_then(|item| item.get("record")?.as_str());
                 if source.is_some_and(|name| name.starts_with(MACRO_PREFIX)) {

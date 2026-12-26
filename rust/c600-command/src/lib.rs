@@ -703,6 +703,7 @@ pub mod palette;
 pub mod receipt;
 pub mod recording;
 pub mod repair;
+pub mod replay;
 pub mod sets;
 pub mod shell;
 pub mod store;
@@ -718,9 +719,10 @@ pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, DOCUMENT_CLOSE_ROW,
-    DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW,
-    EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved,
+    SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
     decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
@@ -745,6 +747,7 @@ pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::library::{LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
 pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
+pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
 pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
@@ -832,6 +835,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
+    ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
@@ -839,6 +843,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/receipt.rs", include_bytes!("receipt.rs")),
     ("c600-command/src/recording.rs", include_bytes!("recording.rs")),
     ("c600-command/src/repair.rs", include_bytes!("repair.rs")),
+    ("c600-command/src/replay.rs", include_bytes!("replay.rs")),
     ("c600-command/src/sets.rs", include_bytes!("sets.rs")),
     ("c600-command/src/shell.rs", include_bytes!("shell.rs")),
     ("c600-command/src/store.rs", include_bytes!("store.rs")),

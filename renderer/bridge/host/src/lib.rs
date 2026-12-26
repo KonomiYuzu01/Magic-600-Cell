@@ -120,6 +120,7 @@ use c600_render_ffi::DllCore;
 pub mod charts;
 pub mod computing;
 mod deferred;
+mod evidence;
 pub mod filters;
 pub mod fixture;
 mod grip;
@@ -143,6 +144,7 @@ pub mod view;
 use c600_run::meter::Amounts;
 use c600_runtime::parent::{Config as RuntimeConfig, Runtime};
 use c600_tools::modules::{Identity, ModuleRun};
+use evidence::Fate;
 use preload::{ExactLoad, Preload};
 use results::{refused, Refusal, Step};
 use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
@@ -515,6 +517,10 @@ pub struct ShellHost {
     poisoned: bool,
     /// The editor's document and the threads of the programs' runs, which outlive a session ([`programs`]).
     bench: programs::Bench,
+    /// The view runs that the record of the run has no end of yet, by ticket.
+    viewed: Vec<(u64, evidence::Work)>,
+    /// Drops last: the last host's end is the end of the record.
+    _recorded: evidence::Host,
 }
 
 /// A commit whose picture failed (K2 P1): the engine revision handed to its head, and why. The commit stays; the calls
@@ -712,6 +718,8 @@ impl ShellHost {
             error: String::new(),
             poisoned: false,
             bench: programs::Bench::default(),
+            viewed: Vec::new(),
+            _recorded: evidence::Host::new(),
         };
         shell.publish()?;
         Ok(shell)
@@ -992,7 +1000,27 @@ impl ShellHost {
             self.host.cancel(CommandId(run.ticket));
             self.settle_views();
         }
+        self.end_viewed();
         self.observe(false);
+    }
+
+    /// Ends the view runs whose record says how they ended, for the record of the run.
+    fn end_viewed(&mut self) {
+        let records = &self.views.records;
+        self.viewed.retain_mut(|(ticket, work)| {
+            let fate = match records.get(ticket) {
+                Some(record) if record.status == M6H_VIEW_STATUS_PENDING => return true,
+                Some(record) if record.status == M6H_VIEW_STATUS_PUBLISHED => Fate::Completed,
+                Some(record) => match json::parse(record.refusal.as_bytes()).ok().as_ref().map(|why| why.get("code")) {
+                    Some(Some(Value::String(code))) if code == view::SUPERSEDED => Fate::Superseded,
+                    Some(Some(Value::String(code))) if code.contains(":cancelled.") => Fate::Cancelled,
+                    _ => Fate::Failed,
+                },
+                None => Fate::Unknown,
+            };
+            std::mem::take(work).end(fate);
+            false
+        });
     }
 
     /// The handle's customisation overlay and kernel check, read only.
@@ -1060,6 +1088,7 @@ impl ShellHost {
         let back = match self.keys.land(wait) {
             Ok(back) => back,
             Err(error) => {
+                evidence::lose();
                 self.turns = None;
                 self.opening = services::fresh_opening();
                 return Err((M6H_E_SESSION, error));
@@ -1288,6 +1317,7 @@ impl ShellHost {
         self.collect_views();
         self.host.pump();
         self.settle_views();
+        self.end_viewed();
         Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)
     }
 
@@ -1594,7 +1624,12 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
     if shell.poisoned {
         return M6H_E_POISONED;
     }
-    match catch_unwind(AssertUnwindSafe(|| body(&mut *shell))) {
+    let done = catch_unwind(AssertUnwindSafe(|| body(&mut *shell)));
+    // No row tells what a call that panicked had begun, or what a research session was sent.
+    if done.is_err() || research::revision(&shell.research).is_some() {
+        evidence::lose();
+    }
+    match done {
         Ok(Ok(())) => M6H_OK,
         Ok(Err((code, text))) => {
             shell.error = text;
@@ -2857,7 +2892,15 @@ pub unsafe extern "C" fn m6h_run_view(
             let source = utf8(source, source_len, "program text")?;
             let entry = utf8(entry, entry_len, "entry name")?;
             shell.settle(deferred::Wait::Done)?;
-            let ticket = shell.run_view(source, entry)?;
+            let work = evidence::Solve::job(None);
+            let ticket = match shell.run_view(source, entry) {
+                Ok(ticket) => ticket,
+                Err(failure) => {
+                    work.end(Fate::Refused);
+                    return Err(failure);
+                }
+            };
+            shell.viewed.extend(work.is_told().then_some((ticket, work)));
             shell.results.view_openings.retain(|id, _| shell.views.records.contains_key(id));
             shell.results.view_openings.insert(ticket, shell.opening.clone());
             out_ticket.write(ticket);

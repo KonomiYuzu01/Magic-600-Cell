@@ -266,6 +266,15 @@ pub(crate) fn assign(job: &OwnedHandle, child: &impl AsRawHandle) -> io::Result<
     }
 }
 
+/// Takes over the handle `number` that this process inherited, as one that no child of it inherits: the standard
+/// library's copy is not inheritable, and the handle that came is closed.
+pub(crate) fn inherited(number: usize) -> io::Result<OwnedHandle> {
+    // SAFETY: The caller names a handle that its parent made for it, so nothing else here owns or closes it. A number
+    // that names no handle fails at the copy.
+    let given = unsafe { OwnedHandle::from_raw_handle(number as RawHandle) };
+    given.try_clone()
+}
+
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::{JobExtendedLimitInformation, Overlapped};

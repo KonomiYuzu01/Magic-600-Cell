@@ -1,0 +1,475 @@
+//! K2 J3: the host's half of the private record of a run, as a driver reads it. Each scene runs in a program of its
+//! own, this one started again, which inherits the writing end of a pipe; the rows are held against the receipts that the
+//! scene saw and against the journals that it left. Fixture outcomes over the fake core: no window and no GPU.
+#![cfg(windows)]
+
+#[path = "../../../tests/common/mod.rs"]
+mod common;
+mod scenes;
+
+use std::collections::BTreeMap;
+use std::io::{pipe, BufRead, BufReader, PipeReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use c600_digest::sha256_hex;
+use c600_kernel::json::{self, Value};
+
+/// What a scene is told by its parent.
+const SCENE: &str = "M600_SCENE";
+const ROOT: &str = "M600_SCENE_ROOT";
+const RECORDED: &str = "M600_SCENE_RECORDED";
+/// The line of the scene's output that holds a value for the parent.
+const SAYS: &str = "@@ ";
+
+fn at<'a>(value: &'a Value, keys: &str) -> &'a Value {
+    keys.split('/').fold(value, |v, k| v.get(k).unwrap_or_else(|| panic!("no {k} in {}", value.canonical())))
+}
+
+fn word<'a>(value: &'a Value, keys: &str) -> &'a str {
+    at(value, keys).as_str().unwrap_or_else(|| panic!("{keys} is no text in {}", value.canonical()))
+}
+
+fn number(value: &Value, keys: &str) -> i64 {
+    at(value, keys).as_i64().unwrap_or_else(|| panic!("{keys} is no number in {}", value.canonical()))
+}
+
+/// The program of the scene: this test program, with that one test.
+#[test]
+fn scene() {
+    if let Ok(name) = std::env::var(SCENE) {
+        scenes::play(&name, Path::new(&std::env::var_os(ROOT).expect("a place for the scene")));
+    }
+}
+
+/// A folder of the build's own, gone at the end.
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Place {
+        let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("j3-{name}-{}", std::process::id()));
+        std::fs::create_dir(&place).expect("a new folder");
+        Place(place)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Starts the scene `name`, with the writing end of a pipe if it is recorded.
+fn start(name: &str, place: &Place, recorded: bool) -> (Child, Option<PipeReader>) {
+    let mut program = Command::new(std::env::current_exe().expect("this program"));
+    program.args(["--exact", "scene", "--nocapture", "--test-threads=1"]);
+    program.env(SCENE, name).env(ROOT, &place.0).stdout(Stdio::piped()).stdin(Stdio::null());
+    let reader = recorded.then(|| {
+        let (reader, writer) = pipe().expect("a pipe");
+        program.stdin(writer).env(RECORDED, "1");
+        reader
+    });
+    (program.spawn().expect("the scene starts"), reader)
+}
+
+/// What came of a scene: the lines of its record, what it said, and how it ended.
+struct Told {
+    lines: Vec<Value>,
+    said: Vec<Value>,
+    code: Option<i32>,
+}
+
+fn heard(mut child: Child) -> (Vec<Value>, Option<i32>) {
+    let mut said = Vec::new();
+    for line in BufReader::new(child.stdout.take().expect("its output")).lines() {
+        // The test harness may have begun the line.
+        if let Some((_, value)) = line.expect("text").split_once(SAYS) {
+            said.push(json::parse(value.as_bytes()).expect("a value"));
+        }
+    }
+    (said, child.wait().expect("its end").code())
+}
+
+fn told(name: &str, place: &Place) -> Told {
+    let (child, reader) = start(name, place, true);
+    let mut reader = reader.expect("a pipe");
+    let reads = std::thread::spawn(move || {
+        let mut all = String::new();
+        reader.read_to_string(&mut all).expect("the record");
+        all
+    });
+    let (said, code) = heard(child);
+    let all = reads.join().expect("the reader");
+    assert!(all.is_empty() || all.ends_with('\n'), "a line is cut");
+    let parse = |line: &str| {
+        let value = json::parse(line.as_bytes()).expect("a line is JSON");
+        assert_eq!(value.canonical(), line, "a line is canonical");
+        value
+    };
+    Told { lines: all.lines().map(parse).collect(), said, code }
+}
+
+/// A piece of work, as the rows tell it.
+#[derive(Clone, Debug, PartialEq)]
+struct Work {
+    kind: String,
+    opening: i64,
+    command: Option<String>,
+    actions: Vec<(i64, String)>,
+    fate: String,
+}
+
+/// The record without its last line, checked for its form: the numbers, the places and the words of the format, each
+/// work with one begin and one end inside its opening, and the counts of the last line.
+fn works(told: &Told) -> Vec<Work> {
+    let (last, rows) = told.lines.split_last().expect("a record");
+    let mut works: BTreeMap<(String, i64), Work> = BTreeMap::new();
+    let (mut order, mut open, mut openings, mut clock) = (Vec::new(), Vec::new(), 0, 0);
+    let mut begun = BTreeMap::from([("dispatch".to_owned(), 0), ("job".to_owned(), 0)]);
+    for (seq, row) in rows.iter().enumerate() {
+        let kind = word(row, "kind");
+        let own: &[&str] = match kind {
+            "opening" => &["epoch", "genesis", "opening"],
+            "closing" => &["opening"],
+            "begin" => &["command", "id", "opening", "work"],
+            "action" => &["id", "order", "state", "work"],
+            "end" => &["fate", "id", "work"],
+            "stop" => &["lost"],
+            other => panic!("a row of the kind {other}"),
+        };
+        let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
+        names.sort_unstable();
+        assert_eq!(row.as_object().expect("a body").keys().collect::<Vec<_>>(), names);
+        assert_eq!((number(row, "seq"), number(row, "launch"), word(row, "from")), (seq as i64 + 1, 7, "host"));
+        assert!(number(row, "at") >= clock, "the clock runs back");
+        clock = number(row, "at");
+        let key = || (word(row, "work").to_owned(), number(row, "id"));
+        match kind {
+            "opening" => {
+                openings += 1;
+                assert_eq!(number(row, "opening"), openings);
+                open.push(openings);
+            }
+            "closing" => {
+                let of = number(row, "opening");
+                assert!(
+                    !order.iter().any(|key| works[key].opening == of && works[key].fate.is_empty()),
+                    "work goes on"
+                );
+                open.remove(open.iter().position(|open| *open == of).expect("it is open"));
+            }
+            "begin" => {
+                let (key, opening) = (key(), number(row, "opening"));
+                let count = begun.get_mut(&key.0).expect("a kind of work");
+                *count += 1;
+                assert!(key.1 == *count && (opening == 0 || open.contains(&opening)), "{}", row.canonical());
+                let command = at(row, "command").as_str().map(str::to_owned);
+                let (actions, fate) = (Vec::new(), String::new());
+                order.push(key.clone());
+                works.insert(key.clone(), Work { kind: key.0, opening, command, actions, fate });
+            }
+            "action" => {
+                let work = works.get_mut(&key()).expect("work that began");
+                assert!(work.fate.is_empty() && work.opening != 0, "{}", row.canonical());
+                work.actions.push((number(row, "order"), word(row, "state").to_owned()));
+            }
+            "end" => {
+                let work = works.get_mut(&key()).expect("work that began");
+                assert!(work.fate.is_empty(), "a second end: {}", row.canonical());
+                work.fate = word(row, "fate").to_owned();
+                let landed = !work.actions.is_empty();
+                assert!(work.fate != "committed" || landed, "{work:?}");
+                assert!(work.fate != "refused" || !landed, "{work:?}");
+                assert!(work.fate != "running" || work.kind == "dispatch", "{work:?}");
+            }
+            _ => assert!(seq + 1 == rows.len() && open.is_empty(), "the last row"),
+        }
+    }
+    let end = rows.last().expect("a row");
+    assert_eq!(word(end, "kind"), "stop");
+    assert!(works.values().all(|work| !work.fate.is_empty()), "work without an end");
+    assert_eq!(
+        (number(last, "rows"), word(last, "last")),
+        (rows.len() as i64, &*sha256_hex(end.canonical().as_bytes()))
+    );
+    let counts = begun.into_iter().map(|(kind, count)| (kind, Value::Int(count))).collect();
+    assert_eq!(at(last, "works"), &Value::Object(counts), "what the host counted itself");
+    order.into_iter().map(|key| works.remove(&key).expect("a work")).collect()
+}
+
+/// [`works`] of a record that lost nothing.
+fn whole(told: &Told) -> Vec<Work> {
+    assert_eq!(told.code, Some(0));
+    let works = works(told);
+    assert_eq!(number(&told.lines[told.lines.len() - 2], "lost"), 0);
+    works
+}
+
+/// The frames of a journal, each with its digest.
+fn frames(journal: &[u8]) -> Vec<(String, Value)> {
+    let payloads = c600_session::journal::scan(journal).payloads.into_iter();
+    payloads.map(|frame| (sha256_hex(&frame), json::parse(&frame).expect("a frame"))).collect()
+}
+
+/// Holds the openings and the actions of a record against the journal in `folder`, in both directions.
+fn journal(told: &Told, folder: &Path) {
+    let bytes = std::fs::read(folder.join("journal")).expect("a journal");
+    let frames = frames(&bytes);
+    let (genesis, mut found) = (&frames[0].0, Vec::new());
+    for (_, frame) in &frames {
+        if let Some(epoch) = frame.get("epoch") {
+            found.push(format!("epoch {}", epoch.canonical()));
+        } else if let Some(tx) = frame.get("transaction") {
+            let command = word(tx, "command");
+            let command =
+                if word(tx, "row") == "session.rollback" { command.rsplit_once('#').unwrap().0 } else { command };
+            let command = sha256_hex(command.as_bytes());
+            found.push(format!("{} {command} {}", number(tx, "order"), word(tx, "post")));
+        }
+    }
+    let (mut mine, mut commands, mut rows) = (Vec::new(), BTreeMap::new(), Vec::new());
+    for row in &told.lines[..told.lines.len() - 1] {
+        match word(row, "kind") {
+            "opening" if word(row, "genesis") == genesis.as_str() => {
+                mine.push(number(row, "opening"));
+                rows.push(format!("epoch {}", number(row, "epoch")));
+            }
+            "begin" if mine.contains(&number(row, "opening")) => {
+                commands.insert((word(row, "work"), number(row, "id")), at(row, "command").clone());
+            }
+            "action" => {
+                if let Some(command) = commands.get(&(word(row, "work"), number(row, "id"))) {
+                    let command = command.as_str().expect("an action of a command");
+                    rows.push(format!("{} {command} {}", number(row, "order"), word(row, "state")));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(rows, found, "the record and the journal of {}", folder.file_name().unwrap().to_string_lossy());
+}
+
+/// Every receipt that names a command has the one work that ended with it, and that work's fate says the same.
+fn receipts(told: &Told, works: &[Work]) -> usize {
+    let mut seen = 0;
+    for receipt in told.said.iter().filter(|said| said.get("sequence").is_some()) {
+        let Some(command) = at(receipt, "command").as_str() else { continue };
+        if word(receipt, "source") == "session" {
+            continue;
+        }
+        seen += 1;
+        let command = sha256_hex(command.as_bytes());
+        let mine: Vec<_> = works.iter().filter(|work| work.command.as_ref() == Some(&command)).collect();
+        assert_eq!(mine.iter().filter(|work| work.kind == "dispatch").count(), 1, "{}", receipt.canonical());
+        let ended = mine.last().expect("a work");
+        assert_eq!(mine.len(), 1 + usize::from(ended.kind == "job"), "{mine:?}");
+        assert!(mine.len() == 1 || mine[0].fate == "running", "{mine:?}");
+        let fates: &[&str] = match word(receipt, "outcome") {
+            "committed" => &["committed", "completed"],
+            "no_effect" => &["completed", "failed", "refused"],
+            "refused" => &["refused", "failed"],
+            "cancelled" => &["cancelled", "superseded"],
+            _ => &["unknown_outcome"],
+        };
+        assert!(fates.contains(&&*ended.fate), "{} is told as {}", receipt.canonical(), ended.fate);
+    }
+    seen
+}
+
+/// The rows' words, for a scene whose works are few.
+fn fates(works: &[Work], opening: i64) -> Vec<String> {
+    let mine = works.iter().filter(|work| work.opening == opening);
+    mine.map(|work| format!("{} {} {}", work.kind, work.fate, work.actions.len())).collect()
+}
+
+/// Never 2, 3 and 6: keys, rows, records and jobs, two turns before one draw, a key on the worker, two hosts at once, a
+/// close, a second session in one host and a destroy with a job that still runs.
+#[test]
+fn every_command_begins_once_and_ends_once_and_the_journal_agrees() {
+    let place = Place::new("commands");
+    let told = told("commands", &place);
+    let works = whole(&told);
+    assert!(receipts(&told, &works) >= 14, "the scene saw its receipts");
+    journal(&told, &place.0.join("a"));
+    journal(&told, &place.0.join("b"));
+    // Of `b` the making and the session, of `a` the making with `jumble.on` and the session, the reopening of each at
+    // its close, and both in one host.
+    assert_eq!([2, 3].map(|opening| fates(&works, opening)), [["dispatch committed 1"], ["dispatch committed 1"]]);
+    assert_eq!([1, 5, 6].map(|opening| fates(&works, opening).len()), [0; 3]);
+    assert_eq!(fates(&works, 7), ["dispatch refused 0"], "its orbit is protected");
+    assert_eq!(fates(&works, 8)[..3], ["dispatch committed 1"; 3]);
+    let own = [fates(&works, 4), fates(&works, 8)].concat();
+    let count = |of: &str| own.iter().filter(|fate| *fate == of).count();
+    assert_eq!(count("dispatch running 0"), 4, "{own:?}");
+    assert_eq!([count("job completed 0"), count("job cancelled 0")], [1, 2], "{own:?}");
+    assert_eq!(works.last().map(|work| (&*work.kind, &*work.fate)), Some(("job", "unknown_outcome")), "the destroy's");
+}
+
+/// Never 2: a rollback that the disk stops after one of three steps, and a command whose fate nobody knows.
+#[test]
+fn a_rollback_that_stops_and_an_unknown_fate_say_what_landed() {
+    let place = Place::new("rollback");
+    let told = told("rollback", &place);
+    let works = whole(&told);
+    receipts(&told, &works);
+    journal(&told, &place.0.join("a"));
+    let turns = ["dispatch committed 1"; 4];
+    assert_eq!(fates(&works, 1), [&turns[..], &["dispatch unknown_outcome 0", "dispatch refused 0"]].concat());
+}
+
+/// Never 2: what a playback dispatches begins and ends as the solver's own commands do, and so does the playback.
+#[test]
+fn a_playbacks_children_are_told_one_by_one() {
+    let place = Place::new("playback");
+    let told = told("playback", &place);
+    let works = whole(&told);
+    receipts(&told, &works);
+    journal(&told, &place.0.join("a"));
+    let children = told.said.iter().filter(|said| said.get("source").is_some_and(|s| s.as_str() == Some("playback")));
+    assert_eq!(children.count(), 2, "the playback dispatched its steps");
+}
+
+/// Never 2: the opening of a solve on the worker, taken over, stopped, with a thread that is lost, and going on at the
+/// end of the host.
+#[test]
+fn an_opening_beside_the_frame_ends_once_whatever_becomes_of_its_worker() {
+    let place = Place::new("openings");
+    let told = told("openings", &place);
+    let opened = |job: i64| Some(sha256_hex(format!("opening/{job}").as_bytes()));
+    let works = whole(&told);
+    journal(&told, &place.0.join("a"));
+    journal(&told, &place.0.join("b"));
+    let jobs: Vec<i64> = told.said.iter().filter_map(|said| said.get("opening")?.as_i64()).collect();
+    let mine = jobs.iter().map(|job| {
+        let mut mine = works.iter().filter(|work| work.command == opened(*job));
+        let work = mine.next().expect("the opening's work");
+        assert!(mine.next().is_none() && work.kind == "job" && work.opening == 0, "{work:?}");
+        &*work.fate
+    });
+    assert_eq!(mine.collect::<Vec<_>>(), ["completed", "cancelled", "refused", "cancelled"]);
+}
+
+/// Never 2: a program of the solver's that runs beside the solve, whether it ends, is stopped, makes room for another
+/// or goes on at the end of the host.
+#[test]
+fn a_view_run_is_a_job_that_ends_once() {
+    let told = told("views", &Place::new("views"));
+    let ends = ["completed", "cancelled", "superseded", "completed", "unknown_outcome"];
+    assert_eq!(fates(&whole(&told), 0), ends.map(|fate| format!("job {fate} 0")));
+}
+
+/// Never 2: what is sent to a solve while a row makes it beside its place is told once the solve stands.
+#[test]
+fn a_solve_that_a_row_makes_has_every_command_of_its_first_epoch() {
+    let place = Place::new("made");
+    let told = told("made", &place);
+    let works = whole(&told);
+    receipts(&told, &works);
+    ["a", "b", "c", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
+}
+
+/// Never 2: after a call that panicked, and in a launch that had a research session, whose commands have no rows, the
+/// record does not say that it is whole.
+#[test]
+fn what_has_no_row_loses_the_record() {
+    for scene in ["panics", "research"] {
+        let told = told(scene, &Place::new(scene));
+        assert_eq!(told.code, Some(0));
+        assert!(number(&told.lines[told.lines.len() - 2], "lost") > 0, "{scene}");
+    }
+}
+
+/// Never 4: no text of the program or of the solver, no path, no argument, no key.
+#[test]
+fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
+    let place = Place::new("words");
+    let told = told("commands", &place);
+    let words = [
+        "action",
+        "begin",
+        "cancelled",
+        "closing",
+        "committed",
+        "completed",
+        "dispatch",
+        "end",
+        "failed",
+        "host",
+        "job",
+        "opening",
+        "refused",
+        "running",
+        "stop",
+        "superseded",
+        "unknown_outcome",
+    ];
+    let digest =
+        |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    for row in &told.lines[..told.lines.len() - 1] {
+        for (name, value) in row.as_object().expect("a body") {
+            let fits = match value {
+                Value::Int(_) => true,
+                Value::Null => name == "command",
+                Value::String(text) => digest(text) || words.contains(&&**text),
+                _ => false,
+            };
+            assert!(fits, "{name} in {}", row.canonical());
+        }
+    }
+}
+
+/// Never 5: what the program says and leaves behind is the same with the record on. Only the session's own name, which
+/// is drawn at random, differs, and what comes from it.
+#[test]
+fn the_program_says_the_same_with_the_record_on() {
+    for scene in ["commands", "rollback", "playback", "openings", "panics"] {
+        let (on, off) = (Place::new("same"), Place::new("same-off"));
+        let with = told(scene, &on);
+        let (child, none) = start(scene, &off, false);
+        assert!(none.is_none());
+        let (said, code) = heard(child);
+        assert_eq!(with.code, code);
+        let plain =
+            |said: &[Value], place: &Place| said.iter().map(|said| scenes::plain(said, &place.0)).collect::<Vec<_>>();
+        assert_eq!(plain(&with.said, &on), plain(&said, &off), "{scene}");
+        assert!(!with.said.is_empty());
+        let files = |place: &Place| scenes::files(&place.0);
+        assert_eq!(files(&on), files(&off), "{scene}");
+    }
+}
+
+/// Never 5: a reader that never reads delays the end of the program by at most two seconds, and the frame's calls not
+/// at all: the scene sends more rows than the pipe and the queue hold.
+#[test]
+fn a_reader_that_never_reads_delays_the_end_by_two_seconds_at_most() {
+    let place = Place::new("silent");
+    let (child, reader) = start("silent", &place, true);
+    let begun = Instant::now();
+    let (said, code) = heard(child);
+    assert_eq!(code, Some(0));
+    assert!(begun.elapsed() < Duration::from_secs(120));
+    let milliseconds = number(&said[0], "destroy");
+    assert!((1000..=2000).contains(&milliseconds), "the end took {milliseconds} ms");
+    // What came through before is no record: it has no last row.
+    let mut rest = String::new();
+    reader.expect("a pipe").read_to_string(&mut rest).expect("the rows that fit");
+    assert!(!rest.is_empty() && !rest.contains(r#""kind":"stop""#));
+}
+
+/// The judge's own reader over the stream of a scene, if its built program is named.
+#[test]
+#[ignore = "needs C600_K2_JUDGE, the path of the built c600-k2-judge"]
+fn the_judge_confirms_the_record() {
+    let judge = std::env::var_os("C600_K2_JUDGE").expect("C600_K2_JUDGE names the judge's program");
+    for (scene, folders) in
+        [("commands", &["a", "b"][..]), ("openings", &["a", "b"]), ("playback", &["a"]), ("rollback", &["a"])]
+    {
+        let place = Place::new(&format!("judge-{scene}"));
+        let told = told(scene, &place);
+        whole(&told);
+        let answer = scenes::judged(&judge, &told.lines, &place.0, folders);
+        assert!(answer.0, "{scene}: {}", answer.1);
+        eprintln!("{scene}: {}", answer.1);
+    }
+}
