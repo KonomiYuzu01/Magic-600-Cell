@@ -1,0 +1,124 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace Magic600.Chrome;
+
+// K2 (the owner's pick on selecting): the four small buttons beside the selected piece.
+public enum PieceButton { Target, Follow, Pin, Protect }
+
+// A rectangle of the window in pixels, y down.
+public readonly record struct PieceBox(double X, double Y, double Width, double Height)
+{
+    public double Right => X + Width;
+    public double Bottom => Y + Height;
+    public bool Meets(PieceBox other) => X < other.Right && other.X < Right && Y < other.Bottom && other.Y < Bottom;
+    public bool Holds(PieceBox other) => other.X >= X && other.Y >= Y && other.Right <= Right && other.Bottom <= Bottom;
+
+    // The part of the piece that a pane shows: the box around the points that the view draws of it, or null where none is inside.
+    public static PieceBox? Around(IEnumerable<SeenPoint> points, PieceBox pane)
+    {
+        double left = double.MaxValue, top = double.MaxValue, right = double.MinValue, bottom = double.MinValue;
+        foreach (SeenPoint point in points)
+        {
+            left = Math.Min(left, point.X); right = Math.Max(right, point.X); top = Math.Min(top, point.Y); bottom = Math.Max(bottom, point.Y);
+        }
+        if (left > right || right < 0 || bottom < 0 || left > 1 || top > 1) return null;
+        (left, top, right, bottom) = (Math.Max(left, 0), Math.Max(top, 0), Math.Min(right, 1), Math.Min(bottom, 1));
+        return new PieceBox(pane.X + left * pane.Width, pane.Y + top * pane.Height, (right - left) * pane.Width, (bottom - top) * pane.Height);
+    }
+}
+
+// When and where the buttons show, and for which piece a press counts. They stand for the selected piece at the place that the host
+// says, never for the piece under the hand. The model holds no control, so the console tests run it.
+public sealed class PieceButtons
+{
+    // The row that switches the buttons off and on, kept with the appearance as the other view settings are.
+    public const string SwitchRow = "appearance.piece_buttons.set";
+    // The pixels between the piece and the buttons, and the seconds that a view stands still before they come back.
+    public const double Gap = 18, Rest = .15;
+
+    // Always in this order. Each runs a row that is there without it, and is shown off with the reason while that row cannot run.
+    // Protect stands in its place and is off: no build carries its row out yet (SampleRows). What will is connected here, and by
+    // the argument that Argument gives it.
+    public static readonly IReadOnlyList<(PieceButton Id, string Row, string Icon, string Words)> All = Array.AsReadOnly(new (PieceButton, string, string, string)[]
+    {
+        (PieceButton.Target, "target.current.set", "ref.pick", "Set the piece's cell as Target"),
+        (PieceButton.Follow, "card.track", "follow.goto", "Follow the piece on a card"),
+        (PieceButton.Pin, "card.pin", "palette.pin", "Pin the card of the piece's cell"),
+        (PieceButton.Protect, BlockKeys.ProtectRow, "mark.protected", "Protect the piece's position"),
+    });
+
+    public static string Row(PieceButton button) => All.First(one => one.Id == button).Row;
+    // Follow names its piece. The other rows take the selected one.
+    public static string? Argument(PieceButton button, int piece) => button == PieceButton.Follow ? piece.ToString(CultureInfo.InvariantCulture) : null;
+
+    // The rectangle of the buttons beside the piece whose stickers the pane shows at `stickers`, the picked one first: to the right
+    // of the whole piece, else left, below, above. Where no side has the room, beside the picked sticker in the same order. Null
+    // where that has none either: they never lie on a sticker of the piece and never leave the pane.
+    public static PieceBox? Beside(IReadOnlyList<PieceBox> stickers, double width, double height, PieceBox pane)
+    {
+        if (stickers.Count == 0) return null;
+        double left = stickers.Min(one => one.X), top = stickers.Min(one => one.Y);
+        var whole = new PieceBox(left, top, stickers.Max(one => one.Right) - left, stickers.Max(one => one.Bottom) - top);
+        double Within(double at, double size, double from, double room) => Math.Clamp(at - size / 2, from, Math.Max(from, from + room - size));
+        foreach (PieceBox by in new[] { whole, stickers[0] })
+        {
+            double x = Within(by.X + by.Width / 2, width, pane.X, pane.Width), y = Within(by.Y + by.Height / 2, height, pane.Y, pane.Height);
+            var sides = new PieceBox[] { new(by.Right + Gap, y, width, height), new(by.X - Gap - width, y, width, height), new(x, by.Bottom + Gap, width, height), new(x, by.Y - Gap - height, width, height) };
+            foreach (PieceBox side in sides) if (pane.Holds(side) && !stickers.Any(side.Meets)) return side;
+        }
+        return null;
+    }
+
+    private (int Piece, ulong Revision)? of, pressed;
+    private PieceButton? down;
+    private long seen;
+    private double moved = double.MinValue;
+    private PieceBox? at;
+
+    // The piece and the revision that the buttons stand for, or null while they do not show.
+    public (int Piece, ulong Revision)? For => Box == null ? null : of;
+    // Where the buttons are, or null.
+    public PieceBox? Box { get; private set; }
+
+    // One step of a frame. `piece` is the selected piece at the revision that is shown, or null while nothing says where it is;
+    // `view` is a number that is another one whenever a view moved; `held` says that a button of the pointer is down that did not go
+    // down here, or that a turn runs. `beside` finds the place and is asked only when something moved. True when what shows changed.
+    public bool Follow((int Piece, ulong Revision)? piece, long view, bool held, bool on, double now, Func<PieceBox?> beside)
+    {
+        PieceBox? before = Box; var stood = of;
+        if (piece == null || !on) { LetGo(); (of, at, Box) = (null, null, null); return before != null; }
+        if (of != piece || seen != view)
+        {
+            // Another piece is chosen in a view that stands: the buttons come at once. A view that moved has to come to rest.
+            if (of != null && seen != view) moved = now;
+            (of, seen, at) = (piece, view, beside());
+        }
+        if (held) moved = now;
+        Box = held || now - moved < Rest ? null : at;
+        // A press whose button went away is no press any more, also where the button comes back under the pointer.
+        if (Box == null) LetGo();
+        return before != Box || stood != of;
+    }
+
+    // A button goes down. The press is for the piece that the buttons stand for now.
+    public void Down(PieceButton button) => (down, pressed) = (button, For);
+
+    // It is let go: the piece that the press is for, once, or null when another one is selected by now, or the same one in another
+    // picture, or the buttons went away meanwhile.
+    public int? Up(PieceButton button)
+    {
+        var asked = down == button ? pressed : null;
+        (down, pressed) = (null, null);
+        return asked is { } one && For == one ? one.Piece : null;
+    }
+
+    // A button of this row is down.
+    public bool Pressing => down != null;
+
+    // The press ended elsewhere, or another solve is open.
+    public void LetGo() => (down, pressed) = (null, null);
+    public void Clear() { LetGo(); (of, at, Box, moved) = (null, null, null, double.MinValue); }
+}
