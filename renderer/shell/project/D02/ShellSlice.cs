@@ -125,20 +125,43 @@ public static class ShellSlice
 
     private static void Finish(HostLibrary library, IntPtr host, int cap, ulong revision)
     {
-        if (Model.Previewing?.Cap != cap || _previewAt != revision) Model.Cancel();
+        if (Model.Previewing?.Cap != cap || _previewAt != revision) Drop();
         if (Model.Release() is not { } twist || ShellJumble.Host is not { } chrome) return;
-        if (chrome.CheckSliceTwist(twist, revision, () =>
+        if (chrome.CheckSliceTwist(twist, revision, out var owed) is { } reason) Model.Refuse(reason, cap, revision);
+        else if (owed is { } release)
         {
-            if (library.SliceCheck(host, revision, cap, twist.Item) != HostLibrary.Ok) return null;
-            using var answer = JsonDocument.Parse(library.Answer(host));
-            return TwistCheck.Read(answer.RootElement, twist.Item);
-        }) is { } reason) Model.Refuse(reason);
+            Model.Check(revision, release, System.Environment.TickCount64);
+            Judge(library, host, revision);
+        }
+    }
+
+    /// <summary>K2 P7: asks for the verdict on the turn that was let go. The host answers at once, with the verdict or that it
+    /// is pending; a worker of its own computes it, so no frame waits for one.</summary>
+    private static void Judge(HostLibrary library, IntPtr host, ulong revision)
+    {
+        if (Model.Judge(ShellRaw.On ? null : ShellTurn.Cap, revision, ShellJumble.Host?.Checks,
+            turn => library.SliceCheck(host, turn.Revision, turn.Twist.Cap, turn.Twist.Item) switch
+            {
+                HostLibrary.Ok => SliceAnswer.Read(library.Answer(host), turn.Twist.Item),
+                HostLibrary.Unavailable => SliceAnswer.Gone,
+                _ => SliceAnswer.Failed,
+            })) Restyle = true;
+    }
+
+    private static void Drop() => Model.Drop(ShellJumble.Host?.Checks);
+
+    /// <summary>K2 P7: whether this Esc takes down the turn that is checked.</summary>
+    public static bool Escape()
+    {
+        if (Model.Checking == null) return false;
+        Drop();
+        return Restyle = true;
     }
 
     public static void FocusLost()
     {
         Model.ReleaseSplit();
-        Model.Cancel();
+        Drop();
         Restyle = true;
     }
 
@@ -154,10 +177,12 @@ public static class ShellSlice
 
     /// <summary>
     /// Sends the inside layer (the slice channel) once per cap and revision, and the preview's transform while the
-    /// preview key is held at an admissible cap (again after each adoption, which drops it).
+    /// preview key is held at an admissible cap (again after each adoption, which drops it), and while the turn that was let
+    /// go is checked.
     /// </summary>
     public static int Apply(HostLibrary library, IntPtr host, ulong revision)
     {
+        Judge(library, host, revision);
         (int, ulong, bool)? inside = ShellTurn.Cap is int cap ? (cap, revision, ShellTurn.Row is not null) : null;
         if (inside != _inside)
         {
@@ -187,8 +212,8 @@ public static class ShellSlice
             _early = early;
         }
         if (Model.Previewing is { } held && (ShellRaw.On || ShellTurn.Cap != held.Cap || _previewAt != revision))
-            Model.Cancel();
-        (int, int, ulong)? ghost = Model.Previewing is { } shown && _previewRow is not null ? (shown.Cap, shown.Item, revision) : null;
+            Drop();
+        (int, int, ulong)? ghost = Model.InAir is { } shown && _previewRow is not null ? (shown.Cap, shown.Item, revision) : null;
         if (ghost != _ghost)
         {
             var code = ghost != null || _ghost?.Revision == revision
@@ -208,7 +233,7 @@ public static class ShellSlice
     // The acceptance run of 8 December 2026 (A10): `named` is false while Local draws its default cap and no cap is named.
     // The slice's own state dump keeps its line as it was (named by default).
     public static string? Line(int? cap, bool named = true) => cap == null ? null
-        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named);
+        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64);
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>
     public static unsafe void Style(ref HostLibrary.ViewStyle style, uint slot, float[]? palette)
@@ -259,6 +284,7 @@ public static class ShellSlice
         {
             json.WriteNull("named");
         }
+        json.WriteBoolean("checking", Model.Checking is not null);
         if (Model.Refusal is { } refusal) json.WriteString("refusal", refusal); else json.WriteNull("refusal");
         json.WriteString("line", Line(ShellTurn.Cap));
         json.WriteEndObject();

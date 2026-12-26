@@ -491,6 +491,8 @@ internal static partial class Program
         tests.AddRange(K2P4AnswerTests());
         // K2 wiring package P2: keys and pointer as the owner picked them.
         tests.AddRange(K2KeysTests());
+        // K2 wiring package P7: the cut slice that was let go, until its check.
+        tests.AddRange(K2P7SliceTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

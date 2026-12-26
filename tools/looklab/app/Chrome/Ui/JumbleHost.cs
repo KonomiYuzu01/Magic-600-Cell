@@ -642,21 +642,18 @@ public sealed partial class JumbleHost
     public long Now => jobs.Now;
     public event Action<long>? Ticked;
 
-    // The slice's release joins the same list as the seat releases, at the named cap and its current revision.
-    public string? CheckSliceTwist(NamedTwist twist, ulong revision, Func<TwistCheck?> check)
+    // The slice's release joins the same list as the seat releases, at the named cap and its current revision. `owed` is the
+    // release whose check the host still has to give (K2 P7); a record of the bound state that has it completes it here.
+    public string? CheckSliceTwist(NamedTwist twist, ulong revision, out long? owed)
     {
+        owed = null;
         if (Naming.Named != twist.Cap) return "Name the slice's cap for its twist check.";
         if (Checks is not { } kept || (ulong)kept.Revision != revision) return "Twist check unavailable at this revision.";
         long release = kept.Release(twist.Item);
         if (Local.Open != "twist_check") Local.Toggle("twist_check");
-        var result = results.GetValueOrDefault(twist.Item) ?? check();
-        if (result?.TwistedCap == twist.Cap && result.Item == twist.Item)
-        {
-            kept.Complete(release, result);
-            return null;
-        }
-        kept.Cancel(release);
-        return "Twist check unavailable.";
+        if (results.GetValueOrDefault(twist.Item) is { } known && known.TwistedCap == twist.Cap) kept.Complete(release, known);
+        else owed = release;
+        return null;
     }
 
     // The jobs' clock stands still while Paused: the shell's Q3.b check holds it between its two reads of the screen,

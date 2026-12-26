@@ -609,6 +609,8 @@ public sealed class ShellChrome
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
                     // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
+                    // K2 P7: then the turn that was let go comes down, before anything that may stand longer.
+                    else if (ShellSlice.Escape()) { }
                     // K2 P2 (the owner's pick B1.3): then the preview goes, before any job's stop is made ready (EscOrder).
                     else if (_preview is { Pending: true }) ExecuteAt(ShellPreview.CancelRow, null, null, asked);
                     // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.
@@ -1299,7 +1301,7 @@ public sealed class ShellChrome
     internal void SliceLine(string? words)
     {
         if (Frame.Local.Readouts.GetNodeOrNull<Label>("CutSliceLine")?.Text == words) return;
-        ViewLine.Set(Frame.Local, "CutSliceLine", words, null, Frame.Tokens.C("text.dim"));
+        ViewLine.Set(Frame.Local, "CutSliceLine", words, ShellSlice.Model.Crossing, Frame.Tokens.C("text.dim"));
     }
 
     /// <summary>The window pixels of the Global view's opening; empty while the view is not on screen.</summary>

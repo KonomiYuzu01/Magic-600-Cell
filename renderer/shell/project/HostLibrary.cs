@@ -1167,6 +1167,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
     public int PreviewResult(IntPtr host, ulong id) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)_exports["m6h_preview_result"])(host, id);
 
+    /// <summary>K2 P7: the release check of the turn that was let go, which a worker computes; the JSON is read through
+    /// <see cref="Answer"/>, at once: <c>{"status":"pending"}</c> until the check is known.</summary>
     public int SliceCheck(IntPtr host, ulong revision, int cap, int item) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, uint, ulong, int>)_exports["m6h_slice_check"])(host, revision, (uint)cap, (ulong)item);
 
