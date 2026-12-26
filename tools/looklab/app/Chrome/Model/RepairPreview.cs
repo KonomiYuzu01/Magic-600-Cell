@@ -99,6 +99,12 @@ public sealed class RepairPreview
     // The letters the shown preview was built from.
     public IReadOnlyList<Letter> Letters { get; private set; } = Array.Empty<Letter>();
     public bool Overlay { get; private set; }
+    // K2 P4-05: the shown preview, where the host built it of a word that the window did not stage.
+    public HostWord? Foreign { get; private set; }
+    public const string Repairs = "Repair list", WholeRepair = "a repair commits only as a whole", NoPart = "a part is at least one letter and not the whole word",
+        OtherPart = "the preview stands at another letter now";
+    public const string NoPreview = "no preview is staged", AtTheEnd = "the preview stands at its end", AtTheStart = "the preview stands at its start", AtThePlace = "the preview stands there already",
+        NeedsSolver = "this needs the solver's action";
 
     public RepairPreview(RepairStage stage, BoundaryLedger ledger, PreviewModel model, Func<double> now,
         Func<IReadOnlyList<Letter>, RepairPreviewFacts> build, Func<IEnumerable<int>>? protectedPieces = null, Func<string?>? wordCommit = null)
@@ -139,6 +145,7 @@ public sealed class RepairPreview
     {
         if (Conflicts() is { Count: > 0 } conflicts) return ConflictReason(conflicts.Count);
         if (ProtectionUnchecked()) return NoMovedSet;
+        if (Foreign != null && (Foreign.Refusal != null || Foreign.Row != WordCommit.Row)) return Foreign.Refusal;
         return wordCommit == null ? PreviewModel.NoWholeCommit : wordCommit();
     }
 
@@ -146,29 +153,79 @@ public sealed class RepairPreview
     {
         if (word.Letters.Count == 0)
         {
-            Facts = null;
-            Letters = Array.Empty<Letter>();
-            Model.Discard();
+            // The end of the staged word takes no preview of another word along.
+            if (Foreign == null) Drop();
             return;
         }
+        Foreign = null;
         string[] moves = word.Letters.Select(letter => letter.ToString()).ToArray();
         Letters = word.Letters.ToArray();
         var facts = Facts = build(word.Letters);
         int marked = protectedPieces?.Invoke().Distinct().Count() ?? 0;
         string protection = ProtectionUnchecked() ? "Protection unchecked: " + NoMovedSet + " · " + facts.Protection
             : ProtectionLine(facts.Protection, Conflicts().Count, marked);
-        Model.Show(Origin.Solver, word.Text(), "Repair list", moves,
+        Model.Show(Origin.Solver, word.Text(), Repairs, moves,
             facts.Refusal == null ? PreviewStatus.Ready : PreviewStatus.Refused, facts.Refusal,
             facts.Effects, protection, now(), wholeOnly: true,
             movedPerStep: facts.MovedPerStep, movedTotal: facts.Refusal == null ? facts.Moved : null);
     }
 
-    public void Cancel() => word.Clear();
+    private void Drop()
+    {
+        Facts = null; Foreign = null;
+        Letters = Array.Empty<Letter>();
+        Model.Discard();
+    }
+
+    public void Cancel()
+    {
+        if (Foreign == null) word.Clear();
+        Drop();
+    }
+
+    // K2 P4-05: another solve opens. The preview and the word at work are the earlier one's.
+    public void Forget()
+    {
+        word.Clear();
+        Drop();
+        Model.Refuse(null);
+        Model.Work(null);
+    }
+
+    // The preview that the host holds, of a word that is not the staged one: a program's draft, or any word a key previewed.
+    public void Take(HostWord made)
+    {
+        Foreign = made; Facts = made.Facts;
+        Letters = Array.Empty<Letter>();
+        string[] moves = Enumerable.Range(1, made.Steps).Select(step => "letter " + step.ToString(CultureInfo.InvariantCulture)).ToArray();
+        Model.Show(Origin.Solver, "a word of " + moves.Length.ToString("N0", CultureInfo.InvariantCulture) + (moves.Length == 1 ? " letter" : " letters"), made.Source, moves,
+            PreviewStatus.Ready, null, made.Facts.Effects, made.Facts.Protection, now(), wholeOnly: true, movedTotal: made.Facts.Moved);
+    }
+
+    // The shown preview follows the host's one. True where the host holds another that is to be shown (Take).
+    public bool Follow(HostPreview host)
+    {
+        Model.Work(host.Working);
+        switch (host.Of(Facts?.Id ?? 0, !Model.Done && Model.Pending is { Status: PreviewStatus.Ready }))
+        {
+            case PreviewFollow.Show:
+                if (!Model.Done && Model.Pending is { Status: PreviewStatus.Ready }) Model.MarkStale(Presses.Replaced);
+                return true;
+            case PreviewFollow.Old: Model.MarkStale(HostPreview.OutOfDate); break;
+            case PreviewFollow.Drop: Cancel(); break;
+            case PreviewFollow.Done: Model.MarkDone(); break;
+        }
+        return false;
+    }
+
     public void ToggleOverlay() => Overlay = !Overlay;
 
-    public void Scrub(string? argument, UserEvent? asked)
+    // One step or a place of the scrub; the answer is why the picture stays as it is, or null.
+    public string? Scrub(string? argument, UserEvent? asked)
     {
-        if (Model.Pending is not { Status: PreviewStatus.Ready } pending) return;
+        if (Model.Pending is not { } pending) return NoPreview;
+        if (Model.Done) return HostPreview.Committed;
+        if (pending.Status != PreviewStatus.Ready) return pending.Reason;
         int step = argument switch
         {
             "back" => Model.Scrub - 1,
@@ -177,8 +234,11 @@ public sealed class RepairPreview
             "end" => pending.Moves.Count,
             _ => int.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out int position) ? position : Model.Scrub,
         };
-        if (Math.Clamp(step, 0, pending.Moves.Count) != Model.Scrub && ledger.Record("scrub", "repair preview", asked))
-            Model.SetScrub(step);
+        if (Math.Clamp(step, 0, pending.Moves.Count) == Model.Scrub) return Model.Scrub == pending.Moves.Count ? AtTheEnd : Model.Scrub == 0 ? AtTheStart : AtThePlace;
+        if (!ledger.Record("scrub", "repair preview", asked)) return NeedsSolver;
+        Model.SetScrub(step);
+        Model.Refuse(null);
+        return null;
     }
 
     public string? CommitRefusal(UserEvent? asked)
@@ -191,7 +251,23 @@ public sealed class RepairPreview
 
     // D02-01: the whole word's one commit call, as WordCommit.Args assembles it; null while nothing can commit (no
     // word, a refused preview, or a preview without one menu letter per step).
-    public string? CommitArgs() => Facts is { Refusal: null, MenuLetters: { } menu } facts && Letters.Count > 0 && menu.Count == Letters.Count
+    // Why the first letters of the shown preview cannot become a preview of their own, or null. They are the ones on the screen.
+    public string? PartRefusal(int first) => Model switch
+    {
+        { Working: { } word } => HostPreview.AtWork(word.Letters),
+        { Pending: null } => NoPreview,
+        { Done: true } => HostPreview.Committed,
+        { Pending: { Status: not PreviewStatus.Ready } old } => old.Reason,
+        _ when Foreign == null || Foreign.Source == Repairs => WholeRepair,
+        _ when Foreign.Refusal == HostWord.UnknownSource => HostWord.UnknownSource,
+        _ when first != Model.Scrub => OtherPart,
+        _ => first > 0 && first < Model.Pending.Moves.Count ? null : NoPart,
+    };
+    public string PartArgs(int first) => $"{{\"draft\":{{\"part\":{{\"first\":{first.ToString(CultureInfo.InvariantCulture)},\"preview\":{Facts!.Id.ToString(CultureInfo.InvariantCulture)}}}}}}}";
+
+    // A word that the host previewed has its own call.
+    public string CommitRow => Foreign?.Row ?? WordCommit.Row;
+    public string? CommitArgs() => Foreign != null ? Foreign.Args : Facts is { Refusal: null, MenuLetters: { } menu } facts && Letters.Count > 0 && menu.Count == Letters.Count
         ? WordCommit.Args(Letters, menu, facts.LayerRevision, facts.AfterDigest, facts.ProtectedOrbits ?? Array.Empty<int>(), facts.Id)
         : null;
 }

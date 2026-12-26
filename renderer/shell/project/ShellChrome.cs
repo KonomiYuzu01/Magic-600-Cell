@@ -318,7 +318,7 @@ public sealed class ShellChrome
             _ when ShellSession.Handles(command) => ShellSession.Unavailable(command),
             _ when ShellExplore.Handles(command) => ShellExplore.Unavailable(argument),
             _ when ShellScene.Handles(command) => null,
-            _ when preview != null && ShellPreview.Handles(command) => preview.Unavailable(command),
+            _ when preview != null && (ShellPreview.Handles(command) || ShellPreview.Cuts(command, argument)) => preview.Unavailable(command, argument),
             _ when ShellStatus.Handles(command) => null,
             // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
             // the "Show all" switch is a row of a palette that is open over a selection.
@@ -518,11 +518,13 @@ public sealed class ShellChrome
             if (presses.Old(press) is { } old)
             {
                 frame.Say($"{registry.Commands[command].Label}: {old}", true);
+                preview?.Refused(command, old);
                 return;
             }
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
+                preview?.Refused(command, why);
                 return;
             }
             // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
@@ -538,7 +540,7 @@ public sealed class ShellChrome
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
                 case var own when asked == RowsA.DockPress && ShellRows.Handles(own, argument): ShellRows.Execute(command, argument, asked); break;
-                case var p when preview != null && ShellPreview.Handles(p):
+                case var p when preview != null && (ShellPreview.Handles(p) || ShellPreview.Cuts(p, argument)):
                     preview.Execute(command, argument, asked);
                     break;
                 // B28: the research rows (a rename is workspace.set research.names:<ref>=<name>), before workspace.set.
@@ -979,7 +981,7 @@ public sealed class ShellChrome
                         long before = Sent();
                         try { return owner.Gate?.Send(row, args, asked); }
                         finally { if (asked == null) besides += Sent() - before; }
-                    });
+                    }, Feed);
                 // PV-7: the bar's operation.execute commits this preview (RowsA).
                 RowsA.Presented = preview;
                 // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview
@@ -1425,7 +1427,7 @@ public sealed class ShellChrome
             return true;
         }
         if (_previewKeys.ContainsKey(key.PhysicalKeycode)) return true;
-        if (_preview is not { Pending: true }) return false;
+        if (_preview is not { Holds: true }) return false;
         // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
         // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
         // K2 P4-02: its row is the one that it has now, and it waits for its turn among the session's keys (Shell.OwnKey).

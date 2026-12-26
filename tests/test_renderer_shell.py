@@ -2800,8 +2800,9 @@ class D02Repair(unittest.TestCase):
         self.assertNotIn("PreviewArgs(", preview)
         # K2 P4-02: the call goes through the session's gate, with the solver's action behind it, and by no other way.
         self.assertEqual(preview.count("library.Invoke("), 0)
-        self.assertEqual(preview.count("send(WordCommit.Row, "), 1)
-        self.assertIn("return WordCommit.Refused(send(WordCommit.Row, args, asked));", preview)
+        # K2 P4-05: the model names the row: the word commit row for a menu word, the host's own one for a program's word.
+        self.assertEqual(preview.count("send(preview.CommitRow, "), 1)
+        self.assertIn("return WordCommit.Refused(send(preview.CommitRow, args, asked));", preview)
         self.assertIn("string? error = CommitWord(preview.CommitArgs(), asked);", preview)
         self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
         self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
@@ -2809,6 +2810,7 @@ class D02Repair(unittest.TestCase):
         self.assertIn("committed(string.Join(\" \", pending.Moves), revision);\n                ShellStyle.Committed(revision);", preview)
         model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "RepairPreview.cs")
         self.assertEqual(model.count("WordCommit.Args("), 1)
+        self.assertIn("public string CommitRow => Foreign?.Row ?? WordCommit.Row;", model)
         self.assertIn('public const string Row = "jumble.word.commit";', model)
         for field in ('json.WriteNumber("cap", letters[i].Cap);', 'json.WritePropertyName("letter");',
                       'json.WritePropertyName("revision");', 'json.WriteString("post", post);', 'json.WriteStartArray("orbits");'):

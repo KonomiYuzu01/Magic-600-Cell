@@ -216,7 +216,8 @@ class SamplePreview(unittest.TestCase):
 # shows no word.
 SHOW_CALLS = {
     "tools/looklab/app/Live/LabDemo.cs": 5,
-    "tools/looklab/app/Chrome/Model/RepairPreview.cs": 1,
+    # K2 P4-05: the second one shows a word that the host previewed (Take).
+    "tools/looklab/app/Chrome/Model/RepairPreview.cs": 2,
     # Track A's headless UI check (A1): a standalone PreviewModel of its own, which no session reads; no chain.
     "tools/looklab/app/Live/D03UiA.cs": 1,
 }
@@ -233,6 +234,8 @@ SHOWCHECKED_SOURCES = {
 CHAIN_BY_HOOK = {"LabDemo.cs:Stage": "the hook: PreviewSamples.OriginOf", "LabDemo.cs:Refuse": "none: a refusal shows no word",
                  "LabDemo.cs:SetParameter": "none: a refused rebuild shows no word", "LabDemo.cs:StageDraft": "none: a draft",
                  "RepairPreview.cs:Rebuild": "none: a repair the solver picked",
+                 "RepairPreview.cs:Take": "none: the host names the word's source and previews no research record; a source that the window does "
+                                          "not know cannot be committed (HostWord.UnknownSource, K2P4OnlyTheSolverCommits)",
                  "D03UiA.cs:DockAndBarReadRows": "none: track A's check on a standalone model"}
 
 
@@ -252,7 +255,7 @@ class EveryShowCall(unittest.TestCase):
         demo = text(LAB / "app" / "Live" / "LabDemo.cs")
         sources = re.findall(r"ShowChecked\([^,]+, ([^,]+),", demo)
         self.assertEqual(sorted(set(sources) - {"string statement"} - {"string source"}), sorted(SHOWCHECKED_SOURCES))
-        self.assertEqual(len(CHAIN_BY_HOOK), 6)
+        self.assertEqual(len(CHAIN_BY_HOOK), 7)
         self.assertIn('"Repair list"', text(LAB / "app" / "Chrome" / "Model" / "RepairPreview.cs"))
         # The hook knows the samples' sources and the Library's; none of them is a source listed as having no inputs.
         samples = set(re.findall(r'new\("preview (?:[^"\\]|\\.)*", "([^"]+)"', text(CHROME / "Model" / "SampleCheck.cs")))

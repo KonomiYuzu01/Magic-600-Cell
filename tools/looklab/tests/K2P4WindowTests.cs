@@ -82,7 +82,7 @@ internal static partial class Program
         Check(chrome.Contains("gate.Run(command, argument, asked, gated)", StringComparison.Ordinal), "a row of the session is not judged at the state that it meets");
         // What is seen is the drawn revision and the preview of a presented frame; what stands is read after the keys ended.
         K2P4InOrder(seen, "what the solver sees", "internal Sight Seen()", "_openRevision, _adoptedRevision", "library.KeyFacts(_host, out var facts)", "facts.OnScreen");
-        K2P4InOrder(seen, "what the session holds", "internal Sight Stands()", "SettleKeys();", "_openRevision", "library.PreviewReport(_host)", "\"head_revision\"", "library.PreviewState(_host)", "\"preview\"");
+        K2P4InOrder(seen, "what the session holds", "internal Sight Stands()", "SettleKeys();", "_openRevision", "library.PreviewReport(_host)", "\"head_revision\"", "library.PreviewState(_host)", "HostPreview.Read(");
         Check(shell.Contains("_chrome?.TakePreviewKey(previewKey) == true", StringComparison.Ordinal), "the preview's keys go another way");
     }
 
@@ -152,7 +152,7 @@ internal static partial class Program
         // The one call of a word's commit is the gate's, with the solver's action behind it.
         string commit = preview.Split("private void Commit(UserEvent? asked)")[1].Split("\n        }\n")[0];
         K2P4InOrder(commit, "a commit", "if (asked == null)", "preview.CommitRefusal(asked)", "CommitWord(preview.CommitArgs(), asked)");
-        Check(preview.Contains("return WordCommit.Refused(send(WordCommit.Row, args, asked));", StringComparison.Ordinal), "a commit is not sent once by the gate");
+        Check(preview.Contains("return WordCommit.Refused(send(preview.CommitRow, args, asked));", StringComparison.Ordinal), "a commit is not sent once by the gate");
         Check(!preview.Contains("library.Invoke(host, WordCommit.Row", StringComparison.Ordinal), "the preview commits past the gate");
         Check(chrome.Contains("try { return owner.Gate?.Send(row, args, asked); }", StringComparison.Ordinal), "the preview has another way to the session");
         // The gate refuses it without the solver, and answers with the receipt of this very call.

@@ -308,10 +308,8 @@ public partial class Shell : ISessionHost
     /// the new one's opening receipt starts its history, and with none the feed keeps nothing of the earlier one.</summary>
     private void Switched(ulong revision)
     {
-        if (repairPreview is { Pending: true })
-        {
-            ShellChrome.Run?.Invoke(D02.ShellPreview.CancelRow, null);
-        }
+        // K2 P4-05: the preview goes with its solve. ShellPreview.CancelRow would drop one of the solve that is open now.
+        repairPreview?.Forget();
         // K2 P2: a press, a drag and a menu that began in the earlier solve end with it.
         _gripPress = null;
         _viewDrag.Release();
