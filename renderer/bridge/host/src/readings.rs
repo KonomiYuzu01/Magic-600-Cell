@@ -14,8 +14,9 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
+//! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
-//! | `setup.rows`, `input.route` | not built yet: `setups.rs`, `route.rs` |
+//! | `setup.rows` | not built yet: `setups.rs` |
 //!
 //! ## An answer
 //!
@@ -50,6 +51,7 @@
 //!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
 //!   `next` is the last piece of the page when more follow, for `after`.
 
+use c600_command::keys::Route;
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::solving::DraftPhase;
@@ -98,12 +100,12 @@ pub(crate) fn not_built() -> Error {
 /// What a reading asks the host for beside the layer.
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
-    pub route: Result<Value, Error>,
+    pub route: Route,
 }
 
 impl Beside {
     fn of(turns: &mut Turns) -> Self {
-        Self { setups: turns.services().setups.clone(), route: crate::route::route(turns) }
+        Self { setups: turns.services().setups.clone(), route: turns.route() }
     }
 }
 
@@ -126,7 +128,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
-        "input.route" if bare => beside.route,
+        "input.route" if bare => Ok(crate::route::value(beside.route)),
         "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
         _ => return Err(invalid("names an unknown reading")),
     };

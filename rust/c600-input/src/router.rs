@@ -8,11 +8,12 @@
 
 use std::collections::BTreeMap;
 
+use c600_command::keys::Route;
 use c600_command::{code, CommandLayer, Direction, Error, Invocation, Kind, Receipt, Shell, Store};
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, MenuPin};
 
-use crate::binding::{resolve_binding, Arg, Binding, Destination, Resolution, RoutingClass, RoutingContext};
+use crate::binding::{resolve_binding, Arg, Binding, Resolution, RoutingClass, RoutingContext};
 use crate::chord::{Chord, Key};
 use crate::keymap::{BindingSpec, Finding, KeyMap};
 use crate::layout::Layout;
@@ -117,7 +118,6 @@ pub struct Slot {
 /// argument reads them, so none of them derives a new applied map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
-    pub destination: Destination,
     slots: Vec<Slot>,
     /// The current grip: an index into the applied slot map.
     pub grip: Option<usize>,
@@ -125,8 +125,6 @@ pub struct Context {
     /// (`CommandLayer::pin_menu`); a twist key's [`Arg::MenuItem`] resolves against them, and with none a twist key is
     /// refused before any envelope.
     pub menu: Option<MenuPin>,
-    /// The selected draft phase (`PhaseId`).
-    pub phase: Option<Value>,
     /// The preview's scrub position (`WordPosition`).
     pub scrub: i64,
     pub camera: Value,
@@ -136,17 +134,7 @@ pub struct Context {
 
 impl Context {
     pub fn new(slots: Vec<Slot>) -> Context {
-        Context {
-            destination: Destination::Live,
-            slots,
-            grip: None,
-            menu: None,
-            phase: None,
-            scrub: 0,
-            camera: Value::Null,
-            hover: None,
-            filter: None,
-        }
+        Context { slots, grip: None, menu: None, scrub: 0, camera: Value::Null, hover: None, filter: None }
     }
 
     /// The host's default slot map, which applies until the solver's first rebind.
@@ -231,12 +219,15 @@ pub struct Router {
     pub context: Context,
     held: BTreeMap<Key, Take>,
     pending: Vec<Chord>,
+    /// Where turns went at the last event ([`Shell::route`]).
+    route: Route,
     log: Vec<Dispatch>,
 }
 
 impl Router {
     pub fn new(keymap: KeyMap, context: Context) -> Router {
-        Router { keymap, focus: Focus::Puzzle, context, held: BTreeMap::new(), pending: Vec::new(), log: Vec::new() }
+        let (held, pending, log) = (BTreeMap::new(), Vec::new(), Vec::new());
+        Router { keymap, focus: Focus::Puzzle, context, held, pending, route: Route::START, log }
     }
 
     pub fn keymap(&self) -> &KeyMap {
@@ -301,6 +292,20 @@ impl Router {
         self.pending.clear();
     }
 
+    /// Asks the shell where a turn goes, at each event. A held key and an open group belong to the route they were pressed
+    /// in (ADR-D01.66): once it is another, a key that is still down does nothing until it is let go, whether the platform
+    /// flags its repeats or not.
+    fn follow<S: Store>(&mut self, shell: &mut Shell, layer: &CommandLayer<S>) {
+        shell.follow(layer);
+        let before = std::mem::replace(&mut self.route, shell.route());
+        if before != self.route {
+            self.pending.clear();
+            for take in self.held.values_mut().filter(|take| matches!(take, Take::Binding(_))) {
+                *take = Take::Other;
+            }
+        }
+    }
+
     /// Routes one key event. A key-down is a repeat when the platform flags it or when the router still holds the key;
     /// a repeat runs only a binding whose row's H-08 `repeat` flag is set, and only while its key is held.
     pub fn key<S: Store>(&mut self, shell: &mut Shell, layer: &mut CommandLayer<S>, event: KeyEvent) -> Routed {
@@ -316,6 +321,7 @@ impl Router {
         event: KeyEvent,
         admits: Admits<'_>,
     ) -> Routed {
+        self.follow(shell, layer);
         match event {
             KeyEvent::FocusLost => {
                 self.release();
@@ -355,6 +361,7 @@ impl Router {
         if focus == self.focus {
             return self.key_if(shell, layer, event, admits);
         }
+        self.follow(shell, layer);
         let now = std::mem::replace(&mut self.focus, focus);
         let pending = std::mem::take(&mut self.pending);
         let routed = self.key_if(shell, layer, event, admits);
@@ -409,7 +416,7 @@ impl Router {
         }
         let mut sequence = pending.clone();
         sequence.push(chord);
-        let context = RoutingContext { class: RoutingClass::Global, destination: self.context.destination };
+        let context = RoutingContext { class: RoutingClass::Global, destination: self.route.destination };
         let found = match resolve_binding(&sequence, context, self.keymap.bindings(), self.keymap.layout().id()) {
             Resolution::Bound(binding) => Some(binding.clone()),
             Resolution::Prefix => {
@@ -432,7 +439,7 @@ impl Router {
     }
 
     fn bound(&self, sequence: &[Chord], class: RoutingClass) -> Option<Binding> {
-        let context = RoutingContext { class, destination: self.context.destination };
+        let context = RoutingContext { class, destination: self.route.destination };
         match resolve_binding(sequence, context, self.keymap.bindings(), self.keymap.layout().id()) {
             Resolution::Bound(binding) => Some(binding.clone()),
             Resolution::Prefix | Resolution::Unhandled => None,
@@ -517,7 +524,7 @@ impl Router {
                 Arg::MenuItem(index) => {
                     menu_item(self.context.menu.as_ref().ok_or_else(|| missing("no twist menu is pinned"))?, *index)
                 }
-                Arg::Phase => self.context.phase.clone().ok_or_else(|| missing("no draft phase is selected"))?,
+                Arg::Phase => Value::String(self.route.phase.to_owned()),
                 Arg::Scrub(step) => Value::Int((self.context.scrub + step).max(0)),
                 Arg::List => list()?.list.clone(),
                 Arg::ListEntry(step) => {

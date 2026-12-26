@@ -1,14 +1,16 @@
 //! Where a key was pressed, and what acts there (P4-02; ADR-D03.32).
 //!
-//! The window hands over two facts with each press ([`Pressed`]), both as they were when the key went down: the place
-//! that had the keyboard focus, and the preview that was on the screen. One table ([`TABLE`]) says which routing classes
-//! act in each place, for the product's bindings and an overlay's alike. The preview makes a press authorise the
-//! operation that the solver saw, or nothing, although a posted key is routed later (`crate::Shell::press_at`).
+//! The window hands over three facts with each press ([`Pressed`]), all as they were when the key went down: the place
+//! that had the keyboard focus, the preview that was on the screen, and where turns went ([`Route`]). One table
+//! ([`TABLE`]) says which routing classes act in each place, for the product's bindings and an overlay's alike. The
+//! preview makes a press authorise the operation that the solver saw, or nothing, although a posted key is routed later
+//! (`crate::Shell::press_at`), and the route makes a turning key turn what the solver saw it would, or nothing.
 
-use crate::keys::binding::{resolve_binding, Destination, Resolution, RoutingClass, RoutingContext};
+use crate::keys::binding::{resolve_binding, Binding, Destination, Resolution, RoutingClass, RoutingContext};
 use crate::keys::chord::{Chord, Key};
 use crate::keys::keymap::KeyMap;
 use crate::keys::layout::Layout;
+use crate::receipt::{code, Error};
 use crate::table::{Kind, Table};
 
 /// Where the window had the keyboard focus when a key went down.
@@ -73,17 +75,57 @@ pub enum OnScreen {
     Settling(u64),
 }
 
+/// The phases of the operation draft, in their order (ADR-D01.66).
+pub const PHASES: [&str; 3] = ["Prepare", "Core", "Cleanup"];
+
+/// Where a turn goes (EV4.4; ADR-D01.66): onto the puzzle, or into the active phase of the operation draft. There is one,
+/// the shell's ([`crate::Shell::route`]); the active phase stays while turns go to the puzzle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub destination: Destination,
+    /// One of [`PHASES`].
+    pub phase: &'static str,
+}
+
+impl Route {
+    /// The route that a solve starts with.
+    pub const START: Route = Route { destination: Destination::Live, phase: PHASES[0] };
+
+    /// Refuses a turning key that was pressed while turns went by `shown` to another place than this one: a key that
+    /// waited turns what the window showed when it was pressed, or nothing. A key that means the same by every route is
+    /// no turning key, and a press that brings no route means the present one.
+    pub fn takes(self, binding: &Binding, shown: Option<Route>) -> Result<(), Error> {
+        let (Some(_), Some(shown)) = (binding.destination, shown) else { return Ok(()) };
+        let (then, now) = (shown.place(), self.place());
+        if then == now {
+            return Ok(());
+        }
+        let detail = format!("the key was pressed while turns went to {then}, and they go to {now} now");
+        Err(Error::new(code::REVISION_CHANGED, detail))
+    }
+
+    /// Where a turn goes, in words: in live the phase says nothing of it.
+    pub(crate) fn place(self) -> String {
+        match self.destination {
+            Destination::Live => "the puzzle".to_owned(),
+            Destination::Draft => format!("{} of the draft", self.phase),
+        }
+    }
+}
+
 /// What the window hands over with a press.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pressed {
     pub place: Option<Place>,
     pub preview: OnScreen,
+    /// Where turns went; `None` when the window did not say.
+    pub route: Option<Route>,
 }
 
 impl Pressed {
     /// A press in `place`, with no word on the screen's preview.
     pub fn at(place: Place) -> Pressed {
-        Pressed { place: Some(place), preview: OnScreen::Untold }
+        Pressed { place: Some(place), ..Pressed::default() }
     }
 }
 

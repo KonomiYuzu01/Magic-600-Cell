@@ -91,7 +91,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use c600_command::keys::{OnScreen, Place, Pressed};
+use c600_command::keys::{OnScreen, Place, Pressed, Route};
 use c600_command::{
     word_draft, Error as LayerError, FrameChain, FrameStamp as LayerStamp, PresentedFrame as LayerFrame, ShownPreview,
 };
@@ -166,8 +166,9 @@ use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 /// the key queue off the frame thread ([`m6h_key_post`], [`m6h_key_poll`], [`m6h_key_row`] and [`m6h_key_drain`],
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
 /// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1), and the facts of a press
-/// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4).
-pub const M6H_ABI_VERSION: u32 = 17;
+/// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4); version 18 where a turn goes, in each key's answer
+/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew.
+pub const M6H_ABI_VERSION: u32 = 18;
 
 pub const M6H_OK: i32 = 0;
 /// A null or malformed argument.
@@ -225,6 +226,16 @@ pub const M6H_SCREEN_PREVIEW: u32 = 1;
 /// time after which it can be committed (ADR-D01.9). The key can cancel it and commits nothing.
 pub const M6H_SCREEN_SETTLING: u32 = 2;
 
+/// [`M6hKey::route`], [`M6hKeyAnswer::route`] and [`M6hPressFacts::route`]: the active phase of the draft is Prepare. 0 is
+/// no route.
+pub const M6H_ROUTE_PREPARE: u32 = 1;
+/// As [`M6H_ROUTE_PREPARE`]: the active phase is Core.
+pub const M6H_ROUTE_CORE: u32 = 2;
+/// As [`M6H_ROUTE_PREPARE`]: the active phase is Cleanup.
+pub const M6H_ROUTE_CLEANUP: u32 = 3;
+/// Added to the phase while a turn goes into it. Without it a turn goes to the puzzle.
+pub const M6H_ROUTE_DRAFT: u32 = 4;
+
 /// [`M6hViewResult::status`]: the run has not ended yet.
 pub const M6H_VIEW_STATUS_PENDING: u32 = 0;
 /// [`M6hViewResult::status`]: the run's publication was installed; a draft is recorded at once.
@@ -237,7 +248,7 @@ pub const M6H_VIEW_KIND_RUN: u32 = 0;
 pub const M6H_VIEW_KIND_DRAFT: u32 = 1;
 
 /// The first [`ShellHost::pressed`]: no place told, and no preview on the screen.
-const NO_PRESS: Pressed = Pressed { place: None, preview: OnScreen::Nothing };
+const NO_PRESS: Pressed = Pressed { place: None, preview: OnScreen::Nothing, route: None };
 
 /// The place that `focus`, one of [`m6h_set_focus`]'s values, names.
 fn place_of(focus: u32) -> Result<Option<Place>, Failure> {
@@ -362,7 +373,9 @@ const _: () = assert!(M6H_PANES_MAX == PANES_MAX);
 pub struct M6hKey {
     /// [`M6H_PRESS_NONE`], [`M6H_PRESS_COMMITTED`], [`M6H_PRESS_REFUSED`] or [`M6H_PRESS_OTHER`].
     pub press: u32,
-    pub reserved: u32,
+    /// Where the next turn goes: a phase, [`M6H_ROUTE_PREPARE`] to [`M6H_ROUTE_CLEANUP`], and [`M6H_ROUTE_DRAFT`] more
+    /// while turns go into it.
+    pub route: u32,
     /// The engine revision of the session's head after the key: for a committed press, the revision that shows it.
     /// Its adoption may still be pending when the call returns ([`m6h_key_down`]); when a later key replaces the head
     /// first, that revision is never adopted, and the frames go on to the later one, which shows this press as well.
@@ -1122,10 +1135,20 @@ impl ShellHost {
         self.keys.reports.push(report);
     }
 
+    /// Where the next turn goes, as the window may show it: none without a session, and while a batch of keys holds the
+    /// session, as it was when the batch left.
+    fn route(&mut self) -> Option<Route> {
+        if !self.keys.flying() {
+            self.pressed.route = self.turns.as_mut().map(Turns::route);
+        }
+        self.pressed.route
+    }
+
     /// What a key that goes down now is handed over with (P4-02). A preview that has not been shown for its time yet is
     /// told as that, since the key can be routed later: the press counts, and the layer's own clock judges again then.
     fn press_now(&mut self) -> Pressed {
         self.check_presented();
+        self.route();
         let mut pressed = self.pressed;
         if let OnScreen::Preview(id) = pressed.preview {
             let settle = self.shown.as_ref().filter(|shown| shown.id == id).and_then(|shown| shown.settle);
@@ -1235,6 +1258,7 @@ impl ShellHost {
             return self.drain_keys();
         }
         self.check_presented();
+        self.route();
         let turns = self.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
         if let Err(turns) = self.keys.launch(turns) {
             // No worker thread: route here, as the synchronous call does.
@@ -3023,7 +3047,8 @@ pub unsafe extern "C" fn m6h_key_down(
             // failure, not the key's.
             let _ = shell.sync_preview();
             if !out.is_null() {
-                out.write(M6hKey { press, reserved: 0, engine_revision: shell.assigned });
+                let route = route::code(shell.route());
+                out.write(M6hKey { press, route, engine_revision: shell.assigned });
             }
             Ok(())
         })
@@ -3777,7 +3802,8 @@ pub struct M6hKeyAnswer {
     pub engine_revision: u64,
     /// 1 when the key was armed and its row turns a plane: [`m6h_key_row`] writes it until the next poll; else 0.
     pub row_status: u32,
-    pub reserved: u32,
+    /// As [`M6hKey::route`], at this answer: with several keys answered at once each says where the next turn goes now.
+    pub route: u32,
     /// The armed row's revision, as [`m6h_twist_transform`]'s `out_revision`: the one handed to the head before the key.
     pub row_revision: u64,
 }
@@ -3832,9 +3858,13 @@ pub struct M6hPressFacts {
     pub screen: u32,
     /// The ID of the preview on the screen; with [`M6H_SCREEN_NOTHING`] 0, and not read.
     pub preview: u64,
+    /// As [`M6hKey::route`]: where turns went. 0 says nothing of it, and a turn then goes where turns go when the key is
+    /// routed.
+    pub route: u32,
+    pub reserved: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<M6hPressFacts>() == 16);
+const _: () = assert!(std::mem::size_of::<M6hPressFacts>() == 24);
 
 impl M6hPressFacts {
     fn of(pressed: Pressed) -> M6hPressFacts {
@@ -3850,7 +3880,7 @@ impl M6hPressFacts {
             OnScreen::Settling(id) => (M6H_SCREEN_SETTLING, id),
             OnScreen::Nothing | OnScreen::Untold => (M6H_SCREEN_NOTHING, 0),
         };
-        M6hPressFacts { place, screen, preview }
+        M6hPressFacts { place, screen, preview, route: route::code(pressed.route), reserved: 0 }
     }
 
     fn pressed(&self) -> Result<Pressed, Failure> {
@@ -3860,12 +3890,12 @@ impl M6hPressFacts {
             M6H_SCREEN_SETTLING => OnScreen::Settling(self.preview),
             other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a screen state of this interface"))),
         };
-        Ok(Pressed { place: place_of(self.place)?, preview })
+        Ok(Pressed { place: place_of(self.place)?, preview, route: route::told(self.route)? })
     }
 }
 
-/// Writes the facts of a press made now (P4-02): the place that has the keyboard focus and the preview that the newest
-/// confirmed frame showed. The window calls it when a key goes down and posts the key with them
+/// Writes the facts of a press made now (P4-02): the place that has the keyboard focus, the preview that the newest
+/// confirmed frame showed, and where turns go. The window calls it when a key goes down and posts the key with them
 /// ([`m6h_key_post_as`]), at once or once a running sweep has ended. It waits for no key and needs no open session.
 ///
 /// # Safety
@@ -3888,7 +3918,8 @@ pub unsafe extern "C" fn m6h_press_facts(handle: *mut ShellHost, out_facts: *mut
 /// [`m6h_key_post`] of a key that went down with `facts` ([`m6h_press_facts`]; P4-02), which can be older than the
 /// present ones: the key acts in the place where it was pressed, although the focus has moved since, and it commits or
 /// cancels the preview that was on the screen then, or nothing; it commits only what had been shown for its time when the
-/// key went down. A place or a screen state that is not one of this
+/// key went down. A turning key turns only where turns went then: once they go elsewhere it is refused, and its receipt
+/// says why. A place, a screen state or a route that is not one of this
 /// interface answers [`M6H_E_INVALID_ARGUMENT`], as null facts do, and no key is posted.
 ///
 /// # Safety
@@ -3942,13 +3973,14 @@ pub unsafe extern "C" fn m6h_key_poll(handle: *mut ShellHost, out: *mut M6hKeyAn
                 return Ok(());
             };
             let row_revision = answer.row.as_ref().map_or(0, |(_, revision)| *revision);
+            let route = route::code(shell.route());
             out.write(M6hKeyAnswer {
                 ticket: answer.ticket,
                 code: answer.code,
                 press: answer.press,
                 engine_revision: answer.engine_revision,
                 row_status: u32::from(answer.row.is_some()),
-                reserved: 0,
+                route,
                 row_revision,
             });
             shell.keys.row = answer.row.map(|(row, _)| (answer.ticket, row));

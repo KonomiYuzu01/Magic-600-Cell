@@ -21,6 +21,10 @@
 //! A posted key, a clicked button and a typed row all end in [`Shell::prepare`] and [`Shell::send`], so one admission
 //! mints one token for each, and a press commits the preview it names or nothing.
 //!
+//! The shell also holds where a turn goes ([`Shell::route`]), the one state that every entrance asks: its own key route,
+//! the router and the host. The rows [`DESTINATION_ROW`] and [`PHASE_ROW`] set it, and the shell carries them out itself
+//! ([`Shell::send`]): the route belongs to the window and not to the solve.
+//!
 //! The shell keeps the palette it read last ([`Shell::read_palette`], [`crate::palette`]): one read per revision and
 //! generation, and a search of the kept palette for each keystroke, with no engine call (EV4.2, KN5.6).
 
@@ -28,17 +32,25 @@ use c600_kernel::json::{self, Value};
 
 use crate::budget::Budget;
 use crate::disclosure::Disclosure;
+use crate::forms;
 use crate::frame::{PresentedFrame, ShownPreview};
 use crate::jumble::JUMBLE_WORD_ROW;
 use crate::keys::{
-    Arg, BindingSpec, ChordIntent, Destination, KeyMap, OnScreen, Place, Pressed, Resolution, DRAFT_LAYOUT,
+    Arg, BindingSpec, ChordIntent, Destination, KeyMap, OnScreen, Pressed, Resolution, Route, DRAFT_LAYOUT, PHASES,
 };
+use crate::layer::solving::APPEND_ROW;
 use crate::layer::{Caller, CommandLayer, Invocation};
 use crate::palette::Palette;
 use crate::receipt::{code, ActionHint, CompletionKind, Direction, Error, Receipt, Revision, Status};
 use crate::store::Store;
 use crate::table::{PreviewRule, Row};
 use crate::token::{args_digest, PreviewBinding, Secret, Token, TokenBinding};
+use crate::twist::TWIST_ROW;
+
+/// H-08's row that says whether a turn goes to the puzzle or into the draft, and into which phase of it.
+pub const DESTINATION_ROW: &str = "input.destination.set";
+/// H-08's row that says which phase of the draft is the active one.
+pub const PHASE_ROW: &str = "operation.phase.select";
 
 /// The shell of one launch.
 pub struct Shell {
@@ -49,9 +61,9 @@ pub struct Shell {
     /// The engine epoch of the last envelope, which names the shell's command IDs after the first epoch (L10).
     epoch: u64,
     keymap: KeyMap,
-    /// The input destination the key route resolves for (EV4.4; DT-M1 C4): twist keys twist the puzzle when it is
-    /// live and append to the draft when it is the draft.
-    pub destination: Destination,
+    /// Where a turn goes, and the solve that the draft was chosen in ([`Shell::follow`]).
+    route: Route,
+    drafting: u64,
     /// The editor's draft, `{"recipe": [...]}`.
     pub draft: Option<Value>,
     presented: Option<PreviewBinding>,
@@ -78,7 +90,8 @@ impl Shell {
             commands: 0,
             epoch: 1,
             keymap: KeyMap::default_for(DRAFT_LAYOUT).expect("the draft default map passes EV4.7's checks"),
-            destination: Destination::Live,
+            route: Route::START,
+            drafting: 0,
             draft: None,
             presented: None,
             seen: OnScreen::Untold,
@@ -89,11 +102,71 @@ impl Shell {
         }
     }
 
-    /// Replaces the secret after a restart; every earlier token stays invalid, and the palette is read again.
+    /// Replaces the secret after a restart; every earlier token stays invalid, the palette is read again, and turns go to
+    /// the puzzle.
     pub fn restart(&mut self, secret: Secret) {
         self.secret = secret;
+        self.route.destination = Destination::Live;
         self.presented = None;
         self.palette = None;
+    }
+
+    /// Where a turn goes (EV4.4; DT-M1 C4; ADR-D01.66): a twist key twists the puzzle when it is live and appends to the
+    /// active phase when it is the draft.
+    pub fn route(&self) -> Route {
+        self.route
+    }
+
+    /// Sets where a turn goes. The draft is refused while no turn could join it, in the layer's own words: with Jumble on,
+    /// or in recovery. A lock refuses nothing here, since the draft may hold what may not be committed.
+    pub fn set_route<S: Store>(&mut self, layer: &CommandLayer<S>, route: Route) -> Result<(), Error> {
+        if route.destination == Destination::Draft {
+            layer.availability(APPEND_ROW)?;
+            self.drafting = layer.completion().solve;
+        }
+        self.route = route;
+        Ok(())
+    }
+
+    /// Takes the route back to the puzzle once the solve that the draft was chosen in is another, or Jumble is on. The
+    /// solver chooses the draft again. It reads nothing while turns go to the puzzle.
+    pub fn follow<S: Store>(&mut self, layer: &CommandLayer<S>) {
+        let kept = || layer.jumbled().is_none() && layer.completion().solve == self.drafting;
+        if self.route.destination == Destination::Draft && !kept() {
+            self.route.destination = Destination::Live;
+        }
+    }
+
+    /// Carries out a row that sets the route. The layer hears nothing of it, so neither history, no record and no
+    /// recording has it, and no revision moves. The layer refuses the row to every caller that comes to it past the shell.
+    fn switch<S: Store>(&mut self, layer: &CommandLayer<S>, invocation: Invocation) -> Receipt {
+        let status = match self.asked(layer, &invocation).and_then(|route| self.set_route(layer, route)) {
+            Ok(()) => Status::Accepted,
+            Err(error) => Status::Refused(error),
+        };
+        Receipt { command: invocation.command, request: args_digest(&invocation.args), job: None, status }
+    }
+
+    /// The route that `invocation` asks for: what it does not name stays as it is.
+    fn asked<S: Store>(&self, layer: &CommandLayer<S>, invocation: &Invocation) -> Result<Route, Error> {
+        let form = |detail: &str| Error::new(code::ARGUMENT_FORM, detail);
+        let row = layer.table().row(&invocation.row).expect("a prepared row");
+        let args = invocation.args.as_object().ok_or_else(|| form("the arguments are not an object"))?;
+        if !forms::names_fit(row, args.keys().map(String::as_str)) {
+            return Err(form(&format!("`{}` takes {:?}", row.id, row.arguments)));
+        }
+        forms::check_forms(row, args)?;
+        let mut route = self.route;
+        if let Some(phase) = args.get("phase") {
+            let known = PHASES.into_iter().find(|name| phase.as_str() == Some(name));
+            route.phase = known.ok_or_else(|| form("`phase` is Prepare, Core or Cleanup"))?;
+        }
+        match args.get("destination").and_then(Value::as_str) {
+            Some("draft") => route.destination = Destination::Draft,
+            Some(_) => route.destination = Destination::Live,
+            None => {}
+        }
+        Ok(route)
     }
 
     /// The checked key map ([`crate::keys::KeyMap`]).
@@ -259,11 +332,17 @@ impl Shell {
     /// Builds one press's invocation of `row` with absolute arguments, minting a token when the row takes one, without
     /// sending it. A word commit with no presented preview stops at the shell's gate (step 1). An invocation of a row
     /// an entry serves declares the shell's budget ([`Shell::budget`]: every profile's ceiling, [`Budget::CEILING`],
-    /// by default; `None` declares none); an invocation of another row declares none.
+    /// by default; `None` declares none); an invocation of another row declares none. A turn that names the puzzle, as a
+    /// menu's or a recording's can, is refused while turns go into the draft, as no key makes one then.
     pub fn prepare<S: Store>(&mut self, layer: &CommandLayer<S>, row: &str, args: Value) -> Result<Invocation, Error> {
         let Some(found) = layer.table().row(row).cloned() else {
             return Err(Error::new(code::UNKNOWN_ROW, format!("no row `{row}`")));
         };
+        self.follow(layer);
+        if row == TWIST_ROW && self.route.destination == Destination::Draft {
+            let detail = format!("this turn is for the puzzle, and turns go to {} now", self.route.place());
+            return Err(Error::new(code::REVISION_CHANGED, detail));
+        }
         if found.preview == PreviewRule::Required && self.presented().is_none() {
             return Err(self.no_preview(layer));
         }
@@ -283,8 +362,12 @@ impl Shell {
 
     /// Sends a prepared invocation on the shell's channel, which stamps [`Caller::Shell`] (ruling 4). A commit that moves
     /// the state, or a completed cancel, ends the presented preview. A committed receipt that keeps the state, such as a
-    /// record write's undo or redo (a workspace inverse), keeps it, as the layer keeps the preview (draft).
+    /// record write's undo or redo (a workspace inverse), keeps it, as the layer keeps the preview (draft). A row that sets
+    /// where a turn goes ends here, whoever sent it: a key, a button, the palette or a call of the host's own.
     pub fn send<S: Store>(&mut self, layer: &mut CommandLayer<S>, invocation: Invocation) -> Receipt {
+        if [DESTINATION_ROW, PHASE_ROW].contains(&&*invocation.row) {
+            return self.switch(layer, invocation);
+        }
         let cancel = invocation.row == "operation.preview.cancel";
         let state = layer.revision().state;
         let receipt = layer.invoke(&Caller::Shell, invocation);
@@ -292,6 +375,7 @@ impl Shell {
         if moved || (cancel && matches!(receipt.status, Status::Completed(_))) {
             self.presented = None;
         }
+        self.follow(layer);
         receipt
     }
 
@@ -372,9 +456,9 @@ impl Shell {
     /// `sequence` is one or more chords separated by spaces, each a physical chord (`Ctrl+KeyZ`) or a character intent
     /// (`Ctrl+'z'`) that the active layout resolves. An auto-repeat (`repeat`) of a row without the `repeat` flag is
     /// dropped (`Ok(None)`). A sequence that binds nothing, or that is only a prefix group, is refused with
-    /// `KN5:input.unknown_row`. The shell resolves the draft, the presented preview, the hints of both histories and the
-    /// revision; a relative name that needs the router's focus, grip or menu (a list, an entry, a grip slot, a menu
-    /// item, a phase or a scrub position) is refused with `KN5:input.argument_form` before any envelope.
+    /// `KN5:input.unknown_row`. The shell resolves the draft, the active phase, the presented preview, the hints of both
+    /// histories and the revision; a relative name that needs the router's focus, grip or menu (a list, an entry, a grip
+    /// slot, a menu item or a scrub position) is refused with `KN5:input.argument_form` before any envelope.
     pub fn press<S: Store>(
         &mut self,
         layer: &mut CommandLayer<S>,
@@ -388,7 +472,8 @@ impl Shell {
     /// the one table ([`crate::keys::context::TABLE`]), and a commit or a cancel finds the presented preview only when
     /// it is the one that the press saw. A key that waited while the preview came onto the screen is refused with
     /// `KN5:stale.no_fresh_preview`, and a commit key that was pressed before the preview had been shown for its time
-    /// with `KN5:busy.preview_settling`. Neither is kept.
+    /// with `KN5:busy.preview_settling`. A turning key whose turn would go elsewhere now is refused ([`Route::takes`]).
+    /// None is kept.
     pub fn press_at<S: Store>(
         &mut self,
         layer: &mut CommandLayer<S>,
@@ -396,20 +481,20 @@ impl Shell {
         repeat: bool,
         pressed: Pressed,
     ) -> Result<Option<Receipt>, Error> {
-        self.seeing(pressed.preview, |shell| match shell.resolve_press(layer, sequence, repeat, pressed.place)? {
+        self.seeing(pressed.preview, |shell| match shell.resolve_press(layer, sequence, repeat, pressed)? {
             Some((row, args)) => shell.invoke(layer, &row, args).map(Some),
             None => Ok(None),
         })
     }
 
-    /// The row and the absolute arguments that a press in `place` means now, without sending them; `None` for an
-    /// auto-repeat of a row without the `repeat` flag.
+    /// The row and the absolute arguments that a press handed over with `pressed` means now, without sending them; `None`
+    /// for an auto-repeat of a row without the `repeat` flag.
     pub fn resolve_press<S: Store>(
         &self,
         layer: &CommandLayer<S>,
         sequence: &str,
         repeat: bool,
-        place: Option<Place>,
+        pressed: Pressed,
     ) -> Result<Option<(String, Value)>, Error> {
         let unbound = || Error::new(code::UNKNOWN_ROW, format!("`{sequence}` is not bound here"));
         let layout = *self.keymap.layout();
@@ -418,7 +503,7 @@ impl Shell {
             .map(|text| ChordIntent::parse(text).and_then(|intent| intent.resolve(&layout)))
             .collect();
         let chords = chords.ok_or_else(unbound)?;
-        let binding = match self.keymap.resolve_at(place, &chords, self.destination, layer.table()) {
+        let binding = match self.keymap.resolve_at(pressed.place, &chords, self.route.destination, layer.table()) {
             (_, Resolution::Bound(binding)) => binding.clone(),
             (_, Resolution::Prefix | Resolution::Unhandled) => return Err(unbound()),
         };
@@ -427,6 +512,7 @@ impl Shell {
         if repeat && !row.repeat {
             return Ok(None);
         }
+        self.route.takes(&binding, pressed.route)?;
         let mut args = Vec::new();
         for (name, arg) in &binding.args {
             let hint = |hint: Option<ActionHint>| {
@@ -443,6 +529,7 @@ impl Shell {
                 Arg::LayoutUndoHint => hint(layer.layout_hint(Direction::Undo))?,
                 Arg::LayoutRedoHint => hint(layer.layout_hint(Direction::Redo))?,
                 Arg::Revision => layer.revision().to_json(),
+                Arg::Phase => Value::String(self.route.phase.to_owned()),
                 other => {
                     let detail = format!("`{}`: the shell's key route resolves no {other:?}", binding.command);
                     return Err(Error::new(code::ARGUMENT_FORM, detail));

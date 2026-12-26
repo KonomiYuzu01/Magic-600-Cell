@@ -2915,6 +2915,8 @@ impl<S: Store> CommandLayer<S> {
                 }
             }
             EXPLORE_ROW | FIND_ROW | history::ROW => Ok(()),
+            // The shell carries them out ([`crate::shell::Shell::send`]), and here they are refused as rows that are not built.
+            crate::shell::DESTINATION_ROW | crate::shell::PHASE_ROW => Ok(()),
             OBJECT_COPY_ROW => self.object_copy_gates(),
             ONE_KEY_ROW => {
                 if self.commit_held {

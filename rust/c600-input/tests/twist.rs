@@ -66,8 +66,7 @@ fn every_twist_key_sends_the_exact_request_of_its_item_and_commits_its_retained_
     assert!(f.layer.preview().is_none(), "a live twist has no preview");
 
     // The draft destination: the same exact request, appended to the selected phase.
-    f.router.context.destination = Destination::Draft;
-    f.router.context.phase = Some(text("Core"));
+    f.route(Destination::Draft);
     f.router.context.grip = Some(2);
     let mut expected = f.layer.revision().clone();
     expected.workspace += 1;
@@ -295,16 +294,14 @@ fn ct_bnd_19_no_view_model_field_holds_a_live_twist_before_its_key_releases_it()
     f.router.set_focus(Focus::Puzzle);
     nothing_released(&f, &mut model, &start, &values, "a twist key typed in a text field");
 
-    f.router.context.destination = Destination::Draft;
-    f.router.context.phase = Some(text("Core"));
+    f.route(Destination::Draft);
     let routed = f.tap("KeyJ");
     assert_eq!(row(&routed), "operation.phase.append_twist");
     assert!(matches!(routed.receipt().unwrap().status, Status::Completed(_)));
     let draft = model.adopt(&candidate(&f.layer)).unwrap();
     assert_eq!(draft, view::Revision { workspace: start.revision.workspace + 1, ..start.revision });
     let start = model.frame_input();
-    f.router.context.destination = Destination::Live;
-    f.router.context.phase = None;
+    f.route(Destination::Live);
     nothing_released(&f, &mut model, &start, &values, "a twist key in the draft destination");
 
     f.router.context.menu = None;

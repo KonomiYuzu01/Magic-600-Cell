@@ -134,7 +134,6 @@ fn held_state_changing_keys_are_admitted_once_however_many_repeats_arrive() {
     let mut f = fixture("key", "us-qwerty");
     f.pin_menu();
     f.router.context.grip = Some(0);
-    f.router.context.phase = Some(text("Core"));
 
     f.shell.draft = Some(word_draft(&word(&[1])));
     let preview = hold_once(&mut f, PREVIEW_KEY);
@@ -167,12 +166,12 @@ fn held_state_changing_keys_are_admitted_once_however_many_repeats_arrive() {
     assert_eq!(row(&inverse), "twist.apply");
     assert!(matches!(status(&inverse), Status::Committed(_)), "{:?}", status(&inverse));
     assert_eq!(f.layer.store().log.len(), 5);
-    f.router.context.destination = Destination::Draft;
+    f.route(Destination::Draft);
     let append = hold_once(&mut f, "KeyJ");
     assert_eq!(row(&append), "operation.phase.append_twist");
     assert!(matches!(status(&append), Status::Completed(_)));
     assert_eq!(f.layer.records()["solving/draft/core"].version, 1);
-    f.router.context.destination = Destination::Live;
+    f.route(Destination::Live);
 
     assert_eq!(row(&hold_once(&mut f, "F9")), "keyboard.toggle");
     assert!(matches!(f.tap("Ctrl+KeyG"), Routed::Prefix));
