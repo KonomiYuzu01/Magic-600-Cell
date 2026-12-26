@@ -1,0 +1,167 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Magic600.Chrome;
+
+namespace Magic600.Shell.Editor;
+
+/// <summary>One text for the editor library: its bytes by their digest, and the author class and lineage that the host gave it.
+/// Candidate: the solver pressed Check. Caret: the solver asked for the words that fit there.</summary>
+internal sealed record TextAsk(string Text, string Digest, string? Author, string Lineage, bool Candidate = false, ulong? Caret = null)
+{
+    /// <summary>Whether what is found in the one holds for the other: the same bytes of the same author class.</summary>
+    public bool Same(TextAsk? other) => other is { } one && (Digest, Author, Lineage) == (one.Digest, one.Author, one.Lineage);
+}
+
+/// <summary>What the library found in one text: its diagnosis, the checked candidate or why there is none, the words at the caret,
+/// or why the library could not read it at all.</summary>
+internal sealed record TextFound(TextAsk Of, string Diagnosis, string? Checked = null, string? Refused = null, string? Completion = null, string? Failed = null);
+
+/// <summary>
+/// The library's reads of the field's text, on a thread of their own: a long text takes the library some hundred milliseconds,
+/// and no frame waits for that. One read runs at a time, since the library's handle is for one caller. Of the texts that
+/// wait only the newest is read. An answer is taken only for the text that the field shows then; every other one is dropped.
+/// </summary>
+internal sealed class TextChecks
+{
+    private readonly object _gate = new();
+    private readonly Func<TextAsk, TextFound> _read;
+    private readonly List<TextFound> _found = new();
+    private TextAsk? _next;
+    private Task? _works;
+    private bool _ended;
+
+    /// <param name="read">Reads one text with the library. It runs on another thread, so it touches neither the window nor the host.</param>
+    public TextChecks(Func<TextAsk, TextFound> read) => _read = read;
+
+    /// <summary>Whether a read runs or waits: the library's handle is not the window's then.</summary>
+    public bool Busy
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _works != null;
+            }
+        }
+    }
+
+    public void Ask(TextAsk ask)
+    {
+        lock (_gate)
+        {
+            if (_ended)
+            {
+                return;
+            }
+            // What the solver asked of a text that still waits stays asked.
+            _next = ask.Same(_next) ? ask with { Candidate = ask.Candidate || _next!.Candidate, Caret = ask.Caret ?? _next!.Caret } : ask;
+            _works ??= Task.Run(Work);
+        }
+    }
+
+    private void Work()
+    {
+        while (true)
+        {
+            TextAsk ask;
+            lock (_gate)
+            {
+                if (_next is not { } next)
+                {
+                    _works = null;
+                    return;
+                }
+                (ask, _next) = (next, null);
+            }
+            TextFound found;
+            try
+            {
+                found = _read(ask);
+            }
+            catch (Exception error)
+            {
+                found = new TextFound(ask, string.Empty, Failed: error.Message);
+            }
+            lock (_gate)
+            {
+                _found.Add(found);
+            }
+        }
+    }
+
+    /// <summary>What was found in the text that is shown, in its order; null is no text.</summary>
+    public IReadOnlyList<TextFound> Take(TextAsk? shown)
+    {
+        lock (_gate)
+        {
+            var found = _found.Where(one => one.Of.Same(shown)).ToArray();
+            _found.Clear();
+            return found;
+        }
+    }
+
+    /// <summary>No text is read from here on. The read that runs ends first: the library goes after it.</summary>
+    public void End()
+    {
+        Task? works;
+        lock (_gate)
+        {
+            (_ended, _next, works) = (true, null, _works);
+        }
+        works?.Wait();
+    }
+}
+
+/// <summary>Where a window has the live editor.</summary>
+internal enum EditorStand
+{
+    None,
+    /// <summary>A panel at the window's edge, without a frame: launch.py --editor.</summary>
+    Window,
+    /// <summary>The frame's pane <see cref="EditorPlace.Pane"/>.</summary>
+    Pane,
+}
+
+internal static class EditorPlace
+{
+    public const string Pane = "editor";
+
+    /// <summary>The frame has the live editor in its pane, without a switch; sample mode has the sample's.</summary>
+    public static EditorStand Of(bool frame, bool sample, bool asked) =>
+        sample ? EditorStand.None : frame ? EditorStand.Pane : asked ? EditorStand.Window : EditorStand.None;
+
+    /// <summary>The pane that shows a document: a script's is the live editor, where there is one. The live session has none.</summary>
+    public static string? PaneOf(Document document, bool live) => document.Kind switch
+    {
+        DocumentKind.Session => null,
+        DocumentKind.Script when live => Pane,
+        _ => "document:" + document.Id,
+    };
+
+    /// <summary>Why the editor's library cannot be loaded, by its file's name, or null.</summary>
+    public static string? Missing(string? file, Func<string, bool> exists) =>
+        string.IsNullOrEmpty(file) ? "the start did not name the editor's library" : exists(file) ? null : $"the file {Path.GetFileName(file)} is missing";
+}
+
+/// <summary>The language's words by the class that colours them (rust/c600-syntax and rust/c600-editor; tests/test_renderer_shell.py
+/// compares the lists).</summary>
+internal static class ScriptWords
+{
+    public static readonly IReadOnlyList<string> Keywords = Array.AsReadOnly(new[]
+    {
+        "charge", "command", "contract", "edition", "effects", "export", "false", "fn", "import", "let", "match", "menu", "module", "q5", "record",
+        "requires", "return", "true", "word",
+    });
+    public static readonly IReadOnlyList<string> Types = Array.AsReadOnly(new[]
+    {
+        "Approx", "ApproxBool", "Bool", "Budget", "Bytes", "Colour", "CompressedWord", "Cost", "Derivation", "Digest", "Display", "Evidence", "F2", "F5",
+        "Generator", "Holds", "Int", "LabelCheckpointVerdict", "LevelValue", "List", "Map", "MenuWord", "Nat", "Partial", "Piece", "Pose", "PoseTable",
+        "PoseTableIndex", "Q5", "Rat", "Reachability", "Receipt", "RetainedCheckpointVerdict", "RotationRequest", "Set", "Slot", "State", "Status",
+        "Sticker", "StickerTestVerdict", "Target", "Text", "TraceEqualityKey", "Unit", "Verdict", "Word", "WordEqualityKey", "WordStream",
+    });
+    /// <summary>What a program reads or changes: the words of an effects list.</summary>
+    public static readonly IReadOnlyList<string> References = Array.AsReadOnly(new[] { "budget", "preview", "snapshot", "view", "workspace" });
+}

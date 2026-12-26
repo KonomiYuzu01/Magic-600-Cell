@@ -6,6 +6,7 @@ using System.Text.Json;
 using Godot;
 using LookLab.App.Live;
 using Magic600.Chrome;
+using Magic600.Shell.Editor;
 
 namespace Magic600.Shell.D02;
 
@@ -212,7 +213,9 @@ internal static class ShellDocuments
             if (GodotObject.IsInstanceValid(body.Value)) body.Value.AskImport(body.Key == "document:" + set.Active.Id && gate.AskingOf(set.Active));
     }
 
-    private static string? PaneOf(Document document) => document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
+    // K2: a script is shown by the live editor, whose pane is the layout's own. Sample mode, and a window whose editor did not open,
+    // have a pane for each script.
+    private static string? PaneOf(Document document) => EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here);
 
     // ADR-D03 D14 (ADR-D01.82; D03-E-16): in sample mode the pane of a checked log is the view of its saved state,
     // with the scrub over its history. A log whose check did not pass, a script and the session have no view, and
@@ -255,7 +258,7 @@ internal static class ShellDocuments
         // ADR-D03 D12: a comparison is of the log shown at the bytes both logs have: another document, or other
         // bytes, ends it.
         if (compared != null && (pane != shownPane || !StillCompared(set))) EndCompare(frame);
-        if (shownPane is { } old && old != pane && frame.Model.IsOpen(old)) frame.Model.Close(old);
+        if (shownPane is { } old && old != pane && old != EditorPlace.Pane && frame.Model.IsOpen(old)) frame.Model.Close(old);
         shownPane = pane;
         if (pane == null)
         {
@@ -263,6 +266,12 @@ internal static class ShellDocuments
             return;
         }
         shownAs = (document.Name, document.Binding);
+        if (pane == EditorPlace.Pane)
+        {
+            // The editor has the text already (ScriptField); its pane only comes forward.
+            Forward(frame, pane);
+            return;
+        }
         DocumentBody body = BodyOf(pane);
         if (!sampleOn) Shown[pane] = document;
         body.Show(document, set.Problems());
@@ -272,6 +281,11 @@ internal static class ShellDocuments
         // carries no chip (rev6), and a script is an editor pane, no view of a state.
         // ADR-D03 D16: the chip is the checked version's; the file on disk shown in its place carries none.
         frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.ShowsDisk ? null : document.Binding));
+        Forward(frame, pane);
+    }
+
+    private static void Forward(ChromeFrame frame, string pane)
+    {
         if (!frame.Model.IsOpen(pane)) frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right);
         else frame.Model.Activate(pane);
     }

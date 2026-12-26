@@ -9,14 +9,15 @@ using Magic600.Chrome;
 namespace Magic600.Shell.Editor;
 
 /// <summary>
-/// LP4-3's greybox editor panel (a draft): the write-check-run flow of a .6cs macro in the product shell. The shell
-/// creates it when M600_EDITOR is 1 (launch.py --editor); it loads the editor library from M600_EDITOR_DLL, and the host
-/// runs the macro in the language runtime's process, whose binary M600_RUNTIME names (route RT1). The look is a
-/// placeholder; it stays with the design line (ADR-D01's later rounds).
+/// The live editor: the write-check-run flow of a .6cs macro in the product shell. It is the body of the frame's pane
+/// `editor` (<see cref="EditorAdapter"/>), or with M600_EDITOR (launch.py --editor) a panel in a window without a frame. It
+/// loads the editor library from M600_EDITOR_DLL, and the host runs the macro in the language runtime's process, whose binary
+/// M600_RUNTIME names (route RT1). The look is a placeholder; it stays with the design line (ADR-D01's later rounds).
 ///
 /// Write: a code field (Godot's CodeEdit) whose text goes to the library after each change; the diagnostics list shows
 /// every diagnostic of EV1's diagnose with its code, line and column, and selecting one moves the caret there. Code
-/// completion (Ctrl+Space, or as the solver types) asks the library's complete at the caret.
+/// completion (Ctrl+Space, or as the solver types) asks the library's complete at the caret. The library reads the text on a
+/// worker (<see cref="TextChecks"/>); what it finds is shown in a later frame, and only while the field has that text.
 ///
 /// Check and activate: the panel's palette list starts with two entries of its own, "Check" and "Activate", which
 /// have no default key (EV1.13; the LP4 plan's integrator default). Check checks the buffer with its exported commands
@@ -55,9 +56,19 @@ public sealed class EditorPanel : IShellModule
     private readonly ItemList _diagnostics;
     private readonly ItemList _palette;
     private readonly Label _status;
-    private readonly PanelContainer _panel;
+    /// <summary>The field, the lists, the buttons and the lines, in a column that takes the size of its place.</summary>
+    private readonly VBoxContainer _body;
+    private readonly TextChecks _checks;
+    private readonly HFlowContainer _offers = new() { Visible = false };
     private bool _dirty = true;
     private bool _focused;
+    /// <summary>The field had the focus when its place was taken out of the window (<see cref="Return"/>).</summary>
+    private bool _left;
+    /// <summary>The text that the field shows, as the library is asked about it, or null; whether its diagnosis is here, whether a
+    /// frame has passed without it, and what the status line said when it was asked for.</summary>
+    private TextAsk? _ask;
+    private bool _read, _late;
+    private string _before = string.Empty;
     private string[] _entries = Array.Empty<string>();
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
@@ -66,7 +77,7 @@ public sealed class EditorPanel : IShellModule
     private readonly Dictionary<string, string> _active = new();
     private readonly SolveRows _registered = new();
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
-    private string _document = string.Empty;
+    private string _document => _ask?.Digest ?? string.Empty;
     private string _shown = string.Empty;
     private readonly List<(int Line, int Column)> _places = new();
     // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
@@ -78,6 +89,8 @@ public sealed class EditorPanel : IShellModule
     /// scripts: it says each line once, so it stays here.</summary>
     private readonly Label _whose, _record;
 
+    private const string StillRead = "the text is still being checked";
+
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string[] Entries, string Document, string Candidate, string Reference,
         string? Active)
@@ -88,9 +101,9 @@ public sealed class EditorPanel : IShellModule
     private static string Named(string? module, IEnumerable<string> entries) =>
         string.Join(", ", entries.Select(entry => $"{module}.{entry}"));
 
-    public EditorPanel(ShellContext context)
+    internal EditorPanel(ShellContext context, bool pane)
     {
-        Context = context;
+        (Context, InPane) = (context, pane);
         var dll = System.Environment.GetEnvironmentVariable("M600_EDITOR_DLL");
         if (string.IsNullOrEmpty(dll))
         {
@@ -109,25 +122,43 @@ public sealed class EditorPanel : IShellModule
             Dispose();
             throw;
         }
-        _panel = new PanelContainer { Position = new Vector2(16, 16), Size = new Vector2(720, 860) };
-        var column = new VBoxContainer();
-        _panel.AddChild(column);
+        _checks = new TextChecks(Read);
+        var column = _body = new VBoxContainer
+        {
+            Name = "LiveEditor", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+        };
         column.AddChild(new Label { Text = "Macro (.6cs)" });
+        column.AddChild(_offers);
         _code = new CodeEdit
         {
-            CustomMinimumSize = new Vector2(700, 360),
+            CustomMinimumSize = new Vector2(0, 120), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
             CodeCompletionEnabled = true,
-            Text = "edition \"6cs-1\";\nmodule mine requires [];\n\nexport command shown() -> Word effects [] {\n"
-                + "    return word[];\n}\n",
         };
         _code.TextChanged += Changed;
         _code.TextChanged += ShellAdapters.Services.Typed;
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
-        _code.FocusExited += () => Focus(false);
+        _code.FocusExited += () =>
+        {
+            if (!_left)
+            {
+                Focus(false);
+            }
+        };
+        // Each rebuild of the frame takes the field out of the window and puts it back, also between two letters. The field keeps the
+        // keys through it, and the host is told only of a focus that is really gone.
+        _code.TreeExiting += () =>
+        {
+            if (_code.HasFocus())
+            {
+                _left = true;
+                Callable.From(Return).CallDeferred();
+            }
+        };
         column.AddChild(_code);
         _choice = new VBoxContainer { Visible = false };
-        _refused = new Label { CustomMinimumSize = new Vector2(700, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _refused = Words();
+        _refused.Visible = true;
         _choice.AddChild(_refused);
         var copy = new Button { Text = ScriptField.CopyLabel };
         copy.Pressed += ShellAdapters.Services.Copy;
@@ -139,11 +170,11 @@ public sealed class EditorPanel : IShellModule
         column.AddChild(_whose = Words());
         column.AddChild(_record = Words());
         column.AddChild(new Label { Text = "Diagnostics" });
-        _diagnostics = new ItemList { CustomMinimumSize = new Vector2(700, 140) };
+        _diagnostics = Rows();
         _diagnostics.ItemSelected += index => GoTo((int)index);
         column.AddChild(_diagnostics);
         column.AddChild(new Label { Text = "Palette" });
-        _palette = new ItemList { CustomMinimumSize = new Vector2(700, 160) };
+        _palette = Rows();
         _palette.ItemActivated += index => Invoke((int)index);
         column.AddChild(_palette);
         var invoke = new Button { Text = "Invoke" };
@@ -155,10 +186,16 @@ public sealed class EditorPanel : IShellModule
             }
         };
         column.AddChild(invoke);
-        _status = new Label { CustomMinimumSize = new Vector2(700, 80), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _status = Words();
+        _status.Visible = true;
         column.AddChild(_status);
-        _panel.AddChild(new EditorRunKey { Typing = () => _focused, Run = RunAtCaret });
-        Context.Root.AddChild(_panel);
+        column.AddChild(new EditorRunKey { Typing = () => _focused, Run = RunAtCaret });
+        if (!pane)
+        {
+            var panel = new PanelContainer { Position = new Vector2(16, 16), Size = new Vector2(720, 860) };
+            panel.AddChild(column);
+            Context.Root.AddChild(panel);
+        }
         RefreshPalette();
         ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
     }
@@ -169,6 +206,25 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Whether the code field has the keyboard focus: the shell then leaves the keys to it.</summary>
     public bool TextFocused => _focused;
 
+    /// <summary>Whether the frame's pane shows the body, and whether the library is gone.</summary>
+    internal bool InPane { get; }
+    internal bool Closed => _editor == IntPtr.Zero;
+    internal Control Body => _body;
+
+    /// <summary>The colours of the words, from the frame's tokens (<see cref="ScriptColours"/>).</summary>
+    internal void Colour(CodeHighlighter colours) => _code.SyntaxHighlighter = colours;
+
+    /// <summary>What the frame offers while no script is open: a new one, and the line that asks for a file.</summary>
+    internal void Offer(Action create, Action open)
+    {
+        foreach (var (text, press) in new[] { ("New", create), ("Open", open) })
+        {
+            var button = new Button { Text = text };
+            button.Pressed += press;
+            _offers.AddChild(button);
+        }
+    }
+
     private void Require(string name, int code)
     {
         if (code != EditorLibrary.Ok)
@@ -177,10 +233,12 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
-    private void Say(string text) => _status.Text = text;
+    // What the empty field says itself is not said twice.
+    private void Say(string text) => _status.Text = text == _code.PlaceholderText ? string.Empty : text;
 
-    private static Label Words() =>
-        new() { CustomMinimumSize = new Vector2(700, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart, Visible = false };
+    private static Label Words() => new() { AutowrapMode = TextServer.AutowrapMode.WordSmart, Visible = false };
+
+    private static ItemList Rows() => new() { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
 
     private static void Tell(Label words, string? text) => (words.Text, words.Visible) = (text ?? string.Empty, text != null);
 
@@ -212,9 +270,31 @@ public sealed class EditorPanel : IShellModule
         return Open;
     }
 
+    // After a rebuild, before the next key: the field has the keys again where it is still to be seen and nothing else took them.
+    private void Return()
+    {
+        _left = false;
+        if (Closed || !GodotObject.IsInstanceValid(_code))
+        {
+            return;
+        }
+        if (_code.IsVisibleInTree() && _code.GetViewport().GuiGetFocusOwner() == null)
+        {
+            _code.GrabFocus();
+        }
+        if (!_code.HasFocus())
+        {
+            Focus(false);
+        }
+    }
+
     private void Focus(bool text)
     {
         _focused = text;
+        if (Closed)
+        {
+            return;
+        }
         Context.Host.SetFocus(Context.HostHandle, text ? HostLibrary.FocusEditor : HostLibrary.FocusPuzzle);
         Follow();
     }
@@ -240,11 +320,16 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         Sync();
-        if (_library.Complete(_editor, Caret()) != EditorLibrary.Ok)
+        if (_ask is { } ask)
         {
-            return;
+            _checks.Ask(ask with { Caret = Caret() });
         }
-        using var answer = JsonDocument.Parse(_library.Answer(_editor));
+    }
+
+    /// <summary>The words that fit at the caret, where it still is: the solver picks one or none.</summary>
+    private void Offered(string words)
+    {
+        using var answer = JsonDocument.Parse(words);
         foreach (var candidate in answer.RootElement.GetProperty("candidates").EnumerateArray())
         {
             var label = candidate.GetProperty("label").GetString() ?? string.Empty;
@@ -268,8 +353,8 @@ public sealed class EditorPanel : IShellModule
         Sync();
     }
 
-    /// <summary>Hands the code field's text to the library and diagnoses it, when it changed. The host hears by which route it
-    /// came, and says whose it is.</summary>
+    /// <summary>Hands the code field's text to the library's worker, when it changed. The host hears by which route it came, and
+    /// says whose it is.</summary>
     private void Sync(string route = Typed)
     {
         if (!_dirty || _unavailable != null)
@@ -277,24 +362,94 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _dirty = false;
-        Require("m6e_set_text", _library.SetText(_editor, _code.Text));
-        using (var written = JsonDocument.Parse(_library.Answer(_editor)))
-        {
-            _document = written.RootElement.GetProperty("digest").GetString() ?? string.Empty;
-        }
-        if (Context.Host.ProgramText(Context.HostHandle, _document, route, string.Empty) == HostLibrary.Ok)
+        var text = _code.Text;
+        var digest = ServiceAnswers.Hash(text);
+        var (author, lineage) = (_ask?.Author, _ask?.Lineage ?? "[]");
+        if (Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
-            var author = told.RootElement.GetProperty("author").GetString()!;
-            Require("m6e_set_author", _library.SetAuthor(_editor, author, told.RootElement.GetProperty("lineage").GetRawText()));
+            (author, lineage) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText());
             Tell(_whose, ScriptField.Whose(author));
             if (told.RootElement.GetProperty("notice").GetString() is { } notice)
             {
                 Tell(_record, notice);
             }
         }
+        var ask = new TextAsk(text, digest, author, lineage);
+        if (ask.Same(_ask))
+        {
+            return;
+        }
+        // What was found in the text of before is not of this one.
+        Unread(ask);
+        _checks.Ask(ask);
+    }
+
+    private void Unread(TextAsk? ask)
+    {
+        (_ask, _read, _late, _before) = (ask, false, false, _status.Text);
+        _entries = Array.Empty<string>();
+        _commands.Clear();
+    }
+
+    /// <summary>The library's whole work on one text, on the worker (<see cref="TextChecks"/>).</summary>
+    private TextFound Read(TextAsk ask)
+    {
+        Require("m6e_set_text", _library.SetText(_editor, ask.Text));
+        using (var written = JsonDocument.Parse(_library.Answer(_editor)))
+        {
+            if (written.RootElement.GetProperty("digest").GetString() != ask.Digest)
+            {
+                throw new InvalidOperationException("the library read other bytes than the field has");
+            }
+        }
+        if (ask.Author is { } author)
+        {
+            Require("m6e_set_author", _library.SetAuthor(_editor, author, ask.Lineage));
+        }
         Require("m6e_diagnose", _library.Diagnose(_editor));
-        using var answer = JsonDocument.Parse(_library.Answer(_editor));
+        var found = new TextFound(ask, _library.Answer(_editor));
+        if (ask.Caret is { } caret && _library.Complete(_editor, caret) == EditorLibrary.Ok)
+        {
+            found = found with { Completion = _library.Answer(_editor) };
+        }
+        if (ask.Candidate)
+        {
+            found = _library.Check(_editor) == EditorLibrary.Ok ? found with { Checked = _library.Answer(_editor) }
+                : found with { Refused = Refusal(_library.LastError(_editor)) };
+        }
+        return found;
+    }
+
+    /// <summary>What the worker found in the text that the field shows.</summary>
+    private void Take()
+    {
+        foreach (var found in _checks.Take(_ask))
+        {
+            if (found.Failed is { } why)
+            {
+                Say($"the text was not checked: {why}");
+                continue;
+            }
+            if (!_read)
+            {
+                Diagnosed(found.Diagnosis);
+            }
+            if (found.Of.Candidate)
+            {
+                Candidate(found);
+            }
+            if (found.Completion is { } words && _focused && Caret() == found.Of.Caret)
+            {
+                Offered(words);
+            }
+        }
+    }
+
+    private void Diagnosed(string diagnosis)
+    {
+        _read = true;
+        using var answer = JsonDocument.Parse(diagnosis);
         var root = answer.RootElement;
         _diagnostics.Clear();
         _places.Clear();
@@ -322,9 +477,27 @@ public sealed class EditorPanel : IShellModule
         _entries = exports.EnumerateArray()
             .Select(e => (e.ValueKind == JsonValueKind.Object ? e.GetProperty("name") : e).GetString()!).ToArray();
         var verdict = root.GetProperty("verdict").GetString();
+        // An answer to the solver's press that came since stays.
+        if (_status.Text != _before)
+        {
+            return;
+        }
         Say(verdict == "checked"
             ? $"no diagnostics; Check makes {Named(root.GetProperty("module").GetString(), _entries)} a candidate"
             : $"{verdict}: {_diagnostics.ItemCount} diagnostics");
+    }
+
+    /// <summary>A frame passed and the text is still being read: what the lists say is of the text of before, so it goes.</summary>
+    private void Late()
+    {
+        _late = true;
+        _diagnostics.Clear();
+        _places.Clear();
+        if (_status.Text == _before)
+        {
+            Say(StillRead);
+            _before = _status.Text;
+        }
     }
 
     private void GoTo(int index)
@@ -407,6 +580,11 @@ public sealed class EditorPanel : IShellModule
                 : "nothing ran: the text differs from the activated version; Check and Activate it first");
             return;
         }
+        if (!_read)
+        {
+            Say($"nothing ran: {StillRead}");
+            return;
+        }
         var caret = Caret();
         var command = _commands.Where(c => c.Start <= caret && caret <= c.End).Select(c => c.Name).FirstOrDefault();
         if (command is null)
@@ -448,18 +626,23 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         SyncNow();
-        if (_entries.Length == 0)
-        {
-            Say("the macro exports no function or command to check");
-            return;
-        }
-        if (_library.Check(_editor) != EditorLibrary.Ok)
+        if (_ask is { } ask)
         {
             _checked = null;
-            Say($"not checked: {Refusal(_library.LastError(_editor))}");
+            Say(StillRead);
+            _checks.Ask(ask with { Candidate = true });
+        }
+    }
+
+    /// <summary>The answer to the solver's Check, of the text that the field still shows.</summary>
+    private void Candidate(TextFound found)
+    {
+        if (found.Checked is not { } made)
+        {
+            Say(_entries.Length == 0 ? "the macro exports no function or command to check" : $"not checked: {found.Refused}");
             return;
         }
-        using var answer = JsonDocument.Parse(_library.Answer(_editor));
+        using var answer = JsonDocument.Parse(made);
         var root = answer.RootElement;
         var active = root.GetProperty("active");
         _checked = new Checked(root.GetProperty("module").GetString()!,
@@ -486,6 +669,12 @@ public sealed class EditorPanel : IShellModule
         if (candidate.Document != _document)
         {
             Say("not activated: the text changed after its check; Check it again");
+            return;
+        }
+        // The library's handle is the worker's until it has no text left.
+        if (_checks.Busy)
+        {
+            Say($"not activated: {StillRead}");
             return;
         }
         var expected = candidate.Active is { } active ? Convert.FromHexString(active) : Array.Empty<byte>();
@@ -560,7 +749,13 @@ public sealed class EditorPanel : IShellModule
         }
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
-        Shown(newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"));
+        var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _status.Text);
+        Shown(run, result);
+        // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one.
+        if (_status.Text != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
+        {
+            Say($"{_status.Text} · it ran the activated version, not the text that is shown");
+        }
     }
 
     /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits. The changes of a
@@ -634,7 +829,19 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
+        var before = _ask;
         Sync();
+        Take();
+        if (!_read && !_late && _ask != null && ReferenceEquals(before, _ask))
+        {
+            Late();
+        }
+        // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
+        // that a turn holds no frame.
+        if (Context.Root is Shell { KeysWaiting: true })
+        {
+            return;
+        }
         Pump();
     }
 
@@ -656,13 +863,15 @@ public sealed class EditorPanel : IShellModule
         _code.Editable = view.Unavailable == null;
         _unavailable = view.Unavailable;
         _refused.Text = view.Unavailable ?? "";
+        _code.PlaceholderText = view.Text.Length == 0 ? _refused.Text : string.Empty;
+        // An empty field that takes nothing takes no keys either.
+        _code.FocusMode = _code.PlaceholderText.Length == 0 ? Control.FocusModeEnum.All : Control.FocusModeEnum.None;
+        _offers.Visible = view.Unavailable == ScriptField.NoScript;
         _choice.Visible = view.Refused;
         if (view.Other)
         {
             _checked = null;
-            _document = string.Empty;
-            _entries = Array.Empty<string>();
-            _commands.Clear();
+            Unread(null);
             _diagnostics.Clear();
             _places.Clear();
         }
@@ -673,10 +882,13 @@ public sealed class EditorPanel : IShellModule
                 Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);
                 Tell(_whose, null);
             }
+            // The session does not have this text, or there is none: nothing that was found is of it.
+            Unread(null);
             Say(why);
         }
-        else if (anew)
+        else if (anew || _ask == null)
         {
+            _dirty = true;
             Sync(Opened);
         }
     }
@@ -688,6 +900,12 @@ public sealed class EditorPanel : IShellModule
     public void Dispose()
     {
         ShellAdapters.Services.Edits(null);
+        _checks?.End();
+        if (_code is { } code)
+        {
+            // The frame may stand on without the core: the text stays in view and takes nothing.
+            (code.Editable, _unavailable) = (false, "the core is closed");
+        }
         if (_editor != IntPtr.Zero)
         {
             _library.Destroy(_editor);
