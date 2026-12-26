@@ -132,6 +132,7 @@ pub mod panels;
 pub mod preload;
 pub mod preview;
 pub mod programs;
+pub mod readings;
 pub mod reads;
 pub mod research;
 pub mod results;

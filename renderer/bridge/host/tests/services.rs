@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::preload::load_exact;
+use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::results::*;
 use c600_shell_host::services::*;
 use c600_shell_host::turns::{Opening, Turns};
@@ -1727,4 +1728,61 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     let bound = replacing("file.document.save", &args([("document", &id)])).canonical();
     assert_eq!(unsafe { m6h_bind_document_on(run.host, bound.as_ptr(), bound.len()) }, M6H_E_INVALID_ARGUMENT);
     assert_eq!(run.observed(), before);
+}
+
+/// K2 P4: the readings of the solve (`readings.rs`) through the C interface change no file, receipt, job or revision, name
+/// the present opening, and fail with a code where no reading is: a session that is closed has no empty history.
+#[test]
+fn a_reading_of_the_solve_changes_nothing_and_a_closed_one_has_none() {
+    let run = Run::open("readings");
+    run.press();
+    run.press();
+    // SAFETY: a live handle and readable bytes.
+    let ask = |request: &str| unsafe { m6h_solve_read(run.host, request.as_ptr(), request.len()) };
+    let page = r#"{"read":"history.page","history":"moves","limit":1,"before":null,"at":null}"#;
+    let (before, files) = (run.observed(), image(&run.root));
+    let library = r#"{"read":"macro.library","limit":5,"after":null,"at":null}"#;
+    for request in [page, library, r#"{"read":"macro.selected"}"#, r#"{"read":"draft.phases"}"#] {
+        run.ok(ask(request));
+        let answer = run.answer();
+        assert_eq!(field(&answer, "refused"), Value::Null, "{request}");
+        assert_eq!(field(&answer, "request"), json::parse(request.as_bytes()).unwrap());
+        for (at, of) in [("opening", "opening"), ("revision/session", "session"), ("revision/epoch", "epoch")] {
+            assert_eq!(field(&answer, at), field(&before.0, of), "{request}: {at}");
+        }
+        assert_eq!(run.observed(), before, "{request}");
+        assert!(image(&run.root) == files, "{request} changed the folder");
+    }
+    run.ok(ask(page));
+    let first = run.answer();
+    let entry = field(&first, "value/entries").as_array().unwrap()[0].clone();
+    assert_eq!((field(&entry, "entry"), field(&first, "value/next")), (int(2), int(2)));
+    let action = json::object([
+        ("read", string("history.action")),
+        ("history", string("moves")),
+        ("at", field(&first, "reading")),
+        ("entry", int(1)),
+        ("action", string("rollback")),
+    ]);
+    run.ok(ask(&action.canonical()));
+    assert_eq!(field(&run.answer(), "value/args/hint/target"), int(1));
+    assert_eq!(run.observed(), before);
+    assert!(image(&run.root) == files);
+
+    // A turn in between: the action that was asked for on the page before it is refused, and nothing is done.
+    run.press();
+    run.ok(ask(&action.canonical()));
+    let stale = run.answer();
+    assert_eq!(
+        (field(&stale, "value"), word(&stale, "refused/code")),
+        (Value::Null, "KN5:stale.revision_changed".into())
+    );
+
+    assert_eq!(ask("{}"), M6H_E_INVALID_ARGUMENT);
+    assert_eq!(run.answer(), stale, "a request that is none leaves the answer before it");
+    let mut pass = 0;
+    // SAFETY: a live handle and a writable flag.
+    run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
+    assert_eq!(ask(page), M6H_E_SESSION);
+    assert!(!run.error().is_empty());
 }

@@ -491,6 +491,8 @@ internal static partial class Program
         tests.AddRange(K2P4AnswerTests());
         // K2 wiring package P2: keys and pointer as the owner picked them.
         tests.AddRange(K2KeysTests());
+        // K2 wiring package P4: the window's readings of the open solve.
+        tests.AddRange(K2ReadingsTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
