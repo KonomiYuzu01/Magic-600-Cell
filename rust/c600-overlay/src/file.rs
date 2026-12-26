@@ -14,7 +14,8 @@
 //! - An undo takes the exact bytes of `versions/<previous>.json`, verifies their digest, and publishes them as they
 //!   are without re-serializing.
 //! - An interrupted write removes only the version files it created.
-//! - No file is written that binds a key twice in one context ([`crate::one_each`]).
+//! - No file is written that binds a key twice in one context ([`crate::one_each`]), or that newly names an own module
+//!   that is not whole on the disk ([`crate::own`]).
 //! - Versions stay. Only when there are more than [`KEPT`] files of our own `<64-hex>.json` form are the oldest removed,
 //!   after a publication whose directory sync succeeded: never the current version or the [`UNDO_KEPT`] before it on
 //!   the chain of `previous` links, and never in a run that found the file damaged or changed. A failure there is not
@@ -32,6 +33,7 @@ use c600_platform::{open_lock_file, sync_directory};
 
 use crate::entry::twice;
 use crate::form::{is_sha256_hex, Overlay};
+use crate::own::{self, Archive};
 use crate::read::{Fault, Reason};
 
 /// The overlay in force.
@@ -324,6 +326,14 @@ impl Store {
         self.previous.as_deref()
     }
 
+    /// The solver's own modules in this folder. Safe mode reads none of them.
+    pub fn archive(&self) -> Result<Archive, String> {
+        match self.found {
+            Found::SafeMode => Err("safe mode does not read your own modules".to_owned()),
+            _ => Ok(Archive { folder: self.folder.clone() }),
+        }
+    }
+
     /// Refuses whatever would lead to a write, in safe mode.
     fn writable(&self) -> Result<(), String> {
         match self.found {
@@ -467,6 +477,7 @@ impl Store {
         if let Some(twice) = twice(&prepared.overlay) {
             return Err(not_written(twice));
         }
+        own::there(&self.folder, &self.overlay, &prepared.overlay).map_err(not_written)?;
         fs::create_dir_all(&versions_dir).map_err(failed)?;
         let new_digest = sha256_hex(&prepared.bytes);
         let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());
@@ -642,7 +653,7 @@ pub(crate) struct FolderLock {
 }
 
 impl FolderLock {
-    fn acquire(folder: &Path) -> io::Result<FolderLock> {
+    pub(crate) fn acquire(folder: &Path) -> io::Result<FolderLock> {
         let file = open_lock_file(&folder.join(LOCK), true)?;
         file.lock()?;
         Ok(FolderLock { _file: file })

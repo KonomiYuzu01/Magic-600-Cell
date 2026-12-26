@@ -28,7 +28,7 @@ use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
-use sample::{folder, FULL, PRODUCT};
+use sample::{folder, FULL, PRODUCT, WITH_TOOL};
 
 /// An overlay whose one binding gives a non-protected router row (`display.frame.toggle`) an extra key.
 const F8: &str = r#"{"format": "magic600-overlay", "version": 1,
@@ -411,8 +411,8 @@ fn a_damaged_overlay_is_said_once_and_the_program_goes_on() {
 fn the_lay_answer_matches_the_window_document_shape() {
     let run = Run::create("c1-answer", &checkout().join("assets"));
     std::fs::create_dir(run.user()).unwrap();
-    std::fs::write(run.user().join(FILE), FULL).unwrap();
-    assert_eq!(field(&run.open(0), "overlay"), Overlay::parse(FULL.as_bytes()).unwrap().json());
+    std::fs::write(run.user().join(FILE), WITH_TOOL).unwrap();
+    assert_eq!(field(&run.open(0), "overlay"), Overlay::parse(WITH_TOOL.as_bytes()).unwrap().json());
     let laid = run.lay();
     assert_eq!(field(&laid, "layouts/format"), string("magic600-design-workspaces"));
     assert_eq!(field(&laid, "layouts/version"), Value::Int(1));

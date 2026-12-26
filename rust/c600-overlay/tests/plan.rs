@@ -9,7 +9,7 @@ use c600_overlay::{
     content, lay, plan, step, stored_changes, with_parts, without_effect, Binding, Overlay, Plan, Product,
     LAYOUT_IN_USE,
 };
-use common::{FULL, PRODUCT};
+use common::{PRODUCT, WITH_TOOL as FULL};
 
 /// The product with the router's own keys and the rows that the tests bind, as the host lays it.
 fn product() -> Product {

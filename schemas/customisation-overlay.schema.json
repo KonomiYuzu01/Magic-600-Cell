@@ -27,7 +27,7 @@
     },
     "theme": { "$ref": "#/$defs/theme" },
     "tools": {
-      "description": "Each replaces id is given once. Read and checked, but not used before package C3.",
+      "description": "Each replaces id is given once.",
       "type": "array",
       "items": { "$ref": "#/$defs/tool" }
     }
@@ -148,7 +148,7 @@
       "properties": {
         "replaces": { "description": "The built-in tool's id.", "$ref": "#/$defs/words" },
         "module": { "$ref": "#/$defs/words" },
-        "digest": { "description": "The SHA-256 of the module's source.", "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "digest": { "description": "The SHA-256 of the module's file in modules/, which holds its text and its origin.", "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     }
   }
