@@ -12,16 +12,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use c600_command::layer::JUMBLE_ON_MODE;
 use c600_command::replay::{
     self, FilmTime, JumbleMenu, JumblePolicy, Position, PositionState, Prefix, SolveTime, MAX_FILM_SECONDS,
     MAX_POSITIONS, MAX_POSITIONS_PER_SECOND, STOP_TURN_LIMIT,
 };
 use c600_command::{
-    code, draft_args, identity_json, Caller, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames, Note,
-    Provenance, Receipt, Secret, Shell, Status, Store, Table, Transaction, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
-    JUMBLE_TWIST_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW,
+    code, draft_args, identity_json, Caller, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames,
+    MemoryStore, Note, Provenance, Receipt, Secret, Shell, Status, Store, Table, Transaction, TransactionKind,
+    JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW,
+    RECORD_ROW, ROLLBACK_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
+use c600_jumble::codes::PIECE_WOULD_MOVE;
 use c600_jumble::levels::{self, Base};
 use c600_jumble::q5::transpose;
 use c600_jumble::rotation;
@@ -60,7 +63,8 @@ fn pinned_menu() -> Menu {
 }
 
 fn jumble_menu() -> JumbleMenu {
-    JumbleMenu { context: ctx(), menu: Arc::new(pinned_menu()) }
+    static MENU: OnceLock<JumbleMenu> = OnceLock::new();
+    MENU.get_or_init(|| JumbleMenu { context: ctx(), menu: Arc::new(pinned_menu()) }).clone()
 }
 
 fn secret() -> Secret {
@@ -103,6 +107,9 @@ struct FolderStore {
     root: PathBuf,
     digests: BTreeMap<u64, String>,
     write_notes: bool,
+    /// The start and the actions as the live layer gave them, apart from the journal.
+    genesis: Option<Genesis>,
+    log: Vec<Transaction>,
 }
 
 impl FolderStore {
@@ -110,7 +117,7 @@ impl FolderStore {
         fs::create_dir_all(root.join("objects")).expect("objects dir");
         // Create an empty lock file to verify replay never touches it.
         fs::write(root.join("lock"), b"locked-by-live-solve\n").expect("lock file");
-        Self { root, digests: BTreeMap::new(), write_notes: true }
+        Self { root, digests: BTreeMap::new(), write_notes: true, genesis: None, log: Vec::new() }
     }
 
     fn frame(payload: &[u8]) -> Vec<u8> {
@@ -142,6 +149,7 @@ impl FolderStore {
 
 impl Store for FolderStore {
     fn begin(&mut self, genesis: &Genesis) -> Fate {
+        self.genesis = Some(genesis.clone());
         let bytes: Vec<u8> = genesis.labels.iter().flat_map(|l| l.to_le_bytes()).collect();
         self.put_object(&genesis.digest, &bytes);
         let rec = object([
@@ -191,6 +199,7 @@ impl Store for FolderStore {
         let rec = object([("record", text("command_action")), ("transaction", form)]);
         let digest = self.append_frame(&rec);
         self.digests.insert(tx.order, digest);
+        self.log.push(tx.clone());
         Fate::Durable
     }
 
@@ -237,6 +246,10 @@ fn fixed_clock() -> SystemTime {
 
 impl LiveSolve {
     fn new(tag: &str, with_menu: bool) -> Self {
+        Self::from_state(tag, with_menu, kernel().solved())
+    }
+
+    fn from_state(tag: &str, with_menu: bool, start: Snapshot) -> Self {
         let root = temp_folder(tag);
         let k = kernel();
         let store = FolderStore::new(root.clone());
@@ -246,7 +259,7 @@ impl LiveSolve {
             secret(),
             store,
             "s-replay",
-            k.solved(),
+            start,
             k.protected_set(&[]).expect("empty protected"),
         );
         layer.set_provenance(Box::new(AllowProvenance));
@@ -254,7 +267,13 @@ impl LiveSolve {
         if with_menu {
             layer.pin_menu(ctx(), pinned_menu()).expect("pin menu");
         }
-        Self { _guard: TempDir(root.clone()), root, layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() }
+        Self {
+            _guard: TempDir(root.clone()),
+            root,
+            layer,
+            shell: Shell::new(secret(), "shell"),
+            frames: HeadlessFrames::new(),
+        }
     }
 
     fn ok(&mut self, row: &str, args: Value) -> Receipt {
@@ -263,8 +282,21 @@ impl LiveSolve {
         r
     }
 
+    /// Whether the row was taken: a twist that is blocked, or an exit off the lattice, is refused and writes nothing.
+    fn taken(&mut self, row: &str, args: Value) -> bool {
+        let order = self.layer.position().order;
+        let receipt = self.shell.invoke(&mut self.layer, row, args).expect("shell invoke");
+        let taken = receipt.status.code().is_none();
+        assert_eq!(self.layer.position().order, order + u64::from(taken), "{row}: {:?}", receipt.status);
+        taken
+    }
+
     fn commit(&mut self, moves: &[i64]) {
-        let Status::Running(id) = self.ok("operation.preview", draft_args(&word_recipe(moves))).status else {
+        self.commit_recipe(word_recipe(moves));
+    }
+
+    fn commit_recipe(&mut self, recipe: Value) {
+        let Status::Running(id) = self.ok("operation.preview", draft_args(&recipe)).status else {
             panic!("expected preview job");
         };
         assert_eq!(self.layer.run_jobs(), 1);
@@ -307,6 +339,10 @@ impl LiveSolve {
     }
 
     fn jumble_twist(&mut self, cap: u32, index: u64) {
+        assert!(self.try_jumble_twist(cap, index), "the twist is taken");
+    }
+
+    fn try_jumble_twist(&mut self, cap: u32, index: u64) -> bool {
         let rev = self.layer.revision().to_json();
         let binding = Binding {
             request: wire::menu_request(SET, ORDER, index),
@@ -316,16 +352,12 @@ impl LiveSolve {
         };
         let Value::Object(mut fields) = binding.to_json() else { panic!() };
         let cap_val = fields.remove("cap").unwrap();
-        self.ok(
-            JUMBLE_TWIST_ROW,
-            object([("cap", cap_val), ("letter", Value::Object(fields)), ("revision", rev)]),
-        );
+        self.taken(JUMBLE_TWIST_ROW, object([("cap", cap_val), ("letter", Value::Object(fields)), ("revision", rev)]))
     }
 
     fn set_orbits(&mut self, orbits: &[i64], confirm: bool) {
-        let mut args = BTreeMap::from([
-            ("orbits".to_owned(), Value::Array(orbits.iter().copied().map(Value::Int).collect())),
-        ]);
+        let mut args =
+            BTreeMap::from([("orbits".to_owned(), Value::Array(orbits.iter().copied().map(Value::Int).collect()))]);
         if confirm {
             args.insert("confirm".to_owned(), Value::Bool(true));
         }
@@ -339,7 +371,11 @@ impl LiveSolve {
     fn write_record(&mut self, name: &str, payload: &str) {
         self.ok(
             RECORD_ROW,
-            object([("record", text(name)), ("payload", text(payload)), ("provenance", text("{\"author\":\"own\"}\n"))]),
+            object([
+                ("record", text(name)),
+                ("payload", text(payload)),
+                ("provenance", text("{\"author\":\"own\"}\n")),
+            ]),
         );
     }
 }
@@ -408,6 +444,44 @@ fn drain_all(reader: &mut replay::FilmReader) -> Vec<Position> {
     out
 }
 
+/// The poses that a crossing at `head` enters with, for [`independent_digests`]: the words back to the nearest exit's own
+/// poses, or to solved.
+fn entered(
+    k: &Kernel,
+    jm: &JumbleMenu,
+    head: u64,
+    recipes: &BTreeMap<u64, Recipe>,
+    parent: &BTreeMap<u64, u64>,
+    exit_poses: &BTreeMap<u64, levels::Derived>,
+) -> levels::Derived {
+    let ctx = &*jm.context;
+    let id = ctx.identity(Some(&jm.menu));
+    let mut nodes = Vec::new();
+    let mut n = head;
+    while recipes.contains_key(&n) {
+        nodes.push(n);
+        n = parent[&n];
+    }
+    let mut word: Vec<Twist> = Vec::new();
+    for node in nodes.into_iter().rev() {
+        let letters = k.letters(&recipes[&node]).expect("letters");
+        word.extend(letters.iter().map(|&l| levels::primitive(ctx, i64::from(l)).expect("prim")));
+    }
+    let made = if let Some(root) = exit_poses.get(&n) {
+        if word.is_empty() {
+            return root.clone();
+        }
+        levels::derive_flat(ctx, Base::Derived(root), &id, &word, ProtectionMode::Net, &[])
+    } else {
+        let solved = levels::Snapshot::solved(ctx, Some(Arc::clone(&jm.menu)));
+        levels::derive(ctx, Base::Snapshot(&solved), &id, &word, ProtectionMode::Net, &[])
+    };
+    match made.unwrap().unwrap() {
+        levels::Derivation::Derived(d) => d,
+        _ => panic!("refused"),
+    }
+}
+
 /// Independent journal replayer sharing NO function with `c600_command::replay`.
 /// Computes the exact state digest for every `(entry, turn_in_entry)` in `folder/journal` up to `max_entry`.
 fn independent_digests(
@@ -444,6 +518,7 @@ fn independent_digests(
     let mut kinds: BTreeMap<u64, String> = BTreeMap::new();
     let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
     let mut exit_poses: BTreeMap<u64, c600_jumble::levels::Derived> = BTreeMap::new();
+    let mut before_exit: BTreeMap<u64, Snapshot> = BTreeMap::new();
     let mut head: u64 = 0;
 
     let apply_full_letters = |state: &Snapshot, letters: &[i64]| -> Snapshot {
@@ -488,42 +563,7 @@ fn independent_digests(
             "crossing" => {
                 let jm = menu.expect("menu");
                 let ctx = &*jm.context;
-                let id = ctx.identity(Some(&jm.menu));
-                // Walk back to active exit or solved.
-                let mut suffix_nodes = Vec::new();
-                let mut n = head;
-                while recipes.contains_key(&n) {
-                    suffix_nodes.push(n);
-                    n = parent[&n];
-                }
-                let mut letters = Vec::new();
-                for node in suffix_nodes.into_iter().rev() {
-                    letters.extend(k.letters(&recipes[&node]).expect("letters"));
-                }
-                let word: Vec<Twist> =
-                    letters.iter().map(|&l| levels::primitive(ctx, i64::from(l)).expect("prim")).collect();
-                let derived = if let Some(root) = exit_poses.get(&n) {
-                    if word.is_empty() {
-                        root.clone()
-                    } else {
-                        match levels::derive_flat(ctx, Base::Derived(root), &id, &word, ProtectionMode::Net, &[])
-                            .unwrap()
-                            .unwrap()
-                        {
-                            levels::Derivation::Derived(d) => d,
-                            _ => panic!("refused"),
-                        }
-                    }
-                } else {
-                    let solved = levels::Snapshot::solved(ctx, Some(Arc::clone(&jm.menu)));
-                    match levels::derive(ctx, Base::Snapshot(&solved), &id, &word, ProtectionMode::Net, &[])
-                        .unwrap()
-                        .unwrap()
-                    {
-                        levels::Derivation::Derived(d) => d,
-                        _ => panic!("refused"),
-                    }
-                };
+                let derived = entered(k, jm, head, &recipes, &parent, &exit_poses);
                 assert_eq!(derived.digest(ctx), tx.get("post").unwrap().as_str().unwrap());
                 if wanted.contains(&(order, 0)) {
                     out.insert((order, 0), derived.digest(ctx));
@@ -546,9 +586,16 @@ fn independent_digests(
                 let mut cur = cur_jumble.take().expect("in jumble");
                 for &(_, t) in wanted.range((order, 1)..=(order, word.len() as u64)) {
                     let t = t as usize;
-                    cur = match levels::derive_flat(ctx, Base::Derived(&cur), &id, &word[prev..t], ProtectionMode::Net, &[])
-                        .unwrap()
-                        .unwrap()
+                    cur = match levels::derive_flat(
+                        ctx,
+                        Base::Derived(&cur),
+                        &id,
+                        &word[prev..t],
+                        ProtectionMode::Net,
+                        &[],
+                    )
+                    .unwrap()
+                    .unwrap()
                     {
                         levels::Derivation::Derived(d) => d,
                         _ => panic!("refused"),
@@ -557,9 +604,16 @@ fn independent_digests(
                     prev = t;
                 }
                 if prev < word.len() {
-                    cur = match levels::derive_flat(ctx, Base::Derived(&cur), &id, &word[prev..], ProtectionMode::Net, &[])
-                        .unwrap()
-                        .unwrap()
+                    cur = match levels::derive_flat(
+                        ctx,
+                        Base::Derived(&cur),
+                        &id,
+                        &word[prev..],
+                        ProtectionMode::Net,
+                        &[],
+                    )
+                    .unwrap()
+                    .unwrap()
                     {
                         levels::Derivation::Derived(d) => d,
                         _ => panic!("refused"),
@@ -579,6 +633,7 @@ fn independent_digests(
                     levels::Partial::Total(l) => l,
                     _ => panic!("not total"),
                 };
+                before_exit.insert(order, cur_full);
                 cur_full = k.state_from_labels(labels.labels).expect("exit labels");
                 assert_eq!(cur_full.digest(), tx.get("post").unwrap().as_str().unwrap());
                 if wanted.contains(&(order, 0)) {
@@ -673,13 +728,22 @@ fn independent_digests(
                             }
                             head = parent[&target];
                         } else {
-                            panic!("redo crossing not expected in independent helper");
+                            let jm = menu.expect("menu");
+                            let derived = entered(k, jm, head, &recipes, &parent, &exit_poses);
+                            assert_eq!(derived.digest(&jm.context), tx.get("post").unwrap().as_str().unwrap());
+                            if wanted.contains(&(order, 0)) {
+                                out.insert((order, 0), derived.digest(&jm.context));
+                            }
+                            cur_jumble = Some(derived);
+                            head = target;
                         }
                     }
                     "exit" => {
                         let jm = menu.expect("menu");
                         let ctx = &*jm.context;
                         if is_undo {
+                            // With Jumble on the retained state is the one the episode was entered from.
+                            cur_full = before_exit[&target].clone();
                             let poses = exit_poses[&target].clone();
                             if wanted.contains(&(order, 0)) {
                                 out.insert((order, 0), poses.digest(ctx));
@@ -794,7 +858,8 @@ fn rule_2_every_chosen_digest_matches_independent_replay() {
     solve.commit(&[22, 23]);
 
     let final_order = solve.layer.position().order;
-    let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+    let plan =
+        replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
     assert_eq!(plan.target, final_order);
     assert_eq!(plan.last, final_order);
 
@@ -846,13 +911,13 @@ fn rule_3_damaged_cut_and_foreign_journals_are_refused() {
         assert_eq!(err.code, code::READ_ONLY_RECOVERY);
     }
 
-    // 2. Cut / torn tail after target: refused with READ_ONLY_RECOVERY.
+    // 2. A whole last frame with a wrong checksum is damage, not a torn tail: refused with READ_ONLY_RECOVERY.
     {
         let dir = temp_folder("rule3-torn");
         let _g = TempDir(dir.clone());
         copy_folder(&solve.root, &dir);
         let mut bytes = fs::read(dir.join("journal")).unwrap();
-        bytes.truncate(bytes.len() - 5);
+        *bytes.last_mut().unwrap() ^= 1;
         fs::write(dir.join("journal"), bytes).unwrap();
         let err = replay::plan(&dir, None, Some(1), kernel(), None, JumblePolicy::Show, &mut never_stop).unwrap_err();
         assert_eq!(err.code, code::READ_ONLY_RECOVERY);
@@ -930,7 +995,8 @@ fn rule_3_damaged_cut_and_foreign_journals_are_refused() {
     }
 
     // 7. Unknown target entry past prefix: refused with REVISION_GONE.
-    let err = replay::plan(&solve.root, None, Some(99), kernel(), None, JumblePolicy::Show, &mut never_stop).unwrap_err();
+    let err =
+        replay::plan(&solve.root, None, Some(99), kernel(), None, JumblePolicy::Show, &mut never_stop).unwrap_err();
     assert_eq!(err.code, code::REVISION_GONE);
 }
 
@@ -982,7 +1048,8 @@ fn rule_5_stop_is_heard_within_one_entry_or_2000_turns_and_leaves_nothing() {
         solve.commit(&[i]);
     }
     let before = snapshot_folder(&solve.root);
-    let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+    let plan =
+        replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
     let mut reader = replay::open(&solve.root, plan, kernel(), None).expect("open");
     let mut seen = 0usize;
     let mut stopped_code = None;
@@ -1018,7 +1085,8 @@ fn rule_5_stop_is_heard_within_one_entry_or_2000_turns_and_leaves_nothing() {
     assert!(calls <= 4, "stop in plan must fire promptly within {STOP_TURN_LIMIT} turns, got {calls} checks");
 
     // Also test stopping mid-entry in FilmReader on the 20,000-turn entry.
-    let big_plan = replay::plan(&big.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("big plan");
+    let big_plan =
+        replay::plan(&big.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("big plan");
     let mut big_reader = replay::open(&big.root, big_plan, kernel(), None).expect("open big");
     let _start = big_reader.next_position(&mut never_stop).unwrap().unwrap();
     let mut turn_checks = 0usize;
@@ -1058,7 +1126,8 @@ fn rule_6_film_time_and_solve_time_stay_apart_and_unknown_never_guessed() {
     let edited = format!("{}\n{}\n{}\n{}\n{}\n", lines[0], v3.canonical(), lines[3], lines[3], lines[4]);
     fs::write(solve.root.join("notes"), edited).expect("write edited notes");
 
-    let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+    let plan =
+        replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
     let positions = drain_all(&mut replay::open(&solve.root, plan, kernel(), None).expect("open"));
     assert_eq!(positions.len(), 6);
 
@@ -1096,20 +1165,21 @@ fn rule_7_memory_is_bounded_across_solve_length() {
     }
 
     for solve in [&short, &long] {
-        let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+        let plan =
+            replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
         let mut reader = replay::open(&solve.root, plan, kernel(), None).expect("open");
         let mut count = 0usize;
         while let Some(res) = reader.next_position(&mut never_stop) {
-            let _pos = res.expect("pos");
+            let position = res.expect("pos");
             count += 1;
             let mem = reader.memory_usage();
-            assert!(mem.snapshots <= 1, "at most 1 snapshot retained, got {}", mem.snapshots);
-            assert!(mem.pose_states <= 2, "at most 2 pose states retained, got {}", mem.pose_states);
+            assert!(mem.snapshots <= 2, "the head's state and the one inside an entry, got {}", mem.snapshots);
+            assert_eq!(mem.pose_states, 0, "no poses without Jumble");
             assert!(mem.scheduled_entries < MAX_POSITIONS, "schedule bounded by MAX_POSITIONS - 1");
             assert!(mem.note_entries < MAX_POSITIONS, "notes bounded by MAX_POSITIONS - 1");
             assert!(mem.turn_chunk_cap <= STOP_TURN_LIMIT, "turn chunk bounded by STOP_TURN_LIMIT");
             assert_eq!(mem.buffered_positions, 0, "positions are never buffered");
-            assert_eq!(mem.offset_entries, 0, "linear solve retains zero seek offsets");
+            assert!(mem.offset_entries as u64 <= position.entry.max(1), "one line for each entry read");
         }
         assert!(count <= MAX_POSITIONS);
     }
@@ -1142,8 +1212,10 @@ fn position_rule_caps_even_shortening_and_short_entries_preserved() {
 
     // Deterministic: same choice for the same record.
     for (a, b) in pos1.iter().zip(&pos2) {
-        assert_eq!((a.entry, a.turn_in_entry, a.turns, a.film_time, &a.digest),
-                   (b.entry, b.turn_in_entry, b.turns, b.film_time, &b.digest));
+        assert_eq!(
+            (a.entry, a.turn_in_entry, a.turns, a.film_time, &a.digest),
+            (b.entry, b.turn_in_entry, b.turns, b.film_time, &b.digest)
+        );
     }
 
     // Rate <= 30 positions per any 1,000 ms window.
@@ -1202,7 +1274,8 @@ fn jumble_stretch_show_and_pass_over() {
     let plan_show =
         replay::plan(&solve.root, None, None, kernel(), Some(jumble_menu()), JumblePolicy::Show, &mut never_stop)
             .expect("plan show");
-    let pos_show = drain_all(&mut replay::open(&solve.root, plan_show, kernel(), Some(jumble_menu())).expect("open show"));
+    let pos_show =
+        drain_all(&mut replay::open(&solve.root, plan_show, kernel(), Some(jumble_menu())).expect("open show"));
     let wanted_show: BTreeSet<(u64, u64)> = pos_show.iter().map(|p| (p.entry, p.turn_in_entry)).collect();
     let expected_show = independent_digests(&solve.root, &kernel(), Some(&jumble_menu()), final_order, &wanted_show);
 
@@ -1224,7 +1297,8 @@ fn jumble_stretch_show_and_pass_over() {
     let plan_pass =
         replay::plan(&solve.root, None, None, kernel(), Some(jumble_menu()), JumblePolicy::PassOver, &mut never_stop)
             .expect("plan pass");
-    let pos_pass = drain_all(&mut replay::open(&solve.root, plan_pass, kernel(), Some(jumble_menu())).expect("open pass"));
+    let pos_pass =
+        drain_all(&mut replay::open(&solve.root, plan_pass, kernel(), Some(jumble_menu())).expect("open pass"));
     let stills: Vec<&Position> = pos_pass.iter().filter(|p| p.in_jumble).collect();
     assert_eq!(stills.len(), 1, "PassOver must emit exactly one still position for the jumbled stretch");
     assert!(stills[0].still);
@@ -1241,6 +1315,744 @@ fn jumble_stretch_show_and_pass_over() {
     assert_eq!(pos_pass.last().unwrap().digest, solve.layer.revision().digest);
 }
 
+// ---------- The film against the live layer ----------
+
+/// The film of the whole solve, with every position inside a jumbled stretch.
+fn film(root: &Path, menu: Option<JumbleMenu>) -> Vec<Position> {
+    let plan = replay::plan(root, None, None, kernel(), menu.clone(), JumblePolicy::Show, &mut never_stop);
+    let plan = plan.expect("the solve plans");
+    let positions = drain_all(&mut replay::open(root, plan.clone(), kernel(), menu).expect("the film opens"));
+    assert_eq!(positions.len(), plan.positions);
+    positions
+}
+
+/// The digest of what a position shows, computed from the picture itself.
+fn shown(position: &Position) -> String {
+    match &position.state {
+        PositionState::Labels(state) => {
+            sha256_hex(&state.labels().iter().flat_map(|label| label.to_le_bytes()).collect::<Vec<u8>>())
+        }
+        PositionState::Poses(poses) => poses.digest(&ctx()),
+    }
+}
+
+/// Whether the action moved the puzzle, by the layer's own transaction: its revision's state number went on.
+fn moving(log: &[Transaction]) -> BTreeMap<u64, &Transaction> {
+    let mut state = 0;
+    let moved = log.iter().filter(|tx| std::mem::replace(&mut state, tx.revision.state) != tx.revision.state);
+    moved.map(|tx| (tx.order, tx)).collect()
+}
+
+/// Every entry of a short solve is in the film, and stands where the live layer stood after it; every position in the
+/// middle of a word is the independent replay's.
+fn film_is_the_solve(solve: &LiveSolve) -> Vec<Position> {
+    let menu = || Some(jumble_menu());
+    let plan = replay::plan(&solve.root, None, None, kernel(), menu(), JumblePolicy::Show, &mut never_stop);
+    let mut reader = replay::open(&solve.root, plan.expect("the solve plans"), kernel(), menu()).expect("it opens");
+    let (mut positions, mut failed) = (Vec::new(), None);
+    while let Some(given) = reader.next_position(&mut never_stop) {
+        match given {
+            Ok(position) => positions.push(position),
+            Err(error) => failed = Some(error),
+        }
+    }
+    let log = &solve.layer.store().log;
+    // What was given is judged first: a wrong picture is worse than a film that breaks off.
+    let wanted: BTreeSet<(u64, u64)> = positions.iter().map(|p| (p.entry, p.turn_in_entry)).collect();
+    let end = log.last().map_or(0, |tx| tx.order);
+    let expected = independent_digests(&solve.root, &kernel(), menu().as_ref(), end, &wanted);
+    for position in &positions {
+        let expected = &expected[&(position.entry, position.turn_in_entry)];
+        assert_eq!(position.digest, *expected, "entry {} shows another state", position.entry);
+    }
+    assert_eq!(failed, None, "after {} positions", positions.len());
+    let moved = moving(log);
+    let mut last: BTreeMap<u64, &Position> = BTreeMap::new();
+    for position in &positions {
+        assert_eq!(shown(position), position.digest, "entry {}: the picture is not its digest's", position.entry);
+        last.insert(position.entry, position);
+    }
+    assert_eq!(last.remove(&0).expect("the start").digest, log[0].pre);
+    assert_eq!(last.keys().collect::<Vec<_>>(), moved.keys().collect::<Vec<_>>(), "each entry that moves is shown");
+    for (order, position) in &last {
+        let live = moved[order];
+        assert_eq!(position.digest, live.post, "entry {order} is not where the solve stood");
+        assert_eq!(position.in_jumble, live.revision.mode == JUMBLE_ON_MODE, "entry {order}");
+    }
+    positions
+}
+
+/// The reader's own poses belonged to the newest exit, whichever exit was undone.
+#[test]
+fn an_undone_exit_shows_its_own_poses() {
+    let mut solve = LiveSolve::new("two-exits", true);
+    solve.jumble_on();
+    solve.jumble_twist(0, 1);
+    solve.jumble_off(); // the first exit
+    solve.commit(&[5]);
+    solve.jumble_on();
+    solve.jumble_twist(0, 2);
+    solve.jumble_off(); // the second one
+    for _ in 0..5 {
+        solve.undo(); // the last of these takes back the first exit
+    }
+    film_is_the_solve(&solve);
+}
+
+/// The way back from `jumble.on` was lost once a later exit had been undone.
+#[test]
+fn jumble_on_again_after_an_undone_exit_finds_its_way_back() {
+    let mut solve = LiveSolve::new("on-again", true);
+    solve.jumble_on();
+    solve.jumble_off();
+    solve.commit(&[5]);
+    solve.jumble_on();
+    solve.jumble_off();
+    solve.undo();
+    solve.undo();
+    solve.jumble_on();
+    film_is_the_solve(&solve);
+}
+
+#[test]
+fn three_episodes_are_undone_to_the_start_and_redone() {
+    let mut solve = LiveSolve::new("three-episodes", true);
+    for index in 1..=3 {
+        solve.commit(&[index, 7]);
+        solve.jumble_on();
+        solve.jumble_twist(0, index as u64);
+        solve.jumble_off();
+    }
+    let actions = solve.layer.position().order;
+    (0..actions).for_each(|_| solve.undo());
+    assert_eq!(solve.layer.revision().digest, kernel().solved().digest());
+    (0..actions).for_each(|_| solve.redo());
+    // From the redone exit, whose poses are the ones it was made with.
+    solve.commit(&[9]);
+    solve.jumble_on();
+    film_is_the_solve(&solve);
+}
+
+/// More exits than the reader keeps the poses of: it plays the older ones again, from the journal.
+#[test]
+fn a_long_row_of_exits_is_undone_and_redone() {
+    let mut solve = LiveSolve::new("many-exits", true);
+    for index in 0..12 {
+        solve.jumble_on();
+        // A jumble item that was taken back stays part of the way to the exit.
+        solve.jumble_twist(0, 12 + index);
+        solve.undo();
+        solve.jumble_twist(0, 1 + index % 11);
+        solve.jumble_off();
+    }
+    solve.rollback_to(0);
+    solve.rollback_to(12 * 5);
+    solve.undo();
+    solve.jumble_off();
+    solve.jumble_on();
+    film_is_the_solve(&solve);
+}
+
+/// A solve that began at a state from elsewhere has no word from solved, so nothing but its own turns moves it.
+#[test]
+fn a_solve_from_another_state_starts_its_film_there() {
+    let start = {
+        let mut other = LiveSolve::new("elsewhere", false);
+        other.commit(&[3, 700, 41]);
+        other.layer.snapshot().clone()
+    };
+    let mut solve = LiveSolve::from_state("from-elsewhere", true, start.clone());
+    solve.commit(&[5, 6]);
+    solve.undo();
+    let revision = solve.layer.revision().to_json();
+    assert!(!solve.taken(JUMBLE_ON_ROW, object([("revision", revision)])), "no witness leads to these labels");
+    solve.redo();
+    let positions = film_is_the_solve(&solve);
+    assert_eq!(positions[0].digest, start.digest());
+}
+
+/// A walk of the solver's own: both kinds of turn, Jumble on and off, undo, redo, a partial undo, a jump, a reset and a
+/// record.
+struct Wanderer {
+    solve: LiveSolve,
+    seed: u64,
+    undo: Vec<u64>,
+    redo: Vec<u64>,
+}
+
+impl Wanderer {
+    /// A number below `n` (xorshift, so that a seed names its walk).
+    fn below(&mut self, n: u64) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed % n
+    }
+
+    fn made(&mut self) {
+        self.undo.push(self.solve.layer.position().order);
+        self.redo.clear();
+    }
+
+    fn jump(&mut self) {
+        let (undo, redo) = (self.undo.len(), self.redo.len());
+        let at = self.below((undo + redo + 1) as u64) as usize;
+        if at == undo {
+            return;
+        }
+        let target =
+            if at < undo { at.checked_sub(1).map_or(0, |i| self.undo[i]) } else { self.redo[redo - (at - undo)] };
+        self.solve.rollback_to(target);
+        while self.undo.len() > at {
+            self.redo.push(self.undo.pop().unwrap());
+        }
+        while self.undo.len() < at {
+            self.undo.push(self.redo.pop().unwrap());
+        }
+    }
+
+    fn step(&mut self) {
+        let jumble = self.solve.layer.jumbled().is_some();
+        match self.below(100) {
+            0..=29 if !jumble => {
+                let word: Vec<i64> = (0..1 + self.below(3)).map(|_| 1 + self.below(1_200) as i64).collect();
+                self.solve.commit(&word);
+                self.made();
+            }
+            30..=47 if !jumble => {
+                self.solve.jumble_on();
+                self.made();
+            }
+            48..=54 if !jumble => {
+                if let Some((entry, applied)) = self.solve.layer.head_entry().filter(|(_, applied)| *applied > 1) {
+                    let keep = 1 + self.below(applied as u64 - 1);
+                    self.solve.partial_undo(entry, keep);
+                    self.made();
+                }
+            }
+            0..=37 if jumble => {
+                // Four of five are lattice items, or the walk would hardly ever get out again.
+                let index = if self.below(5) == 0 { 12 + self.below(48) } else { 1 + self.below(11) };
+                let cap = self.below(3) as u32;
+                if self.solve.try_jumble_twist(cap, index) {
+                    self.made();
+                }
+            }
+            38..=54 if jumble => {
+                let revision = self.solve.layer.revision().to_json();
+                if self.solve.taken(JUMBLE_OFF_ROW, object([("revision", revision)])) {
+                    self.made();
+                }
+            }
+            55..=77 if !self.undo.is_empty() => {
+                self.solve.undo();
+                self.redo.push(self.undo.pop().unwrap());
+            }
+            78..=89 if !self.redo.is_empty() => {
+                self.solve.redo();
+                self.undo.push(self.redo.pop().unwrap());
+            }
+            90..=94 => self.jump(),
+            // Back to solved: a word, a menu word with Jumble on, or a record where the puzzle is solved.
+            95..=96 => {
+                self.solve.reset();
+                self.made();
+            }
+            97..=99 => {
+                self.solve.write_record("notes/walk", &format!("{}", self.seed));
+                self.made();
+            }
+            _ => {}
+        }
+        let moves = self.solve.layer.position().moves;
+        assert_eq!((moves.undo, moves.redo), (self.undo.len() as u64, self.redo.len() as u64), "the walk's own stacks");
+    }
+}
+
+#[test]
+fn a_random_walk_is_the_live_solve_at_every_entry() {
+    let (mut exits, mut entered, mut jumps, mut resets) = (0, 0, 0, 0);
+    for seed in [0x9e37_79b9_7f4a_7c15, 0x1234_5678_9abc_def1, 0x0bad_cafe_dead_beef] {
+        let solve = LiveSolve::new("walk", true);
+        let mut walk = Wanderer { solve, seed, undo: Vec::new(), redo: Vec::new() };
+        (0..160).for_each(|_| walk.step());
+        film_is_the_solve(&walk.solve);
+        let log = &walk.solve.layer.store().log;
+        exits += log.iter().filter(|tx| tx.kind == TransactionKind::Exit).count();
+        entered += log.iter().filter(|tx| tx.kind == TransactionKind::Crossing).count();
+        jumps += log.iter().filter(|tx| tx.row == ROLLBACK_ROW).count();
+        resets += log.iter().filter(|tx| tx.row == "session.reset" && tx.kind != TransactionKind::Record).count();
+    }
+    let met = (exits, entered, jumps, resets);
+    assert!(exits >= 10 && entered >= 15 && jumps >= 20 && resets >= 4, "the walks met too little: {met:?}");
+}
+
+// ---------- The journal between the plan and the reading ----------
+
+#[test]
+fn a_journal_that_was_replaced_after_the_plan_gives_none_of_its_own_positions() {
+    // Longer than a reader's buffer by far.
+    let solve_with = |tag: &str, letters: std::ops::Range<i64>| {
+        let mut solve = LiveSolve::new(tag, false);
+        (1..=10).chain(letters).for_each(|letter| solve.commit(&[letter]));
+        solve
+    };
+    let (planned, other) = (solve_with("replaced", 11..41), solve_with("replacing", 111..151));
+    let expected: Vec<String> = film(&planned.root, None).into_iter().map(|position| position.digest).collect();
+    let journal = |solve: &LiveSolve| fs::read(solve.root.join("journal")).expect("the journal");
+    let (whole, anew) = (journal(&planned), journal(&other));
+    // Cut back to the tenth entry and gone on otherwise: every frame is whole, and every entry reaches its digest.
+    let mut cut_back = whole[..frame_offsets(&whole)[11]].to_vec();
+    cut_back.extend_from_slice(&anew[frame_offsets(&anew)[11]..]);
+    let plan =
+        replay::plan(&planned.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+    for given_before in [0, 5, 11, 20] {
+        let dir = temp_folder("replaced-copy");
+        let _guard = TempDir(dir.clone());
+        copy_folder(&planned.root, &dir);
+        let mut reader = replay::open(&dir, plan.clone(), kernel(), None).expect("the film opens");
+        let mut given = Vec::new();
+        for _ in 0..given_before {
+            given.push(reader.next_position(&mut never_stop).expect("a position").expect("of the plan"));
+        }
+        // The program writes in place, so the reader's own handle sees the new bytes.
+        fs::write(dir.join("journal"), &cut_back).expect("replace the journal");
+        let refused = loop {
+            match reader.next_position(&mut never_stop) {
+                Some(Ok(position)) => given.push(position),
+                Some(Err(error)) => break Some(error.code),
+                None => break None,
+            }
+        };
+        for (position, expected) in given.iter().zip(&expected) {
+            assert_eq!(position.digest, *expected, "entry {} is another solve's", position.entry);
+        }
+        assert_eq!(refused, Some(code::READ_ONLY_RECOVERY), "after {} positions", given.len());
+        assert!(given.len() < plan.positions);
+    }
+}
+
+/// The film reads an entry again when it is undone; by then it may be another one, though its frame is whole.
+#[test]
+fn an_entry_that_changes_after_it_was_read_is_not_undone_as_another() {
+    let mut solve = LiveSolve::new("changed", false);
+    (11..15).for_each(|letter| solve.commit(&[letter]));
+    (0..4).for_each(|_| solve.undo());
+    let expected: Vec<String> = film(&solve.root, None).into_iter().map(|position| position.digest).collect();
+    let plan =
+        replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+    let mut reader = replay::open(&solve.root, plan, kernel(), None).expect("the film opens");
+    let mut given: Vec<String> =
+        (0..5).map(|_| reader.next_position(&mut never_stop).unwrap().unwrap().digest).collect();
+    // The second entry turns another cap now; the frame keeps its length and gets its own checksum.
+    let path = solve.root.join("journal");
+    let mut bytes = fs::read(&path).expect("the journal");
+    let offsets = frame_offsets(&bytes);
+    let payload = String::from_utf8(bytes[offsets[2] + 8..offsets[3] - 32].to_vec()).expect("text");
+    let other = payload.replacen("\"moves\":[12]", "\"moves\":[22]", 1);
+    assert_ne!(other, payload);
+    bytes[offsets[2]..offsets[3]].copy_from_slice(&FolderStore::frame(other.as_bytes()));
+    fs::write(&path, bytes).expect("the changed journal");
+    let refused = loop {
+        match reader.next_position(&mut never_stop) {
+            Some(Ok(position)) => given.push(position.digest),
+            Some(Err(error)) => break Some(error.code),
+            None => break None,
+        }
+    };
+    // Entries 5 and 6 undo what was not changed; entry 7 undoes the second one.
+    assert_eq!((refused, reader.entry()), (Some(code::READ_ONLY_RECOVERY), 7));
+    assert_eq!(given, expected[..7]);
+}
+
+// ---------- A torn last frame ----------
+
+/// Where the frames of `journal` begin.
+fn frame_offsets(journal: &[u8]) -> Vec<usize> {
+    let (mut at, mut offsets) = (0, Vec::new());
+    while at < journal.len() {
+        offsets.push(at);
+        at += 40 + u32::from_le_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
+    }
+    offsets
+}
+
+#[test]
+fn a_torn_last_frame_is_left_out_and_the_plan_says_so() {
+    let mut solve = LiveSolve::new("torn", false);
+    (1..=4).for_each(|letter| solve.commit(&[letter, 7]));
+    let whole = fs::read(solve.root.join("journal")).expect("the journal");
+    let last = *frame_offsets(&whole).last().unwrap();
+    let size = whole.len() - last;
+    let dir = temp_folder("torn-copy");
+    let _guard = TempDir(dir.clone());
+    copy_folder(&solve.root, &dir);
+    fs::write(dir.join("journal"), &whole[..last]).expect("the journal up to its third action");
+    let expected: Vec<String> = film(&dir, None).into_iter().map(|position| position.digest).collect();
+
+    // Part of the length, the header, half of the payload, all of it, a part of the checksum; each with nothing after
+    // it, and with the zero bytes that a file extended before its data shows.
+    for (cut, zeros) in [2, 8, size / 2, size - 32, size - 5].into_iter().flat_map(|cut| [(cut, 0), (cut, 700)]) {
+        let mut bytes = whole[..last + cut].to_vec();
+        bytes.resize(bytes.len() + zeros, 0);
+        fs::write(dir.join("journal"), &bytes).expect("a torn journal");
+        let before = snapshot_folder(&dir);
+        let prefix = Prefix::capture(&dir, &mut never_stop).expect("a torn tail is no damage");
+        assert_eq!((prefix.bytes, prefix.actions), (last as u64, 3), "cut {cut} zeros {zeros}");
+        let plan = replay::plan(&dir, Some(&prefix), None, kernel(), None, JumblePolicy::Show, &mut never_stop);
+        let plan = plan.expect("a torn tail plans");
+        assert_eq!(plan.prefix.torn_tail, (cut + zeros) as u64, "the plan says what it leaves out");
+        let mut reader = replay::open(&dir, plan, kernel(), None).expect("the film opens");
+        // The program that was writing goes on.
+        let film: Vec<String> = drain_all(&mut reader).into_iter().map(|position| position.digest).collect();
+        assert_eq!(film, expected, "cut {cut} zeros {zeros}");
+        assert_eq!(snapshot_folder(&dir), before, "nothing is cut off, and nothing is written");
+    }
+
+    // What no interrupted append leaves is damage: a wrong byte in the frame, or bytes after a cut one.
+    let mut wrong = whole[..last + size - 5].to_vec();
+    wrong[last + 60] ^= 1;
+    let mut after = whole[..last + size / 2].to_vec();
+    after.resize(last + size + 3, 0);
+    after.push(1);
+    let mut header = whole[..last + 8].to_vec();
+    header[last + 5] ^= 1;
+    for (name, bytes) in [("payload", wrong), ("after", after), ("header", header)] {
+        fs::write(dir.join("journal"), bytes).expect("a damaged journal");
+        let error = Prefix::capture(&dir, &mut never_stop).expect_err(name);
+        assert_eq!(error.code, code::READ_ONLY_RECOVERY, "{name}");
+    }
+}
+
+// ---------- A stop inside one long entry ----------
+
+/// The longest time between two questions whether to stop, the last one until the answer included.
+fn longest_silence(run: impl FnOnce(&mut dyn FnMut() -> bool)) -> (Duration, usize) {
+    let (mut longest, mut asked, mut last) = (Duration::ZERO, 0, Instant::now());
+    run(&mut || {
+        longest = longest.max(last.elapsed());
+        asked += 1;
+        last = Instant::now();
+        false
+    });
+    (longest.max(last.elapsed()), asked)
+}
+
+/// The time that `run` needs, at its best of three.
+fn best_time(mut run: impl FnMut()) -> Duration {
+    let mut time = || {
+        let start = Instant::now();
+        run();
+        start.elapsed()
+    };
+    time().min(time()).min(time())
+}
+
+fn plan_with(root: &Path, menu: Option<JumbleMenu>, stop: &mut dyn FnMut() -> bool) {
+    replay::plan(root, None, None, kernel(), menu, JumblePolicy::Show, stop).expect("plan");
+}
+
+#[test]
+fn a_stop_is_heard_inside_one_word_of_100_000_turns() {
+    let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
+    let mut short = LiveSolve::new("silence-2000", false);
+    short.commit(&turns(2_000));
+    let mut long = LiveSolve::new("silence-100000", false);
+    long.commit(&turns(100_000));
+    long.undo();
+    long.redo();
+    long.reset();
+    let need = best_time(|| plan_with(&short.root, None, &mut never_stop));
+    let (silence, asked) =
+        (0..3).map(|_| longest_silence(|stop| plan_with(&long.root, None, stop))).min().expect("three runs");
+    assert!(asked >= 4 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times in four entries of 100,000 turns");
+    assert!(silence < need, "planning, silent for {silence:?}; a whole solve of 2,000 turns needs {need:?}");
+}
+
+#[test]
+fn a_stop_is_heard_while_a_jumble_witness_is_derived() {
+    let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
+    let episode = |tag: &str, n: i64| {
+        let mut solve = LiveSolve::new(tag, true);
+        solve.commit(&turns(n));
+        solve.jumble_on();
+        solve.jumble_twist(0, 1);
+        solve.jumble_off();
+        solve
+    };
+    let (short, long) = (episode("witness-2000", 2_000), episode("witness-100000", 100_000));
+    let menu = || Some(jumble_menu());
+    let need = best_time(|| plan_with(&short.root, menu(), &mut never_stop));
+    let (silence, asked) =
+        (0..3).map(|_| longest_silence(|stop| plan_with(&long.root, menu(), stop))).min().expect("three runs");
+    assert!(asked >= 3 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times: the word, the way in and the exit's journal");
+    assert!(silence < need, "planning, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
+    // The reader derives the same witness.
+    let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
+    let mut reader = replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open");
+    let (silence, _) = longest_silence(|stop| {
+        while let Some(position) = reader.next_position(stop) {
+            position.expect("a position");
+        }
+    });
+    assert!(silence < 2 * need, "reading, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
+}
+
+// ---------- The film's plan refuses what the program refuses ----------
+
+/// The code with which the program goes into recovery when it opens the session, if it does.
+fn program_says(genesis: &Genesis, log: &[Transaction]) -> Option<&'static str> {
+    // As the session's store reads the journal: an action that does not read ends the history there.
+    let read: Vec<Transaction> = log.iter().map_while(|tx| Transaction::from_json(&tx.to_json())).collect();
+    let store = MemoryStore { genesis: Some(genesis.clone()), log: read, ..MemoryStore::default() };
+    let whole = store.log.len() == log.len();
+    let table = Table::h08().with_drafts();
+    // Reading the menu takes longer than a short solve, so a solve without Jumble goes without.
+    let layer = match log.iter().any(|tx| tx.crossing.is_some()) {
+        true => CommandLayer::open_with_menu(kernel(), table, secret(), store, ctx(), pinned_menu()),
+        false => CommandLayer::open(kernel(), table, secret(), store),
+    };
+    let layer = layer.expect("it opens");
+    layer.recovery().map(|error| error.code).or((!whole).then_some(code::READ_ONLY_RECOVERY))
+}
+
+fn film_says(genesis: &Genesis, log: &[Transaction]) -> Option<&'static str> {
+    let dir = temp_folder("verdict");
+    let _guard = TempDir(dir.clone());
+    let mut store = FolderStore::new(dir.clone());
+    store.begin(genesis);
+    log.iter().for_each(|tx| {
+        store.transact(tx);
+    });
+    film_verdict(&dir)
+}
+
+fn film_verdict(dir: &Path) -> Option<&'static str> {
+    let menu = Some(jumble_menu());
+    replay::plan(dir, None, None, kernel(), menu, JumblePolicy::Show, &mut never_stop).err().map(|error| error.code)
+}
+
+/// `tx` with one thing changed that the program's own replay looks at.
+fn altered(tx: &Transaction, log: &[Transaction]) -> Vec<(&'static str, Transaction)> {
+    let mut all = Vec::new();
+    let mut with = |name: &'static str, change: &dyn Fn(&mut Transaction)| {
+        let mut other = tx.clone();
+        change(&mut other);
+        if other != *tx {
+            all.push((name, other));
+        }
+    };
+    let first = &log[0];
+    with("caller", &|t| t.caller = Caller::Runtime { run: "job-1".into() });
+    with("event", &|t| t.event = "e99".into());
+    with("order", &|t| t.order += 1);
+    with("literal", &|t| t.literal = sha256_hex(b"another word"));
+    with("pre", &|t| t.pre = sha256_hex(b"another state"));
+    with("post", &|t| t.post = sha256_hex(b"another state"));
+    with("post and revision", &|t| {
+        t.post = sha256_hex(b"another state");
+        t.revision.digest = t.post.clone();
+    });
+    with("orbits", &|t| t.orbits = vec![3]);
+    with("job", &|t| t.job = Some(1));
+    with("result", &|t| t.result = Some(sha256_hex(b"a result")));
+    with("revision's head", &|t| t.revision.head = "e0".into());
+    with("revision's state", &|t| t.revision.state += 1);
+    with("revision's workspace", &|t| t.revision.workspace += 1);
+    with("revision's protection", &|t| t.revision.protection += 1);
+    with("revision's session", &|t| t.revision.session = "another".into());
+    with("revision's mode", &|t| {
+        t.revision.mode = if t.revision.mode == JUMBLE_ON_MODE { first.revision.mode } else { JUMBLE_ON_MODE }
+    });
+    with("revision's epoch", &|t| t.revision.epoch += 1);
+    for row in [
+        "session.reset",
+        "session.new",
+        "session.undo",
+        "session.redo",
+        ROLLBACK_ROW,
+        PARTIAL_UNDO_ROW,
+        ONE_KEY_ROW,
+        JUMBLE_ON_ROW,
+        JUMBLE_TWIST_ROW,
+        JUMBLE_WORD_ROW,
+        POLICY_ROW,
+        "operation.execute",
+        "layout.undo",
+    ] {
+        with(row, &|t| t.row = row.into());
+    }
+    with("target", &|t| t.target = t.target.map(|target| target - 1));
+    with("command", &|t| t.command = first.command.clone());
+    with("gesture", &|t| t.command = "other#2/2".into());
+    with("kind", &|t| {
+        t.kind = match t.kind {
+            TransactionKind::Undo => TransactionKind::Redo,
+            TransactionKind::Redo => TransactionKind::Undo,
+            other => other,
+        }
+    });
+    with("recipe", &|t| {
+        if t.kind == TransactionKind::Commit {
+            t.recipe = word_recipe(&[11, 12]);
+        }
+    });
+    with("policy", &|t| {
+        if matches!(t.kind, TransactionKind::Undo | TransactionKind::Redo) {
+            t.policy = Some(ProtectionMode::Net);
+        }
+    });
+    with("confirm", &|t| t.confirm = !t.confirm);
+    with("crossing", &|t| {
+        if let Some(Value::Object(fields)) = &mut t.crossing {
+            fields.insert("letters".into(), Value::Int(77));
+        }
+    });
+    with("word", &|t| {
+        if let Some(Value::Object(fields)) = &mut t.crossing {
+            fields.insert("word".into(), text(&sha256_hex(b"another word")));
+        }
+    });
+    with("the exit's episode", &|t| {
+        if let Some(Value::Object(fields)) = &mut t.crossing {
+            if fields.contains_key("episode") {
+                fields.insert("episode".into(), text("e1"));
+            }
+        }
+    });
+    with("rotation", &|t| {
+        let other = log.iter().filter(|other| other.order != t.order).find_map(|other| other.rotation.clone());
+        if t.rotation.is_some() {
+            t.rotation = other;
+        }
+    });
+    with("rotations", &|t| t.rotations.truncate(1));
+    all
+}
+
+/// Alters each action of `solve` that moves the puzzle, or steps back or forward, in every way of [`altered`], and
+/// counts the alterations that the program refuses. The film's plan must answer each of them with the same code.
+fn refusals_agree(solve: &LiveSolve) -> usize {
+    let store = solve.layer.store();
+    let (genesis, log) = (store.genesis.clone().expect("a start"), store.log.clone());
+    assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None), "the solve itself");
+    let (mut refused, mut wrong) = (0, Vec::new());
+    let dir = temp_folder("altered");
+    let _guard = TempDir(dir.clone());
+    copy_folder(&solve.root, &dir);
+    let whole = fs::read(dir.join("journal")).expect("the journal");
+    let offsets = frame_offsets(&whole);
+    assert_eq!(offsets.len(), log.len() + 1, "one frame for the start and one for each action");
+    let mut store = FolderStore::new(dir.clone());
+    for (at, tx) in log.iter().enumerate() {
+        if matches!(tx.kind, TransactionKind::Record | TransactionKind::Policy | TransactionKind::Protection) {
+            continue;
+        }
+        for (name, other) in altered(tx, &log) {
+            // The altered action is the last one, so the verdict is its own.
+            fs::write(dir.join("journal"), &whole[..offsets[at + 1]]).expect("the journal before the action");
+            store.transact(&other);
+            let journal: Vec<Transaction> = log[..at].iter().cloned().chain([other]).collect();
+            let (program, film) = (program_says(&genesis, &journal), film_verdict(&dir));
+            refused += usize::from(program.is_some());
+            if program != film {
+                wrong.push(format!("entry {} ({:?}), {name}: {program:?}, the film {film:?}", at + 1, tx.kind));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+    refused
+}
+
+#[test]
+fn the_plan_refuses_what_the_program_refuses_of_retained_moves() {
+    let mut solve = LiveSolve::new("verdicts-full", false);
+    let word = Value::Array(vec![Value::Int(5), Value::Int(6), Value::Int(7)]);
+    let provenance = text("{\"author\":\"own\"}\n");
+    solve.ok(RECORD_ROW, object([("record", text("words/kept")), ("payload", word), ("provenance", provenance)]));
+    solve.set_policy("strict");
+    solve.commit(&[5, 6, 7]);
+    solve.partial_undo(3, 1);
+    solve.undo();
+    solve.redo();
+    solve.rollback_to(2);
+    solve.commit(&[5, 6]);
+    solve.reset();
+    let refused = refusals_agree(&solve);
+    assert!(refused > 140, "only {refused} alterations were refused");
+}
+
+#[test]
+fn the_plan_refuses_what_the_program_refuses_of_an_episode() {
+    let mut solve = LiveSolve::new("verdicts-episode", true);
+    solve.commit(&[4]);
+    solve.jumble_on();
+    solve.jumble_twist(0, 1);
+    solve.undo();
+    solve.redo();
+    solve.jumble_off();
+    solve.undo();
+    solve.redo();
+    let refused = refusals_agree(&solve);
+    assert!(refused > 140, "only {refused} alterations were refused");
+}
+
+#[test]
+fn the_plan_refuses_what_the_program_refuses_after_an_exit() {
+    let mut solve = LiveSolve::new("verdicts-again", true);
+    solve.jumble_on();
+    solve.jumble_twist(0, 1);
+    solve.jumble_off();
+    solve.commit(&[4]);
+    solve.jumble_on();
+    solve.undo();
+    solve.redo();
+    solve.reset(); // a menu word, with Jumble on
+    let refused = refusals_agree(&solve);
+    assert!(refused > 140, "only {refused} alterations were refused");
+}
+
+#[test]
+fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
+    for policy in ["net", "strict"] {
+        let mut guarded = LiveSolve::new("guarded", true);
+        guarded.set_policy("strict");
+        guarded.set_policy(policy);
+        guarded.set_orbits(&[20], false);
+        // The same actions where nothing is protected, after as many others.
+        let mut free = LiveSolve::new("free", true);
+        (0..3).for_each(|n| free.write_record("notes/free", &format!("{n}")));
+        free.commit(&[1]);
+        free.undo();
+        free.jumble_on();
+        free.jumble_twist(0, 1);
+        let store = guarded.layer.store();
+        let (genesis, log) = (store.genesis.clone().expect("a start"), store.log.clone());
+        let now = log[2].revision.clone();
+        let forged = |tx: &Transaction| {
+            let mut tx = tx.clone();
+            tx.orbits = vec![20];
+            (tx.revision.workspace, tx.revision.protection) = (now.workspace, now.protection);
+            tx
+        };
+        let moves: Vec<Transaction> = free.layer.store().log[3..].iter().map(forged).collect();
+        let journal = |moves: &[Transaction]| log.iter().chain(moves).cloned().collect::<Vec<_>>();
+        let commit = journal(&moves[..1]);
+        assert_eq!(program_says(&genesis, &commit), Some(code::UNADMITTED_JOURNAL_ACTION), "{policy}");
+        assert_eq!(film_says(&genesis, &commit), Some(code::UNADMITTED_JOURNAL_ACTION), "{policy}");
+        // The entry moves nothing, and the turn after it moves pieces of the orbit.
+        let mut twist = moves[2..].to_vec();
+        for (tx, order) in twist.iter_mut().zip(4..) {
+            (tx.order, tx.event, tx.revision.head) = (order, format!("e{order}"), format!("e{order}"));
+            tx.revision.state = order - 3;
+        }
+        assert_eq!(program_says(&genesis, &journal(&twist[..1])), None, "{policy}");
+        assert_eq!(film_says(&genesis, &journal(&twist[..1])), None, "{policy}");
+        assert_eq!(program_says(&genesis, &journal(&twist)), Some(PIECE_WOULD_MOVE), "{policy}");
+        assert_eq!(film_says(&genesis, &journal(&twist)), Some(PIECE_WOULD_MOVE), "{policy}");
+    }
+}
+
 // ---------- Release cost measurements (run with --release -- --ignored --nocapture) ----------
 
 #[test]
@@ -1252,7 +2064,8 @@ fn bench_2000_entries_and_100000_turns() {
         s2k.commit(&[(i % 12) + 1]);
     }
     let t0 = Instant::now();
-    let plan_2k = replay::plan(&s2k.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan 2k");
+    let plan_2k =
+        replay::plan(&s2k.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan 2k");
     let plan_2k_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let t1 = Instant::now();
     let pos_2k = drain_all(&mut replay::open(&s2k.root, plan_2k.clone(), kernel(), None).expect("open 2k"));
@@ -1275,4 +2088,118 @@ fn bench_2000_entries_and_100000_turns() {
     assert_eq!(pos_100k.len(), MAX_POSITIONS);
     assert_eq!(pos_100k.last().unwrap().digest, s100k.layer.revision().digest);
     println!("BENCH 100000_turns: plan={plan_100k_ms:.1}ms film={film_100k_ms:.1}ms positions={}", pos_100k.len());
+}
+
+/// What a plan and a film of 100,000 commits cost, in time and memory. The commits turn one cap forth and back, which
+/// the program would write the same way; only the journal is made here, since a live solve of them takes an hour. The
+/// process pauses at each mark, so that its memory can be read from outside.
+#[test]
+#[ignore]
+fn bench_memory_of_100000_commits() {
+    let count = std::env::var("FILM_COMMITS").ok().and_then(|n| n.parse().ok()).unwrap_or(100_000u64);
+    let mut two = LiveSolve::new("bench-two", false);
+    two.commit(&[1]);
+    two.commit(&[-1]);
+    let store = two.layer.store();
+    let (genesis, pair) = (store.genesis.clone().expect("a start"), store.log.clone());
+    let dir = temp_folder("bench-many");
+    let _guard = TempDir(dir.clone());
+    let mut many = FolderStore::new(dir.clone());
+    many.write_notes = false;
+    many.begin(&genesis);
+    for order in 1..=count {
+        let mut tx = pair[(order as usize - 1) % 2].clone();
+        (tx.order, tx.event, tx.revision.head) = (order, format!("e{order}"), format!("e{order}"));
+        (tx.command, tx.revision.state) = (format!("many-{order}"), order);
+        many.transact(&tx);
+    }
+    let mark = |what: &str| {
+        println!("MARK {what}");
+        std::thread::sleep(Duration::from_secs(6));
+    };
+    mark("before the plan");
+    let start = Instant::now();
+    let plan = replay::plan(&dir, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop).expect("plan");
+    println!("BENCH {count}_commits: plan={:.1}s positions={}", start.elapsed().as_secs_f64(), plan.positions);
+    mark("after the plan");
+    let start = Instant::now();
+    let mut reader = replay::open(&dir, plan, kernel(), None).expect("open");
+    let mut usage = reader.memory_usage();
+    while let Some(position) = reader.next_position(&mut never_stop) {
+        position.expect("a position");
+        usage = reader.memory_usage();
+    }
+    println!("BENCH {count}_commits: film={:.1}s {usage:?}", start.elapsed().as_secs_f64());
+    mark("after the film");
+}
+
+/// A solve of the reference restoration's size: `FILM_FACTOR_COMMITS` commits (618) of 150 star factors each. The
+/// factors are not the restoration's own, only as long as its mean one, 178 turns.
+#[test]
+#[ignore]
+fn bench_a_solve_of_star_factors() {
+    let count = std::env::var("FILM_FACTOR_COMMITS").ok().and_then(|n| n.parse().ok()).unwrap_or(618usize);
+    let star = |orbit: usize, node: usize, sign: i64| {
+        let (orbit, node) = (Value::Int(orbit as i64), Value::Int(node as i64));
+        object([("kind", text("star")), ("orbit", orbit), ("node", node), ("sign", Value::Int(sign))])
+    };
+    let nodes = |orbit| (0..kernel().star_nodes(orbit).expect("an orbit's tree")).map(move |node| (orbit, node));
+    let mean = |&(orbit, node): &(usize, usize)| {
+        let recipe = kernel().recipe(&Value::Array(vec![star(orbit, node, 1)])).expect("a factor");
+        (160..=196).contains(&recipe.primitive_count())
+    };
+    let stars: Vec<(usize, usize)> = (0..c600_kernel::ORBITS).flat_map(nodes).filter(mean).collect();
+    println!("BENCH factors: {} of the mean length", stars.len());
+    let mut solve = LiveSolve::new("bench-factors", false);
+    let start = Instant::now();
+    for commit in 0..count {
+        let factor = |i: usize| {
+            let (orbit, node) = stars[i * 7_919 % stars.len()];
+            star(orbit, node, if i % 3 == 0 { -1 } else { 1 })
+        };
+        solve.commit_recipe(Value::Array((commit * 150..(commit + 1) * 150).map(factor).collect()));
+    }
+    println!("BENCH factors: made live in {:?}", start.elapsed());
+    let (mut plan, start) = (None, Instant::now());
+    let (silence, _) = longest_silence(|stop| {
+        plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, stop).ok();
+    });
+    let plan = plan.expect("a plan");
+    println!("BENCH factors: {count} commits, {} turns, plan={:?} silence={silence:?}", plan.turns, start.elapsed());
+    let start = Instant::now();
+    let mut reader = replay::open(&solve.root, plan, kernel(), None).expect("open");
+    let positions =
+        std::iter::from_fn(|| reader.next_position(&mut never_stop)).map(|given| given.expect("one")).count();
+    println!("BENCH factors: film={:?} positions={positions}", start.elapsed());
+}
+
+/// The longest time without a question whether to stop, and what Jumble costs.
+#[test]
+#[ignore]
+fn bench_silence_and_jumble() {
+    let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
+    let mut long = LiveSolve::new("bench-silence", true);
+    (0..10).for_each(|_| long.commit(&turns(100_000)));
+    long.reset();
+    let (plan, _) = longest_silence(|stop| plan_with(&long.root, None, stop));
+    println!("BENCH silence, a solve and its reset of 1,000,000 turns: {plan:?}");
+    let mut solve = LiveSolve::new("bench-jumble", true);
+    solve.commit(&turns(100_000));
+    solve.jumble_on();
+    (0..100).for_each(|i| solve.jumble_twist(0, 1 + i % 11));
+    solve.jumble_twist(0, 12);
+    (0..20).for_each(|i| solve.jumble_twist(0, 1 + i % 11));
+    (0..21).for_each(|_| solve.undo());
+    solve.jumble_off();
+    let mut plan = None;
+    let start = Instant::now();
+    let (silence, _) = longest_silence(|stop| {
+        let menu = Some(jumble_menu());
+        plan = Some(replay::plan(&solve.root, None, None, kernel(), menu, JumblePolicy::Show, stop).expect("plan"));
+    });
+    println!("BENCH jumble, 100,000 turns and 144 actions: plan={:?} silence={silence:?}", start.elapsed());
+    let start = Instant::now();
+    let menu = Some(jumble_menu());
+    let film = drain_all(&mut replay::open(&solve.root, plan.expect("a plan"), kernel(), menu).expect("open"));
+    println!("BENCH jumble: film={:?} positions={}", start.elapsed(), film.len());
 }

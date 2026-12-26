@@ -538,18 +538,18 @@ impl Job {
 /// A node of the move tree: the start (node 0), a commit, a crossing, a pose move or an exit, keyed by its action
 /// order. The journal keeps the recipe or the twist and the digest, not the state.
 #[derive(Clone, Debug)]
-pub(crate) struct Node {
-    pub(crate) parent: u64,
+struct Node {
+    parent: u64,
     /// A commit's retained recipe; `None` for the start, a crossing, a pose move and an exit.
-    pub(crate) recipe: Option<Recipe>,
+    recipe: Option<Recipe>,
     /// A pose move's exact twist, or a word commit's exact twists in the order they apply (draft); empty for every
     /// other node.
-    pub(crate) twists: Vec<Twist>,
+    twists: Vec<Twist>,
     /// An exit's mark: the SHA-256 of its exit record's canonical JSON, the value an `exit_root` entry names
     /// ([`jumble::exit_root_record`]); `None` for every other node. A crossing is the node with none of the three,
     /// which is not the start. The journal query reads the node's kind from these alone ([`CommandLayer::journal`]),
     /// since an exit's change leaves `changes` with the redo stack.
-    pub(crate) exit: Option<String>,
+    exit: Option<String>,
     /// A partial undo's place (ADR-D01.15; draft): the action order of the journal entry it steps back inside and how
     /// many of that entry's literal moves stay applied; `None` for every other node.
     partial: Option<(u64, usize)>,
@@ -754,9 +754,9 @@ enum Explorer {
 /// (`levels::derive_flat`): it names solved and the whole word from solved, so it keeps a fixed size however long the
 /// session.
 #[derive(Clone, Debug)]
-struct Jumbled {
-    derived: Derived,
-    digest: String,
+pub(crate) struct Jumbled {
+    pub(crate) derived: Derived,
+    pub(crate) digest: String,
 }
 
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
@@ -845,7 +845,7 @@ struct Record {
 type Key = (String, String);
 
 /// A recipe's steps in the kernel's JSON form, or the steps of its inverse.
-fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
+pub(crate) fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
     let step = |step: &Step| match step {
         Step::Word(letters) => {
             let moves: Vec<Value> = match inverse {
@@ -923,7 +923,7 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     Ok(args)
 }
 
-fn kernel_error(error: c600_kernel::Error) -> Error {
+pub(crate) fn kernel_error(error: c600_kernel::Error) -> Error {
     match error {
         c600_kernel::Error::Refusal(refusal) => refusal.into(),
         c600_kernel::Error::Certificate(error) => Error::new(CERTIFICATE, error.0),
@@ -990,15 +990,15 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     protected: ProtectedSet,
     /// The protection policy in force: Net from a session's start, then what the last policy action left.
     policy: ProtectionMode,
-    revision: Revision,
-    current: Snapshot,
+    pub(crate) revision: Revision,
+    pub(crate) current: Snapshot,
     /// The digest of the identity block's canonical JSON, which a token binds (L9).
     identity: String,
     /// The current durable action-order number (LI.9).
     order: u64,
     /// The move tree: node 0 is the start, every other node a commit under its action order.
-    pub(crate) nodes: BTreeMap<u64, Node>,
-    pub(crate) head: u64,
+    nodes: BTreeMap<u64, Node>,
+    head: u64,
     changes: BTreeMap<u64, Change>,
     ledger: history::Ledger,
     undo: Vec<u64>,
@@ -1082,7 +1082,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The twist menu the host pinned (KN3.8). Without one, `twist.apply` and `jumble.on` are refused.
     pub(crate) twists: Option<Twists>,
     /// The jumbling engine's value at the head while Jumble is on (draft; [`crate::jumble`]). `None` with Jumble off.
-    jumbled: Option<Jumbled>,
+    pub(crate) jumbled: Option<Jumbled>,
     history: BTreeMap<u64, PreviewState>,
     used: BTreeSet<u64>,
     receipts: BTreeMap<Key, Record>,
@@ -3465,7 +3465,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept, and its
     /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
-    fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
+    pub(crate) fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
             let value = record.value.as_ref();
             let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
