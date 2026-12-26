@@ -1,5 +1,6 @@
 use super::*;
 use history::writes;
+use std::collections::HashSet;
 
 pub(crate) struct Fold<'a> {
     root: &'a Path,
@@ -13,12 +14,15 @@ pub(crate) struct Fold<'a> {
     poses: Option<Poses>,
     on: bool,
     pub hash: String,
-    pub epoch: u64,
+    epoch: u64,
+    epochs: HashSet<u64>,
     state: u64,
     workspace: u64,
     protection: u64,
     locks: Vec<usize>,
     strict: bool,
+    /// The policy that each action set which set one.
+    policies: Vec<(u64, String)>,
 }
 
 fn orbits(tx: &Value) -> Result<Vec<usize>> {
@@ -43,6 +47,7 @@ impl<'a> Fold<'a> {
         labels: Vec<i32>,
     ) -> Result<Self> {
         let commands = json::parse(include_bytes!("../../../docs/progress/1.0/command-table.json")).map_err(engine)?;
+        let epoch = nat(genesis, "epoch")?;
         let mut fold = Self {
             root,
             kernel,
@@ -55,12 +60,14 @@ impl<'a> Fold<'a> {
             exact: None,
             poses: None,
             on: false,
-            epoch: nat(genesis, "epoch")?,
+            epoch,
+            epochs: HashSet::from([epoch]),
             state: 0,
             workspace: 0,
             protection: 0,
             locks: orbits(genesis)?,
             strict: false,
+            policies: Vec::new(),
         };
         if expect.get("jumble").is_some() {
             fold.pin()?;
@@ -70,6 +77,13 @@ impl<'a> Fold<'a> {
 
     fn domain(&self) -> Value {
         text(if self.on { "jumble" } else { "full" })
+    }
+
+    /// A reopening. No epoch comes twice, since the IDs of its commands and jobs rest on it.
+    pub fn reopen(&mut self, epoch: u64) -> Result<()> {
+        ensure(epoch != 0 && self.epochs.insert(epoch), "a reopening under an earlier epoch")?;
+        self.epoch = epoch;
+        Ok(())
     }
 
     pub fn boundary(&self, kind: &str, frame: u64) -> Value {
@@ -166,7 +180,8 @@ impl<'a> Fold<'a> {
         Ok(Effect { size, steps, literal: labels_hash(&moves), entry, applied })
     }
 
-    fn cross(&mut self, index: &mut Index, action: &Value, undo: bool) -> Result<()> {
+    /// `again` is a redo: the action goes back onto the branch on which its witness was checked.
+    fn cross(&mut self, index: &mut Index, action: &Value, undo: bool, again: bool) -> Result<()> {
         let exit = string(action, "kind")? == "exit";
         ensure(self.on == (exit != undo), "wrong crossing direction")?;
         self.pin()?;
@@ -176,7 +191,7 @@ impl<'a> Fold<'a> {
             ensure(string(self.genesis, "start")? == self.kernel.solved().digest(), "Jumble without solved witness")?;
         }
         let poses = self.poses.get_or_insert_with(Poses::solved);
-        if !undo {
+        if !undo && !again {
             poses.witness(exact, self.kernel, index, action, first)?;
         }
         if self.on {
@@ -203,18 +218,15 @@ impl<'a> Fold<'a> {
             self.protection += 1;
         }
         if kind == "policy" {
-            let mut expected = string(action, "policy")?.to_owned();
+            let mut expected = string(action, "policy")?;
             if undo {
-                expected = "net".into();
-                for i in (1..order).rev() {
-                    if let Some(v) = index.action(i)?.get("policy").and_then(Value::as_str) {
-                        expected = v.to_owned();
-                        break;
-                    }
-                }
+                let earlier = self.policies.partition_point(|policy| policy.0 < order);
+                expected = self.policies[..earlier].last().map_or("net", |policy| &policy.1);
             }
             ensure(string(tx, "policy")? == expected, "policy inverse")?;
             self.strict = expected == "strict";
+            let policy = expected.to_owned();
+            self.policies.push((nat(tx, "order")?, policy));
         } else if kind == "protection" {
             let next = if !undo {
                 orbits(action)?
@@ -237,18 +249,38 @@ impl<'a> Fold<'a> {
                 let mut expected = field(original, "value")?.clone();
                 if undo {
                     expected = Value::Null;
-                    for i in (1..order).rev() {
-                        let earlier = index.action(i)?;
-                        if let Some(value) = writes(&earlier).find(|w| w.get("name") == Some(name)) {
-                            expected = field(value, "value")?.clone();
-                            break;
-                        };
+                    if let Some(earlier) = index.before(string(original, "name")?, order) {
+                        let earlier = index.action(earlier)?;
+                        let value = writes(&earlier).find(|w| w.get("name") == Some(name));
+                        expected = field(value.ok_or_else(|| bad("the record's writer changed"))?, "value")?.clone();
                     }
                 }
                 ensure(field(write, "value")? == &expected, "inverse record value")?;
             }
         }
         Ok(())
+    }
+
+    /// A reset ends at solved, by a word or, when the puzzle is there already, as a record. A new solve and a practice
+    /// copy begin there with their first action. Each was confirmed, which a Jumble word has no room to say.
+    fn lifecycle(&self, tx: &Value) -> Result<()> {
+        let row = string(tx, "row")?;
+        if !matches!(row, "session.reset" | "session.new" | "session.practice") {
+            return Ok(());
+        }
+        ensure(
+            row == "session.reset" || (nat(tx, "order")? == 1 && self.locks.is_empty()),
+            "a session start that is not the first action",
+        )?;
+        ensure(
+            string(tx, "kind")? == "jumble_word" || field(tx, "confirm")? == &Value::Bool(true),
+            "a reset or a session start without its confirmation",
+        )?;
+        let solved = match &self.poses {
+            Some(poses) if self.on => poses.are_solved(),
+            _ => self.hash == self.kernel.solved().digest(),
+        };
+        ensure(solved, "a reset or a session start that does not end at solved")
     }
 
     pub fn action(
@@ -260,6 +292,8 @@ impl<'a> Fold<'a> {
         (kind, history): Class,
         origin: Value,
     ) -> Result<Value> {
+        // A run alone causes no durable action (the command layer's `runtime_may`).
+        ensure(field(tx, "caller")? == &text("shell"), "an action whose caller is not the shell")?;
         let before = self.hash.clone();
         let domain = self.domain();
         let (target, rollback) = index.advance(tx, offset, self.epoch, history)?;
@@ -268,14 +302,10 @@ impl<'a> Fold<'a> {
         let original = string(action, "kind")?;
         let mechanical = matches!(original, "commit" | "crossing" | "exit" | "jumble_move" | "jumble_word");
         let locks = self.locks.clone();
-        if mechanical || target.is_some() {
-            ensure(field(tx, "caller")? == &text("shell"), "non-shell move")?;
-        }
         if string(tx, "kind")? != "commit" {
             ensure(field(tx, "recipe")? == &Value::Null, "unexpected recipe")?;
         }
         if original == "workspace" && target.is_none() {
-            ensure(field(tx, "caller")? == &text("shell"), "non-shell stored workspace row")?;
             nat(tx, "job")?;
             string(tx, "result")?;
         } else {
@@ -292,7 +322,7 @@ impl<'a> Fold<'a> {
         let effect = match original {
             "commit" => self.full(index, action, undo, &locks)?,
             "crossing" | "exit" => {
-                self.cross(index, action, undo)?;
+                self.cross(index, action, undo, target.is_some())?;
                 Effect::default()
             }
             "jumble_move" | "jumble_word" => {
@@ -312,6 +342,9 @@ impl<'a> Fold<'a> {
             } else {
                 labels_hash(&self.labels)
             };
+        }
+        if target.is_none() {
+            self.lifecycle(tx)?;
         }
         let rev = field(tx, "revision")?;
         let pre = string(tx, "pre")?;
@@ -355,6 +388,7 @@ impl<'a> Fold<'a> {
             ("epoch", int(self.epoch)),
             ("row", field(tx, "row")?.clone()),
             ("command", field(tx, "command")?.clone()),
+            ("caller", field(tx, "caller")?.clone()),
             ("origin", origin),
             ("domain", domain),
             ("after_domain", self.domain()),

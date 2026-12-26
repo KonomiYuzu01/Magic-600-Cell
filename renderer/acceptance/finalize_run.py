@@ -38,7 +38,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / 'tools' / 'perf'))
 import renderer_gate as gate
 
-DEFAULT_ADAPTER = 'NVIDIA GeForce RTX 4070 Laptop GPU'
+# The card of the machine that the gate runs on (owner, 23 December 2026). A run on another card has to name it with --adapter.
+DEFAULT_ADAPTER = 'NVIDIA GeForce RTX 4080 SUPER'
 OUTPUTS = ('run.json', 'fault-run.json', 'geometry-record.json', 'lattice-record.json', 'refusal.json')
 SCENES = ('w1', 'w2', 'w3', 'w4', 'wj')
 # W-J's menus and the fixture names its native record reports (renderer/core/src/scene_record.cpp).

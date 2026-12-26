@@ -59,3 +59,22 @@ suggestions at the program itself, in the same short sitting that sets the charg
 - The driver gives pictures and rows of frames at the moments of section 2 and keeps them with the unit's private record. Nothing but the program's own window is in them.
 - The neutral questions join the frozen prompts. They are tried once on a build that is not scored, to see that they do not lead.
 - A form for the report, the same for every level, and the measures of section 3 from the program's own record of inputs.
+
+**Where it stands (25 December 2026).** The people, moments, questions, form and measures are data in `renderer/shell/k2_reference/feel.json`. The
+driver asks the questions after the entry and after the task, hands out the form as the last question of a task, takes the report back and says
+in the unit's result whether it is there. `feel.py` gives a second reader the same form and, with `--blind`, the record without the first report.
+Tested with stand-ins only; no model has answered the form yet, and whether it leads is not tried.
+
+| Measure of section 3 | From |
+| --- | --- |
+| Time, decisions and actions until the session's journal grew for the first time | the driver. Whether it was a turn and not a lock or a layout: the recorder |
+| Time from an input to the first visible answer | the driver, from pictures a tenth of a second apart |
+| Lists that the driver refused, actions that were not done, lists after which the picture was the same | the driver |
+| Changes between keyboard and pointer | the driver |
+| Time to the first result that was wanted | **missing**: the recorder has to say which command an input started, and how it ended |
+| Words on the screen, and words that had to be read, before the first action | **missing**: the visible texts at each picture |
+| Actions that the program refused, look-ups, ways back | **missing**: each refusal, each panel or help that opened, and the command of each input |
+| Things that had to be kept in mind | **missing**: the visible texts, and a reader |
+| The same numbers for the second and the fifth time | **missing**: the command of each input, to know that it is the same thing |
+
+The recorder is the program's own private record of a run ([k2-expert-units.md](k2-expert-units.md), section 4). It is designed and not built.

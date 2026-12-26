@@ -1,5 +1,5 @@
 """The driver of K2's solver-agent runs (renderer/shell/k2_reference: driver.py, record.py, window.py, surroundings.py, paid.py, serve.py,
-play.py, cards.py, tools.json), played by scripted models on the stand-ins of fakes.py: no window, no input, no network, no model.
+play.py, cards.py, feel.py, tools.json), played by scripted models on the stand-ins of fakes.py: no window, no input, no network, no model.
 The spending ledger is a temporary one, and time passes only where a test lets it, except with the processes of the subscription's
 channel. R3-01 to R3-14 are the findings of the driver's third read, R4-01 to R4-19 those of the fourth, R5-1 to R5-5 those of the
 fifth. Standard library only.
@@ -34,6 +34,7 @@ import cards  # noqa: E402
 import check  # noqa: E402
 import driver  # noqa: E402
 import fakes  # noqa: E402
+import feel  # noqa: E402
 import fixtures  # noqa: E402
 import paid  # noqa: E402
 import play  # noqa: E402
@@ -82,6 +83,8 @@ def finish(words="I see one turn."):
 
 CLOSE = press("F4", "Alt")
 HOLD = {"do": "hold", "key": "Shift"}, press("U"), {"do": "release", "key": "Shift"}
+PREVIEW, COMMIT = press("P"), press("Enter")  # what the fake program does with these
+UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
 
 
 def used(number, name="act", given=None):
@@ -227,6 +230,16 @@ class Packet(unittest.TestCase):
         self.assertEqual(([paid.PACE * lost for lost in range(1, paid.LOST + 1)], driver.ACTIONS, window.REST, window.CLOSE),
                          ([30, 60, 90], 8, 3, 60))
 
+    def test_the_contract_says_how_a_list_ends_at_a_preview(self):
+        packet = " ".join((FOLDER / "packet.md").read_text(encoding="utf-8").split())
+        for words in (f'it adds: "{driver.UNSEEN}"', "the driver waits a quarter of a second", "makes an empty file `previews`, and adds one line for every preview",
+                      "| `left out` |", "a preview and its commit are always two decisions", "The result says in `report` whether the report is there",
+                      f"USD {spend.planned('M3'):.2f} and USD {spend.planned('M6'):.2f} for the two units"):
+            self.assertIn(words, packet)
+        self.assertEqual((driver.SETTLE, window.Window.previews.__name__), (0.25, "previews"))
+        self.assertNotIn("judge ", packet.lower())  # how a unit is judged stands in checking.md
+        self.assertNotIn("preview", driver.UNSEEN)  # a newcomer's cards do not know the word
+
 
 class Openings(Case):
     def test_every_opening_is_clean_and_comes_from_the_real_cards(self):
@@ -289,6 +302,11 @@ class Turns(Case):
         self.assertEqual([row["kind"] for row in self.rows()], [
             "began", "opened", "seen", "told", "decision", "input", "became", "input", "became", "seen", "moment", "told", "decision", "seen",
             "end", "closed", "sealed", "result"])
+
+    def test_what_the_solver_reads_about_typing_is_what_the_driver_does(self):
+        said = (ROOT / "renderer/shell/k2_reference/tools.json").read_text(encoding="utf-8")
+        self.assertIn("without a line break: press Enter as an action of its own", said)
+        self.assertIn("control character", driver.refusal([{"do": "type", "text": "a\n"}], 10))
 
     def test_a_list_that_is_not_allowed_does_nothing(self):
         many, hold, let = [press("U")] * 9, {"do": "hold", "key": "Shift"}, {"do": "release", "key": "Shift"}
@@ -574,6 +592,237 @@ class Turns(Case):
             self.answer(unit, [])
             self.answer(unit, finish())
         self.ends(unit.played(silent), "finish")
+
+
+class Previews(Case):
+    """The actions of a reply end at a preview. What must never happen: an action after a preview that the solver has not seen, an action
+    that is lost without a word, one rule in the paid channel and another in the subscription's, a stop that leaves a key or a button
+    down or cuts an action in two. P asks the fake program for a preview, and Enter commits whichever stands."""
+
+    def told_of(self, *turns, slow=0.05, **more):
+        """The words of each answer without the limits, and the turns that the program made."""
+        unit = self.unit(**more)
+        self.program.slow = slow
+        self.play(unit, *turns)
+        return [said[-1].split("\n")[0] for said in self.told[2:]], self.program.turns()
+
+    def later(self, seconds, turn):
+        """A solver that thinks for a while before this reply."""
+        self.clock.sleep(seconds)
+        return turn
+
+    def test_a_preview_and_its_commit_are_two_decisions(self):
+        for slow in (0, 0.05, 0.2):
+            with self.subTest(slow):
+                self.setUp()
+                said, turns = self.told_of(act(PREVIEW, COMMIT, press("U")), act(COMMIT, press("R")), slow=slow)
+                self.assertEqual(said, [f"1 done; 2 not done; 3 not done. {UNSEEN}", "1 done; 2 done."])
+                self.assertEqual((fakes.shown(self.told[2][0]), turns), ("?1", ["P1", "R"]))
+                self.assertEqual([row["used"] for row in self.rows("result")], [{"decisions": 2, "actions": 3}])  # only what was begun
+
+    def test_a_preview_that_takes_its_time_ends_the_list_whenever_it_comes(self):
+        said, turns = self.told_of(act(PREVIEW, {"do": "wait", "ms": 5_000}, COMMIT), slow=3)
+        self.assertEqual((said, turns), ([f"1 done; 2 done; 3 not done. {UNSEEN}"], []))
+
+    def test_nothing_is_done_on_a_preview_that_came_after_the_picture(self):
+        """J4_old_picture: one reply starts a long computation, the solver gets the old picture, and the preview comes while it thinks."""
+        unit = self.unit()
+        self.program.slow = 20
+
+        def talk():
+            self.told = [unit.begin(), self.answer(unit, act(press("U"), PREVIEW))]
+            self.clock.sleep(30)
+            self.told += [self.answer(unit, act(COMMIT, press("U"))), self.answer(unit, act(COMMIT))]
+        unit.played(talk)
+        self.assertEqual([fakes.shown(said[0]) for said in self.told], ["", "U", "U ?1", "U P1"])
+        self.assertEqual([said[1].split("\n")[0] for said in self.told[1:]], ["1 done; 2 done.", f"1 not done; 2 not done. {UNSEEN}", "1 done."])
+        self.assertEqual((unit.used, unit.refused), ({"decisions": 3, "actions": 3}, 0))
+        self.assertNotIn("the first surprise", unit.moments)  # the driver stopped here, and nothing surprised anybody
+
+    def test_another_preview_in_the_place_of_the_seen_one_is_a_new_one(self):
+        """J4_equal_word_replacement: both look alike, and only the count tells them apart."""
+        unit = self.unit()
+
+        def talk():
+            unit.begin()
+            self.answer(unit, act(PREVIEW))
+            self.program.coming.append(self.clock.monotonic() + 1)
+            self.clock.sleep(5)
+            self.said = self.answer(unit, act(COMMIT))[1]
+        unit.played(talk)
+        self.assertIn(UNSEEN, self.said)
+        self.assertEqual(self.program.turns(), [])
+
+    def test_no_action_is_lost_without_a_word(self):
+        unit = self.unit()
+        self.play(unit, act(press("U"), PREVIEW, COMMIT, press("R")), act(PREVIEW), act(press("F"), press("D")))
+        words = [said[1].split("\n")[0] for said in self.told[2:]]
+        self.assertEqual(words, [f"1 done; 2 done; 3 not done; 4 not done. {UNSEEN}", "1 done.", "1 done; 2 done."])
+        self.assertEqual([row["actions"] for row in self.rows("left out")], [[COMMIT, press("R")]])
+        self.assertEqual(sum(len(row["actions"]) for row in self.rows("left out")) + len(self.rows("input")), 7)
+        self.assertEqual(self.program.done, [press("U"), PREVIEW, PREVIEW, press("F"), press("D")])  # and nothing left out comes later
+
+    def test_no_key_stays_down_and_no_action_is_cut_in_two(self):
+        hold, let = HOLD[0], HOLD[2]
+        self.play(self.unit(), act(hold, PREVIEW, let))
+        self.assertEqual(self.told[2][1].split("\n")[0], f"1 done; 2 done; 3 not done. {UNSEEN}")
+        self.assertEqual((self.program.down, [event[:3] for row in self.rows("let go") for event in row["events"]]), ([], [["key", "Shift", False]]))
+        self.setUp()
+        drag = {"do": "drag", "x": 0, "y": 0, "to_x": 90, "to_y": 90}
+        unit = self.unit()
+        real = self.program.do
+
+        def do(action, until):  # the preview comes up in the middle of the drag
+            self.program.coming.append(self.clock.monotonic())
+            return real(action, until)
+        self.program.do = do
+        self.play(unit, act(drag, press("U")))
+        self.assertEqual([len(row["events"]) for row in self.rows("became")], [len(window.events(drag))])
+        self.assertEqual(self.program.done, [drag])
+
+    def test_a_program_that_does_not_count_its_previews_is_not_played(self):
+        unit = self.unit()
+        self.program.silent = True
+        self.ends(self.play(unit, act(press("U"))), "incomplete evidence")
+        self.assertEqual((self.rows("seen", "told"), self.program.done), ([], []))
+
+    def test_the_count_begins_again_with_the_program(self):
+        said, turns = self.told_of(act(PREVIEW), act(CLOSE), act(COMMIT, press("U")), act(PREVIEW, COMMIT), task="M4")
+        self.assertEqual(said, ["1 done.", "1 done. The program closed and is open again.", "1 done; 2 done.", f"1 done; 2 not done. {UNSEEN}"])
+        self.assertEqual(turns, ["U"])
+
+    def chain(self):
+        """Every decision names the message with the last picture before it, and that message its look."""
+        rows, seen, told = {row["n"]: row for row in self.rows()}, None, None
+        for row in rows.values():
+            if row["kind"] == "seen":
+                seen = row
+            elif row["kind"] == "told" and row["frame"]:
+                self.assertEqual((row["seen"], row["frame"]), (seen["n"], seen["frame"]))
+                told = row
+            elif row["kind"] == "decision":
+                self.assertEqual(row["on"], {"told": told["n"], "seen": told["seen"], "frame": told["frame"], "previews": rows[told["seen"]]["previews"]})
+        return rows
+
+    def test_every_decision_names_the_picture_that_it_followed(self):
+        """J4_finish_only: what only the look of `finish` shows was given to nobody, and the record says so."""
+        unit = self.unit()
+
+        def talk():
+            unit.begin()
+            for turn in (act(PREVIEW), [], act(click(5_000, 0))):
+                self.answer(unit, turn)
+            self.program.coming.append(self.clock.monotonic() + 1)
+            self.clock.sleep(2)
+            self.answer(unit, finish("I see a second one."))
+        unit.played(talk)
+        rows = self.chain()
+        last = [row for row in rows.values() if row["kind"] == "seen"][-1]
+        decided = [row["on"] for row in rows.values() if row["kind"] == "decision"]
+        self.assertEqual(([on["previews"] for on in decided], last["previews"]), ([0, 1, 1, 1], 2))
+        self.assertNotIn(last["n"], [row["seen"] for row in rows.values() if row["kind"] == "told"])
+
+
+class Feel(Case):
+    """How the program feels (docs/progress/1.0/k2-first-feel.md): what the driver hands out about it, takes back and can measure."""
+    TEXT = (ROOT / "docs" / "progress" / "1.0" / "k2-first-feel.md").read_text(encoding="utf-8")
+
+    @staticmethod
+    def solver(*reports):
+        """A solver that finds everything fine, and answers the form with these."""
+        reports = iter(reports)
+        return lambda message: next(reports) if "JSON object" in message[-1] else "It was fine."
+
+    def test_the_data_is_what_the_text_the_tasks_and_the_prompts_say(self):
+        levels = {}
+        for people in feel.FEEL["people"]:
+            self.assertIn(people["person"], self.TEXT)
+            for asks in people["asks"]:
+                self.assertIn(asks, self.TEXT)
+            levels |= dict.fromkeys(people["units"], people["level"])
+        self.assertEqual(levels, {name: task["level"] for name, task in TASK.items()} | {"ES": "ES", "EJ": "EJ"})
+        asked = check.marked(driver.MESSAGES, "questions")
+        self.assertEqual(re.findall(r"[A-Z][^.?]*\?", asked), feel.FEEL["questions"])
+        for moment in feel.FEEL["moments"]:
+            self.assertIn(moment["when"].removeprefix("after the free time") or "after the entry", self.TEXT)
+        form = check.marked(driver.MESSAGES, "report")
+        for part, wanted in feel.FORM.items():
+            self.assertIn(f"`{part}` holds at most {wanted['most']} ", form)
+            for name, kind in wanted["fields"].items():
+                self.assertIn(f"`{name}`", form)
+                self.assertTrue(all(f'"{word}"' in form for word in kind if isinstance(kind, list)))
+        self.assertEqual({one["name"] for one in feel.FEEL["measures"] if one["from"] == "driver"}, set(feel.measures([{"kind": "x", "n": 1}])))
+        self.assertTrue(all(one["needs"] for one in feel.FEEL["measures"] if one["from"] == "recorder"))
+
+    def test_the_form_comes_last_and_its_answer_is_kept(self):
+        turns = act(press("U")), act(click(5_000, 0)), finish()
+        result = self.play(self.unit(), *turns, ask=self.solver(f"Here it is:\n```json\n{fakes.REPORT}\n```"))
+        self.assertEqual((result["class"], result["report"]), ("finished", True))
+        self.assertEqual([row["moment"] for row in self.rows("question")], [moment["name"] for moment in feel.FEEL["moments"][1:]])
+        self.assertEqual([(row["report"], row["faults"]) for row in self.rows("report")], [(json.loads(fakes.REPORT), [])])
+        found = feel.read(self.folder / "evidence")
+        self.assertEqual((found["report"], [one["moment"] for one in found["answers"]]), (json.loads(fakes.REPORT), ["the first turn", "the first surprise", "the task"]))
+        self.assertEqual(set(found["measures"]) | set(found["missing"]), {one["name"] for one in feel.FEEL["measures"]})
+        self.assertNotIn("slowed", json.dumps(feel.read(self.folder / "evidence", blind=True)))
+
+    def test_an_answer_that_is_not_the_form_is_asked_for_once_more(self):
+        bad = json.loads(fakes.REPORT)
+        bad["suggestions"][0]["feels"] = SECRET
+        for answers, taken, rows in (((SECRET, fakes.REPORT), True, 2), ((json.dumps(bad), SECRET), False, 2)):
+            with self.subTest(taken=taken):
+                self.setUp()
+                result = self.play(self.unit(), finish(), ask=self.solver(*answers))
+                self.assertEqual((result["class"], result["reason"], result["report"]), ("finished", "finish", taken))  # it changes no end
+                self.assertEqual(len(self.rows("report")), rows)
+                again = self.rows("question")[-1]["text"]
+                self.assertRegex(again, "^That is not the form yet: .+\\. Answer once more")
+                self.assertNotIn(SECRET, again + json.dumps([row["faults"] for row in self.rows("report")]))
+
+    def test_what_keeps_an_answer_from_being_the_form(self):
+        good = json.loads(fakes.REPORT)
+        one, keep = good["suggestions"][0], good["keep"][0]
+        cases = (("[1]", "no JSON object"), ("{", "no JSON object"), ("{" * 100_000 + "}", "no JSON object"), ("{}", "other parts than"),
+                 (good | {"suggestions": [one] * 11}, "no list of at most 10"), (good | {"suggestions": {}}, "no list"), (good | {"keep": ["x"]}, "other fields than"),
+                 (good | {"keep": [keep | {"why": " "}]}, "`why` in number 1 of `keep` is not a text"), (good | {"suggestions": [one | {"gives_up": 1}]}, "yes or no"),
+                 (good | {"suggestions": [one, one | {"feels": "angry"}]}, "`feels` in number 2 of `suggestions` is not one of its words"))
+        for answer, words in cases:
+            report, faults = feel.taken(answer if isinstance(answer, str) else json.dumps(answer))
+            self.assertEqual((report, len(faults)), (None, 1), words)
+            self.assertIn(words, faults[0])
+        self.assertEqual(feel.taken('{"suggestions": [], "keep": []}'), ({"suggestions": [], "keep": []}, []))
+
+    def test_a_report_that_never_comes_changes_nothing_else(self):
+        def ask(message):
+            if "JSON object" in message[-1]:
+                raise Stop("no reply", "to a question")
+            return "It was fine."
+        result = self.play(self.unit(), finish(), ask=ask)
+        self.assertEqual((result["class"], result["reason"], result["report"], self.rows("report")), ("finished", "finish", False, []))
+        self.setUp()
+        result = self.play(self.unit(faults={"see 1": Stop("lost focus")}), finish(), ask=ask)
+        self.assertEqual((result["class"], result["report"]), ("infrastructure", None))  # nobody played, so nobody is asked
+
+    def test_the_measures_that_the_driver_can_take(self):
+        unit = self.unit()
+        self.play(unit, act(click()), act(click(5_000, 0)), act(click(), {"do": "wait", "ms": 1_000}, press("U"), click(), press("R")), act(press("F")), finish())
+        found = feel.measures(self.rows())
+        self.assertEqual(found["first turn"] | {"seconds": 0}, {"seconds": 0, "decisions": 3, "actions": 6})
+        self.assertAlmostEqual(found["first turn"]["seconds"], 1 + 1 + 4 * driver.SETTLE, places=2)  # a look, the wait, and the time between the actions
+        self.assertEqual(found["answer"], {"middle": 0.1, "longest": 0.1, "of": 5})
+        self.assertEqual(found["wrong tries"], {"lists refused": 1, "actions not done": 0, "lists without a change": 1})
+        self.assertEqual(found["hand changes"], {"times": 3, "actions": 6})
+        self.assertEqual(feel.measures([])["first turn"], {"seconds": None, "decisions": None, "actions": None})
+
+    def test_the_command_line(self):
+        self.play(self.unit(), act(press("U")), finish(), ask=self.solver(fakes.REPORT))
+        (self.folder / "mine.json").write_text(fakes.REPORT, encoding="utf-8")
+        (self.folder / "none.json").write_text("I liked it.", encoding="utf-8")
+        for argv, code, words in ((["form"], 0, "One last thing"), (["take", str(self.folder / "mine.json")], 0, "it fits"),
+                                  (["take", str(self.folder / "none.json")], 1, "no JSON object"), (["read", str(self.folder / "evidence")], 0, "slowed"),
+                                  (["read", str(self.folder / "evidence"), "--blind"], 0, "left out"), (["read"], 2, "read EVIDENCE")):
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(feel.main(argv), code)
+            self.assertIn(words, said.getvalue())
 
 
 class Records(Case):
@@ -944,6 +1193,8 @@ class Windows(Case):
         super().setUp()
         self.api, self.ready = fakes.Windows(), self.folder / "ready.json"
         self.ready.write_text(json.dumps(fakes.READY), encoding="utf-8")
+        self.count = self.folder / "previews"
+        self.count.write_bytes(b"")
         self.api.pixels = [self.drawn(1)]
         self.window = window.Window(lambda: (["game.exe"], {"A": "b"}, self.folder, self.ready), self.api, self.clock)
 
@@ -1028,14 +1279,41 @@ class Windows(Case):
     def test_a_picture_is_the_window_at_rest(self):
         self.opened()
         self.api.pixels = [self.drawn(2), self.drawn(3), self.drawn(3)]
-        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": []}))  # nothing to compare with
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0}))  # nothing to compare with
         self.do(press("U"))
         self.clock.sleep(1)
-        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": []}))  # nothing changed
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0}))  # nothing changed
         self.api.pixels = [self.drawn(n % 200 + 1) for n in range(1000)]  # it never rests
         before = self.clock.now
         self.window.see()
         self.assertLess(self.clock.now - before, window.REST + 2 * window.NEXT)
+
+    def test_the_previews_are_counted_and_not_read(self):
+        self.opened()
+        self.assertEqual(self.window.previews(), 0)
+        self.count.write_bytes(b"\xff\n{}\nhalf a li")
+        self.assertEqual((self.window.previews(), self.window.see()[1]["previews"]), (2, 2))
+        self.count.unlink()
+        for step in (self.window.previews, self.window.see):
+            with self.assertRaisesRegex(Stop, "incomplete evidence"):
+                step()
+
+    def test_a_picture_counts_only_the_previews_that_it_had_the_time_to_show(self):
+        self.opened()
+        self.window.see()
+        looks = iter(range(100))
+
+        def draw(*_):  # the preview is counted at the third look and drawn two looks later
+            look = next(looks)
+            if look == 2:
+                self.count.write_bytes(b"\n")
+            return self.drawn(1 if look < 4 else 2)
+        self.api.draw = draw
+        picture, moved = self.window.see()
+        self.assertEqual((zlib.decompressobj().decompress(picture[picture.index(b"IDAT") + 4:], 4)[3], moved["previews"]), (2, 1))
+        lines = itertools.count(1)
+        self.api.draw = lambda *_: (self.count.write_bytes(b"\n" * next(lines)), self.drawn(1))[1]  # it never rests
+        self.assertEqual(self.window.see()[1]["previews"], len(self.count.read_bytes()) - 2)  # the last picture is not trusted to show the last
 
     def test_what_moves_after_an_input_stands_in_a_row_under_the_picture(self):
         def row(*looks):
@@ -1209,7 +1487,7 @@ class Windows(Case):
     def test_a_program_ends_with_its_job_and_all_that_it_started(self):
         """With a Python that has no window and starts another one."""
         quiet, api = Path(sys.base_prefix) / "pythonw.exe", window.Api()
-        inner = "import os, time; open('inner', 'w').write(str(os.getpid())); time.sleep(900)"
+        inner = Subscription.INNER.replace("sys.argv[1]", "'inner'")  # it ends with its file
         for end in (api.end_job, lambda: api.job.system.CloseHandle(api.job.handle)):  # the driver ends it, or dies
             process = api.start([str(quiet), "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-c', {inner!r}])"],
                                 dict(os.environ), self.folder)
@@ -1220,10 +1498,7 @@ class Windows(Case):
             self.assertEqual((process.poll(), api.windows(process.pid)), (None, []))
             end()
             self.assertIsNotNone(process.wait(300))
-            while f'"{pid}"'.encode() in subprocess.run(["tasklist", "/fi", f"PID eq {pid}", "/fo", "csv", "/nh"], capture_output=True,
-                                                        creationflags=0x08000000).stdout:  # bytes: its words are not UTF-8
-                self.assertLess(time.monotonic(), until)
-                time.sleep(0.05)
+            self.assertTrue(Subscription.gone(self, pid), "what the program started is still there")
             (self.folder / "inner").unlink()
             api.job.handle = None
 
@@ -1258,10 +1533,10 @@ class Paid(Case):
         self.assertTrue(said[3][0]["is_error"])
         self.assertTrue(said[4][0]["text"].startswith("Your reply was cut off; nothing was done."))
         self.assertNotIn("the-key", (self.folder / "evidence" / "log-1.jsonl").read_text())
-        # The questions follow in the same conversation: two moments with their pictures, and the whole.
+        # The questions follow in the same conversation: two moments with their pictures, the whole, and the form of the report.
         said = [body["messages"][-1]["content"] for body in asked]
-        self.assertEqual([[block["type"] for block in one] for one in said], [["tool_result", "image", "text"], ["image", "text"], ["text"]])
-        self.assertEqual([row["moment"] for row in self.rows("answer")], ["the first turn", "the first surprise", "the task"])
+        self.assertEqual([[block["type"] for block in one] for one in said], [["tool_result", "image", "text"], ["image", "text"], ["text"], ["text"]])
+        self.assertEqual([row["moment"] for row in self.rows("answer")], ["the first turn", "the first surprise", "the task", "the end"])
         self.assertEqual(asked[0]["messages"][:len(bodies[4]["messages"])], bodies[4]["messages"])
         booked = sum(row["booked"]["nano"] for row in self.rows("reply"))
         self.assertEqual(spend.Ledger().status()["settled"], booked / spend.USD)
@@ -1275,7 +1550,7 @@ class Paid(Case):
                 unit = self.unit("M6")
                 self.ends(self.played(unit, [[act(press("U"))], [finish()]], {"messages 2": fault}), "finish", "finished")
                 status = spend.Ledger().status()
-                self.assertEqual((status["open"], status["units"]["run1/M6/1"]["requests"]), (["r2"], 3 + 2))  # with two questions
+                self.assertEqual((status["open"], status["units"]["run1/M6/1"]["requests"]), (["r2"], 3 + 3))  # with two questions and the form
                 self.assertEqual((unit.used["decisions"], self.clock.now), (2, 33))  # 30 seconds after it, and three pictures
         self.setUp()
         self.ends(self.played(self.unit("M6"), [[finish()]], {f"messages {n}": 529 for n in range(1, 5)}), "no reply")
@@ -1308,6 +1583,25 @@ class Paid(Case):
         self.assertIn("r1", spend.Ledger().status()["open"])  # nobody knows what had left
         self.hidden(json.dumps(result))
 
+    def test_r5_1_a_foreign_exception_is_named_and_never_quoted(self):
+        """`fault` tells the name of an exception and where it came through, and nothing that it says itself, nor what it came from."""
+        def fails(error, cause=None):
+            try:
+                raise error from cause
+            except type(error) as caught:
+                return driver.fault(caught)
+        for error in (RuntimeError(FAKE), OSError(5, FAKE, FAKE), KeyError(FAKE), json.JSONDecodeError(FAKE, FAKE, 0), type("Odd", (Exception,), {"__str__": lambda _: FAKE})()):
+            said = fails(error, ValueError(FAKE))
+            self.assertRegex(said, rf"^{type(error).__name__} < test_k2_driver\.py:\d+$")
+        self.assertEqual(fails(Stop("fixture", "our own words")), "fixture: our own words")
+        self.assertEqual(fails(record.Damaged("our own words")), "our own words")
+        for step in ("open 1", "see 1", "do 1", "neutral 2", "close 1"):  # and wherever a unit meets one
+            with self.subTest(step):
+                self.setUp()
+                result = Case.play(self, self.unit("M6", faults={step: RuntimeError(FAKE)}), act(press("U")), finish())
+                self.assertRegex(json.dumps(result), "RuntimeError < ")
+                self.hidden(json.dumps(result))
+
     def test_r5_1_one_function_words_every_failure(self):
         """In what a paid unit runs through, a caught exception is only handed on, looked into for its own fields, or given to `why` or
         `fault`. Nobody puts it into a text."""
@@ -1334,9 +1628,9 @@ class Paid(Case):
             result = self.played(self.unit("M6", limits={"minutes": 3}), [[finish()]])
         self.ends(result, "finish", "finished")
         status = spend.Ledger().status()
-        self.assertEqual((status["open"], status["reserved"], len(self.rows("asked"))), ([], 0, 3))  # the first, the second and a question
+        self.assertEqual((status["open"], status["reserved"], len(self.rows("asked"))), ([], 0, 4))  # the first, the second, a question and the form
         self.assertEqual([(row["why"], row["open"]) for row in self.rows("no reply")], [("not sent: the limits have changed", None)])
-        self.assertEqual(len(self.line.bodies), 2)
+        self.assertEqual(len(self.line.bodies), 3)
         self.assertIn('"kind":"unsent","id":"r1"', spend.LEDGER.read_text())
 
     def test_r3_13_every_request_ends_with_the_limits_of_its_moment(self):
@@ -1365,7 +1659,7 @@ class Paid(Case):
                             reserve, *given)), mock.patch.object(fakes.Connection, "connect", lambda line: late(connect, line) if place == "connection" else None):
                         result = self.played(unit, [[finish()]])
                     self.assertEqual(result["reason"], reason, result)
-                    played = [body for body in self.line.bodies if "What did you expect?" not in json.dumps(body["messages"][-1])]
+                    played = [body for body in self.line.bodies if not re.search("What did you expect|JSON object", json.dumps(body["messages"][-1]))]
                     self.assertEqual(len(played), reason == "finish")
                     if played:  # its last words are the limits of its own moment
                         self.assertIn("1 minutes.", json.dumps(played[0]["messages"][-1]))
@@ -1486,9 +1780,9 @@ class Paid(Case):
                 self.assertLess(cost + max(reserved), cap + reserved[0] * (not fits))
                 self.assertLess(cost, cap)
                 if fits:
-                    self.assertEqual((result["reason"], len(self.line.bodies)), ("decisions used up", decisions + spend.QUESTIONS))
+                    self.assertEqual((result["reason"], len(self.line.bodies)), ("decisions used up", decisions + spend.QUESTIONS + spend.REPORT))
                     prefix, _, *sizes = spend.PLAN[task]  # the plan's numbers are those of the conversation
-                    planned = spend.planned(task) if entry else spend.estimate(prefix, decisions + spend.QUESTIONS, *sizes)["usd"]
+                    planned = spend.planned(task) if entry else spend.estimate(prefix, decisions + spend.QUESTIONS + spend.REPORT, *sizes)["usd"]
                     self.assertAlmostEqual(cost / planned, 1, delta=0.06)
                 else:
                     self.assertEqual((result["reason"], result["stops_run"]), ("unit cap reached", False))
@@ -1722,7 +2016,7 @@ class Subscription(Case):
 
     def gone(self, pid):
         """Whether the process ends in the time that a full machine may take."""
-        until = time.monotonic() + self.LONG
+        until = time.monotonic() + Subscription.LONG
         while alive(pid):
             if time.monotonic() > until:
                 return False
@@ -1730,8 +2024,10 @@ class Subscription(Case):
         return True
     LONG = 120
 
-    # A shim: it only starts the real client, here one that never ends, and that writes down who it is.
-    INNER = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(900)"
+    # A shim: it only starts the real client, here one that writes down who it is, and that ends by itself only when the test takes back
+    # what it wrote. So a test that fails, or is ended, leaves nothing asleep.
+    INNER = ("import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+             "while os.path.exists(sys.argv[1]): time.sleep(0.2)")
     SHIM = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {INNER!r}, 'inner'])"
 
     def inner(self, folder, until=None):
@@ -1793,9 +2089,9 @@ with serve.client({command!r}, dict(os.environ), Path({str(folder)!r}), driver.t
                 prompt = (self.folder / "client" / "prompt.txt").read_text(encoding="utf-8")
                 self.assertEqual([row for row in self.given() if row[0] != prompt], [(serve.TRIAL[0], ["text"])])
                 self.assertEqual([kinds for text, kinds in self.given() if text == prompt], [
-                    ["text"], ["image", "text"], ["text"], ["text"], ["image", "text"], ["image", "text"], ["text"]])
-                self.assertEqual([row["moment"] for row in self.rows("answer")], ["the first turn", "the first surprise", "the task"])
-                self.assertEqual({row["text"] for row in self.rows("answer")}, {"I look."})
+                    ["text"], ["image", "text"], ["text"], ["text"], ["image", "text"], ["image", "text"], ["text"], ["text"]])  # the last one is the form
+                self.assertEqual([row["moment"] for row in self.rows("answer")], ["the first turn", "the first surprise", "the task", "the end"])
+                self.assertEqual({row["text"] for row in self.rows("answer")}, {"I look.", fakes.REPORT})
                 self.assertEqual(len(self.rows("trial")[0]["reports"]) > 0, True)
 
     def test_r4_07_a_client_that_is_not_ours_gets_nothing_of_the_unit(self):
@@ -1847,6 +2143,18 @@ with serve.client({command!r}, dict(os.environ), Path({str(folder)!r}), driver.t
 
 
 class Channels(Case):
+    def carried(self, name, unit, turns):
+        """The turns, brought by this channel: over a connection that costs nothing, or by the fake client."""
+        if name == "subscription":
+            return Subscription.client(self, turns, unit=unit)
+        bill, line = iter(range(1, 100)), fakes.Connection(turns)
+
+        def send(asked):
+            line.request("POST", "/v1/messages", json.dumps(asked).encode(), {})
+            return json.loads(line.read1(0) + line.read1(0)), {"id": f"r{next(bill)}", "nano": 1, "known": 1, "stop": None, "scope": None}
+        line.read1 = lambda _: (line.data, setattr(line, "data", b""))[0]
+        return paid.play(unit, send)
+
     def test_both_channels_play_the_same_turns_alike(self):
         """K2-P4-10: the same replies give the same words, pictures, counts, questions and end, whoever carries them."""
         turns = [[act(press("U"), press("R"))], [], [act(press("F")), act(press("D"))], "cut", [act(click(5_000, 0))], [["undo", {}]],
@@ -1855,23 +2163,41 @@ class Channels(Case):
         for name in ("paid", "subscription"):
             self.setUp()
             unit = self.unit("M4", clock=Subscription.Real)
-            if name == "paid":
-                bill, line = iter(range(1, 100)), fakes.Connection(turns)
-
-                def send(asked):
-                    line.request("POST", "/v1/messages", json.dumps(asked).encode(), {})
-                    return json.loads(line.read1(0) + line.read1(0)), {"id": f"r{next(bill)}", "nano": 1, "known": 1, "stop": None, "scope": None}
-                line.read1 = lambda _, line=line: (line.data, setattr(line, "data", b""))[0]
-                result = paid.play(unit, send)
-            else:
-                result = Subscription.client(self, turns, unit=unit)
+            result = self.carried(name, unit, turns)
             self.ends(result, "finish", "finished")
             kinds = ("told", "seen", "decision", "refused", "input", "became", "exit", "opened", "moment", "end", "question", "answer")
-            changing = ("before", "n", "at", "active", "head", "reply", "ids", "minutes")
+            changing = ("before", "n", "at", "active", "head", "reply", "ids", "minutes", "seen", "on")
             found.append([{name: [event[:-1] for event in value] if name == "events" else value for name, value in row.items() if name not in changing}
                           for row in self.rows(*kinds)])
         self.assertEqual(*found)
         self.assertEqual(result["used"], {"decisions": 9, "actions": 5})
+
+    def test_both_channels_end_a_list_at_a_preview(self):
+        """The same three replies: a list with a preview in it, a reply with two calls, and the commit. What the channel itself says of
+        the pictures that it carried fits what each decision names."""
+        turns = [[act(PREVIEW, COMMIT, press("U"))], [act(press("R"), PREVIEW, COMMIT), act(COMMIT)], [act(COMMIT)], [finish()]]
+        found = []
+        for name in ("paid", "subscription"):
+            self.setUp()
+            unit = self.unit("M4", clock=Subscription.Real)
+            self.program.slow = 0  # that clock lets no time pass
+            result = self.carried(name, unit, turns)
+            self.ends(result, "finish", "finished")
+            self.assertEqual(self.program.turns(), ["R", "P2"])
+            rows, carried = Previews.chain(self), None
+            for row in rows.values():
+                if row["kind"] == "asked":
+                    carried = row["picture"]
+                elif row["kind"] == "client" and row["report"]["type"] == "user":
+                    carried = next((part["data"] for part in row["report"]["message"]["content"][0]["content"] if part["type"] == "image"), carried)
+                elif row["kind"] == "decision" and carried:
+                    self.assertEqual(row["on"]["frame"], carried)
+            self.assertTrue(carried)
+            found.append([(row["text"].split("\n")[0], row["frame"]) for row in rows.values() if row["kind"] == "told"])
+        self.assertEqual(*found)
+        self.assertEqual([said for said, _ in found[0]][1:], [
+            f"1 done; 2 not done; 3 not done. {UNSEEN}", f"1 done; 2 done; 3 not done. {UNSEEN}", "Nothing was done: a reply has one call.",
+            "1 done."])
 
 
 class Play(Case):
@@ -1880,13 +2206,14 @@ class Play(Case):
     def setUp(self):
         super().setUp()
         spend.Ledger().create()
-        self.api, self.started, self.killed = fakes.Windows(), [], None
+        self.api, self.started, self.killed, self.places = fakes.Windows(), [], None, []
         self.api.pixels = [Windows.drawn(1)]
         real = self.api.start
 
         def start(command, environment, folder):
             self.started.append((command, environment, folder, sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())))
             (Path(environment["M600_EVENTS_DIR"]) / "ready.json").write_text(json.dumps(fakes.READY), encoding="utf-8")
+            (Path(environment["M600_EVENTS_DIR"]) / "previews").write_bytes(b"")
             (folder / "session" / "layout").write_text("what the solver did", encoding="utf-8")
             self.api.exit = None
             return real(command, environment, folder)
@@ -1918,7 +2245,8 @@ class Play(Case):
         for, and only inside of the test's folder."""
         self.said, beside = [], surroundings.beside
 
-        def played(unit, *_):
+        def played(unit, *given):
+            self.places.append(given[2])
             part = "task" if unit.task["brief"] else "entry"
             if self.killed == "before the " + part:
                 raise Died
@@ -1974,10 +2302,11 @@ class Play(Case):
 
     def test_the_moments_of_the_entry_are_not_asked_about_again(self):
         turn = [act({"do": "press", "key": "U", "with": []}), act(click(5_000, 0)), finish()]
-        self.plays(self.file(), *turn, entry=turn, ask=lambda message: "It was fine.")
+        self.plays(self.file(), *turn, entry=turn, ask=Feel.solver(fakes.REPORT))
         self.assertEqual([row["moment"] for row in self.log("entry-1", "answer")], ["the first surprise", "the entry"])
-        self.assertEqual([row["moment"] for row in self.log("evidence", "answer")], ["the task"])
-        self.assertEqual({row["text"] for row in self.log("evidence", "answer")}, {"It was fine."})
+        self.assertEqual([row["moment"] for row in self.log("evidence", "answer")], ["the task", "the end"])
+        self.assertEqual([row["text"] for row in self.log("evidence", "answer")], ["It was fine.", fakes.REPORT])
+        self.assertEqual(self.log("entry-1", "report"), [])  # the entry has notes and no report
         said = json.dumps([message[1:] for _, _, message in self.said]) + json.dumps([row["text"] for row in self.log("evidence", "told")])
         self.assertNotIn("It was fine.", said)  # no answer enters what the solver is told later
 
@@ -2215,7 +2544,7 @@ class Play(Case):
         self.assertEqual(self.plays(path, finish())["reason"], "finish")  # it never began, so it can be played
 
     def test_r5_4_the_client_works_where_nothing_names_a_person(self):
-        found, place = [], self.folder / "world-client"
+        found, place = [], self.folder / "world-client-1"
 
         def prove(command, environment, folder, tools):
             found.append((environment, folder, sorted(one.relative_to(folder).as_posix() for one in folder.rglob("*"))))
@@ -2238,6 +2567,49 @@ class Play(Case):
                 self.plays(path, finish(), prove=prove)
             self.assertEqual((raised.exception.reason, raised.exception.stops_run, self.started, self.world.exists()), ("private text in reach", True, [], False))
             self.assertNotIn(SECRET, str(raised.exception))
+
+    def test_what_a_client_writes_beside_itself_reaches_no_later_conversation(self):
+        """Each conversation has a folder of its own: the trial, the entry and the task, and all of them again when a long unit goes on."""
+        def prove(command, environment, folder, tools):
+            self.places.append(folder)
+            (folder / ".claude").mkdir()
+            (folder / "CLAUDE.md").write_text("what the client kept", encoding="utf-8")
+            return []
+        path = self.file(long=True)
+        self.assertEqual(self.plays(path, act(press("U")), rest=lambda: bool(self.api.log.count("end job")), prove=prove)["class"], "paused")
+        self.assertEqual(self.plays(path, finish(), prove=prove)["reason"], "finish")
+        self.assertEqual([place.name for place in self.places], [f"world-client-{number}" for number in range(1, 7)])
+
+    def test_chance_letters_in_a_signature_are_no_private_text(self):
+        """Nobody but the API can read a signature or thinking that it keeps to itself, and a short name stands in some by chance."""
+        def report(**block):
+            return [{"reply": {"content": [block]}}, {"report": {"type": "assistant", "message": {"content": [block]}}}]
+        noise = f"Eq{SECRET}Zk=="
+        for block in ({"type": "thinking", "thinking": "", "signature": noise}, {"type": "redacted_thinking", "data": noise}):
+            self.setUp()
+            self.assertEqual(self.plays(self.file(), finish(), prove=lambda *_: report(**block))["reason"], "finish")
+        for block in ({"type": "thinking", "thinking": noise, "signature": "x"}, {"type": "text", "text": noise}, {"type": "image", "data": noise}):
+            self.setUp()
+            self.assertRaisesRegex(Stop, "private text 1", self.plays, self.file(), finish(), prove=lambda *_: report(**block))
+
+    def test_an_entry_that_was_interrupted_and_more_is_no_pause(self):
+        """A person's Ctrl+C in the entry of a long unit rests it, but not if a file of the program changed meanwhile."""
+        def interrupted():
+            raise KeyboardInterrupt
+        result = self.plays(self.file(long=True), finish(), entry=[interrupted])
+        self.assertEqual((result["class"], result["reason"], result["stops_run"], result["also"]), ("paused", "interrupted", False, []))
+        self.assertEqual(self.plays(self.file(long=True), finish())["reason"], "finish")
+        self.setUp()
+        path, game = self.file(long=True), self.folder / "program" / "game.exe"
+
+        def spoils():
+            game.write_bytes(b"y")
+            raise KeyboardInterrupt
+        result = self.plays(path, finish(), entry=[spoils])
+        self.assertEqual((result["class"], result["reason"], result["stops_run"]), ("infrastructure", "interrupted", True))
+        self.assertEqual([reason for reason, _ in result["also"]], ["wrong identity"])
+        game.write_bytes(b"x")  # it is as it was sealed again, and the unit has ended all the same
+        self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
 
     def test_r5_4_no_file_beside_the_client_speaks_to_it(self):
         deep = self.folder / "a" / "b"

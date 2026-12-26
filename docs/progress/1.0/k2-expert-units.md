@@ -180,7 +180,7 @@ This is research inside the solver runs only. The owner stopped the research lin
   built before run 1. It adds to C4 and does not replace it.
 - **The driver gets long units**: a planning phase, many hours, a pause and a continuation. Its present limits of 15 to 60 minutes fit M1 to
   M11 only. The solver sees the window as pictures and acts with keyboard and pointer, as a person does.
-- **Four small tests come before more is built on them**: how many factors one preview can hold; a session with a whole solve that is closed,
+- **Four small tests come before more is built on them** ([k2-small-tests.md](k2-small-tests.md)): how many factors one preview can hold; a session with a whole solve that is closed,
   resumed, exported and replayed; a script that draws points and lines on the canvas; and the driver on the real window for one short task.
 - **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
 - **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes.

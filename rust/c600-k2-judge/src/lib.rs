@@ -38,6 +38,11 @@ fn missing(detail: impl Into<String>) -> Failure {
 fn engine(e: impl std::fmt::Debug) -> Failure {
     bad(format!("{e:?}"))
 }
+/// A refusal of the session reader, by its code alone. Its text can name folders of this machine, and what the judge
+/// writes may reach a model or a record. The kernel and the exact model name no path outside `assets/`.
+fn refused(what: &str, code: &str) -> Failure {
+    bad(format!("{what}: {code}"))
+}
 impl From<io::Error> for Failure {
     fn from(e: io::Error) -> Self {
         missing(format!("I/O failure ({:?})", e.kind()))
@@ -94,6 +99,7 @@ struct Report {
     frame: u64,
     actions: u64,
     rows: u64,
+    ignored: Value,
 }
 
 impl Report {
@@ -134,7 +140,7 @@ impl Report {
         ensure(string(&expect, "kernel")? == c600_kernel::build(), "wrong kernel identity")?;
         let kernel = Kernel::load(&assets).map_err(engine)?;
         let genesis = first.value.clone();
-        let (mut input, labels) = input::Input::open(folder, first, &kernel)?;
+        let (mut input, labels) = input::Input::open(folder, first, &kernel, length)?;
         let mut index = Index::new(index_file, File::open(folder.join("journal"))?)?;
         let mut fold = replay::Fold::new(&root, &kernel, &genesis, &expect, labels)?;
         self.emit(fold.boundary("genesis", self.frame))?;
@@ -149,9 +155,7 @@ impl Report {
                 "command_session" => return Err(bad("second genesis")),
                 "command_epoch" => {
                     input.inspect(&frame)?;
-                    let epoch = nat(&frame.value, "epoch")?;
-                    ensure(epoch != 0 && epoch != fold.epoch, "invalid reopening epoch")?;
-                    fold.epoch = epoch;
+                    fold.reopen(nat(&frame.value, "epoch")?)?;
                     fold.boundary("epoch", self.frame)
                 }
                 "command_action" => {
@@ -183,7 +187,8 @@ impl Report {
         }
         ensure(self.actions == length && self.frame == frames, "extra journal entries")?;
         ensure(string(&expect, "last")? == fold.hash, "wrong external last digest")?;
-        input.finish()
+        self.ignored = int(input.ignored());
+        Ok(())
     }
 }
 
@@ -194,8 +199,8 @@ pub fn replay(folder: &Path, expect: &Path, out: &Path) -> Result<()> {
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
     let file = out.file_name().ok_or_else(|| bad("missing output file name"))?;
     ensure(!parent.starts_with(&folder) && !file.to_string_lossy().contains(':'), "output inside session or stream")?;
-    let mut report =
-        Report { out: BufWriter::new(File::create_new(parent.join(file))?), frame: 0, actions: 0, rows: 0 };
+    let out = BufWriter::new(File::create_new(parent.join(file))?);
+    let mut report = Report { out, frame: 0, actions: 0, rows: 0, ignored: Value::Null };
     report.out.write_all(b"{\"entries\":[\n")?;
     let scratch = parent.join(format!(".k2-{}-{}.index", std::process::id(), file.to_string_lossy()));
     let index = File::options().read(true).write(true).create_new(true).open(&scratch)?;
@@ -207,8 +212,9 @@ pub fn replay(folder: &Path, expect: &Path, out: &Path) -> Result<()> {
     };
     writeln!(
         report.out,
-        "],\"exit\":{exit},\"actions\":{},\"first_difference\":{}}}",
+        "],\"exit\":{exit},\"actions\":{},\"ignored_notes\":{},\"first_difference\":{}}}",
         report.actions,
+        report.ignored.canonical(),
         difference.canonical()
     )?;
     report.out.flush()?;

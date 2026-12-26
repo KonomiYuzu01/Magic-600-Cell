@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Godot;
 using Magic600.Chrome;
@@ -93,6 +95,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private ISolveTexts? _texts;
     // What follows a practice copy, with the question that asks for the copy.
     private (SolveQuestion Question, Action Opened)? _practises;
+    // The two bodies of a new solve's question, read once. They are the model's, and no solve's.
+    private PuzzleChoice? _bodies;
+    // What tells the sounds of the host's receipts.
+    private ReceiptSounds? _heard;
 
     public string? Missing => null;
     public bool Durable => _lifecycle?.Open.IsOpen == true;
@@ -107,9 +113,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public string? Unavailable(string command, string? argument) =>
         _lifecycle is { } lifecycle ? lifecycle.Reason(command, argument) : command == SessionLifecycle.Exit ? null : SessionRows.NoSession;
 
+    private static string? Named(string name) => System.Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
+
     public OpenedSession? Start(HostLibrary library, IntPtr host)
     {
-        static string? Named(string name) => System.Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
         var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Frame = Engine.GetProcessFrames, Texts = () => _texts };
@@ -142,9 +149,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
         lifecycle.Changed = () => Switched(seat, lifecycle);
-        _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens);
+        _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
         _sheet.Answered += Answered;
         seat.Frame.Overlays.AddChild(_sheet);
+        Listen(seat, lifecycle);
         D02.ShellSession.Practice(lifecycle.Open.Practice);
         if (lifecycle.Start() is { } started)
         {
@@ -163,11 +171,46 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _sheet = null;
     }
 
+    // SM-12: what the receipts bring goes by the table of sound events to a sink that plays nothing yet. A table that does not read
+    // leaves the window without sounds and stops nothing else.
+    private void Listen(AdapterSeat seat, SessionLifecycle lifecycle)
+    {
+        try
+        {
+            var folder = ShellChrome.DesignFolder() ?? throw new IOException("no design folder");
+            var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), seat.Frame.Tokens.System);
+            var table = SoundTable.Parse(File.ReadAllText(Path.Combine(folder, "sound-events.json")), motions);
+            var sounds = new Sounds(table, new SilentSink(), () => Time.GetTicksMsec() / 1000.0) { Open = () => lifecycle.Open.IsOpen ? lifecycle.Open.Opening : null };
+            _heard = new ReceiptSounds(seat.Feed, table, () => D02.ShellJumble.Feed.State.Mode);
+            _heard.Happened += sounds.Take;
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"the window has no sounds: {ex.Message}");
+        }
+    }
+
+    private PuzzleChoice Bodies()
+    {
+        if (_bodies is { } read)
+        {
+            return read;
+        }
+        _bodies = PuzzleChoice.Load(Named("M600_ASSETS"), Named("M600_TWIST_MENU"), out var why);
+        if (why is not null)
+        {
+            GD.PushWarning($"a new solve is chosen without its picture: {why}");
+        }
+        return _bodies;
+    }
+
     // The host ends, or it is not the one that this lifecycle started with: nothing here reaches it or answers for it.
     private void LetGo()
     {
         _lifecycle?.LetGo();
         _lifecycle = null;
+        _heard?.Dispose();
+        _heard = null;
         (_quit, _practises) = (null, null);
     }
 
@@ -412,16 +455,22 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
 
 /// <summary>A question of <see cref="SessionLifecycle"/>: a sheet inside the window in the form of the consent sheet, its title,
 /// its lines and one button for each answer, the first of which takes the keyboard. Leaving the sheet (Escape, or a click beside it)
-/// gives the last answer.</summary>
+/// gives the last answer. The question of a new solve shows its two bodies too (<see cref="PuzzleBodyView"/>).</summary>
 internal sealed partial class SolveQuestionSheet : ChromeOverlay
 {
+    private readonly Func<PuzzleChoice> _bodies;
+    private readonly Func<SolveQuestion, string, SolveQuestion?> _choose;
     private SolveQuestion? _question;
 
     /// <summary>The solver's answer, with the press that gave it, or null where the solver left the sheet.</summary>
     public event Action<SolveQuestion, (string Word, UserEvent? Pressed)>? Answered;
 
-    public SolveQuestionSheet(Func<TokenSet> tokens) : base(tokens, .36f, .18f)
+    /// <param name="tokens">The tokens in use.</param>
+    /// <param name="bodies">The two bodies that the puzzle of a new solve is chosen by.</param>
+    /// <param name="choose">Puts the chosen puzzle into the question that stands (<see cref="SessionLifecycle.Choose"/>).</param>
+    public SolveQuestionSheet(Func<TokenSet> tokens, Func<PuzzleChoice> bodies, Func<SolveQuestion, string, SolveQuestion?> choose) : base(tokens, .36f, .18f)
     {
+        (_bodies, _choose) = (bodies, choose);
         Name = "SolveQuestionSheet";
         Closed += () => Answer(null, null);
     }
@@ -437,16 +486,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         var column = new VBoxContainer();
         Panel.AddChild(column);
         column.AddChild(ChromeWidgets.Text(question.Title, "TitleLabel", true));
-        foreach (var line in question.Lines)
-        {
-            var words = ChromeWidgets.Text(line);
-            words.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            words.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            column.AddChild(words);
-        }
-        column.AddChild(new HSeparator());
         var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
-        column.AddChild(row);
         foreach (var word in question.Answers)
         {
             var button = ChromeWidgets.Tool(word, word);
@@ -455,9 +495,62 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
             button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));
             row.AddChild(button);
         }
+        var first = row.GetChildren().OfType<Button>().First();
+        var lines = new VBoxContainer();
+        Tell(lines, question);
+        if (question.Puzzle is { } puzzle)
+        {
+            column.AddChild(Bodies(puzzle, lines, first));
+        }
+        column.AddChild(lines);
+        column.AddChild(new HSeparator());
+        column.AddChild(row);
         _question = question;
         Open();
-        row.GetChildren().OfType<Button>().First().GrabFocus();
+        first.GrabFocus();
+    }
+
+    private static void Tell(Control place, SolveQuestion question)
+    {
+        foreach (var child in place.GetChildren())
+        {
+            place.RemoveChild(child);
+            child.QueueFree();
+        }
+        foreach (var line in question.Lines)
+        {
+            var words = ChromeWidgets.Text(line);
+            words.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            words.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            place.AddChild(words);
+        }
+    }
+
+    // SM-07: the body that is nudged is the one that is chosen. The choice goes into the question, whose line says it in words, and
+    // only the question's own button sends it.
+    private Control Bodies(string puzzle, Control lines, Button confirm)
+    {
+        var choice = _bodies();
+        choice.Begin(puzzle);
+        choice.Changed += () =>
+        {
+            if (_question is { } asks && asks.Puzzle != choice.Chosen.Puzzle && _choose(asks, choice.Chosen.Puzzle) is { } now)
+            {
+                _question = now;
+                Tell(lines, now);
+            }
+        };
+        var place = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        foreach (var body in choice.Bodies)
+        {
+            var column = new VBoxContainer();
+            column.AddChild(new PuzzleBodyView(Tokens, choice, body, () => confirm.GrabFocus()) { Name = "PuzzleBody" + body.Caption });
+            var caption = ChromeWidgets.Text(body.Caption);
+            caption.HorizontalAlignment = HorizontalAlignment.Center;
+            column.AddChild(caption);
+            place.AddChild(column);
+        }
+        return place;
     }
 
     public override bool Key(string key)
@@ -479,5 +572,100 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         _question = null;
         Close();
         Safe.Raise(Answered, question, (word ?? question.Answers[^1], pressed));
+    }
+}
+
+/// <summary>One of the two bodies on the question of a new solve (SM-07): a drag of the pointer turns it, Left and Right take it to
+/// its next stop, and Enter chooses it and gives the keyboard back to the question's Confirm. It draws the body in the still outline
+/// of its slot. How it looks and moves is the art round's; until then a body that is let go stands at its stop at once.</summary>
+internal sealed partial class PuzzleBodyView : Control
+{
+    private const int Rows = 6;
+    private readonly Func<TokenSet> _tokens;
+    private readonly PuzzleChoice _choice;
+    private readonly PuzzleBody _body;
+    private readonly Action _chosen;
+    private bool _held;
+
+    public PuzzleBodyView(Func<TokenSet> tokens, PuzzleChoice choice, PuzzleBody body, Action chosen)
+    {
+        (_tokens, _choice, _body, _chosen) = (tokens, choice, body, chosen);
+        FocusMode = FocusModeEnum.All;
+        CustomMinimumSize = Vector2.One * (Rows * tokens().Px("row.height"));
+        choice.Changed += QueueRedraw;
+    }
+
+    private float Radius => Math.Max(1, Math.Min(Size.X, Size.Y) / 2 - _tokens().Px("space.2"));
+
+    public override void _GuiInput(InputEvent @event)
+    {
+        switch (@event)
+        {
+            case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true }:
+                _held = true;
+                _choice.Choose(_body);
+                break;
+            case InputEventMouseButton { ButtonIndex: MouseButton.Left }:
+                LetGo();
+                break;
+            // The near side of the body stays under the pointer. A release that the window did not hear lets go too.
+            case InputEventMouseMotion motion when _held && (motion.ButtonMask & MouseButtonMask.Left) != 0:
+                _choice.Turn(_body, motion.Relative.X / Radius);
+                break;
+            case InputEventMouseMotion when _held:
+                LetGo();
+                break;
+            case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Left or Key.Right } key:
+                _choice.Step(_body, key.Keycode == Key.Right ? 1 : -1);
+                break;
+            // One press is one step. A held arrow stays with the body, or the focus would walk off to another control.
+            case InputEventKey { Pressed: true, Echo: true, Keycode: Key.Left or Key.Right }:
+                break;
+            case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter or Key.Space }:
+                _choice.Choose(_body);
+                _chosen();
+                break;
+            default:
+                return;
+        }
+        AcceptEvent();
+    }
+
+    private void LetGo()
+    {
+        _held = false;
+        _choice.Settle(_body);
+        _chosen();
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what == NotificationFocusEnter || what == NotificationFocusExit)
+        {
+            QueueRedraw();
+        }
+    }
+
+    public override void _Draw()
+    {
+        var tokens = _tokens();
+        float line = Math.Max(1, tokens.Px("border.width")), strong = Math.Max(line, tokens.Px("focus.width"));
+        var chosen = _choice.Chosen == _body;
+        DrawRect(new Rect2(Vector2.Zero, Size).Grow(-strong), tokens.C(chosen ? "selection.background" : "control.border"), false, chosen ? strong : line);
+        if (HasFocus())
+        {
+            DrawRect(new Rect2(Vector2.Zero, Size), tokens.C("control.focus"), false, line);
+        }
+        Lines(_body.Edges(true), "text.off", line);
+        Lines(_body.Lines(), "text.dim", line);
+        Lines(_body.Edges(), "text", line);
+    }
+
+    private void Lines(IReadOnlyList<(double X, double Y)> ends, string token, float width)
+    {
+        if (ends.Count > 0)
+        {
+            DrawMultiline(ends.Select(at => Size / 2 + new Vector2((float)at.X, -(float)at.Y) * Radius).ToArray(), _tokens().C(token), width);
+        }
     }
 }

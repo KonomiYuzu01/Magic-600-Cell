@@ -29,9 +29,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The study is done ([comparison](k2-hsc-comparison.md)), and the owner put its ten candidates H1 to H10 into the steps below
   ([decision](../../wiki/decisions/owner-decisions-2026-12-23-k2-candidates.md)). An unbuilt row refuses in plain words without K2's row name, and camera and
   view-filter steps stay outside both histories in 1.0.
-- Open work before that gate: `tools/perf/d02/gate_conditions.py` accepts no memory clock above 8001 MHz, the stock
-  value of the RTX 4070 Laptop GPU, and `nvidia-smi` reports a maximum of 11501 MHz for the RTX 4080 Super. As it is,
-  the overclock check would refuse every run there. It needs a stock clock for each GPU, with a test.
+- Done before that gate: `tools/perf/d02/gate_conditions.py` holds a stock memory clock for each GPU, with a test: 8001 MHz for the
+  RTX 4070 Laptop GPU and 11501 MHz for the RTX 4080 SUPER, the maximum that this machine's driver reports (`nvidia-smi`, 24 and
+  25 December 2026). A GPU without a value is refused. `renderer/acceptance/finalize_run.py` expects the RTX 4080 SUPER unless
+  `--adapter` names another card. The thresholds are unchanged.
 - The Claude Platform credit of USD 100 may pay for part of the solver agent, under a hard cap in code and after one
   reported estimate.
 
