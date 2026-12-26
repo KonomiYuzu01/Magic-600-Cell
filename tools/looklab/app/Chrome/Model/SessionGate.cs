@@ -64,6 +64,9 @@ public static class Expect
     public static string Opening(string opening, bool replace = false) =>
         replace ? JsonSerializer.Serialize(new { opening, replace }) : JsonSerializer.Serialize(new { opening });
 
+    // K2 P5: of filter.save, where the solver said that a saved filter goes: that one, as the host named it.
+    public static string Replacing(string opening, string existing) => "{\"opening\":" + JsonSerializer.Serialize(opening) + ",\"replace\":" + existing + "}";
+
     // Of an edit and of a document's row. The live session's log has no text of its own.
     public static string Document(HeldDocument shown, bool replace = false)
     {

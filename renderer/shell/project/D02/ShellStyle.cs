@@ -22,6 +22,25 @@ public static class ShellStyle
     /// <summary>A dimmed piece's colour is multiplied by 1 - DimAmount: FocusLayers.ShownPiece's quarter.</summary>
     public const float DimAmount = 0.75f;
 
+    /// <summary>K2 P5: how a piece is drawn that the solve's filter leaves out: as the shell shows every piece that is left out
+    /// today. Whether it is made smaller instead is the owner's open pick, and this is the one line for it.</summary>
+    public const InactiveMode LeftOutLook = InactiveMode.Dimmed;
+
+    /// <summary>K2 P5: the palette entry of the pieces of a pressed number. No other mark is drawn beside them, so the last of
+    /// the tint's entries is free.</summary>
+    private const byte CountedEntry = JumbleOverlay.Entry - 1;
+
+    /// <summary>K2 P5: the picture of the solve's own filter for a revision, the pieces of a pressed number and their colour, or
+    /// null. Asked each time the style is sent, so they are of the revision that is drawn.</summary>
+    internal static Func<ulong, FilterPicture?>? Filtered { get; set; }
+    internal static Func<ulong, bool[]?>? Counted { get; set; }
+    internal static Func<Rgb>? CountedInk { get; set; }
+    private static Rgb? _countedInk;
+
+    // A view that leaves out pieces by itself shows the filter's as it shows its own.
+    private static (InactiveMode Mode, bool[]? Outside) WithFilter((InactiveMode Mode, bool[]? Outside) view, FilterPicture? filter, bool[]? counted) =>
+        filter == null ? view : (view.Mode == InactiveMode.Normal ? LeftOutLook : view.Mode, FilterPicture.Among(view.Outside, filter, counted));
+
     private static ulong _revision;
     private static bool _dirty = true;
     private static (InactiveMode Mode, bool[]? Outside) _global, _local;
@@ -196,6 +215,14 @@ public static class ShellStyle
         bool[]? entryMoved = MovedNow?.Invoke();
         if (entryMoved?.Length != PieceCount) entryMoved = null;
         HistoryViews.Outline(outline, entryMoved);
+        // K2 P5: the pieces of a pressed number stand alone, without the tint and the outline of an earlier move.
+        bool[]? counted = Counted?.Invoke(revision);
+        if (counted?.Length != PieceCount) counted = null;
+        _countedInk = counted == null ? null : CountedInk?.Invoke();
+        if (counted != null)
+        {
+            for (var piece = 0; piece < PieceCount; piece++) outline[piece] = counted[piece] ? CountedEntry : (byte)0;
+        }
         // B18 rest: a half-turn's flash outlines the moved set in palette entry 15 (B16's overlay line) for
         // jumble.half_turn's fixed time, under the selection's and the hover's outlines.
         if (ShellTurn.Flash is { } flash)
@@ -212,13 +239,17 @@ public static class ShellStyle
                 if (moving[piece] != 0) outline[piece] = Hovered;
         }
         var (hovered, selected) = PieceMarks(outline);
-        var heights = stateStyle ? _tintFill : null;
+        var heights = stateStyle && counted == null ? _tintFill : null;
         var lines = stateStyle ? _lines : null;
         var cut = stateStyle ? _cut : null;
         var preview = ShellPreview.MovingAt(revision);
         bool markedPreview = ShellPreview.Overlay != null;
         var global = stateStyle ? _global : default;
         var local = stateStyle ? _local : default;
+        var filter = Filtered?.Invoke(revision);
+        bool same = global == local;
+        global = WithFilter(global, filter, counted);
+        local = same ? global : WithFilter(local, filter, counted);
         var styleOutline = outline;
         byte[]? fill = null, styleFill = null;
         if (heights != null || lines != null || cut != null || preview != null || global.Outside != null || local.Outside != null)
@@ -266,7 +297,7 @@ public static class ShellStyle
             code = library.SetViewStyle(host, 4, PreviewStyle(previewInk));
             if (code != HostLibrary.Ok) return code;
         }
-        if (stateStyle) AppliedTint = (revision, tint, heights);
+        if (stateStyle && counted == null) AppliedTint = (revision, tint, heights);
         SentOutline = outline;
         SentFill = fill;
         SentStyleOutline = styleOutline;
@@ -313,6 +344,7 @@ public static class ShellStyle
             ShellPick.Selection is { } selection && selection.Piece < PieceCount ? (int)selection.Piece : null);
 
     private static readonly HeldSend _held = new();
+    private static readonly HeldFillSend _leftOut = new();
 
     /// <summary>C16: the revision the last held send was made for (0 before any), and the host's answer to it.</summary>
     public static ulong HeldFor => _held.For;
@@ -334,6 +366,17 @@ public static class ShellStyle
         var (hovered, selected) = Picked();
         _held.Send(pending, StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight),
             (ahead, outline) => library.SetPieceStyle(host, ahead, HostLibrary.StyleOutline, outline, false));
+        SendLeftOut(library, host, pending);
+    }
+
+    /// <summary>K2 P5: what the solve's filter leaves out goes ahead too. Until the new state is counted it is the picture before,
+    /// which is of the pieces; without it the first frame of each twist would show every piece.</summary>
+    private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)
+    {
+        var filter = Filtered?.Invoke(pending);
+        bool stands = _leftOut.Send(pending, StyleSends.HeldFill(filter?.Outside, SentHeight),
+            (ahead, fill) => library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false) == HostLibrary.Ok);
+        if (stands) _fillSent = true;
     }
 
     /// <summary>The jumbled puzzle's pieces (the core's SA2_PIECES, the length of a pose index).</summary>
@@ -377,6 +420,12 @@ public static class ShellStyle
             {
                 style.Palette[4 * JumbleOverlay.Entry + i] = line[i];
             }
+        }
+        // K2 P5: the pieces of a pressed number.
+        if (_countedInk is { } ink)
+        {
+            (style.Palette[4 * CountedEntry], style.Palette[4 * CountedEntry + 1], style.Palette[4 * CountedEntry + 2], style.Palette[4 * CountedEntry + 3]) =
+                ((float)ink.R, (float)ink.G, (float)ink.B, 1);
         }
         // B22 rest (ADR-D02.10): the moved set's outline under a chart is Global's; Local's panes carry the motion.
         if (slot != 1 && ShellTurn.OutlineOnly)
