@@ -5,14 +5,19 @@
 //! No floating-point type appears anywhere in this file or crate (CT-KN2-05).
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use c600_jumble::eval::{Class, Evaluator};
-use c600_jumble::model::{KAPPA_FORM, POLES};
-use c600_jumble::observe::cuts::{self, RepairSearch, RepairStatus};
+use c600_jumble::eval::{
+    int_q5_iv, iv_mul_shift, iv_pullback, mat_iv, q5_iv, Class, Evaluator, SmallMat, IV_BOUND, IV_SHIFT, KAPPA_IV,
+};
+use c600_jumble::kplus::ORDER;
+use c600_jumble::levels;
+use c600_jumble::model::{KAPPA_FORM, NP, POLES, SIG_WORDS};
+use c600_jumble::observe::{self, cuts::{self, RepairSearch, RepairStatus}};
 use c600_jumble::q5::{
-    dot, identity4, int_form, matrix_spaced, matvec, sign5, sign5_small, transpose, Mat4, Q5, SMALL_LIMIT,
+    dot, identity4, int_form, matmul, matrix_spaced, matvec, sign5, sign5_small, transpose, Mat4, Q5, SMALL_LIMIT,
 };
 use c600_jumble::regions::VForm;
 use c600_jumble::state::{Cancel, Certificate, Classification, Counts, Halt, Pose, State, Status, StraddlerSet};
@@ -26,8 +31,57 @@ fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
+struct OldCutTables {
+    by_pole: Vec<Vec<(u32, u32)>>,
+    piece_of: Vec<u32>,
+}
+
+impl OldCutTables {
+    fn build(ctx: &Context) -> OldCutTables {
+        let model = &ctx.model;
+        let mut sig_index: HashMap<[u64; SIG_WORDS], u32> = HashMap::with_capacity(NP);
+        for p in 0..NP {
+            sig_index.insert(*model.sig_bits(p), p as u32);
+        }
+        let core = NP as u32;
+        let mut by_pole = vec![Vec::new(); POLES];
+        for q in 0..NP {
+            let bits = model.sig_bits(q);
+            for &e in model.signature(q) {
+                let mut lower = *bits;
+                lower[e as usize / 64] &= !(1u64 << (e as usize % 64));
+                let below = if lower.iter().all(|&w| w == 0) { Some(core) } else { sig_index.get(&lower).copied() };
+                if let Some(below) = below {
+                    by_pole[e as usize].push((below, q as u32));
+                }
+            }
+        }
+        let n_orbits = ctx.regions.reps.len();
+        let mut piece_of = vec![0u32; n_orbits * ORDER];
+        for (o, &rep) in ctx.regions.reps.iter().enumerate() {
+            let sig = model.signature(rep as usize);
+            for (k, perm) in ctx.kplus.perms.iter().enumerate() {
+                let mut bits = [0u64; SIG_WORDS];
+                for &e in sig {
+                    let f = perm[e as usize] as usize;
+                    bits[f / 64] |= 1u64 << (f % 64);
+                }
+                piece_of[o * ORDER + k] = sig_index[&bits];
+            }
+        }
+        OldCutTables { by_pole, piece_of }
+    }
+
+    #[inline]
+    fn image(&self, ctx: &Context, p: u32, k: u16) -> u32 {
+        let (o, tr) = ctx.regions.rep_of(p as usize);
+        self.piece_of[o * ORDER + ctx.kplus.compose(k, tr) as usize]
+    }
+}
+
 struct Setup {
     ctx: Context,
+    cuts: OldCutTables,
     menu_ia: Arc<Menu>,
     menu_ib: Arc<Menu>,
     menu_s4: Arc<Menu>,
@@ -49,10 +103,11 @@ fn setup() -> &'static Setup {
     static SETUP: OnceLock<Setup> = OnceLock::new();
     SETUP.get_or_init(|| {
         let ctx = Context::load(&repository().join("assets")).expect("model");
+        let cuts = OldCutTables::build(&ctx);
         let (menu_ia, records_ia) = load_fixture(&ctx, "wj-I_a.json");
         let (menu_ib, records_ib) = load_fixture(&ctx, "wj-I_b.json");
         let (menu_s4, records_s4) = load_fixture(&ctx, "wj-S4.json");
-        Setup { ctx, menu_ia, menu_ib, menu_s4, records_ia, records_ib, records_s4 }
+        Setup { ctx, cuts, menu_ia, menu_ib, menu_s4, records_ia, records_ib, records_s4 }
     })
 }
 
@@ -209,6 +264,74 @@ fn old_certificate(ctx: &Context, state: &State, p: u32, pid: u32, e: usize, jne
     }
 }
 
+/// Lightweight pose configuration for the independent old-way oracle: holds only the exact pose table and
+/// per-piece pose IDs, completely independent of `State::apply`, `FastEval`, `SmallMat`, and `PoseMeta`.
+struct OldState {
+    poses: Vec<Pose>,
+    pose_id: Vec<u32>,
+}
+
+impl OldState {
+    fn from_state(state: &State) -> OldState {
+        OldState { poses: state.poses().to_vec(), pose_id: state.pose_ids().to_vec() }
+    }
+
+    fn pose_matrix<'a>(&'a self, ctx: &'a Context, id: u32) -> &'a Mat4 {
+        match &self.poses[id as usize] {
+            Pose::K(k) => ctx.kplus.matrix(*k, &ctx.model),
+            Pose::M(m) => m,
+        }
+    }
+
+    fn apply_with_inside(&self, ctx: &Context, tw: &Twist, inside: &[u32]) -> OldState {
+        let mut poses = self.poses.clone();
+        let mut mapped: Vec<Option<u32>> = vec![None; self.poses.len()];
+        let mut pose_id = self.pose_id.clone();
+        for &p in inside {
+            let id = self.pose_id[p as usize] as usize;
+            let new_id = *mapped[id].get_or_insert_with(|| {
+                let m = matmul(&tw.matrix, self.pose_matrix(ctx, id as u32));
+                let np = match ctx.kplus.index_of_matrix(&m, &ctx.model) {
+                    Some(k) => Pose::K(k),
+                    None => Pose::M(Arc::new(m)),
+                };
+                if let Some(pos) = poses.iter().position(|x| x == &np) {
+                    pos as u32
+                } else {
+                    poses.push(np);
+                    (poses.len() - 1) as u32
+                }
+            });
+            pose_id[p as usize] = new_id;
+        }
+        OldState { poses, pose_id }
+    }
+
+    fn apply(&self, ctx: &Context, tw: &Twist, cache: &mut OldClassCache) -> Option<OldState> {
+        let cl = old_classify_raw(ctx, self, tw.grip, true, true, None, Some(cache));
+        if cl.status() != Status::Admissible {
+            return None;
+        }
+        Some(self.apply_with_inside(ctx, tw, cl.inside.as_deref().unwrap()))
+    }
+}
+
+/// Pure-BigInt memo table for `old_classify_raw` inside `old_repair_oracle`: avoids re-evaluating
+/// identical `(pose, cap, anchor/piece)` pairs across the 59 x |meeting| trials while still using only
+/// `OldEvaluator` (zero `FastEval`, zero `SmallMat`).
+#[derive(Default)]
+struct OldClassCache {
+    caps: HashMap<(u64, usize, usize), Class>,
+    pieces: HashMap<(u64, usize, u32), Class>,
+}
+
+fn pose_hash(m: &Mat4) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    m.hash(&mut h);
+    h.finish()
+}
+
 /// Test-only copy of the original State::classify using pure BigInt evaluation and no caches.
 fn old_classify(
     ctx: &Context,
@@ -217,6 +340,18 @@ fn old_classify(
     need_inside: bool,
     stop_at_straddle: bool,
     budget: Option<u64>,
+) -> Classification {
+    old_classify_raw(ctx, &OldState::from_state(state), e, need_inside, stop_at_straddle, budget, None)
+}
+
+fn old_classify_raw(
+    ctx: &Context,
+    state: &OldState,
+    e: usize,
+    need_inside: bool,
+    stop_at_straddle: bool,
+    budget: Option<u64>,
+    mut cache: Option<&mut OldClassCache>,
 ) -> Classification {
     let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
     let mut cl = Classification {
@@ -228,9 +363,9 @@ fn old_classify(
         exact_evaluations: 0,
     };
     let mut inside = Vec::new();
-    let mut groups: Vec<Vec<u32>> = vec![Vec::new(); state.poses().len()];
-    for (p, &id) in state.pose_ids().iter().enumerate() {
-        match state.poses()[id as usize] {
+    let mut groups: Vec<Vec<u32>> = vec![Vec::new(); state.poses.len()];
+    for (p, &id) in state.pose_id.iter().enumerate() {
+        match state.poses[id as usize] {
             Pose::K(k) => {
                 cl.counts.signature += 1;
                 if need_inside {
@@ -247,14 +382,29 @@ fn old_classify(
         if members.is_empty() {
             continue;
         }
-        let ev = OldEvaluator::new(state.pose_matrix(ctx, pid as u32), &model.poles[e]);
+        let g = state.pose_matrix(ctx, pid as u32);
+        let ph = if cache.is_some() { pose_hash(g) } else { 0 };
+        let mut ev_opt: Option<OldEvaluator> = None;
         for (anchor, sub) in old_anchors(ctx, &members) {
             if budget.is_some_and(|b| cl.exact_evaluations >= b) {
                 cl.uncertain += sub.len() as u64;
                 continue;
             }
             let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
-            let r = ev.classify(reg.cap_vform(anchor, kp, model), left);
+            let r = if budget.is_none() {
+                if let Some(c) = cache.as_deref_mut() {
+                    *c.caps.entry((ph, e, anchor)).or_insert_with(|| {
+                        let ev = ev_opt.get_or_insert_with(|| OldEvaluator::new(g, &model.poles[e]));
+                        ev.classify(reg.cap_vform(anchor, kp, model), None)
+                    })
+                } else {
+                    let ev = ev_opt.get_or_insert_with(|| OldEvaluator::new(g, &model.poles[e]));
+                    ev.classify(reg.cap_vform(anchor, kp, model), None)
+                }
+            } else {
+                let ev = ev_opt.get_or_insert_with(|| OldEvaluator::new(g, &model.poles[e]));
+                ev.classify(reg.cap_vform(anchor, kp, model), left)
+            };
             cl.exact_evaluations += r.evaluations();
             match r {
                 Class::Uncertain(_) => {
@@ -276,13 +426,48 @@ fn old_classify(
             }
             for &p in &sub {
                 let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
-                let r = ev.classify(&reg.vform(p as usize, kp, model), left);
+                let r = if budget.is_none() {
+                    if let Some(c) = cache.as_deref_mut() {
+                        *c.pieces.entry((ph, e, p)).or_insert_with(|| {
+                            let ev = ev_opt.get_or_insert_with(|| OldEvaluator::new(g, &model.poles[e]));
+                            ev.classify(&reg.vform(p as usize, kp, model), None)
+                        })
+                    } else {
+                        let ev = ev_opt.get_or_insert_with(|| OldEvaluator::new(g, &model.poles[e]));
+                        ev.classify(&reg.vform(p as usize, kp, model), None)
+                    }
+                } else {
+                    let ev = ev_opt.get_or_insert_with(|| OldEvaluator::new(g, &model.poles[e]));
+                    ev.classify(&reg.vform(p as usize, kp, model), left)
+                };
                 cl.exact_evaluations += r.evaluations();
                 match r {
                     Class::Uncertain(_) => cl.uncertain += 1,
                     Class::Straddle { below, above, .. } => {
                         if cl.straddle.is_none() {
-                            cl.straddle = Some(old_certificate(ctx, state, p, pid as u32, e, below, above));
+                            let home = reg.vertices(p as usize, kp, model);
+                            let (xb, xa) = (matvec(g, &home[below]), matvec(g, &home[above]));
+                            let (hb, ha) = (model.h(e, &xb), model.h(e, &xa));
+                            let sig = model.signature(p as usize);
+                            assert!(
+                                hb.sign() < 0
+                                    && ha.sign() > 0
+                                    && model.posed_point_check(sig, g, &xb)
+                                    && model.posed_point_check(sig, g, &xa)
+                            );
+                            let (orbit, transport) = reg.rep_of(p as usize);
+                            cl.straddle = Some(Certificate {
+                                piece: p,
+                                grip: e,
+                                orbit,
+                                transport,
+                                vertex_below: below,
+                                vertex_above: above,
+                                point_below: xb,
+                                point_above: xa,
+                                h_below: hb,
+                                h_above: ha,
+                            });
                         }
                         if stop_at_straddle {
                             return cl;
@@ -394,11 +579,160 @@ fn old_digest(ctx: &Context, state: &State) -> String {
     c600_digest::sha256_hex(&bytes)
 }
 
-/// Test-only brute-force exact repair-row oracle: actually applies x, then every y at d, then every z at c,
-/// measuring exact N_c and N_d directly via `cuts::rim_summary` (zero shortcutting, zero repair-search internals),
-/// for the first `max_items` non-identity items.
+/// Test-only independent exact apply: classifies using `old_classify` (pure BigInt, no `FastEval`),
+/// multiplies each inside piece's pose by `tw.matrix`, and rebuilds the state via `levels::state_of`.
+fn old_apply_with_inside(ctx: &Context, state: &State, tw: &Twist, inside: &[u32]) -> State {
+    let mut mapped: Vec<Option<Pose>> = vec![None; state.poses().len()];
+    let mut poses: Vec<Pose> = state.pose_ids().iter().map(|&id| state.poses()[id as usize].clone()).collect();
+    for &p in inside {
+        let id = state.pose_ids()[p as usize] as usize;
+        let new_pose = mapped[id].get_or_insert_with(|| {
+            let m = matmul(&tw.matrix, state.pose_matrix(ctx, id as u32));
+            match ctx.kplus.index_of_matrix(&m, &ctx.model) {
+                Some(k) => Pose::K(k),
+                None => Pose::M(Arc::new(m)),
+            }
+        });
+        poses[p as usize] = new_pose.clone();
+    }
+    levels::state_of(ctx, state.menu_arc(), &poses).expect("old_apply state_of")
+}
+
+fn old_cap_n_only(ctx: &Context, state: &State, c: usize) -> i64 {
+    let sc = observe::seam_cells(ctx, state).expect("seam_cells");
+    let target = &ctx.model.poles[c];
+    let matching_plane = sc.normals.iter().position(|n| n == target);
+    match matching_plane {
+        Some(pl) => sc.cells.iter().filter(|cell| cell.plane as usize == pl).count() as i64,
+        None => 0,
+    }
+}
+
+/// Independent exact calculation of `N_c` before and after every twist in `twists` at an admissible cap `c`,
+/// using pure `BigInt` matrix products, `OldCutTables`, and `kplus.index_of_matrix` — zero `FastEval`,
+/// zero `SmallMat`, zero `cap_cells_direct_until`, zero `RepairSearch`.
+fn old_cap_n_all_twists(ctx: &Context, cuts: &OldCutTables, state: &OldState, c: usize, twists: &[Twist]) -> (i64, Vec<i64>) {
+    let (model, kp) = (&ctx.model, &ctx.kplus);
+    let core = NP as u32;
+    let id4 = identity4();
+
+    // Group active poses (those whose pullback of n_c is a pole) into K+-cosets directly via index_of_matrix.
+    let mut dom_reps: Vec<Mat4> = vec![id4.clone()];
+    let mut dom_reps_t: Vec<Mat4> = vec![id4.clone()];
+    let mut dom_pole: Vec<usize> = vec![c];
+    let mut pose_dom: Vec<Option<(usize, u16)>> = vec![None; state.poses.len()];
+    for (pid, pose) in state.poses.iter().enumerate() {
+        match pose {
+            Pose::K(k) => pose_dom[pid] = Some((0, *k)),
+            Pose::M(m) => {
+                let pb = matvec(&transpose(m), &model.poles[c]);
+                let Some(e) = model.pole_of(&pb) else { continue };
+                let mut found = None;
+                for d in 1..dom_reps.len() {
+                    if let Some(k) = kp.index_of_matrix(&matmul(&dom_reps_t[d], m), model) {
+                        found = Some((d, k));
+                        break;
+                    }
+                }
+                let (d, k) = match found {
+                    Some(dk) => dk,
+                    None => {
+                        let d = dom_reps.len();
+                        dom_reps_t.push(transpose(m));
+                        dom_reps.push((**m).clone());
+                        dom_pole.push(e);
+                        (d, 0u16)
+                    }
+                };
+                pose_dom[pid] = Some((d, k));
+            }
+        }
+    }
+
+    // Collect held chambers per active domain.
+    let mut dom_chambers: Vec<Vec<u32>> = vec![Vec::new(); dom_reps.len()];
+    for (p, &pid) in state.pose_id.iter().enumerate() {
+        if let Some((d, k)) = pose_dom[pid as usize] {
+            dom_chambers[d].push(cuts.image(ctx, p as u32, k));
+        }
+    }
+
+    // Partition held cut cells of cap c into lower sides and upper sides.
+    let mut lower_sides: Vec<(Mat4, HashSet<u32>)> = Vec::new();
+    let mut upper_sides: Vec<(Mat4, Vec<u32>)> = Vec::new();
+    let mut total_lo = 0i64;
+    let mut total_up = 0i64;
+    let mut now_aligned = 0i64;
+    let mut mark = vec![0u32; NP + 1];
+    for d in 0..dom_reps.len() {
+        if dom_chambers[d].is_empty() && d != 0 {
+            continue;
+        }
+        let stamp = (d + 1) as u32;
+        for &ch in &dom_chambers[d] {
+            mark[ch as usize] = stamp;
+        }
+        if d == 0 {
+            mark[core as usize] = stamp;
+        }
+        let mut lo_ups = HashSet::new();
+        let mut ups = Vec::new();
+        for &(lo, up) in &cuts.by_pole[dom_pole[d]] {
+            let lo_h = mark[lo as usize] == stamp;
+            let up_h = mark[up as usize] == stamp;
+            if lo_h {
+                lo_ups.insert(up);
+                total_lo += 1;
+            }
+            if up_h {
+                ups.push(up);
+                total_up += 1;
+            }
+            if lo_h && up_h {
+                now_aligned += 1;
+            }
+        }
+        if !lo_ups.is_empty() {
+            lower_sides.push((dom_reps_t[d].clone(), lo_ups));
+        }
+        if !ups.is_empty() {
+            upper_sides.push((dom_reps[d].clone(), ups));
+        }
+    }
+    let now_n = total_lo + total_up - 2 * now_aligned;
+
+    let mut after = Vec::with_capacity(twists.len());
+    for tw in twists {
+        if *tw.matrix == id4 {
+            after.push(now_n);
+            continue;
+        }
+        let mut matched = 0i64;
+        for (rep_u, ups) in &upper_sides {
+            let r_new = matmul(&tw.matrix, rep_u);
+            for (rep_l_t, lo_ups) in &lower_sides {
+                if let Some(k) = kp.index_of_matrix(&matmul(rep_l_t, &r_new), model) {
+                    for &u in ups {
+                        if lo_ups.contains(&cuts.image(ctx, u, k)) {
+                            matched += 1;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        after.push(total_lo + total_up - 2 * matched);
+    }
+    (now_n, after)
+}
+
+/// Test-only brute-force exact repair-row oracle: uses `old_classify` + `old_apply` (independent of
+/// `FastEval` and `State::apply`) and `old_cap_n_all_twists` (independent of `RepairSearch`, `SmallMat`,
+/// and `cap_cells_direct_until`), for the first `max_items` non-identity items (or all of them when
+/// `max_items >= twists_c.len()`).
 fn old_repair_oracle(
     ctx: &Context,
+    cuts_tbl: &OldCutTables,
     state: &State,
     cap: usize,
     max_items: usize,
@@ -408,38 +742,26 @@ fn old_repair_oracle(
     let id4 = identity4();
     let items: Vec<usize> = (0..twists_c.len()).filter(|&x| *twists_c[x].matrix != id4).take(max_items).collect();
 
-    let rim_n = |st: &State, c: usize| -> Option<i64> {
-        let mut copy = st.clone();
-        let ans = cuts::rim_summary(ctx, &mut copy, Some(&[c as i64]), None).expect("rim_summary");
-        let row = &ans.get("rows").and_then(Value::as_array).expect("rows")[0];
-        if row.get("status").and_then(Value::as_str) != Some("admissible") {
-            return None;
-        }
-        row.get("N_c").and_then(Value::as_i64)
-    };
-
-    let now_c = rim_n(state, cap).expect("cap admissible");
+    let mut cache = OldClassCache::default();
+    let base = OldState::from_state(state);
+    let cl_start = old_classify_raw(ctx, &base, cap, true, true, None, Some(&mut cache));
+    assert_eq!(cl_start.status(), Status::Admissible, "cap admissible");
+    let inside_c = cl_start.inside.expect("inside_c");
+    let (now_c, after_c) = old_cap_n_all_twists(ctx, cuts_tbl, &base, cap, &twists_c);
+    assert_eq!(now_c, old_cap_n_only(ctx, state, cap), "old_cap_n agrees with seam_cells");
     assert!(now_c > 0);
-    let mut after_c = vec![0i64; twists_c.len()];
-    for &x in &items {
-        let mut sx = state.clone();
-        let out = sx.apply(ctx, &twists_c[x], None, &[]).expect("apply x");
-        assert_eq!(out.status, Status::Admissible);
-        after_c[x] = rim_n(&sx, cap).expect("c open after x");
-    }
 
-    // Meeting caps of cap in ascending order.
-    let cov = cuts::covers(ctx, &mut state.clone(), cap as i64, Some(0)).expect("covers domain");
-    let domain: Vec<usize> = cov
-        .get("domain")
-        .and_then(Value::as_array)
-        .expect("domain")
-        .iter()
-        .map(|v| v.as_i64().unwrap() as usize)
-        .collect();
+    // Meeting caps of cap in ascending order (computed directly from pole dot products, independent of cuts).
+    let poles = &ctx.model.poles;
+    let mut dots: Vec<Q5> = poles.iter().map(|n| dot(&poles[0], n)).collect();
+    dots.sort_by(|a, b| b.cmp(a));
+    let threshold = &dots[80];
+    let domain: Vec<usize> = (0..POLES).filter(|&d| d != cap && dot(&poles[cap], &poles[d]) >= *threshold).collect();
     let mut meeting = Vec::new();
     for d in domain {
-        if rim_n(state, d).is_some_and(|n| n > 0) {
+        if old_classify_raw(ctx, &base, d, false, true, None, Some(&mut cache)).status() == Status::Admissible
+            && old_cap_n_all_twists(ctx, cuts_tbl, &base, d, &[]).0 > 0
+        {
             meeting.push(d);
         }
     }
@@ -447,12 +769,11 @@ fn old_repair_oracle(
     let mut outcomes = Vec::new();
     let mut rows = Vec::new();
     for &x in &items {
-        let mut sx = state.clone();
-        let out = sx.apply(ctx, &twists_c[x], None, &[]).expect("apply x");
-        assert_eq!(out.status, Status::Admissible);
+        let sx = base.apply_with_inside(ctx, &twists_c[x], &inside_c);
         for &d in &meeting {
             let twists_d = menu.for_cap(ctx, d).expect("twists_d");
-            let Some(n_d) = rim_n(&sx, d).filter(|&n| n > 0) else {
+            let cl_d = old_classify_raw(ctx, &sx, d, false, true, None, Some(&mut cache));
+            if cl_d.status() != Status::Admissible {
                 outcomes.push(Value::Array(vec![
                     Value::Int(x as i64),
                     Value::Int(d as i64),
@@ -460,18 +781,18 @@ fn old_repair_oracle(
                     Value::String("d_blocked_or_closed".into()),
                 ]));
                 continue;
-            };
-            let mut best_y = (i64::MAX, usize::MAX);
-            for y in 0..twists_d.len() {
-                let mut sxy = sx.clone();
-                let o = sxy.apply(ctx, &twists_d[y], None, &[]).expect("apply y");
-                assert_eq!(o.status, Status::Admissible);
-                let val = rim_n(&sxy, d).expect("d open after y");
-                if (val, y) < best_y {
-                    best_y = (val, y);
-                }
             }
-            let (after_dy, y) = best_y;
+            let (n_d, after_d) = old_cap_n_all_twists(ctx, cuts_tbl, &sx, d, &twists_d);
+            if n_d <= 0 {
+                outcomes.push(Value::Array(vec![
+                    Value::Int(x as i64),
+                    Value::Int(d as i64),
+                    Value::Null,
+                    Value::String("d_blocked_or_closed".into()),
+                ]));
+                continue;
+            }
+            let (after_dy, y) = after_d.iter().enumerate().map(|(y, &v)| (v, y)).min().expect("non-empty menu");
             if after_dy >= n_d {
                 outcomes.push(Value::Array(vec![
                     Value::Int(x as i64),
@@ -481,10 +802,9 @@ fn old_repair_oracle(
                 ]));
                 continue;
             }
-            let mut sxy = sx.clone();
-            let o = sxy.apply(ctx, &twists_d[y], None, &[]).expect("apply y");
-            assert_eq!(o.status, Status::Admissible);
-            let Some(n_c) = rim_n(&sxy, cap).filter(|&n| n > 0) else {
+            let sxy = sx.apply(ctx, &twists_d[y], &mut cache).expect("d admissible for best y");
+            let cl_c2 = old_classify_raw(ctx, &sxy, cap, false, true, None, Some(&mut cache));
+            if cl_c2.status() != Status::Admissible {
                 outcomes.push(Value::Array(vec![
                     Value::Int(x as i64),
                     Value::Int(d as i64),
@@ -492,18 +812,18 @@ fn old_repair_oracle(
                     Value::String("c_blocked_or_closed".into()),
                 ]));
                 continue;
-            };
-            let mut best_z = (i64::MAX, usize::MAX);
-            for z in 0..twists_c.len() {
-                let mut sxyz = sxy.clone();
-                let o = sxyz.apply(ctx, &twists_c[z], None, &[]).expect("apply z");
-                assert_eq!(o.status, Status::Admissible);
-                let val = rim_n(&sxyz, cap).expect("c open after z");
-                if (val, z) < best_z {
-                    best_z = (val, z);
-                }
             }
-            let (after_cz, z) = best_z;
+            let (n_c, after_c2) = old_cap_n_all_twists(ctx, cuts_tbl, &sxy, cap, &twists_c);
+            if n_c <= 0 {
+                outcomes.push(Value::Array(vec![
+                    Value::Int(x as i64),
+                    Value::Int(d as i64),
+                    Value::Null,
+                    Value::String("c_blocked_or_closed".into()),
+                ]));
+                continue;
+            }
+            let (after_cz, z) = after_c2.iter().enumerate().map(|(z, &v)| (v, z)).min().expect("non-empty menu");
             let delta = (after_c[x] - now_c) + (after_dy - n_d) + (after_cz - n_c);
             if delta < 0 {
                 rows.push(Value::Array(vec![
@@ -658,6 +978,165 @@ fn rule1_exact_answers_and_near_zero_fallback() {
         assert!(checked_open > 0 && checked_blocked > 0, "{name}: exercised both open and blocked");
         assert_eq!(st.record(&s.ctx).canonical(), rec_before, "{name}: record unchanged");
     }
+
+    // 1c. FastEval exact-fallback cases via State::classify and State::straddler_set:
+    //   (i) true zero on a boundary vertex,
+    //   (ii) nonzero value strictly inside the 2^40 interval (both + and -, flipping In vs Straddle),
+    //   (iii) interval == None (both y_iv == None via pole_iv and rep_iv == None via regions.rep_iv).
+    let (model, kp, reg) = (&s.ctx.model, &s.ctx.kplus, &s.ctx.regions);
+    let iv_straddles_zero = |g: &Mat4, e: usize, v_iv: &[(i64, i64); 4]| -> bool {
+        let g_iv = mat_iv(g).expect("rotation fits iv");
+        let y_iv = iv_pullback(&g_iv, &model.pole_iv[e]).expect("y_iv");
+        let (mut lo, mut hi) = (-KAPPA_IV.1, -KAPPA_IV.0);
+        for i in 0..4 {
+            let (p_lo, p_hi) = iv_mul_shift(y_iv[i], v_iv[i]);
+            lo += p_lo;
+            hi += p_hi;
+        }
+        lo <= 0 && hi >= 0
+    };
+    let state_with_one_pose = |p: usize, m: Mat4| -> State {
+        let mut poses = vec![Pose::K(0); NP];
+        poses[p] = Pose::M(Arc::new(m));
+        levels::state_of(&s.ctx, None, &poses).expect("state_of")
+    };
+    let eps = Q5::new(BigInt::one(), BigInt::zero(), BigInt::one() << 55usize);
+    let mut found_fast_eval = None;
+    'search: for &p in model.cap_members(0) {
+        let sig = model.signature(p as usize);
+        if sig.len() < 2 {
+            continue;
+        }
+        let verts = reg.vertices(p as usize, kp, model);
+        for &e16 in sig {
+            let e = e16 as usize;
+            if e == 0 {
+                continue;
+            }
+            let on_cut: Vec<usize> =
+                verts.iter().enumerate().filter(|(_, v)| dot(&model.poles[e], *v) == model.kappa).map(|(j, _)| j).collect();
+            if on_cut.is_empty() {
+                continue;
+            }
+            for other in 1..20usize {
+                if other == e {
+                    continue;
+                }
+                for axis in 0..3usize {
+                    let mut omega = [Q5::zero(), Q5::zero(), Q5::zero()];
+                    omega[axis] = eps.clone();
+                    let gp = twist::cayley_matrix(&model.poles[other], &omega, &model.nn);
+                    if kp.index_of_matrix(&gp, model).is_some() {
+                        continue;
+                    }
+                    let gm = transpose(&gp);
+                    let signs = |g: &Mat4| -> (bool, bool) {
+                        let mut any_neg = false;
+                        let mut any_pos = false;
+                        for v in &verts {
+                            let h = model.h(e, &matvec(g, v)).sign();
+                            any_neg |= h < 0;
+                            any_pos |= h > 0;
+                        }
+                        (any_neg, any_pos)
+                    };
+                    let (np, pp) = signs(&gp);
+                    let (nm, pm) = signs(&gm);
+                    if (!np && pp && nm && pm) || (np && pp && !nm && pm) {
+                        let (g_in, g_out) = if !np { (gp, gm) } else { (gm, gp) };
+                        let (o, k) = reg.rep_of(p as usize);
+                        let r_iv = kp.int_mat_iv(k, model).expect("r_iv");
+                        let rep_iv = reg.rep_iv[o].as_deref().expect("rep_iv");
+                        // Confirm the deciding vertex is strictly inside the 2^40 interval for both poses.
+                        let v_idx = on_cut[0];
+                        let v_trans_iv = c600_jumble::eval::iv_matvec(r_iv, &rep_iv[v_idx]).expect("v_iv");
+                        if iv_straddles_zero(&g_in, e, &v_trans_iv) && iv_straddles_zero(&g_out, e, &v_trans_iv) {
+                            found_fast_eval = Some((p as usize, e, v_idx, g_in, g_out));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (p_fe, e_fe, v_fe, g_in, g_out) = found_fast_eval.expect("found FastEval near-zero witness");
+
+    // (i) True zero through FastEval (both classify_transported on piece p_fe and classify_vform on cap e_fe).
+    let g_zero = twist::cayley_matrix(&model.poles[e_fe], &[Q5::int(2), Q5::int(1), Q5::int(0)], &model.nn);
+    let mut st_zero = state_with_one_pose(p_fe, g_zero.clone());
+    assert_classification_eq(
+        "FastEval true-zero piece",
+        &st_zero.classify(&s.ctx, e_fe, true, true, None).expect("classify"),
+        &old_classify(&s.ctx, &st_zero, e_fe, true, true, None),
+    );
+    let mut st_cap_zero = State::new(None);
+    let tw_zero = Twist::new(&s.ctx, e_fe, g_zero).expect("tw_zero");
+    assert_eq!(st_cap_zero.apply(&s.ctx, &tw_zero, None, &[]).expect("apply").status, Status::Admissible);
+    assert_classification_eq(
+        "FastEval true-zero cap",
+        &st_cap_zero.classify(&s.ctx, e_fe, true, false, None).expect("classify"),
+        &old_classify(&s.ctx, &st_cap_zero, e_fe, true, false, None),
+    );
+
+    // (ii) Strictly nonzero values inside the 2^40 interval through FastEval: +tiny -> In, -tiny -> Straddle.
+    let verts_fe = reg.vertices(p_fe, kp, model);
+    assert_eq!(model.h(e_fe, &matvec(&g_in, &verts_fe[v_fe])).sign(), 1, "g_in strictly > 0");
+    assert_eq!(model.h(e_fe, &matvec(&g_out, &verts_fe[v_fe])).sign(), -1, "g_out strictly < 0");
+    let mut st_in = state_with_one_pose(p_fe, g_in);
+    let mut st_out = state_with_one_pose(p_fe, g_out);
+    let cl_in = st_in.classify(&s.ctx, e_fe, true, true, None).expect("classify in");
+    let cl_out = st_out.classify(&s.ctx, e_fe, true, true, None).expect("classify out");
+    assert_eq!(cl_in.status(), Status::Admissible, "FastEval +tiny inside interval -> Admissible");
+    assert_eq!(cl_out.status(), Status::Blocked, "FastEval -tiny inside interval -> Blocked");
+    assert_classification_eq("FastEval +tiny", &cl_in, &old_classify(&s.ctx, &st_in, e_fe, true, true, None));
+    assert_classification_eq("FastEval -tiny", &cl_out, &old_classify(&s.ctx, &st_out, e_fe, true, true, None));
+    assert_straddlers_eq(
+        "FastEval -tiny straddlers",
+        &st_out.straddler_set(&s.ctx, e_fe, None).expect("strad"),
+        &old_straddler_set(&s.ctx, &st_out, e_fe, None),
+    );
+
+    // (iii) Interval == None through FastEval: both y_iv == None (pole_iv) and rep_iv == None (regions.rep_iv).
+    let mut ctx_none = Context::load(&repository().join("assets")).expect("local ctx");
+    let saved_pole_iv = ctx_none.model.pole_iv[e_fe];
+    ctx_none.model.pole_iv[e_fe] = [(i64::MIN, i64::MAX); 4];
+    let mut st_in_n = st_in.clone();
+    let mut st_out_n = st_out.clone();
+    assert_classification_eq(
+        "FastEval y_iv=None in",
+        &st_in_n.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
+        &old_classify(&ctx_none, &st_in_n, e_fe, true, true, None),
+    );
+    assert_classification_eq(
+        "FastEval y_iv=None out",
+        &st_out_n.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
+        &old_classify(&ctx_none, &st_out_n, e_fe, true, true, None),
+    );
+    assert_straddlers_eq(
+        "FastEval y_iv=None straddlers",
+        &st_out_n.straddler_set(&ctx_none, e_fe, None).expect("strad"),
+        &old_straddler_set(&ctx_none, &st_out_n, e_fe, None),
+    );
+    ctx_none.model.pole_iv[e_fe] = saved_pole_iv;
+    let (orb_fe, _) = ctx_none.regions.rep_of(p_fe);
+    ctx_none.regions.rep_iv[orb_fe] = None;
+    let mut st_in_r = st_in.clone();
+    let mut st_out_r = st_out.clone();
+    assert_classification_eq(
+        "FastEval rep_iv=None in",
+        &st_in_r.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
+        &old_classify(&ctx_none, &st_in_r, e_fe, true, true, None),
+    );
+    assert_classification_eq(
+        "FastEval rep_iv=None out",
+        &st_out_r.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
+        &old_classify(&ctx_none, &st_out_r, e_fe, true, true, None),
+    );
+    assert_straddlers_eq(
+        "FastEval rep_iv=None straddlers",
+        &st_out_r.straddler_set(&ctx_none, e_fe, None).expect("strad"),
+        &old_straddler_set(&ctx_none, &st_out_r, e_fe, None),
+    );
 }
 
 /// Rule 2: No float type token anywhere in rust/c600-jumble or rust/c600-kernel, tests and examples included
@@ -780,6 +1259,141 @@ fn rule3_no_silent_integer_overflow_in_release() {
     for &(e, row) in extreme_rows {
         assert_eq!(ev_s.sign_row(e, &row), old_s.sign_row(e, &row), "small-y extreme row e={e}");
     }
+
+    // ---- Limits of SmallMat::from_mat4 (SMALL_MAT_LIMIT = 2^45) from both sides ----
+    const SM_LIM: i64 = 1i64 << 45;
+    let mut mat_d_ok = identity4();
+    mat_d_ok[0][0] = Q5::of(1, 0, SM_LIM - 1);
+    let sm_d_ok = SmallMat::from_mat4(&mat_d_ok).expect("d = 2^45 - 1 fits SmallMat");
+    assert_eq!(sm_d_ok.d, SM_LIM - 1);
+    let mut mat_d_over = identity4();
+    mat_d_over[0][0] = Q5::of(1, 0, SM_LIM);
+    assert!(SmallMat::from_mat4(&mat_d_over).is_none(), "d = 2^45 exceeds SmallMat");
+
+    for (tag, a, b, d, want) in [
+        ("a = +lim-1", SM_LIM - 1, 0, 1, true),
+        ("a = +lim", SM_LIM, 0, 1, false),
+        ("a = -lim+1", -(SM_LIM - 1), 0, 1, true),
+        ("a = -lim", -SM_LIM, 0, 1, false),
+        ("b = +lim-1", 0, SM_LIM - 1, 1, true),
+        ("b = +lim", 0, SM_LIM, 1, false),
+        ("b = -lim+1", 0, -(SM_LIM - 1), 1, true),
+        ("b = -lim", 0, -SM_LIM, 1, false),
+    ] {
+        let mut m = identity4();
+        m[0][1] = Q5::of(a, b, d);
+        assert_eq!(SmallMat::from_mat4(&m).is_some(), want, "SmallMat {tag}");
+    }
+    // LCM scaling across two entries pushing scaled numerator to 2^45 - 1 (Some) vs 2^45 (None).
+    let mut m_lcm_ok = identity4();
+    m_lcm_ok[0][0] = Q5::of(1, 0, 1i64 << 22);
+    m_lcm_ok[0][1] = Q5::of((1i64 << 23) - 1, 0, 1);
+    assert!(SmallMat::from_mat4(&m_lcm_ok).is_some(), "LCM-scaled a < 2^45");
+    let mut m_lcm_over = m_lcm_ok.clone();
+    m_lcm_over[0][1] = Q5::of(1i64 << 23, 0, 1);
+    assert!(SmallMat::from_mat4(&m_lcm_over).is_none(), "LCM-scaled a == 2^45");
+
+    // ---- Limits of int_q5_iv and q5_iv from both sides (d <= 0, +/-IV_BOUND, i64 extreme, fast/slow) ----
+    let assert_encloses = |tag: &str, a: i64, b: i64, d: i64, iv: (i64, i64)| {
+        assert!(iv.0 >= -IV_BOUND && iv.1 <= IV_BOUND && iv.0 <= iv.1, "{tag}: bounds");
+        let a_sh = BigInt::from(a) << (IV_SHIFT as usize);
+        let b_sh = BigInt::from(b) << (IV_SHIFT as usize);
+        let lo_d = BigInt::from(iv.0) * BigInt::from(d);
+        let hi_d = BigInt::from(iv.1) * BigInt::from(d);
+        assert!(old_sign5(&(&a_sh - &lo_d), &b_sh) >= 0, "{tag}: lo <= exact");
+        assert!(old_sign5(&(&hi_d - &a_sh), &-&b_sh) >= 0, "{tag}: exact <= hi");
+    };
+    assert!(int_q5_iv(0, 0, 0).is_none(), "d == 0");
+    assert!(int_q5_iv(0, 0, -1).is_none(), "d == -1");
+    assert!(int_q5_iv(0, 0, i64::MIN).is_none(), "d == i64::MIN");
+    let iv_pos = int_q5_iv(16, 0, 1).expect("+IV_BOUND exact");
+    assert_eq!(iv_pos, (IV_BOUND, IV_BOUND));
+    assert!(int_q5_iv(16_001, 0, 1_000).is_none(), "just above +IV_BOUND");
+    let iv_neg = int_q5_iv(-16, 0, 1).expect("-IV_BOUND exact");
+    assert_eq!(iv_neg, (-IV_BOUND, -IV_BOUND));
+    assert!(int_q5_iv(-16_001, 0, 1_000).is_none(), "just below -IV_BOUND");
+    for (tag, a, b, d, want) in [
+        ("+7*sqrt5 inside", 0, 7, 1, true),
+        ("+8*sqrt5 outside", 0, 8, 1, false),
+        ("-7*sqrt5 inside", 0, -7, 1, true),
+        ("-8*sqrt5 outside", 0, -8, 1, false),
+        ("i64::MAX ratio inside", i64::MAX, i64::MAX, i64::MAX, true),
+        ("i64::MIN ratio inside", i64::MIN, i64::MIN, i64::MAX, true),
+        ("i64::MAX d=1 outside", i64::MAX, 0, 1, false),
+        ("i64::MIN d=1 outside", i64::MIN, 0, 1, false),
+        ("q5_iv fast |a|=2^48-1", (1i64 << 48) - 1, 1i64 << 45, 1i64 << 45, true),
+        ("q5_iv slow |a|=2^48", 1i64 << 48, 1i64 << 45, 1i64 << 45, true),
+        ("q5_iv |b|=d+1 slow", 0, (1i64 << 44) + 1, 1i64 << 44, true),
+    ] {
+        let r_int = int_q5_iv(a, b, d);
+        let r_q5 = q5_iv(&Q5::of(a, b, d));
+        assert_eq!(r_int.is_some(), want, "int_q5_iv {tag}");
+        assert_eq!(r_q5.is_some(), want, "q5_iv {tag}");
+        if let Some(iv) = r_int {
+            assert_encloses(tag, a, b, d, iv);
+        }
+        if let Some(iv) = r_q5 {
+            assert_encloses(tag, a, b, d, iv);
+        }
+    }
+
+    // ---- Limits of small_mv_pole_i128, small_pullback (2^62), and Q5::of_i128_fast from both sides ----
+    let s = setup();
+    let g_in = twist::cayley_matrix(&s.ctx.model.poles[0], &[Q5::int((1 << 20) + 3), Q5::int(1), Q5::int(0)], &s.ctx.model.nn);
+    let g_over = twist::cayley_matrix(&s.ctx.model.poles[0], &[Q5::int(1 << 23), Q5::int(1), Q5::int(0)], &s.ctx.model.nn);
+    let sm_in = SmallMat::from_mat4(&g_in).expect("g_in fits SmallMat");
+    assert!(sm_in.d > (1i64 << 40), "g_in sits near SmallMat limit: d={}", sm_in.d);
+    assert!(SmallMat::from_mat4(&g_over).is_none(), "g_over exceeds SmallMat limit");
+
+    // Apply g_in (exercises small_mv_pole_i128 + Q5::of_i128_fast via repair_list/cap_cells_direct_until and
+    // small_pullback via classify) and g_over (exercises the BigInt/matvec fallback beyond SmallMat).
+    for (tag, g) in [("near_small_mat_in", &g_in), ("over_small_mat_fallback", &g_over)] {
+        let mut st = State::new(Some(s.menu_ia.clone()));
+        let tw = Twist::new(&s.ctx, 0, g.clone()).expect("cayley twist");
+        let inside0 = old_classify(&s.ctx, &st, 0, true, true, None).inside.unwrap();
+        let mut st_applied = old_apply_with_inside(&s.ctx, &st, &tw, &inside0);
+        // Check classify against old_classify on cap 0 (open) and a meeting cap (blocked).
+        for cap in [0usize, 1, 7] {
+            let got = st_applied.classify(&s.ctx, cap, true, true, None).expect("classify");
+            let want = old_classify(&s.ctx, &st_applied, cap, true, true, None);
+            assert_classification_eq(&format!("{tag} cap {cap}"), &got, &want);
+        }
+        // Check repair_list (max_pairs = 2) on cap 0: reaches cap_cells_direct_until -> small_matvec_pole ->
+        // small_mv_pole_i128 -> Q5::of_i128_fast for g_in, and matvec fallback for g_over.
+        let rep = cuts::repair_list(&s.ctx, &st_applied, 0, Some(2), None, None).expect("repair_list");
+        assert!(
+            matches!(rep.get("status").and_then(Value::as_str), Some("completed" | "cut_off")),
+            "{tag}: repair status {:?}",
+            rep.get("status")
+        );
+        let _ = &mut st;
+    }
+
+    // Scale pole n1/n2/poles consistently in a local Context to cross small_pullback's SMALL_INPUT (2^62)
+    // and push small_mv_pole_i128 past 64-bit i64 products (into >2^95 i128 intermediates) from both sides.
+    let mut ctx_lim = Context::load(&repository().join("assets")).expect("local ctx");
+    let test_cap = 1usize;
+    let base_n1 = ctx_lim.model.n1[test_cap];
+    let base_n2 = ctx_lim.model.n2[test_cap];
+    let base_pole = ctx_lim.model.poles[test_cap].clone();
+    let mut poses = vec![Pose::K(0); NP];
+    poses[0] = Pose::M(Arc::new(g_in.clone()));
+    let base_st = levels::state_of(&s.ctx, None, &poses).expect("state_of");
+    // Scale = 1: |y1 * 125| ~ 2^52 < 2^62 (inside small_pullback);
+    // Scale = 1 << 14: |y1 * 125| ~ 2^66 >= 2^62 (above SMALL_INPUT, falls back to Evaluator);
+    // Scale = 1 << 54: |g1 * n1| ~ 2^100 > 2^63 (high i128 intermediate in small_mv_pole_i128, falls back).
+    for (tag, scale) in [("small_pullback_below_2_62", 1i64), ("small_pullback_above_2_62", 1i64 << 14), ("small_mv_i128_wide", 1i64 << 54)] {
+        ctx_lim.model.n1[test_cap] = base_n1.map(|v| v * scale);
+        ctx_lim.model.n2[test_cap] = base_n2.map(|v| v * scale);
+        ctx_lim.model.poles[test_cap] =
+            std::array::from_fn(|j| base_pole[j].mul(&Q5::int(scale)));
+        // Force FastEval's exact path (bypassing interval) so small_pullback / small_mv_pole_i128 always runs.
+        ctx_lim.model.pole_iv[test_cap] = [(i64::MIN, i64::MAX); 4];
+        let mut st_c = base_st.clone();
+        let got = st_c.classify(&ctx_lim, test_cap, true, true, None).expect("classify");
+        let want = old_classify(&ctx_lim, &st_c, test_cap, true, true, None);
+        assert_classification_eq(tag, &got, &want);
+    }
 }
 
 /// Rule 4: Caches never belong to another state, cap, or model, and remain bounded.
@@ -832,50 +1446,70 @@ fn rule4_caches_scoped_and_bounded() {
 
 /// Rule 5: Repair search ranks, chooses, and answers in the exact same order as the brute-force oracle,
 /// and stops no later than today when told to stop (via Cancel, cancel_after, or max_pairs).
+/// Compares the WHOLE repair list and straddler sets against the old BigInt path (with `old_apply`
+/// independent of `FastEval`) on states with many domains (>= 200 letters, two menus: I_a and I_b).
 #[test]
 fn rule5_repair_search_order_and_stop_timing() {
     let s = setup();
-    let state = apply_records(&s.ctx, &s.menu_ia, &s.records_ia, 3);
-    let cap = find_misaligned_with_meeting(&s.ctx, &state);
 
-    // Exact comparison of meeting_caps, rows, outcomes, and tie-breaking order against brute-force oracle
-    // on the first 3 non-identity items x all meeting caps, plus full-list pinned-order verification.
-    let (want_meeting, want_rows_prefix, want_outcomes_prefix) = old_repair_oracle(&s.ctx, &state, cap, 3);
-    let got = cuts::repair_list(&s.ctx, &state, cap as i64, None, None, None).expect("repair_list");
-    assert_eq!(got.get("status").and_then(Value::as_str), Some("completed"));
-    let got_meeting: Vec<usize> = got
-        .get("coverage")
-        .and_then(|c| c.get("meeting_caps"))
-        .and_then(Value::as_array)
-        .expect("meeting_caps")
-        .iter()
-        .map(|v| v.as_i64().unwrap() as usize)
-        .collect();
-    assert_eq!(got_meeting, want_meeting, "meeting_caps order");
-    let got_outcomes = got.get("outcomes").and_then(Value::as_array).expect("outcomes");
-    let got_rows = got.get("rows").and_then(Value::as_array).expect("rows");
-    assert_eq!(
-        &got_outcomes[..want_outcomes_prefix.len()],
-        want_outcomes_prefix.as_slice(),
-        "outcomes prefix order and values"
-    );
-    let prefix_items: Vec<i64> =
-        want_outcomes_prefix.iter().map(|v| v.as_array().unwrap()[0].as_i64().unwrap()).collect();
-    let got_rows_prefix: Vec<Value> = got_rows
-        .iter()
-        .filter(|r| prefix_items.contains(&r.as_array().unwrap()[0].as_i64().unwrap()))
-        .cloned()
-        .collect();
-    assert_eq!(got_rows_prefix, want_rows_prefix, "rows prefix order and values");
-    assert_eq!(got_outcomes.len(), 59 * want_meeting.len(), "full pinned outcome count");
-    // Every outcome follows pinned (x ascending non-identity, d in meeting_caps order).
-    for (idx, o) in got_outcomes.iter().enumerate() {
-        let arr = o.as_array().expect("outcome");
-        let expected_d = want_meeting[idx % want_meeting.len()] as i64;
-        assert_eq!(arr[1].as_i64(), Some(expected_d), "outcome {idx} meeting cap order");
+    // Compare the WHOLE repair list (all non-identity items x all meeting caps) and blocked-cap straddler
+    // sets against the old-way oracle on >= 200-letter states from two distinct menus (I_a and I_b).
+    for (name, menu, records, n_letters) in [
+        ("wj-I_a[200]", &s.menu_ia, &s.records_ia, 200usize),
+        ("wj-I_b[200]", &s.menu_ib, &s.records_ib, 200usize),
+    ] {
+        assert!(records.len() >= n_letters && n_letters >= 200, "{name}: fixture has >= 200 records");
+        let state = apply_records(&s.ctx, menu, records, n_letters);
+        let domains = observe::seam_cells(&s.ctx, &state).expect("seam_cells").keys.len();
+        assert!(domains >= 15, "{name}: expected many domains, got {domains}");
+
+        let cap = find_misaligned_with_meeting(&s.ctx, &state);
+        let (want_meeting, want_rows, want_outcomes) = old_repair_oracle(&s.ctx, &s.cuts, &state, cap, usize::MAX);
+        assert!(!want_meeting.is_empty(), "{name}: cap {cap} has meeting caps");
+        let got = cuts::repair_list(&s.ctx, &state, cap as i64, None, None, None).expect("repair_list");
+        assert_eq!(got.get("status").and_then(Value::as_str), Some("completed"), "{name}");
+        let got_meeting: Vec<usize> = got
+            .get("coverage")
+            .and_then(|c| c.get("meeting_caps"))
+            .and_then(Value::as_array)
+            .expect("meeting_caps")
+            .iter()
+            .map(|v| v.as_i64().unwrap() as usize)
+            .collect();
+        assert_eq!(got_meeting, want_meeting, "{name}: meeting_caps order");
+        let got_outcomes = got.get("outcomes").and_then(Value::as_array).expect("outcomes");
+        let got_rows = got.get("rows").and_then(Value::as_array).expect("rows");
+        assert_eq!(got_outcomes, &want_outcomes, "{name}: full outcomes order and values");
+        assert_eq!(got_rows, &want_rows, "{name}: full repair rows order and values");
+        assert_eq!(got_outcomes.len(), (menu.items.len() - 1) * want_meeting.len(), "{name}: full outcome count");
+
+        // Compare full and budgeted straddler sets against old_straddler_set on blocked caps of this deep state.
+        let mut probe = state.clone();
+        let mut checked_strad = 0usize;
+        for c in (0..POLES).step_by(37) {
+            if checked_strad >= 3 {
+                break;
+            }
+            let cl = probe.classify(&s.ctx, c, false, true, None).expect("classify");
+            if cl.status() == Status::Blocked {
+                let want_s = old_straddler_set(&s.ctx, &probe, c, None);
+                let got_s = probe.straddler_set(&s.ctx, c, None).expect("straddler_set");
+                assert_straddlers_eq(&format!("{name} strad cap {c}"), &got_s, &want_s);
+                if want_s.exact_evaluations > 20 {
+                    let b = want_s.exact_evaluations / 2;
+                    let want_b = old_straddler_set(&s.ctx, &probe, c, Some(b));
+                    let got_b = probe.straddler_set(&s.ctx, c, Some(b)).expect("straddler_set budget");
+                    assert_straddlers_eq(&format!("{name} strad budget cap {c}"), &got_b, &want_b);
+                }
+                checked_strad += 1;
+            }
+        }
+        assert!(checked_strad >= 2, "{name}: verified multiple blocked-cap straddler sets");
     }
 
-    // Stop timing: cancel_after and max_pairs stop at the exact declared boundary with rows = null.
+    // Stop timing on a small state: cancel_after, max_pairs, and live Cancel.
+    let state = apply_records(&s.ctx, &s.menu_ia, &s.records_ia, 3);
+    let cap = find_misaligned_with_meeting(&s.ctx, &state);
     for n in [0u64, 1, 2, 5] {
         let cut = cuts::repair_list(&s.ctx, &state, cap as i64, Some(n), None, None).expect("max_pairs");
         assert_eq!(cut.get("status").and_then(Value::as_str), Some("cut_off"));

@@ -756,6 +756,7 @@ impl ShellHost {
         // K2 P7-03: the observation is of the head after the newest step. An ending session has given up `turns`.
         if let Some(turns) = &self.turns {
             self.observation.stands(&self.opening, turns.menu_set(), &step.after.revision, engine_revision);
+            self.jumble.stands(&self.opening, turns.menu_set(), &step.after.revision, engine_revision);
         }
         if let (Some(typed), Some(job)) = (&step.result, step.job) {
             self.results.keep(ResultRow {
