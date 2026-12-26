@@ -1,0 +1,256 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+// K2 gap package 14: the practice copy's window beside the solve's. It is a second process of this program on the copy's folder,
+// which the host made and leaves closed (session.practice with "open": false, renderer/bridge/host/src/lifecycle.rs). The solve's
+// window starts it, sees whether it runs, and may bring it forward or ask it to close; nothing else goes between the two. This file
+// knows no Godot: ShellAdapters.Practice.cs gives it the window, and tools/looklab/tests/K2PracticeTests.cs a process of its own.
+
+/// <summary>Where the copy stands: the host makes it, its process runs, its window was closed, it ended by itself, or none started.
+/// </summary>
+internal enum CopyAt { None, Making, Open, Closed, Lost, Refused }
+
+/// <summary>The host's worker, which makes the copy while the solve goes on.</summary>
+internal interface ICopyHost
+{
+    /// <summary>Begins a copy by a request of session.practice: its job, or why none began.</summary>
+    (ulong Job, string? Why) Begin(string request);
+    /// <summary>The folder that the job made, or why it made none. Both null while it is at work.</summary>
+    (string? Folder, string? Why) Take(ulong job);
+}
+
+/// <summary>The copy's process. No member waits for it, whatever it does.</summary>
+internal interface ICopyProcess
+{
+    /// <summary>Why the system started none, or null.</summary>
+    string? Refused { get; }
+    /// <summary>What it exited with, or null while it runs or starts.</summary>
+    int? Ended { get; }
+    /// <summary>Brings its window to the front. False where it shows none now.</summary>
+    bool Forward();
+    /// <summary>Asks its window to close as its own close button does: it asks about its unsaved texts first.</summary>
+    void AskToClose();
+}
+
+/// <summary>What the copy's process is started with. A variable without a value is taken out.</summary>
+internal sealed record CopyStart(string Program, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string?> Variables);
+
+/// <summary>A rectangle of the screen in pixels.</summary>
+internal readonly record struct CopyPlace(int X, int Y, int Width, int Height);
+
+internal sealed class PracticeWindow
+{
+    /// <summary>The variable that says to a window that it is a practice copy's.</summary>
+    public const string Variable = "M600_PRACTICE";
+    public const string TryWords = "Try it on a practice copy", LeaveWords = "Leave the practice copy", MakingWords = "The practice copy is being made",
+        OpenWords = "The practice copy is open: show its window", CopyWords = "This is a practice copy.", OwnWords = CopyWords + " Close this window to return to your solve.",
+        NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
+        LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ";
+    private const string TitleHead = "Practice copy - ", FolderTail = "-practice-", Journal = "journal";
+    private const int Width = 1000, Height = 700, Every = 10;
+
+    // What makes the copy's window the same program with the same settings (launch.py). Every other M600_ variable is this window's own.
+    private static readonly HashSet<string> Shared = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "M600_CORE_DLL", "M600_HOST_DLL", "M600_EDITOR_DLL", "M600_RUNTIME", "M600_ASSETS", "M600_TWIST_MENU", "M600_BUILD_IDENTITY", "M600_RUN_ID", "M600_CHROME", OverlaySession.FolderVariable,
+    };
+
+    private readonly Func<string, CopyStart> prepares;
+    private readonly Func<CopyStart, ICopyProcess> starts;
+    private ICopyProcess? process;
+    private (ulong Job, string Folder) making;
+    private int steps;
+    private bool asked;
+
+    /// <param name="prepares">What a copy in this folder is started with.</param>
+    /// <param name="starts">Starts it.</param>
+    public PracticeWindow(Func<string, CopyStart> prepares, Func<CopyStart, ICopyProcess> starts) => (this.prepares, this.starts) = (prepares, starts);
+
+    /// <summary>Whether this process is a practice copy's window.</summary>
+    public static bool Own { get; } = System.Environment.GetEnvironmentVariable(Variable) == "1";
+    /// <summary>The host that this window holds, or null.</summary>
+    public ICopyHost? Host { get; set; }
+    public CopyAt At { get; private set; }
+    /// <summary>Whether a copy is being made or its process runs: no second one starts beside it.</summary>
+    public bool Stands => At is CopyAt.Making or CopyAt.Open;
+    /// <summary>What the solver must be told of the copy.</summary>
+    public Action<string> Says { get; set; } = _ => { };
+
+    /// <summary>Opens the copy in <paramref name="folder"/> in a window of its own. With <paramref name="request"/> the host makes it
+    /// first. Why not, or null.</summary>
+    public string? Begin(string folder, string? request)
+    {
+        if (Stands) return At == CopyAt.Making ? MakingWords : OpenWords;
+        if (request == null) return File.Exists(Path.Combine(folder, Journal)) ? Starts(folder) : Gone;
+        if (Host is not { } host) return SessionRows.NoSession;
+        var (job, why) = host.Begin(request);
+        if (why == null) (making, steps, At) = ((job, folder), 0, CopyAt.Making);
+        return why;
+    }
+
+    /// <summary>One step of the window: whether the copy is made, and whether its process runs. It looks and never waits.</summary>
+    public void Step()
+    {
+        asked = false;
+        if (!Stands || ++steps % Every != 0) return;
+        if (At == CopyAt.Making)
+        {
+            var (folder, why) = Host?.Take(making.Job) ?? (null, SessionRows.NoSession);
+            // Only the folder that was asked for is opened, which is never the solve's.
+            if (folder != null) why = Path.GetFullPath(folder) == Path.GetFullPath(making.Folder) ? Starts(making.Folder) : Unlike;
+            if (why != null) Ends(CopyAt.Refused, NotOpened + SessionLifecycle.Plain(why));
+        }
+        else if (process?.Refused is { } refused) Ends(CopyAt.Refused, NotOpened + refused);
+        else if (process?.Ended is { } code) Ends(code == 0 ? CopyAt.Closed : CopyAt.Lost, code == 0 ? null : LostWords);
+    }
+
+    /// <summary>Brings the copy's window to the front. Why not, or null.</summary>
+    public string? Forward() => At == CopyAt.Making ? MakingWords : process?.Forward() == true ? null : NoWindowYet;
+
+    /// <summary>The solve's window goes and asks the copy's to close too. Nobody waits: it stays until its own question is answered.</summary>
+    public void Leaves()
+    {
+        if (!asked) process?.AskToClose();
+        asked = true;
+    }
+
+    private string? Starts(string folder)
+    {
+        try { process = starts(prepares(folder)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
+        At = CopyAt.Open;
+        return null;
+    }
+
+    private void Ends(CopyAt at, string? words)
+    {
+        (process, At) = (null, at);
+        if (words != null) Says(words);
+    }
+
+    /// <summary>What stands under Local, and whether a press of it runs the row, or null for no line. <paramref name="own"/>: this
+    /// is the copy's window.</summary>
+    public (string Words, bool Runs)? Line(OpenSolve open, bool own) =>
+        own ? (OwnWords, false) : open.Practice ? (LeaveWords, true) : At == CopyAt.Making ? (MakingWords, true) : At == CopyAt.Open ? (OpenWords, true)
+        : open.Copy ? (CopyWords, false) : open.IsOpen ? (TryWords, true) : null;
+
+    /// <summary>The newest copy of the solve in <paramref name="solve"/>, or null: NAME-practice-N beside its folder NAME.</summary>
+    public static string? Last(string solve) => Copies(solve).Where(copy => File.Exists(Path.Combine(copy.Folder, Journal))).OrderBy(copy => copy.Number).LastOrDefault().Folder;
+
+    /// <summary>The folder of its next copy.</summary>
+    public static string Next(string solve) =>
+        Path.TrimEndingDirectorySeparator(solve) + FolderTail + (Copies(solve).Select(copy => copy.Number).DefaultIfEmpty().Max() + 1).ToString(CultureInfo.InvariantCulture);
+
+    private static IEnumerable<(int Number, string Folder)> Copies(string solve)
+    {
+        string named = Path.TrimEndingDirectorySeparator(solve), head = Path.GetFileName(named) + FolderTail;
+        if (Path.GetDirectoryName(named) is not { } beside || !Directory.Exists(beside)) yield break;
+        foreach (string found in Directory.EnumerateFileSystemEntries(beside, head + "*"))
+            if (int.TryParse(Path.GetFileName(found).AsSpan(head.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number > 0) yield return (number, found);
+    }
+
+    /// <summary>The folder of the copy that the host's answer names, or null.</summary>
+    public static string? Made(string answer)
+    {
+        using JsonDocument document = JsonDocument.Parse(answer);
+        return document.RootElement.TryGetProperty("made", out JsonElement made) ? OpenSolve.Text(made, "folder") : null;
+    }
+
+    /// <summary>A window's title: a copy's begins with the words, so that they stand where it is cut too.</summary>
+    public static string Titled(string title, bool copy)
+    {
+        string own = title.StartsWith(TitleHead, StringComparison.Ordinal) ? title.Substring(TitleHead.Length) : title;
+        return copy ? TitleHead + own : own;
+    }
+
+    /// <summary>A new folder for the copy's log in this run's own, or null where this run has none.</summary>
+    public static string? Events(string? run)
+    {
+        int n = 1;
+        while (run != null && Directory.Exists(Path.Combine(run, FormattableString.Invariant($"practice-{n}")))) n++;
+        return run == null ? null : Directory.CreateDirectory(Path.Combine(run, FormattableString.Invariant($"practice-{n}"))).FullName;
+    }
+
+    /// <summary>What the variables of this process, <paramref name="here"/>, are in the copy's.</summary>
+    public static IReadOnlyDictionary<string, string?> Variables(IEnumerable<string> here, string folder, string? events, bool safeMode)
+    {
+        var there = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in here.Where(name => name.StartsWith("M600_", StringComparison.OrdinalIgnoreCase) && !Shared.Contains(name))) there[name] = null;
+        (there["M600_SESSION_DIR"], there["M600_EVENTS_DIR"], there[OverlaySession.SafeModeVariable], there[Variable]) = (folder, events, safeMode ? "1" : null, "1");
+        return there;
+    }
+
+    /// <summary>The arguments that launch.py starts the program with. <paramref name="project"/> is null in a program that holds its
+    /// project.</summary>
+    public static IReadOnlyList<string> Arguments(string? project, string? events, CopyPlace at) =>
+        (project == null ? Array.Empty<string>() : new[] { "--path", project }).Concat(new[] { "--rendering-driver", "d3d12", "--render-thread", "safe", "--windowed" })
+        .Concat(events == null ? Array.Empty<string>() : new[] { "--log-file", Path.Combine(events, "godot.log") })
+        .Concat(new[] { "--resolution", FormattableString.Invariant($"{at.Width}x{at.Height}"), "--position", FormattableString.Invariant($"{at.X},{at.Y}") }).ToArray();
+
+    /// <summary>Where the copy's window stands on <paramref name="screen"/>: right of <paramref name="window"/>, else left of it, else in
+    /// the lower right corner, where the solve's title stays free. A title bar of height <paramref name="title"/> stands over it.</summary>
+    public static CopyPlace Beside(CopyPlace window, CopyPlace screen, int title)
+    {
+        int width = Math.Min(Width, screen.Width), height = Math.Min(Height, screen.Height - title), end = screen.X + screen.Width, foot = screen.Y + screen.Height - height;
+        int right = window.X + window.Width, left = window.X - width, level = Math.Clamp(window.Y, screen.Y + title, foot);
+        return right + width <= end ? new(right, level, width, height) : left >= screen.X ? new(left, level, width, height) : new(end - width, foot, width, height);
+    }
+}
+
+/// <summary>The copy's process as the system runs it. It is started on a worker, and no call waits for it or for its window.</summary>
+internal sealed class CopyProcess : ICopyProcess
+{
+    private const int SwRestore = 9;
+    private readonly Task<Process> made;
+
+    public CopyProcess(CopyStart start) => made = Task.Run(() =>
+    {
+        var info = new ProcessStartInfo(start.Program) { UseShellExecute = false };
+        foreach (string argument in start.Arguments) info.ArgumentList.Add(argument);
+        foreach (var (name, value) in start.Variables)
+        {
+            if (value == null) info.Environment.Remove(name);
+            else info.Environment[name] = value;
+        }
+        return Process.Start(info) ?? throw new InvalidOperationException("the system started no process");
+    });
+
+    private Process? Now => made.IsCompletedSuccessfully ? made.Result : null;
+    public string? Refused => made.IsFaulted ? made.Exception!.GetBaseException().Message : null;
+    public int? Ended => Now is { HasExited: true } ended ? ended.ExitCode : null;
+
+    public bool Forward()
+    {
+        IntPtr window = Window();
+        if (window == IntPtr.Zero) return false;
+        // Not on this thread: the other window may not answer.
+        Task.Run(() => { if (IsIconic(window)) ShowWindowAsync(window, SwRestore); SetForegroundWindow(window); });
+        return true;
+    }
+
+    // The system puts the request into the window's queue and returns.
+    public void AskToClose() { if (Window() != IntPtr.Zero) Now!.CloseMainWindow(); }
+
+    private IntPtr Window()
+    {
+        if (!OperatingSystem.IsWindows() || Now is not { HasExited: false } runs) return IntPtr.Zero;
+        runs.Refresh();
+        try { return runs.MainWindowHandle; }
+        // It ended just now.
+        catch (InvalidOperationException) { return IntPtr.Zero; }
+    }
+
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int show);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+}

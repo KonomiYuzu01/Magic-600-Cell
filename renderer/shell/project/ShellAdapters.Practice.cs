@@ -1,0 +1,115 @@
+using System;
+using System.Linq;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>K2 gap package 14: the practice copy's window beside this one (<see cref="PracticeWindow"/>). The row that opens it is
+/// the lifecycle's (<see cref="SessionLifecycle"/>).</summary>
+internal interface IPracticeAdapter : IShellAdapter
+{
+    /// <summary>The window for copies, or null where none starts: a measured run, sample data, a watched window and a copy.</summary>
+    PracticeWindow? For(bool measured);
+
+    /// <summary>This window closes, and asks the copy's to close too.</summary>
+    void Leaves();
+}
+
+internal static partial class ShellAdapters
+{
+    public static IPracticeAdapter Practice { get; } = new PracticeAdapter();
+}
+
+/// <summary>Gives <see cref="PracticeWindow"/> the host's worker and this window's place on the screen, and keeps the one line under
+/// Local: a button that runs session.practice, or, in a copy, the words that say what it is.</summary>
+internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
+{
+    private const string LineName = "PracticeCopyLine", ButtonName = "PracticeCopy", CopyTip = "Macros, roles, filters and scripts stay with the solve.";
+    // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
+    private readonly PracticeWindow _window = new(Prepared, start => new CopyProcess(start));
+    private AdapterSeat? _seat;
+    private ((string Words, bool Runs)? Line, string? Why)? _shown;
+
+    public string? Missing => null;
+    public PracticeWindow? For(bool measured) => measured || D02.ShellJumble.Watched || PracticeWindow.Own ? null : _window;
+    public void Leaves() => _window.Leaves();
+
+    public void Attach(AdapterSeat seat)
+    {
+        if (ShellChrome.SampleOn) return;
+        _seat = seat;
+        _window.Host = this;
+        _window.Says = words => seat.Frame.Say(words, true);
+        seat.Frame.Rebuilt += Redress;
+        seat.Frame.Recoloured += Redress;
+        Redress();
+    }
+
+    public void Detach()
+    {
+        Leaves();
+        if (_seat is { } seat)
+        {
+            seat.Frame.Rebuilt -= Redress;
+            seat.Frame.Recoloured -= Redress;
+        }
+        (_window.Host, _window.Says, _seat) = (null, _ => { }, null);
+    }
+
+    public void Step(ulong adopted)
+    {
+        // The host's answer would wait for a key that is on its way.
+        if (_seat?.Waits() == false) _window.Step();
+        Dress();
+    }
+
+    private void Redress()
+    {
+        _shown = null;
+        Dress();
+    }
+
+    private void Dress()
+    {
+        if (_seat is not { } seat) return;
+        var line = PracticeWindow.Own || For(false) is not null ? _window.Line(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) : null;
+        var why = line is { Runs: true } ? seat.Why(SessionLifecycle.Practice, null) : null;
+        if (_shown == (line, why)) return;
+        _shown = (line, why);
+        var local = seat.Frame.Local;
+        ViewLine.Set(local, LineName, line is { Runs: false } says ? says.Words : null, CopyTip, seat.Frame.Tokens.C("text.dim"));
+        var button = local.Readouts.GetNodeOrNull<Button>(ButtonName);
+        if (button is null && line is { Runs: true })
+        {
+            button = ChromeWidgets.Tool("", "");
+            (button.Name, button.AutowrapMode, button.Alignment) = (ButtonName, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
+            button.Pressed += () => _seat?.Run(SessionLifecycle.Practice, null, UserEvent.Click("practice line"));
+            local.Readouts.AddChild(button);
+        }
+        if (button is not null) (button.Visible, button.Text, button.Disabled, button.TooltipText) = (line is { Runs: true }, line?.Words ?? "", why is not null, why ?? "");
+    }
+
+    (ulong Job, string? Why) ICopyHost.Begin(string request) =>
+        _seat is not { Library: { } library } seat ? (0, SessionRows.NoSession)
+        : library.LifecycleStart(seat.Host, request, out var job) == HostLibrary.Ok ? (job, job == 0 ? PracticeWindow.Unlike : null) : (0, library.LastError(seat.Host));
+
+    (string? Folder, string? Why) ICopyHost.Take(ulong job)
+    {
+        if (_seat is not { Library: { } library } seat) return (null, SessionRows.NoSession);
+        if (library.LifecycleTake(seat.Host, job) == HostLibrary.Ok) return PracticeWindow.Made(library.Answer(seat.Host)) is { } folder ? (folder, null) : (null, PracticeWindow.Unlike);
+        var why = library.LastError(seat.Host);
+        return (null, why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? null : why);
+    }
+
+    private static CopyStart Prepared(string folder)
+    {
+        var window = ((SceneTree)Engine.GetMainLoop()).Root;
+        var events = PracticeWindow.Events(System.Environment.GetEnvironmentVariable("M600_EVENTS_DIR") is { Length: > 0 } run ? run : null);
+        var at = PracticeWindow.Beside(Place(new(window.Position, window.Size)), Place(DisplayServer.ScreenGetUsableRect(window.CurrentScreen)), window.Position.Y - window.GetPositionWithDecorations().Y);
+        return new(OS.GetExecutablePath(), PracticeWindow.Arguments(OS.HasFeature("template") ? null : ProjectSettings.GlobalizePath("res://"), events, at),
+            PracticeWindow.Variables(System.Environment.GetEnvironmentVariables().Keys.Cast<string>(), folder, events, ShellAdapters.Overlay.Session.SafeMode));
+    }
+
+    private static CopyPlace Place(Rect2I of) => new(of.Position.X, of.Position.Y, of.Size.X, of.Size.Y);
+}
