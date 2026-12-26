@@ -896,9 +896,7 @@ pub(super) unsafe fn invoke(
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
             let receipt = match asking {
                 Some(docs) => docs.asking(|| turns.invoke(row, args)),
-                None => crate::setups::invoke(turns, row, &args)
-                    .or_else(|| crate::route::invoke(turns, row, &args))
-                    .unwrap_or_else(|| turns.invoke(row, args)),
+                None => crate::setups::invoke(turns, row, &args).unwrap_or_else(|| turns.invoke(row, args)),
             };
             shell.reconcile();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;

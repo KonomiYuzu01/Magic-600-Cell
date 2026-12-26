@@ -6,10 +6,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use c600_command::keys::Route;
 use c600_command::{CommandLayer, HeadlessFrames, Kind, MemoryStore, Overlay, Receipt, Secret, Shell, Status, Table};
 use c600_input::{
-    default_specs, Arg, BindingSpec, Context, Entry, KeyEvent, KeyMap, Layout, ListFocus, Routed, Router, RoutingClass,
-    Slot,
+    default_specs, Arg, BindingSpec, Context, Destination, Entry, KeyEvent, KeyMap, Layout, ListFocus, Routed, Router,
+    RoutingClass, Slot,
 };
 use c600_jumble::rotation;
 use c600_jumble::twist::Menu;
@@ -180,10 +181,14 @@ impl Fixture {
         self.layer.pin_menu(exact(), menu).expect("the menu's model is the session's model");
         let before = std::mem::replace(&mut self.router.context, Context::new(cap_slots()));
         let context = &mut self.router.context;
-        (context.destination, context.grip, context.phase, context.scrub) =
-            (before.destination, before.grip, before.phase, before.scrub);
+        (context.grip, context.scrub) = (before.grip, before.scrub);
         (context.camera, context.hover, context.filter) = (before.camera, before.hover, before.filter);
         context.menu = Some(pin());
+    }
+
+    /// Sends the turning keys to `destination`, with Core as the active phase, as the solver's switch does.
+    pub fn route(&mut self, destination: Destination) {
+        self.shell.set_route(&self.layer, Route { destination, phase: "Core" }).expect("the route");
     }
 
     pub fn key(&mut self, event: KeyEvent) -> Routed {

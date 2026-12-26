@@ -918,7 +918,7 @@ fn a_new_session_keeps_the_place_of_the_focus() {
         run.ok(unsafe { m6h_press_facts(run.0, &mut facts) });
         facts
     };
-    let editor = M6hPressFacts { place: M6H_FOCUS_EDITOR, ..Default::default() };
+    let editor = M6hPressFacts { place: M6H_FOCUS_EDITOR, route: M6H_ROUTE_PREPARE, ..Default::default() };
     run.create(&tmp.0.join("a"));
     run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
     let draft = json::parse(br#"{"draft":{"recipe":[{"kind":"word","moves":[3]}]}}"#).unwrap();
@@ -947,7 +947,7 @@ fn a_new_session_keeps_the_place_of_the_focus() {
 
     // With no session open the place stays as well, and a focus that moves meanwhile is the next session's.
     run.close();
-    assert_eq!(facts(), editor);
+    assert_eq!(facts(), M6hPressFacts { route: 0, ..editor });
     let next = run.create(&tmp.0.join("c"));
     run.key();
     same(&next, &run.status());
@@ -988,6 +988,42 @@ fn an_undo_held_back_by_the_window_acts_where_it_was_pressed() {
     run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
     assert_eq!(undo(M6H_FOCUS_PUZZLE), M6H_PRESS_OTHER);
     same(&before, &run.status());
+    run.close();
+}
+
+/// K2, never: the draft route goes along into another solve, or a key of the draft that waited behind the undo that opened
+/// the earlier solve turns that one. It was pressed in the draft, so it turns nothing there.
+#[test]
+fn a_key_of_the_draft_behind_an_undo_that_opens_the_earlier_solve_turns_nothing() {
+    let tmp = Temp::new("draft-undo");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    let before = run.status();
+    run.create(&tmp.0.join("b"));
+    let facts = || {
+        let mut facts = M6hPressFacts::default();
+        run.ok(unsafe { m6h_press_facts(run.0, &mut facts) });
+        facts
+    };
+    run.invoke("input.destination.set", json::object([("destination", text("draft")), ("phase", text("Core"))]));
+    let drafting = facts();
+    assert_eq!(drafting.route, M6H_ROUTE_DRAFT + M6H_ROUTE_CORE);
+    let tickets = ["Escape", "Ctrl+KeyZ", "KeyJ"].map(|chord| {
+        let mut ticket = 0;
+        let (at, len) = (chord.as_ptr(), chord.len());
+        run.ok(unsafe { m6h_key_post_as(run.0, at, len, 0, 0, 0, 0, &drafting, &mut ticket) });
+        ticket
+    });
+    run.ok(unsafe { m6h_key_drain(run.0) });
+    for (ticket, press) in tickets.into_iter().zip([M6H_PRESS_NONE, M6H_PRESS_OTHER, M6H_PRESS_REFUSED]) {
+        let mut answer = M6hKeyAnswer::default();
+        run.ok(unsafe { m6h_key_poll(run.0, &mut answer) });
+        run.ok(answer.code);
+        assert_eq!((answer.ticket, answer.press, answer.route), (ticket, press, M6H_ROUTE_PREPARE));
+    }
+    same(&before, &run.status());
+    assert_eq!(facts().route, M6H_ROUTE_PREPARE, "the earlier solve starts at its own route");
     run.close();
 }
 

@@ -51,12 +51,12 @@ fn tool() -> Overlay {
 }
 
 fn at(place: Place) -> Pressed {
-    Pressed { place: Some(place), preview: OnScreen::Untold }
+    Pressed::at(place)
 }
 
 /// A press outside the text fields while `preview` was on the screen.
 fn seeing(preview: OnScreen) -> Pressed {
-    Pressed { place: Some(Place::View), preview }
+    Pressed { preview, ..Pressed::at(Place::View) }
 }
 
 fn args(id: u64) -> Value {
@@ -200,7 +200,7 @@ fn three_routes_reach_one_admission_with_one_token() {
     type Route = fn(&mut Fixture, u64) -> Result<Receipt, Error>;
     let key: Route = |f, id| f.press(COMMIT, seeing(OnScreen::Preview(id)));
     let editor: Route =
-        |f, id| f.press(IN_EDITOR, Pressed { place: Some(Place::Editor), preview: OnScreen::Preview(id) });
+        |f, id| f.press(IN_EDITOR, Pressed { preview: OnScreen::Preview(id), ..Pressed::at(Place::Editor) });
     let button: Route = |f, id| f.shell.invoke(&mut f.layer, EXECUTE, args(id));
     let typed: Route = |f, id| {
         let line = format!(r#"{{"preview": {id}}}"#);
@@ -253,7 +253,7 @@ fn a_key_pressed_before_the_preview_was_shown_is_refused_and_not_kept() {
     let sent = f.shell.sent.len();
     // Pressed before the frame, routed after it.
     for (chord, place) in [(COMMIT, Place::View), (IN_EDITOR, Place::Editor), ("Ctrl+Shift+Backspace", Place::View)] {
-        let late = f.press(chord, Pressed { place: Some(place), preview: OnScreen::Nothing }).unwrap_err();
+        let late = f.press(chord, Pressed { preview: OnScreen::Nothing, ..Pressed::at(place) }).unwrap_err();
         let reason = "the key was pressed before this preview was shown";
         assert_eq!((late.code, late.detail.as_str()), (code::NO_FRESH_PREVIEW, reason), "{chord}");
     }
@@ -270,7 +270,7 @@ fn a_held_commit_key_commits_once() {
     for (chord, place) in [(COMMIT, Place::View), (IN_EDITOR, Place::Editor)] {
         let mut f = fixture();
         let mut id = f.shown(&[1]);
-        let pressed = |id| Pressed { place: Some(place), preview: OnScreen::Preview(id) };
+        let pressed = |id| Pressed { preview: OnScreen::Preview(id), ..Pressed::at(place) };
         assert!(matches!(f.press(chord, pressed(id)).unwrap().status, Status::Committed(_)));
         let sent = f.shell.sent.len();
         assert_eq!(f.held(chord, pressed(id)), None);

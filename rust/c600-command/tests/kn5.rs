@@ -861,10 +861,14 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // `layout_hint` is the layout history's hint (ADR-D01.14), read as `undo_hint` is.
     // `step_arguments` and `step_draft` read the step a playback waits at (EV4.20, LP4-9).
     // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
+    // `availability`, `completion` and `jumbled` read whether turns may go into the draft (K2, the draft route).
     let reads = [
+        "availability",
+        "completion",
         "computing",
         "frame",
         "identity_binding",
+        "jumbled",
         "layout_hint",
         "none_computing",
         "revision",

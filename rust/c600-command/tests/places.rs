@@ -12,7 +12,7 @@ use c600_kernel::Kernel;
 
 const SECRET: [u8; 32] = [7; 32];
 
-/// The rows that have a place in `layer/roles.rs` and `layer/setups.rs`, or in the host, with arguments of their forms.
+/// The rows that have a place in `layer/roles.rs` and `layer/setups.rs`, with arguments of their forms.
 fn prepared() -> Vec<(&'static str, Value)> {
     let one = |name, value| json::object([(name, value)]);
     let role = Value::String("A".into());
@@ -23,8 +23,6 @@ fn prepared() -> Vec<(&'static str, Value)> {
         ("setup.search", one("for", Value::String("target".into()))),
         ("setup.row.use", one("row", Value::String("{\"node\":1}".into()))),
         ("operation.cleanup.from_prepare", one("draft", solving::draft_ref())),
-        ("input.destination.set", one("destination", Value::String("draft".into()))),
-        ("operation.phase.select", one("phase", Value::String("Core".into()))),
     ]
 }
 
@@ -76,7 +74,7 @@ fn a_prepared_row_is_refused_as_before_and_leaves_nothing() {
 #[test]
 fn no_entry_serves_a_row_that_waits_for_the_layer() {
     let mut table = Table::h08().with_drafts();
-    for row in &prepared()[..6] {
+    for row in &prepared() {
         let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
         assert_eq!(table.serve_row(row.0, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{}", row.0);
     }

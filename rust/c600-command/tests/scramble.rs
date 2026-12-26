@@ -623,3 +623,34 @@ fn with_jumble_on_there_is_no_retained_scramble() {
     let write = [("payload", moves(&[1])), ("provenance", text("block")), ("record", text("solving/draft/core"))];
     assert!(matches!(f.call(RECORD_ROW, json::object(write)).status, Status::Refused(_)));
 }
+
+/// K2, the draft route. Never: the draft route stays on when the solve is another. The commit of a scramble begins a solve,
+/// and its undo goes back to the one before: turns go to the puzzle from the same command on, until the solver chooses the
+/// draft again.
+#[test]
+fn another_solve_takes_the_route_back_to_the_puzzle() {
+    use c600_command::keys::Destination::{Draft, Live};
+    let mut f = fixture();
+    let to_draft = |f: &mut Fixture| {
+        let args = json::object([("destination", text("draft")), ("phase", text("Core"))]);
+        assert!(matches!(f.call("input.destination.set", args).status, Status::Accepted));
+        assert_eq!((f.shell.route().destination, f.shell.route().phase), (Draft, "Core"));
+    };
+    to_draft(&mut f);
+    f.stage(7, 20, "Prepare");
+    let before = f.solve().0;
+    let preview = f.preview(solving::draft_ref());
+    assert_eq!(f.shell.route().destination, Draft, "a preview is no other solve");
+    f.execute(preview);
+    assert_ne!(f.solve().0, before);
+    assert_eq!((f.shell.route().destination, f.shell.route().phase), (Live, "Core"));
+    f.done(EDIT, clear("Prepare"));
+    to_draft(&mut f);
+    f.done(APPEND, turn_of("Core"));
+    assert_eq!(f.shell.route().destination, Draft, "nor is a turn of the draft");
+    for left in [Draft, Draft, Live] {
+        f.step(Direction::Undo);
+        assert_eq!(f.shell.route().destination, left);
+    }
+    assert_eq!(f.solve().0, before);
+}

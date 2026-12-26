@@ -1878,8 +1878,6 @@ fn a_row_and_a_reading_without_their_package_say_so_and_change_nothing() {
         ("setup.search", args([("for", "target")])),
         ("setup.row.use", args([("row", &row)])),
         ("operation.cleanup.from_prepare", json::object([("draft", draft("solving/draft"))])),
-        ("input.destination.set", args([("destination", "draft")])),
-        ("operation.phase.select", args([("phase", "Core")])),
     ];
     for (row, args) in rows {
         let (code, words) = run.refused(row, args);
@@ -1891,7 +1889,6 @@ fn a_row_and_a_reading_without_their_package_say_so_and_change_nothing() {
         r#"{"read":"solve.roles"}"#,
         r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
         r#"{"read":"setup.rows","for":"target"}"#,
-        r#"{"read":"input.route"}"#,
     ] {
         // SAFETY: a live handle and readable bytes.
         run.ok(unsafe { m6h_solve_read(run.host, request.as_ptr(), request.len()) });

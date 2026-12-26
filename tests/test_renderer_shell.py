@@ -217,9 +217,9 @@ class ShellProject(unittest.TestCase):
         csharp_key = re.search(r"LayoutKind\.Sequential\)\]\s*public struct KeyResult\s*\{(.*?)\}", csharp, re.S)
         self.assertTrue(key and csharp_key)
         self.assertEqual(re.findall(r"pub (\w+): (u\d+),", key.group(1)),
-                         [("press", "u32"), ("reserved", "u32"), ("engine_revision", "u64")])
+                         [("press", "u32"), ("route", "u32"), ("engine_revision", "u64")])
         self.assertEqual(re.findall(r"public (\w+) (\w+);", csharp_key.group(1)),
-                         [("uint", "Press"), ("uint", "Reserved"), ("ulong", "EngineRevision")])
+                         [("uint", "Press"), ("uint", "Route"), ("ulong", "EngineRevision")])
         control = re.search(r'pub const CONTROL: &str = "([a-z-]+)";',
                             text(ROOT / "renderer" / "bridge" / "host" / "src" / "turns.rs"))
         self.assertTrue(control)
@@ -258,7 +258,7 @@ class ShellProject(unittest.TestCase):
                                            "KIND_DRAFT"})
         self.assertEqual({f"{group.upper()}_{name.upper()}": value for group, name, value in csharp_views},
                          rust_views)
-        # P4-02: the facts of a press, the same 16 bytes on both sides; the chrome's model holds the C# row, so that a
+        # P4-02: the facts of a press, the same 24 bytes on both sides; the chrome's model holds the C# row, so that a
         # queued key carries it.
         rust_row = re.search(r"#\[repr\(C\)\][^{]*?pub struct M6hPressFacts \{(.*?)\}", source, re.S)
         motion = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "MotionQueue.cs")
@@ -266,10 +266,22 @@ class ShellProject(unittest.TestCase):
                                motion)
         self.assertTrue(rust_row and csharp_row)
         self.assertEqual(re.findall(r"pub (\w+): (u\d+),", rust_row.group(1)),
-                         [("place", "u32"), ("screen", "u32"), ("preview", "u64")])
-        self.assertEqual(csharp_row.group(1), "uint Place, uint Screen, ulong Preview")
-        self.assertIn("size_of::<M6hPressFacts>() == 16", source)
-        self.assertIn("sizeof(PressFacts) != 16", csharp)
+                         [("place", "u32"), ("screen", "u32"), ("preview", "u64"), ("route", "u32"),
+                          ("reserved", "u32")])
+        self.assertEqual(csharp_row.group(1),
+                         "uint Place, uint Screen, ulong Preview, uint Route = 0, uint Reserved = 0")
+        self.assertIn("size_of::<M6hPressFacts>() == 24", source)
+        self.assertIn("sizeof(PressFacts) != 24", csharp)
+        # K2: where a turn goes, in each key's answer and in the facts of a press.
+        rust_routes = dict(re.findall(r"pub const M6H_ROUTE_([A-Z]+): u32 = (\d+);", source))
+        csharp_routes = dict(re.findall(r"\bRoute(\w+) = (\d+)[,;]", csharp))
+        self.assertEqual(rust_routes, {"PREPARE": "1", "CORE": "2", "CLEANUP": "3", "DRAFT": "4"})
+        self.assertEqual({name.upper(): value for name, value in csharp_routes.items()}, rust_routes)
+        answers = (re.search(r"pub struct M6hKeyAnswer \{(.*?)\n\}", source, re.S),
+                   re.search(r"public struct KeyAnswer\s*\{(.*?)\n    \}", csharp, re.S))
+        self.assertTrue(all(answers))
+        fields = [name.replace("_", "") for name in re.findall(r"pub (\w+): [ui]\d+,", answers[0].group(1))]
+        self.assertEqual(fields, [name.lower() for name in re.findall(r"public \w+ (\w+);", answers[1].group(1))])
         rust_screens = dict(re.findall(r"pub const M6H_SCREEN_([A-Z]+): u32 = (\d+);", source))
         csharp_screens = dict(re.findall(r"public const uint Screen(\w+) = (\d+);", csharp))
         self.assertEqual(rust_screens, {"NOTHING": "0", "PREVIEW": "1", "SETTLING": "2"})
@@ -2038,10 +2050,10 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 17;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 18;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 17;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (17 since K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
+        self.assertIn("public const uint AbiVersion = 18;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
                       "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",

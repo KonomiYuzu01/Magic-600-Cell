@@ -73,13 +73,13 @@ fn routing_runs_capture_then_text_then_list_then_global() {
 fn a_character_typed_into_text_input_never_reaches_a_puzzle_or_workspace_row() {
     for layout in ["us-qwerty", "fr-azerty"] {
         let mut f = fixture("key", layout);
+        f.pin_menu();
         f.router.context.grip = Some(0);
-        f.router.context.phase = Some(text("phase-1"));
         f.preview(&[1]);
         let before = f.reached();
         f.router.set_focus(Focus::Text);
         for destination in [Destination::Live, Destination::Draft] {
-            f.router.context.destination = destination;
+            f.route(destination);
             // Grip and twist keys, with the character the layout types, without any (a dead key), with Shift, and
             // held with real repeat events.
             let typed = [
@@ -498,4 +498,44 @@ fn a_completed_preview_is_no_permission_to_commit_until_it_is_presented() {
     assert!(matches!(commit.receipt().unwrap().status, Status::Committed(_)), "{commit:?}");
     assert_ne!(f.layer.snapshot().digest(), start);
     assert_eq!(f.layer.store().log.len(), 1);
+}
+
+/// K2, never: the router goes by another route than the shell's, or a key that is held over a switch turns the other
+/// place. Whatever set the route, the next event sees it: a held key does nothing until it is let go, flagged as a repeat
+/// or not, and an open group is closed.
+#[test]
+fn a_switch_of_the_route_lets_go_of_the_held_keys_and_the_open_group() {
+    let mut f = fixture("key", "us-qwerty");
+    f.pin_menu();
+    f.router.context.grip = Some(0);
+    let live = "twist.apply".to_owned();
+    let draft = "operation.phase.append_twist".to_owned();
+    assert_eq!(row(&f.down("KeyJ")), live);
+    assert_eq!(row(&f.down("ArrowLeft")), "camera.rotate");
+    assert_eq!(row(&f.key(KeyEvent::repeat("ArrowLeft"))), "camera.rotate");
+    assert!(matches!(f.tap("Ctrl+KeyG"), Routed::Prefix));
+
+    let set = |f: &mut common::Fixture, row: &str, args: Value| {
+        let receipt = f.shell.invoke(&mut f.layer, row, args).unwrap();
+        assert!(matches!(receipt.status, Status::Accepted), "{row}: {:?}", receipt.status);
+    };
+    set(&mut f, "input.destination.set", json::object([("destination", text("draft"))]));
+    let before = f.layer.position();
+    for event in [KeyEvent::down("KeyJ"), KeyEvent::repeat("KeyJ"), KeyEvent::repeat("ArrowLeft")] {
+        assert!(matches!(f.key(event), Routed::Dropped(_)));
+    }
+    assert!(f.router.pending().is_empty());
+    assert!(matches!(f.tap("KeyF"), Routed::Unhandled), "the group is closed");
+    assert_eq!(f.layer.position(), before);
+    f.up("KeyJ");
+    let phase = |routed: &Routed| (row(routed), sent(routed).1.get("phase").cloned());
+    assert_eq!(phase(&f.down("KeyJ")), (draft.clone(), Some(text("Prepare"))));
+
+    // The phase is a part of the route.
+    set(&mut f, "operation.phase.select", json::object([("phase", text("Cleanup"))]));
+    assert!(matches!(f.down("KeyJ"), Routed::Dropped(_)));
+    f.up("KeyJ");
+    assert_eq!(phase(&f.tap("KeyJ")), (draft, Some(text("Cleanup"))));
+    set(&mut f, "input.destination.set", json::object([("destination", text("live"))]));
+    assert_eq!(phase(&f.tap("KeyJ")), (live, None));
 }

@@ -450,7 +450,7 @@ pub fn layer_row(id: &str) -> bool {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 50] = [
+const LAYER_ROWS: [&str; 52] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -504,4 +504,7 @@ const LAYER_ROWS: [&str; 50] = [
     "setup.search",
     "setup.row.use",
     "operation.cleanup.from_prepare",
+    // Where a turn goes, which the shell carries out itself: no entry says it.
+    crate::shell::DESTINATION_ROW,
+    crate::shell::PHASE_ROW,
 ];

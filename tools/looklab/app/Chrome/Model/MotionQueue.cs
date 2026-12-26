@@ -5,10 +5,11 @@ using System.Runtime.InteropServices;
 
 namespace Magic600.Chrome;
 
-/// <summary>What the solver had when a key went down (P4-02): the place with the keyboard focus, and the preview on the
-/// screen. The host's row M6hPressFacts, which it writes at the press and takes with the key.</summary>
+/// <summary>What the solver had when a key went down (P4-02): the place with the keyboard focus, the preview on the
+/// screen, and where a turn went (the host's M6H_ROUTE_*; 0 when nothing said it). The host's row M6hPressFacts, which
+/// it writes at the press and takes with the key.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public readonly record struct PressFacts(uint Place, uint Screen, ulong Preview)
+public readonly record struct PressFacts(uint Place, uint Screen, ulong Preview, uint Route = 0, uint Reserved = 0)
 {
     /// <summary><see cref="Place"/>: the code editor (the host's M6H_FOCUS_EDITOR).</summary>
     public const uint Editor = 2;
