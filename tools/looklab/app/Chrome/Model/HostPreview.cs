@@ -91,6 +91,8 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         "script" => "Program",
         "repair" => RepairPreview.Repairs,
         "import" => "Import", "scramble" => "Scramble",
+        "way" when !origin.TryGetProperty("from", out _) => "Way from the table",
+        "way" => SourceOf(origin.GetProperty("from")) is { } around ? "Way from the table, " + around : null,
         "part" => SourceOf(origin.GetProperty("from")) is { } whole ? $"First {origin.GetProperty("first").GetInt32()} of {origin.GetProperty("of").GetInt32()}, {whole}" : null,
         _ => null,
     };

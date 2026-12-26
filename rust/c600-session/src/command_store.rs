@@ -799,6 +799,11 @@ impl HistoryReader {
     pub fn history(&self) -> Result<History, Error> {
         history(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    /// The notes that fit the journal, by the order of their actions.
+    pub(crate) fn notes(&self) -> BTreeMap<u64, Note> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).notes()
+    }
 }
 
 impl Reopen for JournalStore {

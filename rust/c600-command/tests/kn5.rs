@@ -781,7 +781,6 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let filters = [
         "set_filter_context",
         "set_filter_evaluator",
-        "set_filter_working_orbit",
         "set_selected_piece",
         "set_filter_display_policy",
         "take_program_job_where",
@@ -790,9 +789,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P2: the host arms the undo of a session's opening for one input at a time, whose own row then runs it, and lets a
     // session exit with its journal alone. None of them changes the puzzle, the history or the workspace itself.
     let lifecycle = ["arm_opening_undo", "disarm_opening_undo", "enable_journal_exit"].map(|name| (name, false));
-    // The names' exact model and the working orbit they are read against: what a reading of a name uses, and no state of
-    // the session.
-    let names = ["set_exact_context", "set_working_orbit"].map(|name| (name, false));
+    // The names' exact model: what a reading of a name uses, and no state of the session.
+    let names = [("set_exact_context", false)];
     // LP4-9: the host's recorder and module versions, and EV4.20's step action.
     // `step_draft` reads the step's draft and remembers its word as proposed, for the note of its commit (P4).
     let playback = ["set_recorder", "set_module_versions", "step_draft", "begin_step"].map(|name| (name, false));
@@ -861,10 +859,14 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // `layout_hint` is the layout history's hint (ADR-D01.14), read as `undo_hint` is.
     // `step_arguments` and `step_draft` read the step a playback waits at (EV4.20, LP4-9).
     // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
+    // `availability`, `completion` and `jumbled` read whether turns may go into the draft (K2, the draft route).
     let reads = [
+        "availability",
+        "completion",
         "computing",
         "frame",
         "identity_binding",
+        "jumbled",
         "layout_hint",
         "none_computing",
         "revision",

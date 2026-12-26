@@ -282,6 +282,29 @@ fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
     restored.cycle(&tmp, "third", false);
 }
 
+/// Never: a backup forgets that a way is the table's, in the draft or in the notes.
+#[test]
+fn a_way_of_the_table_is_the_same_in_a_backup() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    for (row, args) in common::a_way_around_core(s.layer.availability("orbit.switch").is_ok()) {
+        s.act(row, args);
+    }
+    let draft = c600_command::solving::draft_ref();
+    s.execute(object([("draft", draft.clone())]));
+    let notes = |s: &mut Solve| {
+        let notes = s.layer.store_mut().notes();
+        notes.into_values().map(|note| note.origin).collect::<Vec<_>>()
+    };
+    let before = notes(&mut s);
+    assert!(matches!(before.last(), Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
+    let mut restored = s.cycle(&tmp, "second", false);
+    assert_eq!(notes(&mut restored), before);
+    assert_eq!(restored.layer.draft_phases()[0].parts, s.layer.draft_phases()[0].parts);
+    restored.execute(object([("draft", draft)]));
+    assert_eq!(notes(&mut restored).last(), before.last(), "the draft of the backup still says it");
+}
+
 #[test]
 fn random_words_recipes_partial_undo_rollback_jumble_exit_and_continue() {
     for mut seed in [0x27aac13u64, 0x32501, 0x10007] {

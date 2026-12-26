@@ -66,7 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use c600_command::keys::{OnScreen, Place, Pressed, Resolution};
+use c600_command::keys::{Place, Pressed, Resolution, Route};
 use c600_command::receipt::{code, Revision};
 use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
@@ -1044,13 +1044,22 @@ impl Turns {
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
         let place = (*self.router.focus() == Focus::Text).then_some(Place::Field);
-        self.key_down_as(chord, repeat, None, Pressed { place, preview: OnScreen::Untold })
+        self.key_down_as(chord, repeat, None, Pressed { place, ..Pressed::default() })
+    }
+
+    /// Where the next turn goes ([`Shell::route`]), whichever command or job changed the solve since the last key.
+    pub(crate) fn route(&mut self) -> Route {
+        if let Some(layer) = self.layer.as_deref() {
+            self.shell.follow(layer);
+        }
+        self.shell.route()
     }
 
     /// [`Turns::key_down`] of a key that the window handed over with `pressed`, posted as `ticket` or not. The classes
     /// that act in the key's place are the key map's (`KeyMap::resolve_at`): the router routes the global map, a key
     /// that the editor's own class binds goes to the shell, and a key that a panel's list binds stays with the window,
-    /// which holds the list. The press finds the presented preview only when it is the one that it saw. A key that the
+    /// which holds the list. The press finds the presented preview only when it is the one that it saw, and a turning key
+    /// turns only where the window showed that it would ([`Route::takes`]). A key that the
     /// window held back is routed by the focus of its press, although the focus has moved since ([`Router::key_at`]).
     pub(crate) fn key_down_as(
         &mut self,
@@ -1060,11 +1069,12 @@ impl Turns {
         pressed: Pressed,
     ) -> Result<Press, String> {
         self.sync_mode()?;
+        let route = self.route();
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
         let place = pressed.place;
-        let bound = match self.shell.keymap().resolve_at(place, &[chord], self.shell.destination, layer.table()) {
+        let bound = match self.shell.keymap().resolve_at(place, &[chord], route.destination, layer.table()) {
             (RoutingClass::List, Resolution::Bound(_)) => return Ok(Press::None),
             (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.clone()),
             _ => None,
@@ -1072,6 +1082,7 @@ impl Turns {
         // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
         let (services, mut stale) = (&self.services, None);
         let mut admits = |binding: &c600_input::Binding| {
+            route.takes(binding, pressed.route)?;
             services.key(&binding.command, &binding.args).map_err(|why| {
                 stale = Some(why.clone());
                 LayerError::new(code::REVISION_CHANGED, why)
@@ -1090,7 +1101,7 @@ impl Turns {
                 Routed::Refused { row, error } => Some((row, Value::Null, Err(error))),
                 Routed::Text => {
                     let binding = bound.as_ref()?;
-                    let press = match shell.resolve_press(layer, text, held, place) {
+                    let press = match shell.resolve_press(layer, text, held, pressed) {
                         Ok(press) => admits(binding).map(|()| press),
                         Err(error) => Err(error),
                     };

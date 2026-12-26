@@ -86,6 +86,10 @@ internal static partial class Program
         Equal(HostPreview.Refusal(At("at work"), K2P4Number("at work")), HostPreview.AtWork(24)); Equal(At("work ended").Working, null);
         Equal(HostPreview.Refusal(At("stale"), K2P4Number("stale")), HostPreview.OutOfDate); Equal(At("dropped").End!.State, "dropped"); Equal(At("committed").End!.State, "committed"); Equal(At("nothing").Id, null);
         Equal(HostWord.Read(K2P4Real("cut", "result"), K2P4Number("cut"))!.Source, "First 2 of 4, Typed word");
+        // A word with a way of the program's table can be committed, and says what it is.
+        string? Way(string from) => HostWord.Read(K2P4Real("typed", "result", ("effect.origin", JsonNode.Parse("{\"kind\":\"way\",\"ways\":[{\"node\":100}]" + from + "}"))), K2P4Number("typed"))!.Source;
+        Equal(Way(""), "Way from the table"); Equal(Way(",\"from\":{\"kind\":\"macro\",\"record\":\"macro/cycle\",\"version\":1}"), "Way from the table, Saved macro"); Equal(Way(",\"from\":null"), "Way from the table, Unnamed source");
+        Equal(HostWord.Read(K2P4Real("typed", "result", ("effect.origin", JsonNode.Parse("{\"kind\":\"way\",\"ways\":[],\"from\":{\"kind\":\"fairy\"}}"))), K2P4Number("typed"))!.Refusal, HostWord.UnknownSource);
         Equal(HostWord.Read(K2P4Real("against the protection", "result"), K2P4Number("against the protection"))!.Refusal, "it moves the protected orbit 3");
         Equal(HostWord.Read(K2P4Real("menu word", "result"), K2P4Number("menu word"))!.Row, WordCommit.Row, "a word of the menu has a commit of its own");
         Check(K2P4Cases()["refused commit"]!["error"]!.GetValue<string>().Contains("no presented preview", StringComparison.Ordinal), "the session's own refusal");

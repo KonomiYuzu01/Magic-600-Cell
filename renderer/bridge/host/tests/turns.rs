@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
-use c600_command::keys::{BindingSpec, ChordIntent, RoutingClass};
+use c600_command::keys::{Arg, BindingSpec, ChordIntent, RoutingClass};
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
 use c600_display::jumble;
 use c600_display::pick::{LabelProjection, Partial, Projection};
@@ -246,7 +246,7 @@ fn int(record: &Value, key: &str) -> Option<i64> {
 
 #[test]
 fn twist_keys_commit_through_the_command_layer_and_the_control_passes() {
-    assert_eq!(m6h_abi_version(), 17);
+    assert_eq!(m6h_abi_version(), 18);
     let run = Run::new();
     let folder = fresh("pass");
 
@@ -1394,6 +1394,36 @@ fn rebind_is_atomic_and_releases_held_input() {
     turns.rebind([bindings.clone(), vec![new]].concat()).expect("the new map");
     assert_eq!(turns.bindings().len(), bindings.len() + 1);
     assert_eq!(turns.key_down("KeyJ", false), Ok(Press::Committed), "neither held nor the group's second key");
+    let _ = turns.close(None);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// K2, never: a key that the solver bound to the switch goes past the queue of the turning keys. It is a key as the others
+/// are: what is pressed before it goes by the old route and what is pressed after it by the new one, and held it switches
+/// once.
+#[test]
+fn a_key_bound_to_the_switch_takes_its_turn_among_the_keys() {
+    let folder = fresh("switch-key");
+    let open = Turns::open(kernel(), &assets(), Path::new(&folder), Path::new(&menu()), Puzzle::JumbleOff);
+    let mut turns = open.expect("the session");
+    let to = |chord: &str, to: &str| {
+        let word = Arg::Fixed(Value::String(to.to_owned()));
+        BindingSpec::new(&[chord], RoutingClass::Global, "input.destination.set", vec![("destination", word)])
+    };
+    let bound = [turns.bindings().to_vec(), vec![to("F6", "draft"), to("F7", "live")]].concat();
+    turns.rebind(bound).expect("the two keys");
+    let mut press = |chord: &str| {
+        let press = turns.key_down(chord, false).expect("routed");
+        turns.key_up(chord).expect("let go");
+        press
+    };
+    assert_eq!(press("KeyJ"), Press::Committed);
+    assert_eq!([press("F6"), press("KeyJ"), press("KeyK")], [Press::None; 3]);
+    assert_eq!([press("F7"), press("KeyJ")], [Press::None, Press::Committed]);
+    assert_eq!(turns.key_down("F6", false), Ok(Press::None));
+    turns.key_down("F7", false).expect("routed");
+    assert_eq!(turns.key_down("F6", true), Ok(Press::None), "a held switch switches once");
+    assert_eq!(turns.key_down("KeyJ", false), Ok(Press::Committed));
     let _ = turns.close(None);
     let _ = std::fs::remove_dir_all(&folder);
 }

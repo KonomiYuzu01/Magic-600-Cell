@@ -63,7 +63,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
     DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::{
@@ -896,9 +896,7 @@ pub(super) unsafe fn invoke(
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
             let receipt = match asking {
                 Some(docs) => docs.asking(|| turns.invoke(row, args)),
-                None => crate::setups::invoke(turns, row, &args)
-                    .or_else(|| crate::route::invoke(turns, row, &args))
-                    .unwrap_or_else(|| turns.invoke(row, args)),
+                None => crate::setups::invoke(turns, row, &args).unwrap_or_else(|| turns.invoke(row, args)),
             };
             shell.reconcile();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
@@ -915,6 +913,13 @@ pub(super) unsafe fn invoke(
                     let Value::Object(mut made) = made.to_json() else { unreachable!("a scramble is an object") };
                     made.insert("phase".to_owned(), Value::String(phase.to_owned()));
                     fields.insert("scramble".to_owned(), Value::Object(made));
+                }
+            }
+            // The solver is told where the solve from before the import is kept.
+            if row == LOG_IMPORT_ROW && matches!(receipt.status, Status::Committed(_)) {
+                let kept = shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.import_checkpoint().map(text));
+                if let (Value::Object(fields), Some(kept)) = (&mut answer, kept) {
+                    fields.insert("checkpoint".to_owned(), kept);
                 }
             }
             let exists = |e: &Error| asks && e.code == c600_command::code::CONFIRMATION_REQUIRED;

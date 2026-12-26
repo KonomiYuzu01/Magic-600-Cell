@@ -9,7 +9,14 @@ namespace Magic600.Chrome;
 // never depends on the state. Nothing on it moves at idle and no cell is emphasised for being unfinished.
 public sealed partial class OrbitRail : PanelContainer
 {
-    public SolvingDemo Demo { get; }
+    // K2 gap package 5: the sample or the open solve gives the cells and says what a press comes to. The drawing is one.
+    private readonly IRailSource source;
+    // The sample's solve. A live rail has none, so nothing of the sample can be drawn on it.
+    public SolvingDemo Demo => source.Sample ?? throw new InvalidOperationException("the rail of an open solve has no sample");
+    internal IRailSource Source => source;
+    // What the opened cell of the working orbit holds in an open solve: the next package puts it here, and until then a press
+    // on that cell opens nothing. The sample has its own (Expansion).
+    public Func<int, Control?>? Opened { get; set; }
     public OrbitJump Jump { get; } = new();
     // ADR-D03 A23: the same jump armed by its row, with no key held. The label beside the rail's own says either.
     public const string JumpLabel = "RailJump";
@@ -28,22 +35,29 @@ public sealed partial class OrbitRail : PanelContainer
     private readonly Func<TokenSet> tokens; private readonly RailCells cells; private readonly Label head, typed; private readonly Button order; private readonly VBoxContainer column; private Control? expansion;
     // K2 P0 (R1 of ADR-D03's acceptance): the question before a click that would unset roles, in a row under the cells.
     public const string QuestionName = "OrbitQuestion", ConfirmName = "OrbitConfirm", CancelName = "OrbitCancel";
-    private readonly OrbitGate gate; private HBoxContainer? question; private int? questioned; private Control? focused;
+    private HBoxContainer? question; private RailQuestion? questioned; private Control? focused;
+    // K2 gap package 5: the line of the orbit that became finished, with its lock, in the rail's own first row, so that no view
+    // moves when it comes and goes.
+    public const string FinishedName = "OrbitFinished", FinishedLockName = "OrbitFinishedLock";
+    private readonly Label finished; private readonly OwnedButton finishedLock;
     public event Action<string, string?>? Command;
 
-    public OrbitRail(SolvingDemo demo, Func<TokenSet> tokens)
+    public OrbitRail(SolvingDemo demo, Func<TokenSet> tokens) : this(new SampleRail(demo), tokens) { }
+
+    public OrbitRail(IRailSource source, Func<TokenSet> tokens)
     {
-        Demo = demo; this.tokens = tokens; Name = "OrbitRail"; ThemeTypeVariation = "RailGround";
+        this.source = source; this.tokens = tokens; Name = "OrbitRail"; ThemeTypeVariation = "RailGround";
         HelpTopics.Mark(this, "orbit");
         column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 0); AddChild(column);
         var top = new HBoxContainer(); column.AddChild(top);
         head = ChromeWidgets.Text("", "MicroLabel", true); head.SizeFlagsHorizontal = SizeFlags.ExpandFill; top.AddChild(head);
         typed = ChromeWidgets.Text("", "ReadoutLabel"); typed.Name = JumpLabel; top.AddChild(typed);
+        finished = ChromeWidgets.Text("", "AccentLabel"); finished.Name = FinishedName; top.AddChild(finished);
+        finishedLock = new OwnedButton(FinishedLockName, "Lock", "Lock this orbit: it asks first"); finishedLock.Pressed += () => { if (source.Finished is { } orbit) source.Lock(orbit); }; top.AddChild(finishedLock);
         order = new Button { Name = "RailOrder", ThemeTypeVariation = "ToolButton", TooltipText = "A setting: the seed stage order, or orbit-id order. The state never changes the order." };
         order.Pressed += () => SetOrder(!ByOrbitId); top.AddChild(order);
         cells = new RailCells(this, tokens); column.AddChild(cells);
-        gate = new OrbitGate(demo);
-        demo.Changed += () => { if (IsInstanceValid(this)) Refresh(); };
+        source.Changed += () => { if (IsInstanceValid(this)) Refresh(); };
         Refresh();
     }
 
@@ -52,7 +66,7 @@ public sealed partial class OrbitRail : PanelContainer
     // D4 (D03-P-30, part): a cell was chosen; the host shows that orbit's catalogue entry in Selection facts.
     public event Action<int>? Chosen;
     public void SetOrder(bool byId) { ByOrbitId = byId; Refresh(); Safe.Raise(OrderChanged); }
-    public IReadOnlyList<RailCell> Cells() => OrbitRailModel.Cells(Demo.State, ByOrbitId);
+    public IReadOnlyList<RailCell> Cells() => source.Cells(ByOrbitId);
     // ADR-D03 D8: whether the screen text names every cell, an open one too; a host turns it on, else only the locks are spelled.
     public bool NamesAll { get; set; }
     // ADR-D03 D15 (ADR-D03.23): a host turns this on, and each cell then draws its orbit's orientation glyph, the
@@ -69,26 +83,27 @@ public sealed partial class OrbitRail : PanelContainer
     public void Recolour() => Refresh();
 
     // A click selects the working orbit; a click on the working orbit opens and closes its cell in place. A click that
-    // would unset a role asks first (OrbitGate) and switches nothing until it is confirmed; the held O and two digits,
+    // would unset a role asks first (IRailSource.Press) and switches nothing until it is confirmed; the held O and two digits,
     // and the orbit.switch row, name the orbit on the keyboard and are not asked.
     public void Choose(int orbit)
     {
         // D-F5: raised on every click, the one that only opens or closes the working orbit's cell too: the facts follow the
         // cell the solver last clicked, and that click names the same orbit, so the entry shown is the same one.
         Safe.Raise(Chosen, orbit);
-        if (orbit == Demo.State.Orbit) { gate.Decline(); Expanded = Expanded == orbit ? null : orbit; Refresh(); }
-        else if (gate.Ask(orbit)) Refresh();
-        else { Refresh(); Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit)); }
+        RailPress came = source.Press(orbit);
+        if (came == RailPress.Open && (source.Sample != null || Opened != null)) Expanded = Expanded == orbit ? null : orbit;
+        Refresh();
+        if (came == RailPress.Switch) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
     }
 
-    private void Decline() { gate.Decline(); Refresh(); }
-    private void Confirm() { int? orbit = gate.Confirm(); Refresh(); if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to)); }
+    private void Decline() { source.Answer(false); Refresh(); }
+    private void Confirm() { int? orbit = source.Answer(true); Refresh(); if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to)); }
 
     // The question's row, built when a question opens and taken away when it closes. Confirm takes the keyboard: Enter
     // confirms, Tab goes to Cancel, Escape declines. The control that had the keyboard before gets it back.
     private void Ask()
     {
-        if (questioned == gate.Asking) return;
+        if (questioned == source.Question) return;
         if (question != null)
         {
             bool held = GetViewport()?.GuiGetFocusOwner() is { } owner && question.IsAncestorOf(owner);
@@ -96,11 +111,11 @@ public sealed partial class OrbitRail : PanelContainer
             if (held && focused != null && IsInstanceValid(focused) && focused.IsVisibleInTree()) focused.GrabFocus();
         }
         else focused = GetViewport()?.GuiGetFocusOwner();
-        questioned = gate.Asking;
+        questioned = source.Question;
         if (questioned == null) { focused = null; return; }
         question = new HBoxContainer { Name = "OrbitQuestionRow" };
-        Label words = ChromeWidgets.Text(gate.Question, "AccentLabel", true); words.Name = QuestionName; question.AddChild(words);
-        var yes = new OwnedButton(ConfirmName, "Confirm", gate.Question); var no = new OwnedButton(CancelName, "Cancel", "Keep the working orbit");
+        Label words = ChromeWidgets.Text(questioned.Words, "AccentLabel", true); words.Name = QuestionName; question.AddChild(words);
+        var yes = new OwnedButton(ConfirmName, questioned.Yes, questioned.Words); var no = new OwnedButton(CancelName, questioned.No, questioned.Keep);
         yes.Pressed += Confirm; no.Pressed += Decline;
         foreach (OwnedButton button in new[] { yes, no })
         {
@@ -129,14 +144,19 @@ public sealed partial class OrbitRail : PanelContainer
         // alone (ADR-D01.64: the seed stage order is "labelled as one admissible order"). The button beside it names
         // the order ("by stage", "by id"), and the whole sentence is the head's tooltip.
         head.Text = $" Orbits · {(ByOrbitId ? "orbit-id order" : OrbitRailModel.OrderLabel)} · {SolvingDemo.Mark}";
+        // An open solve's rail says there how its cells stand, where they are not as of now.
+        if (source.Sample == null) head.Text = $" Orbits · {(ByOrbitId ? "orbit-id order" : OrbitRailModel.OrderLabel)}{(source.Note is { } note ? " · " + note : "")}";
         head.TooltipText = (ByOrbitId ? "Orbit-id order, a setting" : "The seed stage order: " + OrbitRailModel.OrderLabel) + ". The state never changes the order.";
         head.AddThemeColorOverride("font_color", t.C("text.dim"));
         order.Text = ByOrbitId ? "by id" : "by stage";
         typed.Text = Jump.Held ? "O" + Jump.Typed.PadRight(2, '_') : Undefined ? Numeral.Undefined.Word : "";
         typed.AddThemeColorOverride("font_color", t.C(Jump.Held || !Undefined ? "rail.cell.working" : Numeral.Undefined.Role));
+        finished.Text = source.FinishedWords; finished.Visible = finishedLock.Visible = source.Finished != null;
         cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();
         if (expansion != null) { column.RemoveChild(expansion); expansion.QueueFree(); expansion = null; }
-        if (Expanded is { } open) { expansion = Expansion(open, t); column.AddChild(expansion); }
+        if (Expanded is { } open && (expansion = source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open)) != null) column.AddChild(expansion);
+        // The hover text of an open solve is of one state, so it is read again with the cells.
+        if (source.Sample == null) cells.Retip();
         Ask();
     }
 
@@ -199,6 +219,7 @@ public sealed partial class OrbitRail : PanelContainer
     // are down, so that no later digit is the rail's.
     public override void _Input(InputEvent @event)
     {
+        if (source.Sample == null) return; // K2 gap package 5: orbit.jump is a sample's row still, and a solve's keys are the views'.
         if (@event is not InputEventKey key) return;
         if (!IsVisibleInTree()) { if (Jump.Held) { Armed.Release(); Refresh(); } return; }
         if (Jump.Held && key.Pressed)
@@ -249,6 +270,7 @@ public sealed partial class OrbitRail : PanelContainer
 
     public string Tip(int orbit)
     {
+        if (source.Tip(orbit, cells.OnLock) is { } own) return own;
         SolvingState s = Demo.State; OrbitFacts f = s.Atlas.Orbits[orbit]; OrbitResidual r = s.Residuals[orbit];
         // The acceptance run of 8 December 2026 (A11, A12): the residual in the strip's words ("n of N not exact"),
         // where the Inspector read "Not at Home", and the cell's state: working, Next, solved or open.
@@ -259,7 +281,7 @@ public sealed partial class OrbitRail : PanelContainer
     // The acceptance run of 8 December 2026 (A12): every cell's state, one line a cell, for the screen's text beside
     // the lock lines, which keep their form.
     // Off the lattice the rail is undefined, and so are its cells' states.
-    public string StateWords => string.Join("\n", Cells().Select(cell => Undefined ? cell.Id + " · " + Numeral.Undefined.Word : RailStates.Words(cell, Demo.State)));
+    public string StateWords => string.Join("\n", Cells().Select(cell => source.Words(cell) ?? (Undefined ? cell.Id + " · " + Numeral.Undefined.Word : RailStates.Words(cell, Demo.State))));
 }
 
 // The 35 cells, drawn as one control.
@@ -271,11 +293,13 @@ internal sealed partial class RailCells : Control
     // The length of a tick of the tick arm (D17), at each edge of the rail.
     public const int TickLength = 4;
     public int? Hover { get; private set; }
+    // K2 gap package 5: whether the pointer is over the lower part of the cell, which is its lock in an open solve.
+    public bool OnLock { get; private set; }
 
     public RailCells(OrbitRail rail, Func<TokenSet> tokens)
     {
         this.rail = rail; this.tokens = tokens; Name = "RailCells"; MouseFilter = MouseFilterEnum.Stop; SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        MouseExited += () => { Hover = null; TooltipText = ""; QueueRedraw(); };
+        MouseExited += () => { Hover = null; OnLock = false; TooltipText = ""; QueueRedraw(); };
         // D5 (D03-E-07): an orbit's cell drags into the editor as its typed reference.
         ScriptDrag.Source(this, at => At(at) is int orbit ? SixCsService.Reference("orbit", OrbitAtlas.Name(orbit)) : null);
     }
@@ -286,27 +310,35 @@ internal sealed partial class RailCells : Control
     private float Step => Size.X / OrbitAtlas.Count;
     private int? At(Vector2 at) { var all = rail.Cells(); int i = (int)(at.X / Math.Max(1, Step)); return i >= 0 && i < all.Count && at.Y >= 0 && at.Y <= Size.Y ? all[i].Orbit : null; }
 
+    // Where a cell's three marks begin, below its track.
+    private int FontSize => Math.Max(8, GetThemeFontSize("font_size", "MicroLabel") - 1);
+    private bool LockAt(Vector2 at) => rail.Source.Locks && at.Y >= FontSize + 2 + 21;
+
     public override void _GuiInput(InputEvent @event)
     {
         if (@event is InputEventMouseMotion motion)
         {
-            int? now = At(motion.Position);
-            if (now != Hover) { Hover = now; TooltipText = now is { } o ? rail.Tip(o) : ""; QueueRedraw(); }
+            int? now = At(motion.Position); bool onLock = now != null && LockAt(motion.Position);
+            if (now != Hover || onLock != OnLock) { Hover = now; OnLock = onLock; TooltipText = now is { } o ? rail.Tip(o) : ""; QueueRedraw(); }
         }
-        else if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } click && At(click.Position) is { } orbit) { rail.Choose(orbit); AcceptEvent(); }
+        else if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } click && At(click.Position) is { } orbit) { if (LockAt(click.Position)) rail.Source.Lock(orbit); else rail.Choose(orbit); AcceptEvent(); }
     }
 
     public override void _Draw()
     {
-        TokenSet t = tokens(); var all = rail.Cells(); float step = Step, h = Size.Y; SolvingState s = rail.Demo.State;
-        Font font = GetThemeFont("font", "MicroLabel"); int fontSize = Math.Max(8, GetThemeFontSize("font_size", "MicroLabel") - 1);
+        TokenSet t = tokens(); var all = rail.Cells(); float step = Step, h = Size.Y; OrbitAtlas atlas = rail.Source.Atlas;
+        Font font = GetThemeFont("font", "MicroLabel"); int fontSize = FontSize;
+        // What is of the state before a change is drawn as that until the next reading.
+        Color Ink(string token) => t.C(rail.Source.Earlier ? "state.stale" : token);
+        // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit.
+        int cut = all.Count > 0 && font.GetStringSize(all[0].Id, HorizontalAlignment.Left, -1, fontSize).X > step ? 1 : 0;
         // Static facts of the hovered cell only: never lit from the state.
-        IReadOnlyList<int> touches = Hover is { } hv ? s.Atlas.Orbits[hv].Touches : Array.Empty<int>(), touchedBy = Hover is { } hw ? s.Atlas.TouchedBy(hw) : Array.Empty<int>();
+        IReadOnlyList<int> touches = Hover is { } hv ? atlas.Orbits[hv].Touches : Array.Empty<int>(), touchedBy = Hover is { } hw ? atlas.TouchedBy(hw) : Array.Empty<int>();
         for (int i = 0; i < all.Count; i++)
         {
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
             float line = fontSize + 2;
-            DrawString(font, new Vector2(x, line - 1), cell.Id, HorizontalAlignment.Center, step, fontSize, t.C("rail.cell.id"));
+            DrawString(font, new Vector2(x, line - 1), cell.Id[cut..], HorizontalAlignment.Center, step, fontSize, t.C("rail.cell.id"));
             // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
             // pixel higher, so its ticks end above the track.
             if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))
@@ -316,14 +348,15 @@ internal sealed partial class RailCells : Control
             // here, beside the track, and none is drawn yet.
             var track = new Rect2(x + 3, line + 15, step - 6, 4);
             DrawRect(track, t.C("panel.border"), false, 1);
-            if (cell.Level is { } level && !rail.Undefined) { if (level > 0) DrawRect(new Rect2(track.Position, new Vector2(Math.Max(2, track.Size.X * (float)level), track.Size.Y)), t.C("rail.status." + (cell.Status == "permitted_residual" ? "permitted_residual" : "open"))); }
+            if (cell.Level is { } level && !rail.Undefined) { if (level > 0) DrawRect(new Rect2(track.Position, new Vector2(Math.Max(2, track.Size.X * (float)level), track.Size.Y)), Ink("rail.status." + (cell.Status == "permitted_residual" ? "permitted_residual" : "open"))); }
             else for (float hx = track.Position.X; hx < track.End.X - 1; hx += 4) DrawLine(new Vector2(hx, track.End.Y), new Vector2(Math.Min(hx + 4, track.End.X), track.Position.Y), t.C(rail.Undefined ? Numeral.Undefined.Role : "rail.status.unknown_frame"), 1);
             // Three separate marks in three fixed places: solved, lock, Next.
             float my = line + 27, third = (step - 4) / 3;
-            if (cell.Solved) { Vector2 c = new(x + 2 + third * .5f, my); DrawPolyline(new[] { c + new Vector2(-3, 0), c + new Vector2(-1, 2.5f), c + new Vector2(3.5f, -3) }, t.C("rail.cell.solved"), 1.6f, true); }
-            if (cell.Lock != OrbitLock.None) Lock(new Vector2(x + 2 + third * 1.5f, my), cell.Protection, t);
+            if (cell.Solved) { Vector2 c = new(x + 2 + third * .5f, my); DrawPolyline(new[] { c + new Vector2(-3, 0), c + new Vector2(-1, 2.5f), c + new Vector2(3.5f, -3) }, Ink("rail.cell.solved"), 1.6f, true); }
+            // An open padlock stands under the pointer only: there a press locks (rail.Source.Lock).
+            if (cell.Lock != OrbitLock.None || OnLock && rail.Source.Locks && Hover == cell.Orbit) Lock(new Vector2(x + 2 + third * 1.5f, my), cell.Protection, Ink);
             if (cell.Next) StripGlyphs.Draw(this, "next", new Vector2(x + 2 + third * 2.5f, my), 7, t.C("rail.cell.next"), 1.2f);
-            if (cell.Working) { DrawRect(box, t.C("rail.cell.working"), false, 1); DrawRect(new Rect2(x + 1, h - 3, step - 2, 2), t.C("rail.cell.working")); }
+            if (cell.Working) { DrawRect(box, Ink("rail.cell.working"), false, 1); DrawRect(new Rect2(x + 1, h - 3, step - 2, 2), Ink("rail.cell.working")); }
             if (rail.Expanded == cell.Orbit) DrawLine(new Vector2(mid - 3, h - 5), new Vector2(mid + 3, h - 5), t.C("rail.cell.id"), 1);
             if (Hover == cell.Orbit) DrawRect(box, t.C("strip.link"), false, 1);
             if (touches.Contains(cell.Orbit)) DrawLine(new Vector2(x + 3, 1), new Vector2(x + step - 3, 1), t.C("strip.link"), 2);
@@ -354,15 +387,15 @@ internal sealed partial class RailCells : Control
     // ADR-D01.65: a whole-orbit lock is a closed, filled padlock. A partial lock is open, a little wider, with each kind's
     // mark in its own place in the body: positions a dot on the left, identities a bar in the middle, a block a square
     // on the right. Place and shape both tell the kinds apart.
-    private void Lock(Vector2 c, ProtectionKinds kinds, TokenSet t)
+    private void Lock(Vector2 c, ProtectionKinds kinds, Func<string, Color> ink)
     {
         if (kinds.HasFlag(ProtectionKinds.Orbit))
         {
-            Color whole = t.C("rail.lock.whole");
+            Color whole = ink("rail.lock.whole");
             DrawRect(new Rect2(c + new Vector2(-3, -.5f), new Vector2(6, 4.5f)), whole); DrawArc(c + new Vector2(0, -.5f), 2.2f, Mathf.Pi, Mathf.Tau, 8, whole, 1.2f, true);
             return;
         }
-        Color colour = t.C("rail.lock.partial");
+        Color colour = ink("rail.lock.partial");
         var body = new Rect2(c + new Vector2(-4, -.5f), new Vector2(8, 5));
         DrawRect(body, colour, false, 1); DrawArc(c + new Vector2(2.6f, -.5f), 2.2f, Mathf.Pi, Mathf.Tau, 8, colour, 1.2f, true);
         float y = body.Position.Y + body.Size.Y / 2;

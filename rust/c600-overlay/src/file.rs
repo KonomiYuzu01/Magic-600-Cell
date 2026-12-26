@@ -671,21 +671,28 @@ fn prune_old_versions(folder: &Path, current: &str, previous: Option<&str>) -> O
 
 /// Exclusive per-folder lock held for the duration of a write or set-aside.
 pub(crate) struct FolderLock {
-    _file: File,
+    file: File,
+}
+
+/// Unlocked before it closes, so that a copy of the handle in a child process that is just starting holds nothing.
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl FolderLock {
     pub(crate) fn acquire(folder: &Path) -> io::Result<FolderLock> {
         let file = open_lock_file(&folder.join(LOCK), true)?;
         file.lock()?;
-        Ok(FolderLock { _file: file })
+        Ok(FolderLock { file })
     }
 
     /// The lock `name` of `folder`, or [`ErrorKind::WouldBlock`] at once while another holder has it.
     pub(crate) fn try_acquire(folder: &Path, name: &str) -> io::Result<FolderLock> {
         let file = open_lock_file(&folder.join(name), true)?;
         file.try_lock().map_err(|error| io::Error::new(ErrorKind::WouldBlock, error.to_string()))?;
-        Ok(FolderLock { _file: file })
+        Ok(FolderLock { file })
     }
 }
 

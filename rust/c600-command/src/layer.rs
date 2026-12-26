@@ -186,7 +186,7 @@ pub mod preview;
 pub mod roles;
 mod run_preview;
 pub mod scramble;
-mod setups;
+pub mod setups;
 pub mod solving;
 
 use computing::Held;
@@ -1426,6 +1426,9 @@ impl<S: Store> CommandLayer<S> {
         if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
             return Err(unadmitted("a solving row must write one record"));
         }
+        if roles::row(&stored.row) {
+            self.replay_role_action(stored).map_err(|detail| unadmitted(&detail))?;
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1543,7 +1546,11 @@ impl<S: Store> CommandLayer<S> {
                 if stored.row == GRIP_REBIND_ROW || stored.row == MACRO_SAVE_ROW {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
-                if stored.records.iter().any(|write| reserved_by_row(&write.name)) {
+                if setups::row(&stored.row) {
+                    self.replay_setup(stored)?;
+                } else if !roles::switches(&stored.row)
+                    && stored.records.iter().any(|write| reserved_by_row(&write.name))
+                {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
                 if customisation::change_in(stored).is_err() {
@@ -2912,6 +2919,8 @@ impl<S: Store> CommandLayer<S> {
                 }
             }
             EXPLORE_ROW | FIND_ROW | history::ROW => Ok(()),
+            // The shell carries them out ([`crate::shell::Shell::send`]), and here they are refused as rows that are not built.
+            crate::shell::DESTINATION_ROW | crate::shell::PHASE_ROW => Ok(()),
             OBJECT_COPY_ROW => self.object_copy_gates(),
             ONE_KEY_ROW => {
                 if self.commit_held {
@@ -3484,10 +3493,12 @@ impl<S: Store> CommandLayer<S> {
                 (self.kernel.word(&resolved.letters)?, resolved)
             };
             // The records say nothing of a word that the solver typed into a phase after a run handed it out.
-            let (origin, block) = match self.typed_again().filter(|_| name == solving::DRAFT) {
-                Some((origin, block)) => (origin, Some(block)),
-                None => (self.record_origin(caller, &resolved), None),
-            };
+            let again = self.typed_again().filter(|_| name == solving::DRAFT);
+            let origin = self.around_ways(&resolved, |word| match &again {
+                Some((origin, _)) => origin.clone(),
+                None => self.record_origin(caller, word),
+            });
+            let block = again.map(|(_, block)| block);
             let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
             (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block })
         } else {
@@ -3960,7 +3971,7 @@ impl<S: Store> CommandLayer<S> {
                 state: PreviewState::Ready,
                 replaced: self.replacing(),
                 source: self.source_of(Some(&resolved)),
-                origin: self.record_origin(caller, &resolved),
+                origin: self.around_ways(&resolved, |word| self.record_origin(caller, word)),
             },
             resolved: Some(resolved),
             base,
@@ -6798,11 +6809,11 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
+    if roles::row(&transaction.row) || roles::reserved(name) {
+        return roles::owns(transaction, name);
+    }
     if solving::reserved(name) {
         return solving::row(&transaction.row) || setups::row(&transaction.row);
-    }
-    if roles::reserved(name) {
-        return roles::row(&transaction.row);
     }
     let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
     match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {

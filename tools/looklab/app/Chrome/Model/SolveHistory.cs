@@ -332,6 +332,8 @@ public static class SolveHistoryWords
         "script" => origin.Document == null ? "script" : "script " + origin.Document,
         "scramble" when origin.Seed is { } seed => "scramble, seed " + seed.ToString(CultureInfo.InvariantCulture),
         "typed" or "repair" or "import" or "scramble" => origin.Kind,
+        // A way of the program's table, which the solver picked from the list, and what else the word has.
+        "way" => "way from the table" + (origin.From is { } around ? " around " + (Origin(around) ?? "other turns") : ""),
         "part" => $"first {origin.First?.ToString(CultureInfo.InvariantCulture)} of {SolveHistory.Counted(origin.Of ?? 0, "turn")}" + (Origin(origin.From) is { } from ? ", " + from : ""),
         _ => null,
     };

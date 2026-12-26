@@ -66,7 +66,7 @@ pub mod layout;
 
 pub use binding::{resolve_binding, Arg, Binding, Destination, Resolution, RoutingClass, RoutingContext};
 pub use chord::{Chord, Key, Mods};
-pub use context::{OnScreen, Place, Pressed};
+pub use context::{OnScreen, Place, Pressed, Route, PHASES};
 pub use keymap::{check, default_specs, BindingSpec, ChordIntent, Finding, KeyMap, LIST_ROWS, TWIST_KEYS};
 pub use layout::Layout;
 

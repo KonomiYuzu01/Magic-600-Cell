@@ -13,6 +13,7 @@ use c600_command::code;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::preview::m6h_preview_bind;
+use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::results::m6h_receipts;
 use c600_shell_host::*;
 use common::previews::{poses, submit_panes, transform};
@@ -121,10 +122,14 @@ impl Run {
     }
 
     fn down(&self, chord: &str, repeat: bool) -> u32 {
+        self.key(chord, repeat).press
+    }
+
+    fn key(&self, chord: &str, repeat: bool) -> M6hKey {
         let mut key = M6hKey::default();
         // SAFETY: a live handle, readable bytes and a writable row.
         self.ok(unsafe { m6h_key_down(self.host, chord.as_ptr(), chord.len(), u32::from(repeat), &mut key) });
-        key.press
+        key
     }
 
     fn up(&self, chord: &str) {
@@ -173,6 +178,10 @@ impl Run {
 
     /// Polls until `ticket` is answered: its press.
     fn answered(&self, ticket: u64) -> u32 {
+        self.polled(ticket).press
+    }
+
+    fn polled(&self, ticket: u64) -> M6hKeyAnswer {
         let end = Instant::now() + Duration::from_secs(120);
         loop {
             let mut answer = M6hKeyAnswer::default();
@@ -180,7 +189,7 @@ impl Run {
             self.ok(unsafe { m6h_key_poll(self.host, &mut answer) });
             if answer.ticket == ticket {
                 self.ok(answer.code);
-                return answer.press;
+                return answer;
             }
             assert_eq!(answer.ticket, 0, "the answers come in press order");
             assert!(Instant::now() < end, "the key is not answered");
@@ -320,7 +329,7 @@ fn a_key_held_back_by_the_window_keeps_the_facts_of_its_press() {
         let run = Run::open(if focus == M6H_FOCUS_EDITOR { "held-editor" } else { "held-view" });
         run.focus(focus);
         let nothing = run.facts();
-        assert_eq!(nothing, M6hPressFacts { place: focus, screen: M6H_SCREEN_NOTHING, preview: 0 });
+        assert_eq!(nothing, M6hPressFacts { place: focus, route: M6H_ROUTE_PREPARE, ..Default::default() });
         run.click_preview(3);
         run.show();
         let first = run.facts();
@@ -472,6 +481,8 @@ fn facts_out_of_range_post_no_key() {
     for facts in [
         M6hPressFacts { place: M6H_FOCUS_PANEL + 1, ..Default::default() },
         M6hPressFacts { screen: M6H_SCREEN_SETTLING + 1, ..Default::default() },
+        M6hPressFacts { route: M6H_ROUTE_DRAFT, ..Default::default() },
+        M6hPressFacts { route: M6H_ROUTE_DRAFT + M6H_ROUTE_CLEANUP + 1, ..Default::default() },
     ] {
         assert_eq!(run.send(COMMIT, &facts), (M6H_E_INVALID_ARGUMENT, 0), "{facts:?}");
     }
@@ -484,7 +495,400 @@ fn facts_out_of_range_post_no_key() {
     assert_eq!(unsafe { m6h_press_facts(run.host, ptr::null_mut()) }, M6H_E_INVALID_ARGUMENT);
     for place in [M6H_FOCUS_PUZZLE, M6H_FOCUS_TEXT, M6H_FOCUS_EDITOR, M6H_FOCUS_VIEW, M6H_FOCUS_PANEL] {
         run.focus(place);
-        assert_eq!(run.facts(), M6hPressFacts { place, ..Default::default() });
+        assert_eq!(run.facts(), M6hPressFacts { place, route: M6H_ROUTE_PREPARE, ..Default::default() });
         assert_eq!(run.held_back("Escape", &run.facts()), M6H_PRESS_NONE);
+    }
+}
+
+// ----- K2, the draft route: where a turn goes
+
+/// The three phases of the draft, in their order.
+const PHASES: [&str; 3] = ["Prepare", "Core", "Cleanup"];
+
+/// Where a solve stands: its puzzle's digest and how many parts each phase of its draft holds, one for each turn that a key
+/// appended.
+type Stand = (String, [usize; 3]);
+
+impl Run {
+    /// Runs `row` as a button or the palette does: its receipt's outcome, code and message.
+    fn row(&self, row: &str, args: &str) -> [String; 3] {
+        let (before, mut job) = (self.receipts(0).len(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        self.ok(unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let told = self.receipts(before).into_iter().rfind(|receipt| receipt[0] == row).expect("a receipt");
+        [1, 2, 3].map(|at| told[at].clone())
+    }
+
+    /// [`Run::row`] of a row that must run.
+    fn runs(&self, row: &str, args: &str) {
+        let [outcome, code, message] = self.row(row, args);
+        assert!(["committed", "no_effect"].contains(&outcome.as_str()), "{row} {args}: {outcome} {code} {message}");
+    }
+
+    fn to_draft(&self) {
+        self.runs("input.destination.set", r#"{"destination":"draft"}"#);
+    }
+
+    fn to_live(&self) {
+        self.runs("input.destination.set", r#"{"destination":"live"}"#);
+    }
+
+    fn phase(&self, phase: &str) {
+        self.runs("operation.phase.select", &format!(r#"{{"phase":"{phase}"}}"#));
+    }
+
+    /// The answer of the reading `read`.
+    fn reading(&self, read: &str) -> Value {
+        let request = format!(r#"{{"read":"{read}"}}"#);
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_solve_read(self.host, request.as_ptr(), request.len()) });
+        // SAFETY: a live handle; `read` gives the buffer its size.
+        let answer = crate::read(|buffer, size, out| unsafe { m6h_answer(self.host, buffer, size, out) });
+        json::parse(answer.as_bytes()).expect("JSON")
+    }
+
+    /// The shown route: the destination and the active phase.
+    fn route(&self) -> [String; 2] {
+        let answer = self.reading("input.route");
+        let word = |name: &str| answer.get("value").and_then(|value| value.get(name)).and_then(Value::as_str);
+        ["destination", "phase"].map(|name| word(name).unwrap_or_default().to_owned())
+    }
+
+    fn stands(&self) -> Stand {
+        let answer = self.reading("draft.phases");
+        let digest = answer.get("revision").and_then(|revision| revision.get("digest")).and_then(Value::as_str);
+        let phases =
+            answer.get("value").and_then(|value| value.get("phases")).and_then(Value::as_array).expect("phases");
+        let parts = |at: usize| phases[at].get("parts").and_then(Value::as_array).map_or(usize::MAX, <[Value]>::len);
+        (digest.expect("a digest").to_owned(), [parts(0), parts(1), parts(2)])
+    }
+
+    /// Posts `chord` as the window does, with the facts of a press made now, and waits for its answer.
+    fn window(&self, chord: &str) -> u32 {
+        self.held_back(chord, &self.facts())
+    }
+
+    /// The last receipt's row, outcome and message.
+    fn last(&self) -> [String; 3] {
+        let last = self.receipts(0).pop().expect("a receipt");
+        [last[0].clone(), last[1].clone(), last[3].clone()]
+    }
+}
+
+/// Never 1 and 2: in the draft a turn reaches the live puzzle, or in live it lands in the draft. Every entrance of the
+/// host asks the same place: a key routed at once, a posted key, and a key or a click that brings the facts of its press.
+#[test]
+fn every_entrance_asks_where_a_turn_goes() {
+    let run = Run::open("entrances");
+    let entrances: [(&str, &dyn Fn(&str) -> u32); 3] = [
+        ("routed at once", &|chord| run.press(chord)),
+        ("posted", &|chord| run.answered(run.post(chord))),
+        ("with its facts", &|chord| run.window(chord)),
+    ];
+    for (name, turn) in entrances {
+        for chord in ["KeyJ", "Shift+KeyK"] {
+            run.to_live();
+            let (live, draft) = run.stands();
+            turn(chord);
+            let now = run.stands();
+            assert!(now.0 != live && now.1 == draft, "{name}, {chord}: a live turn turns the puzzle and nothing else");
+
+            run.to_draft();
+            for (at, phase) in PHASES.into_iter().enumerate() {
+                run.phase(phase);
+                let (live, mut draft) = run.stands();
+                turn(chord);
+                draft[at] += 1;
+                assert_eq!(run.stands(), (live, draft), "{name}, {chord}: a turn of the draft joins {phase} alone");
+            }
+        }
+    }
+}
+
+/// Never 1, in the frame of the switch: keys that wait when the switch is pressed were pressed before it, and keys that
+/// are posted behind it come after it. No answer is polled in between.
+#[test]
+fn a_switch_parts_the_waiting_keys_where_it_was_pressed() {
+    let run = Run::open("frame");
+    let (start, none) = run.stands();
+    assert_eq!(none, [0; 3]);
+    let before = [run.post("KeyJ"), run.post("KeyK")];
+    run.to_draft();
+    let behind = [run.post("KeyL"), run.post("KeyJ"), run.post("KeyK")];
+    for ticket in before {
+        assert_eq!(run.answered(ticket), M6H_PRESS_COMMITTED);
+    }
+    for ticket in behind {
+        assert_eq!(run.answered(ticket), M6H_PRESS_NONE);
+    }
+    let (turned, draft) = run.stands();
+    assert!(turned != start && draft == [3, 0, 0], "{draft:?}");
+    let last = [run.post("KeyL"), run.post("KeyL")];
+    run.to_live();
+    let live = run.post("KeyJ");
+    assert_eq!(last.map(|ticket| run.answered(ticket)), [M6H_PRESS_NONE; 2]);
+    assert_eq!(run.answered(live), M6H_PRESS_COMMITTED);
+    let (now, draft) = run.stands();
+    assert!(now != turned && draft == [5, 0, 0], "{draft:?}");
+}
+
+/// Never 1: a held key turns the other place after a switch, whether the platform flags its repeats or not. The key turns
+/// again only once it was let go.
+#[test]
+fn a_switch_lets_the_held_keys_go() {
+    let run = Run::open("held-route");
+    for (first, second) in [("draft", "live"), ("live", "draft")] {
+        let to = |destination: &str| if destination == "draft" { run.to_draft() } else { run.to_live() };
+        to(first);
+        run.down("KeyJ", false);
+        to(second);
+        let before = run.stands();
+        for repeat in [true, false, true] {
+            assert_eq!(run.down("KeyJ", repeat), M6H_PRESS_NONE);
+        }
+        assert_eq!(run.stands(), before, "{first} to {second}: a held key turned");
+        run.up("KeyJ");
+        run.press("KeyJ");
+        assert_ne!(run.stands(), before, "the next press turns");
+    }
+    // The phase is part of where a turn goes.
+    run.to_draft();
+    run.down("KeyJ", false);
+    run.phase("Cleanup");
+    let before = run.stands();
+    run.down("KeyJ", false);
+    assert_eq!(run.stands(), before);
+}
+
+/// Never 1, 2 and 4: a press that waited, as a click does for its pick, goes to another place or phase than the one that
+/// it was made in. It turns nothing, and its receipt says why.
+#[test]
+fn a_press_goes_where_the_window_showed_or_nowhere() {
+    let run = Run::open("old-route");
+    let live = run.facts();
+    run.to_draft();
+    let prepare = run.facts();
+    run.phase("Core");
+    let core = run.facts();
+    let refused = |facts: &M6hPressFacts, row: &str, words: &str| {
+        let before = run.stands();
+        run.held_back("KeyJ", facts);
+        assert_eq!(run.stands(), before, "{words}");
+        assert_eq!(run.last(), [row, "refused", words].map(str::to_owned));
+    };
+    let append = "operation.phase.append_twist";
+    refused(&live, append, "the key was pressed while turns went to the puzzle, and they go to Core of the draft now");
+    refused(
+        &prepare,
+        append,
+        "the key was pressed while turns went to Prepare of the draft, and they go to Core of the draft now",
+    );
+    run.held_back("KeyJ", &core);
+    assert_eq!(run.stands().1, [0, 1, 0]);
+    run.to_live();
+    refused(
+        &core,
+        "twist.apply",
+        "the key was pressed while turns went to Core of the draft, and they go to the puzzle now",
+    );
+    // In live the phase says nothing of a turn, and a key that turns nothing is no turn.
+    run.phase("Cleanup");
+    assert_eq!(run.held_back("KeyJ", &live), M6H_PRESS_COMMITTED);
+    assert_eq!(run.held_back("Ctrl+KeyZ", &core), M6H_PRESS_OTHER);
+}
+
+/// Never 3: the shown route is another than the one the next key takes. A refused switch leaves both as they were.
+#[test]
+fn the_shown_route_is_the_one_the_next_key_takes() {
+    let run = Run::open("shown");
+    let agrees = |told: [&str; 2]| {
+        assert_eq!(run.route(), told.map(str::to_owned));
+        let (live, mut draft) = run.stands();
+        run.window("KeyK");
+        let now = run.stands();
+        match told[0] {
+            "live" => assert!(now.0 != live && now.1 == draft, "{told:?}"),
+            _ => {
+                draft[PHASES.iter().position(|phase| *phase == told[1]).unwrap()] += 1;
+                assert_eq!(now, (live, draft), "{told:?}");
+            }
+        }
+        assert_eq!(run.route(), told.map(str::to_owned), "a turn does not move the route");
+    };
+    agrees(["live", "Prepare"]);
+    run.phase("Cleanup");
+    agrees(["live", "Cleanup"]);
+    run.to_draft();
+    agrees(["draft", "Cleanup"]);
+    run.runs("input.destination.set", r#"{"destination":"draft","phase":"Core"}"#);
+    agrees(["draft", "Core"]);
+    for (row, args) in [
+        ("input.destination.set", "{}"),
+        ("input.destination.set", r#"{"destination":"direct"}"#),
+        ("input.destination.set", r#"{"destination":"live","phase":"core"}"#),
+        ("input.destination.set", r#"{"destination":"live","cap":3}"#),
+        ("operation.phase.select", "{}"),
+        ("operation.phase.select", r#"{"phase":"Middle"}"#),
+        ("operation.phase.select", r#"{"phase":2}"#),
+    ] {
+        let [outcome, code, message] = run.row(row, args);
+        assert_eq!((outcome.as_str(), code.as_str()), ("refused", code::ARGUMENT_FORM), "{row} {args}: {message}");
+        agrees(["draft", "Core"]);
+    }
+    run.to_live();
+    agrees(["live", "Core"]);
+}
+
+/// The switch is the window's and not the solve's: neither history has a step of it, and no revision moves.
+#[test]
+fn the_route_leaves_nothing_in_the_solve() {
+    let run = Run::open("nothing");
+    run.press("KeyJ");
+    let stands = || {
+        let reading = run.reading("draft.phases");
+        (reading.get("revision").cloned(), reading.get("value").cloned())
+    };
+    let before = stands();
+    run.to_draft();
+    run.phase("Core");
+    run.to_live();
+    assert_eq!(stands(), before);
+    run.to_draft();
+    assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER, "the newest step is still the turn");
+    assert_eq!(run.route(), ["draft", "Core"].map(str::to_owned), "and an undo moves no route");
+}
+
+/// Never 4 and 5: Jumble comes on and the draft route stays. The route is live from the same command on, the draft cannot
+/// be chosen while Jumble is on, and the layer's words say why.
+#[test]
+fn jumble_takes_the_route_back_to_live() {
+    let run = Run::open("jumble-route");
+    run.to_draft();
+    run.phase("Core");
+    let drafting = run.facts();
+    run.down("KeyJ", false);
+    assert_eq!(run.stands().1, [0, 1, 0]);
+    let revision = || run.reading("draft.phases").get("revision").expect("a revision").canonical();
+    run.runs("jumble.on", &format!(r#"{{"revision":{}}}"#, revision()));
+    assert_eq!(run.route(), ["live", "Core"].map(str::to_owned));
+    let turned = |before: String| (before != revision(), run.stands().1);
+    let before = revision();
+    run.down("KeyJ", true);
+    run.held_back("KeyK", &drafting);
+    assert_eq!(turned(before), (false, [0, 1, 0]), "neither the held key nor the one of the draft turns the puzzle");
+    let before = revision();
+    assert_eq!(run.window("KeyK"), M6H_PRESS_COMMITTED);
+    assert_eq!(turned(before), (true, [0, 1, 0]));
+    let [outcome, code, message] = run.row("input.destination.set", r#"{"destination":"draft"}"#);
+    let words = "the retained workflow needs Jumble off";
+    assert_eq!([&*outcome, &*code, &*message], ["refused", code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, words]);
+    assert_eq!(run.route(), ["live", "Core"].map(str::to_owned));
+    // Undone, Jumble is off again, and the route waits for the solver.
+    run.press("Ctrl+KeyZ");
+    run.press("Ctrl+KeyZ");
+    assert_eq!(run.route(), ["live", "Core"].map(str::to_owned));
+    run.to_draft();
+    run.window("KeyK");
+    assert_eq!(run.stands().1, [0, 2, 0]);
+}
+
+/// Never 6: a lock keeps a turn out of the draft. The draft may hold what may not be committed: the preview tells it, and
+/// the commit refuses it.
+#[test]
+fn a_lock_stops_the_commit_and_not_the_draft() {
+    let run = Run::open("lock");
+    let every: Vec<_> = (0..35).map(|orbit| orbit.to_string()).collect();
+    run.runs("protection.orbit.set", &format!(r#"{{"orbits":[{}]}}"#, every.join(",")));
+    let (live, _) = run.stands();
+    assert_eq!(run.press("KeyJ"), M6H_PRESS_REFUSED, "the lock holds in live");
+    run.to_draft();
+    run.window("KeyJ");
+    assert_eq!(run.stands(), (live.clone(), [1, 0, 0]));
+    run.row("operation.preview", r#"{"draft":{"record":"solving/draft"}}"#);
+    run.settle();
+    run.show();
+    let shown = run.facts().preview;
+    run.row("operation.execute", &format!(r#"{{"preview":{shown}}}"#));
+    assert_eq!(run.stands(), (live, [1, 0, 0]), "nothing of it reaches the puzzle: {:?}", run.last());
+    assert_eq!(run.commits(), 0);
+}
+
+/// Never 8: something is appended without a turning key of the solver. What is typed into a field stays there, in every
+/// place that takes text, and a turn joins no scramble.
+#[test]
+fn nothing_typed_and_no_scramble_takes_a_turn() {
+    let run = Run::open("typed");
+    run.to_draft();
+    let before = run.stands();
+    for place in [M6H_FOCUS_TEXT, M6H_FOCUS_EDITOR] {
+        run.focus(place);
+        run.press("KeyJ");
+        run.window("Shift+KeyK");
+        run.answered(run.post("KeyL"));
+        assert_eq!(run.stands(), before);
+    }
+    run.focus(M6H_FOCUS_PUZZLE);
+    run.runs("session.scramble", r#"{"seed":7,"length":10000,"phase":"Prepare"}"#);
+    let before = run.stands();
+    for phase in PHASES {
+        run.phase(phase);
+        run.window("KeyJ");
+        let words = "Prepare holds a scramble, which stays apart from other turns; clear Prepare first";
+        assert_eq!(run.last(), ["operation.phase.append_twist", "refused", words].map(str::to_owned));
+        assert_eq!(run.stands(), before);
+    }
+}
+
+/// What an undo takes back in the draft: the turns that were appended, one by one, and beyond them the step before, which
+/// is a turn of the puzzle. The two have one history, in the order in which the solver made them.
+#[test]
+fn undo_in_the_draft_takes_the_last_turn_back_and_then_the_step_before() {
+    let run = Run::open("undo-route");
+    let (start, _) = run.stands();
+    run.press("KeyJ");
+    let (turned, _) = run.stands();
+    run.to_draft();
+    run.press("KeyK");
+    run.phase("Cleanup");
+    run.press("KeyL");
+    assert_eq!(run.stands(), (turned.clone(), [1, 0, 1]));
+    for left in [[1, 0, 0], [0, 0, 0]] {
+        run.window("Ctrl+KeyZ");
+        assert_eq!(run.stands(), (turned.clone(), left));
+    }
+    run.window("Ctrl+KeyZ");
+    assert_eq!(run.stands(), (start.clone(), [0; 3]), "beyond the draft the live turn goes");
+    assert_eq!(run.route(), ["draft", "Cleanup"].map(str::to_owned));
+    for back in [(turned.clone(), [0; 3]), (turned.clone(), [1, 0, 0]), (turned, [1, 0, 1])] {
+        run.window("Ctrl+KeyY");
+        assert_eq!(run.stands(), back);
+    }
+}
+
+/// The route is always there to show: each key's answer says where the next turn goes, as the reading does, for a key that
+/// turns, one that is refused and one that does something else. A press that says no route goes by the present one.
+#[test]
+fn every_keys_answer_says_the_route() {
+    let run = Run::open("answers");
+    let every = [
+        ("live", "Prepare", M6H_ROUTE_PREPARE),
+        ("draft", "Cleanup", M6H_ROUTE_DRAFT + M6H_ROUTE_CLEANUP),
+        ("draft", "Core", M6H_ROUTE_DRAFT + M6H_ROUTE_CORE),
+        ("live", "Core", M6H_ROUTE_CORE),
+    ];
+    for (destination, phase, route) in every {
+        let args = format!(r#"{{"destination":"{destination}","phase":"{phase}"}}"#);
+        run.runs("input.destination.set", &args);
+        assert_eq!(run.route(), [destination, phase].map(str::to_owned));
+        assert_eq!(run.facts().route, route);
+        for chord in ["KeyJ", "Ctrl+Enter", "ArrowLeft", "Ctrl+KeyZ"] {
+            let key = run.key(chord, false);
+            run.up(chord);
+            assert_eq!(key.route, route, "{chord}");
+            assert_eq!(run.polled(run.post(chord)).route, route, "{chord}");
+        }
+        let (_, before) = run.stands();
+        run.held_back("KeyJ", &M6hPressFacts::default());
+        assert_eq!(run.stands().1 == before, destination == "live");
     }
 }

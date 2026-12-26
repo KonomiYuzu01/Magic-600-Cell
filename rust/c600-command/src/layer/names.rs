@@ -13,13 +13,13 @@ use std::sync::{Arc, OnceLock};
 
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
-use c600_kernel::ORBITS;
+use c600_kernel::{ORBITS, PIECES};
 use c600_names::{
     read_cell, read_orbit, Kind as NameKind, Names, NamesError, OldAddressRefusal, Refusal as NameRefusal, OLD_EDITION,
 };
 pub use c600_names::{CopyForm, Object};
 
-use super::{refused, CommandLayer};
+use super::{refused, roles, CommandLayer};
 use crate::forms;
 use crate::receipt::{code, digest, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::store::Store;
@@ -286,13 +286,14 @@ impl From<NameReadError> for Error {
 }
 
 /// Per-layer state for mathematical names: optional standalone exact context, lazily built `Names` tables with the
-/// count of their builds, the layer's working orbit, and the copied texts.
+/// count of their builds, the orbits' positions, and the copied texts.
 #[derive(Default)]
 pub(super) struct NamesState {
     exact: Option<Arc<Context>>,
     table: OnceLock<Result<Names, NamesError>>,
     builds: AtomicUsize,
-    working_orbit: Option<usize>,
+    /// The positions of each moving orbit ([`CommandLayer::orbit_members`]).
+    members: OnceLock<Vec<Vec<i64>>>,
     /// The answers of `object.copy` at one revision, each text by the digest its receipt's result names. They are
     /// transient: an answer at another revision replaces them all.
     copied: Option<(Revision, BTreeMap<String, String>)>,
@@ -335,27 +336,41 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
-    /// The working orbit held by this layer for reading short names (e.g. `C3.bad`).
+    /// The orbit that the solver works on in the present solve ([`roles`]), for the short names (e.g. `C3.bad`) and the
+    /// filters too.
     pub fn working_orbit(&self) -> Option<usize> {
-        self.names.working_orbit
+        roles::working_orbit(self).and_then(|orbit| usize::try_from(orbit).ok())
     }
 
-    /// Sets (or clears) the working orbit held by this layer for short-name resolution. Refuses an out-of-range orbit
-    /// with `KN2:input.named_object_invalid`. Changes no puzzle state, history or workspace.
-    pub fn set_working_orbit(&mut self, orbit: Option<usize>) -> Result<(), Error> {
-        if let Some(o) = orbit {
-            if o >= ORBITS {
-                return Err(Error::new(
-                    code::NAMED_OBJECT_INVALID,
-                    format!("orbit {o} is out of range (0 to {})", ORBITS - 1),
-                ));
+    /// The working orbit and the version of its record, which every switch and every undo of one advances: a filter's
+    /// result stands on the orbit held when it was counted, and going away and back ends it too.
+    pub(super) fn working_orbit_stamp(&self) -> (u64, Option<usize>) {
+        (self.records.get(roles::ORBIT).map_or(0, |record| record.version), self.working_orbit())
+    }
+
+    /// The positions of each moving orbit by their numbers. Only the model determines them, so they are read once.
+    pub(super) fn orbit_members(&self) -> Result<&[Vec<i64>], Error> {
+        if self.names.members.get().is_none() {
+            let mut members = vec![Vec::new(); ORBITS];
+            let mut put = |piece: usize, orbit: i64| {
+                if let Ok(orbit) = usize::try_from(orbit) {
+                    members[orbit].push(piece as i64);
+                }
+            };
+            match self.exact_context() {
+                Some(context) => {
+                    context.model.orbit_id.iter().enumerate().for_each(|(piece, &orbit)| put(piece, orbit.into()));
+                }
+                None => {
+                    let pieces: Vec<i64> = (0..PIECES as i64).collect();
+                    let rows = self.kernel.positions(&self.kernel.solved(), &pieces)?;
+                    rows.iter().for_each(|row| put(row.piece, row.orbit.into()));
+                }
             }
+            // The layer is not shared between threads while it is read, and both sources give the same lists.
+            let _ = self.names.members.set(members);
         }
-        self.names.working_orbit = orbit;
-        // A filter's result stands on the orbit held when it was counted: going away and back ends it too.
-        self.filter_state.working_orbit_gen += 1;
-        self.generation += 1;
-        Ok(())
+        Ok(self.names.members.get().expect("set above"))
     }
 
     /// Whether the layer's `Names` tables have been built yet.
@@ -426,7 +441,7 @@ impl<S: Store> CommandLayer<S> {
             return Ok(ResolvedObject::from_names(names, object, true));
         }
 
-        let working = self.names.working_orbit;
+        let working = self.working_orbit();
         let object = match expected {
             ExpectedKind::Cell => read_cell(text).map(Object::Cell),
             ExpectedKind::Orbit => read_orbit(text).map(Object::Orbit),

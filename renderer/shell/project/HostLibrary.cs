@@ -29,13 +29,15 @@ namespace Magic600.Shell;
 /// command and job came to: <see cref="Receipts"/>, <see cref="Jobs"/>, <see cref="JobResult"/>,
 /// <see cref="CancelJob"/>, <see cref="Record"/> and <see cref="RecordLines"/>, and (K2 P4) the facts of a press,
 /// <see cref="KeyFacts"/>, with the <see cref="KeyPost(IntPtr, string, bool, bool, uint, ulong, PressFacts, out ulong)"/>
-/// that takes them. A later K2 package declares its own calls in its partial file (HostLibrary.Services.cs,
+/// that takes them. Version 18 (K2) adds where a turn goes: <see cref="KeyResult.Route"/>, <see cref="KeyAnswer.Route"/>
+/// and the facts' <see cref="PressFacts.Route"/>.
+/// A later K2 package declares its own calls in its partial file (HostLibrary.Services.cs,
 /// .Lifecycle.cs, .Research.cs, .Overlay.cs, .Observation.cs).
 /// </summary>
 public sealed unsafe partial class HostLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6h_abi_version must answer it.</summary>
-    public const uint AbiVersion = 17;
+    public const uint AbiVersion = 18;
 
     /// <summary>The name of the correctness control that <see cref="CloseSession"/> runs (the run row's).</summary>
     public const string CorrectnessControl = "journal-reopen-and-kernel-replay";
@@ -68,6 +70,12 @@ public sealed unsafe partial class HostLibrary : IDisposable
     /// <summary><see cref="PressFacts.Screen"/>: the preview <see cref="PressFacts.Preview"/> was on the screen, but not yet
     /// for the time after which it can be committed (ADR-D01.9): the key can cancel it and commits nothing.</summary>
     public const uint ScreenSettling = 2;
+
+    /// <summary><see cref="KeyResult.Route"/>, <see cref="KeyAnswer.Route"/> and <see cref="PressFacts.Route"/>: the active
+    /// phase of the draft; 0 is no route.</summary>
+    public const uint RoutePrepare = 1, RouteCore = 2, RouteCleanup = 3;
+    /// <summary>Added to the phase while a turn goes into it. Without it a turn goes to the puzzle.</summary>
+    public const uint RouteDraft = 4;
 
     public const int Ok = 0;
     public const int InvalidArgument = 1;
@@ -223,7 +231,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
     public struct KeyResult
     {
         public uint Press;
-        public uint Reserved;
+        /// <summary>Where the next turn goes: a phase, and <see cref="RouteDraft"/> more while turns go into it.</summary>
+        public uint Route;
         /// <summary>The adopted engine revision after the key; for a committed press, the one that shows it.</summary>
         public ulong EngineRevision;
     }
@@ -240,7 +249,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
         public ulong EngineRevision;
         /// <summary>1 when the key was armed and its row turns a plane: KeyRow reads it until the next poll.</summary>
         public uint RowStatus;
-        public uint Reserved;
+        /// <summary>As <see cref="KeyResult.Route"/>, at this answer.</summary>
+        public uint Route;
         public ulong RowRevision;
     }
 
@@ -305,9 +315,9 @@ public sealed unsafe partial class HostLibrary : IDisposable
         {
             throw new NotSupportedException($"the view result row is {sizeof(ViewResult)} bytes, the library's 104");
         }
-        if (sizeof(PressFacts) != 16)
+        if (sizeof(PressFacts) != 24)
         {
-            throw new NotSupportedException($"the press facts row is {sizeof(PressFacts)} bytes, the library's 16");
+            throw new NotSupportedException($"the press facts row is {sizeof(PressFacts)} bytes, the library's 24");
         }
         var library = NativeLibrary.Load(path);
         try

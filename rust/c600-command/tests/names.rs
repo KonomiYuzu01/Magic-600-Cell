@@ -257,6 +257,12 @@ fn undo(layer: &mut CommandLayer, shell: &mut Shell) {
     assert!(committed(&shell.invoke(layer, "session.undo", json::object([("hint", hint)])).unwrap()));
 }
 
+/// The solver switches to work on `orbit`.
+fn work_on(layer: &mut CommandLayer, shell: &mut Shell, orbit: i64) {
+    let receipt = shell.invoke(layer, "orbit.switch", json::object([("orbit", Value::Int(orbit))])).unwrap();
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+}
+
 /// A layer off the solved state whose two histories both hold steps to undo and a step to redo, with two records.
 fn populated_layer() -> (CommandLayer, Shell) {
     let (mut layer, mut shell) = new_layer(true);
@@ -551,7 +557,7 @@ fn round_trip_over_2000_objects_spread_across_all_orbits() {
 
 #[test]
 fn working_orbit_controls_short_forms_only() {
-    let (mut layer, _shell) = populated_layer();
+    let (mut layer, mut shell) = populated_layer();
     let no_orbit = NameReason::Name(NameRefusal::NoWorkingOrbit);
 
     // Without a working orbit, short forms are refused and never guessed.
@@ -565,7 +571,7 @@ fn working_orbit_controls_short_forms_only() {
     }
 
     // Setting working orbit to O30 resolves C3.bad to piece 1000.
-    layer.set_working_orbit(Some(30)).unwrap();
+    work_on(&mut layer, &mut shell, 30);
     assert_eq!(layer.working_orbit(), Some(30));
     let r30 = read(&layer, "C3.bad", ExpectedKind::Piece).unwrap();
     assert_eq!(r30.object, Object::Piece(1000));
@@ -576,7 +582,7 @@ fn working_orbit_controls_short_forms_only() {
 
     // Changing the working orbit to O05 resolves the same short forms to piece and position 932 and to its slot on C3,
     // while full names stay unchanged.
-    layer.set_working_orbit(Some(5)).unwrap();
+    work_on(&mut layer, &mut shell, 5);
     let model = &ctx().model;
     let slot = (2 * CELL_SLOTS..3 * CELL_SLOTS).find(|&slot| model.slot_piece[slot] == 932).unwrap();
     for (short, kind, object, full) in [
@@ -598,13 +604,16 @@ fn working_orbit_controls_short_forms_only() {
     assert_eq!(read(&layer, &bad_addr, ExpectedKind::Piece).unwrap_err().reason, no_orbit);
     assert_eq!(find(&layer, &bad_addr).unwrap_err().reason, no_orbit);
 
-    // Clearing working orbit makes short forms refused again.
-    layer.set_working_orbit(None).unwrap();
+    // Without the two switches, short forms are refused again.
+    undo(&mut layer, &mut shell);
+    assert_eq!(layer.working_orbit(), Some(30));
+    undo(&mut layer, &mut shell);
     assert_eq!(read(&layer, "C3.bad", ExpectedKind::Piece).unwrap_err().reason, no_orbit);
 
     // Out-of-range working orbit is refused.
-    let refused = unchanged(&mut layer, "a refused working orbit", |layer| layer.set_working_orbit(Some(ORBITS)));
-    assert_eq!(refused.unwrap_err().code, code::NAMED_OBJECT_INVALID);
+    let far = json::object([("orbit", Value::Int(ORBITS as i64))]);
+    let refused = unchanged(&mut layer, "a refused working orbit", |layer| shell.invoke(layer, "orbit.switch", far));
+    assert_eq!(refusal(&refused.unwrap()).code, code::NAMED_OBJECT_INVALID);
 }
 
 #[test]
@@ -807,8 +816,8 @@ fn every_refusal_of_a_text_through_read_and_find() {
     not_ready(find(&bare, "C1").unwrap_err());
     assert!(!bare.names_ready());
 
-    let (mut layer, _) = populated_layer();
-    layer.set_working_orbit(Some(30)).unwrap();
+    let (mut layer, mut shell) = populated_layer();
+    work_on(&mut layer, &mut shell, 30);
     let model = layer.revision().identity.clone();
     let other = "0".repeat(64);
     let new = |kind: &str, model: &str, name: &str| format!("Magic600.{kind}|corner-letters-v1|{model}|{name}");
@@ -874,8 +883,8 @@ fn every_refusal_of_a_text_through_read_and_find() {
 /// The refusals that depend on the kind asked for. Find asks for none, so there each text has its own answer.
 #[test]
 fn every_refusal_of_a_wrong_kind() {
-    let (mut layer, _) = populated_layer();
-    layer.set_working_orbit(Some(30)).unwrap();
+    let (mut layer, mut shell) = populated_layer();
+    work_on(&mut layer, &mut shell, 30);
     let wrong = |wanted, found| NameRefusal::WrongKind { wanted, found };
     let old = format!("Magic600.Position|incidence-address-v1|{}|{OLD_WITNESS_1000}", layer.revision().identity);
     for (text, kind, reason, found) in [
@@ -937,6 +946,7 @@ fn layer_in_jumbling_copies_reads_and_finds_without_mutating() {
     let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
     layer.pin_menu(ctx(), menu).unwrap();
     assert!(!layer.names_ready(), "pin_menu must not build names eagerly");
+    work_on(&mut layer, &mut shell, 30);
 
     let revision = layer.revision().to_json();
     let enter = shell.invoke(&mut layer, JUMBLE_ON_ROW, json::object([("revision", revision)])).unwrap();
@@ -961,13 +971,12 @@ fn layer_in_jumbling_copies_reads_and_finds_without_mutating() {
     let off = layer.jumbled().expect("Jumble is on").state().off_lattice_count();
     assert!(off > 0, "the pose is on the lattice");
     let at = layer.position().moves;
-    assert_eq!((at.undo, at.redo), (2, 1));
+    assert_eq!((at.undo, at.redo), (3, 1));
 
     // Still lazy before first name operation!
     assert!(layer.availability(OBJECT_COPY_ROW).is_ok());
     assert!(!layer.names_ready());
 
-    layer.set_working_orbit(Some(30)).unwrap();
     let before = snapshot(&layer);
     assert!(before.poses.as_ref().is_some_and(|poses| *poses != before.labels), "the live state is the poses");
 

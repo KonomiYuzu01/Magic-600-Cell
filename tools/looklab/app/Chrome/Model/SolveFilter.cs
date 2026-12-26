@@ -596,13 +596,12 @@ public sealed class SolveFilter
         Tell(host, "selected_piece", piece);
     }
 
-    /// <summary>The argument of orbit.switch: an orbit as in O05, or "none". Why it is neither, or null with the orbit.</summary>
+    /// <summary>The argument of orbit.switch: an orbit as in O05. Why it is none, or null with the orbit.</summary>
     public static string? WorkingOrbit(string? argument, out int? orbit)
     {
         orbit = null;
-        if (argument == "none") return null;
         if (argument is { Length: 3 } && argument[0] is 'O' or 'o' && int.TryParse(argument.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id < OrbitCount) { orbit = id; return null; }
-        return "it needs an orbit, O00 to O34, or none";
+        return "it needs an orbit, O00 to O34";
     }
 
     /// <summary>Says the working orbit to the host, for whoever sets it.</summary>

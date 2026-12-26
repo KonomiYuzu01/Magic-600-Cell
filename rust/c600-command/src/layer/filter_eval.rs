@@ -736,7 +736,7 @@ impl HomeSlots {
     }
 
     /// The home slots of `position`.
-    fn of(&self, position: usize) -> &[u32] {
+    pub(super) fn of(&self, position: usize) -> &[u32] {
         &self.slots[self.first[position] as usize..self.first[position + 1] as usize]
     }
 

@@ -48,7 +48,6 @@ pub(super) struct FilterState {
     names: OnceLock<Result<Names, NamesError>>,
     homes: OnceLock<Arc<HomeSlots>>,
     pub(super) evaluator: Option<Box<dyn FilterEvaluator>>,
-    pub(super) working_orbit_gen: u64,
     pub(super) selected_piece: Option<usize>,
     pub(super) selected_piece_gen: u64,
     pub(super) display_policy: FilterDisplayPolicy,
@@ -78,7 +77,6 @@ impl Default for FilterState {
             names: OnceLock::new(),
             homes: OnceLock::new(),
             evaluator: None,
-            working_orbit_gen: 0,
             selected_piece: None,
             selected_piece_gen: 0,
             display_policy: FilterDisplayPolicy::default(),
@@ -140,11 +138,6 @@ impl<S: Store> CommandLayer<S> {
             self.filter_state.names = OnceLock::new();
         }
         self.generation += 1;
-    }
-
-    /// Sets the working orbit and advances the filter dynamic-context working-orbit generation.
-    pub fn set_filter_working_orbit(&mut self, orbit: Option<usize>) -> Result<(), Error> {
-        self.set_working_orbit(orbit)
     }
 
     /// The currently selected piece held for the `selected` dynamic filter atom.

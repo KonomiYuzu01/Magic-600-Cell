@@ -53,7 +53,7 @@ fn named(name: &str, version: u64) -> Value {
 }
 
 fn beside() -> Beside {
-    Beside { setups: Default::default(), route: Err(not_built()) }
+    Beside { setups: Default::default(), route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.
@@ -543,32 +543,21 @@ fn the_facts_name_their_head_and_the_pieces_come_in_number_order() {
     assert_eq!((get(&unknown, "value.facts"), rows(&unknown, "value.pieces").len()), (&Value::Null, 0));
 }
 
-/// Never: a reading that is only prepared says something of the solve. Its answer has a reason and no value.
-#[test]
-fn a_reading_that_is_not_built_says_so_and_nothing_else() {
-    let mut solve = told();
-    let before = stood(&solve);
-    for request in [
-        r#"{"read":"solve.roles"}"#,
-        r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
-        r#"{"read":"setup.rows","for":"target"}"#,
-        r#"{"read":"input.route"}"#,
-    ] {
-        let answer = answer(&mut solve.layer, beside(), request).unwrap();
-        let refused = json::object([("code", text(code::ROW_NOT_BUILT)), ("message", text("not in this build yet"))]);
-        assert_eq!((get(&answer, "refused"), get(&answer, "value")), (&refused, &Value::Null), "{request}");
-        assert!(stood(&solve) == before, "{request} changed the solve");
-    }
-    for request in [r#"{"read":"solve.roles","orbit":3}"#, r#"{"read":"input.route","phase":"Core"}"#] {
-        assert_eq!(answer(&mut solve.layer, beside(), request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
-    }
-}
-
 /// A request of another form is no reading.
 #[test]
 fn a_request_of_another_form_answers_no_reading() {
     let mut solve = Solve::new();
-    for request in ["", "[]", "{}", r#"{"read":7}"#, r#"{"read":"history"}"#, r#"{"read":"draft.phases","limit":1}"#] {
+    let forms = [
+        "",
+        "[]",
+        "{}",
+        r#"{"read":7}"#,
+        r#"{"read":"history"}"#,
+        r#"{"read":"draft.phases","limit":1}"#,
+        r#"{"read":"solve.roles","orbit":3}"#,
+        r#"{"read":"input.route","phase":"Core"}"#,
+    ];
+    for request in forms {
         assert_eq!(answer(&mut solve.layer, beside(), request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
     }
 }

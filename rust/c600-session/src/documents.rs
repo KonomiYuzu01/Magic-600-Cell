@@ -57,7 +57,7 @@ use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
 };
 use c600_command::{
-    code as layer_code, Error, History, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+    code as layer_code, Error, History, Note, Origin, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -815,8 +815,40 @@ type Maker = (&'static str, String, String);
 /// only a word that the solver alone made, and a press that commits no word of a draft, is `manual`. Another word names
 /// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
 /// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
-/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says.
-fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
+/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says. No block
+/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]).
+fn made_by(t: &Transaction, kept: &BTreeMap<String, String>, noted: Option<&Note>) -> Maker {
+    let (origin, assistance, note) = block_says(t, kept);
+    let Some(Origin::Way { ways, .. }) = noted.and_then(|noted| noted.origin.as_ref()) else {
+        return (origin, assistance, note);
+    };
+    let ways = ways.iter().map(|way| {
+        let (orbit, position, node) = (way.orbit, way.position, way.node);
+        format!("way from the program's table: orbit {orbit}, position {position}, node {node}")
+    });
+    (origin, assistance, with_ways(note, &ways.collect::<Vec<_>>()))
+}
+
+/// The most characters of an operation's note that a log's import reads (`c600-log/src/c600.rs`).
+const NOTE_MAX: usize = 500;
+
+/// A note with as many of these ways as a log's note holds, and the number of the others.
+fn with_ways(note: String, ways: &[String]) -> String {
+    let mut said: Vec<String> = Some(note).filter(|note| !note.is_empty()).into_iter().collect();
+    for (at, way) in ways.iter().enumerate() {
+        let more = format!("and {} more from the program's table", ways.len() - at);
+        let held: usize = said.iter().map(|one| one.chars().count() + 2).sum();
+        let rest = if at + 1 == ways.len() { 0 } else { 2 + more.chars().count() };
+        if held + way.chars().count() + rest > NOTE_MAX {
+            said.push(more);
+            break;
+        }
+        said.push(way.clone());
+    }
+    said.join("; ")
+}
+
+fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
     let imported = t.row == c600_command::LOG_IMPORT_ROW;
     let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let Some(block) = t.block.as_deref() else {
@@ -847,6 +879,11 @@ fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
 /// model and a session with Jumble on are refused.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
+    noted_log(kernel, table, history, &BTreeMap::new())
+}
+
+/// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
+fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
     if let Some(damaged) = &history.damaged {
         return Err(damaged.clone());
     }
@@ -868,7 +905,7 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
-                let maker = stepped.unwrap_or_else(|| made_by(t, &kept));
+                let maker = stepped.unwrap_or_else(|| made_by(t, &kept, notes.get(&t.order)));
                 let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
@@ -1599,10 +1636,10 @@ impl Live {
     }
 
     fn log(self) -> Result<Log, Error> {
-        let history = self.history.history();
+        let (history, notes) = (self.history.history(), self.history.notes());
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
         drop(self.history);
-        let mut log = session_log(&self.model.kernel, &self.model.table, &history?)?;
+        let mut log = noted_log(&self.model.kernel, &self.model.table, &history?, &notes)?;
         log.preferences = self.preferences;
         log.documents = self.documents;
         Ok(log)
@@ -2499,5 +2536,29 @@ impl Held for DocumentWorker {
 
     fn tell(&mut self, answer: &Value) {
         self.end.tell(answer.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{with_ways, NOTE_MAX};
+
+    #[test]
+    fn a_note_with_many_ways_stays_as_long_as_an_import_reads() {
+        let way = |n: usize| format!("way from the program's table: orbit 33, position {}, node {}", 7_000 + n, 90 + n);
+        let source = format!("script source sha256 {}", "a".repeat(64));
+        for before in [String::new(), source] {
+            for count in [0, 1, 2, 5, 6, 7, 8, 9, 40, 1_000] {
+                let ways: Vec<String> = (0..count).map(way).collect();
+                let note = with_ways(before.clone(), &ways);
+                assert!(note.chars().count() <= NOTE_MAX, "{count}: {note}");
+                assert!(note.starts_with(&before));
+                // Each way is said, or counted among the others.
+                let said = ways.iter().filter(|way| note.contains(way.as_str())).count();
+                let more =
+                    note.rsplit("and ").next().and_then(|end| end.strip_suffix(" more from the program's table"));
+                assert_eq!(said + more.map_or(0, |n| n.parse::<usize>().unwrap()), count, "{note}");
+            }
+        }
     }
 }

@@ -801,6 +801,11 @@ impl Kernel {
         &self.model.manifest_sha256
     }
 
+    /// The SHA-256 of the execution trees' file, which the setup ways are read from ([`Kernel::setup_nodes`]).
+    pub fn trees_sha256(&self) -> &str {
+        &self.model.trees_sha256
+    }
+
     /// Refuses with `KN1:input.identity_mismatch`, naming the first differing field, unless `identity` is the loaded
     /// model's block.
     pub fn check_identity(&self, identity: &IdentityBlock) -> Result<(), Refusal> {
@@ -961,6 +966,13 @@ impl Kernel {
     /// The two fixed buffer positions of `orbit`, from its execution tree.
     pub fn orbit_buffers(&self, orbit: usize) -> Option<[usize; 2]> {
         self.model.trees.get(orbit).map(|tree| tree.buffers)
+    }
+
+    /// The position of the third piece of `orbit`'s certified star, beside its two buffers, from the root of its
+    /// execution tree.
+    pub fn orbit_third(&self, orbit: usize) -> Option<usize> {
+        let slot = *self.model.trees.get(orbit)?.frames.first()?.first()?;
+        Some(self.model.slot_piece[slot as usize] as usize)
     }
 
     /// Normalizes a recipe in 0.4's JSON form, a list of `{"kind": "word", "moves": [...]}` and
@@ -1360,6 +1372,21 @@ impl Kernel {
             first: None,
             digest: c600_digest::Sha256::new(),
         })
+    }
+
+    /// The frame nodes of `orbit`'s execution tree whose frame lies at `position`, in the tree's own order, which says
+    /// nothing else: the paths to them ([`Star::path`]) are the tree's ways to the position (K2, draft). The orbit's two
+    /// buffers have none. An orbit outside 0 to 34 and a position outside it are refused.
+    pub fn setup_nodes(&self, orbit: i64, position: i64) -> Result<Vec<usize>, Refusal> {
+        let named = |n: i64, limit: usize| usize::try_from(n).ok().filter(|&n| n < limit);
+        let refused = || Refusal::new(codes::NAMED_OBJECT_INVALID, format!("no position {position} in orbit {orbit}"));
+        let (tree, position) = named(orbit, ORBITS).zip(named(position, PIECES)).ok_or_else(refused)?;
+        if self.model.piece_orbit[position] as i64 != orbit {
+            return Err(refused());
+        }
+        let at = |frame: &Vec<i32>| frame.first().map(|&slot| self.model.slot_piece[slot as usize] as usize);
+        let frames = self.model.trees[tree].frames.iter().enumerate();
+        Ok(frames.filter(|(_, frame)| at(frame) == Some(position)).map(|(node, _)| node).collect())
     }
 
     /// The progress rows of a state, as 0.4's `PuzzleState.progress()`.

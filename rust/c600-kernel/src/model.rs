@@ -56,6 +56,7 @@ pub(crate) struct Census {
 pub(crate) struct Model {
     pub model_id: String,
     pub manifest_sha256: String,
+    pub trees_sha256: String,
     pub verified_files: usize,
     pub slot_piece: Vec<i32>,
     pub piece_orbit: Vec<i32>,
@@ -409,10 +410,15 @@ impl Model {
         }
 
         let trees = trees.join()?;
+        let trees_sha256 = digests
+            .iter()
+            .find(|(name, _)| name.ends_with("execution_trees.json.gz"))
+            .map(|(_, digest)| digest.clone());
 
         Ok(Model {
             model_id,
             manifest_sha256,
+            trees_sha256: trees_sha256.ok_or_else(|| fail("manifest.json does not list the execution trees"))?,
             verified_files: digests.len(),
             slot_piece,
             piece_orbit,

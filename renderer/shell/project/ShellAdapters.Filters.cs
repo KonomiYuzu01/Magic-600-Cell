@@ -255,7 +255,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             if (SolveFilter.WorkingOrbit(argument, out var orbit) is null)
             {
                 WorkingOrbit(orbit);
-                if (_filter.Now is { } now && now.WorkingOrbit == orbit) seat.Frame.Say("Working orbit " + (orbit is int id ? OrbitAtlas.Name(id) : "none"));
+                if (orbit is int id && _filter.Now is { } now && now.WorkingOrbit == id) seat.Frame.Say("Working orbit " + OrbitAtlas.Name(id));
             }
             return;
         }

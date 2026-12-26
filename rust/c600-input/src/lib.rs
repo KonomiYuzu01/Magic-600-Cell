@@ -50,12 +50,15 @@
 //! - A live twist's release (BND.4, BND.5; no preview for a live twist, owner answer of 6 November 2026): the solver
 //!   releases a live twist with the twist key's key-down, the one deliberate action that commits it. Its key-up and
 //!   its repeats release nothing more, and a refused key-down (busy lane, no menu, no grip) releases nothing.
-//! - A relative name with nothing to resolve to (no draft, grip, phase, list, entry or row) refuses the press before
+//! - A relative name with nothing to resolve to (no draft, grip, list, entry or row) refuses the press before
 //!   any envelope with `KN5:input.argument_form`, as `Shell::press` does for a missing draft; no presented preview is
 //!   `KN5:stale.no_fresh_preview` and no undo target `KN5:stale.undo_superseded`.
-//! - The router changes no workspace or view state itself: the grip, the destination, the selected phase, the list
-//!   selection and the scrub position change when their rows run, and the headless layer does not build those rows
-//!   yet (`KN5:input.row_not_built`). Tests set them directly.
+//! - The router changes no workspace or view state itself: the grip, the list selection and the scrub position change when
+//!   their rows run, and the headless layer does not build those rows yet (`KN5:input.row_not_built`). Tests set them
+//!   directly.
+//! - Where a turn goes (K2; ADR-D01.66): the destination and the active phase are the shell's
+//!   ([`c600_command::Shell::route`]), and the router keeps none of its own to differ from them. It asks at each event, and
+//!   a route that changed lets go of the held keys and of an open prefix group.
 //! - The applied grip-slot map (EV4.8; DT-M1 K2, K6; LP4-8): the layer holds it, and only the solver's `grip.rebind`
 //!   changes it ([`c600_command::grip`]). Before the first rebind the host's default map applies, the slot map a
 //!   [`Context`] is made with; [`Router::slots`] reads the applied map at each press, so a slot key resolves against

@@ -2,9 +2,10 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use c600_command::keys::{Arg, BindingSpec, Destination, Pressed, Route, RoutingClass};
 use c600_command::{
-    code, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, MemoryStore, Provenance, Receipt, Secret,
-    Shell, Status, Table, TransactionKind, RECORD_ROW,
+    code, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Invocation, MemoryStore, Overlay,
+    Provenance, Receipt, Secret, Shell, Status, Table, TransactionKind, RECORD_ROW,
 };
 use c600_jumble::rotation;
 use c600_jumble::twist::Menu;
@@ -612,4 +613,98 @@ fn host_examples() {
         assert_eq!(reply.status.code(), refusal);
         println!("{}", json::object([("call", request), ("reply", reply.to_json())]).canonical());
     }
+}
+
+const DESTINATION: &str = "input.destination.set";
+const PHASE: &str = "operation.phase.select";
+
+fn to(destination: &str) -> Value {
+    json::object([("destination", text(destination))])
+}
+
+/// K2, the draft route. Never: the switch is a step of the solve, or somebody other than the solver's own shell sets it. The
+/// shell carries both rows out for every caller of its own, and the layer refuses them in words to a call that goes past
+/// the shell and to a run.
+#[test]
+fn the_shell_carries_out_the_rows_of_the_route_and_the_layer_none() {
+    let mut f = fixture();
+    let stands = |f: &Fixture| (f.layer.position(), f.layer.records().clone(), f.layer.store().log.len());
+    let before = stands(&f);
+    assert_eq!(f.shell.route(), Route::START);
+    let core = json::object([("phase", text("Core"))]);
+    for (row, args) in [(DESTINATION, to("draft")), (PHASE, core.clone())] {
+        let answer = f.call(row, args.clone());
+        assert!(matches!(answer.status, Status::Accepted), "{row}: {:?}", answer.status);
+        let palette = f.shell.read_palette(&f.layer).clone();
+        assert_eq!(palette.entry(row).expect(row).availability, Ok(()), "{row}");
+
+        let epoch = f.layer.revision().epoch;
+        let past = |command: &str| Invocation {
+            command: format!("{command}/{row}"),
+            row: row.into(),
+            args: args.clone(),
+            token: None,
+            epoch,
+            budget: None,
+        };
+        let Status::Refused(why) = f.layer.invoke(&Caller::Shell, past("past")).status else { panic!("{row}") };
+        assert_eq!(
+            (why.code, why.detail),
+            (code::ROW_NOT_BUILT, format!("`{row}` is not built in the headless layer"))
+        );
+        let run = Caller::Runtime { run: "stray".into() };
+        let Status::Refused(why) = f.layer.invoke(&run, past("run")).status else { panic!("{row} of a run") };
+        assert!(!why.detail.is_empty());
+        let mut table = Table::h08().with_drafts();
+        let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
+        assert_eq!(table.serve_row(row, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{row}");
+    }
+    assert_eq!(f.shell.route(), Route { destination: Destination::Draft, phase: "Core" });
+    assert_eq!(stands(&f), before);
+    f.shell.restart(Secret::fixed(SECRET));
+    assert_eq!(f.shell.route(), Route { destination: Destination::Live, phase: "Core" });
+}
+
+/// Never: the shell's own key route sends a turn to another place or phase than the shown one. A press that waited while the
+/// route changed is refused, and a key that means the same by every route is not.
+#[test]
+fn the_shells_key_route_goes_by_the_route() {
+    let mut f = fixture();
+    let fixed = |args: &Value, name: &str| Arg::Fixed(args.get(name).unwrap().clone());
+    let args = turn(2);
+    let turning = || vec![("cap", fixed(&args, "cap")), ("rotation", fixed(&args, "rotation"))];
+    let bound = |row: &str, args| BindingSpec::new(&["F7"], RoutingClass::Global, row, args);
+    f.shell.bind(bound("twist.apply", turning()).only(Destination::Live)).unwrap();
+    let appending = [turning(), vec![("phase", Arg::Phase)]].concat();
+    f.shell.bind(bound(APPEND, appending).only(Destination::Draft)).unwrap();
+    let press = |f: &mut Fixture, key: &str, route: Option<Route>| {
+        f.shell.press_at(&mut f.layer, key, false, Pressed { route, ..Pressed::default() }).map(Option::unwrap)
+    };
+    let live = f.shell.route();
+    assert!(matches!(press(&mut f, "F7", Some(live)).unwrap().status, Status::Committed(_)));
+    let (head, none) = (f.layer.revision().digest.clone(), Vec::<i64>::new());
+    let draft = |f: &Fixture| f.layer.current_draft().unwrap();
+    f.call(DESTINATION, to("draft"));
+    let prepare = f.shell.route();
+    f.call(PHASE, json::object([("phase", text("Cleanup"))]));
+    let cleanup = f.shell.route();
+    for route in [None, Some(cleanup)] {
+        assert!(matches!(press(&mut f, "F7", route).unwrap().status, Status::Completed(_)));
+    }
+    assert_eq!(draft(&f), [none.clone(), none.clone(), [retained(2), retained(2)].concat()]);
+    // A call that names the puzzle, as a menu's or a recording's step can, goes past the route no more than a key does.
+    let args =
+        json::object([("cap", args.get("cap").unwrap().clone()), ("rotation", args.get("rotation").unwrap().clone())]);
+    let why = f.shell.invoke(&mut f.layer, "twist.apply", args).unwrap_err();
+    assert_eq!(why.detail, "this turn is for the puzzle, and turns go to Cleanup of the draft now");
+    for old in [live, prepare] {
+        let why = press(&mut f, "F7", Some(old)).unwrap_err();
+        assert_eq!(why.code, code::REVISION_CHANGED);
+        assert!(why.detail.ends_with("and they go to Cleanup of the draft now"), "{}", why.detail);
+    }
+    f.call(DESTINATION, to("live"));
+    assert_eq!(press(&mut f, "F7", Some(cleanup)).unwrap_err().code, code::REVISION_CHANGED);
+    assert_eq!((f.layer.revision().digest.clone(), draft(&f)[2].len()), (head, 2 * retained(2).len()));
+    assert_eq!(press(&mut f, "Ctrl+KeyZ", Some(cleanup)).unwrap().status.code(), None, "an undo is no turn");
+    assert_eq!(draft(&f)[2], retained(2));
 }

@@ -14,7 +14,9 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
-//! | `solve.roles`, `solve.unfinished`, `setup.rows`, `input.route` | not built yet: `roles.rs`, `setups.rs`, `route.rs` |
+//! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
+//! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //!
 //! ## An answer
 //!
@@ -36,7 +38,8 @@
 //!   gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
 //! - A phase is `{"phase", "record", "parts", "turns", "letters", "refusal", "notice"}`: its parts in order, the number of
 //!   its turns and the turns, or why it gives none. Parts or letters that are too long for an answer are null, and `notice`
-//!   says so; no part is left out of a list.
+//!   says so; no part is left out of a list. A named part with `"inverse": true` is that word played backwards, and one with
+//!   `way` is a way of the program's table ([`c600_command::TableWay`]).
 //! - Of `solve.completion`, `facts` are the present head's, or null when they are not known: never zero, never finished.
 //!   They are `{"complete", "colours_restored", "left", "centres": row, "orbits": [row, ...]}` with the 35 orbits in their
 //!   fixed order, and a row is `{"orbit", "solved", "pieces", "home", "moved", "turned", "off_lattice", "colours"}`:
@@ -49,6 +52,7 @@
 //!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
 //!   `next` is the last piece of the page when more follow, for `after`.
 
+use c600_command::keys::Route;
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::solving::DraftPhase;
@@ -89,20 +93,15 @@ fn invalid(what: &str) -> Failure {
     (M6H_E_INVALID_ARGUMENT, format!("the request {what}"))
 }
 
-/// Why a reading that has its place here has no answer: the package that builds it has not come yet.
-pub(crate) fn not_built() -> Error {
-    Error::new(code::ROW_NOT_BUILT, "not in this build yet")
-}
-
 /// What a reading asks the host for beside the layer.
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
-    pub route: Result<Value, Error>,
+    pub route: Route,
 }
 
 impl Beside {
     fn of(turns: &mut Turns) -> Self {
-        Self { setups: turns.services().setups.clone(), route: crate::route::route(turns) }
+        Self { setups: turns.services().setups.clone(), route: turns.route() }
     }
 }
 
@@ -125,7 +124,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
-        "input.route" if bare => beside.route,
+        "input.route" if bare => Ok(crate::route::value(beside.route)),
         "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
         _ => return Err(invalid("names an unknown reading")),
     };

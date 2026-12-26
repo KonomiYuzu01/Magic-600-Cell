@@ -29,8 +29,8 @@ internal static class ShellDocuments
     private static string? shownPane;
     private static (string Name, string? Binding) shownAs;
     private const string ChangedSinceExit = "sweep.6cs";
-    // ADR-D03 D10 (ADR-D03.40): the import of a checked log, on sample data; outside sample mode the row waits.
-    // It waits for K2's import commit, its recovery checkpoint and its undo journal (ADR-D01.82).
+    // ADR-D03 D10 (ADR-D03.40): the import of a checked log, on sample data. K2: the live solve's import is the services'
+    // (SessionServices), and this shows its bar. The row comes here only where the window has no solve, and waits.
     private const string ImportWaiting = "the import of a log into the session is not in this build yet";
     private static LogImport? imports;
     private static SolvingDemo? sampleDemo;
@@ -63,8 +63,10 @@ internal static class ShellDocuments
         imported = null;
         compared = null;
         comparison = null;
-        LogImport gate = imports = new LogImport();
-        gate.Asked += ShowImport;
+        LogImport gate = imports = sampleOn ? new LogImport() : ShellAdapters.Services.Question;
+        // The live solve's question outlives a frame that is built anew.
+        gate.Asked -= AskImport;
+        gate.Asked += AskImport;
         // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
         D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
         // ADR-D03 D4: in sample mode, picks, rail cells and the caret reach the inspector and the editor.
@@ -175,7 +177,7 @@ internal static class ShellDocuments
         frame.Say(line);
     }
 
-    /// <summary>ADR-D03 D10: why the import row cannot run now, or null. Outside sample mode it waits for K2.</summary>
+    /// <summary>ADR-D03 D10: why the import row cannot run now, or null. Outside sample mode the services answer first.</summary>
     internal static string? ImportReason(string? argument) =>
         !sampleOn ? ImportWaiting : documents is { } set && imports is { } gate ? gate.Reason(set.Active, argument) : LogImport.NeedsLog;
 
@@ -210,7 +212,24 @@ internal static class ShellDocuments
     {
         if (documents is not { } set || imports is not { } gate) return;
         foreach (KeyValuePair<string, DocumentBody> body in Bodies)
-            if (GodotObject.IsInstanceValid(body.Value)) body.Value.AskImport(body.Key == "document:" + set.Active.Id && gate.AskingOf(set.Active));
+        {
+            if (!GodotObject.IsInstanceValid(body.Value)) continue;
+            bool asks = body.Key == "document:" + set.Active.Id && gate.AskingOf(set.Active);
+            body.Value.AskImport(asks);
+            // K2: on the live solve the bar says what the import will do.
+            if (asks && gate.Line is { } line && body.Value.GetNode<ImportGateBar>(ImportGateBar.BarName).GetChild(0) is Label ask)
+            {
+                ask.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                ask.Text = line;
+            }
+        }
+    }
+
+    // A question opened or closed. K2: the live solve's comes up on the log's pane, wherever it was asked for.
+    private static void AskImport()
+    {
+        ShowImport();
+        if (!sampleOn && imports?.Asking != null && shownPane is { } pane && owner is { } frame && GodotObject.IsInstanceValid(frame)) frame.Model.Bring(pane);
     }
 
     // K2: a script is shown by the live editor, whose pane is the layout's own. Sample mode, and a window whose editor did not open,

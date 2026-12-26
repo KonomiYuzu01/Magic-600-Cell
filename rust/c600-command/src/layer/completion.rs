@@ -419,6 +419,15 @@ impl<S: Store> CommandLayer<S> {
         self.completion.earned.clone()
     }
 
+    /// Whether the value of `record` was written in the present solve. An undo gives a value back with the action that
+    /// wrote it, and a new action drops the beginnings that only a redo could reach, so the last beginning up to that
+    /// action is the solve it was written in.
+    pub(super) fn of_this_solve(&self, record: &str) -> bool {
+        let Some(origin) = self.origins.get(record) else { return false };
+        let begun = self.completion.turnovers.range(..=origin.order).next_back();
+        begun.map_or(0, |(_, over)| over.after) == self.completion.solve
+    }
+
     /// Whether the facts are those of the head.
     fn counted(&self) -> bool {
         self.completion.at == self.revision.digest && self.completion.at == self.state_digest()
