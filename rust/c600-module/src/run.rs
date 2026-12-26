@@ -81,6 +81,10 @@ pub struct Outcome {
     pub captures: Vec<Capture>,
     /// The IDs of the proposals refused at the preview point because their block may read state (LG3.13, BND.39).
     pub separated: Vec<String>,
+    /// The block of what the run gives at its end, its output included (BND.22, BND.24), as FP.17's canonical bytes: every
+    /// state that it read and every part that it took in count, where a proposal's block is of its own moment. The
+    /// canonical result bytes do not have it.
+    pub block: Vec<u8>,
 }
 
 /// Why [`Ready::run_with`] gave no outcome: the run was refused before any operation because its session or menu
@@ -179,11 +183,12 @@ impl Ready {
         };
         let mut outer = Outer { boundary, gate: &gate };
         let ran = execute(&mut outer);
+        let block = outer.boundary.block();
         let shell = std::mem::take(&mut outer.boundary.shell);
         let captures = std::mem::take(&mut outer.boundary.captures);
         let separated = gate.separated.take();
         match ran {
-            Ok(run) => Ok(Outcome { run, shell, captures, separated }),
+            Ok(run) => Ok(Outcome { run, shell, captures, separated, block }),
             Err(cause) => Err(Halt::Executor(Halted { cause, shell, captures, separated })),
         }
     }
@@ -224,8 +229,8 @@ impl Host for Outer<'_> {
         answer
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.boundary.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.boundary.sink(sink, value, bytes, site)
     }
 }
 
@@ -253,8 +258,8 @@ impl Host for Split<'_> {
         self.engine.declared(request)
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.engine.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.engine.sink(sink, value, bytes, site)
     }
 }
 

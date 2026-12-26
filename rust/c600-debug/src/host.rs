@@ -65,7 +65,7 @@ impl Host for ReadOnly<'_> {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         let (kind, target) = match sink {
             Sink::View => ("view", String::new()),
             Sink::Workspace { record, .. } => ("workspace", (*record).to_owned()),

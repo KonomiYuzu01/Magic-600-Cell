@@ -15,7 +15,8 @@
 //!   call id, and a `tariff`, `perform` or `sink` request); `done` (run, acknowledgement, and the summary, value and
 //!   output, or the refusal stage, codes and detail).
 //! - Parent to child: `run` (sources, module, entry, arguments, limits, tariffs, seed, record flag, profile, grant,
-//!   declassifiers, source-range flag), `answer` (tariff, value, delivered, or refusal code), `cancel` (run, why).
+//!   declassifiers, policy table version 1's inputs, source-range flag), `answer` (tariff, value, delivered, or refusal
+//!   code), `cancel` (run, why).
 //! - Values, types and summaries use [`codec`]'s canonical tagged encoding: exactly one encoding per value.
 //! - KI.5: a new call acknowledges the last answer; the parent answers a repeated delivery of the open call from its
 //!   record, at most [`parent::MAX_REPEATS`] times, and never calls the host twice for it.
@@ -148,7 +149,10 @@
 //!     [`FAULT_HOOK`] says whether a build has the hook. The product build has the feature off. The test child
 //!     `c600-runtime-hooked`, built only with the feature, records the hook's calls and injects nothing.
 //! 17. **Bound jobs** (EV1.7, EV1.11; LP4-2): [`bound::BoundJob`] builds a job wholly from one checked module version,
-//!     a `c600_module::Binding`, and [`Runtime::run_bound`] runs it. The wire is unchanged: the child gets the bound
+//!     a `c600_module::Binding`, and [`Runtime::run_bound`] runs it. An entry that the host approved under policy table
+//!     version 1 (OV-5) crosses with that policy's inputs ([`EntryPolicy`]; protocol byte 3), and the child admits it
+//!     under the same table; before, the child read every bound entry under the interim reading and refused an own
+//!     tool that prepares a preview. The policy is an admission input, no authority (draft 10). The child gets the bound
 //!     bytes with the run and holds them to its end, so a run suspended at a host call resumes on them after another
 //!     version activates. The drafts of the binding are in [`bound`].
 
@@ -163,8 +167,8 @@ pub mod program;
 pub mod wire;
 
 pub use bound::{run_bound_in_process, BoundJob};
-pub use parent::{Canceller, Config, Fault, FaultKind, Killer, Runtime};
-pub use program::{run_in_process, Ended, Job, JobOptions, Refused, Stage};
+pub use parent::{Canceller, Config, Fault, FaultKind, Halter, Killer, Runtime};
+pub use program::{run_in_process, Ended, EntryPolicy, Job, JobOptions, Refused, Stage};
 
 /// The variable that selects a fault rehearsal in a debug build of the child: `<kind>@<answers>`.
 pub const FAULT_VARIABLE: &str = "C600_RUNTIME_FAULT";

@@ -8,7 +8,7 @@ mod support;
 use c600_check::Grant;
 use c600_digest::sha256;
 use c600_module::code::NOT_GRANTED;
-use c600_module::{Entry, HostPolicy, Identity, Modules, Refusal, RunRequest};
+use c600_module::{verify, Entry, HostPolicy, Identity, Modules, Refusal, RunRequest};
 use c600_run::boundary::{Answer, Store};
 use c600_run::interp::Options;
 use c600_run::provenance::{self, hex, Author, Producer, Profile};
@@ -285,6 +285,22 @@ fn lp6_04_a_built_in_entry_must_be_a_shipped_module() {
     let refused = install(&host, &other, &built_in).unwrap_err();
     assert_eq!(refused.code, NOT_GRANTED);
     assert!(refused.detail.contains("not its shipped bytes"), "{refused:?}");
+}
+
+/// A host learns from the policy which modules of a closure are shipped. The solver's own module is none of them, and other
+/// bytes under a shipped name are refused.
+#[test]
+fn a_host_reads_which_modules_of_a_closure_are_shipped() {
+    let source = module("m", &[], &[], BODY);
+    let shipped_in = |policy: &HostPolicy, package: &Package| {
+        let closure = verify(&package.manifest, &package.lock, &package.files, &Identity::full()).unwrap();
+        policy.shipped_in(&closure)
+    };
+    let own = package(&source, &[]);
+    assert!(shipped_in(&HostPolicy::v1(), &own).unwrap().is_empty(), "the solver's own module is not shipped");
+    let policy = HostPolicy::v1().with_shipped("m", source.as_bytes());
+    assert!(shipped_in(&policy, &own).unwrap().into_iter().eq(["m".to_owned()]));
+    assert_eq!(code(shipped_in(&policy, &package_of_other_bytes())), NOT_GRANTED);
 }
 
 fn package_of_other_bytes() -> Package {

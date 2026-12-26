@@ -12,18 +12,25 @@
 //! - **Admission column.** An approval carries no class rows, so a built-in entry's binding has no built-in column to
 //!   name (`JobOptions::built_in`, BND.57). [`BoundJob::new`] refuses it at the admission stage, without a code; such
 //!   an entry runs in process (`c600_module::Binding::run`). A solver's own, forked or imported entry is admitted by
-//!   the child with `c600_check::admit` under the approval's profile, grant and policy, the check its approval rests
-//!   on (`c600_module::admit_program`).
+//!   the child under the approval's profile, grant and policy, the check its approval rests on: with
+//!   `c600_check::admit_under` or `admit_fork_under` when the approval is of the solving profile under policy table
+//!   version 1 (`c600_module::admit_program_under`), else with `c600_check::admit` (`admit_program`).
+//! - **Shipped modules.** The approval keeps no list of the closure's shipped modules, so the job names those under a
+//!   base-tier or research-tier module's name; the approval has already held their bytes to the shipped ones. A name
+//!   the job leaves out only leaves out refusals that the approval has already made.
 //! - **Options.** The caller's options give the limits, tariffs, seed, record and source-range flags, menu alphabet and
-//!   trace relation; the binding replaces the profile, grant, declassifiers and admission column.
+//!   trace relation; the binding replaces the profile, grant, declassifiers, policy and admission column.
 
-use c600_module::Binding;
+use std::collections::BTreeSet;
+
+use c600_check::{AuthorClass, TierItem};
+use c600_module::{Binding, HostPolicy};
 use c600_run::interp::{Cancel, Host};
 use c600_run::provenance::{Author, Profile};
 use c600_run::value::Value;
 
 use crate::parent::{Fault, Runtime};
-use crate::program::{run_in_process, Ended, Job, JobOptions, Refused, Stage};
+use crate::program::{run_in_process, Ended, EntryPolicy, Job, JobOptions, Refused, Stage};
 
 /// A job whose bytes, entry and admission inputs all come from one binding.
 #[derive(Clone, Debug)]
@@ -34,8 +41,8 @@ pub struct BoundJob {
 }
 
 impl BoundJob {
-    /// The job of one run of `binding`'s entry on `args` under `options`, whose profile, grant, declassifiers and
-    /// admission column the binding replaces. A built-in entry is refused (see "Admission column").
+    /// The job of one run of `binding`'s entry on `args` under `options`, whose profile, grant, declassifiers, policy
+    /// and admission column the binding replaces. A built-in entry is refused (see "Admission column").
     pub fn new(binding: &Binding, args: Vec<Value>, mut options: JobOptions) -> Result<BoundJob, Refused> {
         let entry = &binding.approval().entry;
         if entry.author == Author::BuiltIn {
@@ -52,6 +59,10 @@ impl BoundJob {
         };
         options.grant = entry.grant.capabilities.iter().copied().collect();
         options.declassifiers = entry.policy.enabled_declassifiers.iter().cloned().collect();
+        options.policy = match &binding.approval().policy {
+            Some(policy) if entry.profile == Profile::Solving => Some(entry_policy(binding, policy)),
+            _ => None,
+        };
         options.built_in = None;
         let job = Job {
             sources: binding.sources().into_iter().map(|(_, _, bytes)| bytes.to_vec()).collect(),
@@ -76,6 +87,30 @@ impl BoundJob {
     /// The bound version's root source digest.
     pub fn source(&self) -> [u8; 32] {
         self.source
+    }
+}
+
+/// The inputs of the approval of `binding`'s entry under policy table version 1 (see "Shipped modules").
+fn entry_policy(binding: &Binding, policy: &HostPolicy) -> EntryPolicy {
+    let entry = &binding.approval().entry;
+    let tier: BTreeSet<&str> = policy
+        .table()
+        .base_tier()
+        .iter()
+        .filter_map(|item| match &item.item {
+            TierItem::Function { module, .. } => Some(module.as_str()),
+            TierItem::Row(_) => None,
+        })
+        .collect();
+    let names = binding.closure().names.values();
+    let shipped = names.filter(|name| tier.contains(name.as_str()) || policy.research().contains(*name));
+    let fork = entry.author == Author::ForkedBuiltIn;
+    EntryPolicy {
+        identity: policy.identity().to_string(),
+        class: AuthorClass::from_name(entry.author.name()).unwrap_or(AuthorClass::Unknown),
+        shipped: shipped.cloned().collect(),
+        lineage: if fork { policy.lineage(&entry.module).into_iter().map(String::from).collect() } else { Vec::new() },
+        research: if fork { policy.research().clone() } else { BTreeSet::new() },
     }
 }
 

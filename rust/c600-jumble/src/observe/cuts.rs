@@ -99,7 +99,22 @@ pub fn rim_summary_until(
     eval_budget: Option<u64>,
     cancel: Cancel,
 ) -> Result<Value, Halt> {
-    let t = tables(ctx)?;
+    let saved = state.cache_snapshot();
+    let out = rim_summary_inner(ctx, state, caps, eval_budget, cancel);
+    if matches!(out, Err(Halt::Cancelled)) {
+        state.restore_cache(saved);
+    }
+    out
+}
+
+fn rim_summary_inner(
+    ctx: &Context,
+    state: &mut State,
+    caps: Option<&[i64]>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
+    let t = tables_until(ctx, cancel)?;
     let selected: Vec<usize> = match caps {
         None => (0..POLES).collect(),
         Some(named) => {
@@ -210,7 +225,7 @@ pub fn release_check_until(
     let c = twist.grip;
     let rim: Vec<(&str, Value)> = match fields.get("failing_status").and_then(Value::as_str) {
         None => {
-            let t = tables(ctx)?;
+            let t = tables_until(ctx, cancel)?;
             let before = cap_rim_until(ctx, t, start, c, cancel)?;
             let end =
                 end.ok_or_else(|| Halt::Failed(format!("cap {c}: an admissible letter produced no end state")))?;
@@ -367,12 +382,27 @@ pub fn covers_until(
     eval_budget: Option<u64>,
     cancel: Cancel,
 ) -> Result<Value, Halt> {
+    let saved = state.cache_snapshot();
+    let out = covers_inner(ctx, state, cap, eval_budget, cancel);
+    if matches!(out, Err(Halt::Cancelled)) {
+        state.restore_cache(saved);
+    }
+    out
+}
+
+fn covers_inner(
+    ctx: &Context,
+    state: &mut State,
+    cap: i64,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
     cancel.check()?;
     let c = match cap_index("cap", cap) {
         Ok(c) => c,
         Err(refused) => return Ok(refused),
     };
-    let t = tables(ctx)?;
+    let t = tables_until(ctx, cancel)?;
     let menu = state.menu_arc();
     let pin = |value: Option<&String>| value.map_or(Value::Null, |s| text(s));
     let parameters = obj(vec![
@@ -470,15 +500,21 @@ struct CellIndex {
 }
 
 impl CellIndex {
-    /// Builds the index and checks what [`score`] relies on: every frame F_e carries pole 0 to pole e, pole 0 has
-    /// exactly four nearest poles, and its stabiliser acts on them sharply 2-transitively, so an element of the
-    /// stabiliser is known by the images of the first two.
-    fn build(ctx: &Context, t: &Tables) -> Result<CellIndex, String> {
+    /// Builds the index and checks what [`score_until`] relies on: every frame F_e carries pole 0 to pole e, pole 0
+    /// has exactly four nearest poles, and its stabiliser acts on them sharply 2-transitively, so an element of the
+    /// stabiliser is known by the images of the first two. `cancel` ends the build between poles and stabiliser items.
+    fn build_until(ctx: &Context, t: &Tables, cancel: Cancel) -> Result<CellIndex, Halt> {
         let (kp, poles) = (&ctx.kplus, &ctx.model.poles);
         if (0..POLES).any(|e| kp.perms[kp.frame_idx[e] as usize][0] as usize != e) {
             return Err("a frame does not carry pole 0 to its pole".into());
         }
-        let mut by_dot: Vec<(Q5, usize)> = (1..POLES).map(|e| (dot(&poles[0], &poles[e]), e)).collect();
+        let mut by_dot: Vec<(Q5, usize)> = Vec::with_capacity(POLES - 1);
+        for e in 1..POLES {
+            if e % 64 == 0 {
+                cancel.check()?;
+            }
+            by_dot.push((dot(&poles[0], &poles[e]), e));
+        }
         by_dot.sort_by(|x, y| cmp_q5(&y.0, &x.0).then(x.1.cmp(&y.1)));
         if cmp_q5(&by_dot[0].0, &by_dot[3].0) != Ordering::Equal
             || cmp_q5(&by_dot[3].0, &by_dot[4].0) != Ordering::Greater
@@ -495,25 +531,28 @@ impl CellIndex {
         let mut sigma = Vec::with_capacity(kp.stab0.len());
         let mut pair = [[usize::MAX; 4]; 4];
         for (pos, &s) in kp.stab0.iter().enumerate() {
+            cancel.check()?;
             let perm = &kp.perms[s as usize];
             let at = |j: usize| near0.iter().position(|&n| n == perm[near0[j] as usize]);
             let (Some(j1), Some(j2)) = (at(0), at(1)) else {
-                return Err(format!("stabiliser element {s} moves a nearest pole of pole 0 away"));
+                return Err(format!("stabiliser element {s} moves a nearest pole of pole 0 away").into());
             };
             if pair[j1][j2] != usize::MAX {
                 return Err("the stabiliser of pole 0 is not sharply 2-transitive on its nearest poles".into());
             }
             pair[j1][j2] = pos;
-            let row = cells
-                .iter()
-                .map(|&ti| {
-                    let image = t.image(ctx, t.up[ti as usize] as usize, s)?;
-                    local0
-                        .get(&image)
-                        .copied()
-                        .ok_or_else(|| format!("stabiliser element {s} moves a cut cell of pole 0"))
-                })
-                .collect::<Result<Vec<u32>, String>>()?;
+            let mut row = Vec::with_capacity(cells.len());
+            for (idx, &ti) in cells.iter().enumerate() {
+                if idx % 256 == 0 {
+                    cancel.check()?;
+                }
+                let image = t.image(ctx, t.up[ti as usize] as usize, s)?;
+                let mapped = local0
+                    .get(&image)
+                    .copied()
+                    .ok_or_else(|| format!("stabiliser element {s} moves a cut cell of pole 0"))?;
+                row.push(mapped);
+            }
             sigma.push(row);
         }
         if (0..4).any(|j1| (0..4).any(|j2| j1 != j2 && pair[j1][j2] == usize::MAX)) {
@@ -602,18 +641,6 @@ impl Trial {
 /// after g is In_c + Out_c − 2·(the inside cells landing on a held lower side), and a cell whose domain g·D has no
 /// side at c lands on none. No coset is searched: k = F_e' s F_e⁻¹ with s in the stabiliser of pole 0, and g carries
 /// the world images of two nearest poles of D's side to those of D' exactly when s carries them, which names s.
-fn score(
-    ctx: &Context,
-    t: &Tables,
-    ix: &CellIndex,
-    trial: &mut Trial,
-    c: usize,
-    twists: &[Twist],
-    budget: Option<u64>,
-) -> Result<Score, String> {
-    Ok(score_until(ctx, t, ix, trial, c, twists, budget, Cancel::NEVER)?)
-}
-
 fn score_until(
     ctx: &Context,
     t: &Tables,
@@ -752,10 +779,6 @@ impl RepairJob {
 
 /// Plays a twist on a trial state: `None` once it is applied, the stop when the classification budget leaves its cap
 /// uncertain. Any other refusal is an engine error, since the cap was just read admissible on this state.
-fn play(ctx: &Context, state: &mut State, twist: &Twist, budget: Option<u64>) -> Result<Option<Stop>, String> {
-    Ok(play_until(ctx, state, twist, budget, Cancel::NEVER)?)
-}
-
 fn play_until(
     ctx: &Context,
     state: &mut State,
@@ -794,138 +817,59 @@ pub fn repair_list(
     cancel_after: Option<u64>,
     eval_budget: Option<u64>,
 ) -> Result<Value, String> {
-    let c = match cap_index("cap", cap) {
-        Ok(c) => c,
-        Err(refused) => return Ok(refused),
-    };
-    let t = tables(ctx)?;
-    let menu = state.menu_arc();
-    let pin = |value: Option<&String>| value.map_or(Value::Null, |s| text(s));
-    let parameters = obj(vec![
-        ("cap", int(c as i64)),
-        ("menu_identity", pin(menu.as_ref().map(|m| &m.identity))),
-        ("order_digest", pin(menu.as_ref().map(|m| &m.order))),
-        ("tie_rule", text(TIE_RULE)),
-        ("contract_revision", text(crate::CONTRACT_REVISION)),
-    ]);
-    let mut job = RepairJob {
-        digest: state.digest(ctx),
-        parameters,
-        meeting: Vec::new(),
-        max_pairs,
-        cancel_after,
-        checks: 0,
-        outcomes: Vec::new(),
-        rows: Vec::new(),
-        done: Vec::new(),
-    };
-    let Some(menu) = menu else {
-        let message = "free mode pins no menu, so a repair list has no pinned order".to_owned();
-        return Ok(job.answer("error", Some(message), None));
-    };
-    let ix = CellIndex::build(ctx, t)?;
-    let twists_c = menu.for_cap(ctx, c).map_err(|e| e.to_string())?;
-    let mut base = Trial::new(state.clone());
-    let (now_c, after_c) = match score(ctx, t, &ix, &mut base, c, &twists_c, eval_budget)? {
-        Score::Uncertain => return Ok(job.stopped(Stop::Uncertain(c))),
-        Score::Blocked => return Ok(job.answer("error", Some(format!("cap {c} is blocked or uncertain")), None)),
-        Score::Open { now: 0, .. } => {
-            let message = format!("cap {c} is closed (N_c = 0), not misaligned");
-            return Ok(job.answer("error", Some(message), None));
-        }
-        Score::Open { now, after } => (now, after),
-    };
-    let mut neighbours = Vec::new();
-    for d in meeting_caps(ctx, c)? {
-        match base.state.classify(ctx, d, true, true, eval_budget).map_err(|e| e.0)?.status() {
-            Status::Admissible => {}
-            Status::Blocked => continue,
-            Status::Uncertain => return Ok(job.stopped(Stop::Uncertain(d))),
-            other => return Err(format!("cap {d}: a classification has status {}", other.as_str())),
-        }
-        let dom = base.dom.as_ref().ok_or("the input state without domains")?;
-        if rim_of(&cap_cells(ctx, t, dom, d)).n() > 0 {
-            neighbours.push((d, menu.for_cap(ctx, d).map_err(|e| e.to_string())?));
-        }
+    let mut search = RepairSearch::new_inner(ctx, state, cap, max_pairs, cancel_after, eval_budget, Cancel::NEVER)?;
+    while search.status() == RepairStatus::Running {
+        search.next_chunk(ctx, usize::MAX, Cancel::NEVER, &mut |_, _| {})?;
     }
-    job.meeting = neighbours.iter().map(|(d, _)| *d).collect();
-    let identity = identity4();
-    let mut stop = None;
-    'items: for x in (0..twists_c.len()).filter(|&x| *twists_c[x].matrix != identity) {
-        if neighbours.is_empty() {
-            job.done.push(int(x as i64));
-            continue;
-        }
-        if let Some(s) = job.check() {
-            stop = Some(s);
-            break;
-        }
-        let mut sx = Trial::new(base.state.clone());
-        if let Some(s) = play(ctx, &mut sx.state, &twists_c[x], eval_budget)? {
-            stop = Some(s);
-            break;
-        }
-        for (index, (d, twists_d)) in neighbours.iter().enumerate() {
-            if index > 0 {
-                if let Some(s) = job.check() {
-                    stop = Some(s);
-                    break 'items;
-                }
-            }
-            let (delta, info) = match score(ctx, t, &ix, &mut sx, *d, twists_d, eval_budget)? {
-                Score::Uncertain => {
-                    stop = Some(Stop::Uncertain(*d));
-                    break 'items;
-                }
-                Score::Blocked | Score::Open { now: 0, .. } => (None, text("d_blocked_or_closed")),
-                Score::Open { now: n_d, after: a_d } => {
-                    let y = lowest(&a_d)?;
-                    if a_d[y] >= n_d {
-                        (None, text("d_no_drop"))
-                    } else {
-                        let mut sxy = Trial::new(sx.state.clone());
-                        if let Some(s) = play(ctx, &mut sxy.state, &twists_d[y], eval_budget)? {
-                            stop = Some(s);
-                            break 'items;
-                        }
-                        match score(ctx, t, &ix, &mut sxy, c, &twists_c, eval_budget)? {
-                            Score::Uncertain => {
-                                stop = Some(Stop::Uncertain(c));
-                                break 'items;
-                            }
-                            Score::Open { now: n_c, after: a_c } if n_c > 0 => {
-                                let z = lowest(&a_c)?;
-                                let delta = (after_c[x] - now_c) + (a_d[y] - n_d) + (a_c[z] - n_c);
-                                if delta < 0 {
-                                    let row = [x as i64, *d as i64, y as i64, z as i64, delta];
-                                    job.rows.push(Value::Array(row.into_iter().map(int).collect()));
-                                }
-                                (Some(delta), pair(y as i64, z as i64))
-                            }
-                            _ => (None, text("c_blocked_or_closed")),
-                        }
-                    }
-                }
-            };
-            job.outcomes.push(Value::Array(vec![int(x as i64), int(*d as i64), delta.map_or(Value::Null, int), info]));
-        }
-        job.done.push(int(x as i64));
-    }
-    Ok(match stop {
-        None => job.answer("completed", None, None),
-        Some(stop) => job.stopped(stop),
-    })
+    Ok(search.finish())
 }
 
-/// One chunk of a [`RepairSearch`]: up to `max_chunk` pairs `(x, d)` in pinned order, with the negative-delta rows
-/// they yielded and the cumulative progress.
+/// The status of a [`RepairSearch`] after construction or a chunk (K2 P7-06).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairStatus {
+    /// More pairs remain to be checked.
+    Running,
+    /// Every pair was checked; [`RepairSearch::finish`] holds the complete list.
+    Complete,
+    /// Stopped by [`Cancel`] or `cancel_after`; coverage only, no negative claim.
+    Cancelled,
+    /// Cut off by `max_pairs` or `eval_budget`; coverage only, no negative claim.
+    CutOff,
+    /// Refused, blocked/closed/free-mode error, or engine failure; never a complete list.
+    Failed,
+}
+
+impl RepairStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepairStatus::Running => "running",
+            RepairStatus::Complete => "complete",
+            RepairStatus::Cancelled => "cancelled",
+            RepairStatus::CutOff => "cut_off",
+            RepairStatus::Failed => "failed",
+        }
+    }
+}
+
+/// One chunk of a [`RepairSearch`]: its status, up to `max_chunk` pairs `(x, d)` in pinned order, the negative-delta
+/// rows they yielded, and cumulative progress.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepairChunk {
+    pub status: RepairStatus,
     pub outcomes: Vec<Value>,
     pub rows: Vec<Value>,
     pub pairs_done: u64,
     pub total_pairs: u64,
-    pub finished: bool,
+}
+
+impl RepairChunk {
+    pub fn is_complete(&self) -> bool {
+        self.status == RepairStatus::Complete
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.status == RepairStatus::Running
+    }
 }
 
 struct ActiveRepair {
@@ -944,8 +888,9 @@ struct ActiveRepair {
 }
 
 /// A resumable repair search at a named cap, stepped in caller-chosen chunks of `(x, d)` pairs with live cancellation
-/// and progress reporting (JI.12, K2 P7-06). Nothing is ranked, preselected or omitted.
+/// and progress reporting (JI.12, K2 P7-06). One loop serves both [`repair_list`] and [`repair_list_until`].
 pub struct RepairSearch {
+    status: RepairStatus,
     job: Option<RepairJob>,
     active: Option<ActiveRepair>,
     terminal: Option<Value>,
@@ -955,7 +900,7 @@ pub struct RepairSearch {
 
 impl RepairSearch {
     /// Prepares a repair search at `cap` on a copy of `state` (which is never changed). A live `cancel` asked in
-    /// advance ends before setup work and yields `"cancelled"` with empty coverage and no negative claim.
+    /// advance ends before setup work and yields [`RepairStatus::Cancelled`] with empty coverage and no negative claim.
     pub fn new(
         ctx: &Context,
         state: &State,
@@ -964,17 +909,29 @@ impl RepairSearch {
         eval_budget: Option<u64>,
         cancel: Cancel,
     ) -> Result<RepairSearch, String> {
+        RepairSearch::new_inner(ctx, state, cap, max_pairs, None, eval_budget, cancel)
+    }
+
+    fn new_inner(
+        ctx: &Context,
+        state: &State,
+        cap: i64,
+        max_pairs: Option<u64>,
+        cancel_after: Option<u64>,
+        eval_budget: Option<u64>,
+        cancel: Cancel,
+    ) -> Result<RepairSearch, String> {
+        let ended = |status: RepairStatus, value: Value| RepairSearch {
+            status,
+            job: None,
+            active: None,
+            terminal: Some(value),
+            total_pairs: 0,
+            pairs_done: 0,
+        };
         let c = match cap_index("cap", cap) {
             Ok(c) => c,
-            Err(refused) => {
-                return Ok(RepairSearch {
-                    job: None,
-                    active: None,
-                    terminal: Some(refused),
-                    total_pairs: 0,
-                    pairs_done: 0,
-                });
-            }
+            Err(refused) => return Ok(ended(RepairStatus::Failed, refused)),
         };
         let menu = state.menu_arc();
         let pin = |value: Option<&String>| value.map_or(Value::Null, |s| text(s));
@@ -990,41 +947,43 @@ impl RepairSearch {
             parameters,
             meeting: Vec::new(),
             max_pairs,
-            cancel_after: None,
+            cancel_after,
             checks: 0,
             outcomes: Vec::new(),
             rows: Vec::new(),
             done: Vec::new(),
         };
-        let ended = |value: Value| RepairSearch {
-            job: None,
-            active: None,
-            terminal: Some(value),
-            total_pairs: 0,
-            pairs_done: 0,
-        };
         if cancel.check().is_err() {
-            return Ok(ended(job.stopped(Stop::Cancelled)));
+            return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled)));
         }
         let Some(menu) = menu else {
             let message = "free mode pins no menu, so a repair list has no pinned order".to_owned();
-            return Ok(ended(job.answer("error", Some(message), None)));
+            return Ok(ended(RepairStatus::Failed, job.answer("error", Some(message), None)));
         };
-        let t = tables(ctx)?;
-        let ix = CellIndex::build(ctx, t)?;
+        let t = match tables_until(ctx, cancel) {
+            Ok(t) => t,
+            Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
+            Err(Halt::Failed(e)) => return Err(e),
+        };
+        let ix = match CellIndex::build_until(ctx, t, cancel) {
+            Ok(ix) => ix,
+            Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
+            Err(Halt::Failed(e)) => return Err(e),
+        };
         let twists_c = menu.for_cap(ctx, c).map_err(|e| e.to_string())?;
         let mut base = Trial::new(state.clone());
         let (now_c, after_c) = match score_until(ctx, t, &ix, &mut base, c, &twists_c, eval_budget, cancel) {
-            Ok(Score::Uncertain) => return Ok(ended(job.stopped(Stop::Uncertain(c)))),
+            Ok(Score::Uncertain) => return Ok(ended(RepairStatus::CutOff, job.stopped(Stop::Uncertain(c)))),
             Ok(Score::Blocked) => {
-                return Ok(ended(job.answer("error", Some(format!("cap {c} is blocked or uncertain")), None)));
+                let msg = Some(format!("cap {c} is blocked or uncertain"));
+                return Ok(ended(RepairStatus::Failed, job.answer("error", msg, None)));
             }
             Ok(Score::Open { now: 0, .. }) => {
                 let message = format!("cap {c} is closed (N_c = 0), not misaligned");
-                return Ok(ended(job.answer("error", Some(message), None)));
+                return Ok(ended(RepairStatus::Failed, job.answer("error", Some(message), None)));
             }
             Ok(Score::Open { now, after }) => (now, after),
-            Err(Halt::Cancelled) => return Ok(ended(job.stopped(Stop::Cancelled))),
+            Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
             Err(Halt::Failed(e)) => return Err(e),
         };
         let mut neighbours = Vec::new();
@@ -1033,16 +992,16 @@ impl RepairSearch {
                 Ok(cl) => match cl.status() {
                     Status::Admissible => {}
                     Status::Blocked => continue,
-                    Status::Uncertain => return Ok(ended(job.stopped(Stop::Uncertain(d)))),
+                    Status::Uncertain => return Ok(ended(RepairStatus::CutOff, job.stopped(Stop::Uncertain(d)))),
                     other => return Err(format!("cap {d}: a classification has status {}", other.as_str())),
                 },
-                Err(Halt::Cancelled) => return Ok(ended(job.stopped(Stop::Cancelled))),
+                Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
                 Err(Halt::Failed(e)) => return Err(e),
             }
             let dom = base.dom.as_ref().ok_or("the input state without domains")?;
             let cells_d = match cap_cells_until(ctx, t, dom, d, cancel) {
                 Ok(cells) => cells,
-                Err(Halt::Cancelled) => return Ok(ended(job.stopped(Stop::Cancelled))),
+                Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
                 Err(Halt::Failed(e)) => return Err(e),
             };
             if rim_of(&cells_d).n() > 0 {
@@ -1054,6 +1013,7 @@ impl RepairSearch {
         let items: Vec<usize> = (0..twists_c.len()).filter(|&x| *twists_c[x].matrix != identity).collect();
         let total_pairs = (items.len() as u64) * (neighbours.len() as u64);
         Ok(RepairSearch {
+            status: RepairStatus::Running,
             job: Some(job),
             active: Some(ActiveRepair {
                 cap: c,
@@ -1075,6 +1035,10 @@ impl RepairSearch {
         })
     }
 
+    pub fn status(&self) -> RepairStatus {
+        self.status
+    }
+
     pub fn total_pairs(&self) -> u64 {
         self.total_pairs
     }
@@ -1084,11 +1048,21 @@ impl RepairSearch {
     }
 
     pub fn is_finished(&self) -> bool {
-        self.terminal.is_some()
+        self.status != RepairStatus::Running
+    }
+
+    fn fail_with(&mut self, error: String) -> String {
+        self.status = RepairStatus::Failed;
+        self.active = None;
+        if let Some(job) = self.job.take() {
+            self.terminal = Some(job.answer("failed", Some(error.clone()), None));
+        }
+        error
     }
 
     /// Evaluates up to `max_chunk` pairs `(x, d)` in pinned order, asking `cancel` between items, before each pair and
     /// inside every exact classification, and reporting `(pairs_done, total_pairs)` to `progress` after each pair.
+    /// An engine error ends the search with [`RepairStatus::Failed`], and [`RepairSearch::finish`] reports `"failed"`.
     pub fn next_chunk(
         &mut self,
         ctx: &Context,
@@ -1099,180 +1073,236 @@ impl RepairSearch {
         if max_chunk == 0 {
             return Err("max_chunk must be at least 1".to_owned());
         }
-        if self.terminal.is_some() {
+        if self.status != RepairStatus::Running {
             return Ok(RepairChunk {
+                status: self.status,
                 outcomes: Vec::new(),
                 rows: Vec::new(),
                 pairs_done: self.pairs_done,
                 total_pairs: self.total_pairs,
-                finished: true,
             });
         }
-        let t = tables(ctx)?;
-        let (Some(job), Some(run)) = (self.job.as_mut(), self.active.as_mut()) else {
-            return Err("repair search missing active state".to_owned());
+        let t = match tables_until(ctx, cancel) {
+            Ok(t) => t,
+            Err(Halt::Cancelled) => {
+                self.status = RepairStatus::Cancelled;
+                self.active = None;
+                if let Some(job) = self.job.take() {
+                    self.terminal = Some(job.stopped(Stop::Cancelled));
+                }
+                return Ok(RepairChunk {
+                    status: self.status,
+                    outcomes: Vec::new(),
+                    rows: Vec::new(),
+                    pairs_done: self.pairs_done,
+                    total_pairs: self.total_pairs,
+                });
+            }
+            Err(Halt::Failed(e)) => return Err(self.fail_with(e)),
         };
         let mut chunk_outcomes = Vec::new();
         let mut chunk_rows = Vec::new();
         let mut tried = 0usize;
         let mut stop: Option<Stop> = None;
+        let mut failed: Option<String> = None;
 
-        'items: while tried < max_chunk && run.item_pos < run.items.len() {
-            let x = run.items[run.item_pos];
-            if run.neighbours.is_empty() {
-                if cancel.check().is_err() {
-                    stop = Some(Stop::Cancelled);
-                    break;
+        {
+            let (Some(job), Some(run)) = (self.job.as_mut(), self.active.as_mut()) else {
+                return Err(self.fail_with("repair search missing active state".to_owned()));
+            };
+
+            'items: while tried < max_chunk && run.item_pos < run.items.len() {
+                let x = run.items[run.item_pos];
+                if run.neighbours.is_empty() {
+                    if cancel.check().is_err() {
+                        stop = Some(Stop::Cancelled);
+                        break;
+                    }
+                    job.done.push(int(x as i64));
+                    run.item_pos += 1;
+                    continue;
                 }
-                job.done.push(int(x as i64));
-                run.item_pos += 1;
-                continue;
-            }
-            if run.current_sx.is_none() {
-                if cancel.check().is_err() {
-                    stop = Some(Stop::Cancelled);
-                    break;
-                }
-                if job.max_pairs.is_some_and(|m| job.outcomes.len() as u64 >= m) {
-                    stop = Some(Stop::Pairs);
-                    break;
-                }
-                let mut sx = Trial::new(run.base.state.clone());
-                match play_until(ctx, &mut sx.state, &run.twists_c[x], run.eval_budget, cancel) {
-                    Ok(None) => run.current_sx = Some(sx),
-                    Ok(Some(s)) => {
+                if run.current_sx.is_none() {
+                    if cancel.check().is_err() {
+                        stop = Some(Stop::Cancelled);
+                        break;
+                    }
+                    if let Some(s) = job.check() {
                         stop = Some(s);
                         break;
                     }
-                    Err(Halt::Cancelled) => {
-                        stop = Some(Stop::Cancelled);
-                        break;
-                    }
-                    Err(Halt::Failed(e)) => return Err(e),
-                }
-            }
-            while tried < max_chunk && run.nbr_pos < run.neighbours.len() {
-                if cancel.check().is_err() {
-                    stop = Some(Stop::Cancelled);
-                    break 'items;
-                }
-                if job.max_pairs.is_some_and(|m| job.outcomes.len() as u64 >= m) {
-                    stop = Some(Stop::Pairs);
-                    break 'items;
-                }
-                let (d, twists_d) = &run.neighbours[run.nbr_pos];
-                let sx = run.current_sx.as_mut().expect("opened item has trial state");
-                let scored = match score_until(ctx, t, &run.ix, sx, *d, twists_d, run.eval_budget, cancel) {
-                    Ok(s) => s,
-                    Err(Halt::Cancelled) => {
-                        stop = Some(Stop::Cancelled);
-                        break 'items;
-                    }
-                    Err(Halt::Failed(e)) => return Err(e),
-                };
-                let (delta, info) = match scored {
-                    Score::Uncertain => {
-                        stop = Some(Stop::Uncertain(*d));
-                        break 'items;
-                    }
-                    Score::Blocked | Score::Open { now: 0, .. } => (None, text("d_blocked_or_closed")),
-                    Score::Open { now: n_d, after: a_d } => {
-                        let y = lowest(&a_d)?;
-                        if a_d[y] >= n_d {
-                            (None, text("d_no_drop"))
-                        } else {
-                            let mut sxy = Trial::new(sx.state.clone());
-                            match play_until(ctx, &mut sxy.state, &twists_d[y], run.eval_budget, cancel) {
-                                Ok(None) => {}
-                                Ok(Some(s)) => {
-                                    stop = Some(s);
-                                    break 'items;
-                                }
-                                Err(Halt::Cancelled) => {
-                                    stop = Some(Stop::Cancelled);
-                                    break 'items;
-                                }
-                                Err(Halt::Failed(e)) => return Err(e),
-                            }
-                            let scored_c = match score_until(
-                                ctx,
-                                t,
-                                &run.ix,
-                                &mut sxy,
-                                run.cap,
-                                &run.twists_c,
-                                run.eval_budget,
-                                cancel,
-                            ) {
-                                Ok(s) => s,
-                                Err(Halt::Cancelled) => {
-                                    stop = Some(Stop::Cancelled);
-                                    break 'items;
-                                }
-                                Err(Halt::Failed(e)) => return Err(e),
-                            };
-                            match scored_c {
-                                Score::Uncertain => {
-                                    stop = Some(Stop::Uncertain(run.cap));
-                                    break 'items;
-                                }
-                                Score::Open { now: n_c, after: a_c } if n_c > 0 => {
-                                    let z = lowest(&a_c)?;
-                                    let delta = (run.after_c[x] - run.now_c) + (a_d[y] - n_d) + (a_c[z] - n_c);
-                                    if delta < 0 {
-                                        let row = Value::Array(
-                                            [x as i64, *d as i64, y as i64, z as i64, delta]
-                                                .into_iter()
-                                                .map(int)
-                                                .collect(),
-                                        );
-                                        job.rows.push(row.clone());
-                                        chunk_rows.push(row);
-                                    }
-                                    (Some(delta), pair(y as i64, z as i64))
-                                }
-                                _ => (None, text("c_blocked_or_closed")),
-                            }
+                    let mut sx = Trial::new(run.base.state.clone());
+                    match play_until(ctx, &mut sx.state, &run.twists_c[x], run.eval_budget, cancel) {
+                        Ok(None) => run.current_sx = Some(sx),
+                        Ok(Some(s)) => {
+                            stop = Some(s);
+                            break;
+                        }
+                        Err(Halt::Cancelled) => {
+                            stop = Some(Stop::Cancelled);
+                            break;
+                        }
+                        Err(Halt::Failed(e)) => {
+                            failed = Some(e);
+                            break;
                         }
                     }
-                };
-                let outcome = Value::Array(vec![int(x as i64), int(*d as i64), delta.map_or(Value::Null, int), info]);
-                job.outcomes.push(outcome.clone());
-                chunk_outcomes.push(outcome);
-                run.nbr_pos += 1;
-                tried += 1;
-                self.pairs_done = job.outcomes.len() as u64;
-                progress(self.pairs_done, self.total_pairs);
-            }
-            if run.nbr_pos == run.neighbours.len() {
-                job.done.push(int(x as i64));
-                run.item_pos += 1;
-                run.nbr_pos = 0;
-                run.current_sx = None;
+                }
+                while tried < max_chunk && run.nbr_pos < run.neighbours.len() {
+                    if cancel.check().is_err() {
+                        stop = Some(Stop::Cancelled);
+                        break 'items;
+                    }
+                    if run.nbr_pos > 0 {
+                        if let Some(s) = job.check() {
+                            stop = Some(s);
+                            break 'items;
+                        }
+                    }
+                    let (d, twists_d) = &run.neighbours[run.nbr_pos];
+                    let sx = run.current_sx.as_mut().expect("opened item has trial state");
+                    let scored = match score_until(ctx, t, &run.ix, sx, *d, twists_d, run.eval_budget, cancel) {
+                        Ok(s) => s,
+                        Err(Halt::Cancelled) => {
+                            stop = Some(Stop::Cancelled);
+                            break 'items;
+                        }
+                        Err(Halt::Failed(e)) => {
+                            failed = Some(e);
+                            break 'items;
+                        }
+                    };
+                    let (delta, info) = match scored {
+                        Score::Uncertain => {
+                            stop = Some(Stop::Uncertain(*d));
+                            break 'items;
+                        }
+                        Score::Blocked | Score::Open { now: 0, .. } => (None, text("d_blocked_or_closed")),
+                        Score::Open { now: n_d, after: a_d } => {
+                            let y = match lowest(&a_d) {
+                                Ok(y) => y,
+                                Err(e) => {
+                                    failed = Some(e);
+                                    break 'items;
+                                }
+                            };
+                            if a_d[y] >= n_d {
+                                (None, text("d_no_drop"))
+                            } else {
+                                let mut sxy = Trial::new(sx.state.clone());
+                                match play_until(ctx, &mut sxy.state, &twists_d[y], run.eval_budget, cancel) {
+                                    Ok(None) => {}
+                                    Ok(Some(s)) => {
+                                        stop = Some(s);
+                                        break 'items;
+                                    }
+                                    Err(Halt::Cancelled) => {
+                                        stop = Some(Stop::Cancelled);
+                                        break 'items;
+                                    }
+                                    Err(Halt::Failed(e)) => {
+                                        failed = Some(e);
+                                        break 'items;
+                                    }
+                                }
+                                let scored_c = match score_until(
+                                    ctx,
+                                    t,
+                                    &run.ix,
+                                    &mut sxy,
+                                    run.cap,
+                                    &run.twists_c,
+                                    run.eval_budget,
+                                    cancel,
+                                ) {
+                                    Ok(s) => s,
+                                    Err(Halt::Cancelled) => {
+                                        stop = Some(Stop::Cancelled);
+                                        break 'items;
+                                    }
+                                    Err(Halt::Failed(e)) => {
+                                        failed = Some(e);
+                                        break 'items;
+                                    }
+                                };
+                                match scored_c {
+                                    Score::Uncertain => {
+                                        stop = Some(Stop::Uncertain(run.cap));
+                                        break 'items;
+                                    }
+                                    Score::Open { now: n_c, after: a_c } if n_c > 0 => {
+                                        let z = match lowest(&a_c) {
+                                            Ok(z) => z,
+                                            Err(e) => {
+                                                failed = Some(e);
+                                                break 'items;
+                                            }
+                                        };
+                                        let delta = (run.after_c[x] - run.now_c) + (a_d[y] - n_d) + (a_c[z] - n_c);
+                                        if delta < 0 {
+                                            let row = Value::Array(
+                                                [x as i64, *d as i64, y as i64, z as i64, delta]
+                                                    .into_iter()
+                                                    .map(int)
+                                                    .collect(),
+                                            );
+                                            job.rows.push(row.clone());
+                                            chunk_rows.push(row);
+                                        }
+                                        (Some(delta), pair(y as i64, z as i64))
+                                    }
+                                    _ => (None, text("c_blocked_or_closed")),
+                                }
+                            }
+                        }
+                    };
+                    let outcome =
+                        Value::Array(vec![int(x as i64), int(*d as i64), delta.map_or(Value::Null, int), info]);
+                    job.outcomes.push(outcome.clone());
+                    chunk_outcomes.push(outcome);
+                    run.nbr_pos += 1;
+                    tried += 1;
+                    self.pairs_done = job.outcomes.len() as u64;
+                    progress(self.pairs_done, self.total_pairs);
+                }
+                if run.nbr_pos == run.neighbours.len() {
+                    job.done.push(int(x as i64));
+                    run.item_pos += 1;
+                    run.nbr_pos = 0;
+                    run.current_sx = None;
+                }
             }
         }
 
-        let completed = stop.is_none() && run.item_pos >= run.items.len();
+        if let Some(error) = failed {
+            return Err(self.fail_with(error));
+        }
+        let completed = stop.is_none() && self.active.as_ref().is_some_and(|r| r.item_pos >= r.items.len());
         if let Some(stop) = stop {
+            self.status = match stop {
+                Stop::Cancelled => RepairStatus::Cancelled,
+                Stop::Pairs | Stop::Uncertain(_) => RepairStatus::CutOff,
+            };
             let job = self.job.take().expect("job");
             self.active = None;
             self.terminal = Some(job.stopped(stop));
         } else if completed {
+            self.status = RepairStatus::Complete;
             let job = self.job.take().expect("job");
             self.active = None;
             self.terminal = Some(job.answer("completed", None, None));
         }
         Ok(RepairChunk {
+            status: self.status,
             outcomes: chunk_outcomes,
             rows: chunk_rows,
             pairs_done: self.pairs_done,
             total_pairs: self.total_pairs,
-            finished: self.terminal.is_some(),
         })
     }
 
-    /// Consumes the search and returns the JSON answer (`completed`, `cancelled`, `cut_off`, `error`, or refusal).
-    /// Finishing an incomplete search returns `"cancelled"` with its coverage and makes no negative claim.
+    /// Consumes the search and returns the JSON answer (`completed`, `cancelled`, `cut_off`, `failed`, `error`, or
+    /// refusal). Finishing an unfinished search returns `"cancelled"` with its coverage and makes no negative claim.
     pub fn finish(self) -> Value {
         if let Some(value) = self.terminal {
             return value;
@@ -1294,8 +1324,44 @@ pub fn repair_list_until(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Value, String> {
     let mut search = RepairSearch::new(ctx, state, cap, max_pairs, eval_budget, cancel)?;
-    while !search.is_finished() {
+    while search.status() == RepairStatus::Running {
         search.next_chunk(ctx, usize::MAX, cancel, progress)?;
     }
     Ok(search.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An engine error during a chunk ends the search as `RepairStatus::Failed` and `finish()` reports
+    /// `"failed"` with `rows: null` rather than claiming a complete list.
+    #[test]
+    fn engine_error_marks_repair_search_failed_and_finish_says_so() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Context::load(&root.join("assets")).expect("model");
+        let fixture =
+            c600_kernel::json::parse(&std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap())
+                .unwrap();
+        let menu = Arc::new(crate::twist::Menu::from_record(&ctx, fixture.get("menu").unwrap()).unwrap());
+        let records = fixture.get("journal").and_then(|j| j.get("records")).and_then(Value::as_array).unwrap();
+        let mut state = State::new(Some(menu));
+        for r in &records[..3] {
+            let tw = Twist::from_record(&ctx, r).unwrap();
+            assert_eq!(state.apply(&ctx, &tw, None, &[]).unwrap().status, Status::Admissible);
+        }
+        let mut search = RepairSearch::new(&ctx, &state, 57, None, None, Cancel::NEVER).expect("start");
+        assert_eq!(search.status(), RepairStatus::Running);
+        // Plant an empty twist list on the first neighbour so `lowest(&a_d)` raises an engine error.
+        search.active.as_mut().unwrap().neighbours[0].1.clear();
+        let err = search.next_chunk(&ctx, 1, Cancel::NEVER, &mut |_, _| {}).expect_err("engine error");
+        assert!(err.contains("a cap without twists"), "{err}");
+        assert_eq!(search.status(), RepairStatus::Failed);
+        let follow = search.next_chunk(&ctx, 1, Cancel::NEVER, &mut |_, _| {}).unwrap();
+        assert_eq!(follow.status, RepairStatus::Failed);
+        let finished = search.finish();
+        assert_eq!(finished.get("status").and_then(Value::as_str), Some("failed"));
+        assert_eq!(finished.get("rows"), Some(&Value::Null));
+        assert_eq!(finished.get("message").and_then(Value::as_str), Some(err.as_str()));
+    }
 }

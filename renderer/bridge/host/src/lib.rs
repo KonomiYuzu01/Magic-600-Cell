@@ -63,7 +63,7 @@
 //! - LP4-3's write-check-run flow (a draft; version 7): with a session open, [`m6h_register_row`] registers a checked
 //!   and activated user module's entry as a language overlay row with its key, [`m6h_palette`] reads the palette,
 //!   [`m6h_invoke`] invokes a row from it, [`m6h_take_job`] and [`m6h_finish_job`] take and report a language row's
-//!   program job (the editor library, `renderer/bridge/editor`, runs it), [`m6h_set_draft_word`] sets the editor's
+//!   program job, unless [`programs`] runs it, [`m6h_set_draft_word`] sets the editor's
 //!   draft that `operation.preview`'s key reads, and [`m6h_set_focus`] tells the router whether a text field has the
 //!   keyboard. The host builds the layer's word previews on its own calls ([`m6h_pump`], [`m6h_frame`], the key and
 //!   palette calls), names the pending one in the view as the engine's preview display row (RM.9) and draws its effect
@@ -126,8 +126,10 @@ mod keys;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
+pub mod panels;
 pub mod preload;
 pub mod preview;
+pub mod programs;
 pub mod research;
 pub mod results;
 pub mod services;
@@ -502,6 +504,8 @@ pub struct ShellHost {
     answer: String,
     error: String,
     poisoned: bool,
+    /// The editor's document and the threads of the programs' runs, which outlive a session ([`programs`]).
+    bench: programs::Bench,
 }
 
 /// A commit whose picture failed (K2 P1): the engine revision handed to its head, and why. The commit stays; the calls
@@ -696,6 +700,7 @@ impl ShellHost {
             answer: String::new(),
             error: String::new(),
             poisoned: false,
+            bench: programs::Bench::default(),
         };
         shell.publish()?;
         Ok(shell)
@@ -921,7 +926,7 @@ impl ShellHost {
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
-        turns.follow();
+        turns.begin(&self.bench, self.lifecycle.of_the_solver());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         self.lifecycle.describe_opening(&mut opening);
         self.start = revision;
@@ -1478,7 +1483,7 @@ impl ShellHost {
     }
 }
 
-/// A code another library reported, such as the editor library's refusal of a job's binding or its run's stop, as the
+/// A code a runner reported, such as its refusal of a job's binding or its run's stop, as the
 /// command layer's `&'static str`: each distinct code is kept once for the process's life. A code is `PREFIX:` and a
 /// dotted lower-case name (`EV1:input.module_not_checked`); anything else, and more than [`CODES`] distinct codes,
 /// answers [`M6H_E_INVALID_ARGUMENT`].
@@ -1527,7 +1532,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The run a program job names, as JSON for the editor library: the job, its row, the overlay's module and entry, the
+/// The run a program job names, as JSON for the one that runs it: the job, its row, the overlay's module and entry, the
 /// session identity and mode of the revision the layer admitted it at (KN0.2), and the run of
 /// `c600_tools::modules::ModuleRun::of_job` (its name `job-<id>`, the revision it reads, its argument blocks in hex
 /// and its limits, the job's budget, as decimal text).
@@ -3093,7 +3098,7 @@ pub unsafe extern "C" fn m6h_invoke(
 
 /// Takes the next program job of the session's layer (LP4-3): a language row's, which the host holds from here until
 /// [`m6h_finish_job`] reports it, and while it holds it the run is inside the command that invoked the job (ONE.34).
-/// `*out_job` gets its ID, or 0 when there is none. [`m6h_answer`] gives the run it names, for the editor library:
+/// `*out_job` gets its ID, or 0 when there is none. [`m6h_answer`] gives the run it names, for the one that runs it:
 /// `{"job", "row", "module", "entry", "identity", "mode", "run", "base", "inputs", "limits"}` (the admitting revision's
 /// model ID and mode; `c600_tools::modules::ModuleRun::of_job`:
 /// the run `job-<id>` at the job's revision under its budget, the amounts as decimal text, the argument blocks in hex).
@@ -3370,7 +3375,8 @@ pub unsafe extern "C" fn m6h_last_error(
 }
 
 /// Frees the handle. The core's context stays the shell's to detach. The runtime's process ends, a view job in flight
-/// with it, and the call waits for the worker thread.
+/// with it, and the call waits for the worker thread. Every run of a program is stopped too, and its threads and its
+/// process are waited for, so that the library may be unloaded.
 ///
 /// # Safety
 ///
@@ -3379,7 +3385,12 @@ pub unsafe extern "C" fn m6h_last_error(
 pub unsafe extern "C" fn m6h_destroy(handle: *mut ShellHost) {
     if !handle.is_null() {
         // SAFETY: the contract; a panic in a destructor is not carried across the C boundary.
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(handle) })));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let shell = unsafe { Box::from_raw(handle) };
+            let bench = shell.bench.clone();
+            drop(shell);
+            bench.close();
+        }));
     }
 }
 

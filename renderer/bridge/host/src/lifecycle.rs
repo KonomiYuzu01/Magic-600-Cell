@@ -19,7 +19,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
-use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, NOTES};
+use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
@@ -121,6 +121,8 @@ struct Place {
     /// The undo target for undoing `session.new`: `Some(2)` when created with `puzzle: "jumble-on"`
     /// (`session.new` at 1 + `jumble.on` at 2), `Some(1)` for `jumble-off`, or `None`.
     new_undo_target: Option<u64>,
+    /// Whether this is a practice copy, also when it is opened again later.
+    practice: bool,
 }
 
 impl Place {
@@ -173,6 +175,11 @@ impl Lifecycle {
 
     pub(super) fn durable(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Whether the open session is one of the solver's own solves, and neither a measured run nor a practice copy.
+    pub(super) fn of_the_solver(&self) -> bool {
+        self.active.as_ref().is_some_and(|place| !place.practice)
     }
 
     pub(super) fn describe_opening(&mut self, step: &mut Step) {
@@ -273,8 +280,8 @@ fn keep_copy(
 }
 
 // No file name supplied by an editor or a session record becomes a write grant.
-// Copy just the journal, immutable objects, inventory and notes, never logs or earlier backups. The copy is `name` in the
-// folder that `fresh` builds, or, with no name, that whole folder.
+// Copy just the journal, immutable objects, inventory, notes and handed-out words, never logs or earlier backups. The
+// copy is `name` in the folder that `fresh` builds, or, with no name, that whole folder.
 fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
     let inner = |file: &str| if name.is_empty() { file.to_owned() } else { format!("{name}/{file}") };
     if !name.is_empty() {
@@ -302,10 +309,12 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
             fresh.file(&inner(file), &fs::read(source.join(file)).map_err(fail)?).map_err(fail)?;
         }
     }
-    // The notes decide nothing: a copy without them is still the whole solve, with times and origins not recorded. So
-    // they come last, and notes that are missing or do not read fail no copy.
-    if let Ok(notes) = fs::read(source.join(NOTES)) {
-        fresh.file(&inner(NOTES), &notes).map_err(fail)?;
+    // The notes and the words that runs handed out decide nothing: a copy without them is still the whole solve, with
+    // times and origins not recorded. So they come last, and one that is missing or does not read fails no copy.
+    for file in [NOTES, HANDED] {
+        if let Ok(bytes) = fs::read(source.join(file)) {
+            fresh.file(&inner(file), &bytes).map_err(fail)?;
+        }
     }
     intact(&fresh.view(name)).map(drop)
 }
@@ -526,7 +535,9 @@ fn prepare(
         }
         _ => None,
     };
-    let place = Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target };
+    let practice = history.transactions.first().is_some_and(|t| t.row == "session.practice");
+    let place =
+        Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
     Ok(Ready { place, turns, head, receipt, pending, torn_journal })
 }
 
@@ -808,7 +819,7 @@ fn fill(
 
     let store = JournalStore::fresh(fresh).map_err(store_error)?;
     let launch = secret(&fresh.path()).map_err(fail)?;
-    let mut layer = CommandLayer::new(
+    let mut layer = Box::new(CommandLayer::new(
         shell.kernel.clone(),
         Table::h08(),
         launch.clone(),
@@ -816,7 +827,7 @@ fn fill(
         session,
         shell.kernel.solved(),
         ProtectedSet::none(),
-    );
+    ));
     if let Some(e) = layer.recovery() {
         return Err(store_error(e.clone()));
     }

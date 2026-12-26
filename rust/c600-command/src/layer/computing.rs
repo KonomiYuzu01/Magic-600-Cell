@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_jumble::state::{State, Status as TurnStatus};
 
-use super::notes::Entered;
+use super::notes::{Entered, Maker};
 use super::preview::{blocked, by_orbit, engine, resolved, Named, MARKS};
 use super::*;
 
@@ -66,8 +66,9 @@ pub struct BuiltPreview {
 }
 
 pub(super) enum Made {
-    /// The preview, and the digest of its summary.
-    Preview(Slot, String),
+    /// The preview, the digest of its summary, and the maker of its word when that was handed out
+    /// ([`CommandLayer::name_maker`]).
+    Preview(Slot, String, Option<Arc<Maker>>),
     /// No preview, for the reason that [`CommandLayer::refused_preview`] gives.
     Refused(Error, Value),
     Failed(Error),
@@ -84,8 +85,21 @@ pub(super) struct Work {
 }
 
 enum Of {
-    Retained { kernel: Arc<Kernel>, base: Snapshot, recipe: Recipe, resolved: Option<ResolvedDraft> },
-    Word { twists: Twists, base: String, start: State, letters: Vec<Value>, named: Option<Named>, whole: bool },
+    Retained {
+        kernel: Arc<Kernel>,
+        base: Snapshot,
+        recipe: Recipe,
+        resolved: Option<ResolvedDraft>,
+        block: Option<String>,
+    },
+    Word {
+        twists: Twists,
+        base: String,
+        start: State,
+        letters: Vec<Value>,
+        named: Option<Named>,
+        whole: bool,
+    },
 }
 
 impl PreviewJob {
@@ -142,7 +156,7 @@ impl BuiltPreview {
     /// The preview of a retained word that it made.
     pub fn preview(&self) -> Option<&Preview> {
         match &self.made {
-            Made::Preview(Slot::Retained(preview), _) => Some(preview),
+            Made::Preview(Slot::Retained(preview), ..) => Some(preview),
             _ => None,
         }
     }
@@ -150,7 +164,7 @@ impl BuiltPreview {
     /// The preview of a menu word that it made.
     pub fn word_preview(&self) -> Option<&WordPreview> {
         match &self.made {
-            Made::Preview(Slot::Word(preview), _) => Some(preview),
+            Made::Preview(Slot::Word(preview), ..) => Some(preview),
             _ => None,
         }
     }
@@ -191,7 +205,7 @@ impl Work {
     pub(super) fn compute(self, go_on: &mut dyn FnMut(Option<usize>) -> bool) -> Option<Made> {
         let Work { mut head, entered, revision, protected, policy, of } = self;
         match of {
-            Of::Retained { kernel, base, recipe, resolved } => {
+            Of::Retained { kernel, base, recipe, resolved, block } => {
                 let mut letter = 0;
                 let mut next = || {
                     letter += 1;
@@ -206,11 +220,12 @@ impl Work {
                     Derivation::Refused(r) => (None, r.effect, r.protection),
                 };
                 head.literal = effect.expansion_sha256.clone();
-                head.origin = entered.origin(&head.literal, effect.primitive_count);
+                let maker;
+                (head.origin, maker) = entered.origin(&head.literal, effect.primitive_count);
                 let protected = protected.orbits().to_vec();
-                let preview = Preview { head, resolved, base, end, recipe, effect, protection, protected };
+                let preview = Preview { head, resolved, base, end, recipe, effect, protection, protected, block };
                 let result = digest(&preview.summary());
-                Some(Made::Preview(Slot::Retained(Box::new(preview)), result))
+                Some(Made::Preview(Slot::Retained(Box::new(preview)), result, maker))
             }
             Of::Word { twists, base, start, letters, named, whole } => {
                 let (word, rotations) = match named {
@@ -221,7 +236,8 @@ impl Work {
                     },
                 };
                 head.literal = levels::word_digest(&word);
-                head.origin = entered.origin(&head.literal, word.len());
+                let maker;
+                (head.origin, maker) = entered.origin(&head.literal, word.len());
                 let every = word.len().div_ceil(MARKS);
                 let protected = protected.orbits().to_vec();
                 let mut preview = WordPreview {
@@ -248,7 +264,7 @@ impl Work {
                     Ok(Some((error, reason))) => Some(Made::Refused(error, reason)),
                     Ok(None) => {
                         let result = digest(&preview.summary());
-                        Some(Made::Preview(Slot::Word(Box::new(preview)), result))
+                        Some(Made::Preview(Slot::Word(Box::new(preview)), result, maker))
                     }
                 }
             }
@@ -373,13 +389,13 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Builds queued preview `job` where it stands.
-    pub(super) fn build_preview(&mut self, job: Job) {
+    pub(super) fn build_preview(&mut self, job: Job) -> Status {
         let Job { id, command, scope, kind, .. } = job;
         let made = match self.preview_work(id, &command, kind) {
             Ok(work) => work.compute(&mut |_| true).expect("nothing stops it"),
             Err(error) => Made::Failed(error),
         };
-        self.land(id, &(scope, command), made);
+        self.land(id, &(scope, command), made)
     }
 
     /// Everything that the preview of queued job `kind` is computed from, as it stands now.
@@ -403,10 +419,14 @@ impl<S: Store> CommandLayer<S> {
                 if let Caller::Runtime { run } = &caller {
                     self.run_may_preview(run)?;
                 }
-                let Drafted { digest, resolved, origin, whole, prepared } = drafted;
-                let head = head(caller, &digest, self.source_of(resolved.as_ref()).or(whole), prepared);
+                let Drafted { digest, resolved, origin, whole, prepared, block } = drafted;
+                let source = match &block {
+                    Some(block) => self.block_source(block).map(|(label, _)| label),
+                    None => self.source_of(resolved.as_ref()).or(whole),
+                };
+                let head = head(caller, &digest, source, prepared);
                 let (kernel, base) = (Arc::clone(&self.kernel), self.current.clone());
-                (head, origin, Of::Retained { kernel, base, recipe, resolved })
+                (head, origin, Of::Retained { kernel, base, recipe, resolved, block })
             }
             JobKind::Word(draft) => {
                 self.jumble_mode("operation.preview")?;
@@ -433,7 +453,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Puts what the computation of preview `id` gave into the slot, and settles its receipt. The mark of the preview
     /// that it replaces and the revision are the ones of now.
-    fn land(&mut self, id: u64, key: &Key, made: Made) {
+    fn land(&mut self, id: u64, key: &Key, made: Made) -> Status {
         let status = match made {
             Made::Failed(error) => Status::Failed(error),
             Made::Refused(error, mut reason) => {
@@ -443,9 +463,10 @@ impl<S: Store> CommandLayer<S> {
                 self.ends.refused = Some((id, reason));
                 Status::Failed(error)
             }
-            Made::Preview(mut slot, mut result) => {
+            Made::Preview(mut slot, mut result, maker) => {
+                let named = maker.is_some_and(|maker| self.name_maker(&mut slot, &maker));
                 let summary = match (&mut slot, self.replacing()) {
-                    (Slot::Retained(preview), replaced) if preview.replaced != replaced => {
+                    (Slot::Retained(preview), replaced) if named || preview.replaced != replaced => {
                         preview.replaced = replaced;
                         Some(preview.summary())
                     }
@@ -453,7 +474,7 @@ impl<S: Store> CommandLayer<S> {
                         let revision = self.revision.to_json();
                         let same = preview.replaced == replaced && preview.revision == revision;
                         (preview.head.replaced, preview.revision) = (replaced, revision);
-                        (!same).then(|| preview.summary())
+                        (named || !same).then(|| preview.summary())
                     }
                     _ => None,
                 };
@@ -465,8 +486,9 @@ impl<S: Store> CommandLayer<S> {
                 Status::Completed(Completion { kind: CompletionKind::PreviewReady, revision, result: Some(result) })
             }
         };
-        self.settle(key, status);
+        self.settle(key, status.clone());
         self.generation += 1;
+        status
     }
 
     /// Ends the preview that a worker computes, if there is one: a newer one took its place, or its inputs changed.

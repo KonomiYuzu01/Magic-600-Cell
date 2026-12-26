@@ -52,7 +52,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
-    DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
+    DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
     DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
@@ -82,8 +82,9 @@ const NAMES: [&str; 5] = ["documents", "modules", "provenance", "recording", "vi
 /// every host: the thread of an ended session keeps the file that it writes from the next session, until it has ended.
 static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
 
-/// The active version of each user module, by its closure digest in hex: the editor library activates the modules, and the
-/// shell says here what is active ([`m6h_active_module`]).
+/// The active version of each user module, by its closure digest in hex: that of a program which the host installed
+/// ([`crate::programs::m6h_set_program`]), and what the shell says of a module whose rows it runs itself
+/// ([`m6h_active_module`]).
 #[derive(Clone, Default)]
 struct Versions(Arc<Mutex<BTreeMap<String, String>>>);
 
@@ -111,6 +112,29 @@ pub struct Services {
     views: Option<SessionViews>,
     /// Why a service is absent, by its name in [`NAMES`].
     absent: BTreeMap<&'static str, Error>,
+}
+
+/// An open script of the session.
+pub(crate) struct Script {
+    pub id: String,
+    /// The digest of its text ([`text_digest`]).
+    pub digest: String,
+    /// Whether no file holds the text for certain.
+    pub unsaved: bool,
+}
+
+/// The digest of a script's text with plain line ends, as the editor's field has it: the ends that its file has say nothing
+/// of whose text it is (BND.19).
+pub(crate) fn text_digest(contents: &str) -> String {
+    c600_digest::sha256_hex(contents.replace("\r\n", "\n").as_bytes())
+}
+
+fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
+    let told = store.document(id).ok()?;
+    let kind = told.get("kind").and_then(Value::as_str);
+    let contents = told.get("contents").and_then(Value::as_str);
+    let digest = text_digest(contents.filter(|_| kind == Some(DocumentKind::Script.name()))?);
+    Some(Script { id: id.to_owned(), digest, unsaved: told.get("dirty") == Some(&Value::Bool(true)) })
 }
 
 impl Services {
@@ -177,6 +201,41 @@ impl Services {
             fields.insert("made".to_owned(), Value::Bool(false));
         }
         Some(told)
+    }
+
+    /// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one.
+    pub(crate) fn script_with(&self, digest: &str) -> Option<String> {
+        let (_, documents) = self.documents.as_ref()?;
+        documents.with(|store| {
+            let holds =
+                |id: &str| script_of(store, id).filter(|script| script.digest == digest).map(|script| script.id);
+            if let Some(active) = store.active().and_then(holds) {
+                return Some(active);
+            }
+            let mut held = store.open_documents().into_iter().filter_map(holds);
+            held.next().filter(|_| held.next().is_none())
+        })
+    }
+
+    /// The open script `id`; `None` for a log and for a text that is not UTF-8.
+    pub(crate) fn script(&self, id: &str) -> Option<Script> {
+        let (_, documents) = self.documents.as_ref()?;
+        documents.with(|store| script_of(store, id))
+    }
+
+    /// Every open script.
+    pub(crate) fn scripts(&self) -> Vec<Script> {
+        self.documents.as_ref().map_or_else(Vec::new, |(_, documents)| {
+            documents.with(|store| store.open_documents().into_iter().filter_map(|id| script_of(store, id)).collect())
+        })
+    }
+
+    /// The name of the open document `id`: the last part of its file, never its path. `None` while it is untitled.
+    pub(crate) fn document_name(&self, id: &str) -> Option<String> {
+        let (_, documents) = self.documents.as_ref()?;
+        let told = documents.with(|store| store.told(Some(id), None));
+        let file = told.get("file").and_then(Value::as_str)?;
+        file.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).map(str::to_owned)
     }
 
     fn documents(&self) -> Result<&(Folders, SharedDocuments), Failure> {
@@ -695,7 +754,11 @@ pub unsafe extern "C" fn m6h_edit_document_on(
                         true
                     })
                     .map_err(failed)
-            })
+            })?;
+            if copied == crate::M6H_OK {
+                shell.bench.typed(id, contents);
+            }
+            Ok(())
         });
         if code == crate::M6H_OK {
             copied
@@ -831,6 +894,11 @@ pub unsafe extern "C" fn m6h_bind_document_on(handle: *mut ShellHost, expect: *c
 }
 
 impl Services {
+    /// The host activated the closure `closure` of the user module `module`.
+    pub(crate) fn activated(&self, module: &str, closure: &str) {
+        self.versions.held().insert(module.to_owned(), closure.to_owned());
+    }
+
     /// Whether the binding that a key is about to send may be sent: a document's row only on the document that the window
     /// bound, while it is as the window showed it. The error is the answer of the key's call.
     pub(super) fn key(&self, row: &str, args: &[(String, c600_input::Arg)]) -> Result<(), String> {
@@ -855,7 +923,11 @@ impl Services {
 /// Says that the active version of the user module `module` (UTF-8, `module_len` bytes) is the closure `digest` (64
 /// lowercase hexadecimal digits, `digest_len` 64), as the editor library's activation answers it, or none (`digest_len`
 /// 0). A recording names the version with each step of the module, and a playback checks it. The versions are the open
-/// session's: another session starts with none.
+/// session's: another session starts with none. [`crate::programs::m6h_set_program`] says it of the programs that it
+/// installs, so this call is for a module whose rows the shell runs itself.
+///
+/// [`m6h_answer`](crate::m6h_answer) gives `{"version", "module", "closure"}`: the closure that is active now, null for
+/// none.
 ///
 /// # Safety
 ///
@@ -883,6 +955,9 @@ pub unsafe extern "C" fn m6h_active_module(
                 "" => held.remove(module),
                 _ => held.insert(module.to_owned(), digest.to_owned()),
             };
+            let closure = held.get(module).map_or(Value::Null, |closure| text(closure));
+            drop(held);
+            shell.answer = versioned(json::object([("module", text(module)), ("closure", closure)]));
             Ok(())
         })
     }

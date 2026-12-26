@@ -81,8 +81,7 @@ const UNREAD: &str = "this session's history cannot be read to its end, so it is
 const UNCONFIRMED: &str = "this change is recorded, but it is not confirmed that its layout is shown";
 /// Why no one but the host says what a run asked for.
 const NO_RUN: &str =
-    "a change of your customisations comes from a run that this program made itself, and this version does not run \
-     your programs yet";
+    "a change of your customisations comes from a run that this program made itself, and is asked for by the run's number";
 /// How many completed runs of a session wait for their preview.
 const RUNS: usize = 16;
 
@@ -411,9 +410,9 @@ fn place(shell: &mut ShellHost) -> Option<Place> {
 /// lower-case hexadecimal). A preview that was made with another version of any module is refused at its commit, and so
 /// is the run of another version of `module` at its preview. The same closure with another approval is another version.
 ///
-/// Nothing in the host activates a module yet, so no export reaches this: the runs' package (K2's P6) calls it where it
-/// activates one, and again wherever that approval is replaced. Until then a registered module has no version here. It
-/// cannot fail, since the module is active by then; without an open session there is nothing to tell.
+/// [`crate::programs::m6h_set_program`] calls it where it activates a module, and again whenever a newer approval
+/// replaces the one before. A module whose rows are registered without an activation has no version here. It cannot fail,
+/// since the module is active by then; without an open session there is nothing to tell.
 pub fn activated(shell: &mut ShellHost, module: &str, closure: &str, reference: &str) {
     // A session that is lost on the way has no module either.
     let _ = shell.drain_keys();
@@ -424,14 +423,20 @@ pub fn activated(shell: &mut ShellHost, module: &str, closure: &str, reference: 
     overlay.modules = Some((instance, modules));
 }
 
-/// A single host-owned launch record. P6 keeps this with its job and moves
-/// it into `completed` only when that job succeeds.
+/// A single host-owned launch record. The run keeps it with its job ([`crate::programs`]), and it goes into
+/// [`completed`] only when that job succeeds.
 pub struct Launch {
     at: Place,
     reference: String,
 }
 
 impl Launch {
+    /// The launch of a job in the session of `layer`, of a program whose check has `reference`.
+    pub(crate) fn of(layer: &CommandLayer<JournalStore>, reference: &str) -> Launch {
+        let at = Place { instance: Arc::clone(layer.instance()), epoch: layer.revision().epoch };
+        Launch { at, reference: reference.to_owned() }
+    }
+
     fn check(self, now: Option<Place>) -> Result<Self, Failure> {
         if now.as_ref() != Some(&self.at) {
             return Err(refuse("this job belongs to another opening or epoch; run it again"));
@@ -463,8 +468,8 @@ pub fn launched(shell: &mut ShellHost, reference: &str) -> Result<Launch, Failur
 /// the host's own record of the job. The run is refused when that is not the version of the module that the session uses
 /// ([`activated`]). It belongs to this opening of the session and its epoch, and ends with them.
 ///
-/// Nothing in the host runs a program yet, so no export reaches this, and until the runs' package (K2's P6) calls it
-/// where such a job ends, only the tests do. P6 puts the number in what it tells the window of the job.
+/// [`crate::programs::m6h_program_result`] calls it once for a run that staged changes, and tells the window the number
+/// with the run's result.
 pub fn completed(shell: &mut ShellHost, answer: &Value, launch: Launch) -> Result<u64, Failure> {
     shell.drain_keys()?;
     let malformed = |message: &str| (M6H_E_INVALID_ARGUMENT, format!("the script's changes: {message}"));
@@ -1101,8 +1106,10 @@ fn carry_out(
 
 /// Opens the overlay in `folder` (UTF-8, `folder_len` bytes), a folder of the user zone that need not exist, once in the
 /// handle's life. A file that cannot be used is set aside in that folder, and the call still succeeds. With `safe_mode`
-/// not 0 nothing is read or written there, and every later write is refused. Answers as [`m6h_overlay_state`],
-/// delivering any damage notice once.
+/// not 0 no customisation is read or written there, and every later write of one is refused. The record of whose text each
+/// script is lies in the same folder, also in safe mode, since it changes nothing of the program ([`c600_overlay::record`];
+/// [`crate::programs::m6h_program_text`] tells of its damage). Answers as [`m6h_overlay_state`], delivering any damage
+/// notice of the overlay once.
 ///
 /// # Safety
 ///
@@ -1123,6 +1130,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
                 return Err(refuse("the overlay is open already"));
             }
             overlay.store = Some(Store::open(folder, safe_mode != 0));
+            shell.bench.account_in(folder);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
             Ok(())

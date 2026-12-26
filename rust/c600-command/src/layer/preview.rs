@@ -276,6 +276,8 @@ pub(super) struct Drafted {
     pub(super) origin: Entered,
     pub(super) whole: Option<Value>,
     pub(super) prepared: bool,
+    /// The block of a run's word, and of a word that the layer handed out again ([`Preview::block`]).
+    pub(super) block: Option<String>,
 }
 
 /// The exact twists and the rotation records of a menu word's letters, in order.
@@ -663,7 +665,8 @@ impl<S: Store> CommandLayer<S> {
                 let digest = resolved.as_ref().map_or_else(|| digest(draft), ResolvedDraft::digest);
                 let recipe = self.recipe_of(&letters[..cut])?;
                 let (whole, prepared) = (preview.source.clone(), preview.prepared);
-                let drafted = Drafted { digest, resolved, origin, whole, prepared };
+                let block = preview.block.clone();
+                let drafted = Drafted { digest, resolved, origin, whole, prepared, block };
                 JobKind::Preview { recipe, drafted, caller: Caller::Shell }
             }
         })

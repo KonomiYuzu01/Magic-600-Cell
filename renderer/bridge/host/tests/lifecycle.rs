@@ -310,6 +310,48 @@ fn same(a: &Value, b: &Value) {
     same_state(a, b);
 }
 
+/// What a session's way may use of the stack: half of the 1 MiB that a program's first thread has on Windows. The window
+/// opens its solves on that thread, and its own frames stand below the host's. A layer is large, so the host boxes it
+/// where it makes it: a build without optimisation needs about 300 KiB so, and 500 to 700 KiB with the layer held by value.
+const HALF_OF_THE_FIRST_THREAD: usize = 512 << 10;
+
+/// Every way in and out of a session fits its share of the first thread, in a build without optimisation too: a new solve
+/// with Jumble off and on, its turn, its close with the control's replays, its resume, a reset, and a measured session.
+#[test]
+fn a_session_opens_resumes_and_closes_on_half_the_stack_of_the_first_thread() {
+    let work = || {
+        let tmp = Temp::new("stack");
+        let run = Run::new();
+        for (name, jumbled) in [("off", false), ("on", true)] {
+            let folder = tmp.0.join(name);
+            let made = if jumbled { run.jumble(&folder) } else { run.create(&folder) };
+            run.key();
+            let moved = run.status();
+            assert_ne!(at(&made, "revision/digest"), at(&moved, "revision/digest"), "{name}");
+            run.close();
+            let resumed = run.resume(&folder);
+            assert_eq!(at(&resumed, "revision/digest"), at(&moved, "revision/digest"), "{name}");
+            run.row("session.reset", reset_args(&resumed));
+            run.close();
+        }
+        for (name, puzzle) in [("measured-off", M6H_PUZZLE_JUMBLE_OFF), ("measured-on", M6H_PUZZLE_JUMBLE_ON)] {
+            let (folder, menu, run) = (tmp.0.join(name), menu(), Run::new());
+            let (folder, menu) = (folder.to_str().unwrap(), menu.as_str().unwrap());
+            let ((folder, folder_len), (menu, menu_len)) =
+                ((folder.as_ptr(), folder.len()), (menu.as_ptr(), menu.len()));
+            let (fixture, revision) = (ptr::null(), ptr::null_mut());
+            run.ok(unsafe {
+                m6h_open_session(run.0, puzzle, folder, folder_len, menu, menu_len, fixture, 0, revision)
+            });
+            run.key();
+            // No frame showed the turn, so the control has nothing to say yes to.
+            run.ok(unsafe { m6h_close_session(run.0, 0, &mut 0) });
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(HALF_OF_THE_FIRST_THREAD).spawn(work).unwrap();
+    thread.join().unwrap();
+}
+
 #[test]
 fn durable_solve_reset_new_undo_and_conflicting_text() {
     let tmp = Temp::new("solve");

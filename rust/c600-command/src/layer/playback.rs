@@ -250,7 +250,7 @@ impl<S: Store> CommandLayer<S> {
         let (_, _, step) = self.waiting_step(name)?;
         if let Some(letters) = step.arguments.get("letters").filter(|_| step.row == JUMBLE_WORD_ROW) {
             let draft = json::object([("letters", letters.clone())]);
-            self.propose(&draft);
+            self.propose(&draft, None, None);
             return Ok(draft);
         }
         let recipe = step.word.as_ref().and_then(|word| word.get("recipe")).cloned();
@@ -262,8 +262,8 @@ impl<S: Store> CommandLayer<S> {
             let unread = || Error::new(code::NOT_GRANTED, "a recorded word's block needs the host's provenance reader");
             self.provenance.as_ref().ok_or_else(unread)?.admit_kept(block.as_bytes(), &self.blocks)?;
         }
-        let draft = json::object([("recipe", recipe)]);
-        self.propose(&draft);
+        let (draft, block) = (json::object([("recipe", recipe)]), step.block().map(str::to_owned));
+        self.propose(&draft, block, None);
         Ok(draft)
     }
 
@@ -354,7 +354,7 @@ impl<S: Store> CommandLayer<S> {
         self.rec.awaiting.insert(key);
         // A recorded preview proposes its draft as the draft of a word step does ([`CommandLayer::step_draft`]).
         if let Some(draft) = given.get("draft").filter(|_| step.row == "operation.preview") {
-            self.propose(draft);
+            self.propose(draft, None, None);
         }
         Ok(())
     }
@@ -423,7 +423,7 @@ impl<S: Store> CommandLayer<S> {
             "operation.execute" => {
                 let preview = nat(invocation.args.get("preview"));
                 self.preview().filter(|p| Some(p.id) == preview).map(|p| {
-                    let block = p.resolved.as_ref().and_then(|resolved| self.word_block(resolved));
+                    let block = self.preview_block(p);
                     json::object([
                         ("recipe", Value::Array(steps_json(&p.recipe, false))),
                         ("source", p.resolved.as_ref().map_or(Value::Null, |resolved| resolved.source.clone())),

@@ -497,6 +497,10 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     run.tool();
     assert_eq!(run.activate("m", "ABC"), M6H_E_INVALID_ARGUMENT);
     run.ok(run.activate("m", &"a1".repeat(32)));
+    assert_eq!((word(&run.answer(), "module"), word(&run.answer(), "closure")), ("m".to_owned(), "a1".repeat(32)));
+    run.ok(run.activate("m", ""));
+    assert_eq!(field(&run.answer(), "closure"), Value::Null, "no version is active any more");
+    run.ok(run.activate("m", &"a1".repeat(32)));
     run.done("recording.start", args([("name", "r")]));
     let (command, _) = run.send("tool.m.go", json::object([]));
     run.work("1");

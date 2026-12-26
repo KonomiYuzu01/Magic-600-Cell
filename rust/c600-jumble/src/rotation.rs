@@ -569,19 +569,27 @@ pub fn resolve(ctx: &Context, menu: Option<&Menu>, binding: &Binding) -> Result<
         Operation::MenuDirect | Operation::MenuDrag => {
             let drag = binding.operation == Operation::MenuDrag;
             let (menu, named) = pinned(menu, binding, &request)?;
-            let twists =
-                menu.for_cap(ctx, cap).map_err(|e| malformed("menu", format!("the pinned menu at the cap: {e}")))?;
-            count_chooser_run();
             if let Some(index) = named {
-                return Ok(done(Choice::MenuDirect { index }, twists[index].clone()));
+                let twist = menu
+                    .item_at(ctx, cap, index)
+                    .map_err(|e| malformed("menu", format!("the pinned menu at the cap: {e}")))?;
+                count_chooser_run();
+                return Ok(done(Choice::MenuDirect { index }, twist));
             }
             let matrix = request.matrix(ctx, cap).expect("a C or H request");
             if !drag {
-                let index = twists.iter().position(|t| *t.matrix == matrix).ok_or_else(|| {
+                count_chooser_run();
+                let index = menu.index_of_matrix(ctx, cap, &matrix).ok_or_else(|| {
                     refuse(codes::TWIST_OFF_MENU, "the requested rotation is not a member of the menu")
                 })?;
-                return Ok(done(Choice::MenuDirect { index }, twists[index].clone()));
+                let twist = menu
+                    .item_at(ctx, cap, index)
+                    .map_err(|e| malformed("menu", format!("the pinned menu at the cap: {e}")))?;
+                return Ok(done(Choice::MenuDirect { index }, twist));
             }
+            let twists =
+                menu.for_cap(ctx, cap).map_err(|e| malformed("menu", format!("the pinned menu at the cap: {e}")))?;
+            count_chooser_run();
             let distances: Vec<Q5> = twists.iter().map(|t| frobenius2(&matrix, &t.matrix)).collect();
             let least = distances.iter().min().expect("a menu is not empty").clone();
             let ties: Vec<usize> = (0..distances.len()).filter(|&i| distances[i] == least).collect();

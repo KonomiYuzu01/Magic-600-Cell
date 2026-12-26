@@ -1,0 +1,72 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Magic600.Shell;
+
+/// <summary>
+/// K2's package P6, the solver's own programs: the declarations of the exports in renderer/bridge/host/src/programs.rs.
+/// The first call resolves each export, unless <see cref="Load"/> did.
+/// </summary>
+public sealed unsafe partial class HostLibrary
+{
+    private static readonly IReadOnlyList<string> ProgramsExports = new string[]
+    {
+        "m6h_set_program",
+        "m6h_program_text",
+        "m6h_program_result",
+    };
+
+    /// <summary>
+    /// Hands over the program that the editor library activated, its answer's program as JSON. The host checks it again
+    /// for the author class that it keeps for the document (<see cref="ProgramText"/>) and then runs its rows' jobs in
+    /// the process that <paramref name="runtime"/> names; empty for none.
+    /// </summary>
+    public int SetProgram(IntPtr host, string program, string runtime)
+    {
+        var p = Encoding.UTF8.GetBytes(program);
+        var r = Encoding.UTF8.GetBytes(runtime);
+        fixed (byte* pb = p)
+        fixed (byte* rb = r)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, int>)Program("m6h_set_program"))(
+                host, p.Length == 0 ? null : pb, (nuint)p.Length, r.Length == 0 ? null : rb, (nuint)r.Length);
+        }
+    }
+
+    /// <summary>
+    /// Says that the editor's document changed: to the text with <paramref name="digest"/>, or empty when the digest is
+    /// not known yet, by the route <paramref name="route"/>: typed, imported or forked, the last with
+    /// <paramref name="lineage"/> (a JSON array of module names, the parent first; otherwise empty). A run in progress is
+    /// void from then on.
+    /// </summary>
+    public int ProgramText(IntPtr host, string digest, string route, string lineage)
+    {
+        var d = Encoding.UTF8.GetBytes(digest);
+        var r = Encoding.UTF8.GetBytes(route);
+        var l = Encoding.UTF8.GetBytes(lineage);
+        fixed (byte* db = d)
+        fixed (byte* rb = r)
+        fixed (byte* lb = l)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, nuint, int>)Program(
+                "m6h_program_text"))(host, d.Length == 0 ? null : db, (nuint)d.Length, r.Length == 0 ? null : rb,
+                (nuint)r.Length, l.Length == 0 ? null : lb, (nuint)l.Length);
+        }
+    }
+
+    /// <summary><see cref="Answer"/> gives the session's token, the newest run and the last valid result.</summary>
+    public int ProgramResult(IntPtr host) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, int>)Program("m6h_program_result"))(host);
+
+    private IntPtr Program(string export)
+    {
+        if (!_exports.TryGetValue(export, out var address))
+        {
+            address = NativeLibrary.GetExport(_library, export);
+            _exports[export] = address;
+        }
+        return address;
+    }
+}

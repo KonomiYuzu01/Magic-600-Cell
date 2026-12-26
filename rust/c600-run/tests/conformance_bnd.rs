@@ -122,7 +122,7 @@ impl Host for Engine {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8], _site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         let (kind, fields) = sink_fields(sink);
         assert!(fields.iter().all(|f| !["block", "provenance", "author", "producer", "profile"].contains(f)));
         self.log.push(format!("sink {kind} {}", String::from_utf8_lossy(bytes)));
@@ -1676,7 +1676,7 @@ fn a1_kernel_rows_honour_the_state_independent_rows_at_run_time() {
         let block = provenance::read(&boundary.block()).unwrap();
         assert_eq!(field::may_read_state(&block), reads_state, "{what}");
         let withheld = version_1 && reads_state && author == Author::Imported;
-        let shown = boundary.sink(&Sink::View, &Value::int(1), b"1");
+        let shown = boundary.sink(&Sink::View, &Value::int(1), b"1", None);
         assert_eq!(shown, if withheld { Err(NOT_GRANTED) } else { Ok(()) }, "{what}: the view publish");
     }
 }

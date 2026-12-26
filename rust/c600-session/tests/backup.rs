@@ -1,0 +1,1568 @@
+//! P9. Only fresh sessions in the test target directory. Reopen through the strict pending epoch path.
+//! Meter, in order
+//! - Opening a worker must never borrow a draft or repeat an indexed frame after stop.
+//! - A live edit, even of equal length, or a workspace replacement must never use stale sizes.
+//! - A failed read must never return old capacity. A retry or late note must never rescan history.
+//! - Equality must never refuse. One byte over must never show room or imply free disk space.
+//! Publication, in order
+//! - No decision outside the naming turn. A winning stop must never replace the old file.
+//! - A late stop or panic must never cancel a replacement or cause a second attempt.
+//! - A newly occupied temporary name must never be removed as a failed write.
+//! - A failed rename, lost acknowledgement and failed barrier must never share a retry result.
+mod common;
+use c600_command::{
+    code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
+    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
+    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+};
+use c600_jumble::{twist::Menu, Context};
+use c600_kernel::{
+    json::{self, object, Value},
+    ProtectedSet,
+};
+use c600_session::{
+    command_store::SessionDisk,
+    disk::FsDisk,
+    journal,
+    persist::{
+        backup::{Backup, BackupDisk, Capacity, Drafts, Folder, Fs, Meter, Phase, Stream},
+        codec::{self, Json},
+        codes, zip,
+    },
+    JournalStore,
+};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock,
+    },
+};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NUMBER: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::current_exe().unwrap().parent().unwrap().join(format!(
+            "test-backup-{}-{}",
+            std::process::id(),
+            NUMBER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+    fn empty(&self, name: &str) -> PathBuf {
+        let folder = self.file(name);
+        fs::create_dir(&folder).unwrap();
+        folder
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap()
+    }
+}
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+fn word(moves: &[i64]) -> Value {
+    Value::Array(vec![object([
+        ("kind", text("word")),
+        ("moves", Value::Array(moves.iter().copied().map(Value::Int).collect())),
+    ])])
+}
+fn secret() -> Secret {
+    Secret::fixed([8; 32])
+}
+fn run() -> AtomicBool {
+    AtomicBool::new(false)
+}
+fn ctx() -> Arc<Context> {
+    static CTX: OnceLock<Arc<Context>> = OnceLock::new();
+    CTX.get_or_init(|| Arc::new(Context::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap()))
+        .clone()
+}
+fn menu() -> Menu {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../research/jumbling/fixtures/wj-I_a.json");
+    let record = json::parse(&fs::read(file).unwrap()).unwrap();
+    Menu::from_record(&ctx(), record.get("menu").unwrap()).unwrap()
+}
+
+struct Reader;
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, Error> {
+        Ok("block".into())
+    }
+}
+struct Solve {
+    layer: CommandLayer<JournalStore>,
+    shell: Shell,
+    frames: HeadlessFrames,
+    path: PathBuf,
+}
+impl Solve {
+    fn new(tmp: &Temp) -> Self {
+        let path = tmp.file("source");
+        let k = common::kernel();
+        let store = JournalStore::create(Box::new(FsDisk::new(&path).unwrap())).unwrap();
+        let layer = CommandLayer::new(
+            k.clone(),
+            Table::h08().with_drafts(),
+            secret(),
+            store,
+            "s1",
+            k.solved(),
+            ProtectedSet::none(),
+        );
+        Self::serve(layer, path, "first")
+    }
+    fn serve(mut layer: CommandLayer<JournalStore>, path: PathBuf, id: &str) -> Self {
+        assert_eq!(layer.recovery(), None);
+        layer.set_provenance(Box::new(Reader));
+        layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
+        Self { layer, path, shell: Shell::new(secret(), id), frames: HeadlessFrames::new() }
+    }
+    fn act(&mut self, row: &str, args: Value) -> Status {
+        let answer = self.shell.invoke(&mut self.layer, row, args).unwrap().status;
+        assert_eq!(answer.code(), None, "{row} {answer:?}");
+        answer
+    }
+    fn commit(&mut self, recipe: Value) {
+        self.execute(draft_args(&recipe))
+    }
+    fn execute(&mut self, args: Value) {
+        let Status::Running(id) = self.act("operation.preview", args) else { panic!() };
+        assert_eq!(self.layer.run_jobs(), 1);
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        assert!(matches!(
+            self.act("operation.execute", object([("preview", Value::Int(id as i64))])),
+            Status::Committed(_)
+        ));
+    }
+    fn layout(&mut self, name: &str) {
+        let Status::Running(job) = self.act("theme.select", object([("family", text("dawn"))])) else { panic!() };
+        assert_eq!(self.layer.take_program_job().unwrap().job, job);
+        let record = RecordValue { payload: text("dawn"), provenance: "block".into() };
+        let output = JobOutput { value: Value::Null, views: vec![], records: [(name.to_owned(), record)].into() };
+        let receipt = self.layer.finish_program_job_with(job, Ok(output)).unwrap();
+        assert!(matches!(receipt.status, Status::Completed(_)));
+    }
+    fn step(&mut self, row: &str) {
+        let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
+        let hint =
+            if row.starts_with("layout") { self.layer.layout_hint(direction) } else { self.layer.undo_hint(direction) };
+        self.act(row, object([("hint", hint.unwrap().to_json())]));
+    }
+    fn save(&self, b: &Backup<'_>, path: &Path) -> Json {
+        b.write(&self.layer.store().history_reader(), &self.path, path, &mut |_| {}, &run()).unwrap()
+    }
+    fn cycle(&mut self, tmp: &Temp, id: &str, pin: bool) -> Self {
+        let k = common::kernel();
+        let disk = Fs::default();
+        let menu_id = pin.then(|| ctx().identity(Some(&menu())));
+        // Even a single frame is larger than this target. Check both the boundary and reassembly.
+        let b = Backup::new(&k, menu_id.as_ref(), &disk).chunks(1);
+        let zip = tmp.file(&format!("{id}.zip"));
+        let manifest = self.save(&b, &zip);
+        let payload = manifest.get("payload").unwrap();
+        let Json::List(members) = payload.get("members").unwrap() else { panic!() };
+        let chunks = members.iter().filter(|m| m.get("role") == Some(&Json::text("journal"))).count();
+        assert_eq!(codec::nat(payload.get("frames").unwrap()).unwrap(), chunks as u128);
+        let folder = tmp.empty(id);
+        assert_eq!(b.unpack(&zip, &folder, &mut |_| {}, &run()).unwrap(), manifest);
+        assert_eq!(fs::read(folder.join("journal")).unwrap(), fs::read(self.path.join("journal")).unwrap());
+        let disk = SessionDisk::existing(&folder).unwrap();
+        let pending = disk.prepare();
+        let mut store = JournalStore::open_pending(pending.clone()).unwrap();
+        let before = self.layer.store().history_reader().history().unwrap();
+        let after = store.history_reader().history().unwrap();
+        assert_eq!(before, after, "genesis, epochs and every transaction, target, witness and digest");
+        let notes = store.notes();
+        assert_eq!(notes.len(), before.transactions.len());
+        let lines = if before.transactions.is_empty() {
+            String::new()
+        } else {
+            fs::read_to_string(self.path.join("notes")).unwrap()
+        };
+        for line in lines.lines().filter(|l| !l.is_empty()) {
+            let (_, note) = c600_command::Note::read(line.as_bytes()).unwrap();
+            assert_eq!(notes.get(&note.order), Some(&note));
+        }
+        assert_eq!(store.recorder().load().unwrap(), self.layer.store().recorder().load().unwrap());
+        let table = Table::h08().with_drafts();
+        let layer = if pin {
+            CommandLayer::open_with_menu(k, table, secret(), store, ctx(), menu())
+        } else {
+            CommandLayer::open(k, table, secret(), store)
+        }
+        .unwrap();
+        assert_eq!(layer.recovery(), None);
+        let mut expected = self.layer.position();
+        expected.revision.epoch = layer.revision().epoch;
+        assert_eq!(expected, layer.position());
+        assert_eq!(layer.protected().orbits(), self.layer.protected().orbits());
+        assert_eq!(layer.records(), self.layer.records());
+        let saved = manifest.get("payload").unwrap().get("saved").unwrap();
+        for (key, pos) in [("moves", expected.moves), ("layout", expected.layout)] {
+            let c = saved.get(key).unwrap();
+            for (field, v) in [
+                ("undo", Some(pos.undo)),
+                ("redo", Some(pos.redo)),
+                ("undo_target", pos.undo_target),
+                ("redo_target", pos.redo_target),
+            ] {
+                assert_eq!(c.get(field), Some(&v.map_or(Json::Null, |n| codec::nat_text(n.into()))));
+            }
+        }
+        pending.accept(layer.revision().epoch).unwrap();
+        Self::serve(layer, folder, id)
+    }
+}
+
+#[test]
+fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1, 2, 3]));
+    s.layout("theme");
+    s.commit(word(&[8]));
+    s.step("session.undo");
+    s.commit(word(&[4, 5]));
+    s.layout("density");
+    s.act("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(1)]))]));
+    s.act(
+        "workspace.set",
+        object([("record", text("note")), ("payload", text("mine")), ("provenance", text("block"))]),
+    );
+    s.step("layout.undo");
+    s.step("session.undo");
+    let mut recorder = s.layer.store().recorder();
+    let recording = Recording {
+        name: "rec".into(),
+        session: "s1".into(),
+        identity: object([("model_id", text("m"))]),
+        started: Value::Null,
+        steps: vec![],
+    };
+    assert_eq!(recorder.save_recording(&recording), Fate::Durable);
+    assert_eq!(recorder.save_playback("rec", &PlaybackState::new("rec#shell/2", "d", 0)), Fate::Durable);
+    drop(recorder);
+    let orphan = "f".repeat(64);
+    for name in ["secret", "previous.zip", "private", "permissions", &format!("objects/{orphan}")] {
+        fs::write(s.path.join(name), "never copied").unwrap();
+    }
+    let mut restored = s.cycle(&tmp, "second", false);
+    assert_eq!(restored.layer.position().moves.redo, 1);
+    assert_eq!(restored.layer.position().layout.redo, 1);
+    assert!(!restored.path.join("secret").exists());
+    assert!(!restored.path.join("objects").join(orphan).exists());
+    restored.step("layout.redo");
+    restored.step("session.redo");
+    restored.cycle(&tmp, "third", false);
+}
+
+#[test]
+fn random_words_recipes_partial_undo_rollback_jumble_exit_and_continue() {
+    for mut seed in [0x27aac13u64, 0x32501, 0x10007] {
+        let tmp = Temp::new();
+        let mut s = Solve::new(&tmp);
+        s.layer.pin_menu(ctx(), menu()).unwrap();
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..3 + random() % 5 {
+            let moves: Vec<_> = (0..1 + random() % 6).map(|_| (random() % 1200 + 1) as i64).collect();
+            s.commit(word(&moves));
+            if random() % 2 == 0 {
+                s.step("session.undo");
+                s.step("session.redo");
+            }
+        }
+        s.layout("theme");
+        s.act(
+            MACRO_SAVE_ROW,
+            object([
+                ("name", text("cycle")),
+                ("confirm", Value::Bool(true)),
+                ("word", object([("recipe", word(&[3, -7, 12]))])),
+            ]),
+        );
+        s.act(
+            "macro.add",
+            object([
+                ("phase", text("Core")),
+                ("macro", object([("record", text("macro/cycle")), ("version", Value::Int(1))])),
+            ]),
+        );
+        s.execute(object([("draft", c600_command::solving::draft_ref())]));
+        s.commit(json::parse(br#"[{"kind":"word","moves":[1,2]},{"kind":"star","orbit":3,"node":5,"sign":1},{"kind":"word","moves":[3]}]"#).unwrap());
+        let entry = s.layer.position().order;
+        s.act(PARTIAL_UNDO_ROW, object([("entry", Value::Int(entry as i64)), ("move", Value::Int(3))]));
+        s.commit(word(&[1]));
+        let hint = s.layer.rollback_hint(entry).unwrap();
+        s.act(ROLLBACK_ROW, object([("hint", hint.to_json())]));
+        s.act(JUMBLE_ON_ROW, object([("revision", s.layer.revision().to_json())]));
+        assert!(s.layer.jumbled().is_some());
+        let mut again = s.cycle(&tmp, "on", true);
+        again.act(JUMBLE_OFF_ROW, object([("revision", again.layer.revision().to_json())]));
+        assert!(again.layer.jumbled().is_none());
+        again.commit(word(&[5, -2]));
+        again.cycle(&tmp, "off", true);
+        let mut foreign = ctx().identity(Some(&menu()));
+        foreign.menu_order = Some("b".repeat(64));
+        let k = common::kernel();
+        let disk = Fs::default();
+        let b = Backup::new(&k, Some(&foreign), &disk);
+        assert_eq!(
+            b.unpack(&tmp.file("off.zip"), &tmp.empty("foreign"), &mut |_| {}, &run()).unwrap_err().code,
+            codes::IDENTITY
+        );
+        assert!(!tmp.file("foreign").exists());
+    }
+}
+
+#[test]
+fn a_later_commit_and_replaced_inventory_do_not_enter_the_prefix() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let fs = Fs::default();
+    let m = ctx().identity(Some(&menu()));
+    let b = Backup::new(&k, Some(&m), &fs);
+    s.commit(word(&[1]));
+    let first = s.layer.store().history_reader().history().unwrap();
+    let inventory = object([
+        ("active", text("one")),
+        (
+            "tabs",
+            Value::Array(vec![object([
+                ("id", text("one")),
+                ("file", Value::Null),
+                ("saved", Value::Null),
+                ("text", text("draft")),
+                ("dirty", Value::Bool(true)),
+            ])]),
+        ),
+        ("preferences", Value::Null),
+        ("start_actions", Value::Array(vec![])),
+    ]);
+    let workspace = object([
+        ("session", text("s1")),
+        ("identity", text(&k.identity().model_id)),
+        ("set", text(m.menu_id.as_ref().unwrap())),
+        ("order", text(m.menu_order.as_ref().unwrap())),
+        ("version", Value::Int(1)),
+        ("sha256", text(&c600_digest::sha256_hex(inventory.canonical().as_bytes()))),
+        ("inventory", inventory),
+    ])
+    .canonical();
+    let inv = s.path.join("workspace.json");
+    fs::write(&inv, &workspace).unwrap();
+    let file = tmp.file("snapshot.zip");
+    let reader = s.layer.store().history_reader();
+    let source = s.path.clone();
+    let mut advanced = false;
+    b.write(
+        &reader,
+        &source,
+        &file,
+        &mut |p| {
+            if p.phase == Phase::Capture && p.members == 1 {
+                // A synchronous callback would deadlock if the capture still held the store.
+                std::thread::scope(|scope| scope.spawn(|| s.commit(word(&[2]))).join().unwrap());
+                fs::write(source.join("next"), "other version").unwrap();
+                fs::rename(source.join("next"), &inv).unwrap();
+                advanced = true;
+            }
+        },
+        &run(),
+    )
+    .unwrap();
+    assert!(advanced);
+    let stage = tmp.empty("unpack");
+    b.unpack(&file, &stage, &mut |_| {}, &run()).unwrap();
+    assert_eq!(SessionDisk::existing(&stage).unwrap().inspect().unwrap(), first);
+    assert_eq!(fs::read_to_string(stage.join("workspace.json")).unwrap(), workspace);
+    assert_eq!(fs::read_to_string(stage.join("notes")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn stop_at_each_phase_and_at_the_last_member_preserves_the_old_file() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let file = tmp.file("old.zip");
+    let reader = s.layer.store().history_reader();
+    for phase in [Phase::Capture, Phase::Write, Phase::Verify] {
+        let stop = run();
+        let mut callback = |p: c600_session::persist::backup::Progress| {
+            if p.phase == phase && p.members == 1 {
+                stop.store(true, Ordering::Release)
+            }
+        };
+        let err = b.write(&reader, &s.path, &file, &mut callback, &stop).unwrap_err();
+        assert_eq!(err.code, code::BY_USER);
+        assert!(!file.exists());
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+    }
+    s.save(&b, &file);
+    let bytes = fs::read(&file).unwrap();
+    let members = zip::read(&bytes).unwrap().len();
+    let stop = run();
+    let mut callback = |p: c600_session::persist::backup::Progress| {
+        if matches!(p.phase, Phase::Verify | Phase::Unpack) && p.members == members {
+            stop.store(true, Ordering::Release)
+        }
+    };
+    assert_eq!(b.write(&reader, &s.path, &file, &mut callback, &stop).unwrap_err().code, code::BY_USER);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    stop.store(false, Ordering::Release);
+    assert_eq!(b.unpack(&file, &tmp.empty("stopped"), &mut callback, &stop).unwrap_err().code, code::BY_USER);
+    assert!(!tmp.file("stopped").exists());
+    let occupied = tmp.empty("occupied");
+    fs::write(occupied.join("mine"), "stay").unwrap();
+    assert!(b.unpack(&file, &occupied, &mut |_| {}, &run()).is_err());
+    assert_eq!(fs::read(occupied.join("mine")).unwrap(), b"stay");
+    assert!(b.unpack(&file, &tmp.file("absent"), &mut |_| {}, &run()).is_err());
+}
+
+fn field<'a>(v: &'a mut Json, name: &str) -> &'a mut Json {
+    let Json::Object(m) = v else { panic!() };
+    m.get_mut(name).unwrap()
+}
+
+#[test]
+fn fp9_inclusive_and_one_over_read_and_write_including_revisited_paths() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1, 2, 3]));
+    s.step("session.undo");
+    s.step("session.redo");
+    let k = common::kernel();
+    let disk = Fs::default();
+    let file = tmp.file("base.zip");
+    let manifest = s.save(&Backup::new(&k, None, &disk), &file);
+    let bytes = fs::read(&file).unwrap();
+    let archive = zip::read(&bytes).unwrap();
+    let decoded = |bytes: &[u8]| {
+        if bytes.starts_with(&codec::GZIP_HEADER) {
+            codec::unpack_gzip(bytes).unwrap().len()
+        } else {
+            bytes.len()
+        }
+    };
+    let mut inclusive = Backup::new(&k, None, &disk);
+    let rows = [
+        ("record_stored", archive.iter().map(|m| m.1.len()).max().unwrap()),
+        ("record_decoded", archive.iter().map(|m| decoded(m.1)).max().unwrap()),
+        ("bundle_members", archive.len() - 1),
+        ("bundle_stored", bytes.len()),
+        ("bundle_decoded", archive.iter().map(|m| decoded(m.1)).sum()),
+        ("archive_events", 3),
+        ("archive_replay", 9),
+        ("json_depth", 6),
+        ("integer_digits", 7),
+    ];
+    let reader = s.layer.store().history_reader();
+    let report = inclusive.meter(&reader, &s.path).room().unwrap();
+    for (row, n) in rows {
+        assert_eq!(report[row].used, n as u64, "{row}");
+        inclusive = inclusive.limited(row, n as u64);
+        let b = Backup::new(&k, None, &disk).limited(row, n as u64 - 1);
+        let out = tmp.file("must-not-exist.zip");
+        let reader = s.layer.store().history_reader();
+        for err in [
+            b.write(&reader, &s.path, &out, &mut |_| {}, &run()).unwrap_err(),
+            b.unpack(&file, &tmp.empty("failed"), &mut |_| {}, &run()).unwrap_err(),
+        ] {
+            assert_eq!(err.code, codes::SIZE, "{row}: {err:?}");
+            assert!(err.detail.contains(row) && err.detail.contains(&n.to_string()), "{err:?}");
+        }
+        assert!(!out.exists() && !tmp.file("failed").exists());
+    }
+    assert_eq!(s.save(&inclusive, &file), manifest);
+    assert_eq!(inclusive.unpack(&file, &tmp.empty("ok"), &mut |_| {}, &run()).unwrap(), manifest);
+}
+
+#[test]
+fn malformed_archives_are_named_and_leave_no_staging_folder() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1, 2]));
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let file = tmp.file("checked.zip");
+    let manifest = s.save(&b, &file);
+    let bytes = fs::read(&file).unwrap();
+    let entries = zip::read(&bytes).unwrap();
+    let refuse = |data: &[u8], why: &str| {
+        fs::write(&file, data).unwrap();
+        let err = b.unpack(&file, &tmp.empty("stage"), &mut |_| {}, &run()).unwrap_err();
+        assert!(err.detail.contains(why) || err.code == why, "expected {why}: {err:?}");
+        assert!(!tmp.file("stage").exists());
+    };
+    let raw = fs::read(s.path.join("journal")).unwrap();
+    let index = entries.iter().position(|m| m.1 == raw).unwrap();
+    let start = entries[index].1.as_ptr() as usize - bytes.as_ptr() as usize;
+    let cut = journal::frame(&journal::scan(&raw).payloads[0]).len();
+    for n in [cut - 1, cut] {
+        refuse(&bytes[..start + n], "truncated");
+        // Also present a complete ZIP with the shortened member's new CRC and BlobRef.
+        // A torn last frame must never take the normal session open's repair path.
+        let mut m = manifest.clone();
+        let Json::List(rows) = field(field(&mut m, "payload"), "members") else { panic!() };
+        let name = format!("objects/{}", c600_digest::sha256_hex(&raw[..n]));
+        *field(&mut rows[index - 1], "name") = Json::text(&name);
+        *field(&mut rows[index - 1], "blob") = codec::blob(&raw[..n]);
+        rows.sort_by_key(|r| r.get("name").unwrap().as_text().unwrap().to_owned());
+        let mut changed = entries.clone();
+        changed[index] = (&name, &raw[..n]);
+        changed[1..].sort_by_key(|e| e.0);
+        let wire = codec::canonical(&m);
+        changed[0].1 = &wire;
+        refuse(&zip::write(&changed).unwrap(), if n == cut { "foreign action note" } else { "journal frame" });
+    }
+    refuse(&bytes[..bytes.len() - 12], "directory");
+    let mut broken = bytes.clone();
+    broken[start + cut - 1] ^= 1;
+    refuse(&broken, "CRC");
+    let mut changed = entries.clone();
+    changed.swap(1, 2);
+    refuse(&zip::write(&changed).unwrap(), "reordered");
+    let mut changed = entries.clone();
+    changed.pop();
+    refuse(&zip::write(&changed).unwrap(), "missing");
+    let mut changed = entries.clone();
+    changed.push(("surplus", b"!"));
+    refuse(&zip::write(&changed).unwrap(), "surplus");
+    for (name, why) in [("other", "foreign"), (&"x".repeat(73), "over-long")] {
+        let mut changed = entries.clone();
+        changed[1].0 = name;
+        refuse(&zip::write(&changed).unwrap(), why);
+    }
+    let mut doubled = bytes.clone();
+    let at = entries[2].1.as_ptr() as usize - bytes.as_ptr() as usize;
+    doubled[at - 72..at].copy_from_slice(entries[1].0.as_bytes());
+    refuse(&doubled, "duplicate");
+    let mut changed = entries.clone();
+    changed[index].1 = &raw[..cut];
+    refuse(&zip::write(&changed).unwrap(), "byte count");
+    let mut broken = bytes.clone();
+    broken[start - 72..start - 69].copy_from_slice(b"../");
+    refuse(&broken, "foreign");
+    assert!(!tmp.file("objects").exists());
+    for (key, why) in [
+        ("model_id", codes::IDENTITY),
+        ("menu", codes::IDENTITY),
+        ("frames", "frames"),
+        ("actions", "actions"),
+        ("end", "end"),
+        ("replay", "replay"),
+        ("journal_bytes", "journal_bytes"),
+        ("saved", "saved"),
+        ("sha256", codes::DIGEST),
+    ] {
+        let mut m = manifest.clone();
+        let v = match key {
+            "model_id" => field(field(&mut m, "identity"), key),
+            "sha256" => {
+                let Json::List(members) = field(field(&mut m, "payload"), "members") else { panic!() };
+                field(field(field(&mut members[0], "blob"), "decoded"), "sha256")
+            }
+            _ => field(field(&mut m, "payload"), key),
+        };
+        *v = Json::text(&"0".repeat(64));
+        let mut changed = entries.clone();
+        let raw = codec::canonical(&m);
+        changed[0].1 = &raw;
+        refuse(&zip::write(&changed).unwrap(), why);
+    }
+}
+
+// Faults are injected through the same seekable disk boundary as real saves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fault {
+    Create,
+    Write,
+    Sync,
+    ReadBack,
+    Swap,
+    Collision,
+    Redirect,
+    Replace,
+    LostReply,
+    ReusedName,
+    PanicAfter,
+    Barrier,
+}
+struct Failing(Fs, Fault);
+struct Broken(Box<dyn Stream>, Fault);
+fn fail() -> io::Error {
+    io::Error::other("injected backup failure")
+}
+impl io::Read for Broken {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(b)?;
+        if self.1 == Fault::ReadBack && n > 0 {
+            b[0] ^= 1;
+        }
+        Ok(n)
+    }
+}
+impl io::Write for Broken {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if self.1 == Fault::Write {
+            return Err(fail());
+        }
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+impl io::Seek for Broken {
+    fn seek(&mut self, p: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(p)
+    }
+}
+impl Stream for Broken {
+    fn sync(&self) -> io::Result<()> {
+        if self.1 == Fault::Sync {
+            return Err(fail());
+        }
+        self.0.sync()
+    }
+}
+impl BackupDisk for Failing {
+    fn single(&self) -> fn(&fs::File) -> io::Result<()> {
+        self.0.single()
+    }
+    fn hold(&self, p: &Path, empty: bool) -> io::Result<Box<dyn Folder>> {
+        self.0.hold(p, empty)
+    }
+    fn reserve(&self, p: &Path) -> Result<Box<dyn Folder>, Error> {
+        // Resolve an innocent-looking choice to the live folder without a real link.
+        if self.1 == Fault::Redirect {
+            return Ok(self.0.hold(&p.with_file_name("source"), false).unwrap());
+        }
+        self.0.reserve(p)
+    }
+    fn open(&self, p: &Path) -> io::Result<Box<dyn Stream>> {
+        self.0.open(p)
+    }
+    fn mkdir(&self, p: &Path) -> io::Result<()> {
+        self.0.mkdir(p)
+    }
+    fn remove(&self, p: &Path, d: bool) -> io::Result<()> {
+        self.0.remove(p, d)
+    }
+    fn create(&self, p: &Path) -> io::Result<Box<dyn Stream>> {
+        if self.1 == Fault::Create {
+            return Err(fail());
+        }
+        if self.1 == Fault::Swap {
+            let out = self.0.create(p)?;
+            return Ok(Box::new(Swap(out, self.0.open(&p.with_file_name("other.zip"))?)));
+        }
+        if self.1 == Fault::Collision && !p.with_file_name("collision").exists() {
+            fs::write(p.with_file_name("collision"), p.file_name().unwrap().to_str().unwrap())?;
+            fs::write(p, b"old crash file")?;
+        }
+        Ok(Box::new(Broken(self.0.create(p)?, self.1)))
+    }
+    fn replace(&self, p: &Path, d: &Path) -> io::Result<()> {
+        if self.1 == Fault::Replace {
+            return Err(fail());
+        }
+        self.0.replace(p, d)?;
+        match self.1 {
+            Fault::LostReply => Err(fail()),
+            Fault::ReusedName => {
+                fs::write(p, b"another window")?;
+                Err(fail())
+            }
+            Fault::PanicAfter => panic!("lost acknowledgement"),
+            _ => Ok(()),
+        }
+    }
+    fn barrier(&self, p: &Path) -> io::Result<()> {
+        if self.1 == Fault::Barrier {
+            return Err(fail());
+        }
+        self.0.barrier(p)
+    }
+}
+
+#[test]
+fn stop_or_publish_exactly_once() {
+    use c600_command::JobEnd;
+    use c600_session::documents::{on_points, Point};
+    use c600_session::persist::backup::Publication;
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let reader = s.layer.store().history_reader();
+    let file = tmp.file("chosen.zip");
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    for cancel in [true, false] {
+        fs::write(&file, b"old").unwrap();
+        let stop = run();
+        let end = Arc::new(JobEnd::default());
+        let rival = end.clone();
+        let entered = Arc::new(AtomicBool::new(false));
+        let named = entered.clone();
+        on_points(Some(Box::new(move |point| {
+            if point == Point::Names {
+                named.store(true, Ordering::Release);
+                if cancel {
+                    assert!(rival.decide());
+                }
+            }
+            true
+        })));
+        let mut calls = 0;
+        let outcome = b.write_deciding(&reader, &s.path, &file, &mut |_| {}, &stop, || {
+            assert!(entered.load(Ordering::Acquire));
+            assert!(disk.reserve(&file).is_err());
+            calls += 1;
+            let publish = end.decide();
+            stop.store(true, Ordering::Release);
+            publish
+        });
+        on_points(None);
+        assert_eq!(calls, 1);
+        assert!(!end.decide());
+        assert!(disk.reserve(&file).is_ok());
+        if cancel {
+            assert!(matches!(outcome, Publication::NotPublished(e) if e.code == code::BY_USER));
+            assert_eq!(fs::read(&file).unwrap(), b"old");
+        } else {
+            assert!(matches!(outcome, Publication::Published(_)));
+            b.verify(&file, &mut |_| {}, &run()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn replacement_fates() {
+    use c600_session::persist::backup::Publication;
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let reader = s.layer.store().history_reader();
+    let file = tmp.file("chosen.zip");
+    for fault in [Fault::Replace, Fault::LostReply, Fault::PanicAfter, Fault::Barrier, Fault::ReusedName] {
+        fs::write(&file, b"old").unwrap();
+        let disk = Failing(Fs::default(), fault);
+        let b = Backup::new(&k, None, &disk);
+        let mut calls = 0;
+        let outcome = b.write_deciding(&reader, &s.path, &file, &mut |_| {}, &run(), || {
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 1);
+        match fault {
+            Fault::Replace => {
+                assert!(matches!(outcome, Publication::NotPublished(_)));
+                assert_eq!(fs::read(&file).unwrap(), b"old");
+                continue;
+            }
+            Fault::Barrier => assert!(matches!(outcome, Publication::DurabilityUncertain(..))),
+            _ => assert!(matches!(outcome, Publication::Unknown(e) if e.code == code::COMMIT_FATE)),
+        }
+        b.verify(&file, &mut |_| {}, &run()).unwrap();
+        let left: Vec<_> =
+            fs::read_dir(&tmp.0).unwrap().map(|e| e.unwrap().path()).filter(|p| p != &file && p != &s.path).collect();
+        if fault == Fault::ReusedName {
+            assert_eq!(left.len(), 1);
+            assert_eq!(fs::read(&left[0]).unwrap(), b"another window");
+        } else {
+            assert!(left.is_empty());
+        }
+    }
+}
+
+#[test]
+fn failure_before_or_after_verified_replacement_is_distinguishable() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let file = tmp.file("saved.zip");
+    let original = tmp.file("source.zip");
+    let manifest = s.save(&b, &original);
+    let reader = s.layer.store().history_reader();
+    for fault in [Fault::Create, Fault::Write, Fault::Sync, Fault::ReadBack, Fault::Replace, Fault::Barrier] {
+        fs::write(&file, b"old").unwrap();
+        let failing = Failing(Fs::default(), fault);
+        let io = Backup::new(&k, None, &failing);
+        let e = io.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap_err();
+        if fault == Fault::Barrier {
+            assert_eq!(e.code, c600_session::code::DISK_FULL);
+            assert_eq!(b.verify(&file, &mut |_| {}, &run()).unwrap(), manifest);
+        } else {
+            assert_eq!(fs::read(&file).unwrap(), b"old", "{fault:?}");
+        }
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 3);
+        if matches!(fault, Fault::Create | Fault::Write | Fault::Sync | Fault::Barrier) {
+            assert!(io.unpack(&original, &tmp.empty("out"), &mut |_| {}, &run()).is_err());
+            assert!(!tmp.file("out").exists());
+        }
+    }
+    let start = s.layer.snapshot().digest().to_owned();
+    fs::remove_file(s.path.join("objects").join(start)).unwrap();
+    assert!(b
+        .write(&reader, &s.path, &file, &mut |_| {}, &run())
+        .unwrap_err()
+        .detail
+        .contains("missing record object"));
+}
+
+#[test]
+fn missing_doubled_and_foreign_notes_remain_unknown() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    s.commit(word(&[2]));
+    s.commit(word(&[3]));
+    let notes = s.path.join("notes");
+    let raw = fs::read_to_string(&notes).unwrap();
+    let lines: Vec<_> = raw.lines().collect();
+    fs::write(notes, format!("{}\n{}\n{}\nforeign\n", lines[0], lines[0], lines[2])).unwrap();
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let file = tmp.file("notes.zip");
+    let m = s.save(&b, &file);
+    assert_eq!(
+        m.get("payload").unwrap().get("missing_notes"),
+        Some(&Json::List(vec![Json::text("1"), Json::text("2")]))
+    );
+    assert_eq!(m.get("payload").unwrap().get("notes"), Some(&Json::text("1")));
+    let stage = tmp.empty("restore");
+    b.unpack(&file, &stage, &mut |_| {}, &run()).unwrap();
+    assert_eq!(fs::read_to_string(stage.join("notes")).unwrap(), format!("{}\n", lines[2]));
+}
+
+use c600_command::{DocumentKind, Documents};
+use c600_session::documents::{DocumentStore, Folders, FsFiles, SharedDocuments};
+
+fn documents(s: &Solve) -> SharedDocuments {
+    let mut store = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        s.layer.store().history_reader(),
+        Box::new(Folders::new(&s.path).unwrap()),
+        "session.c600log",
+    );
+    store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    store.exit_by_journal();
+    let docs = SharedDocuments::new(store);
+    docs.restore().unwrap();
+    docs
+}
+
+#[test]
+fn exit_drafts() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    let mut docs = documents(&s);
+    let doc = docs.create(DocumentKind::Script).unwrap();
+    let id = doc.get("document").unwrap().as_str().unwrap();
+    docs.with(|s| s.edit(id, b"// never saved")).unwrap();
+    docs.exit().unwrap();
+    let after = s.cycle(&tmp, "copy", false);
+    let back = documents(&after);
+    assert_eq!(back.with(|s| s.unsaved()), 1);
+    assert_eq!(back.with(|s| s.document(id)).unwrap().get("contents"), Some(&text("// never saved")));
+    let log = "saves/session.c600log";
+    assert_eq!(fs::read(after.path.join(log)).unwrap(), fs::read(s.path.join(log)).unwrap());
+}
+
+fn workspace(s: &Solve, reference: Option<&str>) {
+    let k = common::kernel();
+    let m = ctx().identity(Some(&menu()));
+    let inventory = object([
+        ("active", text("one")),
+        (
+            "tabs",
+            Value::Array(vec![object([
+                ("id", text("one")),
+                ("text", text("mine")),
+                ("dirty", Value::Bool(true)),
+                ("file", reference.map_or(Value::Null, text)),
+                ("saved", reference.map_or(Value::Null, |_| text(&"a".repeat(64)))),
+            ])]),
+        ),
+        ("preferences", Value::Null),
+        ("start_actions", Value::Array(vec![])),
+    ]);
+    let value = object([
+        ("session", text("s1")),
+        ("identity", text(&k.identity().model_id)),
+        ("set", text(m.menu_id.as_ref().unwrap())),
+        ("order", text(m.menu_order.as_ref().unwrap())),
+        ("version", Value::Int(1)),
+        ("sha256", text(&c600_digest::sha256_hex(inventory.canonical().as_bytes()))),
+        ("inventory", inventory),
+    ]);
+    fs::write(s.path.join("workspace.json"), value.canonical()).unwrap();
+}
+
+#[test]
+fn opening_undo() {
+    for earlier in [false, true] {
+        let tmp = Temp::new();
+        let mut s = Solve::new(&tmp);
+        let genesis = fs::read(s.path.join("journal")).unwrap();
+        let start = s.path.join(if earlier { "previous" } else { "start" });
+        fs::create_dir(&start).unwrap();
+        fs::write(start.join("journal"), &genesis).unwrap();
+        s.act("session.new", object([("session", text("s1")), ("confirm", Value::Bool(true))]));
+        workspace(&s, None);
+        let mut copy = s.cycle(&tmp, "copy", true);
+        // lifecycle::prepare on a new path has no origin mapping.
+        let has_previous = copy.path.join("previous").exists() || !copy.path.join("start/journal").is_file();
+        assert!(!has_previous, "opening undo would look for another solve");
+        assert_eq!(fs::read(copy.path.join("start/journal")).unwrap(), genesis);
+        let history = SessionDisk::existing(&copy.path.join("start")).unwrap().inspect().unwrap();
+        assert!(history.transactions.is_empty() && history.damaged.is_none());
+        copy.layer.arm_opening_undo(1, |store, steps| store.undo_opening(steps));
+        copy.step("session.undo");
+        assert_eq!(copy.layer.position().moves.undo, 0);
+    }
+}
+
+#[test]
+fn other_solve() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let root = tmp.empty("closed");
+    fs::create_dir(root.join("nested")).unwrap();
+    for name in ["journal", "notes", "workspace.json", "nested/file"] {
+        let dest = root.join(name);
+        fs::write(&dest, b"precious").unwrap();
+        let error = b.write(&s.layer.store().history_reader(), &s.path, &dest, &mut |_| {}, &run()).err();
+        assert!(fs::read(&dest).unwrap() == b"precious", "{name} replaced");
+        assert!(error.unwrap().detail.contains("session"));
+    }
+}
+
+/// The place that a link leads to decides: beside a folder called "Journal" the backup is written, in a solve it is not.
+#[test]
+fn a_link_is_judged_by_where_it_leads() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let own = tmp.empty("own");
+    fs::create_dir(own.join("journal")).unwrap();
+    let (link, inside) = (own.join("link"), own.join("inside"));
+    let kept = tmp.empty("kept");
+    common::link_folder(&link, &kept);
+    common::link_folder(&inside, &s.path);
+    for dest in [own.join("beside"), link.join("behind")] {
+        s.save(&b, &dest);
+        assert!(dest.is_file());
+    }
+    let error = b.write(&s.layer.store().history_reader(), &s.path, &inside.join("out"), &mut |_| {}, &run()).err();
+    assert!(error.is_some() && !s.path.join("out").exists());
+
+    // Neither the backup's own name nor the staging folder may be a link.
+    let whole = own.join("beside");
+    assert!(b.write(&s.layer.store().history_reader(), &s.path, &link, &mut |_| {}, &run()).is_err());
+    let (stage, empty) = (own.join("stage"), tmp.empty("empty"));
+    common::link_folder(&stage, &empty);
+    assert!(b.unpack(&whole, &stage, &mut |_| {}, &run()).is_err());
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    b.unpack(&whole, &empty, &mut |_| {}, &run()).unwrap();
+    // The solve itself is written from behind a link.
+    s.save(&b, &own.join("again"));
+    b.write(&s.layer.store().history_reader(), &inside, &own.join("through"), &mut |_| {}, &run()).unwrap();
+}
+
+#[test]
+fn stage_in_solve() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let zip = tmp.file("out");
+    s.save(&b, &zip);
+    let stage = tmp.empty("source/stage");
+    let error = b.unpack(&zip, &stage, &mut |_| {}, &run()).err();
+    assert_eq!(fs::read_dir(stage).unwrap().count(), 0);
+    assert!(error.unwrap().detail.contains("session"));
+}
+
+#[test]
+fn saved_tab() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let opened = Folders::new(&s.path).unwrap().grant(&tmp.empty("scripts")).unwrap();
+    workspace(&s, Some(&format!("{opened}/puzzle/main.6cs")));
+    let copy = s.cycle(&tmp, "copy", true);
+    let name = "workspace.json";
+    assert_eq!(fs::read(copy.path.join(name)).unwrap(), fs::read(s.path.join(name)).unwrap());
+    let v = fs::read(s.path.join(name)).unwrap();
+    fs::write(s.path.join(name), [b" \n".as_slice(), &v].concat()).unwrap();
+    s.cycle(&tmp, "spaced", true);
+}
+
+#[test]
+fn stop_between_frames() {
+    fn worker<T: Send + 'static>(value: T) -> T {
+        value
+    }
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    s.step("session.undo");
+    let mut meter = worker(Meter::new(s.layer.store().history_reader(), &s.path));
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let stop = run();
+    let mut frames = Vec::new();
+    let stopped = meter.refresh(&b, 7, &stop, &mut |n| {
+        frames.push(n);
+        stop.store(true, Ordering::Release);
+    });
+    assert!(matches!(stopped.capacity, Capacity::Stopped));
+    assert_eq!(frames, [1]);
+    let answer = meter.refresh(&b, 8, &run(), &mut |n| frames.push(n));
+    assert_eq!(answer.generation, 8);
+    let Capacity::Known(rows) = answer.capacity else { panic!() };
+    assert_eq!(rows["archive_replay"].used, 2);
+    assert_eq!(frames, [1, 2, 3]);
+}
+
+#[test]
+fn room_tracks_live_documents() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[3]));
+    let mut docs = documents(&s);
+    let reply = docs.create(DocumentKind::Script).unwrap();
+    let id = reply.get("document").unwrap().as_str().unwrap();
+    let mut meter = Meter::new(s.layer.store().history_reader(), &s.path);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let m = ctx().identity(Some(&menu()));
+    let base = || Backup::new(&k, Some(&m), &disk);
+    workspace(&s, None);
+    let path = s.path.join("workspace.json");
+    let live = fs::read(&path).unwrap();
+    workspace(&s, Some("a longer reference"));
+    let mut frames = 0;
+    let mut sizes = vec![];
+    for (i, text) in ["one", "two", "longer", "longer"].into_iter().enumerate() {
+        docs.with(|d| d.edit(id, text.as_bytes())).unwrap();
+        let bytes = c600_log::write(&docs.session().unwrap()).unwrap();
+        let snapshot = || {
+            let b = base().drafts(Drafts::Given(&bytes), true);
+            if i == 3 {
+                b
+            } else {
+                b.workspace(&live)
+            }
+        };
+        let file = tmp.file("live.zip");
+        s.save(&snapshot(), &file);
+        let actual = file.metadata().unwrap().len();
+        sizes.push(actual);
+        for limit in [actual, actual - 1] {
+            let b = snapshot().limited("bundle_stored", limit);
+            let reading = meter.refresh(&b, i as u64, &run(), &mut |_| frames += 1);
+            assert_eq!(reading.generation, i as u64);
+            let Capacity::Known(rows) = reading.capacity else { panic!() };
+            let row = rows["bundle_stored"];
+            assert_eq!((row.used, row.allowed), (actual, limit));
+            assert_eq!(rows["inventory_bytes"].allowed, 16 << 20);
+            let result = b.write(&s.layer.store().history_reader(), &s.path, &file, &mut |_| {}, &run());
+            assert_eq!(result.err().map(|e| e.code), (limit < actual).then_some(codes::SIZE));
+        }
+        let mut bad = bytes;
+        bad[0] ^= 1;
+        let b = base().drafts(Drafts::Given(&bad), true);
+        let failed = meter.refresh(&b, 99, &run(), &mut |_| frames += 1);
+        assert!(matches!(failed.capacity, Capacity::Unknown(e) if e.code == codes::FORMAT));
+    }
+    assert_eq!(frames, 2);
+    assert_eq!(sizes[0], sizes[1]);
+    assert!(sizes[2] > sizes[1] && sizes[3] > sizes[2]);
+}
+
+#[test]
+fn late_notes_and_failed_reads_keep_the_prefix() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    let path = s.path.join("notes");
+    let line = fs::read(&path).unwrap();
+    let mut meter = Meter::new(s.layer.store().history_reader(), &s.path);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let mut frames = 0;
+    for lines in 0..=2 {
+        fs::write(&path, line.repeat(lines)).unwrap();
+        let result = meter.refresh(&b, 1, &run(), &mut |_| frames += 1);
+        let Capacity::Known(rows) = result.capacity else { panic!() };
+        let dest = tmp.file("check.zip");
+        s.save(&b, &dest);
+        assert_eq!(rows["bundle_stored"].used, dest.metadata().unwrap().len());
+        let journal = s.path.join("journal");
+        let held = s.path.join("held");
+        fs::rename(&journal, &held).unwrap();
+        let reading = meter.refresh(&b, 2, &run(), &mut |_| frames += 1);
+        assert!(matches!(reading.capacity, Capacity::Unknown(e) if e.code == codes::FORMAT));
+        fs::rename(held, journal).unwrap();
+    }
+    assert_eq!(frames, 2);
+}
+
+#[test]
+fn room_at_commit() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk).limited("archive_replay", 5).limited("archive_events", 1);
+    let reader = s.layer.store().history_reader();
+    let folder = s.path.clone();
+    let mut meter = b.meter(&reader, &folder);
+    assert_eq!(meter.room().unwrap()["archive_events"].used, 0);
+    s.commit(word(&[1, 2, 3]));
+    let first = meter.room().unwrap();
+    assert_eq!(first["archive_replay"].used, 3);
+    assert_eq!(first["archive_events"].used, 1);
+    s.step("session.undo");
+    let used = meter.room().unwrap();
+    assert_eq!((used["archive_replay"].used, used["archive_replay"].allowed), (6, 5));
+    assert_eq!((used["archive_events"].used, used["archive_events"].allowed), (2, 1));
+    s.step("session.redo");
+    let usage = meter.room().unwrap();
+    assert_eq!(usage["archive_replay"].used, 9);
+    assert_eq!(meter.room().unwrap(), usage);
+    assert!(!tmp.file("out").exists());
+    let full = Backup::new(&k, None, &disk);
+    let manifest = s.save(&full, &tmp.file("out"));
+    let wire = fs::read(tmp.file("out")).unwrap();
+    let archive = zip::read(&wire).unwrap();
+    assert_eq!(usage["manifest_bytes"].used, codec::canonical(&manifest).len() as u64);
+    assert_eq!(usage["bundle_members"].used, archive.len() as u64 - 1);
+    assert_eq!(usage["bundle_stored"].used, wire.len() as u64);
+    assert_eq!(
+        usage["bundle_decoded"].used,
+        archive
+            .iter()
+            .map(|(_, b)| if b.starts_with(&codec::GZIP_HEADER) {
+                codec::unpack_gzip(b).unwrap().len() as u64
+            } else {
+                b.len() as u64
+            })
+            .sum::<u64>()
+    );
+    assert_eq!(usage["record_stored"].used, archive.iter().map(|(_, b)| b.len() as u64).max().unwrap());
+    assert_eq!(usage["record_decoded"].used, 4 * c600_kernel::SLOTS as u64);
+    assert_eq!(usage["json_depth"].used, 6);
+    assert_eq!(usage["integer_digits"].used, 7);
+    assert_eq!(usage.len(), 10);
+}
+
+#[test]
+fn manifest_first_charge() {
+    let tmp = Temp::new();
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let file = tmp.file("bomb");
+    let mut bytes = zip::write(&[("manifest.json", b"!")]).unwrap();
+    for at in [18, 22] {
+        bytes[at..at + 4].copy_from_slice(&67_108_864u32.to_le_bytes());
+    }
+    fs::write(&file, bytes).unwrap();
+    let e = b.verify(&file, &mut |_| {}, &run()).unwrap_err();
+    assert!(e.code == codes::SIZE && e.detail.contains("manifest"), "{e:?}");
+    let s = Solve::new(&tmp);
+    let reader = s.layer.store().history_reader();
+    let small = Backup::new(&k, None, &disk).limited("bundle_members", 2).limited("archive_events", 1);
+    let bound = small.meter(&reader, &s.path).room().unwrap()["manifest_bytes"].allowed as u32;
+    assert_eq!(bound, 65_536 + 512 * 2 + 10);
+    for n in [bound, bound + 1] {
+        let mut bytes = zip::write(&[("manifest.json", b"!")]).unwrap();
+        for at in [18, 22] {
+            bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        fs::write(&file, bytes).unwrap();
+        let err = small.verify(&file, &mut |_| {}, &run()).unwrap_err();
+        if n == bound {
+            assert_eq!(err.detail, "truncated manifest")
+        } else {
+            assert_eq!(err.code, codes::SIZE)
+        }
+    }
+}
+
+#[test]
+fn memory_source() {
+    use c600_session::disk::MemDisk;
+    let tmp = Temp::new();
+    let k = common::kernel();
+    let mem = MemDisk::new();
+    let store = JournalStore::create(Box::new(mem.clone())).unwrap();
+    let layer = CommandLayer::new(k.clone(), Table::h08(), secret(), store, "mem", k.solved(), ProtectedSet::none());
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let zip = tmp.file("out");
+    let mut s = Solve::serve(layer, PathBuf::new(), "memory");
+    s.commit(word(&[2, 3]));
+    let reader = s.layer.store().history_reader();
+    b.write(&reader, Path::new(""), &zip, &mut |_| {}, &run()).unwrap();
+    let copy = tmp.empty("copy");
+    b.unpack(&zip, &copy, &mut |_| {}, &run()).unwrap();
+    assert_eq!(fs::read(copy.join("journal")).unwrap(), mem.durable("journal").unwrap());
+    assert_eq!(SessionDisk::existing(&copy).unwrap().inspect().unwrap(), reader.history().unwrap());
+}
+
+#[test]
+fn naming_turn() {
+    use c600_session::documents::{on_points, Point};
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let named = Arc::new(AtomicBool::new(false));
+    let flag = named.clone();
+    on_points(Some(Box::new(move |p| {
+        if p == Point::Names {
+            flag.store(true, Ordering::Release);
+        }
+        true
+    })));
+    s.save(&b, &tmp.file("ok"));
+    on_points(None);
+    assert!(named.load(Ordering::Acquire), "missed shared naming turn");
+}
+
+#[test]
+fn unknown_and_crash_files() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    fs::create_dir(s.path.join("saves")).unwrap();
+    let names = [
+        ".workspace-22-0",
+        "saves/c600-0123456789abcdef.tmp",
+        "saves/session.unread-1.c600log",
+        "other.mine",
+        "objects/extra",
+    ];
+    for name in names {
+        fs::write(s.path.join(name), b"unique").unwrap();
+    }
+    let m = s.save(&b, &tmp.file("zip"));
+    let exclusions = String::from_utf8(codec::canonical(m.get("payload").unwrap().get("excluded").unwrap())).unwrap();
+    assert!(exclusions.contains("possible interrupted temporary file saves/c600-"));
+    let crash = tmp.file("c600-0123456789abcdef.tmp");
+    fs::write(&crash, b"prior attempt").unwrap();
+    let e = b.write(&s.layer.store().history_reader(), &s.path, &crash, &mut |_| {}, &run()).unwrap_err();
+    assert!(e.detail.contains("c600-0123456789abcdef.tmp"));
+    assert_eq!(fs::read(crash).unwrap(), b"prior attempt");
+    for name in names {
+        assert_eq!(fs::read(s.path.join(name)).unwrap(), b"unique");
+        assert!(exclusions.contains(name), "silently skipped {name}");
+    }
+}
+
+#[test]
+fn between_commit_and_note() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let root = tmp.file("active");
+    let mut store = JournalStore::create(Box::new(FsDisk::new(&root).unwrap())).unwrap();
+    s.commit(word(&[1, 2]));
+    let h = s.layer.store().history_reader().history().unwrap();
+    let line = fs::read_to_string(s.path.join("notes")).unwrap();
+    let note = c600_command::Note::read(line.trim().as_bytes()).unwrap().1;
+    assert_eq!(store.begin(&h.genesis), Fate::Durable);
+    assert_eq!(store.transact(&h.transactions[0]), Fate::Durable);
+    let reader = store.history_reader();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(75));
+        assert!(store.note(&note));
+    });
+    let manifest = b
+        .write(
+            &reader,
+            &root,
+            &tmp.file("out"),
+            &mut |p| {
+                if p.phase == Phase::Capture && p.members == 0 {
+                    tx.send(()).unwrap();
+                }
+            },
+            &run(),
+        )
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(manifest.get("payload").unwrap().get("notes"), Some(&Json::text("1")));
+}
+
+#[test]
+fn settled_digest() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let path = s.path.join("journal");
+    let frames = journal::scan(&fs::read(&path).unwrap());
+    let payload = String::from_utf8(frames.payloads[0].clone()).unwrap().replace("\"s1\"", "\"s2\"");
+    assert_ne!(payload.as_bytes(), frames.payloads[0]);
+    fs::write(path, journal::frame(payload.as_bytes())).unwrap();
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let err = b.write(&s.layer.store().history_reader(), &s.path, &tmp.file("out"), &mut |_| {}, &run()).unwrap_err();
+    assert_eq!(err.detail, "source differs from settled journal");
+}
+
+struct Swap(Box<dyn Stream>, Box<dyn Stream>);
+impl io::Read for Swap {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1.read(buf)
+    }
+}
+impl io::Seek for Swap {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.1.seek(pos)
+    }
+}
+impl io::Write for Swap {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+impl Stream for Swap {
+    fn sync(&self) -> io::Result<()> {
+        self.0.sync()
+    }
+}
+
+#[test]
+fn valid_but_different_readback() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    s.save(&Backup::new(&k, None, &disk), &tmp.file("other.zip"));
+    s.commit(word(&[12]));
+    let out = tmp.file("out");
+    fs::write(&out, b"prior").unwrap();
+    let disk = Failing(disk, Fault::Swap);
+    let e = Backup::new(&k, None, &disk)
+        .write(&s.layer.store().history_reader(), &s.path, &out, &mut |_| {}, &run())
+        .unwrap_err();
+    assert_eq!(e.detail, "backup readback");
+    assert_eq!(fs::read(out).unwrap(), b"prior");
+}
+
+#[test]
+fn temporary_collision() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Failing(Fs::default(), Fault::Collision);
+    s.save(&Backup::new(&k, None, &disk), &tmp.file("out"));
+    let name = fs::read_to_string(tmp.file("collision")).unwrap();
+    assert_eq!(fs::read(tmp.file(&name)).unwrap(), b"old crash file");
+}
+
+#[test]
+fn live_drafts_and_disclosure() {
+    use c600_session::persist::backup::Drafts;
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[3]));
+    let mut docs = documents(&s);
+    let reply = docs.create(DocumentKind::Script).unwrap();
+    let id = reply.get("document").unwrap().as_str().unwrap();
+    docs.with(|d| d.edit(id, b"at exit")).unwrap();
+    docs.exit().unwrap();
+    let log = "saves/session.c600log";
+    let old = fs::read(s.path.join(log)).unwrap();
+    docs.with(|d| d.edit(id, b"newer")).unwrap();
+    let live = c600_log::write(&docs.session().unwrap()).unwrap();
+    let disk = Fs::default();
+    let k = common::kernel();
+    for (source, complete, bytes, label) in
+        [(Drafts::Folder, false, &old, "folder"), (Drafts::Given(&live), true, &live, "given")]
+    {
+        let zip = tmp.file("out");
+        let b = Backup::new(&k, None, &disk).drafts(source, complete);
+        let m = s.save(&b, &zip);
+        let p = m.get("payload").unwrap();
+        let d = p.get("drafts").unwrap();
+        assert_eq!(d.get("source"), Some(&Json::text(label)));
+        assert_eq!(d.get("complete"), Some(&Json::Bool(complete)));
+        assert_eq!(d.get("documents"), Some(&Json::text("1")));
+        let omitted = String::from_utf8(codec::canonical(p.get("excluded").unwrap())).unwrap();
+        assert_eq!(omitted.contains("unsaved documents in memory"), !complete);
+        let Json::List(items) = p.get("members").unwrap() else { panic!() };
+        let member = items.iter().find(|row| row.get("role") == Some(&Json::text("drafts"))).unwrap();
+        assert_eq!(member.get("blob"), Some(&codec::store_blob(bytes).0));
+        let stage = tmp.empty(label);
+        b.unpack(&zip, &stage, &mut |_| {}, &run()).unwrap();
+        assert_eq!(&fs::read(stage.join(log)).unwrap(), bytes);
+        let room = b.meter(&s.layer.store().history_reader(), &s.path).room().unwrap();
+        assert_eq!(room["bundle_stored"].used, zip.metadata().unwrap().len());
+        let mut wrong = m.clone();
+        *field(field(field(&mut wrong, "payload"), "drafts"), "documents") = Json::text("2");
+        let wire = fs::read(&zip).unwrap();
+        let mut parts = zip::read(&wire).unwrap();
+        let raw = codec::canonical(&wrong);
+        parts[0].1 = &raw;
+        fs::write(&zip, zip::write(&parts).unwrap()).unwrap();
+        assert!(b.unpack(&zip, &tmp.empty("bad"), &mut |_| {}, &run()).unwrap_err().detail.contains("drafts"));
+        assert!(!tmp.file("bad").exists());
+    }
+    assert_eq!(fs::read(s.path.join(log)).unwrap(), old);
+    let b = Backup::new(&k, None, &disk).drafts(Drafts::Given(b"broken"), true);
+    let file = tmp.file("old");
+    fs::write(&file, b"intact").unwrap();
+    let e = b.write(&s.layer.store().history_reader(), &s.path, &file, &mut |_| {}, &run()).unwrap_err();
+    assert!(e.detail.contains("drafts"));
+    assert_eq!(fs::read(file).unwrap(), b"intact");
+}
+
+#[test]
+fn destination_refusals_before_output() {
+    use c600_session::documents::Places;
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let places = Places::default();
+    let disk = Fs::new(places.clone(), c600_session::fresh::one_name);
+    let b = Backup::new(&k, None, &disk);
+    let reader = s.layer.store().history_reader();
+    let files = FsFiles::new(&tmp.0).unwrap();
+    let _reserved = places.acquire(&files, "busy").unwrap().unwrap();
+    let _stage = places.acquire(&files, "reserved").unwrap().unwrap();
+    let out = tmp.file("out");
+    s.save(&b, &out);
+    fs::write(tmp.file("busy"), b"held").unwrap();
+    let stage = tmp.empty("reserved");
+    let wrong = tmp.empty("directory");
+    let file = tmp.file("busy");
+    let live = s.path.join("notes");
+    for (path, why) in [(&wrong, "plain file"), (&file, "in use"), (&live, "inside session")] {
+        let mut writing = false;
+        let e = b.write(&reader, &s.path, path, &mut |p| writing |= p.phase == Phase::Write, &run()).unwrap_err();
+        assert!(e.detail.contains(why) && !writing, "{why} {e:?}");
+    }
+    let redirect = Failing(Fs::default(), Fault::Redirect);
+    let mut writing = false;
+    let error = Backup::new(&k, None, &redirect)
+        .write(&reader, &s.path, &tmp.file("apparently-outside"), &mut |p| writing |= p.phase == Phase::Write, &run())
+        .unwrap_err();
+    assert!(error.detail.contains("inside session") && !writing, "{error:?}");
+    assert_eq!(fs::read(file).unwrap(), b"held");
+    for (path, why) in [(&stage, "in use"), (&out, "plain folder")] {
+        let e = b.unpack(&out, path, &mut |_| {}, &run()).unwrap_err();
+        assert!(e.detail.contains(why), "{e:?}");
+    }
+    assert_eq!(fs::read_dir(&stage).unwrap().count(), 0);
+    assert!(!live.exists());
+}
+
+#[test]
+fn second_link_guard() {
+    // The host supplies its by-handle check on Windows. This safe fixture
+    // identifies an alias by the lock already held under its other name.
+    fn single(f: &fs::File) -> io::Result<()> {
+        f.try_lock().map_err(|_| io::Error::other("second link"))?;
+        f.unlock()
+    }
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::new(Default::default(), single);
+    let b = Backup::new(&k, None, &disk);
+    let reader = s.layer.store().history_reader();
+    let dst = tmp.file("out");
+    fs::write(&dst, b"untouched").unwrap();
+    for (path, alias) in [(&dst, "alias"), (&s.path.join("journal"), "second")] {
+        let other = tmp.file(alias);
+        fs::hard_link(path, &other).unwrap();
+        let held = fs::File::open(&other).unwrap();
+        held.try_lock().unwrap();
+        let mut writing = false;
+        let e = b.write(&reader, &s.path, &dst, &mut |p| writing |= p.phase == Phase::Write, &run()).unwrap_err();
+        assert!(e.detail.contains("link") && !writing, "{e:?}");
+        drop(held);
+        fs::remove_file(other).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+fn inventory_has_no_file_authority() {
+    use c600_session::persist::inventory;
+    let tab = |id: &str, saved: &str| {
+        object([
+            ("id", text(id)),
+            ("dirty", Value::Bool(false)),
+            ("text", text("here")),
+            ("file", text("../../never-open-this")),
+            ("saved", text(saved)),
+        ])
+    };
+    let good = tab("x", &"b".repeat(64));
+    let build = |tabs: Vec<Value>| {
+        object([("active", text("x")), ("tabs", Value::Array(tabs)), ("start_actions", Value::Array(vec![]))])
+    };
+    inventory::validate(&build(vec![good.clone()])).unwrap();
+    for tabs in
+        [vec![], vec![good.clone(), good.clone()], vec![tab("x", "abc")], vec![good.clone(), tab("", &"b".repeat(64))]]
+    {
+        assert!(inventory::validate(&build(tabs)).is_err());
+    }
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    workspace(&s, Some("../../never-open-this"));
+    s.cycle(&tmp, "opaque", true);
+}

@@ -275,7 +275,7 @@ impl Store {
                 let seen = |store: Store| Store { keep_all: true, ..store };
                 // Only setting a damaged file aside takes the lock, non-blocking, and re-reads under the lock.
                 on_io("try-lock");
-                let guard = hook(SetAsideStep::TryLock).and_then(|()| FolderLock::try_acquire(folder)).ok();
+                let guard = hook(SetAsideStep::TryLock).and_then(|()| FolderLock::try_acquire(folder, LOCK)).ok();
                 let Some(guard) = guard else {
                     return make(Found::SetAside { fault, name: None }, Overlay::default(), None, None);
                 };
@@ -291,7 +291,7 @@ impl Store {
                     Ok((overlay, digest, previous)) => seen(make(Found::Used, overlay, Some(digest), previous)),
                     Err(final_fault) => {
                         on_io("set-aside");
-                        let name = set_aside_locked(folder, FILE, hook);
+                        let name = set_aside_locked(folder, FILE, "overlay", hook);
                         drop(guard);
                         make(Found::SetAside { fault: final_fault, name }, Overlay::default(), None, None)
                     }
@@ -637,7 +637,7 @@ fn prune_old_versions(folder: &Path, current: &str, previous: Option<&str>) -> O
 }
 
 /// Exclusive per-folder lock held for the duration of a write or set-aside.
-struct FolderLock {
+pub(crate) struct FolderLock {
     _file: File,
 }
 
@@ -648,22 +648,23 @@ impl FolderLock {
         Ok(FolderLock { _file: file })
     }
 
-    fn try_acquire(folder: &Path) -> io::Result<FolderLock> {
-        let file = open_lock_file(&folder.join(LOCK), true)?;
+    /// The lock `name` of `folder`, or [`ErrorKind::WouldBlock`] at once while another holder has it.
+    pub(crate) fn try_acquire(folder: &Path, name: &str) -> io::Result<FolderLock> {
+        let file = open_lock_file(&folder.join(name), true)?;
         file.try_lock().map_err(|error| io::Error::new(ErrorKind::WouldBlock, error.to_string()))?;
         Ok(FolderLock { _file: file })
     }
 }
 
 /// A unique temporary file created exclusively in `folder`; removes only itself on drop if not persisted.
-struct TempFile {
+pub(crate) struct TempFile {
     path: PathBuf,
     file: Option<File>,
     owned: bool,
 }
 
 impl TempFile {
-    fn persist_as(mut self, destination: &Path) -> io::Result<()> {
+    pub(crate) fn persist_as(mut self, destination: &Path) -> io::Result<()> {
         drop(self.file.take());
         fs::rename(&self.path, destination)?;
         self.owned = false;
@@ -680,7 +681,7 @@ impl Drop for TempFile {
     }
 }
 
-fn create_temp(folder: &Path, kind: &str) -> io::Result<TempFile> {
+pub(crate) fn create_temp(folder: &Path, kind: &str) -> io::Result<TempFile> {
     let pid = std::process::id();
     for _ in 0..1024 {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -694,14 +695,14 @@ fn create_temp(folder: &Path, kind: &str) -> io::Result<TempFile> {
     Err(io::Error::new(ErrorKind::AlreadyExists, "could not allocate a unique temporary file"))
 }
 
-fn write_and_sync(temp: &mut TempFile, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_and_sync(temp: &mut TempFile, bytes: &[u8]) -> io::Result<()> {
     let file = temp.file.as_mut().expect("open temp file");
     file.write_all(bytes)?;
     file.sync_all()
 }
 
 /// The bytes of `path`; none when there is no such file.
-fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
     let mut bytes = Vec::new();
     let read = File::open(path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes));
     match read {
@@ -718,12 +719,17 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
     }
 }
 
-/// Moves `name` in `folder` to the first unused `overlay.set-aside-<n>.json` without overwriting any existing entry;
-/// called while holding [`FolderLock`].
-fn set_aside_locked(folder: &Path, name: &str, hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>) -> Option<String> {
+/// Moves `name` in `folder` to the first unused `<stem>.set-aside-<n>.json` without overwriting any existing entry;
+/// called while holding the file's [`FolderLock`].
+pub(crate) fn set_aside_locked(
+    folder: &Path,
+    name: &str,
+    stem: &str,
+    hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>,
+) -> Option<String> {
     let src = folder.join(name);
     for n in 1u32.. {
-        let candidate = format!("overlay.set-aside-{n}.json");
+        let candidate = format!("{stem}.set-aside-{n}.json");
         let dst = folder.join(&candidate);
         if fs::symlink_metadata(&dst).is_ok() {
             continue;

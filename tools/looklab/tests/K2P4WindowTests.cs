@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Magic600.Chrome;
@@ -19,7 +20,7 @@ internal static partial class Program
         ("K2P4TheCommitGoesThroughTheGate", K2P4TheCommitGoesThroughTheGate),
         ("K2P4AnOldClickSaysSo", K2P4AnOldClickSaysSo),
         ("K2P4APickTurnsNothing", K2P4APickTurnsNothing),
-        ("K2P4ARepairIsAskedForFirst", K2P4ARepairIsAskedForFirst),
+        ("K2P4NothingListsRepairsByItself", K2P4NothingListsRepairsByItself),
     };
 
     private const string K2P4Shell = "renderer/shell/project/";
@@ -199,18 +200,13 @@ internal static partial class Program
         foreach (string act in new[] { "GripSet(", "KeyPost(", "Invoke(", "Host?.Name(" }) Check(!read.Contains(act, StringComparison.Ordinal) && !show.Contains(act, StringComparison.Ordinal), "a pick does more than show: " + act);
     }
 
-    private static void K2P4ARepairIsAskedForFirst()
+    private static void K2P4NothingListsRepairsByItself()
     {
-        const string revision = "{\"epoch\":\"e\",\"session\":\"s\",\"state\":4}";
-        Equal(RepairAsk.Revision("{\"revision\":" + revision + ",\"generation\":1,\"entries\":[]}"), revision); Equal(RepairAsk.Revision("{\"entries\":[]}"), null); Equal(RepairAsk.Revision("{\"revision\":null}"), null);
-        using JsonDocument args = JsonDocument.Parse(RepairAsk.Args(revision, 599));
-        Sequence(args.RootElement.EnumerateObject().Select(field => field.Name), new[] { "snapshot", "cap", "max_chunk" }); Equal(args.RootElement.GetProperty("snapshot").GetRawText(), revision);
-        Equal((args.RootElement.GetProperty("cap").GetInt32(), args.RootElement.GetProperty("max_chunk").GetInt32() >= 1), (599, true));
-        ChromeCommand row = LabRegistry().Commands[RepairAsk.Row]; Equal(row.Kind, "query", "the list needs the solver's action");
-        Sequence(row.Arguments.Select(argument => argument.Name), new[] { "snapshot", "cap", "max_chunk" }, "the row's arguments");
+        // The list takes seconds to most of a minute on the frame thread, so only the solver's own press may ask for it.
         string build = Repo(K2P4Shell + "D02/ShellPreview.cs").Split("private RepairPreviewFacts Build(IReadOnlyList<Letter> letters)")[1].Split("\n        }\n")[0];
-        K2P4InOrder(build, "a repair", "library.Palette(host)", "Listed(", "library.BuildPreview(host, letters)");
-        string listed = Repo(K2P4Shell + "D02/ShellPreview.cs").Split("private void Listed(string palette, int cap)")[1].Split("\n        }\n")[0];
-        K2P4InOrder(listed, "the list", "RepairAsk.Revision(palette)", "if (listedAt == (opening(), revision, cap)) return;", "send(RepairAsk.Row, RepairAsk.Args(revision, cap), null)", "listedAt = (opening(), revision, cap);");
+        K2P4InOrder(build, "a repair", "library.Palette(host)", "library.BuildPreview(host, letters)");
+        foreach (string file in Directory.EnumerateFiles(Path.Combine(Root, K2P4Shell), "*.cs", SearchOption.AllDirectories))
+            Check(!File.ReadAllText(file).Contains("\"jumble.repair.list\"", StringComparison.Ordinal), "the window asks for the repair list by itself: " + Path.GetFileName(file));
+        Equal(LabRegistry().Commands["jumble.repair.list"].Kind, "query", "the solver can ask for the list");
     }
 }

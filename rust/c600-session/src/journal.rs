@@ -6,6 +6,7 @@ use c600_digest::sha256;
 
 const HEAD: usize = 8;
 const TAIL: usize = 32;
+pub(crate) const FRAMING: usize = HEAD + TAIL;
 /// The largest payload a frame may carry (an M6 draft limit).
 pub const MAX_PAYLOAD: usize = 1 << 24;
 
@@ -66,7 +67,7 @@ fn field(bytes: &[u8], at: usize) -> u32 {
 
 /// The payload of the frame at the start of `rest` when the frame is whole: its header is right and its checksum
 /// matches.
-fn whole(rest: &[u8]) -> Option<&[u8]> {
+pub(crate) fn whole(rest: &[u8]) -> Option<&[u8]> {
     if rest.len() < HEAD || field(rest, 4) != !field(rest, 0) {
         return None;
     }
@@ -76,6 +77,39 @@ fn whole(rest: &[u8]) -> Option<&[u8]> {
     }
     let payload = &rest[HEAD..HEAD + len];
     (sha256(payload)[..] == rest[HEAD + len..HEAD + len + TAIL]).then_some(payload)
+}
+
+/// Read only whole frames up to the captured end. A single large frame gets a member to itself.
+pub(crate) fn member(
+    reader: &mut (impl std::io::Read + std::io::Seek + ?Sized),
+    left: u64,
+    target: usize,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, SeekFrom};
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < left {
+        let mut header = [0; HEAD];
+        let bad = || Error::new(ErrorKind::InvalidData, "incomplete or damaged journal frame");
+        let remaining = left - bytes.len() as u64;
+        if remaining < FRAMING as u64 {
+            return Err(bad());
+        }
+        reader.read_exact(&mut header)?;
+        let len = field(&header, 0) as usize;
+        if len > MAX_PAYLOAD || field(&header, 4) != !field(&header, 0) || (len + FRAMING) as u64 > remaining {
+            return Err(bad());
+        }
+        let end = bytes.len() + len + FRAMING;
+        if !bytes.is_empty() && end > target {
+            reader.seek(SeekFrom::Current(-(HEAD as i64)))?;
+            break;
+        }
+        bytes.extend_from_slice(&header);
+        let at = bytes.len();
+        bytes.resize(end, 0);
+        reader.read_exact(&mut bytes[at..])?;
+    }
+    Ok(bytes)
 }
 
 /// Whether what follows the last whole frame is what an interrupted append leaves (an M6 draft rule): the start of

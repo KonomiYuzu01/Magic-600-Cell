@@ -21,7 +21,6 @@ internal interface IServiceHost
     (bool Taken, string Answer, string Why) Document(string document);
     /// <summary>Changes the text of the document that <paramref name="expect"/> names, where the session has it as that says.</summary>
     (bool Taken, string Answer, string Why) Edit(string expect, string contents);
-    (bool Taken, string Answer, string Why) ActiveModule(string module, string digest);
     (bool Taken, string Answer, string Why) Views();
     (bool Taken, string Answer, string Why) Result(string command, string request, string digest);
     /// <summary>Sends a row for the session that <paramref name="expect"/> says the solver saw (<see cref="Expect"/>).</summary>
@@ -109,10 +108,9 @@ internal sealed class SessionServices
     private readonly SessionFeed _feed;
     private readonly IServiceHost _host;
     private readonly Dictionary<string, string> _absent = new(StringComparer.Ordinal);
-    // The folders the solver opened, in the order of their first opening, and the modules' active versions: a session starts
-    // with none, so each opening gets them again. The host gives the names in that order, so a folder keeps its place.
+    // The folders the solver opened, in the order of their first opening: a session starts with none, so each opening gets them
+    // again. The host gives the names in that order, so a folder keeps its place.
     private readonly List<Grant> _grants = new();
-    private readonly Dictionary<string, string> _versions = new(StringComparer.Ordinal);
     // The folder that each name was last given for, in any session. A name that the host gives to another folder at an
     // opening is off until the solver opens that folder again.
     private readonly Dictionary<string, Grant> _given = new(StringComparer.Ordinal);
@@ -470,17 +468,9 @@ internal sealed class SessionServices
         Field.Bind();
     }
 
-    /// <summary>The solver activated a version of a module of their own (m6e_activate).</summary>
-    public void Activated(string module, string digest)
-    {
-        _versions[module] = digest;
-        if (_opening != null)
-        {
-            _host.ActiveModule(module, digest);
-            // Whether a recording plays depends on it.
-            _unread = true;
-        }
-    }
+    /// <summary>The host took a version of a module of the solver's own (m6h_set_program), which is the session's active one from
+    /// then on. Whether a recording plays depends on it.</summary>
+    public void Activated() => _unread |= _opening != null;
 
     /// <summary>The main views that the window draws changed: the session's views, and whether they still follow it, are read
     /// again.</summary>
@@ -637,10 +627,6 @@ internal sealed class SessionServices
             {
                 _off.Add(name);
             }
-        }
-        foreach (var (module, digest) in _versions)
-        {
-            _host.ActiveModule(module, digest);
         }
         _begin = false;
         return null;

@@ -39,7 +39,7 @@ internal static partial class Program
         ("K2P2ThePictureOfTheEarlierSolveTakesNothing", K2P2ThePictureOfTheEarlierSolveTakesNothing),
         ("K2P2CommittedNeedsAnOpenSolve", K2P2CommittedNeedsAnOpenSolve),
         ("K2P2ARowDoesNotRunInAnotherSolve", K2P2ARowDoesNotRunInAnotherSolve),
-        ("K2P2ARunEndsForItsOwnSolveOnly", K2P2ARunEndsForItsOwnSolveOnly),
+        ("K2P2ThePanelFollowsTheHostsRuns", K2P2ThePanelFollowsTheHostsRuns),
         ("K2P2AResetKeepsWhatTheHostKeeps", K2P2AResetKeepsWhatTheHostKeeps),
         ("K2P2AResultStaysWithItsOpening", K2P2AResultStaysWithItsOpening),
         ("K2P2AnUnsavedTextComesBackOnce", K2P2AnUnsavedTextComesBackOnce),
@@ -747,85 +747,37 @@ internal static partial class Program
         public string? Recover() => null;
     }
 
-    // The window's own runtime and the host's command layer, as EditorPanel gives them to SolveRuns. The layer answers for the
-    // jobs that it still has (lib.rs m6h_finish_job: the job's receipt, or null). A key on its way takes effect before the
-    // next call that ends the keys.
-    private sealed class K2P2Lane : IRunLane
+    // Read 2, P2-10: a run belongs to the opening that gave its job. The host runs it, and ends it with its session (programs.rs).
+    // The panel only reads what the host says of it, and follows the host after each call that may leave it in another solve: what
+    // was read then is not said of the solve that is there now.
+    private static void K2P2ThePanelFollowsTheHostsRuns()
     {
-        public SolveOpening Open = new("s0", "1", SessionLifecycle.Standard); public readonly Queue<ulong> Queued = new(); public readonly HashSet<ulong> Live = new();
-        public readonly Dictionary<ulong, RunEnd> Ends = new(); public readonly List<string> Calls = new(), Shown = new(); public Action? Key; public Func<ulong, (bool, string)>? Answers;
-        private ulong tickets;
-        public void Job(ulong job) { Queued.Enqueue(job); Live.Add(job); }
-        // The host leaves the solve: its jobs end there, each with its receipt.
-        public void Switch(string session, string epoch) { Open = new(session, epoch, SessionLifecycle.Standard); Queued.Clear(); Live.Clear(); }
-        private void Keys() { Action? key = Key; Key = null; key?.Invoke(); }
-        public SolveOpening Settled() { Keys(); return Open; }
-        public (ulong Job, string Text) Take() { Keys(); return Queued.TryDequeue(out ulong job) ? (job, "job " + job) : (0, "null"); }
-        public (bool Taken, ulong Ticket, string Why) Begin(string job) { Calls.Add("run " + job); return job == "job 13" ? (false, 0, "no runtime") : (true, ++tickets, ""); }
-        public RunEnd? End(ulong ticket) => Ends.Remove(ticket, out RunEnd? end) ? end : null;
-        public (bool Taken, string Receipt) Finish(ulong job, RunEnd end)
-        {
-            Keys(); Calls.Add("finish " + job); if (Answers is { } answers) return answers(job);
-            return (true, Live.Remove(job) ? Receipt(job, end.Code.Length == 0 ? "completed" : "failed", end.Code, end.Detail) : "null");
-        }
-        public void Show(ulong job, RunEnd end) => Shown.Add(end.Code.Length == 0 ? job + " " + end.Output : job + " " + end.Code + " " + end.Detail);
-        public static string Receipt(ulong job, string status, string code = "", string detail = "") =>
-            JsonSerializer.Serialize(new { command = "c", request = "r", job, status = code.Length == 0 ? (object)new { name = status } : new { name = status, error = new { code, detail } } });
-        public static readonly RunEnd Word = new("word[1]", "", "", "{}"), Failed = new("", "EV1:run.failed", "no", "{}");
-    }
-
-    // Read 2, P2-10: a run belongs to the opening that gave its job. The end of an earlier one's says nothing and installs no
-    // word, however late the switch is seen, and only the host's receipt of that job lets a word through.
-    private static void K2P2ARunEndsForItsOwnSolveOnly()
-    {
-        (SolveRuns Runs, K2P2Lane Lane) Begun() { var made = (Runs: new SolveRuns(), Lane: new K2P2Lane()); made.Lane.Job(5); made.Runs.Step(made.Lane); Equal(made.Runs.Count, 1); made.Lane.Calls.Clear(); return made; }
-        (SolveRuns runs, K2P2Lane lane) = Begun(); runs.Step(lane); Equal((lane.Calls.Count, runs.Count), (0, 1)); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Calls, new[] { "finish 5" }); Sequence(lane.Shown, new[] { "5 word[1]" }); Equal(runs.Count, 0);
-        (runs, lane) = Begun(); lane.Ends[1] = K2P2Lane.Failed; runs.Step(lane); Sequence(lane.Shown, new[] { "5 EV1:run.failed no" });
-        // The solve was left before the run ended; or a key that leaves it is ended by the take of the next job, or by the end
-        // of this one.
-        void Leaves(K2P2Lane of) => of.Switch("sb", "9");
-        (runs, lane) = Begun(); Leaves(lane); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal((lane.Calls.Count, lane.Shown.Count, runs.Count), (0, 0, 0), "the word of an earlier solve's run is given to this one");
-        (runs, lane) = Begun(); K2P2Lane taken = lane; lane.Key = () => Leaves(taken); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal((lane.Calls.Count, lane.Shown.Count, runs.Count), (0, 0, 0), "a switch on the way of the take lets the word through");
-        (runs, lane) = Begun(); K2P2Lane late = lane; lane.Job(6); lane.Key = () => { Leaves(late); late.Job(21); }; lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Calls, new[] { "run job 21" }); lane.Ends[2] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Shown, new[] { "21 word[1]" });
-        // The number of the job may come again in the next opening: its receipt is that one's, not this run's.
-        (runs, lane) = Begun(); Leaves(lane); lane.Live.Add(5); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal((lane.Calls.Count, lane.Shown.Count), (0, 0), "a run ends a job of another solve");
-        // The head may change its puzzle in one opening. The host still has the job then, or says that it has not.
-        (runs, lane) = Begun(); lane.Open = lane.Open with { Puzzle = SessionLifecycle.Jumbling }; lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Calls, new[] { "finish 5" }, "a job of the open session is left without its end"); Sequence(lane.Shown, new[] { "5 word[1]" });
-        // A receipt that is missing, refused, of another job or of a run that the host did not take for completed.
-        foreach (var (what, answer, shown) in new[] { ("missing", (true, "null"), null), ("refused", (false, ""), null), ("of another job", (true, K2P2Lane.Receipt(6, "completed")), null), ("cancelled", (true, K2P2Lane.Receipt(5, "cancelled")), null), ("of an output that was not taken", (true, K2P2Lane.Receipt(5, "failed", "KN5:input.output", "too long")), "5 KN5:input.output too long") })
-        {
-            (runs, lane) = Begun(); lane.Answers = _ => answer; lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal(string.Join("|", lane.Shown), shown ?? "", "a receipt that is " + what + " installs the word"); Equal(runs.Count, 0);
-        }
-        // A job that no runtime takes is ended at once.
-        (runs, lane) = (new SolveRuns(), new K2P2Lane()); lane.Job(13); lane.Job(14); runs.Step(lane); Sequence(lane.Calls, new[] { "run job 13", "finish 13", "run job 14" }); Equal(runs.Count, 1);
-        // The panel: the library's and the host's calls are that lane's, each followed at once, and the draft comes only from Show.
         string panel = Repo(K2P2Source + "Editor/EditorPanel.cs"), pump = panel.Split("private void Pump()")[1].Split("private void Shown(")[0];
-        Check(Regex.IsMatch(pump, @"_runs\.Step\(this\);") && Regex.IsMatch(pump, @"host\.TakeJob\([^;]*;\s*var text = [^;]*;\s*Follow\(\);"), "the panel takes a job without following the host"); Equal(Regex.Matches(panel, @"\.SetDraftWord\(").Count, 1);
-        foreach (string call in new[] { "SetFocus(", "Palette(Context", "RegisterRow(", "SetDraftWord(" }) Check(Regex.IsMatch(panel, Regex.Escape(call) + @"[^\n]*(?:\n[^\n]*){0,8}?Follow\(\)"), "the panel does not follow the host after " + call);
+        Check(Regex.IsMatch(pump, @"host\.FinishJob\([^;]*;\s*if \(Follow\(\)\)\s*\{\s*return;\s*\}\s*Say\("), "the end of a job is said before the panel follows the host");
+        Check(Regex.IsMatch(pump, @"host\.ProgramResult\([^;]*;[^;{}]*if \(Follow\(\) \|\| answer == _shown\)\s*\{\s*return;\s*\}\s*_shown = answer;"), "a result is shown before the panel follows the host");
+        Equal(Regex.Matches(panel, @"\.SetDraftWord\(").Count, 0, "the panel hands a word over by itself");
+        foreach (string call in new[] { "SetFocus(", "Palette(Context", "RegisterRow(", "SetProgram(Context", "TakeJob(", "FinishJob(", "ProgramResult(Context" }) Check(Regex.IsMatch(panel, Regex.Escape(call) + @"[^\n]*(?:\n[^\n]*){0,8}?Follow\(\)"), "the panel does not follow the host after " + call);
         // A row of the panel's list goes through the gate, whose own call follows the host, and for the solve that the list is of.
         Check(!panel.Contains(".Invoke(Context", StringComparison.Ordinal) && Regex.IsMatch(panel, @"var asked = Open;\s*if \(Settle\(\) != asked\)\s*\{\s*Say\(\$""\{row\}: \{SessionRows\.OtherSession\}""\);\s*return;\s*\}[^;]*var call = ShellAdapters\.Services\.Invoke\(row\);"), "a row of the panel goes round the gate, or into another solve");
+        // The versions and what was said last are the session's that they were told to.
+        string forget = panel.Split("public void Forget()")[1].Split("\n    }")[0], left = forget.Split("if (_registered.In(Open))")[1].Split("\n        }")[0];
+        foreach (string call in new[] { "_active.Clear();", "_shown = string.Empty;" }) Check(left.Contains(call, StringComparison.Ordinal), "the panel keeps of the solve that was left what goes with " + call);
     }
 
-    // Read 2, P2-11: a reset runs in the open session. What the host keeps then, the shell keeps: the runs of its jobs, whose
-    // end the host judges, and the rows that are registered there.
+    // Read 2, P2-11: a reset runs in the open session. What the host keeps then, the shell keeps: the rows that are registered
+    // there.
     private static void K2P2AResetKeepsWhatTheHostKeeps()
     {
         foreach (bool solved in new[] { true, false })
         {
-            (K2P2Host host, SessionLifecycle life) = K2P2Open(); host.Solved = solved; var runs = new SolveRuns(); var rows = new SolveRows(); var lane = new K2P2Lane { Open = life.Open.Opening }; string when = solved ? "a head that is solved" : "a head that moved";
-            rows.In(life.Open.Opening); Check(rows.Add("tool.mine.shown") && !rows.Add("tool.mine.shown"), "the row is not registered once"); lane.Job(5); runs.Step(lane);
-            life.Changed = () => { rows.In(life.Open.Opening); lane.Open = life.Open.Opening; };
+            (K2P2Host host, SessionLifecycle life) = K2P2Open(); host.Solved = solved; var rows = new SolveRows(); string when = solved ? "a head that is solved" : "a head that moved";
+            rows.In(life.Open.Opening); Check(rows.Add("tool.mine.shown") && !rows.Add("tool.mine.shown"), "the row is not registered once");
+            life.Changed = () => rows.In(life.Open.Opening);
             life.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter")); Equal(life.Run(SessionLifecycle.Reset, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched);
-            // The host ends the running job only where the head moves (layer.rs end_revision); then it has no job to finish.
-            if (!solved) lane.Live.Clear();
-            Equal((runs.Count, rows.Count), (1, 1), "a reset of " + when + " drops what the host still has"); lane.Calls.Clear(); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane);
-            Sequence(lane.Calls, new[] { "finish 5" }, "a job is left without its end after a reset of " + when); Equal(string.Join("|", lane.Shown), solved ? "5 word[1]" : ""); Equal(lane.Live.Count, 0, "the program lane stays busy");
-            lane.Job(6); runs.Step(lane); lane.Ends[2] = K2P2Lane.Word; runs.Step(lane); Equal(lane.Shown[^1], "6 word[1]", "the program lane takes no job after a reset of " + when);
-            // Another opening has neither.
+            Equal(rows.Count, 1, "a reset of " + when + " drops what the host still has");
+            // Another opening has none.
             host.Opens(@"C:\solves\before", "sb"); Check(life.Follows(host.Receipts(), out _), "the opening is not followed"); Equal(rows.Count, 0, "the rows of another session count as registered"); Check(rows.Add("tool.mine.shown"), "the row is not registered again");
         }
-        string panel = Repo(K2P2Source + "Editor/EditorPanel.cs"), forget = panel.Split("public void Forget()")[1].Split("\n    }")[0];
-        Check(!forget.Contains("_runs", StringComparison.Ordinal) && forget.Contains("_registered.In(Open)", StringComparison.Ordinal), "a switch forgets runs whose jobs the host may still have");
     }
 
     // Read 2, P2-18: the host lists the results of every session that it had, and calls them current by their state alone. The
@@ -1031,8 +983,7 @@ internal static partial class Program
         ladder.Try(level.Id); ladder.Changed += () => changed++; ladder.Leave(); ladder.Leave(); Equal((ladder.OpenFixture, ladder.Selected?.Id, changed), ((LearnFixture?)null, level.Id, 1), "a level's task stands after its practice copy");
         string forget = Repo("tools/looklab/app/Chrome/Ui/JumbleHost.cs").Split("public void ForgetSolve()")[1].Split("\n    }")[0];
         foreach (string call in new[] { "Naming.Unname();", "LocalCap.Forget();", "picks.Clear();", "Stage.Forget();", "Corrections.Model?.Forget();", "FollowLocal();", "Place();" }) Check(forget.Contains(call, StringComparison.Ordinal), "the Jumble host keeps what goes with " + call);
-        // The rows of the editor's panel are registered in the session that was open. Its runs name their own opening
-        // (K2P2ARunEndsForItsOwnSolveOnly).
+        // The rows of the editor's panel are registered in the session that was open. The host ends its runs with it.
         string panel = Repo(K2P2Source + "Editor/EditorPanel.cs").Split("public void Forget()")[1].Split("\n    }")[0];
         foreach (string call in new[] { "_registered.In(Open)", "Say(_unavailable ?? string.Empty);", "RefreshPalette();", "Focus(_focused);" }) Check(panel.Contains(call, StringComparison.Ordinal), "the editor keeps what goes with " + call);
     }

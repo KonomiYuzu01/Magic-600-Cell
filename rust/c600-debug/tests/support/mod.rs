@@ -141,7 +141,7 @@ impl Host for Engine {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.seen.sinks.lock().unwrap().push(format!("{sink:?}"));
         Ok(())
     }
@@ -167,8 +167,8 @@ impl Host for Capturing<'_> {
         answer
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        let answer = self.host.sink(sink, value, bytes);
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        let answer = self.host.sink(sink, value, bytes, site);
         self.events.push(Event::Sink { sink: SinkKey::of(sink), bytes: bytes.to_vec(), answer });
         answer
     }

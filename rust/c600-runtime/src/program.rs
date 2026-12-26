@@ -6,8 +6,11 @@
 
 use std::collections::BTreeSet;
 
-use c600_check::{admit, admit_built_in, Grant, Policy, Profile, Row};
-use c600_ir::Capability;
+use c600_check::{
+    admit, admit_built_in, admit_fork_under, admit_under, Admission, AuthorClass, Grant, IrError, Policy, PolicyTable,
+    Profile, Row,
+};
+use c600_ir::{Capability, Program};
 use c600_run::interp::{code, load, Cancel, Host, Options, Run, SourceRanges};
 use c600_run::menu::MenuAlphabet;
 use c600_run::meter::{Amounts, DraftTariffs, Outcome, Position, SourceRange, Summary, Tariffs};
@@ -17,6 +20,23 @@ use c600_syntax::{lower, parse, Lowered};
 
 use crate::message::{encode_done, encode_run};
 use crate::wire::{Enc, MAX_FRAME};
+
+/// Policy table version 1 as the host approved an entry under it in the solving profile (OV-5): what
+/// `c600_check::admit_under` and `admit_fork_under` take beside the program. The child holds the same table and refuses
+/// a job that names another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryPolicy {
+    /// The policy identity: the digest of the table's bytes (BND.27, BND.28).
+    pub identity: String,
+    /// The class of the entry's author, which the host records (BND.18); a built-in or unknown one is refused here.
+    pub class: AuthorClass,
+    /// The closure's modules the host vouches for as shipped.
+    pub shipped: BTreeSet<String>,
+    /// A fork's recorded lineage, its parent first (BND.19); empty for another class.
+    pub lineage: Vec<String>,
+    /// The research tier's modules a fork's lineage is judged by (BND.64); empty for another class.
+    pub research: BTreeSet<String>,
+}
 
 /// How to run a job: the run options of `c600_run::interp::Options` that cross the boundary, and the admission
 /// inputs of `c600_check::admit` or, for a built-in tool, `c600_check::admit_built_in`.
@@ -33,6 +53,10 @@ pub struct JobOptions {
     pub grant: Vec<Capability>,
     /// The fixed declassifiers the boundary policy enables (BND.54); none under the interim policy.
     pub declassifiers: Vec<String>,
+    /// Policy table version 1 for an entry of the solving profile (OV-5). `Some` admits the entry with
+    /// `c600_check::admit_under`, or `admit_fork_under` for a fork, instead of `admit`; `None` is the interim reading. A
+    /// job that names it in another profile or beside class rows is refused at the admission stage without a code.
+    pub policy: Option<EntryPolicy>,
     /// Whether stops and rows carry source ranges (LG4.12, DET.56).
     pub source_ranges: bool,
     /// The built-in column of chapter 07 section 8 (LP2 draft; LP3's plan, section 2): the rows the built-in tool's
@@ -60,6 +84,7 @@ impl JobOptions {
             profile: Profile::ToolAuthoring,
             grant: Vec::new(),
             declassifiers: Vec::new(),
+            policy: None,
             source_ranges: true,
             built_in: None,
             menu: None,
@@ -196,6 +221,28 @@ pub(crate) fn fit_done(ended: Ended) -> Ended {
     })
 }
 
+/// Admits the job's entry under policy table version 1, as `c600_module::admit_program_under` approved it (OV-5).
+fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Result<Admission, IrError> {
+    let refuse = |detail: &str| Err(IrError(detail.to_string()));
+    if job.options.profile != Profile::Solving {
+        return refuse("policy table version 1's author classes are the solving profile's (OV-5)");
+    }
+    let table = PolicyTable::v1().map_err(|e| IrError(e.to_string()))?;
+    if table.identity() != v1.identity {
+        return refuse("the job names another policy table than the runtime's (BND.27, BND.28)");
+    }
+    let (module, entry) = (job.module.as_str(), job.entry.as_str());
+    match v1.class {
+        AuthorClass::BuiltIn => refuse("a built-in entry is admitted by its class rows, never as an author's (BND.57)"),
+        AuthorClass::Unknown => refuse("author `unknown` is never approved: no row admits it (BND.21)"),
+        AuthorClass::ForkedBuiltIn => {
+            let lineage: Vec<&str> = v1.lineage.iter().map(String::as_str).collect();
+            admit_fork_under(&table, program, module, entry, &lineage, &v1.research, grant, &v1.shipped)
+        }
+        class => admit_under(&table, program, module, entry, class, grant, &v1.shipped),
+    }
+}
+
 fn compile_and_run(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) -> Ended {
     let mut files = Vec::with_capacity(job.sources.len());
     for source in &job.sources {
@@ -215,14 +262,19 @@ fn compile_and_run(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) 
     let declassifiers: Vec<&str> = o.declassifiers.iter().map(String::as_str).collect();
     let policy = Policy::enabling(&declassifiers);
     let grant = Grant::of(&o.grant);
-    let admission = match &o.built_in {
-        None => admit(&lowered.program, &job.module, &job.entry, o.profile, &grant, &policy),
-        Some(_) if o.profile != Profile::Solving => {
+    let admission = match (&o.built_in, &o.policy) {
+        (None, None) => admit(&lowered.program, &job.module, &job.entry, o.profile, &grant, &policy),
+        (None, Some(v1)) => admit_v1(&lowered.program, job, v1, &grant),
+        (Some(_), Some(_)) => {
+            let detail = "a job names class rows or policy table version 1, never both (OV-5, BND.57)";
+            return refused(Stage::Admit, Vec::new(), detail.into());
+        }
+        (Some(_), None) if o.profile != Profile::Solving => {
             let detail = "the built-in column is the solving profile's: a job that names class rows runs in the \
                           solving profile (chapter 07 section 8)";
             return refused(Stage::Admit, Vec::new(), detail.into());
         }
-        Some(rows) => admit_built_in(&lowered.program, &job.module, &job.entry, rows, &grant, &policy),
+        (Some(rows), None) => admit_built_in(&lowered.program, &job.module, &job.entry, rows, &grant, &policy),
     };
     let admission = match admission {
         Ok(admission) => admission,

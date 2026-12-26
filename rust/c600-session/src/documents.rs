@@ -45,7 +45,6 @@
 //! profile ([`DocumentStore::set_native_profile`]).
 
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -54,7 +53,9 @@ use std::time::{Duration, Instant};
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
 };
-use c600_command::{code as layer_code, Error, History, Table, TransactionKind, UndoClass};
+use c600_command::{
+    code as layer_code, Error, History, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, Step};
@@ -66,7 +67,7 @@ use c600_log::{
 };
 
 use crate::command_store::HistoryReader;
-use crate::store::JOURNAL;
+use crate::place;
 use crate::types::code;
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
@@ -77,8 +78,9 @@ const SCRIPT_SUFFIX: &str = ".6cs";
 const C600_SUFFIXES: [&str; 2] = [".c600.json.gz", ".c600.json"];
 /// An MPUlt log (`c600_log::mpult::EXTENSION`).
 const MPULT_SUFFIX: &str = ".log";
-/// A commit's origin in the log: made by the import row, or by the solver's hand otherwise (draft).
+/// A commit's origin in the log: made by the import row, by a script, or by the solver's hand otherwise (draft).
 const IMPORT_ORIGIN: &str = "import";
+const SCRIPT_ORIGIN: &str = "script";
 const HAND_ORIGIN: &str = "hand";
 
 fn text(value: &str) -> Value {
@@ -454,24 +456,11 @@ impl Root {
     ) -> io::Result<()> {
         let name = &place.at.name;
         self.file(name)?;
-        let (new, mut out) = loop {
-            // std seeds a `RandomState` from the system's random source.
-            let new = self.path.join(format!("c600-{:016x}.tmp", RandomState::new().hash_one(bytes.len())));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&new) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                out => break (new, out?),
-            }
-        };
+        let (new, mut out) =
+            place::temporary(&self.path, |p| std::fs::OpenOptions::new().write(true).create_new(true).open(p))?;
         let written = out.write_all(bytes).and_then(|()| out.sync_all());
         drop(out);
-        let done = written.and_then(|()| {
-            let one = NAMING.enter(self.clone(), |one, other| one.same(other) != Some(false), PATIENCE);
-            let busy = || io::Error::new(io::ErrorKind::WouldBlock, "another file in its folder is being written");
-            let _one = one.ok_or_else(busy)?;
-            let path = self.file(name)?;
-            pass(Point::Names);
-            publish(&new, &path)
-        });
+        let done = written.and_then(|()| place.naming(|| publish(&new, &self.file(name)?)));
         if done.is_err() {
             let _ = std::fs::remove_file(&new);
         }
@@ -733,16 +722,13 @@ impl Folders {
     /// another session's, is refused. A folder that took the place of an open one is another folder.
     pub fn grant(&self, folder: &Path) -> Result<String, Error> {
         let refused = |detail: &str| Err(Error::new(layer_code::ARGUMENT_FORM, detail.to_owned()));
-        let folder = match std::fs::canonicalize(folder).and_then(Root::at) {
+        let folder = match place::folder(folder).and_then(Root::at) {
             Ok(folder) => folder,
             Err(e) if e.kind() == io::ErrorKind::NotADirectory => return refused("documents are kept in a folder"),
             Err(e) => return refused(&format!("the folder does not open: {e}")),
         };
         if self.session.starts_with(&folder.path) || self.of_session(&folder.path) {
             return refused("a session's folder holds no documents");
-        }
-        if let Err(e) = crate::fresh::refuse_unfinished(&folder.path) {
-            return refused(&e.to_string());
         }
         let mut open = self.open();
         let same = |held: &Root| held.path == folder.path && held.mark == folder.mark;
@@ -768,7 +754,7 @@ impl Folders {
     /// Whether `path` is in this session's folder or in any other session's: a folder that holds a journal is one, with
     /// a lock or, as a copy or a fixture that is only read, without.
     fn of_session(&self, path: &Path) -> bool {
-        path.starts_with(&self.session) || path.ancestors().any(|folder| folder.join(JOURNAL).is_file())
+        place::outside(path, Some(&self.session)).is_err()
     }
 
     /// The files of the open folder that `file` names, and the file's name in it.
@@ -781,7 +767,8 @@ impl Folders {
             return Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{file}` is not open")));
         };
         let files = FsFiles::of(root);
-        if self.of_session(&files.path(rest, false)?.1) {
+        let (_, path) = files.path(rest, false)?;
+        if self.of_session(path.parent().unwrap_or(&path)) {
             return Err(Error::new(layer_code::NOT_GRANTED, format!("`{file}` is in a session's folder")));
         }
         Ok((files, rest))
@@ -816,6 +803,40 @@ impl Files for Folders {
 
 // ----- the conversion -----
 
+/// The origin, the assistance and the note of a commit.
+type Maker = (&'static str, String, String);
+
+/// What the log says of who made the commit `t`: its origin, its assistance and its note (draft). They follow the
+/// provenance block that the journal keeps with a word's commit (BND.35), read through the part blocks `kept`, and never
+/// say more than it does: the word of a commit without a block, an import's among them, is `unknown` (BND.21), and
+/// only a word that the solver alone made, and a press that commits no word of a draft, is `manual`. Another word names
+/// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
+/// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
+/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says.
+fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
+    let imported = t.row == c600_command::LOG_IMPORT_ROW;
+    let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
+    let Some(block) = t.block.as_deref() else {
+        let assistance = if t.commits_word() { "unknown" } else { "manual" };
+        return (origin, assistance.to_owned(), String::new());
+    };
+    let label = json::parse(c600_command::assistance::label(block.as_bytes(), kept).as_bytes()).unwrap_or(Value::Null);
+    let field = |key: &str| label.get(key).and_then(Value::as_str).unwrap_or("unknown");
+    let classes = label.get("classes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    let classes = classes.collect::<Vec<_>>().join(", ");
+    let picked = json::parse(block.as_bytes()).is_ok_and(|b| b.get("pick").is_some_and(|pick| *pick != Value::Null));
+    let assistance = match (field("producer"), &*classes) {
+        ("manual", "own") if !picked => "manual".to_owned(),
+        ("unknown", "unknown") => "unknown".to_owned(),
+        (producer, classes) if picked => format!("{producer} pick ({classes})"),
+        (producer, classes) => format!("{producer} ({classes})"),
+    };
+    match label.get("program").and_then(|program| program.get("module")).and_then(Value::as_str) {
+        Some(module) => (SCRIPT_ORIGIN, assistance, format!("script source sha256 {module}")),
+        None => (origin, assistance, String::new()),
+    }
+}
+
 /// Converts a session's history into a log (LP4-14): the session's start and identity, each commit with its legal
 /// witness (its normalized recipe, from its pre to its post state), each undo and redo of the move history as a cursor
 /// move to the node it returns to or repeats, each record write, protection change, policy change and workspace
@@ -835,19 +856,23 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
+    let blocks = history.transactions.iter().flat_map(|t| t.blocks.iter().chain(&t.block));
+    let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     for t in &history.transactions {
         let workspace = |what: &str, value: Value| (what.to_owned(), value);
         let step = match t.kind {
             TransactionKind::Commit => {
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
-                let origin = if t.row == c600_command::LOG_IMPORT_ROW { IMPORT_ORIGIN } else { HAND_ORIGIN };
+                let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
+                let maker = stepped.unwrap_or_else(|| made_by(t, &kept));
+                let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
                     origin: origin.to_owned(),
                     name: t.row.clone(),
-                    note: String::new(),
-                    assistance: "manual".to_owned(),
+                    note,
+                    assistance,
                     recipe: recipe_value(&recipe),
                     primitive_count: recipe.primitive_count() as u64,
                     stars,
@@ -856,6 +881,7 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                     interchange: Interchange::None,
                 };
                 c.node(&mut log, t.order, MoveAction::Commit(commit), t.post.clone());
+                c.makers.extend(c.head.clone().map(|node| (node, maker)));
                 continue;
             }
             TransactionKind::Undo | TransactionKind::Redo => {
@@ -915,6 +941,8 @@ struct Conversion {
     nodes: BTreeMap<u64, String>,
     parents: BTreeMap<String, Option<String>>,
     states: BTreeMap<String, String>,
+    /// Each commit's node with what the log says of who made it.
+    makers: BTreeMap<String, Maker>,
     /// Each action order's step in the layout history, with the step's parent.
     layouts: BTreeMap<u64, String>,
     layout_parents: BTreeMap<String, Option<String>>,
@@ -928,6 +956,19 @@ impl Conversion {
 
     fn state(&self, start: &str) -> String {
         self.head.as_ref().and_then(|head| self.states.get(head)).cloned().unwrap_or_else(|| start.to_owned())
+    }
+
+    /// What the log says of the last commit on the cursor's line, the one that a partial undo steps back in. It says the
+    /// same of a partial undo there, which leaves a part of the same word.
+    fn maker(&self) -> Option<Maker> {
+        let mut node = self.head.as_ref();
+        while let Some(id) = node {
+            if let Some(maker) = self.makers.get(id) {
+                return Some(maker.clone());
+            }
+            node = self.parents.get(id)?.as_ref();
+        }
+        None
     }
 
     fn node(&mut self, log: &mut Log, order: u64, action: MoveAction, state: String) {
@@ -1045,6 +1086,16 @@ pub struct Place {
 impl Place {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn naming<T>(&self, publish: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let root = self.folder().map_err(|e| io::Error::other(e.detail))?;
+        let _one = NAMING
+            .enter(root.clone(), |one, other| one.same(other) != Some(false), PATIENCE)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "another file in its folder is being written"))?;
+        root.check()?;
+        pass(Point::Names);
+        publish()
     }
 
     fn folder(&self) -> Result<&Root, Error> {
@@ -1995,16 +2046,19 @@ fn drafts(held: &mut impl Held, place: &Place, writing: bool) -> Result<(Vec<Dra
         }
         error
     })?;
+    let drafts = read_drafts(&bytes);
+    let whole = drafts.as_ref().is_some_and(|drafts| drafts.iter().all(Option::is_some));
+    let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
+    Ok((drafts.into_iter().flatten().flatten().collect(), kept))
+}
+
+pub(crate) fn read_drafts(bytes: &[u8]) -> Option<Vec<Option<Draft>>> {
     let read = |document: OpenDocument| {
         let (DocumentIdentity::Path(name) | DocumentIdentity::Untitled(name)) = document.identity;
         Some((name, DocumentKind::named(&document.kind)?, document.contents))
     };
     let draft = |d: &OpenDocument| d.dirty || d.saved.as_deref() != Some(sha256_hex(&d.contents).as_str());
-    let drafts: Option<Vec<Option<Draft>>> =
-        c600_log::read(&bytes).ok().map(|log| log.documents.into_iter().filter(draft).map(read).collect());
-    let whole = drafts.as_ref().is_some_and(|drafts| drafts.iter().all(Option::is_some));
-    let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
-    Ok((drafts.into_iter().flatten().flatten().collect(), kept))
+    c600_log::read(bytes).ok().map(|log| log.documents.into_iter().filter(draft).map(read).collect())
 }
 
 /// A recovery file is created or verified while its place is held. Skip occupied names.
