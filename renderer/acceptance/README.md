@@ -22,7 +22,7 @@ The host is S-A2 as tested: the official Godot 4.7.2 .NET editor binary running 
 - **The foreground.** Start the runner from an interactive administrator PowerShell on the owner's desktop session, not from a background process: the Godot window must stay visible in the foreground for the whole trace, or the app exits 3 and the run is not evidence.
 - **PresentMon 2.6.0.0** at `%ProgramFiles%\Intel\PresentMon\PresentMonConsoleApplication\PresentMon-2.6.0-x64.exe`.
 - **Godot 4.7.2 .NET** (`Godot_v4.7.2-stable_mono_win64.exe`, the WinGet install `GodotEngine.GodotEngine.Mono`); `prepare_host.py` records its path in `launch.json`, and the app checks the version at start.
-- The display at its native resolution, frame generation and upscaling off, and the RTX 4070 Laptop GPU presenting.
+- The display at its native resolution, frame generation and upscaling off, and the RTX 4080 SUPER presenting (another card has to be named with `-Adapter`).
 
 ## Prepare (no GPU, once per source change)
 

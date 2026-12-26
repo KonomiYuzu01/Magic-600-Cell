@@ -61,8 +61,8 @@ and the correctness check at closing fails after any undo (HOST/turns.rs:1080).
 
 - **ADR-D03's device sitting is open.** The owner ruled that wiring starts after it passes
   ([decision](../../wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md)).
-- **The gate tools were written for the RTX 4070 Laptop GPU's machine.** The memory-clock check is being given a stock value for each
-  GPU. The capture scripts also insist on an administrator shell; whether a member of Performance Log Users can capture is not
+- **The gate tools were written for the RTX 4070 Laptop GPU's machine.** The memory-clock check has a stock value for each GPU now, with a
+  test, and the run's finalizer expects the RTX 4080 SUPER unless another card is named. The capture scripts also insist on an administrator shell; whether a member of Performance Log Users can capture is not
   tested yet.
 - **Two works need their own acceptance as render-core interface changes**, beyond the six accepted on 9 December: the certificate
   glyphs (D02-16) and the scene materials.

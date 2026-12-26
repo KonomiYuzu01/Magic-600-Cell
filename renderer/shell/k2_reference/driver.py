@@ -10,6 +10,10 @@ Nothing is done twice here. A call is known by its id and served once. An input 
 list, and the solver looks at the next picture and decides. That holds for a driver that died as well: its unit gets the end
 "driver died" at the next start.
 
+The actions of a reply end where the program puts up a preview. What comes after it is not done, not kept and not repeated, and the answer
+says so; nor is anything done as long as a preview stands that came up after the solver's last picture. So a preview and its commit are
+always two decisions, with a picture between them. Each decision names the picture that the solver had been given last.
+
 Only a `long` unit goes on then, or after a pause between two decisions, if its evidence is whole: on the same session, in a new
 conversation that gets the prompt, a picture and the solver's own last note. All that the next driver needs stands in the evidence.
 
@@ -17,7 +21,9 @@ conversation that gets the prompt, a picture and the solver's own last note. All
 
     open() -> dict       starts the program on the unit's session, and answers what the program says of itself (READY)
     see() -> bytes, dict the inside of the window at rest, as an RGB PNG of SIZE, or of ROWED if a row of small pictures stands under
-                         it; and in seconds after the last input its first `answer` and the moments of the `row`
+                         it; in seconds after the last input its first `answer` and the moments of the `row`; and in `previews` how
+                         many previews the program had put up before the large picture was taken
+    previews() -> int    how many previews the program has put up since it started
     do(action, until)    does one action of tools.json, and nothing after the moment `until`: DONE, NOTHING or, if nobody knows,
                          PART; it raises `Exited` only as long as it has sent nothing
     neutral() -> list    lets go of all keys and buttons, and names those that are down all the same
@@ -43,6 +49,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import check  # noqa: E402
+import feel  # noqa: E402
 import record  # noqa: E402
 import spend  # noqa: E402
 
@@ -51,6 +58,9 @@ WITHIN = {"x": SIZE[0], "to_x": SIZE[0], "y": SIZE[1], "to_y": SIZE[1]}
 TOOLS = {tool["name"]: tool for tool in check.load(HERE / "tools.json")}
 MESSAGES = (HERE / "solver_prompt.md").read_text(encoding="utf-8")
 ACTIONS, TEXT, NOTE = 8, 1_000, 8_000  # actions in a list, characters in one text, characters in a note
+SETTLE = 0.25  # seconds between two actions of a list: what the first one brings needs a moment to come up
+# What the solver is told if the rest of a list stayed undone. It does not say what came up: that is the window's to say.
+UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
 DONE, NOTHING, PART = "done", "not done", "perhaps done, perhaps only in part"
 LISTED = "in the program's list"
 # What the program says of itself once it takes input. A unit's start says what it has to be.
@@ -265,7 +275,9 @@ class Unit:
         self.moments = {row["moment"]: row.get("frame") for row in rows if row["kind"] in ("moment", "answer")}
         self.earlier, self.began, self.until = rows[-1]["active"] if rows else 0.0, None, 0.0
         self.sent, self.opened, self.told, self.frame, self.size = False, False, "", None, 0
+        self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
         self.ends, self.unknown, self.dead = [], None, None
+        self.report = None  # whether the report on the feel is there, once it was asked for
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
         if rows:
             self.again(rows)
@@ -371,6 +383,7 @@ class Unit:
         self.opened = True
         self.note("opened", ready=ready)
         self.meet(unready(ready, self.start["ready"]) + self.private())
+        self.window.previews()  # a program that does not count them is played no further
 
     def look(self) -> bytes:
         picture, moved = self.window.see()
@@ -380,6 +393,7 @@ class Unit:
         self.frame, journal, self.sent = self.kept(self.evidence.frame, picture), self.kept(self.evidence.journal), False
         self.size = journal[0]
         self.note("seen", frame=self.frame, journal=journal, **moved)
+        self.shown = {"seen": self.evidence.count, "frame": self.frame, "previews": moved["previews"]}
         return picture
 
     def let_go(self) -> None:
@@ -424,15 +438,17 @@ class Unit:
             raise Stop("paused")
         self.told = self.left()
         said = f"{text}\n{self.told}" if text else self.told
-        self.note("told", text=said, frame=self.frame if picture else None)
+        self.note("told", text=said, frame=self.frame if picture else None, seen=self.shown["seen"] if picture else None)
+        if picture:
+            self.given = {"told": self.evidence.count, **self.shown}
         return [picture, said] if picture else [said]
 
     def spend(self, what: str, reply: dict, ids: tuple = (), **fields: object) -> None:
-        """Counts a decision. A reply that comes after a limit is none."""
+        """Counts a decision. A reply that comes after a limit is none. `on` is the last picture that the solver was given before it."""
         self.over()
         self.used["decisions"] += 1
         self.quiet = self.quiet + 1 if what == "silent" else 0
-        self.note("decision", what=what, reply=reply.get("id"), ids=list(ids), **fields)
+        self.note("decision", what=what, reply=reply.get("id"), ids=list(ids), on=self.given, **fields)
 
     def decide(self, reply: dict) -> str | None:
         """Takes a whole reply, {"id", "stop_reason", "content"}, and counts it as one decision, whatever it holds. The answer is the
@@ -517,11 +533,21 @@ class Unit:
             self.moments[name] = self.frame
             self.note("moment", moment=name, frame=self.frame)
 
+    def unseen(self, after: bool) -> bool:
+        """Whether a preview has come up that is on no picture of the solver's. `after` an action it gets the time to do so."""
+        if after:
+            self.clock.sleep(min(SETTLE, max(0.0, self.until - self.clock.monotonic())))
+        return self.window.previews() != self.given["previews"]
+
     def act(self, actions: list[dict]) -> list:
-        """Does the actions in order, up to the first that is not done for certain. After them no key is down."""
-        became, before = [], (self.frame, self.size)
+        """Does the actions in order, up to the first that is not done for certain, or to a preview that the solver has not seen: that is
+        looked for between two actions and never in one. After them no key is down."""
+        became, before, unseen = [], (self.frame, self.size), False
         try:
             for action in actions:
+                if unseen := self.unseen(bool(became)):
+                    self.note("left out", actions=actions[len(became):])
+                    break
                 self.in_time()
                 self.used["actions"] += 1
                 self.note("input", action=action)
@@ -540,10 +566,11 @@ class Unit:
             picture, closed = self.look(), " The program closed and is open again."
         if self.size > before[1]:  # something new stands in the session
             self.moment("the first turn")
-        elif became[-1:] != [DONE] or self.frame == before[0] and {action["do"] for action in actions} - {"wait", "move"}:
+        elif not unseen and (became[-1:] != [DONE] or self.frame == before[0] and {action["do"] for action in actions} - {"wait", "move"}):
             self.moment("the first surprise")
         became += [NOTHING] * (len(actions) - len(became))
-        return self.tell("; ".join(f"{number} {outcome}" for number, outcome in enumerate(became, 1)) + "." + closed, picture)
+        said = "; ".join(f"{number} {outcome}" for number, outcome in enumerate(became, 1)) + "." + closed
+        return self.tell(f"{said} {UNSEEN}" if unseen else said, picture)
 
     # -- the end --
 
@@ -588,7 +615,7 @@ class Unit:
         return {"unit": self.name, "class": "paused" if pause else end.kind, "reason": end.reason,
                 "stops_run": end.stops_run and not pause, "note": end.note,
                 "also": [[one.reason, one.note] for one in self.ends if one is not end],
-                "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3)}
+                "report": self.report, "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3)}
 
     def end(self, stop: Stop, ask: Callable[[list], str] | None = None) -> dict:
         """The end is written down first. Then happens what has to, however the unit ended: no key is down, the program has ended,
@@ -612,22 +639,37 @@ class Unit:
             return self.became() | {"head": None}
 
     def ask(self, ask: Callable[[list], str] | None) -> None:
-        """The neutral questions about the unit's moments, once nothing can be done any more. The answers are written down and go
-        nowhere else. A missing answer changes nothing; only a stop of the run does."""
+        """The neutral questions about the unit's moments, once nothing can be done any more, and after a task the form of the report. The
+        answers are written down and go nowhere else. A missing answer changes nothing; only a stop of the run does."""
         end = self.became()
         whole = end["class"] in ("finished", "solver", "product")
         if ask is None or not whole and end["reason"] != "paused":
             return
-        moments = [(name, frame) for name, frame in self.moments.items() if frame]
-        for moment, frame in moments + [("the task" if self.task["brief"] else "the entry", None)] * whole:
-            text = check.marked(MESSAGES, "moment" if frame else "whole") + " " + check.marked(MESSAGES, "questions")
+
+        def answer(moment: str, text: str, frame: str | None = None) -> str | None:
             self.note("question", moment=moment, text=text, frame=frame)
             self.until = self.clock.monotonic() + ASK
             try:
-                answer = ask([self.kept(self.evidence.picture, frame), text] if frame else [text])
+                said = ask([self.kept(self.evidence.picture, frame), text] if frame else [text])
             except (Exception, KeyboardInterrupt) as error:
                 self.note("no answer", moment=moment, why=fault(error))
                 if isinstance(error, Stop) and error.stops_run:
                     raise
+                return None
+            self.note("answer", moment=moment, text=said)
+            return said
+        self.report = False if whole and self.task["brief"] else None
+        moments = [(name, frame) for name, frame in self.moments.items() if frame]
+        for moment, frame in moments + [("the task" if self.task["brief"] else "the entry", None)] * whole:
+            if answer(moment, check.marked(MESSAGES, "moment" if frame else "whole") + " " + check.marked(MESSAGES, "questions"), frame) is None:
                 return
-            self.note("answer", moment=moment, text=answer)
+        text = check.marked(MESSAGES, "report")
+        for _ in range(2 * (self.report is not None)):  # the form, and once more if the first answer does not fit
+            if (said := answer("the end", text)) is None:
+                return
+            report, faults = feel.taken(said)
+            self.report = report is not None
+            self.note("report", report=report, faults=faults)
+            if self.report:
+                return
+            text = check.marked(MESSAGES, "again").replace("{what}", "; ".join(faults[:3]))

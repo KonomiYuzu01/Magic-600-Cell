@@ -13,6 +13,7 @@ library only.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -112,6 +113,7 @@ class Window:
     def __init__(self, program: Callable[[], tuple[list[str], dict, Path, Path]], api=None, clock=time) -> None:
         self.program, self.api, self.clock = program, api or Api(), clock
         self.process, self.handle, self.down, self.sent = None, None, [], []
+        self.counted = Path()  # where the program counts its previews
         self.touched, self.shown = 0.0, None  # when the last event went in, and the last picture's pixels
 
     def alive(self) -> None:
@@ -131,7 +133,7 @@ class Window:
             self.close()
         command, environment, folder, ready = self.program()
         self.clean()
-        self.process = self.api.start(command, environment, folder)
+        self.process, self.counted = self.api.start(command, environment, folder), ready.with_name("previews")
 
         def there() -> tuple | None:
             self.alive()
@@ -151,6 +153,13 @@ class Window:
             raise Stop("lost focus", "the window does not come to the front")
         self.touched, self.shown = self.clock.monotonic(), None
         return found[1]
+
+    def previews(self) -> int:
+        """How many previews the program has put up since this start: the whole lines of its file. Nobody looks at what stands in them."""
+        try:
+            return self.counted.read_bytes().count(b"\n")
+        except OSError:
+            raise Stop("incomplete evidence", "the program does not say when it puts up a preview") from None
 
     def clean(self, pid: int | None = None) -> None:
         """Nothing is on the clipboard but what the program itself put there: a paste would show it."""
@@ -177,14 +186,18 @@ class Window:
 
     def see(self) -> tuple[bytes, dict]:
         """The window at rest, with the row under it, and in seconds after the last input: when the window first looked different
-        from the picture before (`answer`), and the moment of each small picture (`row`)."""
-        began = self.clock.monotonic()
+        from the picture before (`answer`), and the moment of each small picture (`row`). `previews` counts those that had come up one
+        look before the last, so that the large picture had the time to show them. A new one is a change too."""
+        began = changed = self.clock.monotonic()
+        before = count = self.previews()
         steps = [(began, self.shot())]  # each look that differs from the one before
-        while (now := self.clock.monotonic()) < began + REST and now < max(began + FIRST, steps[-1][0] + STILL):
+        while (now := self.clock.monotonic()) < began + REST and now < max(began + FIRST, changed + STILL):
             self.clock.sleep(NEXT)
-            pixels = self.shot()
+            before, count, pixels = count, self.previews(), self.shot()
+            if pixels != steps[-1][1] or count != before:
+                changed = self.clock.monotonic()
             if pixels != steps[-1][1]:
-                steps.append((self.clock.monotonic(), pixels))
+                steps.append((changed, pixels))
         last = steps[-1][1]
         if last == last[:4] * (len(last) // 4):
             raise Stop("no answer from the program", "its window is empty")
@@ -196,7 +209,7 @@ class Window:
         if way:
             last, height = last + side_by_side([pixels for _, pixels in way]), height + height // ROW
         times = [round(at - self.touched, 3) for at, _ in [*fresh[:1], *way]]
-        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:]}
+        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:], "previews": before}
 
     # -- input --
 
@@ -315,6 +328,9 @@ class Job:
             self.system.TerminateJobObject(self.handle, 1)
             self.system.CloseHandle(self.handle)
             self.handle = None
+            if self.process and self.process.poll() is None:  # should the job not have held it, nobody may wait for it for ever
+                with contextlib.suppress(OSError):
+                    self.process.kill()
         elif sys.platform != "win32" and self.process and self.process.poll() is None:
             os.killpg(self.process.pid, 9)
 
