@@ -32,7 +32,8 @@
 //!   change of one while it runs voids it, with the reason in words, also when the solver takes the change back. A run
 //!   that fails, is void or is cancelled leaves the last valid result and the puzzle as they were.
 //!
-//! [`m6h_program_result`] answers the newest run and the last valid result, with its origin up to the commit.
+//! [`m6h_program_result`] answers the newest run and the last valid result, with its origin up to the commit, and
+//! [`m6h_program_ends`] how each of the last runs ended and what it left ([`ends`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -83,9 +84,11 @@ use crate::turns::{row_id, Turns};
 use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
 mod customisation;
+mod ends;
 mod texts;
 
 use customisation::Collector;
+use ends::{End as RunEnd, Ends, Left};
 use texts::{Document, Texts};
 
 /// The version of this module's answers.
@@ -293,6 +296,8 @@ struct Flight {
     command: String,
     request: String,
     program: Installed,
+    /// The name of the program's script at the start.
+    script: Option<String>,
     basis: Basis,
     /// The runtime's program that the run started with.
     path: PathBuf,
@@ -340,6 +345,8 @@ struct End {
 /// What a run that ended with an output left.
 struct Ran {
     output: String,
+    /// The output as the end of the run keeps it.
+    left: Left,
     /// The letters that the entry returned, if it returned a word.
     word: Option<Vec<i32>>,
     /// The word for the solver's preview and the digest of its block, when the boundary admitted it.
@@ -439,6 +446,7 @@ pub struct Programs {
     idle: Option<Runtime>,
     flight: Option<Flight>,
     run: Option<Run>,
+    ends: Ends,
     result: Option<Found>,
     staged: Option<Staged>,
     /// The session's provenance reader, which finds a run's blocks and picks there (BND.24); `None` in a session without
@@ -473,6 +481,7 @@ impl Programs {
             idle: None,
             flight: None,
             run: None,
+            ends: Ends::default(),
             result: None,
             staged: None,
             reader: reader.cloned(),
@@ -655,9 +664,20 @@ impl Programs {
         }
     }
 
-    /// The run `flight` ended, with the drawing `drawn` or without one.
-    fn ended(&mut self, flight: &Flight, status: &'static str, error: Option<LayerError>, drawn: Option<Drawn>) {
+    /// The run `flight` ended, with the drawing `drawn` or without one, and left `left`. `error` says why it failed or is void,
+    /// or why the word of a completed one is no preview.
+    fn ended(
+        &mut self,
+        flight: &Flight,
+        status: &'static str,
+        error: Option<LayerError>,
+        drawn: Option<Drawn>,
+        left: Left,
+    ) {
         self.learn(flight);
+        let (program, script) = (flight.program.clone(), flight.script.clone());
+        self.ends.push(RunEnd { job: flight.job, program, script, status, left, why: error.clone() });
+        let error = error.filter(|_| status != "completed");
         let Installed { module, entry, closure, takes, .. } = &flight.program;
         let row = row_id(module, entry);
         let begun = self.run.as_ref().filter(|run| run.job == flight.job).map_or(Part::Other, |run| run.part);
@@ -815,7 +835,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
             }
             _ => ("cancelled", None),
         };
-        turns.programs.ended(&flight, status, error, None);
+        turns.programs.ended(&flight, status, error, None, Left::default());
     }
     loop {
         let ran = match flight.messages.try_recv() {
@@ -855,7 +875,7 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
         Ok(ran) => *ran,
         Err(error) => {
             turns.finish_job(flight.job, Err(error.clone()));
-            turns.programs.ended(&flight, failure(&error), Some(error), None);
+            turns.programs.ended(&flight, failure(&error), Some(error), None, Left::default());
             return Ok(());
         }
     };
@@ -883,19 +903,19 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
         _ => (turns.report(flight.job, Ok(JobOutput::of(value))), None),
     };
     if let Some(Status::Failed(error)) = receipt.map(|receipt| receipt.status) {
-        turns.programs.ended(&flight, failure(&error), Some(error), None);
+        turns.programs.ended(&flight, failure(&error), Some(error), None, Left::default());
         return Ok(());
-    }
-    turns.programs.ended(&flight, "completed", None, ran.drawn);
-    // The panel shows the output from now on, whether its word is a preview or not.
-    for (block, words) in ran.handed {
-        turns.layer()?.run_handed_out(words, &block, name.clone());
     }
     let (preview, why) = match preview {
         Some(Ok(id)) => (Some(id), None),
         Some(Err(why)) => (None, Some(why)),
         None => (None, ran.withheld),
     };
+    turns.programs.ended(&flight, "completed", why.clone(), ran.drawn, ran.left);
+    // The panel shows the output from now on, whether its word is a preview or not.
+    for (block, words) in ran.handed {
+        turns.layer()?.run_handed_out(words, &block, name.clone());
+    }
     let shown = turns.layer()?.preview().filter(|shown| Some(shown.id) == preview);
     let label = shown.and_then(|shown| shown.source.clone());
     let document = turns.programs.bench.lock().document.digest.clone();
@@ -932,13 +952,15 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
 fn deliver(shell: &mut ShellHost) -> Result<(), Failure> {
     let Some(Staged { job, answer, launch }) = shell.turns()?.programs.staged.take() else { return Ok(()) };
     let taken = overlay::completed(shell, &answer, launch);
-    let result = shell.turns()?.programs.result.as_mut();
-    if let Some(result) = result.filter(|result| result.job == job) {
+    let programs = &mut shell.turns()?.programs;
+    let taken = taken.map_err(|(_, reason)| LayerError::new(code::REVISION_CHANGED, reason));
+    if let Err(why) = &taken {
+        programs.ends.refused(job, why);
+    }
+    if let Some(result) = programs.result.as_mut().filter(|result| result.job == job) {
         match taken {
             Ok(run) => result.change = Some(run),
-            Err((_, reason)) => {
-                (result.stage, result.why) = (Stage::Void, Some(LayerError::new(code::REVISION_CHANGED, reason)));
-            }
+            Err(why) => (result.stage, result.why) = (Stage::Void, Some(why)),
         }
     }
     Ok(())
@@ -1017,7 +1039,10 @@ fn start(turns: &mut Turns) -> Result<(), String> {
     let Some(job) = take(turns, true) else { return Ok(()) };
     let request = turns.live_jobs().into_iter().find(|row| row.job == job.job).map(|row| row.request);
     let (row, part) = (job.row.clone(), turns.programs.part(&job.row));
-    let started = launch(turns, &job, request.unwrap_or_default());
+    let program = turns.programs.installed.get(&row).cloned();
+    let document = program.as_ref().and_then(|program| program.document.as_deref());
+    let script = document.and_then(|id| turns.services().document_name(id));
+    let started = launch(turns, &job, request.unwrap_or_default(), script.clone());
     let (status, error) = match started {
         Ok(flight) => {
             turns.programs.flight = Some(flight);
@@ -1026,6 +1051,9 @@ fn start(turns: &mut Turns) -> Result<(), String> {
         Err(error) => {
             turns.finish_job(job.job, Err(error.clone()));
             turns.programs.views.failed(&row, &error);
+            let (left, why) = (Left::default(), Some(error.clone()));
+            let end = program.map(|program| RunEnd { job: job.job, program, script, status: "failed", left, why });
+            end.into_iter().for_each(|end| turns.programs.ends.push(end));
             ("failed", Some(error))
         }
     };
@@ -1054,7 +1082,7 @@ fn runtime_at(program: &Path) -> Runtime {
 }
 
 /// Binds `job` to its module's active version and starts its thread.
-fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight, LayerError> {
+fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<String>) -> Result<Flight, LayerError> {
     let closed = |detail: String| LayerError::new(RUNTIME_LOST, detail);
     // The modules are checked for 600-cell-Full with Jumble off; a run never takes that identity in another session
     // (LG5.5, FREEZE-02).
@@ -1123,7 +1151,8 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
     bench.hold(Some(stop.clone()), thread);
     bench.ran(&program.text, &program.came, program.document.as_deref(), turns.services());
     let (job, command) = (job.job, job.command.clone());
-    Ok(Flight { job, command, request, program, basis, path, launch, over: false, messages, published, stop, bench })
+    let over = false;
+    Ok(Flight { job, command, request, program, script, basis, path, launch, over, messages, published, stop, bench })
 }
 
 /// How a run is stopped from outside its thread.
@@ -1414,7 +1443,8 @@ fn execute(
     let handed = groups.filter(|(_, words)| !words.is_empty());
     let handed = handed.filter_map(|(block, words)| Some((String::from_utf8(block).ok()?, words))).collect();
     let output = String::from_utf8_lossy(&output).into_owned();
-    Ok(Ran { output, word, offer, withheld, staged, handed, drawn, store })
+    let left = Left::of(&output);
+    Ok(Ran { output, left, word, offer, withheld, staged, handed, drawn, store })
 }
 
 /// The view that a completed run of `binding` published, checked and built on the run's thread. `alone` says that the run
@@ -1616,6 +1646,32 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
             track(shell.turns()?).map_err(|e| (M6H_E_HOST, e))?;
             deliver(shell)?;
             shell.answer = shell.turns()?.programs.answer().canonical();
+            Ok(())
+        })
+    }
+}
+
+/// The ends of the open session's last runs after the one with the number `after`, `{"version", "session", "ends"}`, the
+/// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
+/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "status", "output", "cut", "code",
+/// "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
+/// the program and `script` its file's name at the run's start, or null; `output` is what a completed run left, without the
+/// `cut` bytes that are gone; `code` and `detail` say why it failed or is void, or why what it left is no preview.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_program_ends(handle: *mut ShellHost, session: u64, after: u64) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            // Whether the overlay takes what the last run asked of the shell belongs to its end.
+            deliver(shell)?;
+            let programs = &shell.turns()?.programs;
+            let ends = programs.ends.after(if session == programs.session { after } else { 0 });
+            let (version, session) = (Json::Int(PROGRAMS_VERSION), Json::Int(programs.session as i64));
+            shell.answer = json::object([("version", version), ("session", session), ("ends", ends)]).canonical();
             Ok(())
         })
     }

@@ -243,6 +243,13 @@ fn a_fenced_run_is_reported_once_and_its_replacement_runs() {
     assert_eq!((&flight.command, &flight.request), (&last.1, &last.2), "the replacement has its own request");
     let run = turns.programs.run.as_ref().unwrap();
     assert_eq!((run.job, run.status), (last.0, "running"));
+    // The call that took the first run's end started the replacement: the newest run never says that end, and the ends do.
+    let ended = |turns: &Turns| -> Vec<(i64, String)> {
+        let Json::Array(ends) = turns.programs.ends.after(0) else { panic!("no list") };
+        let status = |end: &Json| end.get("status").and_then(Json::as_str).unwrap().to_owned();
+        ends.iter().map(|end| (end.get("job").and_then(Json::as_i64).unwrap(), status(end))).collect()
+    };
+    assert_eq!(ended(&turns), [(first.0 as i64, "cancelled".to_owned())]);
 
     // Each earlier command has one end, and the layer holds neither job.
     let steps = turns.take_steps();
@@ -258,9 +265,75 @@ fn a_fenced_run_is_reported_once_and_its_replacement_runs() {
     cancel(&mut turns, last.0);
     until(&mut turns, "the cancelled run", |turns| turns.programs.flight.is_none());
     assert_eq!(turns.programs.run.as_ref().map(|run| run.status), Some("cancelled"));
+    assert_eq!(ended(&turns)[1..], [(last.0 as i64, "cancelled".to_owned())]);
     drop(turns);
     bench.close();
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The host keeps the last ends and a bounded part of what their runs left: the older ones' long output is shortened first,
+/// and each says how much of it is gone. A text keeps its last whole lines, and another value its beginning.
+#[test]
+fn the_ends_that_are_kept_have_bounds() {
+    use ends::{BYTES, KEPT};
+    let program = Installed {
+        module: "mine".into(),
+        entry: "shown".into(),
+        text: String::new(),
+        came: Came::Own,
+        closure: String::new(),
+        source: String::new(),
+        reference: String::new(),
+        document: None,
+        draws: false,
+        takes: None,
+    };
+    let mut ends = Ends::default();
+    let push = |ends: &mut Ends, output: &str| {
+        let (program, left) = (program.clone(), Left::of(output));
+        ends.push(RunEnd { job: 7, program, script: None, status: "completed", left, why: None });
+    };
+    let kept = |ends: &Ends, after: u64| -> Vec<(i64, String, i64)> {
+        let Json::Array(ends) = ends.after(after) else { panic!("no list") };
+        let number = |end: &Json, key: &str| end.get(key).and_then(Json::as_i64).unwrap();
+        let one = |end: &Json| {
+            let output = end.get("output").and_then(Json::as_str).unwrap().to_owned();
+            (number(end, "number"), output, number(end, "cut"))
+        };
+        ends.iter().map(one).collect()
+    };
+    for number in 0..KEPT + 3 {
+        push(&mut ends, &format!("{number}\n"));
+    }
+    let short = kept(&ends, 0);
+    assert_eq!(
+        (short.len(), short[0].0, short[0].1.as_str()),
+        (KEPT, 4, "3"),
+        "the last ones stay under their numbers"
+    );
+    assert_eq!(kept(&ends, KEPT as u64 + 2), [(KEPT as i64 + 3, (KEPT + 2).to_string(), 0)]);
+
+    // Two long texts and a long list: the oldest is shortened to its last lines, and the newest stays whole.
+    let lines = |name: &str| (0..100_000).map(|line| format!("{name} é {line}")).collect::<Vec<_>>().join("\n");
+    let json = |text: String| Json::String(text).canonical();
+    push(&mut ends, &json(lines("a")));
+    push(&mut ends, &json(lines("b")));
+    let long = kept(&ends, KEPT as u64 + 3);
+    let whole = lines("b");
+    assert_eq!((&long[1].1, long[1].2), (&json(whole.clone()), 0), "the newest one");
+    let Ok(Json::String(rest)) = json::parse(long[0].1.as_bytes()) else { panic!("a text stays a text") };
+    assert!(rest.starts_with("a é ") && lines("a").ends_with(&rest), "whole lines of its end");
+    assert!(long[0].2 > 0 && long[0].2 as usize == lines("a").len() - rest.len(), "what is gone: {}", long[0].2);
+    assert!(rest.len() + whole.len() <= BYTES && rest.len() > 1000, "{} bytes", rest.len());
+
+    // One that is longer than the bound alone: nothing is left of the older ones, and it has the beginning of its list.
+    let list = format!("[{}]\n", vec!["\"é\""; BYTES / 4].join(","));
+    push(&mut ends, &list);
+    let long = kept(&ends, KEPT as u64 + 3);
+    assert!(long[..2].iter().all(|(_, output, cut)| output == "\"\"" && *cut > 0), "the older ones");
+    let (_, output, cut) = &long[2];
+    assert!(list.starts_with(output.as_str()) && output.len() > BYTES - 3, "{} bytes", output.len());
+    assert_eq!(output.len() + *cut as usize, list.trim_end().len());
 }
 
 /// The blocks of the session's word commits in order, the summary that its journal and the blocks it keeps give, and what

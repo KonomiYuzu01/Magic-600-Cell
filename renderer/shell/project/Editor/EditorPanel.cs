@@ -74,12 +74,12 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
     private Checked? _checked;
-    /// <summary>The active version of each module in the open session: the digest of its text, and the script that had it.</summary>
-    private readonly Dictionary<string, (string Text, Document? Of)> _active = new();
+    /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
+    private readonly Dictionary<string, string> _active = new();
     /// <summary>The row of Problems that the caret goes to once the field is to be seen.</summary>
     private Problem? _goes;
-    /// <summary>The run that the Console has, with the reason of its end, and how often the host could have been asked for one.</summary>
-    private (long Session, ulong Job, string? Code) _printed;
+    /// <summary>The ends of runs that the Console has, and how often the host could have been asked for the last result.</summary>
+    private readonly RunEnds _ends = new();
     private uint _asks;
     private readonly SolveRows _registered = new();
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
@@ -597,7 +597,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         SyncNow();
-        var module = _active.Where(active => active.Value.Text == _document).Select(active => active.Key).FirstOrDefault();
+        var module = _active.Where(active => active.Value == _document).Select(active => active.Key).FirstOrDefault();
         if (module is null)
         {
             Say(_active.Count == 0
@@ -696,7 +696,6 @@ public sealed class EditorPanel : IShellModule
             Say("not activated: the text changed after its check; Check it again");
             return;
         }
-        var script = ShellAdapters.Services.Shows;
         // The library's handle is the worker's until it has no text left.
         if (_checks.Busy)
         {
@@ -726,7 +725,7 @@ public sealed class EditorPanel : IShellModule
             Say($"not activated: {refused}");
             return;
         }
-        _active[candidate.Module] = (candidate.Document, script);
+        _active[candidate.Module] = candidate.Document;
         ShellAdapters.Services.Activated();
         foreach (var entry in candidate.Entries)
         {
@@ -766,6 +765,13 @@ public sealed class EditorPanel : IShellModule
                 return;
             }
             Say($"job {job} ended: {code}: {detail}");
+            var row = named.RootElement.GetProperty("row").GetString()!;
+            D03.DocumentProblems.Ran(RunLines.Of(null, row, job, null, $"{code}: {detail}", true));
+        }
+        // Each end is kept until the window has it, so a run that ended while nobody looked is told too.
+        if (host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last) == HostLibrary.Ok)
+        {
+            D03.DocumentProblems.Ran(_ends.Read(host.Answer(Context.HostHandle)));
         }
         // The host writes its whole answer anew for each question. A long one is asked for less often, so that what one run
         // left holds no later frame back.
@@ -782,38 +788,12 @@ public sealed class EditorPanel : IShellModule
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _status.Text);
-        Print(newest.RootElement.GetProperty("session").GetInt64(), run, result);
         Shown(run, result);
         // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one.
         if (_status.Text != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
         {
             Say($"{_status.Text} · it ran the activated version, not the text that is shown");
         }
-    }
-
-    /// <summary>The Console gets what a run left once it has ended, under its script, its entry and its job, and the reason
-    /// once more where its result gets one later.</summary>
-    private void Print(long session, JsonElement run, JsonElement result)
-    {
-        if (run.ValueKind != JsonValueKind.Object || run.GetProperty("status").GetString() is not { } status || status == "running")
-        {
-            return;
-        }
-        var (job, row) = (run.GetProperty("job").GetUInt64(), run.GetProperty("row").GetString()!);
-        // The result is the last one that a run gave, so it may be of an earlier run.
-        var own = status == "completed" && result.ValueKind == JsonValueKind.Object && result.GetProperty("job").GetUInt64() == job;
-        var ended = own ? result : run;
-        var code = ended.GetProperty("code").GetString();
-        if (_printed == (session, job, code))
-        {
-            return;
-        }
-        var output = own && (_printed.Session, _printed.Job) != (session, job) ? result.GetProperty("output").GetString() : null;
-        _printed = (session, job, code);
-        var script = _active.Where(active => row.StartsWith($"tool.{active.Key}.", StringComparison.Ordinal))
-            .OrderByDescending(active => active.Key.Length).FirstOrDefault().Value.Of?.Name;
-        D03.DocumentProblems.Ran(RunLines.Of(script, row, job, output,
-            code == null ? status : $"{code}: {ended.GetProperty("detail").GetString()}", code != null));
     }
 
     /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits. The changes of a

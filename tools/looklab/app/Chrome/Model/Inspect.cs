@@ -316,10 +316,11 @@ public static class RunLines
     public const int Longest = 1000;
     private const int Room = FeedbackModel.ConsoleKept - 3;
 
-    public static IReadOnlyList<string> Of(string? document, string entry, ulong job, string? output, string end, bool failed)
+    public static IReadOnlyList<string> Of(string? document, string entry, ulong job, string? output, string end, bool failed, long cut = 0)
     {
-        string[] left = Left(output); int gone = Math.Max(0, left.Length - Room);
+        string[] left = Left(output); int gone = Math.Max(0, left.Length - Room + (cut > 0 ? 1 : 0));
         var lines = new List<string> { Shown("run of " + (document == null ? "" : document + " · ") + entry + FormattableString.Invariant($" · job {job}")) };
+        if (cut > 0) lines.Add("shortened: " + SolveHistory.Counted(cut, "byte") + " of its output are gone");
         if (gone > 0) lines.Add("not shown: " + SolveHistory.Counted(gone, "earlier line"));
         lines.AddRange(left.Skip(gone).Select(line => ConsoleRows.Write(ConsoleKind.Result, Shown(line))));
         lines.Add(ConsoleRows.Write(failed ? ConsoleKind.Error : ConsoleKind.Echo, Shown("ended: " + end)));
@@ -349,6 +350,30 @@ public static class RunLines
         string plain = string.Concat(line.Take(cut).Select(sign => sign != '\t' && char.GetUnicodeCategory(sign) is UnicodeCategory.Control or UnicodeCategory.Format
             or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator ? '\uFFFD' : sign));
         return cut == line.Length ? plain : plain + " … " + SolveHistory.Counted(line.Length - cut, "more character");
+    }
+}
+
+// K2 gap package 11: how far the Console has the ends of the runs, by the numbers that the host gives them in one solve (m6h_program_ends). The next look
+// asks for those after Last. Each end is said once, in the host's order, and where numbers are missing, how many ends the host does not have any more.
+public sealed class RunEnds
+{
+    public ulong Session { get; private set; }
+    public ulong Last { get; private set; }
+
+    public IReadOnlyList<string> Read(string answer)
+    {
+        using JsonDocument json = JsonDocument.Parse(answer); ulong session = json.RootElement.GetProperty("session").GetUInt64(); var lines = new List<string>();
+        if (session != Session) (Session, Last) = (session, 0);
+        foreach (JsonElement end in json.RootElement.GetProperty("ends").EnumerateArray())
+        {
+            string? Of(string name) => end.GetProperty(name).GetString();
+            ulong number = end.GetProperty("number").GetUInt64(); if (number <= Last) continue;
+            if (number - Last > 1) lines.Add("not shown: " + SolveHistory.Counted((long)(number - Last - 1), "earlier run"));
+            Last = number; string? code = Of("code");
+            lines.AddRange(RunLines.Of(Of("script") ?? DocumentSet.UntitledScript(Of("document")), $"tool.{Of("module")}.{Of("entry")}", end.GetProperty("job").GetUInt64(), Of("output"),
+                code == null ? Of("status")! : $"{code}: {Of("detail")}", code != null, end.GetProperty("cut").GetInt64()));
+        }
+        return lines;
     }
 }
 
@@ -475,6 +500,7 @@ public sealed class FeedbackModel
     // K2 gap package 11: several lines are one change, so the panel draws once for them.
     public void Log(IReadOnlyCollection<string> lines)
     {
+        if (lines.Count == 0) return;
         console.AddRange(lines); Logged += lines.Count; console.RemoveRange(0, Math.Max(0, console.Count - ConsoleKept));
         Safe.Raise(Changed);
     }

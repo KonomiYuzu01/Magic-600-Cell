@@ -14,7 +14,7 @@ internal static partial class Program
     {
         K2ProblemsACorrectedTextHasNone, K2ProblemsAClosedTextTakesItsOwn, K2ProblemsTheNextSolveHasNoneOfThem, K2ProblemsALineIsOfItsText, K2ProblemsTwoTextsOfOneName,
         K2ProblemsOneMistakeIsOneRow, K2ProblemsAPlaceIsNoMistake, K2ProblemsTheProgramsOwnFailureStays, K2ProblemsAnOutputIsPlainText, K2ProblemsALongOutputIsOneWrite,
-        K2ProblemsWhatARunSays, K2ProblemsTheSampleStays, K2ProblemsTheWindowsOwnPart,
+        K2ProblemsWhatARunSays, K2ProblemsEachEndIsSaidOnce, K2ProblemsTheSampleStays, K2ProblemsTheWindowsOwnPart,
     }.Select(run => (run.Method.Name, run));
 
     // The window's list beside the session's documents, as DocumentProblems keeps it.
@@ -150,6 +150,29 @@ internal static partial class Program
         Sequence(RunLines.Of(null, "tool.a.b", 3, "[\"one\",\"two\"]\n", "completed", false).ToArray()[1..^1], new[] { "= one", "= two" }, "a list of texts"); Equal(RunLines.Of(null, "tool.a.b", 3, "not json", "completed", false)[1], "= not json", "what does not read");
     }
 
+    // An answer of m6h_program_ends as the host writes it, and one end in it.
+    private static string K2Ends(ulong session, params string[] ends) => $$"""{"ends":[{{string.Join(",", ends)}}],"session":{{session}},"version":1}""";
+    private static string K2End(ulong number, string output = "1", string? script = "a.6cs", string? document = "solves/a.6cs", string status = "completed", string? code = null, string? detail = null, long cut = 0) => System.Text.Json.JsonSerializer.Serialize(new { code, cut, detail, document, entry = "e" + number, job = number + 10, module = "m", number, output, script, status });
+
+    // What the host kept of the runs' ends is said once each and in its order, however many ended between two looks; ends that it does not have any more
+    // are counted, and the next solve starts from its own first one.
+    private static void K2ProblemsEachEndIsSaidOnce()
+    {
+        static string Heads(IEnumerable<string> lines) => string.Join(" | ", lines.Where(line => line.StartsWith("run of", StringComparison.Ordinal) || line.StartsWith("not shown", StringComparison.Ordinal)));
+        var ends = new RunEnds(); Sequence(ends.Read(K2Ends(7, K2End(1), K2End(2, "2"))), new[] { "run of a.6cs · tool.m.e1 · job 11", "= 1", "ended: completed", "run of a.6cs · tool.m.e2 · job 12", "= 2", "ended: completed" }, "two ends"); Equal((ends.Session, ends.Last), (7UL, 2UL), "what the next look asks for");
+        string three = K2Ends(7, K2End(3), K2End(4, "", status: "failed", code: "KN7:budget.steps", detail: "no steps left"), K2End(5)); IReadOnlyList<string> lines = ends.Read(three);
+        Equal(Heads(lines), "run of a.6cs · tool.m.e3 · job 13 | run of a.6cs · tool.m.e4 · job 14 | run of a.6cs · tool.m.e5 · job 15", "three ends in one answer"); Equal(ConsoleRows.Read(lines[4]), (ConsoleKind.Error, "ended: KN7:budget.steps: no steps left"), "why the second one ended");
+        Equal((ends.Read(three).Count, Heads(ends.Read(K2Ends(7, K2End(4), K2End(5), K2End(6))))), (0, "run of a.6cs · tool.m.e6 · job 16"), "an end is said twice");
+        Equal(Heads(ends.Read(K2Ends(7, K2End(9), K2End(10)))), "not shown: 2 earlier runs | run of a.6cs · tool.m.e9 · job 19 | run of a.6cs · tool.m.e10 · job 20", "ends that are gone"); Equal(Heads(ends.Read(K2Ends(7, K2End(12)))), "not shown: 1 earlier run | run of a.6cs · tool.m.e12 · job 22", "one that is gone");
+        // Another solve: its numbers are its own, and nothing of the one before is missing in it.
+        Equal(Heads(ends.Read(K2Ends(8, K2End(1), K2End(2)))), "run of a.6cs · tool.m.e1 · job 11 | run of a.6cs · tool.m.e2 · job 12", "the next solve"); Equal((ends.Read(K2Ends(9)).Count, ends.Session, ends.Last), (0, 9UL, 0UL), "a solve without a run"); Equal(Heads(ends.Read(K2Ends(9, K2End(3)))), "not shown: 2 earlier runs | run of a.6cs · tool.m.e3 · job 13", "its first ends are gone");
+        // The name is the one that the script had when the run started. A script without a file has the name of its tab.
+        Equal(Heads(ends.Read(K2Ends(1, K2End(1, script: null, document: "untitled-2"), K2End(2, script: null, document: null)))), "run of Untitled script 2 · tool.m.e1 · job 11 | run of tool.m.e2 · job 12", "a script without a file");
+        Sequence(ends.Read(K2Ends(1, K2End(3, "\"b\\nc\"", cut: 4096))), new[] { "run of a.6cs · tool.m.e3 · job 13", "shortened: 4096 bytes of its output are gone", "= b", "= c", "ended: completed" }, "a shortened output");
+        // Nothing new draws nothing.
+        var console = new FeedbackModel(); int drawn = 0; console.Changed += () => drawn++; console.Log(ends.Read(K2Ends(1))); Equal((drawn, console.Logged), (0, 0L), "a look without a new end");
+    }
+
     // Never 6: the sample's rows have no text of the session, merge as before and go by their source.
     private static void K2ProblemsTheSampleStays()
     {
@@ -176,7 +199,7 @@ internal static partial class Program
         // The editor's finding is of the text that the field still has, and its own list is only for a window without a frame.
         InOrder(Body(editor, "private void Diagnosed(string diagnosis)"), "a finding", "_ask?.Text == _code.Text", "D03.DocumentProblems.Checked("); Check(editor.Contains("_diagnostics.Visible = !pane", StringComparison.Ordinal), "the editor's own list stays beside Problems");
         // A run goes to the Console once, and a long answer is not asked for in every frame.
-        InOrder(Body(editor, "private void Pump()"), "a run's end", "_shown.Length /", "return;", "host.ProgramResult(", "Print(", "Shown(run, result);"); Check(!Regex.IsMatch(Body(editor, "private void Shown("), @"GetProperty\(""output""\)\.GetString\(\)\?\.Trim\(\)\}"), "the status line has a whole output");
+        InOrder(Body(editor, "private void Pump()"), "a run's end", "host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last)", "_ends.Read(", "_shown.Length /", "return;", "host.ProgramResult(", "Shown(run, result);"); Check(!Regex.IsMatch(Body(editor, "private void Shown("), @"GetProperty\(""output""\)\.GetString\(\)\?\.Trim\(\)\}"), "the status line has a whole output");
         // The Console adds the new lines to those that stand.
         InOrder(Body(panels, "private void Follow()"), "a new line", "Model.Logged - drawn", "TakeLast(", "List.AddChild(", "List.RemoveChild("); Check(!panels.Split("class FeedbackPanel")[1].Contains("model.Changed += Refresh;", StringComparison.Ordinal), "each line draws every other again");
     }

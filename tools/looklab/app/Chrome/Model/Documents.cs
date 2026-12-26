@@ -775,5 +775,8 @@ public sealed class DocumentSet
         return parts.Count <= held ? "" : root + string.Join("/", parts);
     }
     private static string KindWord(DocumentKind kind) => kind == DocumentKind.Log ? "log" : "script";
+    /// <summary>K2 gap package 11: the name of the script with this id while it has no file, or null for any other id.</summary>
+    public static string? UntitledScript(string? id) => id?.StartsWith(UntitledPrefix, StringComparison.Ordinal) == true ? UntitledName(id, DocumentKind.Script) : null;
+
     private static string UntitledName(string id, DocumentKind kind) => $"Untitled {KindWord(kind)} {id[UntitledPrefix.Length..]}";
 }
