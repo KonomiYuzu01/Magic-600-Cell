@@ -113,7 +113,6 @@ public sealed class SolveHistory
     public const string Again = "the history is being read again", NeedsEntry = "choose an entry in History", NoEntry = "the history has no such entry",
         NotAsked = "look at the question again", NoCount = "how many steps it takes is not known", NoText = "this word cannot be written as text";
     private static readonly Regex Named = new(@"\Ahistory:([0-9]{1,18})(?::([0-9]{1,18}))?\z", RegexOptions.CultureInvariant);
-    private HistoryPlace? place;
 
     public SolveHistory(int limit = PageSize) { Moves = new SolveList(false, limit); Layout = new SolveList(true, limit); }
 
@@ -152,7 +151,7 @@ public sealed class SolveHistory
     {
         if (receipt.Moment?.Opening != Present?.Opening) Forget();
         bool same = Showing.Shown != null && Asked == null && Refused == null;
-        (Present, place, Asked, Refused) = (receipt.Moment, receipt.Moves, null, null);
+        (Present, Asked, Refused) = (receipt.Moment, null, null);
         Moves.Due(); Layout.Due();
         if (Present == null) { Moves.Fail(); Layout.Fail(); }
         if (!same || Present == null) Safe.Raise(Changed);
@@ -162,7 +161,7 @@ public sealed class SolveHistory
 
     private void Forget()
     {
-        (Present, place, Asked, Refused, Opened) = (null, null, null, null, null);
+        (Present, Asked, Refused, Opened) = (null, null, null, null);
         Moves.Forget(); Layout.Forget();
     }
 
@@ -200,16 +199,8 @@ public sealed class SolveHistory
     private static SolveAction? Hint(SolveHistoryPage page, long entry, string action) => entry == 0 ? action == "rollback" ? page.Start : null
         : page.Entries.FirstOrDefault(one => one.Entry == entry)?.Actions.GetValueOrDefault(action);
 
-    // The steps of a rollback as the host gives them, or null: its own count, or the places of its two ends (all steps that can
-    // be undone lead to the start, and all that can be repeated to the newest undone entry), or what is left of one that stopped.
-    public long? Steps(long entry)
-    {
-        if (Moves.Shown is not { } page || place is not { } at) return null;
-        if (Hint(page, entry, "rollback")?.Steps is { } told) return told;
-        if (entry == 0) return at.Cursor;
-        if (page.Rollback is { } left && left.Target == entry && left.Landed < left.Of) return left.Of - left.Landed;
-        return page.Entries.FirstOrDefault(one => one.State == "undone")?.Entry == entry ? at.Length - at.Cursor : null;
-    }
+    // The steps of a rollback as the host gives them, or null. The window never counts them.
+    public long? Steps(long entry) => Moves.Shown is { } page ? Hint(page, entry, "rollback")?.Steps : null;
 
     private static (long Entry, long? Agreed)? Read(string? argument) => argument != null && Named.Match(argument.Trim()) is { Success: true } m
         ? (long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), m.Groups[2].Success ? long.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : null) : null;

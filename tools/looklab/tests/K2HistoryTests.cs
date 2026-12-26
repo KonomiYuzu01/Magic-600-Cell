@@ -201,10 +201,15 @@ internal static partial class Program
         K2HistNotSent(history.Press("session.rollback", "history:0:55", host), SolveHistory.NotAsked, "one agreement for two jumps");
         K2HistNotSent(history.Press("session.rollback", "history:58", host), null, "a jump that needs no confirmation and says no steps"); Equal(history.Asked!.Text, "Go forward 3 steps to entry 58?"); history.Step(host, false);
         press = history.Press("session.rollback", history.Asked.Argument, host); Check(press.Args == K2HistValue("lived forward")["args"]!.ToJsonString(), "a confirmation that the host did not ask for: " + press.Args);
-        // The host gives no number for an entry between: there is no jump to it, and the window does not count.
-        Equal((history.Steps(50), history.Why("session.rollback", "history:50")), ((long?)null, SolveHistory.NoCount)); K2HistNotSent(history.Press("session.rollback", "history:50", host), SolveHistory.NoCount, "a jump without its number");
-        JsonNode told = JsonNode.Parse(K2HistRecord.Value["lived forward"].Answer)!; told["value"]!["steps"] = 3;
-        Equal((SolveRequests.Action(history.Moves.Shown!, 58, "rollback").Read(told.ToJsonString(), history.Present!) as SolveTold<SolveAction>)?.Value.Steps, 3L, "the host's own number, where it gives one");
+        // Every entry between has the host's number, which is that of the steps on the list; the window does not count them.
+        SolveHistoryPage page = history.Moves.Shown!;
+        foreach (SolveEntry entry in page.Entries.Where(entry => entry.Actions["rollback"].Refusal == null))
+            Equal(history.Steps(entry.Entry), (long)page.Entries.Count(one => entry.State == "applied" ? one.State == "applied" && one.Entry > entry.Entry : one.State == "undone" && one.Entry <= entry.Entry), $"the steps to entry {entry.Entry}");
+        Equal((history.Steps(50), history.Why("session.rollback", "history:50")), (5L, (string?)null)); Check(page.Entries.Any(entry => entry.State == "undone"), "no undone entry was looked at");
+        // An answer without a number is no jump: the solver would not know how far it goes.
+        JsonNode silent = JsonNode.Parse(K2HistRecord.Value["lived forward"].Answer)!; Check(silent["value"]!.AsObject().Remove("steps"), "the host's answer has no number of steps");
+        Equal((SolveRequests.Action(page, 58, "rollback").Read(silent.ToJsonString(), history.Present!) as SolveTold<SolveAction>)?.Value.Steps, null, "a number that nobody gave");
+        Check(!Read("app/Chrome/Model/SolveHistory.cs").Contains(".Cursor", StringComparison.Ordinal), "the window counts the steps itself");
         // A jump that stopped: what is left of it, and the words of what was done, from the receipt.
         (history, host) = K2HistOpen(4, "stopped first", "stopped resume"); SolveRollback left = history.Moves.Shown!.Rollback!;
         Equal((SolveHistoryWords.Stopped(left), left.Target, history.Steps(1)), ("The jump stopped after 2 of 3 steps", 1L, 1L)); history.Press("session.rollback", "history:1", host); Equal(history.Asked!.Yes, "Go back 1 step");
@@ -274,7 +279,7 @@ internal static partial class Program
                 {
                     string argument = SolveHistory.Of(entry.Entry); string? why = history.Why(row, argument); Check(SolveHistory.Handles(row, argument), row + " is not the history's");
                     if (entry.Actions[action].Refusal != null) { Check(!string.IsNullOrWhiteSpace(why) && !why.Contains("KN", StringComparison.Ordinal), $"{name}, {argument}, {row}: {why}"); int reads = host.Reads; K2HistNotSent(history.Press(row, argument, host), why, row); Equal((host.Reads, history.Refused?.Why), (reads, why)); }
-                    else Check(why == null || row == "session.rollback" && why == SolveHistory.NoCount && history.Steps(entry.Entry) == null, $"{name}, {argument}, {row}: {why}");
+                    else Check(why == null, $"{name}, {argument}, {row}: {why}");
                 }
         }
         foreach (string row in new[] { "session.undo", "session.redo", "operation.preview", "layout.undo", "layout.redo" }) Check(!SolveHistory.Handles(row, null), row + " without an entry is the history's");
