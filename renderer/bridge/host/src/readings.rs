@@ -14,7 +14,8 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
-//! | `solve.roles`, `solve.unfinished`, `setup.rows`, `input.route` | not built yet: `roles.rs`, `setups.rs`, `route.rs` |
+//! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
+//! | `solve.roles`, `solve.unfinished`, `input.route` | not built yet: `roles.rs`, `route.rs` |
 //!
 //! ## An answer
 //!
@@ -36,7 +37,7 @@
 //!   gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
 //! - A phase is `{"phase", "record", "parts", "turns", "letters", "refusal", "notice"}`: its parts in order, the number of
 //!   its turns and the turns, or why it gives none. Parts or letters that are too long for an answer are null, and `notice`
-//!   says so; no part is left out of a list.
+//!   says so; no part is left out of a list. A named part with `"inverse": true` is that word played backwards.
 //! - Of `solve.completion`, `facts` are the present head's, or null when they are not known: never zero, never finished.
 //!   They are `{"complete", "colours_restored", "left", "centres": row, "orbits": [row, ...]}` with the 35 orbits in their
 //!   fixed order, and a row is `{"orbit", "solved", "pieces", "home", "moved", "turned", "off_lattice", "colours"}`:

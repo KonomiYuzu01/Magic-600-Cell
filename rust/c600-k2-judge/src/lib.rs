@@ -7,6 +7,7 @@ mod history;
 mod input;
 mod poses;
 mod replay;
+mod setups;
 mod versions;
 
 use c600_digest::{hex, sha256_hex, Sha256};
@@ -182,6 +183,7 @@ impl Report {
                     let tx = field(&frame.value, "transaction")?;
                     let class = fold.classify(tx)?;
                     input.inspect(&frame)?;
+                    setups::check(&input, &mut index, tx)?;
                     self.actions += 1;
                     ensure(
                         nat(tx, "order")? == self.actions && string(tx, "event")? == format!("e{}", self.actions),

@@ -1,0 +1,760 @@
+//! K2, the ways to a place that the solver names (ADR-D01.68; draft): `setup.search`, `setup.row.use` and
+//! `operation.cleanup.from_prepare` in the layer. Each test is one case that must never happen. The table is read here a
+//! second time, from the file, so that a wrong list does not agree with itself. The seeds of `assets/seed_atlas.json`
+//! stand in for the macro that a solver makes; no code of the product reads them.
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use c600_command::layer::roles;
+use c600_command::recording::MemoryRecorder;
+use c600_command::{
+    code, Caller, CommandLayer, Direction, Error, HeadlessFrames, MemoryStore, Provenance, Receipt, RecordValue,
+    Secret, Shell, Status, Table, TransactionKind, JUMBLE_ON_ROW, RECORD_ROW,
+};
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
+use c600_kernel::json::{self, Value};
+use c600_kernel::{archive, Kernel};
+
+const SEARCH: &str = "setup.search";
+const USE: &str = "setup.row.use";
+const FROM_PREPARE: &str = "operation.cleanup.from_prepare";
+const TARGET: &str = "target.current.set";
+const EDIT: &str = "operation.phase.edit";
+const PREPARE: &str = "solving/draft/prepare";
+const CORE: &str = "solving/draft/core";
+const CLEANUP: &str = "solving/draft/cleanup";
+const SECRET: [u8; 32] = [7; 32];
+
+struct Model {
+    kernel: Arc<Kernel>,
+    context: Arc<Context>,
+    menu: Value,
+    trees: Value,
+    atlas: Value,
+}
+
+fn model() -> &'static Model {
+    static MODEL: OnceLock<Model> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |name: &str| std::fs::read(repo.join(name)).unwrap();
+        let assets = repo.join("assets");
+        let trees = archive::gunzip(&read("assets/execution_trees.json.gz"), 1 << 28).unwrap();
+        let menu = json::parse(&read("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        Model {
+            kernel: Arc::new(Kernel::load(&assets).unwrap()),
+            context: Arc::new(Context::load(&assets).unwrap()),
+            menu: menu.get("menu").unwrap().clone(),
+            trees: json::parse(&trees).unwrap(),
+            atlas: json::parse(&read("assets/seed_atlas.json")).unwrap(),
+        }
+    })
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn numbers(row: &Value, key: &str) -> Vec<i64> {
+    row.get(key).unwrap().as_array().unwrap().iter().map(|n| n.as_i64().unwrap()).collect()
+}
+
+fn list(letters: &[i64]) -> Value {
+    Value::Array(letters.iter().copied().map(Value::Int).collect())
+}
+
+fn inverse(word: &[i64]) -> Vec<i64> {
+    word.iter().rev().map(|letter| -letter).collect()
+}
+
+/// The ways of the file to `position`, by their nodes, each walked from the tree's own columns.
+fn filed(orbit: usize, position: i64) -> Vec<(i64, Vec<i64>)> {
+    let tree = &model().trees.as_array().unwrap()[orbit];
+    let (at, parent, moves) = (numbers(tree, "positions"), numbers(tree, "parent"), numbers(tree, "move"));
+    let nodes = (0..at.len()).filter(|&node| at[node] == position);
+    let way = |mut node: usize| {
+        let mut word = Vec::new();
+        while parent[node] >= 0 {
+            word.insert(0, moves[node]);
+            node = parent[node] as usize;
+        }
+        word
+    };
+    nodes.map(|node| (node as i64, way(node))).collect()
+}
+
+fn buffers(orbit: usize) -> [i64; 2] {
+    numbers(&model().trees.as_array().unwrap()[orbit], "buffers").try_into().unwrap()
+}
+
+/// A position of the orbit's tree by its node.
+fn position(orbit: usize, node: usize) -> i64 {
+    numbers(&model().trees.as_array().unwrap()[orbit], "positions")[node]
+}
+
+/// The word that cycles the orbit's two buffers and the base: the seed, brought to them.
+fn cycle(orbit: usize) -> Vec<i64> {
+    let row = &model().atlas.as_array().unwrap()[orbit];
+    let to = numbers(row, "relocation");
+    [inverse(&to), numbers(row, "word"), to].concat()
+}
+
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, Error> {
+        Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into())
+    }
+}
+
+struct Solve {
+    layer: CommandLayer,
+    shell: Shell,
+}
+
+fn solve() -> Solve {
+    let Model { kernel, context, menu, .. } = model();
+    let (table, free) = (Table::h08().with_drafts(), kernel.protected_set(&[]).unwrap());
+    let store = MemoryStore::default();
+    let mut layer =
+        CommandLayer::new(kernel.clone(), table, Secret::fixed(SECRET), store, "solve", kernel.solved(), free);
+    layer.pin_menu(context.clone(), Menu::from_record(context, menu).unwrap()).unwrap();
+    layer.set_provenance(Box::new(Reader));
+    layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
+    Solve { layer, shell: Shell::new(Secret::fixed(SECRET), "shell") }
+}
+
+fn reopen(store: MemoryStore) -> CommandLayer {
+    CommandLayer::open(model().kernel.clone(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap()
+}
+
+fn edit(phase: &str, letters: &[i64]) -> Value {
+    let word: Vec<String> = letters.iter().map(i64::to_string).collect();
+    json::object([
+        ("phase", text(phase)),
+        ("word", json::object([("text", text(&format!("word[{}]", word.join(","))))])),
+    ])
+}
+
+fn way_row(named: &str, orbit: usize, position: i64, node: i64) -> Value {
+    let row = [
+        ("for", text(named)),
+        ("orbit", Value::Int(orbit as i64)),
+        ("position", Value::Int(position)),
+        ("node", Value::Int(node)),
+    ];
+    json::object([("row", json::object(row))])
+}
+
+/// The search as the host sends it.
+fn search(named: &str, position: i64) -> Value {
+    json::object([("for", json::object([("named", text(named)), ("position", Value::Int(position))]))])
+}
+
+fn from_prepare() -> Value {
+    json::object([("draft", c600_command::solving::draft_ref())])
+}
+
+impl Solve {
+    fn call(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    fn done(&mut self, row: &str, args: Value) {
+        let answer = self.call(row, args);
+        assert!(matches!(answer.status, Status::Completed(_) | Status::Committed(_)), "{row}: {:?}", answer.status);
+    }
+
+    /// The code and the words of a refusal, which leaves nothing behind.
+    fn refused(&mut self, row: &str, args: Value) -> (&'static str, String) {
+        let before = (self.layer.revision().clone(), self.layer.records().clone(), self.layer.store().log.len());
+        let Status::Refused(error) = self.call(row, args).status else { panic!("{row} was not refused") };
+        let now = (self.layer.revision().clone(), self.layer.records().clone(), self.layer.store().log.len());
+        assert_eq!(now, before, "{row} left something");
+        (error.code, error.detail)
+    }
+
+    fn name(&mut self, piece: i64, destination: i64) {
+        self.done(TARGET, json::object([("piece", Value::Int(piece)), ("destination", Value::Int(destination))]));
+    }
+
+    /// Works on `orbit` with these buffers, by the solver's rows. Where `layer/roles.rs` has not built them, the records
+    /// that they write stand in.
+    fn hold(&mut self, orbit: usize, held: [Option<i64>; 2]) {
+        self.call("orbit.switch", json::object([("orbit", Value::Int(orbit as i64))]));
+        for (at, (role, name)) in [("A", "solving/buffer/a"), ("B", "solving/buffer/b")].into_iter().enumerate() {
+            let Some(position) = held[at].filter(|_| roles::buffers(&self.layer)[at] != held[at]) else { continue };
+            let args = json::object([("role", text(role)), ("position", Value::Int(position))]);
+            let answer = self.call("buffer.assign", args).status;
+            if answer.code() == Some(code::ROW_NOT_BUILT) {
+                let payload = json::object([("position", Value::Int(position))]);
+                self.layer.fault_replace_record(name, RecordValue { payload, provenance: "buffer.assign".into() });
+            }
+        }
+        assert_eq!(roles::buffers(&self.layer), held);
+    }
+
+    /// Names both buffers of `orbit` and the position of `node`, whose own piece is the wanted one.
+    fn stand(&mut self, orbit: usize, node: usize) -> i64 {
+        let place = position(orbit, node);
+        self.hold(orbit, buffers(orbit).map(Some));
+        self.name(place, place);
+        place
+    }
+
+    fn step(&mut self, direction: Direction) {
+        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.undo_hint(direction).unwrap();
+        self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    fn turn(&mut self, letters: &[i64]) {
+        let word = json::object([("kind", text("word")), ("moves", list(letters))]);
+        let draft = c600_command::draft_args(&Value::Array(vec![word]));
+        let Status::Running(id) = self.call("operation.preview", draft).status else { panic!("no preview") };
+        assert_eq!(self.layer.run_jobs(), 1);
+        HeadlessFrames::after(&self.layer).present(&mut self.shell, &mut self.layer, id).unwrap();
+        self.done("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+    }
+
+    fn phases(&self) -> [Option<RecordValue>; 3] {
+        [PREPARE, CORE, CLEANUP].map(|name| self.layer.record(name).cloned())
+    }
+
+    fn place(&self, named: &str) -> Result<i64, (&'static str, String)> {
+        self.layer.setup_place(named).map(|place| place.position).map_err(|error| (error.code, error.detail))
+    }
+}
+
+/// Never 1 and 2: a way is given before the solver named a place and both buffers, for buffers that the table does not
+/// keep, or to a buffer. Each case has its own sentence, before the press and at it.
+#[test]
+fn no_way_without_a_named_place_and_the_two_buffers_that_the_table_keeps() {
+    let [a, b] = buffers(33);
+    let (target, other) = (position(33, 100), position(33, 7));
+    let say = |s: &mut Solve, words: &str| {
+        let expected = (code::NAMED_OBJECT_INVALID, words.to_owned());
+        for named in ["target", "wanted"] {
+            assert_eq!(s.place(named).unwrap_err(), expected);
+            assert_eq!(s.refused(SEARCH, search(named, target)), expected);
+            let error = s.layer.availability_for(SEARCH, &json::object([("for", text(named))])).unwrap_err();
+            assert_eq!((error.code, error.detail), expected);
+        }
+        println!("{words}");
+    };
+    say(&mut solve(), "name a wanted piece and its Target first");
+    let named = |held: [Option<i64>; 2]| {
+        let mut s = solve();
+        if held != [None, None] {
+            s.hold(33, held);
+        }
+        s.name(target, target);
+        s
+    };
+    say(&mut named([None, None]), "name the buffers A and B first");
+    say(&mut named([Some(a), None]), "name buffer B first");
+    say(&mut named([None, Some(b)]), "name buffer A first");
+    let words = format!(
+        "for orbit 33 the table knows only ways that keep the buffers {a} and {b}, and yours are {a} and {other}"
+    );
+    say(&mut named([Some(a), Some(other)]), &words);
+    let mut s = solve();
+    s.hold(34, buffers(34).map(Some));
+    s.name(target, target);
+    assert!(s.place("target").unwrap_err().1.starts_with("for orbit 33 the table knows only ways"));
+    // Which of the two is A changes no way: both stay where they are.
+    for held in [[a, b], [b, a]] {
+        let mut s = named(held.map(Some));
+        assert_eq!(s.place("target"), Ok(target));
+        assert_eq!(s.layer.setup_place("target").unwrap().buffers, held);
+        for buffer in [a, b] {
+            s.name(target, buffer);
+            let words = format!("position {buffer} is one of your buffers, and no way leads to a buffer");
+            assert_eq!(s.place("target").unwrap_err(), (code::NAMED_OBJECT_INVALID, words));
+            assert_eq!(s.place("wanted"), Ok(target), "the wanted piece is not there");
+        }
+        let centre = model().kernel.positions(&model().kernel.solved(), &(0..433).collect::<Vec<_>>()).unwrap();
+        let centre = centre.iter().find(|row| row.orbit < 0).unwrap().piece as i64;
+        s.name(centre, centre);
+        let words = "the centre of a cell never moves, so no way leads to it";
+        assert_eq!(s.place("target").unwrap_err(), (code::NAMED_OBJECT_INVALID, words.into()));
+        assert_eq!(s.place("best").unwrap_err().0, code::ARGUMENT_FORM);
+    }
+}
+
+/// Never 1: the ways are for an old Target after a commit, or for the place where the wanted piece stood. After the undo
+/// the Target is the one that was named, and it counts again.
+#[test]
+fn no_way_for_a_target_that_was_named_before_the_last_turn() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    // A turn that moves the wanted piece.
+    let way = filed(33, target)[0].1.clone();
+    s.turn(&inverse(&way));
+    for named in ["target", "wanted"] {
+        let words = "the puzzle has turned since you named the Target, so name it again";
+        assert_eq!(s.place(named).unwrap_err(), (code::REVISION_CHANGED, words.into()));
+    }
+    s.name(target, target);
+    let base = position(33, 0);
+    assert_eq!((s.place("target"), s.place("wanted")), (Ok(target), Ok(base)), "where the wanted piece is now");
+    s.step(Direction::Undo);
+    s.step(Direction::Undo);
+    assert_eq!((s.place("target"), s.place("wanted")), (Ok(target), Ok(target)));
+}
+
+/// Never 3: the list leaves out, sorts or marks a way. It is the file's, in the file's order, in every kind of orbit.
+#[test]
+fn the_list_is_the_whole_table_in_its_own_order() {
+    let mut s = solve();
+    let mut most = 0;
+    for orbit in 0..35 {
+        for node in [0, 1, 1000] {
+            let target = s.stand(orbit, node);
+            let place = s.layer.setup_place("target").unwrap();
+            let ways = s.layer.setup_ways(&place).unwrap();
+            let expected = filed(orbit, target);
+            assert!(!expected.is_empty());
+            assert_eq!(ways.iter().map(|way| (way.node, way.word.clone())).collect::<Vec<_>>(), expected);
+            assert_eq!(s.layer.setup_base(&place).unwrap(), position(orbit, 0));
+            most = most.max(ways.len());
+        }
+    }
+    assert_eq!(most, 60);
+    let place = |s: &mut Solve| {
+        let at = s.stand(34, 1000);
+        let ways = s.layer.setup_ways(&s.layer.setup_place("target").unwrap()).unwrap();
+        (at, ways.iter().map(|way| way.word.len()).collect::<Vec<_>>())
+    };
+    let (_, lengths) = place(&mut s);
+    assert!(lengths.windows(2).all(|pair| pair[0] <= pair[1]), "the tree's order is by depth: {lengths:?}");
+}
+
+/// What the list says of its letters: no turn of any way moves a buffer.
+#[test]
+fn no_turn_of_the_table_moves_a_buffer() {
+    let kernel = &model().kernel;
+    let turns: Vec<_> =
+        (1..=1200).map(|letter| kernel.effect(&kernel.word(&[letter]).unwrap()).unwrap().source().to_vec()).collect();
+    for (orbit, tree) in model().trees.as_array().unwrap().iter().enumerate() {
+        let held = kernel.positions(&kernel.solved(), &buffers(orbit)).unwrap();
+        for letter in numbers(tree, "move").into_iter().filter(|letter| *letter != 0) {
+            let still = |slot: &i32| turns[letter.unsigned_abs() as usize - 1].binary_search(slot).is_err();
+            assert!(held.iter().flat_map(|row| &row.home).all(still), "turn {letter} of orbit {orbit}");
+        }
+    }
+}
+
+/// Never 1: a search that the solver did not press for, or that no list can show. The host sends the place with the row;
+/// a press that did not pass the host says so. No run may ask, and no recording becomes a program that asks.
+#[test]
+fn only_the_solver_s_press_through_the_host_is_a_search() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    let plain = json::object([("for", text("target"))]);
+    assert_eq!(s.layer.availability(SEARCH), Ok(()));
+    assert_eq!(s.layer.availability_for(SEARCH, &plain), Ok(()));
+    let words = "press the search in the window: only it can show the list";
+    assert_eq!(s.refused(SEARCH, plain.clone()), (code::ROW_NOT_BUILT, words.into()));
+    let words = "you name another place now, so press the search again";
+    assert_eq!(s.refused(SEARCH, search("target", target + 1)), (code::REVISION_CHANGED, words.into()));
+    for run in [plain, search("target", target), way_row("target", 33, target, 100)] {
+        let row = if run.get("row").is_some() { USE } else { SEARCH };
+        let call = s.shell.prepare(&s.layer, row, run).unwrap();
+        let answer = s.layer.invoke(&Caller::Runtime { run: "run".into() }, call);
+        assert_eq!(answer.status.code(), Some(code::NOT_GRANTED), "{row}");
+    }
+    let before = (s.layer.revision().clone(), s.layer.records().clone(), s.layer.store().log.len());
+    s.done("recording.start", json::object([("name", text("list"))]));
+    s.done(SEARCH, search("target", target));
+    s.done("recording.stop", json::object([("recording", text("list"))]));
+    assert_eq!((s.layer.revision().clone(), s.layer.records().clone(), s.layer.store().log.len()), before);
+    let convert = json::object([("recording", text("list")), ("target", text("source"))]);
+    let (code, words) = s.refused("recording.convert", convert);
+    assert_eq!(code, code::RECORDING_NOT_CONVERTIBLE, "{words}");
+    assert!(words.contains(SEARCH), "{words}");
+}
+
+/// Never 5: Prepare is written and Cleanup is not, an undo brings back only one of them, or Core changes. What stood in
+/// the two phases comes back.
+#[test]
+fn a_way_is_one_step_around_the_solver_s_core() {
+    for earlier in [false, true] {
+        let mut s = solve();
+        let target = s.stand(33, 100);
+        if earlier {
+            s.done(EDIT, edit("Prepare", &[5, -8]));
+            s.done(EDIT, edit("Cleanup", &[7]));
+        }
+        s.done(EDIT, edit("Core", &[3, -4]));
+        let (before, count, revision) = (s.phases(), s.layer.store().log.len(), s.layer.revision().clone());
+        let (node, way) = filed(33, target)[0].clone();
+        let args = way_row("target", 33, target, node);
+        assert_eq!(s.layer.availability_for(USE, &args), Ok(()));
+        s.done(USE, args);
+        assert_eq!(s.layer.current_draft().unwrap(), [inverse(&way), vec![3, -4], way.clone()]);
+        let after = s.phases();
+        assert_eq!(after[1], before[1], "Core is the solver's");
+        assert_eq!(s.layer.store().log.len(), count + 1, "one action");
+        assert_eq!(s.layer.revision().digest, revision.digest, "no piece moved");
+        assert_eq!(s.layer.revision().workspace, revision.workspace + 1);
+        let tx = s.layer.store().log.last().unwrap();
+        assert_eq!((tx.kind, tx.records.len()), (TransactionKind::Workspace, 2));
+        s.step(Direction::Undo);
+        assert_eq!(s.phases(), before, "both phases come back");
+        s.step(Direction::Redo);
+        assert_eq!(s.phases(), after);
+        let open = reopen(s.layer.store().clone());
+        assert!(open.recovery().is_none(), "{:?}", open.recovery());
+        assert_eq!([PREPARE, CORE, CLEANUP].map(|name| open.record(name).cloned()), after);
+    }
+}
+
+/// The base itself has a way of no letters: the two phases are then empty, and one undo brings back what stood there.
+#[test]
+fn the_way_to_the_base_has_no_letters() {
+    let mut s = solve();
+    let base = s.stand(33, 0);
+    s.done(EDIT, edit("Prepare", &[5]));
+    s.done(EDIT, edit("Core", &[3]));
+    let before = s.phases();
+    s.done(USE, way_row("target", 33, base, 0));
+    assert_eq!(s.layer.current_draft().unwrap(), [vec![], vec![3], vec![]]);
+    assert!(reopen(s.layer.store().clone()).recovery().is_none());
+    s.step(Direction::Undo);
+    assert_eq!(s.phases(), before);
+}
+
+/// Never 4: a way is used that a turn, an undo or a change of the names made wrong, or that the window made up. What
+/// changes no way, such as an orbit that is locked or unlocked, stops none.
+#[test]
+fn a_way_that_no_longer_fits_is_refused_with_its_reason() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    let node = filed(33, target)[0].0;
+    let args = way_row("target", 33, target, node);
+    assert_eq!(s.refused(USE, args.clone()), (code::NAMED_OBJECT_INVALID, "put your macro into Core first".into()));
+    assert_eq!(s.layer.availability(USE).unwrap_err().detail, "put your macro into Core first");
+    s.done(EDIT, edit("Core", &[3, -4]));
+    for bad in [
+        json::object([("row", text("{\"node\":1}"))]),
+        json::object([("row", Value::Null)]),
+        json::object([("row", json::object([("word", list(&[1, 2]))]))]),
+        {
+            let Value::Object(mut row) = args.get("row").unwrap().clone() else { unreachable!() };
+            row.insert("word".into(), list(&[1, 2]));
+            json::object([("row", Value::Object(row))])
+        },
+    ] {
+        assert_eq!(s.refused(USE, bad), (code::ARGUMENT_FORM, "pick a way from the list".into()));
+    }
+    for wrong in [node + 1, -1, 7_000_000] {
+        let words = format!("the table has no way {wrong} to position {target}");
+        assert_eq!(s.refused(USE, way_row("target", 33, target, wrong)), (code::NAMED_OBJECT_INVALID, words));
+    }
+    let stale = |s: &mut Solve, code: &str, words: &str| {
+        assert_eq!(s.refused(USE, args.clone()), (code, words.to_owned()));
+        assert_eq!(s.layer.availability_for(USE, &args).unwrap_err().detail, words);
+        println!("{words}");
+    };
+    let other = position(33, 7);
+    s.name(target, other);
+    let words = format!("this way leads to position {target}, and you name position {other} now");
+    stale(&mut s, code::REVISION_CHANGED, &words);
+    s.name(target, target);
+    let [a, b] = buffers(33);
+    s.hold(33, [Some(a), Some(other)]);
+    let words = format!(
+        "for orbit 33 the table knows only ways that keep the buffers {a} and {b}, and yours are {a} and {other}"
+    );
+    stale(&mut s, code::NAMED_OBJECT_INVALID, &words);
+    s.hold(33, [Some(a), Some(b)]);
+    s.turn(&[619]);
+    let turned = "the puzzle has turned since you named the Target, so name it again";
+    stale(&mut s, code::REVISION_CHANGED, turned);
+    s.name(target, target);
+    s.step(Direction::Undo);
+    stale(&mut s, code::REVISION_CHANGED, turned);
+    s.step(Direction::Undo);
+    for orbits in [vec![Value::Int(33)], vec![]] {
+        let args = [("orbits", Value::Array(orbits)), ("confirm", Value::Bool(true))];
+        s.done("protection.orbit.set", json::object(args));
+        assert_eq!(s.layer.availability_for(USE, &args_of(target, node)), Ok(()));
+    }
+    s.done(USE, args_of(target, node));
+}
+
+fn args_of(target: i64, node: i64) -> Value {
+    way_row("target", 33, target, node)
+}
+
+/// Never 4: a way for the wanted piece leads to where it was.
+#[test]
+fn a_way_for_the_wanted_piece_follows_it() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3]));
+    let old = way_row("wanted", 33, target, filed(33, target)[0].0);
+    s.turn(&inverse(&filed(33, target)[0].1));
+    s.name(target, target);
+    let base = position(33, 0);
+    let words = format!("this way leads to position {target}, and you name position {base} now");
+    assert_eq!(s.refused(USE, old), (code::REVISION_CHANGED, words));
+    s.done(USE, way_row("wanted", 33, base, 0));
+}
+
+/// Never 6: Prepare, Core and Cleanup with a right macro move anything beyond the macro's own effect. The macro is a
+/// cycle of the two buffers and the base; the whole word is the same cycle with the Target in the place of the base, with
+/// as many stickers of each orbit, and it is the kernel's own certified star, letter for letter. The two phases the other
+/// way round are not.
+#[test]
+fn the_whole_word_moves_what_the_macro_moves_and_nothing_else() {
+    let kernel = &model().kernel;
+    for (orbit, node) in [(33, 0), (33, 1), (33, 2397), (0, 1), (0, 2395), (34, 1), (34, 7079)] {
+        let mut s = solve();
+        let target = s.stand(orbit, node);
+        let core = cycle(orbit);
+        s.done(EDIT, edit("Core", &core));
+        s.done(USE, way_row("target", orbit, target, node as i64));
+        let [prepare, held, cleanup] = s.layer.current_draft().unwrap();
+        assert_eq!(held, core);
+        let whole = kernel.effect(&kernel.word(&[&*prepare, &*core, &*cleanup].concat()).unwrap()).unwrap();
+        let alone = kernel.effect(&kernel.word(&core).unwrap()).unwrap();
+        assert_eq!(whole.support, alone.support, "as many stickers and pieces of each orbit");
+        let star = [("kind", text("star")), ("node", Value::Int(node as i64)), ("orbit", Value::Int(orbit as i64))];
+        let star = kernel.effect(&kernel.recipe(&Value::Array(vec![json::object(star)])).unwrap()).unwrap();
+        assert_eq!((&whole.net_sha256, whole.source()), (&star.net_sha256, star.source()));
+        let [a, b] = buffers(orbit);
+        let homes = |position: i64| kernel.positions(&kernel.solved(), &[position]).unwrap()[0].home.clone();
+        let carried = |from: i64| -> Vec<i32> {
+            let to = |slot: &i32| whole.destination()[whole.source().binary_search(slot).unwrap()];
+            let mut slots: Vec<i32> = homes(from).iter().map(to).collect();
+            slots.sort_unstable();
+            slots
+        };
+        assert_eq!([carried(a), carried(b), carried(target)], [homes(b), homes(target), homes(a)], "a, b, Target, a");
+        let own = whole.support.iter().find(|row| row.orbit == orbit as i32).unwrap();
+        assert_eq!(own.pieces, 3, "three pieces of the orbit");
+        // A way of one half turn is its own inverse; the long ones are not.
+        if node > 1 {
+            let turned = kernel.effect(&kernel.word(&[&*cleanup, &*core, &*prepare].concat()).unwrap()).unwrap();
+            assert_ne!(turned.net_sha256, star.net_sha256, "the direction matters");
+        }
+    }
+}
+
+/// `docs/language/setup-search.md`: its givens and what it expects, in O33 from the base 35778 to 7914.
+#[test]
+fn the_worked_instance_of_the_principle_record() {
+    let kernel = &model().kernel;
+    let homes = |position: i64| kernel.positions(&kernel.solved(), &[position]).unwrap()[0].home.clone();
+    let carried = |word: &[i64], from: i64| {
+        let net = kernel.effect(&kernel.word(word).unwrap()).unwrap();
+        let to = |slot: &i32| net.source().binary_search(slot).map_or(*slot, |at| net.destination()[at]);
+        let mut slots: Vec<i32> = homes(from).iter().map(to).collect();
+        slots.sort_unstable();
+        slots
+    };
+    assert_eq!((carried(&[37], 35778), carried(&[256], 54270)), (homes(54270), homes(7914)));
+    for (turn, buffer) in [(37, 2712), (37, 175618), (256, 2712), (256, 175618)] {
+        assert_eq!(carried(&[turn], buffer), homes(buffer));
+    }
+    let mut s = solve();
+    assert_eq!((s.stand(33, 100), buffers(33), position(33, 0)), (7914, [2712, 175618], 35778));
+    let core = cycle(33);
+    s.done(EDIT, edit("Core", &core));
+    s.done(USE, way_row("target", 33, 7914, 100));
+    let draft = s.layer.current_draft().unwrap();
+    assert_eq!((&draft[0], &draft[2]), (&vec![-256, -37], &vec![37, 256]));
+    let (macro_, whole) = ([2712, 175618, 35778], [2712, 175618, 7914]);
+    for (word, cycled) in [(core, macro_), (draft.concat(), whole)] {
+        for at in 0..3 {
+            assert_eq!(carried(&word, cycled[at]), homes(cycled[(at + 1) % 3]));
+        }
+    }
+}
+
+/// Never 7: with Jumble on a way is listed or used.
+#[test]
+fn with_jumble_on_there_is_no_way() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3]));
+    s.done(EDIT, edit("Prepare", &[4]));
+    let revision = s.layer.revision().to_json();
+    s.done(JUMBLE_ON_ROW, json::object([("revision", revision)]));
+    let words = (code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, "the ways to a place need Jumble off".to_owned());
+    assert_eq!(s.place("target").unwrap_err(), words);
+    assert_eq!(s.refused(SEARCH, search("target", target)), words);
+    assert_eq!(s.refused(USE, way_row("target", 33, target, 100)), words);
+    assert_eq!(s.refused(FROM_PREPARE, from_prepare()).0, words.0);
+    for row in [SEARCH, USE, FROM_PREPARE] {
+        assert_eq!(s.layer.availability(row).unwrap_err().code, words.0, "{row}");
+    }
+}
+
+/// A scramble stays apart: no way goes around one, and none undoes it.
+#[test]
+fn a_scramble_in_the_draft_takes_no_way_and_no_cleanup() {
+    for phase in ["Core", "Prepare"] {
+        let mut s = solve();
+        let target = s.stand(33, 100);
+        let args = [("seed", Value::Int(7)), ("length", Value::Int(3)), ("phase", text(phase))];
+        s.done("session.scramble", json::object(args));
+        let (row, args) = match phase {
+            "Core" => (USE, way_row("target", 33, target, 100)),
+            _ => (FROM_PREPARE, from_prepare()),
+        };
+        println!("{:?}", s.refused(row, args));
+    }
+}
+
+fn version(name: &str) -> Value {
+    json::object([("record", text(name)), ("version", Value::Int(1))])
+}
+
+/// Never 5, for the other row: Cleanup is anything but the exact inverse of Prepare, or it is more than one step. A
+/// macro keeps its name, also in what undoes it, and its letters are written nowhere.
+#[test]
+fn cleanup_is_the_exact_inverse_of_prepare() {
+    let mut s = solve();
+    let words = "Prepare is empty, so there is nothing that Cleanup could undo";
+    s.done(EDIT, edit("Cleanup", &[9]));
+    assert_eq!(s.refused(FROM_PREPARE, from_prepare()), (code::NAMED_OBJECT_INVALID, words.into()));
+    let word = json::object([("kind", text("word")), ("moves", list(&[12, -67, 3]))]);
+    let recipe = json::object([("recipe", Value::Array(vec![word]))]);
+    let save = [("confirm", Value::Bool(true)), ("name", text("m")), ("word", recipe)];
+    s.done("macro.save", json::object(save));
+    s.done(EDIT, edit("Prepare", &[2, -5]));
+    s.done("macro.add", json::object([("macro", version("macro/m")), ("phase", text("Prepare"))]));
+    let before = s.phases();
+    s.done(FROM_PREPARE, from_prepare());
+    assert_eq!(s.layer.current_draft().unwrap(), [vec![2, -5, 12, -67, 3], vec![], vec![-3, 67, -12, 5, -2]]);
+    let parts = s.layer.record(CLEANUP).unwrap().payload.get("parts").unwrap().as_array().unwrap().to_vec();
+    assert_eq!((parts[0].get("record"), parts[0].get("inverse")), (Some(&text("macro/m")), Some(&Value::Bool(true))));
+    assert!(parts[0].get("letters").is_none());
+    assert_eq!(parts[1], json::object([("letters", list(&[5, -2]))]));
+    let made = s.phases();
+    assert_eq!((&made[0], &made[1]), (&before[0], &before[1]));
+    s.step(Direction::Undo);
+    assert_eq!(s.phases(), before);
+    s.step(Direction::Redo);
+    assert_eq!(s.phases(), made);
+    // What undoes the inverse is the macro again; a turn may follow, and the whole reads the same after a reopen.
+    s.done(EDIT, edit("Prepare", &[]));
+    let mut swapped = solve();
+    swapped.layer = reopen(s.layer.store().clone());
+    assert!(swapped.layer.recovery().is_none(), "{:?}", swapped.layer.recovery());
+    swapped.layer.set_provenance(Box::new(Reader));
+    assert_eq!(swapped.layer.current_draft().unwrap(), [vec![], vec![], vec![-3, 67, -12, 5, -2]]);
+    swapped.done("macro.add", json::object([("macro", version("macro/m")), ("phase", text("Cleanup"))]));
+    assert_eq!(swapped.layer.current_draft().unwrap()[2], [-3, 67, -12, 5, -2, 12, -67, 3]);
+    assert!(reopen(swapped.layer.store().clone()).recovery().is_none());
+    // Another draft than the one in the window is none.
+    let other = json::object([("draft", json::object([("record", text("own"))]))]);
+    s.done(EDIT, edit("Prepare", &[1]));
+    let words = "Cleanup is made from the Prepare of the draft in the window";
+    assert_eq!(s.refused(FROM_PREPARE, other), (code::ARGUMENT_FORM, words.into()));
+}
+
+/// Never: a journal that holds what neither row writes is taken for the solver's own. A journal without these rows is
+/// read as before.
+#[test]
+fn a_damaged_journal_of_the_two_rows_is_not_admitted() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.done(USE, way_row("target", 33, target, 100));
+    s.done(FROM_PREPARE, from_prepare());
+    let good = s.layer.store().clone();
+    assert!(reopen(good.clone()).recovery().is_none());
+    let at = |row: &str| good.log.iter().position(|tx| tx.row == row).unwrap();
+    type Damage = fn(&mut c600_command::Transaction);
+    let changes: [(&str, &str, Damage); 15] = [
+        ("another caller", USE, |tx| tx.caller = Caller::Runtime { run: "run".into() }),
+        ("only one phase", USE, |tx| drop(tx.records.pop())),
+        ("a third record", USE, |tx| {
+            let mut more = tx.records[0].clone();
+            more.name = "solving/draft/zzz".into();
+            tx.records.push(more);
+        }),
+        ("a record of the solver's", USE, |tx| tx.records[1].name = "zzz".into()),
+        ("Core in the place of Prepare", USE, |tx| tx.records[1].name = CORE.into()),
+        ("the same word twice", USE, |tx| {
+            let value = tx.records[0].value.clone().unwrap();
+            let provenance = value.provenance.replace("cleanup", "prepare");
+            tx.records[1].value = Some(RecordValue { provenance, ..value });
+        }),
+        ("the same word twice, with the digests that fit", USE, |tx| {
+            let payload = tx.records[0].value.as_ref().unwrap().payload.clone();
+            let provenance = format!("{USE}/{PREPARE}/{}", c600_command::digest(&payload));
+            tx.result = Some(c600_command::digest(&Value::Array(vec![payload.clone(), payload.clone()])));
+            tx.records[1].value = Some(RecordValue { payload, provenance });
+        }),
+        ("a number that is no letter", USE, |tx| {
+            let value = tx.records[0].value.as_mut().unwrap();
+            value.payload =
+                json::object([("parts", Value::Array(vec![json::object([("letters", list(&[i64::MIN]))])]))]);
+        }),
+        ("a phase without a value", USE, |tx| tx.records[1].value = None),
+        ("another result", USE, |tx| tx.result = Some("0".repeat(64))),
+        ("the search's row", USE, |tx| tx.row = SEARCH.into()),
+        ("another workspace row", USE, |tx| tx.row = "layout.preset".into()),
+        ("confirmed", USE, |tx| tx.confirm = true),
+        ("Prepare in the place of Cleanup", FROM_PREPARE, |tx| tx.record.as_mut().unwrap().name = PREPARE.into()),
+        ("letters that undo nothing", FROM_PREPARE, |tx| {
+            let value = tx.record.as_mut().unwrap().value.as_mut().unwrap();
+            value.payload = json::object([("parts", Value::Array(vec![json::object([("letters", list(&[7]))])]))]);
+            let digest = c600_command::digest(&value.payload);
+            value.provenance = format!("{FROM_PREPARE}/{CLEANUP}/{digest}");
+        }),
+    ];
+    for (what, row, change) in changes {
+        // The journal ends at the damaged action, so that no later one is what does not fit.
+        let mut bad = good.clone();
+        bad.log.truncate(at(row) + 1);
+        assert!(reopen(bad.clone()).recovery().is_none());
+        change(&mut bad.log[at(row)]);
+        let open = CommandLayer::open(model().kernel.clone(), Table::h08().with_drafts(), Secret::fixed(SECRET), bad);
+        let code = open.map_or_else(|error| Some(error.code), |open| open.recovery().map(|error| error.code));
+        println!("{what}: {code:?}");
+        assert!(code.is_some(), "{what} was taken");
+    }
+    // Without its Core the way was refused at the press, so no journal has it.
+    let mut bad = good.clone();
+    let core = bad.log.iter().position(|tx| tx.row == EDIT).unwrap();
+    let empty = json::object([("parts", Value::Array(vec![]))]);
+    let digest = c600_command::digest(&empty);
+    let provenance = format!("{EDIT}/{CORE}/{digest}");
+    bad.log[core].record.as_mut().unwrap().value = Some(RecordValue { payload: empty, provenance });
+    assert_eq!(reopen(bad).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
+}
+
+/// The kept word of another maker stays named in what undoes it, so its label does not get lost, and a changed one is not
+/// played.
+#[test]
+fn a_kept_word_stays_named_in_cleanup() {
+    let mut s = solve();
+    let kept = |letters: &[i64]| {
+        json::object([("record", text("word")), ("provenance", text("kept")), ("payload", list(letters))])
+    };
+    s.done(RECORD_ROW, kept(&[619, 2]));
+    let word = json::object([("record", text("word"))]);
+    s.done(EDIT, json::object([("phase", text("Prepare")), ("word", word)]));
+    s.done(FROM_PREPARE, from_prepare());
+    assert_eq!(s.layer.current_draft().unwrap(), [vec![619, 2], vec![], vec![-2, -619]]);
+    let phase = s.layer.draft_phases()[2].clone();
+    assert_eq!(phase.parts[0].get("record"), Some(&text("word")));
+    s.done(RECORD_ROW, kept(&[1]));
+    assert_eq!(s.layer.current_draft().unwrap_err().code, code::REVISION_CHANGED);
+}

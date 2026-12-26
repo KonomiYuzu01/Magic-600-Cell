@@ -9,6 +9,10 @@
 //! the ordinary record reader at preview. Even absent phases enter the read set. A saved macro is a part of
 //! the same kind (P4-04, [`super::library`]): its pin, and its letters read again at each preview. A scramble is the
 //! only part of the whole draft ([`super::scramble`]): its letters, and what it says of itself.
+//!
+//! `operation.cleanup.from_prepare` writes Cleanup as what undoes Prepare: Prepare's parts from the last to the first,
+//! each undone. Letters are written out. A kept word or a macro stays named by the same pin with `"inverse": true`, so
+//! the draft still says whose word it is ([`undoing`]); such a part is read as its record's letters, undone.
 
 use super::library::MACRO_ADD_ROW;
 use super::scramble::{Scramble, SCRAMBLE_ROW};
@@ -20,17 +24,22 @@ use crate::Shell;
 pub const TARGET_ROW: &str = "target.current.set";
 pub const APPEND_ROW: &str = "operation.phase.append_twist";
 pub const EDIT_ROW: &str = "operation.phase.edit";
+pub const FROM_PREPARE_ROW: &str = "operation.cleanup.from_prepare";
 
 const TARGET: &str = "solving/target";
 pub const DRAFT: &str = "solving/draft";
-const PHASES: [(&str, &str); 3] =
-    [("Prepare", "solving/draft/prepare"), ("Core", "solving/draft/core"), ("Cleanup", "solving/draft/cleanup")];
+pub(super) const PREPARE: &str = "solving/draft/prepare";
+pub(super) const CORE: &str = "solving/draft/core";
+pub(super) const CLEANUP: &str = "solving/draft/cleanup";
+const PHASES: [(&str, &str); 3] = [("Prepare", PREPARE), ("Core", CORE), ("Cleanup", CLEANUP)];
 
 /// The member of a phase's part that says that its letters are a scramble.
 pub(super) const SCRAMBLED: &str = "scramble";
+/// The member of a phase's part that says that its named word is played backwards.
+const INVERSE: &str = "inverse";
 
 pub(super) fn row(id: &str) -> bool {
-    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | MACRO_ADD_ROW | SCRAMBLE_ROW)
+    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | MACRO_ADD_ROW | SCRAMBLE_ROW | FROM_PREPARE_ROW)
 }
 
 pub(super) fn reserved(name: &str) -> bool {
@@ -118,12 +127,30 @@ pub fn typed_word(input: &str) -> Result<(Vec<i64>, String), Error> {
     Ok((letters.into_iter().map(i64::from).collect(), c600_names::word_text(&turns)))
 }
 
-fn literal(letters: Vec<i64>) -> Value {
+pub(super) fn literal(letters: Vec<i64>) -> Value {
     json::object([("letters", Value::Array(letters.into_iter().map(Value::Int).collect()))])
 }
 
-fn parts(record: &RecordValue) -> Option<&[Value]> {
+pub(super) fn parts(record: &RecordValue) -> Option<&[Value]> {
     record.payload.get("parts")?.as_array()
+}
+
+/// The word that undoes `letters`: from the last to the first, each turned back. A number that is no letter of the kernel
+/// gives one that is none either.
+pub(super) fn undone(letters: &[i64]) -> Vec<i64> {
+    letters.iter().rev().map(|letter| letter.wrapping_neg()).collect()
+}
+
+/// The part that undoes `item`, or none of a scramble, which is only undone as a whole.
+fn undoing(item: &Value) -> Option<Value> {
+    if let Some(letters) = entered(item) {
+        return Some(literal(undone(&letters)));
+    }
+    let mut pin = item.as_object().filter(|fields| fields.contains_key("record"))?.clone();
+    if pin.remove(INVERSE).is_none() {
+        pin.insert(INVERSE.to_owned(), Value::Bool(true));
+    }
+    Some(Value::Object(pin))
 }
 
 /// The parts of each phase of `layer`'s draft, with the phase's name.
@@ -144,7 +171,7 @@ pub(super) fn has_letters(value: &RecordValue) -> bool {
     parts(value).is_some_and(|items| items.iter().any(|item| entered(item).is_some()))
 }
 
-fn phase_value(row: &str, name: &str, parts: Vec<Value>) -> RecordValue {
+pub(super) fn phase_value(row: &str, name: &str, parts: Vec<Value>) -> RecordValue {
     let payload = json::object([("parts", Value::Array(parts))]);
     // Bind the reserved writer and phase to the literal content. A replay needs no menu or text parser.
     let provenance = format!("{row}/{name}/{}", digest(&payload));
@@ -252,6 +279,15 @@ impl<S: Store> CommandLayer<S> {
         if id == TARGET_ROW {
             return Ok((TARGET, self.target_value(args)?));
         }
+        if id == FROM_PREPARE_ROW {
+            if args.get("draft") != Some(&draft_ref()) {
+                return Err(form("Cleanup is made from the Prepare of the draft in the window"));
+            }
+            let items = self.cleanup_of_prepare()?;
+            self.keeps_apart(id, &items)?;
+            self.phases(Some(&mut Vec::new()), &[(CLEANUP, &items)])?;
+            return Ok((CLEANUP, phase_value(id, CLEANUP, items)));
+        }
         let phase = args.get("phase").and_then(Value::as_str);
         let &(_, name) = PHASES
             .iter()
@@ -279,8 +315,18 @@ impl<S: Store> CommandLayer<S> {
             self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?
         };
         self.keeps_apart(id, &items)?;
-        self.phases(Some(&mut Vec::new()), Some((name, &items)))?;
+        self.phases(Some(&mut Vec::new()), &[(name, &items)])?;
         Ok((name, phase_value(id, name, items)))
+    }
+
+    /// The parts that undo what stands in Prepare.
+    fn cleanup_of_prepare(&self) -> Result<Vec<Value>, Error> {
+        let items = self.record(PREPARE).and_then(parts).unwrap_or_default();
+        if items.is_empty() {
+            return Err(invalid("Prepare is empty, so there is nothing that Cleanup could undo"));
+        }
+        let undone = items.iter().rev().map(undoing).collect::<Option<_>>();
+        undone.ok_or_else(|| invalid("Prepare holds a scramble, which Cleanup does not undo"))
     }
 
     pub(super) fn write_solving(
@@ -299,6 +345,7 @@ impl<S: Store> CommandLayer<S> {
     fn read_phase(&self, items: &[Value], mut reads: Option<&mut Vec<RecordRead>>) -> Result<Vec<i64>, Error> {
         let mut letters = Vec::new();
         for item in items {
+            let (from, inverse) = (letters.len(), item.get(INVERSE) == Some(&Value::Bool(true)));
             if let Some(name) = item.get("record").and_then(Value::as_str) {
                 let held = self.records.get(name);
                 // Undo and redo advance versions. Pin content (including provenance)
@@ -306,7 +353,7 @@ impl<S: Store> CommandLayer<S> {
                 let current = RecordRead::of(name, held);
                 let version = item.get("version").and_then(Value::as_i64).unwrap_or(0);
                 if reserved(name)
-                    || item.as_object().is_none_or(|fields| fields.len() != 3)
+                    || item.as_object().is_none_or(|fields| fields.len() != 3 + usize::from(inverse))
                     || version <= 0
                     || version as u64 > current.version
                     || current.digest.is_empty()
@@ -342,6 +389,10 @@ impl<S: Store> CommandLayer<S> {
                     letters.push(m.as_i64().ok_or_else(|| invalid("invalid phase letter"))?);
                 }
             }
+            if inverse {
+                let word = undone(&letters.split_off(from));
+                letters.extend(word);
+            }
         }
         if letters.is_empty() && !items.is_empty() {
             return Err(invalid("a referenced word must contain turns"));
@@ -366,7 +417,8 @@ impl<S: Store> CommandLayer<S> {
             true => self.phase_blocks(items).0,
             false => self.kept_blocks(items.iter().filter_map(|item| item.get("record")?.as_str())),
         };
-        Ok((letters, blocks, items.len() == 1))
+        // What undoes a word is another word, so its block does not stand for it alone.
+        Ok((letters, blocks, items.len() == 1 && items[0].get(INVERSE).is_none()))
     }
 
     /// Who made the word that `items` spell together, when the solver entered all of them and the word was handed out
@@ -428,22 +480,22 @@ impl<S: Store> CommandLayer<S> {
         Some((self.maker_origin(&made), made.block))
     }
 
-    /// Validate one recipe for the whole draft. A replacement checks its own
-    /// admission, even when another phase has a stale source waiting for repair.
+    /// Validate one recipe for the whole draft, with `replacements` in the place of their phases. A replacement
+    /// checks its own admission, even when another phase has a stale source waiting for repair.
     /// Preview checks all sources and retains the boundaries between phases.
-    fn phases(
+    pub(super) fn phases(
         &self,
         mut reads: Option<&mut Vec<RecordRead>>,
-        replacement: Option<(&str, &[Value])>,
+        replacements: &[(&str, &[Value])],
     ) -> Result<([Vec<i64>; 3], Option<Recipe>), Error> {
         self.retained_mode()?;
         let mut words = [Vec::new(), Vec::new(), Vec::new()];
         for ((_, name), word) in PHASES.into_iter().zip(&mut words) {
-            if let Some((_, items)) = replacement.filter(|(phase, _)| *phase == name) {
+            if let Some((_, items)) = replacements.iter().find(|(phase, _)| *phase == name) {
                 *word = self.read_phase(items, reads.as_deref_mut())?;
             } else if let Some(record) = self.record(name) {
                 let items = parts(record).ok_or_else(|| invalid("invalid phase"))?;
-                let editing = replacement.is_some();
+                let editing = !replacements.is_empty();
                 let admission = if editing { None } else { reads.as_deref_mut() };
                 match self.read_phase(items, admission) {
                     Err(e) if editing && e.code == code::REVISION_CHANGED => continue,
@@ -468,7 +520,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The solver's literal Prepare, Core and Cleanup words, in execution order. Missing phases are empty.
     pub fn current_draft(&self) -> Result<[Vec<i64>; 3], Error> {
-        Ok(self.phases(Some(&mut Vec::new()), None)?.0)
+        Ok(self.phases(Some(&mut Vec::new()), &[])?.0)
     }
 
     /// The three phases, each with its parts and its turns or its own problem, so that the window can say which phase
@@ -487,7 +539,7 @@ impl<S: Store> CommandLayer<S> {
 
     pub(super) fn resolve_solving_draft(&self, draft: &Value) -> Result<(Recipe, ResolvedDraft), Error> {
         let mut reads = Vec::new();
-        let (words, recipe) = self.phases(Some(&mut reads), None)?;
+        let (words, recipe) = self.phases(Some(&mut reads), &[])?;
         let recipe = recipe.ok_or_else(|| invalid("the operation draft is empty"))?;
         reads.extend(PHASES.map(|(_, name)| RecordRead::of(name, self.records.get(name))));
         let resolved = ResolvedDraft { source: draft.clone(), letters: words.concat(), reads };
@@ -510,8 +562,13 @@ impl<S: Store> CommandLayer<S> {
         if items.iter().any(|item| item.get(SCRAMBLED).is_some()) != (tx.row == SCRAMBLE_ROW) {
             return Err(bad());
         }
+        // Only the row that undoes Prepare makes a part that is played backwards, and a later row keeps it.
+        if tx.row != FROM_PREPARE_ROW && items.last().is_some_and(|item| item.get(INVERSE).is_some()) {
+            return Err(bad());
+        }
         match tx.row.as_str() {
             SCRAMBLE_ROW if items.len() == 1 => {}
+            FROM_PREPARE_ROW if name == CLEANUP && self.cleanup_of_prepare().as_deref() == Ok(items) => {}
             EDIT_ROW if items.len() <= 1 => {
                 let source = items.first().and_then(|item| item.get("record")?.as_str());
                 if source.is_some_and(|name| name.starts_with(MACRO_PREFIX)) {
@@ -530,6 +587,6 @@ impl<S: Store> CommandLayer<S> {
         if phase_value(&tx.row, name, items.to_vec()) != *value {
             return Err(bad());
         }
-        self.phases(None, Some((name, items))).map(|_| ()).map_err(|_| bad())
+        self.phases(None, &[(name, items)]).map(|_| ()).map_err(|_| bad())
     }
 }

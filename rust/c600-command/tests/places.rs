@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use c600_command::keys::default_specs;
-use c600_command::layer::{roles, solving};
+use c600_command::layer::roles;
 use c600_command::{code, Caller, CommandLayer, Invocation, MemoryStore, Overlay, Secret, Shell, Status, Table};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -20,9 +20,6 @@ fn prepared() -> Vec<(&'static str, Value)> {
         ("orbit.switch", one("orbit", Value::Int(3))),
         ("buffer.assign", json::object([("role", role), ("position", Value::Int(7))])),
         ("protection.orbit.unlock", json::object([("orbit", Value::Int(3)), ("confirm", Value::Bool(true))])),
-        ("setup.search", one("for", Value::String("target".into()))),
-        ("setup.row.use", one("row", Value::String("{\"node\":1}".into()))),
-        ("operation.cleanup.from_prepare", one("draft", solving::draft_ref())),
         ("input.destination.set", one("destination", Value::String("draft".into()))),
         ("operation.phase.select", one("phase", Value::String("Core".into()))),
     ]
@@ -76,9 +73,11 @@ fn a_prepared_row_is_refused_as_before_and_leaves_nothing() {
 #[test]
 fn no_entry_serves_a_row_that_waits_for_the_layer() {
     let mut table = Table::h08().with_drafts();
-    for row in &prepared()[..6] {
+    let waiting = prepared();
+    let own = ["setup.search", "setup.row.use", "operation.cleanup.from_prepare"];
+    for row in waiting[..3].iter().map(|row| row.0).chain(own) {
         let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
-        assert_eq!(table.serve_row(row.0, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{}", row.0);
+        assert_eq!(table.serve_row(row, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{row}");
     }
 }
 

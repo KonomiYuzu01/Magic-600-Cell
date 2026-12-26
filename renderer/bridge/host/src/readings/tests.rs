@@ -551,7 +551,6 @@ fn a_reading_that_is_not_built_says_so_and_nothing_else() {
     for request in [
         r#"{"read":"solve.roles"}"#,
         r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
-        r#"{"read":"setup.rows","for":"target"}"#,
         r#"{"read":"input.route"}"#,
     ] {
         let answer = answer(&mut solve.layer, beside(), request).unwrap();

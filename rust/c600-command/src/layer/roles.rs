@@ -32,8 +32,9 @@ pub fn working_orbit<S: Store>(_layer: &CommandLayer<S>) -> Option<i64> {
 }
 
 /// The positions of the buffers A and B, each as far as the solver assigned it.
-pub fn buffers<S: Store>(_layer: &CommandLayer<S>) -> [Option<i64>; 2] {
-    [None, None]
+pub fn buffers<S: Store>(layer: &CommandLayer<S>) -> [Option<i64>; 2] {
+    // stand-in until package 2 is joined
+    ["solving/buffer/a", "solving/buffer/b"].map(|name| layer.record(name)?.payload.get("position")?.as_i64())
 }
 
 impl<S: Store> CommandLayer<S> {
