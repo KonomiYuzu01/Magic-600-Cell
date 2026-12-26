@@ -157,6 +157,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
         lifecycle.Changed = () => Switched(seat, lifecycle);
+        lifecycle.Listed = ShellAdapters.Solves.Folder;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
@@ -291,6 +292,9 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 break;
             case SolveEnd.Beside:
                 Ended(seat, call);
+                break;
+            case SolveEnd.Listed:
+                ShellAdapters.Solves.Show();
                 break;
         }
     }

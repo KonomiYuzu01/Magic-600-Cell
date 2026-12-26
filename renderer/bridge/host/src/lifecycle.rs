@@ -280,7 +280,7 @@ pub(crate) fn id() -> Result<String, Failure> {
 fn path_text(path: &Path) -> Result<&str, Failure> {
     path.to_str().ok_or_else(|| fail("the session path is not UTF-8"))
 }
-fn resolved(path: &Path) -> Result<PathBuf, Failure> {
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Failure> {
     if !path.is_absolute() {
         return Err(fail("use an absolute session folder"));
     }

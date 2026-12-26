@@ -144,6 +144,7 @@ mod roles;
 mod route;
 pub mod services;
 mod setups;
+pub mod solves;
 pub mod turns;
 pub mod view;
 use c600_run::meter::Amounts;
@@ -494,6 +495,8 @@ pub struct ShellHost {
     pub observation: observation::Observation,
     /// K2: what the read of a piece's place keeps ([`place`]).
     places: place::Places,
+    /// K2: the look at the user's solves ([`solves`]).
+    solves: solves::Solves,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -714,6 +717,7 @@ impl ShellHost {
             research: research::Research::default(),
             observation: observation::Observation::default(),
             places: place::Places::default(),
+            solves: solves::Solves::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),
