@@ -325,6 +325,10 @@ impl<S: Store> CommandLayer<S> {
         if self.record(FILTER_APPLY_RECORD).is_none() {
             return Ok(None);
         }
+        // Said before the definition is read: with Jumble on, each turn asks here again.
+        if self.revision.mode != MODE {
+            return Err(FilterUnavailable::Refused(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
+        }
         // A reference from before `filter-1` also needs the preview it names, so it is always read again.
         let stored = self.record(FILTER_APPLY_RECORD).is_some_and(|value| value.payload.get("format").is_some());
         let earlier = earlier.map(|earlier| &*earlier.0).filter(|earlier| stored && self.reads_stand(&earlier.basis));
@@ -342,9 +346,6 @@ impl<S: Store> CommandLayer<S> {
             let reads = workspace.reads().values().cloned().collect();
             (Arc::new(applied.into_definition()), deps, reads, sets)
         };
-        if self.revision.mode != MODE {
-            return Err(FilterUnavailable::Refused(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
-        }
         if deps.working_orbit && self.working_orbit().is_none() {
             return Err(FilterUnavailable::Refused(code::NAMED_OBJECT_INVALID));
         }

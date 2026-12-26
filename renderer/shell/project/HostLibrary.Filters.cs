@@ -29,7 +29,7 @@ public sealed unsafe partial class HostLibrary
     public const byte FilterProtected = 4, FilterPreview = 8, FilterBlocked = 16, FilterSelected = 32;
 
     /// <summary>Reads all that a filter panel shows; <see cref="Answer"/> gives {"version", "opening", "revision", "context",
-    /// "presets", "candidate", "draft", "counting", "previews", "applied", "saved"}.</summary>
+    /// "presets", "candidate", "draft", "layer", "counting", "previews", "applied", "saved"}.</summary>
     public int Filters(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_filters"])(host);
 
     /// <summary>Gives a number that is another one whenever <see cref="Filters"/> may answer something else. It is for every
