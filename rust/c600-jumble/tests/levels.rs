@@ -15,7 +15,7 @@ use c600_jumble::levels::{Base, Comparison, Derivation, Derived, Lineage, Missin
 use c600_jumble::levels::{Level, LevelValue, Partial, Projection, ReachKind, Reachability, Verdict, Witness};
 use c600_jumble::model::{NP, NS};
 use c600_jumble::q5::{matmul, transpose, Mat4, Q5};
-use c600_jumble::state::{Pose, State, Status};
+use c600_jumble::state::{work, Pose, State, Status};
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::{observe, Context};
 use c600_kernel::json::{self, Value};
@@ -1213,4 +1213,147 @@ fn compare_answers_partially_off_the_lattice() {
     assert!(matches!(labels, Comparison::Total(Verdict::Yes(_))), "{labels:?}");
     let poses = levels::compare(ctx, &x, &z, Level::Poses).expect("no engine error");
     assert!(matches!(poses, Comparison::Total(Verdict::No(_))), "{poses:?}");
+}
+
+/// Everything a state holds, its caches' presence included.
+fn whole(ctx: &Context, state: &State) -> (String, Vec<u32>, Vec<Pose>, (bool, usize)) {
+    (state.record(ctx).canonical(), state.pose_ids().to_vec(), state.poses().to_vec(), state.cache_state())
+}
+
+/// A word of retained letters from a lattice state is applied whole, and the value is the one that the same letters
+/// reach applied one after another: the same table, ids, digest, claim and report, from solved and from the values it
+/// derives, with letters that repeat, cancel and turn centres. A word that the whole application does not take (one
+/// protected piece under Strict, a letter off the lattice, a letter of no menu, a table in which two pieces share a
+/// chamber) is applied letter by letter, with the same answers as before.
+#[test]
+fn a_retained_word_is_applied_whole_as_letter_by_letter() {
+    let s = setup();
+    let ctx = &s.ctx;
+    let ia = ctx.identity(Some(&*s.menu));
+    let by_letter = |start: &State, word: &[Twist]| run(ctx, start, word).0;
+    let turns = |act: &mut dyn FnMut()| {
+        let before = work();
+        act();
+        work().turns - before.turns
+    };
+    let mut seed = 20_261_225u64;
+    let mut letter = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let id = (seed >> 33) as i64 % 1200 + 1;
+        if seed >> 62 & 1 == 1 {
+            -id
+        } else {
+            id
+        }
+    };
+    let mut value = None;
+    let mut state = State::new(Some(s.menu.clone()));
+    for len in [1usize, 2, 7, 40, 3, 150] {
+        let mut word: Vec<i64> = (0..len).map(|_| letter()).collect();
+        // A letter and its inverse, a letter three times, and a centre turned twice.
+        word.extend([word[0], -word[0], 2, 2, 2, 4, 4]);
+        let word = primitives(ctx, &word);
+        let expected = by_letter(&state, &word);
+        let solved = Snapshot::solved(ctx, Some(s.menu.clone()));
+        let base = value.as_ref().map_or(Base::Snapshot(&solved), Base::Derived);
+        let mut got = None;
+        let applied =
+            turns(&mut || got = Some(derived(flat_derivation(ctx, base, &ia, &word, ProtectionMode::Net, &[]))));
+        let got = got.expect("a value");
+        assert_eq!(applied, 0, "{len} letters applied one at a time");
+        assert_eq!(whole(ctx, got.state()), whole(ctx, &expected), "{len} letters");
+        (state, value) = (expected, Some(got));
+    }
+    let base = value.expect("a value");
+
+    // Net judges a protected piece at the end of the word that was applied whole.
+    let (_, steps) = run(ctx, base.state(), &primitives(ctx, &[1, 3]));
+    let p = *steps[1].1.iter().find(|q| !steps[0].1.contains(q)).expect("a piece the second letter moves alone");
+    let letters = primitives(ctx, &[1, 3, 9, -9, 9, -9, 9, -9]);
+    let mut net = None;
+    let applied =
+        turns(&mut || net = Some(derivation(ctx, Base::Derived(&base), &ia, &letters, ProtectionMode::Net, &[p])));
+    let net = refused(net.expect("an answer"));
+    assert_eq!(applied, 0);
+    assert_eq!((net.refusal.code, net.first_refused_prefix), (codes::PIECE_WOULD_MOVE, None));
+    let strict = refused(derivation(ctx, Base::Derived(&base), &ia, &letters, ProtectionMode::Strict, &[p]));
+    assert_eq!((strict.refusal.code, strict.first_refused_prefix), (codes::PIECE_WOULD_MOVE, Some(2)));
+
+    // A letter that leaves the lattice, and one that the menu does not hold.
+    let (cayley, _) = cayley_twists(ctx);
+    let nine = primitives(ctx, &[1, 5, 1, 5, 1, 5, 1, 5, 1]);
+    let mixed = [nine.clone(), vec![cayley.clone()], nine.clone()].concat();
+    let off = refused(derivation(ctx, Base::Derived(&base), &ia, &mixed, ProtectionMode::Net, &[]));
+    assert_eq!((off.outcome, off.first_refused_prefix), (Status::Invalid, Some(10)));
+    let stray = Twist { grip: 7, ..primitives(ctx, &[1])[0].clone() };
+    let stray = [nine.clone(), vec![stray]].concat();
+    let off = refused(derivation(ctx, Base::Derived(&base), &ia, &stray, ProtectionMode::Net, &[]));
+    assert_eq!((off.outcome, off.first_refused_prefix), (Status::Invalid, Some(10)));
+
+    // In free mode, from a table in which two pieces share a chamber.
+    let [_, (b, onto), _] = congruent_pieces(ctx);
+    let shared = raw_table(ctx, &[(b, Pose::K(onto))]);
+    let free = ctx.identity(None);
+    let shared = levels::import(
+        ctx,
+        None,
+        &shared.record(ctx),
+        &free,
+        Reachability::stated(ReachKind::Open, Value::Null).expect("an open claim"),
+    );
+    let shared = shared.expect("the table reads").expect("its identity is free mode's");
+    // Letters about the first poles of the two pieces' chamber turn both.
+    let caps: Vec<i64> = ctx.model.signature(4).iter().take(4).map(|&c| i64::from(c) * 2 + 1).collect();
+    let word = primitives(ctx, &[&caps[..], &[3, 5, -4, 7, 9, 11, 13]].concat());
+    let expected = by_letter(shared.state(), &word);
+    let mut got = None;
+    let applied = turns(&mut || {
+        got = Some(derived(derivation(ctx, Base::Derived(&shared), &free, &word, ProtectionMode::Net, &[])));
+    });
+    assert!(word.len() >= 8);
+    assert_eq!(applied, word.len() as u64, "a shared chamber is no permutation: letter by letter");
+    let got = got.expect("a value");
+    assert_ne!(got.state().pose_of(b), shared.state().pose_of(b));
+    assert_eq!(whole(ctx, got.state()), whole(ctx, &expected));
+    // From a value off the lattice too, in free mode.
+    let (off, inverse) = cayley_snapshot(ctx);
+    let back = [vec![inverse], word.clone()].concat();
+    let applied = turns(&mut || {
+        let got = derived(derivation(ctx, Base::Snapshot(&off), &free, &back, ProtectionMode::Net, &[]));
+        assert_eq!(whole(ctx, got.state()), whole(ctx, &by_letter(&State::new(None), &word)));
+    });
+    assert_eq!(applied, 2 * word.len() as u64 + 1, "the value's own word and the comparison, letter by letter");
+}
+
+/// A state's digest is computed once, whoever asks, and again after a change.
+#[test]
+fn a_digest_is_computed_once_for_each_state() {
+    let s = setup();
+    let ctx = &s.ctx;
+    let fixture = fixture_snapshot(s);
+    let ia = ctx.identity(Some(&*s.menu));
+    let first = primitives(ctx, &[1]);
+    let on = derived(flat_derivation(ctx, Base::Snapshot(&fixture), &ia, &first, ProtectionMode::Net, &[]));
+    let before = work();
+    let next = derived(flat_derivation(ctx, Base::Derived(&on), &ia, &first, ProtectionMode::Net, &[]));
+    let digest = next.digest(ctx);
+    assert_eq!(next.state().clone().digest(ctx), digest);
+    assert_eq!(work().digests - before.digests, 1, "one new state, one digest");
+    // A change ends the kept digest, and a refused twist does not.
+    let mut state = next.state().clone();
+    let read = |state: &State| {
+        let fresh = State::from_record(ctx, Some(s.menu.clone()), &state.record(ctx)).expect("the record reads");
+        (state.digest(ctx), fresh.digest(ctx))
+    };
+    for letter in [1, 1, -1] {
+        let earlier = state.digest(ctx);
+        assert_eq!(state.apply(ctx, &primitives(ctx, &[letter])[0], None, &[]).unwrap().status, Status::Admissible);
+        let (kept, fresh) = read(&state);
+        assert_eq!(kept, fresh);
+        assert_ne!(kept, earlier);
+    }
+    let (cayley, _) = cayley_twists(ctx);
+    let earlier = state.digest(ctx);
+    assert_eq!(state.apply(ctx, &cayley, None, &[]).unwrap().status, Status::Invalid);
+    assert_eq!(read(&state), (earlier.clone(), earlier));
 }

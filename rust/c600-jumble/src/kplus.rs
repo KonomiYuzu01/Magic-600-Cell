@@ -12,7 +12,7 @@ use num_integer::Integer;
 use num_traits::{One, ToPrimitive};
 
 use crate::model::{Model, ModelError, POLES};
-use crate::q5::{dot, identity4, matmul, rank, solve, Mat4, Q5};
+use crate::q5::{dot, identity4, matmul, matrix_spaced, rank, solve, Mat4, Q5};
 
 pub const ORDER: usize = 7200;
 
@@ -40,6 +40,8 @@ pub struct KPlus {
     binv: Mat4,
     matrices: Vec<OnceLock<Mat4>>,
     int_matrices: Vec<OnceLock<IntMat>>,
+    texts: Vec<OnceLock<String>>,
+    products: Vec<OnceLock<Box<[u16]>>>,
 }
 
 fn key_of(images: [u16; 4]) -> u64 {
@@ -115,6 +117,8 @@ impl KPlus {
             binv: identity4(),
             matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
             int_matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
+            texts: (0..ORDER).map(|_| OnceLock::new()).collect(),
+            products: (0..ORDER).map(|_| OnceLock::new()).collect(),
         };
         let mut inv = Vec::with_capacity(ORDER);
         for p in &kp.perms {
@@ -168,6 +172,12 @@ impl KPlus {
         self.index_of_perm_images(images).expect("K+ is closed under composition")
     }
 
+    /// [`KPlus::compose`] of element i with every element: `products(i)[j]` is i ∘ j. Kept for each i that was asked,
+    /// 14,400 bytes each.
+    pub fn products(&self, i: u16) -> &[u16] {
+        self.products[i as usize].get_or_init(|| (0..ORDER as u16).map(|j| self.compose(i, j)).collect())
+    }
+
     /// The exact matrix of element i.
     pub fn matrix(&self, i: u16, model: &Model) -> &Mat4 {
         self.matrices[i as usize].get_or_init(|| {
@@ -176,6 +186,11 @@ impl KPlus {
                 std::array::from_fn(|r| std::array::from_fn(|b| model.poles[perm[self.basis[b]] as usize][r].clone()));
             matmul(&t, &self.binv)
         })
+    }
+
+    /// The spaced JSON text of element i's matrix ([`matrix_spaced`]), its key in a state's digest.
+    pub fn text(&self, i: u16, model: &Model) -> &str {
+        self.texts[i as usize].get_or_init(|| matrix_spaced(self.matrix(i, model)))
     }
 
     /// The integer form (G1 + G2√5)/D of element i's matrix.
