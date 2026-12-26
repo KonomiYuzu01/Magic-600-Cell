@@ -123,9 +123,12 @@ internal static partial class ShellAdapters
         // solver edited stays as it is: there the steps may be closed.
         void show()
         {
-            if (frame.Model.IsOpen(SolvingSteps.Pane) || frame.WorkspaceModified) return;
-            steps.Show();
-            frame.MarkBaseline();
+            if (!frame.Model.IsOpen(SolvingSteps.Pane))
+            {
+                if (frame.WorkspaceModified) return;
+                steps.Show();
+            }
+            frame.Furnished(SolvingSteps.Pane);
         }
         frame.WorkspaceSelected += _ => show();
         frame.Rebuilt += show;

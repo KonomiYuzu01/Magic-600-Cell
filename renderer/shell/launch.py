@@ -31,9 +31,10 @@ combines with `--lx4`, so that one run measures the echo bar during the fault wi
 `--cold-start`, which measures the product's own runtime. The launcher drops `C600_LX2_CEILING` and `C600_LX2_FAULT`
 from the environment it passes on: LX-2's module sets them in the shell's process before a respawn of the child.
 
-LP4-3 (a draft): `--editor` adds `M600_EDITOR=1`, which makes the shell create the editor panel of the write-check-run
-flow, and `M600_EDITOR_DLL` (the build's `editor/c600_shell_editor.dll`); the panel runs the solver's macro in the
-language runtime that `M600_RUNTIME` names. `launch.json` records the flag.
+The live editor of the write-check-run flow stands in the frame's pane `editor`: every frame gets `M600_EDITOR_DLL` (the
+build's `editor/c600_shell_editor.dll`), and the editor runs the solver's macro in the language runtime that `M600_RUNTIME`
+names. `--editor` adds `M600_EDITOR=1` and the library for a window without a frame, which then has the editor as a panel
+(LP4-3). `launch.json` records the flag.
 
 Charter E3 (C9 U6, a draft): every launch copies the build's session fixture of its puzzle (`session-fixture/session`,
 with Jumble on `session-fixture-jumble-on/session`) fresh to the run's `session` folder and sets `M600_SESSION_FIXTURE`
@@ -228,10 +229,10 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
                 no_session: bool = False, safe_mode: bool = False) -> dict:
     """The process environment: `base` (default: this process's) without any shell variable or LX-2 fault variable,
     then the launch's. `lx4` is LX-4's fixture folder, which turns its module on with the build's library.
-    `lx2_injection` replaces the build's runtime with LX-2's injection child. `editor` turns the editor panel on
-    with the build's editor library. `d02` holds the D02 variables of a watched start (B4). `solve` is an existing
-    solve's folder, which the shell opens itself instead of a fixture's copy; `no_session` starts it without any. Every
-    other run is measured: it has a fixture's copy and cannot switch."""
+    `lx2_injection` replaces the build's runtime with LX-2's injection child. A `frame` has the live editor, with
+    the build's editor library; `editor` turns its panel on in a window without one. `d02` holds the D02 variables of a
+    watched start (B4). `solve` is an existing solve's folder, which the shell opens itself instead of a fixture's copy;
+    `no_session` starts it without any. Every other run is measured: it has a fixture's copy and cannot switch."""
     env = {key: value for key, value in (os.environ if base is None else base).items()
            if key.upper() not in SHELL_VARIABLES + LX2_FAULT_VARIABLES}
     env.update({"M600_CORE_DLL": str(build / build_product.CORE_DLL), "M600_HOST_DLL": str(build / build_product.HOST_DLL),
@@ -253,8 +254,10 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
         env["M600_SAMPLE"] = "1"
     if safe_mode:
         env["M600_SAFE_MODE"] = "1"
+    if frame or editor:
+        env["M600_EDITOR_DLL"] = str(build / build_product.EDITOR_DLL)
     if editor:
-        env.update({"M600_EDITOR": "1", "M600_EDITOR_DLL": str(build / build_product.EDITOR_DLL)})
+        env["M600_EDITOR"] = "1"
     if lx2_injection is not None:
         env["M600_RUNTIME"] = str(lx2_injection)
         env["M600_LX2"] = "1"
@@ -472,7 +475,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
     parser.add_argument("--safe-mode", action="store_true",
                         help="K2 C1: start without the solver's customisations and leave their file alone; needs --frame")
     parser.add_argument("--editor", action="store_true",
-                        help="LP4-3: create the editor panel of the write-check-run flow in the shell")
+                        help="LP4-3: the live editor as a panel of a window without a frame; a frame has it in its pane")
     parser.add_argument("--position", help="the window's top left corner as X,Y (a watched restart keeps its place)")
     parser.add_argument("--d02", action="store_true",
                         help="ADR-D02's build: the frame's D02 surfaces, a window that never takes the foreground")

@@ -12,6 +12,21 @@ public sealed partial class SixCsCode : CodeEdit
     public override string _GetTooltip(Vector2 atPosition) => TipAt?.Invoke(atPosition) ?? "";
 }
 
+// The colours of the words in a script: eight classes, by what a word means (the owner's pick, docs/progress/1.0/k2-picks.md).
+// Look Lab's editor and the shell's live one have them from here, each with its own words.
+public static class ScriptColours
+{
+    public static CodeHighlighter Of(TokenSet t, IEnumerable<string> keywords, IEnumerable<string> types, IEnumerable<string> references)
+    {
+        var colours = new CodeHighlighter { NumberColor = t.C("syntax.number"), SymbolColor = t.C("syntax.operator"), FunctionColor = t.C("syntax.identifier"), MemberVariableColor = t.C("syntax.reference") };
+        foreach (string word in keywords) colours.AddKeywordColor(word, t.C("syntax.keyword"));
+        foreach (string word in types) colours.AddKeywordColor(word, t.C("syntax.type"));
+        foreach (string word in references) colours.AddKeywordColor(word, t.C("syntax.reference"));
+        colours.AddColorRegion("\"", "\"", t.C("syntax.string")); colours.AddColorRegion("#", "", t.C("syntax.comment"), true);
+        return colours;
+    }
+}
+
 // The .6cs editor pane (ADR-D01.25, ADR-D01.57, ADR-D01.58), built on CodeEdit. Syntax colours come from the
 // tokens. The gutter carries a mark for each diagnostic (shape and colour by severity), a bar over each evaluated
 // region and over a running range. Diagnostics run when typing pauses and show at their source: an underline, a
@@ -499,13 +514,8 @@ public sealed partial class SixCsEditor : VBoxContainer
         Button run = SessionWidgets.Tool("script.run", "Run the selection or the region at the caret (Ctrl+Enter). Commit is Ctrl+Shift+Enter.", t, RunAtCaret); run.Name = "RunButton";
         foreach (Button b in new[] { wrap, unused, faults, run }) { b.Disabled = Open == null; tabs.AddChild(b); }
         tabs.AddChild(Tools);
-        var colours = new CodeHighlighter { NumberColor = t.C("syntax.number"), SymbolColor = t.C("syntax.operator"), FunctionColor = t.C("syntax.identifier"), MemberVariableColor = t.C("syntax.reference") };
-        foreach (string word in SixCs.Keywords) colours.AddKeywordColor(word, t.C("syntax.keyword"));
-        foreach (string word in SixCs.Types) colours.AddKeywordColor(word, t.C("syntax.type"));
         // The words of an effect list and the notation symbols have the reference colour.
-        foreach (string word in new[] { "snapshot", "preview", "view", "workspace" }.Concat(SixCsService.Symbols.Values)) colours.AddKeywordColor(word, t.C("syntax.reference"));
-        colours.AddColorRegion("\"", "\"", t.C("syntax.string")); colours.AddColorRegion("#", "", t.C("syntax.comment"), true);
-        Code.SyntaxHighlighter = colours;
+        Code.SyntaxHighlighter = ScriptColours.Of(t, SixCs.Keywords, SixCs.Types, new[] { "snapshot", "preview", "view", "workspace" }.Concat(SixCsService.Symbols.Values));
         Code.Editable = Open != null; Code.PlaceholderText = "";
         Code.SetGutterWidth(marks, t.Px("icon.medium") + t.Px("icon.small"));
         lower.CustomMinimumSize = new Vector2(0, t.Px("row.height") * 5);

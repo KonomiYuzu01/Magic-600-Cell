@@ -22,11 +22,11 @@ internal sealed record CodeText(Func<string> Text, Action<ScriptView> Show, stri
 /// The editor's code field as a view of the session's scripts. The session owns every text: each change goes to it in the same
 /// event, against the text that the field showed (<see cref="SessionServices.Edit"/>). The one text that is only here is a
 /// change that the session refused. The field then stops and keeps it until the solver chose. While the session or a log is
-/// shown, the field keeps its script for as long as that is open. With no script it shows the starter, which takes no change.
+/// shown, the field keeps its script for as long as that is open. With no script it is empty and takes no change.
 /// </summary>
 internal sealed class ScriptField
 {
-    public const string NoScript = "no script is open · New document makes one", CopyLabel = "Copy", TakeLabel = "Take the session's text";
+    public const string NewLabel = "New", OpenLabel = "Open", NoScript = "no script is open · " + NewLabel + " makes one", CopyLabel = "Copy", TakeLabel = "Take the session's text";
 
     // A change that the session refused: the script as the field showed it, the text and why. Copied: the solver has it elsewhere too.
     private sealed record Refusal(HeldDocument Of, string Name, string Text, string Why, bool Copied);

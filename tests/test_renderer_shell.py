@@ -308,14 +308,12 @@ class ShellProject(unittest.TestCase):
                 self.assertEqual({name.upper(): value for name, value in csharp_values.items()}, rust_values)
 
     def test_the_editor_panel_keeps_the_write_check_run_flow_s_fixed_points(self):
-        """LP4-3's greybox panel: created by M600_EDITOR, activation an explicit palette entry with no default key, a
+        """The live editor: opened where the window has one, activation an explicit palette entry with no default key, a
         run that commits nothing, and keys that reach the code field while it has the focus."""
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn('if (System.Environment.GetEnvironmentVariable("M600_EDITOR") == "1")', shell)
-        self.assertIn("_editor = new Editor.EditorPanel(new ShellContext(window, this, _log, hostLibrary, _host));",
+        self.assertIn("_editor = ShellAdapters.Editor.Open(new ShellContext(window, this, _log, hostLibrary, _host), FrameFolder() is not null);",
                       shell)
         self.assertIn("_modules.Add(_editor);", shell)
-        self.assertLess(shell.index("new Editor.EditorPanel"), shell.index("WindowHook.Install(window, _modules);"))
         self.assertIn("_editor?.TextFocused != true", shell)
         panel = text(PROJECT / "Editor" / "EditorPanel.cs")
         self.assertIn("public sealed class EditorPanel : IShellModule", panel)
@@ -347,7 +345,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
-        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, _document, route, string.Empty)"),
+        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty)"),
                         sync.index("_library.SetAuthor(_editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)
@@ -374,6 +372,47 @@ class ShellProject(unittest.TestCase):
         self.assertIn("HostLibrary.FocusEditor : HostLibrary.FocusPuzzle", panel)
         # The library counts positions in scalars, as Godot's columns do.
         self.assertIn("_library.Create(EditorLibrary.UnitsScalar, out _editor)", panel)
+
+    def test_the_live_editor_stands_in_the_frame_s_pane(self):
+        """K2 gap package 10: the pane `editor` has the live editor without a switch, a script has one place, and the
+        switch is for a window without a frame. Where it stands is run in K2EditorTests.cs."""
+        shell, chrome = text(PROJECT / "Shell.cs"), text(PROJECT / "ShellChrome.cs")
+        adapter, panel = text(PROJECT / "ShellAdapters.Editor.cs"), text(PROJECT / "Editor" / "EditorPanel.cs")
+        self.assertIn('GetEnvironmentVariable("M600_EDITOR") == "1"', adapter)
+        self.assertNotIn('"M600_EDITOR"', shell)
+        # The panel is there before the frame asks for it, and a frame's window stays open without the library.
+        self.assertIn("pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)", chrome)
+        self.assertIn("catch (Exception error) when (pane)", adapter)
+        self.assertLess(shell.index("Open(core, host, assets);"), shell.index("OpenChrome();\n        NoteSolve();"))
+        # The body takes the size of its place: only the panel of a window without a frame has one of its own.
+        self.assertEqual(panel.count("new Vector2(720, 860)"), 1)
+        self.assertEqual([size for size in re.findall(r"CustomMinimumSize = new Vector2\((\d+), \d+\)", panel) if size != "0"], [])
+        # The commit key goes to the window with the solver's press; nothing here commits, runs a row or prepares by itself.
+        self.assertIn("OwnKey(key, name, row)", adapter)
+        self.assertEqual(re.findall(r"\.(?:Send|Commit|Invoke\(Context)\w*\(", adapter), [])
+        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'])
+        # A script has no second, read-only copy beside the live editor.
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
+
+    def test_the_words_of_a_script_have_one_set_of_colours(self):
+        """The eight classes of the owner's pick, from the tokens, in one class; the live editor's words are the language's."""
+        ui = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "ScriptPanels.cs")
+        classes = {"number", "operator", "identifier", "reference", "keyword", "type", "string", "comment"}
+        self.assertEqual(set(re.findall(r't\.C\("syntax\.(\w+)"\)', ui)), classes)
+        self.assertEqual(ui.count("new CodeHighlighter"), 1)
+        self.assertIn("ScriptColours.Of(", text(PROJECT / "ShellAdapters.Editor.cs"))
+        for path in PROJECT.rglob("*.cs"):
+            self.assertNotIn("new CodeHighlighter", text(path), path.name)
+        model = text(PROJECT / "Editor" / "EditorModel.cs")
+        ours = {name: set(re.findall(r'"(\w+)"', body)) for name, body in
+                re.findall(r"IReadOnlyList<string> (\w+) = Array\.AsReadOnly\(new\[\]\s*\{(.*?)\}\);", model, re.S)}
+        rust = {name: set(re.findall(r'"(\w+)"', body)) for path in ("c600-syntax/src/lower.rs", "c600-editor/src/complete.rs")
+                for name, body in re.findall(r"const (\w+): \[&str; \d+\] = \[(.*?)\];", text(ROOT / "rust" / path), re.S)}
+        spoken = set().union(*(words for name, words in rust.items() if name.endswith("KEYWORDS"))) | {"edition", "module", "requires"}
+        self.assertEqual(ours["Keywords"], spoken - rust["EFFECTS"] - {"_"})
+        self.assertEqual(ours["Types"], rust["BASE_TYPES"] | rust["TYPE_CONSTRUCTORS"])
+        self.assertEqual(ours["References"], rust["EFFECTS"])
 
     def shell_variables(self) -> tuple[str, ...]:
         return shell_module("launch").SHELL_VARIABLES
@@ -948,7 +987,7 @@ class ProductBuild(unittest.TestCase):
         child.write_bytes(b"injection child")
         lx2 = ["--lx2-injection", str(child)]
         for flags in ([], ["--echo"], self.lx4, ["--puzzle", "jumble-off", *self.lx4, "--echo"], ["--cold-start"], lx2,
-                      [*self.lx4, *lx2], ["--editor"]):
+                      [*self.lx4, *lx2], ["--editor"], ["--frame"], ["--frame", "--editor"], ["--frame", "--sample"]):
             lines = []
             out = self.temp / "run"
             code = self.launch.main(["--out", str(out), "--build", str(self.build), "--dry-run", *flags],
@@ -962,11 +1001,14 @@ class ProductBuild(unittest.TestCase):
                         | ({"M600_INPUT_ECHO"} if "--echo" in flags else set())
                         | ({"M600_LX4", "M600_LX4_DLL", "M600_LX4_FIXTURES"} if "--lx4" in flags else set())
                         | ({"M600_LX2"} if "--lx2-injection" in flags else set())
-                        | ({"M600_EDITOR", "M600_EDITOR_DLL"} if "--editor" in flags else set())
+                        | ({"M600_EDITOR"} if "--editor" in flags else set())
+                        | ({"M600_EDITOR_DLL"} if {"--editor", "--frame"} & set(flags) else set())
+                        | ({"M600_CHROME"} if "--frame" in flags else set())
+                        | ({"M600_SAMPLE"} if "--sample" in flags else set())
                         | ({"M600_EXIT_AT_FIRST_FRAME"} if "--cold-start" in flags else set()))
             self.assertEqual(names, expected)
             self.assertIn("env: M600_PUZZLE=jumble-off", lines)
-            if "--editor" in flags:
+            if "M600_EDITOR_DLL" in expected:
                 self.assertIn(f"env: M600_EDITOR_DLL={self.build.resolve() / 'editor' / 'c600_shell_editor.dll'}",
                               lines)
             if "--lx2-injection" in flags:
@@ -2506,7 +2548,9 @@ class D02Documents(unittest.TestCase):
         self.assertIn("ShellDocuments.Execute(frame, command, argument);", chrome)
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("frame.SetDocumentRow(tabs);", documents)
-        self.assertIn("frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right)", documents)
+        # A document's pane comes and goes by the window, never as if the solver had rearranged the layout.
+        self.assertIn("frame.Model.Bring(pane);", documents)
+        self.assertIn("else Drop(pane, Pair, DropZone.Right); });", text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Frame.cs"))
         self.assertIn("ShellDocuments.Dump(json);", text(PROJECT / "D02" / "ShellJumble.cs"))
 
     def test_the_services_exports_are_called_with_the_hosts_arguments(self):

@@ -149,8 +149,19 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
         lifecycle.Changed = () => Switched(seat, lifecycle);
+        lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
+        seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
         _sheet.Answered += Answered;
+        // The mix goes on by one step in each frame of its question. How it ended is asked once nothing else is.
+        _sheet.Framed = () =>
+        {
+            lifecycle.Mix?.Step();
+            if (lifecycle.Mix is { Live: false } && seat.Frame.OpenOverlay is null)
+            {
+                Mixes(seat, lifecycle);
+            }
+        };
         seat.Frame.Overlays.AddChild(_sheet);
         Listen(seat, lifecycle);
         D02.ShellSession.Practice(lifecycle.Open.Practice);
@@ -163,6 +174,13 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     }
 
     public void Texts(ISolveTexts? texts) => _texts = texts;
+
+    // A mix that still runs ends with the window, and leaves the solve solved and its draft empty. Nothing more is asked about it.
+    public void Closing(HostLibrary library, IntPtr host)
+    {
+        _lifecycle?.Mix?.Leave();
+        _lifecycle?.Unmix();
+    }
 
     public void Detach()
     {
@@ -245,7 +263,28 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 break;
             case SolveEnd.Switched:
                 Ended(seat, call);
+                Mixes(seat, lifecycle);
                 break;
+        }
+    }
+
+    // What there is to say of the mix now: its question, or the window's line once the solve is mixed whole. A mix that ended waits
+    // for what else is open.
+    private void Mixes(AdapterSeat seat, SessionLifecycle lifecycle)
+    {
+        if (lifecycle.Mix is not { } mix)
+        {
+            return;
+        }
+        if (lifecycle.Mixing is not { } question)
+        {
+            lifecycle.Unmix();
+            _sheet?.Close();
+            seat.Frame.Say("Mixed: " + mix.Words, false);
+        }
+        else if (mix.Live || seat.Frame.OpenOverlay is not { } other || other == _sheet)
+        {
+            _sheet?.Ask(question);
         }
     }
 
@@ -350,6 +389,19 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             case SolveAsks.Ended when word == SessionLifecycle.CloseWord:
                 _quit?.Invoke();
                 break;
+            case SolveAsks.Mix when word == SessionLifecycle.StopWord:
+                // A press that stops nothing finds what is there, once whatever closed the question is done.
+                if (lifecycle.Mix?.Stop() == false)
+                {
+                    Callable.From(() => Mixes(seat, lifecycle)).CallDeferred();
+                }
+                break;
+            case SolveAsks.Mix when word != SessionLifecycle.CloseWord && pressed is { } again:
+                lifecycle.Mix?.Again(again);
+                break;
+            case SolveAsks.Mix:
+                lifecycle.Unmix();
+                break;
             // Another question may stand by now.
             default:
                 if (ReferenceEquals(lifecycle.Question, question))
@@ -418,6 +470,25 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
     }
 
+    /// <summary>The window as the mix of a new solve meets it.</summary>
+    private sealed class MixHost : IMixHost
+    {
+        private readonly AdapterSeat _seat;
+        private readonly Action _tells;
+
+        public MixHost(AdapterSeat seat, Action tells) => (_seat, _tells) = (seat, tells);
+
+        public string? Opening => _seat.Feed.Last is { Opening.Length: > 0 } last ? last.Opening : null;
+        public double Now => Time.GetTicksMsec() / 1000.0;
+        public SentCall Send(string row, string args, UserEvent asked, string expect) => _seat.SendOn(row, args, asked, expect);
+        // The host's answer would wait for a key that is on its way.
+        public HostPreview? Preview() => !_seat.Waits() && _seat.Library is { } library && library.PreviewState(_seat.Host) == HostLibrary.Ok
+            ? HostPreview.Read(library.Answer(_seat.Host)) : null;
+        public string? Held() => _seat.Why(D02.ShellPreview.CommitRow, null);
+        // The sheet may be closing right now, or another one opening.
+        public void Tell() => Callable.From(_tells).CallDeferred();
+    }
+
     /// <summary>The host's call. Every refusal goes to the log whole, with the host's code.</summary>
     private sealed class SolveHost : ISolveHost
     {
@@ -455,20 +526,26 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
 
 /// <summary>A question of <see cref="SessionLifecycle"/>: a sheet inside the window in the form of the consent sheet, its title,
 /// its lines and one button for each answer, the first of which takes the keyboard. Leaving the sheet (Escape, or a click beside it)
-/// gives the last answer. The question of a new solve shows its two bodies too (<see cref="PuzzleBodyView"/>).</summary>
+/// gives the last answer. The question of a new solve shows its two bodies too (<see cref="PuzzleBodyView"/>), and how the solve
+/// starts (<see cref="SolveStartView"/>).</summary>
 internal sealed partial class SolveQuestionSheet : ChromeOverlay
 {
     private readonly Func<PuzzleChoice> _bodies;
-    private readonly Func<SolveQuestion, string, SolveQuestion?> _choose;
+    private readonly Func<SolveQuestion, string, MixWish?, SolveQuestion?> _choose;
     private SolveQuestion? _question;
 
     /// <summary>The solver's answer, with the press that gave it, or null where the solver left the sheet.</summary>
     public event Action<SolveQuestion, (string Word, UserEvent? Pressed)>? Answered;
 
+    /// <summary>Runs in each frame of the window, whether a question stands or not.</summary>
+    public Action? Framed { get; set; }
+
+    public override void _Process(double delta) => Framed?.Invoke();
+
     /// <param name="tokens">The tokens in use.</param>
     /// <param name="bodies">The two bodies that the puzzle of a new solve is chosen by.</param>
-    /// <param name="choose">Puts the chosen puzzle into the question that stands (<see cref="SessionLifecycle.Choose"/>).</param>
-    public SolveQuestionSheet(Func<TokenSet> tokens, Func<PuzzleChoice> bodies, Func<SolveQuestion, string, SolveQuestion?> choose) : base(tokens, .36f, .18f)
+    /// <param name="choose">Puts the chosen puzzle and its start into the question that stands (<see cref="SessionLifecycle.Choose"/>).</param>
+    public SolveQuestionSheet(Func<TokenSet> tokens, Func<PuzzleChoice> bodies, Func<SolveQuestion, string, MixWish?, SolveQuestion?> choose) : base(tokens, .36f, .18f)
     {
         (_bodies, _choose) = (bodies, choose);
         Name = "SolveQuestionSheet";
@@ -500,7 +577,10 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         Tell(lines, question);
         if (question.Puzzle is { } puzzle)
         {
-            column.AddChild(Bodies(puzzle, lines, first));
+            var starts = new SolveStartView(first, mix => Choose(_question?.Puzzle, mix, lines));
+            column.AddChild(Bodies(puzzle, lines, first, starts));
+            column.AddChild(starts);
+            starts.Of(puzzle);
         }
         column.AddChild(lines);
         column.AddChild(new HSeparator());
@@ -526,18 +606,27 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         }
     }
 
-    // SM-07: the body that is nudged is the one that is chosen. The choice goes into the question, whose line says it in words, and
-    // only the question's own button sends it.
-    private Control Bodies(string puzzle, Control lines, Button confirm)
+    // The choice goes into the question, whose lines say it in words, and only the question's own button sends it.
+    private void Choose(string? puzzle, MixWish? mix, Control lines)
+    {
+        if (_question is { } asks && puzzle != null && (asks.Puzzle, asks.Mix) != (puzzle, mix) && _choose(asks, puzzle, mix) is { } now)
+        {
+            _question = now;
+            Tell(lines, now);
+        }
+    }
+
+    // SM-07: the body that is nudged is the one that is chosen.
+    private Control Bodies(string puzzle, Control lines, Button confirm, SolveStartView starts)
     {
         var choice = _bodies();
         choice.Begin(puzzle);
         choice.Changed += () =>
         {
-            if (_question is { } asks && asks.Puzzle != choice.Chosen.Puzzle && _choose(asks, choice.Chosen.Puzzle) is { } now)
+            if (_question is { } asks && asks.Puzzle != choice.Chosen.Puzzle)
             {
-                _question = now;
-                Tell(lines, now);
+                Choose(choice.Chosen.Puzzle, asks.Mix, lines);
+                starts.Of(choice.Chosen.Puzzle);
             }
         };
         var place = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
@@ -573,6 +662,83 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         Close();
         Safe.Raise(Answered, question, (word ?? question.Answers[^1], pressed));
     }
+}
+
+/// <summary>How a new solve starts, on its question: solved, which is chosen beforehand, or mixed. The turns and the seed of the mix
+/// stand under More, and either may stay empty. A number that the host would not take keeps the question's Confirm off, with the
+/// reason beside it; so does a puzzle that cannot be mixed with the choice itself.</summary>
+internal sealed partial class SolveStartView : VBoxContainer
+{
+    private readonly Button _solved = Choice("Solved"), _mixed = Choice("Mixed"), _more = Choice("More"), _confirm;
+    private readonly LineEdit _turns = Field("Turns", MixWish.Usual.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)), _seed = Field("Seed", "random");
+    private readonly HBoxContainer _fields = new();
+    private readonly Label _why = ChromeWidgets.Text("");
+    private readonly Action<MixWish?> _chosen;
+
+    /// <param name="confirm">The question's Confirm.</param>
+    /// <param name="chosen">Takes the solver's choice: how the solve is mixed, or null for solved.</param>
+    public SolveStartView(Button confirm, Action<MixWish?> chosen)
+    {
+        (_confirm, _chosen) = (confirm, chosen);
+        _solved.ButtonGroup = _mixed.ButtonGroup = new ButtonGroup();
+        _solved.ButtonPressed = true;
+        var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        foreach (var button in new[] { _solved, _mixed, _more })
+        {
+            button.Pressed += Take;
+            row.AddChild(button);
+        }
+        foreach (var field in new[] { _turns, _seed })
+        {
+            field.TextChanged += _ => Take();
+            field.TextSubmitted += _ => _confirm.GrabFocus();
+            _fields.AddChild(ChromeWidgets.Text(field.Name));
+            _fields.AddChild(field);
+        }
+        _why.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        AddChild(row);
+        AddChild(_fields);
+        AddChild(_why);
+    }
+
+    /// <summary>The question is about this puzzle now.</summary>
+    public void Of(string puzzle)
+    {
+        var missing = SessionLifecycle.NoMix(puzzle);
+        _mixed.Disabled = missing is not null;
+        _mixed.TooltipText = missing ?? _mixed.Text;
+        if (missing is not null)
+        {
+            _solved.ButtonPressed = true;
+        }
+        Take();
+    }
+
+    private void Take()
+    {
+        string? why = null;
+        var mixed = _mixed.ButtonPressed;
+        var mix = mixed ? MixWish.Read(_turns.Text, _seed.Text, out why) : null;
+        _more.Visible = mixed;
+        _fields.Visible = mixed && _more.ButtonPressed;
+        _why.Text = why ?? (_mixed.Disabled ? $"{_mixed.Text}: {_mixed.TooltipText}" : "");
+        _why.Visible = _why.Text.Length > 0;
+        _confirm.Disabled = why is not null;
+        if (why is null)
+        {
+            _chosen(mix);
+        }
+    }
+
+    private static Button Choice(string word)
+    {
+        var button = ChromeWidgets.Tool(word, word, true);
+        button.Name = "SolveStart" + word;
+        button.FocusMode = FocusModeEnum.All;
+        return button;
+    }
+
+    private static LineEdit Field(string name, string empty) => new() { Name = name, PlaceholderText = empty, SizeFlagsHorizontal = SizeFlags.ExpandFill };
 }
 
 /// <summary>One of the two bodies on the question of a new solve (SM-07): a drag of the pointer turns it, Left and Right take it to
