@@ -1384,11 +1384,17 @@ impl Audit {
             node = place.parent;
             if let Some(recipe) = &recipe {
                 let ctx = walk.twists.as_ref().map(|twists| &twists.context);
-                for twist in twists.iter().rev() {
+                let mut turned = Vec::new();
+                for (n, twist) in twists.iter().enumerate() {
+                    if n % 256 == 0 {
+                        go_on(stop)?;
+                    }
                     let word = twist.kidx.and_then(|k| ctx?.kplus.a4_word(twist.grip, k));
                     let no_word = || Error::new(code::STATE_HASH_MISMATCH, "the exit has no retained reset witness");
-                    letters.splice(0..0, word.ok_or_else(no_word)?.into_iter().map(|m| m as i32));
+                    turned.extend(word.ok_or_else(no_word)?.into_iter().map(|m| m as i32));
                 }
+                turned.append(&mut letters);
+                letters = turned;
                 if made + letters.len() > MAX_RESET {
                     let detail = "reset exceeds the single-recipe limit";
                     return Err(Error::new(c600_kernel::codes::PRIMITIVE_CEILING, detail));
@@ -1817,6 +1823,8 @@ impl FilmReader {
                 return Ok(Some(shot));
             }
             let (Some(walk), Some(due)) = (&mut self.walk, self.plan.schedule.get(self.next)) else { return Ok(None) };
+            // Until a frame says its own order, what cannot be given is the entry that is due.
+            self.entry = due.order;
             go_on(stop)?;
             let frame = walk.journal.next(stop)?.ok_or_else(|| recovery("the journal ends before the film"))?;
             let Some(seen) = glance(&frame.value)? else { continue };
