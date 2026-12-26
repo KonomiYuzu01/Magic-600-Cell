@@ -1122,3 +1122,40 @@ fn a_forged_mark_is_not_admitted() {
         assert_eq!(reopen(bad).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION, "{row}");
     }
 }
+
+/// Never: the ways of the table in a macro are lost by a look at it, a replaced phase or a save from the history. The
+/// note of each still names them, and a saved entry that has a way says so in its source, which a replay checks.
+#[test]
+fn the_ways_stay_named_by_every_way_to_a_macro() {
+    let (mut s, way) = around_a_macro();
+    s.commit();
+    let entry = s.layer.store().log.last().unwrap().order as i64;
+    let bounds = [("first", Value::Int(entry)), ("last", Value::Int(entry))];
+    let word = json::object([("history", json::object(bounds))]);
+    s.done("macro.save", json::object([("confirm", Value::Bool(true)), ("name", text("whole")), ("word", word)]));
+    let source = |s: &Solve| s.layer.record("macro/whole").unwrap().payload.get("source").unwrap().clone();
+    assert_eq!(source(&s).get("ways"), Some(&Value::Array(vec![way.clone()])));
+    let origin = around(&[way.clone()], Some(macro_origin("macro/whole")));
+    s.play(json::object([("draft", json::object([("macro", version("macro/whole"))]))]));
+    assert_eq!(s.noted(), origin, "a look");
+    for phase in ["Prepare", "Cleanup"] {
+        s.done(EDIT, edit(phase, &[]));
+    }
+    s.done("macro.replace", json::object([("macro", version("macro/whole")), ("phase", text("Core"))]));
+    assert_eq!(s.commit(), origin, "a replaced phase");
+
+    // A step back inside the way leaves less than the way, so the rest does not name it.
+    let store = s.layer.store().clone();
+    assert!(reopen(store.clone()).recovery().is_none());
+    let at = store.log.iter().rposition(|tx| tx.row == "macro.save").unwrap();
+    let other = Value::Array(vec![mark("target", 33, position(33, 7), 7)]);
+    for ways in [Value::Array(vec![]), Value::Null, other] {
+        let mut bad = store.clone();
+        let record = bad.log[at].record.as_mut().unwrap().value.as_mut().unwrap();
+        let Value::Object(fields) = &mut record.payload else { panic!() };
+        let Some(Value::Object(source)) = fields.get_mut("source") else { panic!() };
+        source.insert("ways".into(), ways.clone());
+        let open = reopen(bad);
+        assert_eq!(open.recovery().expect("not admitted").code, code::UNADMITTED_JOURNAL_ACTION, "{ways:?}");
+    }
+}

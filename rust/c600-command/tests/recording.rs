@@ -1465,25 +1465,21 @@ fn draft_letters(f: &F, name: &str) -> Option<Vec<i64>> {
 /// run: the stale, identity, outcome and forwarding clauses, which other tests run). (1) A camera rotation alone
 /// refuses the empty draft and becomes one permitted source
 /// call. (2) `macro.add(W)` then `operation.execute(W)` gives W once in a draft. A source refuses `macro.add`, which only
-/// the solver calls since K2's P4-04, so there `macro.replace(W)` stands for the staging row. (3) W1, W2, undo W2, W3 gives W1 W3. (4) An undo
+/// the solver calls since K2's P4-04, so there `reference.set(W)`, which no part of the program has built, stands for the
+/// staging row. (3) W1, W2, undo W2, W3 gives W1 W3. (4) An undo
 /// of an action outside the recording refuses. (5) `jumble.on` between word steps refuses. Undo here is the move
 /// history's `session.undo` (X1), which EV4.23's table names, so EV4.15's single order reads the same.
 #[test]
 fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let mut f = fixture();
-    let staged = |row: &str| RecordedStep {
-        action: Some(1),
-        ..step(
-            row,
-            json::object([("macro", json::object([("recipe", word(&[7]))])), ("phase", text("macro"))]),
-            Some(completed()),
-        )
-    };
+    let staged = |row: &str, args: Value| RecordedStep { action: Some(1), ..step(row, args, Some(completed())) };
+    let held = || json::object([("recipe", word(&[7]))]);
+    let added = json::object([("macro", held()), ("phase", text("macro"))]);
     let jumble_on = RecordedStep { action: Some(3), ..step("jumble.on", json::object([]), Some(committed())) };
     f.put(vec![
         recording("camera", vec![completed_rotate()]),
-        recording("staged", vec![staged("macro.replace"), word_step(&[7], 2, None)]),
-        recording("added", vec![staged("macro.add"), word_step(&[7], 2, None)]),
+        recording("staged", vec![staged("reference.set", json::object([("word", held())])), word_step(&[7], 2, None)]),
+        recording("added", vec![staged("macro.add", added), word_step(&[7], 2, None)]),
         recording(
             "undone",
             vec![
@@ -1617,15 +1613,11 @@ fn ct_ev4_18_conversion_details() {
     assert!(matches!(f.convert("file", "draft").status, Status::Completed(_)), "a file row is in the draft's report");
     assert!(matches!(f.convert("gated", "draft").status, Status::Completed(_)), "so is a `confirm` row");
 
-    // Each source refusal at its own step. The non-word action here is `macro.replace`, a workspace row an overlay row may
+    // Each source refusal at its own step. The non-word action here is `reference.set`, a workspace row an overlay row may
     // invoke with no gate, so it is a source call itself and the refusal is the undo's, the redo's or the save's.
     let staged = RecordedStep {
         action: Some(1),
-        ..step(
-            "macro.replace",
-            json::object([("macro", json::object([("recipe", word(&[5]))])), ("phase", text("macro"))]),
-            Some(completed()),
-        )
+        ..step("reference.set", json::object([("word", json::object([("recipe", word(&[5]))]))]), Some(completed()))
     };
     let checkpoint = RecordedStep {
         action: Some(2),
@@ -1648,7 +1640,7 @@ fn ct_ev4_18_conversion_details() {
     ]);
     assert!(matches!(f.convert("staged", "source").status, Status::Completed(_)));
     let calls = &f.layer.conversion().unwrap().1.calls;
-    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("macro.replace"))]);
+    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("reference.set"))]);
     let staged_report = ["nothing", "letters", "nothing", "nothing"];
     for (name, at, row, want, reported) in [
         ("redone", 2, "session.undo", vec![2], &staged_report[..]),

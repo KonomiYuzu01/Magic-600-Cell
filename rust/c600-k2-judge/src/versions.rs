@@ -19,7 +19,7 @@ pub(crate) struct Versions {
     held: BTreeMap<String, Held>,
     /// The last playback of each name, and the recording that it plays.
     plays: BTreeMap<String, (String, String)>,
-    /// What each action saved from a recording: its version, and the literal digest of the word.
+    /// What each action saved or played from a recording: its version, and the literal digest of the word.
     saved: BTreeMap<u64, (String, String)>,
     /// The literal digests of the words that conversions saved.
     words: BTreeSet<String>,
@@ -90,6 +90,9 @@ impl Versions {
     /// The recording that an action comes from: its digest, `unsaid`, or null when nothing leads to one.
     pub fn action(&mut self, input: &Input, index: &mut Index, tx: &Value, origin: &Value) -> Result<Value> {
         let (order, literal) = (nat(tx, "order")?, string(tx, "literal")?);
+        // A macro with a way of the table in it, or around it, is still that macro.
+        let beside = origin.get("from").filter(|from| from.get("kind") == Some(&text("macro")));
+        let origin = beside.filter(|_| origin.get("kind") == Some(&text("way"))).unwrap_or(origin);
         let from = match (string(tx, "row")?, string(tx, "kind")?, string(origin, "kind")?) {
             ("recording.convert", "record", _) => Some(self.converted(input, tx)?),
             ("macro.save", "record", _) => self.stored(input, index, tx)?,
@@ -103,9 +106,7 @@ impl Versions {
             _ => None,
         };
         let row = from.as_ref().map_or(Value::Null, |(version, _)| text(version));
-        if let Some(from) = from.filter(|_| string(tx, "kind").is_ok_and(|kind| kind == "record")) {
-            self.saved.insert(order, from);
-        }
+        self.saved.extend(from.map(|from| (order, from)));
         Ok(row)
     }
 
@@ -129,20 +130,27 @@ impl Versions {
         Ok((if fits { &held.recording } else { UNSAID }.into(), held.literal.clone()))
     }
 
-    /// A macro of a stored word pins the record and the digest of its value. One of a word that was handed over has
-    /// only its letters.
+    /// A macro of a stored word pins the record and the digest of its value, and one of an entry of the history names it:
+    /// it is of what that entry is of, and a run of more entries is of none. One of a word that was handed over has only
+    /// its letters.
     fn stored(&self, input: &Input, index: &mut Index, tx: &Value) -> Result<Option<(String, String)>> {
         let content = input.object(string(field(field(tx, "record")?, "value")?, "object")?)?;
         let (payload, order) = (field(&content, "payload")?, nat(tx, "order")?);
         let (source, literal) = (field(payload, "source")?, word(field(payload, "letters")?)?);
+        let of = |at: u64, pinned: bool| {
+            let saved = self.saved.get(&at);
+            saved.map(|(from, word)| (if pinned && *word == literal { from } else { UNSAID }.into(), literal.clone()))
+        };
+        if let Some(run) = source.get("history") {
+            let (first, last) = (nat(run, "first")?, nat(run, "last")?);
+            return Ok(of(first, true).filter(|_| first == last));
+        }
         if let (Some(record), Some(pin)) = (source.get("record"), source.get("digest")) {
             let Some(at) = index.standing(record.as_str().unwrap_or_default(), order)? else { return Ok(None) };
             let write = index.action(at)?;
             let value = history::writes(&write).find(|write| write.get("name") == Some(record));
             let pinned = value.and_then(|write| write.get("value")?.get("object")) == Some(pin);
-            let saved = self.saved.get(&at);
-            return Ok(saved
-                .map(|(from, word)| (if pinned && *word == literal { from } else { UNSAID }.into(), literal.clone())));
+            return Ok(of(at, pinned));
         }
         Ok(self.words.contains(&literal).then(|| (UNSAID.into(), literal)))
     }

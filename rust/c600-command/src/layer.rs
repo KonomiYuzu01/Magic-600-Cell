@@ -164,6 +164,7 @@ use crate::workspace::{
     PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
 };
 use library::MACRO_SELECT_ROW;
+use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
 
 pub mod completion;
 pub mod computing;
@@ -178,6 +179,7 @@ pub mod history;
 pub mod library;
 mod lifecycle;
 pub mod listing;
+pub mod macro_notes;
 mod names;
 pub mod notes;
 mod origins;
@@ -1546,6 +1548,10 @@ impl<S: Store> CommandLayer<S> {
                 if stored.row == GRIP_REBIND_ROW || stored.row == MACRO_SAVE_ROW {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
+                let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
+                if stored.records.iter().any(|write| note(write).is_some()) {
+                    return Err(unadmitted("a job's completion that writes a macro's note"));
+                }
                 if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
                 } else if !roles::switches(&stored.row)
@@ -2778,6 +2784,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
+        if row.id == MACRO_METADATA_ROW {
+            self.noted(args)?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -2999,7 +3008,8 @@ impl<S: Store> CommandLayer<S> {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
                 self.exclusive_free()
             }
-            "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW | MACRO_SELECT_ROW => Ok(()),
+            "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
+            MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if setups::row(id) => self.setups_gate(id),
@@ -3148,6 +3158,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != GRIP_REBIND_ROW
             && row.id != MACRO_SAVE_ROW
             && row.id != MACRO_SELECT_ROW
+            && row.id != MACRO_METADATA_ROW
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
             && row.id != WORKSHEET_COMPARE_ROW
@@ -3336,6 +3347,7 @@ impl<S: Store> CommandLayer<S> {
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
             MACRO_SELECT_ROW => self.select_macro(&args["macro"]),
+            MACRO_METADATA_ROW => self.write_macro_note(caller, invocation, request),
             WORKSHEET_SAVE_ROW => self.save_worksheet(caller, invocation, request),
             WORKSHEET_LOAD_ROW => self.load_worksheet(caller, invocation, request),
             WORKSHEET_COMPARE_ROW => self.admit_compare(caller, invocation),
@@ -3467,7 +3479,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Admits a draft: `{"recipe": [...]}`, an inline recipe whose draft digest is the draft's digest, or
     /// `{"record": name}`, a `ResolvedDraftRef` to a workspace record that holds a word's letters, resolved now
-    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`]; with Jumble on a menu word, and
+    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`], or `{"macro": MacroRevisionRef}`, one
+    /// saved macro at the version it names ([`CommandLayer::resolve_macro`]); with Jumble on a menu word, and
     /// in either mode the first letters of the pending preview ([`preview`]). A refused draft takes no job and leaves
     /// the slot as it was (KN5.11).
     fn admit_preview(&mut self, caller: &Caller, invocation: &Invocation) -> Result<(Option<u64>, Status), Error> {
@@ -3502,8 +3515,14 @@ impl<S: Store> CommandLayer<S> {
             let block = again.map(|(_, block)| block);
             let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
             (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block })
+        } else if let Some(reference) = only("macro") {
+            let (recipe, resolved) = self.resolve_macro(caller, draft, reference)?;
+            let origin = notes::Entered::Known(self.around_ways(&resolved, |word| self.record_origin(caller, word)));
+            let (digest, resolved) = (resolved.digest(), Some(resolved));
+            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block: None })
         } else {
-            return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
+            let detail = "a draft is `{\"recipe\": [...]}`, `{\"record\": name}` or `{\"macro\": reference}`";
+            return refused(code::ARGUMENT_FORM, detail);
         };
         self.preview_job(caller, invocation, JobKind::Preview { recipe, drafted, caller: caller.clone() })
     }
@@ -5386,7 +5405,9 @@ impl<S: Store> CommandLayer<S> {
     /// block the reader refuses (its error) and letters the kernel refuses (its error).
     ///
     /// A phase of the draft, `word: {"record": "solving/draft/<phase>"}` (P4-04; draft), is saved as the turns it holds
-    /// now, refused as a preview of it is ([`library`]). An inline word's block is the host's own block of a word the
+    /// now, refused as a preview of it is ([`library`]). Entries of the history, `word: {"history": {"first", "last"}}`
+    /// (draft), are saved as their turns with what their blocks and notes say of them ([`CommandLayer::entries_word`]).
+    /// Turns of a scramble are saved in no form. An inline word's block is the host's own block of a word the
     /// solver wrote, or the one of the word that a run handed out ([`CommandLayer::run_handed_out`]).
     fn save_macro(
         &mut self,
@@ -5416,10 +5437,13 @@ impl<S: Store> CommandLayer<S> {
             };
             let codes = menu_codes(letters, twists.menu.items.len())?;
             (Alphabet::Menu, twists.context.identity(Some(&*twists.menu)), codes)
+        } else if let Some(bounds) = only("history") {
+            let saved = self.entries_macro(bounds)?;
+            (provenance, source) = (Some(saved.provenance), saved.source);
+            (Alphabet::Full, self.kernel.identity(), saved.letters)
         } else if let Some(phase) = only("record").and_then(Value::as_str).filter(|name| solving::phase(name)) {
             let saved = self.phase_macro(phase)?;
-            provenance = Some(saved.provenance);
-            source = saved.source;
+            (provenance, source) = (Some(saved.provenance), saved.source);
             (Alphabet::Full, self.kernel.identity(), saved.letters)
         } else if let Some(stored) = only("record").and_then(Value::as_str) {
             // BND.32: a macro of a stored word keeps the word's block.
@@ -5439,9 +5463,13 @@ impl<S: Store> CommandLayer<S> {
             source = crate::macros::stored_source(stored, &value.digest());
             (Alphabet::Full, self.kernel.identity(), letters)
         } else {
-            let detail = "a macro's word is `{\"recipe\": [...]}`, `{\"menu\": [...]}` or `{\"record\": name}`";
+            let detail = "a macro's word is `{\"recipe\": [...]}`, `{\"menu\": [...]}`, `{\"record\": name}` or \
+                          `{\"history\": {\"first\": entry, \"last\": entry}}`";
             return refused(code::ARGUMENT_FORM, detail);
         };
+        if alphabet == Alphabet::Full {
+            self.no_scramble(&letters)?;
+        }
         let saved = Macro {
             name: name.to_owned(),
             alphabet,
@@ -5455,7 +5483,7 @@ impl<S: Store> CommandLayer<S> {
         };
         let made = || match alphabet {
             // A run's word that comes back as letters keeps its block (BND.32).
-            Alphabet::Full => self.handed_out(&saved.letters).map(|maker| maker.block.clone()),
+            Alphabet::Full => self.made_again(&saved.letters),
             Alphabet::Menu => None,
         };
         let provenance = provenance.or_else(made).unwrap_or_else(|| self.inline_macro_block());
@@ -6720,8 +6748,8 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(String, Vec<RecordWrite>), Error> {
         // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
         // customisations only by the solver's confirmation.
-        if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || name.starts_with(OVERLAY_PREFIX))
-        {
+        let kept = |name: &str| [OVERLAY_PREFIX, NOTE_PREFIX].iter().any(|prefix| name.starts_with(prefix));
+        if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || kept(name)) {
             let detail =
                 format!("the output's record `{name}` is the grip map's, the macro base's or the customisations'");
             return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
@@ -6775,6 +6803,14 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
+/// The prefixes of the records that one row writes, each with its row.
+const OWNERS: [(&str, &str); 4] = [
+    (SAVED_SET_PREFIX, SET_SAVE_ROW),
+    (GRIP_PREFIX, GRIP_REBIND_ROW),
+    (MACRO_PREFIX, MACRO_SAVE_ROW),
+    (NOTE_PREFIX, MACRO_METADATA_ROW),
+];
+
 /// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
 /// refuse before they read anything: a name under `set/`, which only a `set.save` completion
 /// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
@@ -6794,10 +6830,7 @@ fn reserved_name(name: &str) -> Result<(), Error> {
     if filter::is_reserved_filter_record(name) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{name}` is reserved for its owning filter row")));
     }
-    let owner = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)]
-        .into_iter()
-        .find(|(prefix, _)| name.starts_with(prefix));
-    match owner {
+    match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
         Some((prefix, row)) => {
             Err(Error::new(code::ARGUMENT_FORM, format!("a name under `{prefix}` is reserved; only `{row}` writes it")))
         }
@@ -6816,8 +6849,7 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if solving::reserved(name) {
         return solving::row(&transaction.row) || setups::row(&transaction.row);
     }
-    let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
-    match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
+    match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
         Some((_, row)) => transaction.row == row,
         None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
@@ -6846,6 +6878,9 @@ fn reserved_write(
     }
     if roles::judges(&stored.row, name) {
         return layer.replay_role(stored, name, value);
+    }
+    if stored.row == MACRO_METADATA_ROW || macro_notes::read(name, value).is_some() {
+        return layer.replay_macro_note(stored, name, value);
     }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;

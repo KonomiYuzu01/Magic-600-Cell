@@ -16,7 +16,7 @@
 //! the draft still says whose word it is ([`undoing`]); such a part is read as its record's letters, undone. A way of the
 //! table keeps its `way` for the same reason.
 
-use super::library::MACRO_ADD_ROW;
+use super::library::{MACRO_ADD_ROW, MACRO_REPLACE_ROW};
 use super::scramble::{Scramble, SCRAMBLE_ROW};
 use super::setups::{keeping_ways, TableWay};
 use super::*;
@@ -42,16 +42,22 @@ pub(super) const SCRAMBLED: &str = "scramble";
 const INVERSE: &str = "inverse";
 
 pub(super) fn row(id: &str) -> bool {
-    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | MACRO_ADD_ROW | SCRAMBLE_ROW | FROM_PREPARE_ROW)
+    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | SCRAMBLE_ROW | FROM_PREPARE_ROW)
+        || matches!(id, MACRO_ADD_ROW | MACRO_REPLACE_ROW)
 }
 
 pub(super) fn reserved(name: &str) -> bool {
     matches!(name, TARGET | DRAFT) || name.starts_with("solving/draft/")
 }
 
+/// The phase whose record `name` is.
+pub(super) fn phase_named(name: &str) -> Option<&'static str> {
+    PHASES.iter().find(|(_, record)| *record == name).map(|(phase, _)| *phase)
+}
+
 /// Whether `name` is the record of one of the three phases.
 pub(super) fn phase(name: &str) -> bool {
-    PHASES.iter().any(|(_, record)| *record == name)
+    phase_named(name).is_some()
 }
 
 fn form(detail: &str) -> Error {
@@ -182,6 +188,10 @@ pub(super) fn spelled(item: &Value) -> Option<Vec<i64>> {
 /// Whether the phase in `value` has a part that the solver entered.
 pub(super) fn has_letters(value: &RecordValue) -> bool {
     parts(value).is_some_and(|items| items.iter().any(|item| entered(item).is_some()))
+}
+
+fn names_macro(item: &Value) -> bool {
+    item.get("record").and_then(Value::as_str).is_some_and(|name| name.starts_with(MACRO_PREFIX))
 }
 
 pub(super) fn phase_value(row: &str, name: &str, parts: Vec<Value>) -> RecordValue {
@@ -322,6 +332,9 @@ impl<S: Store> CommandLayer<S> {
             let mut items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
             items.push(self.added_part(operand)?);
             items
+        } else if id == MACRO_REPLACE_ROW {
+            let reference = args.get("macro").ok_or_else(|| form("macro.replace needs a macro"))?;
+            vec![self.macro_pin(reference)?.to_json()]
         } else if id == SCRAMBLE_ROW {
             vec![self.scramble_part(args)?]
         } else {
@@ -604,6 +617,7 @@ impl<S: Store> CommandLayer<S> {
                     return Err(bad());
                 }
             }
+            MACRO_REPLACE_ROW if matches!(items, [item] if names_macro(item)) => {}
             APPEND_ROW | MACRO_ADD_ROW => {
                 let (last, earlier) = items.split_last().ok_or_else(bad)?;
                 let typed = last.get("letters").is_some();

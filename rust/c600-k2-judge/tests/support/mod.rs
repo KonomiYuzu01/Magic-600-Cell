@@ -152,9 +152,25 @@ impl Provenance for Reader {
     fn admit(&self, _: &[u8]) -> Result<(), Error> {
         Ok(())
     }
-    fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, Error> {
+    fn assemble(&self, _: &str, _: Option<&str>, parts: &[String]) -> Result<String, Error> {
         // As the tools' reader has it: a draft of the solver's own steps is the solver's own word.
-        Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into())
+        if parts.is_empty() {
+            return Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into());
+        }
+        let part =
+            |block: &String| object([("role", text("content")), ("sha256", text(&sha256_hex(block.as_bytes())))]);
+        let block = object([
+            ("author", text("own")),
+            ("block", text("fp17/1")),
+            ("declassified", Value::Array(vec![])),
+            ("depends", object([("read_state", text("no"))])),
+            ("legacy", Value::Null),
+            ("parts", Value::Array(parts.iter().map(part).collect())),
+            ("pick", Value::Null),
+            ("producer", object([("kind", text("manual"))])),
+            ("profile", text("none")),
+        ]);
+        Ok(block.canonical() + "\n")
     }
 }
 
@@ -280,6 +296,11 @@ impl Solve {
             r.status
         );
         r
+    }
+
+    pub fn refused(&mut self, row: &str, args: Value) {
+        let r = self.shell.invoke(&mut self.layer, row, args).unwrap();
+        assert!(matches!(r.status, Status::Refused(_)), "{row} {:?}", r.status);
     }
 
     pub fn layout(&mut self) {
