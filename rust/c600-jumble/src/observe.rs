@@ -493,13 +493,18 @@ pub struct Facts {
 pub struct Tables {
     trees: Trees,
     lattice_key: String,
-    sig_index: HashMap<[u64; SIG_WORDS], u32>,
     lo: Vec<u32>,
     up: Vec<u32>,
     pole: Vec<u16>,
     adj_start: Vec<usize>,
     adj: Vec<u32>,
     by_pole: Vec<Vec<u32>>,
+    /// Chamber image of `rep[o]` under K⁺ element `k`, indexed by `o * ORDER + k` (~1.04 MB, static model table).
+    piece_of: Vec<u32>,
+    /// Bit `e` is set in `touch_bits[p]` iff chamber `p` is `lo` or `up` of a cut cell at pole `e` (~14 MB, static).
+    touch_bits: Vec<[u64; SIG_WORDS]>,
+    /// Pole-0 cut-cell stabiliser index for repair scoring (~50 KB, static model table).
+    cell_index: cuts::CellIndex,
     cls: Vec<OnceLock<Result<i64, String>>>,
     k_facts: Vec<OnceLock<Arc<Facts>>>,
     m_facts: Mutex<HashMap<String, Arc<Facts>>>,
@@ -613,16 +618,50 @@ impl Tables {
             }
             by_pole[pole[t] as usize].push(t as u32);
         }
+        let mut touch_bits = vec![[0u64; SIG_WORDS]; NP];
+        for t in 0..lo.len() {
+            if t % (CHECKED * 4) == 0 {
+                cancel.check()?;
+            }
+            let e = pole[t] as usize;
+            let (word, mask) = (e / 64, 1u64 << (e % 64));
+            let lo_q = lo[t] as usize;
+            if lo_q < NP {
+                touch_bits[lo_q][word] |= mask;
+            }
+            touch_bits[up[t] as usize][word] |= mask;
+        }
+        let n_orbits = ctx.regions.reps.len();
+        let mut piece_of = vec![0u32; n_orbits * ORDER];
+        for (o, &rep) in ctx.regions.reps.iter().enumerate() {
+            let sig = model.signature(rep as usize);
+            for (k, perm) in ctx.kplus.perms.iter().enumerate() {
+                if k % 256 == 0 {
+                    cancel.check()?;
+                }
+                let mut bits = [0u64; SIG_WORDS];
+                for &e in sig {
+                    let f = perm[e as usize] as usize;
+                    bits[f / 64] |= 1u64 << (f % 64);
+                }
+                piece_of[o * ORDER + k] = *sig_index
+                    .get(&bits)
+                    .ok_or_else(|| format!("no chamber for orbit {o} under K⁺ element {k}"))?;
+            }
+        }
+        let cell_index = cuts::CellIndex::build_from_parts(ctx, &up, &by_pole, &piece_of, cancel)?;
         Ok(Tables {
             trees,
             lattice_key,
-            sig_index,
             lo,
             up,
             pole,
             adj_start,
             adj,
             by_pole,
+            piece_of,
+            touch_bits,
+            cell_index,
             cls: (0..POLES).map(|_| OnceLock::new()).collect(),
             k_facts: (0..ORDER).map(|_| OnceLock::new()).collect(),
             m_facts: Mutex::new(HashMap::new()),
@@ -692,14 +731,11 @@ impl Tables {
     }
 
     /// The chamber of piece p moved by the K⁺ element k: the piece whose signature is k(sig p).
+    #[inline]
     fn image(&self, ctx: &Context, p: usize, k: u16) -> Result<u32, String> {
-        let perm = &ctx.kplus.perms[k as usize];
-        let mut bits = [0u64; SIG_WORDS];
-        for &e in ctx.model.signature(p) {
-            let f = perm[e as usize] as usize;
-            bits[f / 64] |= 1u64 << (f % 64);
-        }
-        self.sig_index.get(&bits).copied().ok_or_else(|| format!("no chamber for piece {p} under K⁺ element {k}"))
+        let (o, tr) = ctx.regions.rep_of(p);
+        let prod = ctx.kplus.products(k);
+        Ok(self.piece_of[o * ORDER + prod[tr as usize] as usize])
     }
 
     /// Tree facts of an exact rotation (the free-mode and test entry).

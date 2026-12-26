@@ -15,6 +15,7 @@ use num_integer::Integer;
 use num_traits::{One, ToPrimitive};
 
 use crate::dd::{double_description, Constraint};
+use crate::eval::{vform_iv, Iv4};
 use crate::kplus::{IntMat, KPlus, ORDER};
 use crate::model::{Model, ModelError, NP, POLES};
 use crate::q5::{affine_rank, dot, matvec, Vec4, Q5};
@@ -83,9 +84,11 @@ pub struct Regions {
     pub transport: Vec<u16>,
     pub rep_vertices: Vec<Vec<Vec4>>,
     pub rep_vform: Vec<VForm>,
+    pub rep_iv: Vec<Option<Vec<Iv4>>>,
     pub cap_vertices: Vec<Vec4>,
     cap_vform0: VForm,
     cap_vforms: Vec<OnceLock<VForm>>,
+    cap_ivs: Vec<OnceLock<Option<Vec<Iv4>>>>,
     pub report: Vec<(String, String)>,
 }
 
@@ -229,15 +232,18 @@ impl Regions {
             ("cap_near_facets".to_owned(), near.len().to_string()),
             ("rep_vertex_counts".to_owned(), format!("{vertex_counts:?}")),
         ];
+        let rep_iv: Vec<Option<Vec<Iv4>>> = rep_vform.iter().map(vform_iv).collect();
         Ok(Regions {
             reps,
             orbit_of,
             transport,
             rep_vertices,
             rep_vform,
+            rep_iv,
             cap_vertices: cap.iter().map(|v| as_vec4(v)).collect(),
             cap_vform0,
             cap_vforms: (0..POLES).map(|_| OnceLock::new()).collect(),
+            cap_ivs: (0..POLES).map(|_| OnceLock::new()).collect(),
             report,
         })
     }
@@ -263,5 +269,10 @@ impl Regions {
     /// The integer form of the vertices of the cap region of pole a (the frame of a applied to cap 0's).
     pub fn cap_vform(&self, a: usize, kp: &KPlus, model: &Model) -> &VForm {
         self.cap_vforms[a].get_or_init(|| transport_rows(kp.int_matrix(kp.frame_idx[a], model), &self.cap_vform0))
+    }
+
+    /// Proven 2^40 interval form of the vertices of cap `a`'s region, cached per cap (bounded by `POLES = 600`).
+    pub fn cap_iv(&self, a: usize, kp: &KPlus, model: &Model) -> Option<&[Iv4]> {
+        self.cap_ivs[a].get_or_init(|| vform_iv(self.cap_vform(a, kp, model))).as_deref()
     }
 }
