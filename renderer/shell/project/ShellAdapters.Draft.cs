@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using Magic600.Chrome;
 
@@ -6,7 +7,7 @@ namespace Magic600.Shell;
 
 internal static partial class ShellAdapters
 {
-    public static IPartAdapter Draft { get; } = new DraftAdapter();
+    public static DraftAdapter Draft { get; } = new();
 }
 
 /// <summary>K2 gap package 7: the second step of solving: Prepare, Core and Cleanup, and where the turning keys write.
@@ -19,10 +20,14 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
     private SolveDraft? _model;
     private DraftLine? _line;
     private AdapterSeat? _seat;
+    private Func<string, bool>? _held;
     // The solver's action behind the row that runs now, or null for a call that none stands behind: the session takes none of those.
     private UserEvent? _asked;
 
     public string? Missing => null;
+    /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
+    public IReadOnlyList<string> Unentered => _model?.Unentered ?? Array.Empty<string>();
+    public IReadOnlyList<string>? Steps(HostWord word) => _model?.Steps(word);
 
     public Control? Part(ChromeFrame frame, CommandRegistry registry)
     {
@@ -44,6 +49,8 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
         seat.Feed.Closed += model.Close;
         seat.Frame.Rebuilt += line.Refresh;
         seat.Frame.Recoloured += line.Refresh;
+        var held = _held = seat.Frame.KeyHeldBack;
+        seat.Frame.KeyHeldBack = key => held?.Invoke(key) == true || DraftLine.InText(seat.Frame, key);
         if (seat.Feed.Last is { } last)
         {
             model.Take(last);
@@ -59,6 +66,7 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
             seat.Feed.Closed -= model.Close;
             seat.Frame.Rebuilt -= line.Refresh;
             seat.Frame.Recoloured -= line.Refresh;
+            seat.Frame.KeyHeldBack = _held;
         }
         // The host ends: no call of it from here on.
         _seat = null;
@@ -100,7 +108,7 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
     /// <summary>The facts of a press now: what the next key carries to the session, so the switch shows no other route.</summary>
     int IDraftHost.Route() => _seat is { Library: { } library } seat && library.KeyFacts(seat.Host, out var facts) == HostLibrary.Ok ? (int)facts.Route : 0;
 
-    ulong? IDraftHost.Pending() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host))?.Id : null;
+    HostPreview? IDraftHost.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
 
     string? IDraftHost.Result(ulong preview) => _seat is { Library: { } library } seat && library.PreviewResult(seat.Host, preview) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
 

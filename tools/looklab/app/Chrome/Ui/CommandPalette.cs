@@ -171,7 +171,9 @@ public sealed partial class CommandPalette : ChromeOverlay
     // An opening reads what it is over from the host. A second press while the palette is open keeps its selection:
     // the pointer is then on the palette, and nothing new is under it.
     public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }
-    private void Opened() { base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
+    // Where the keys go now, which the open list does not have any more.
+    public Func<IReadOnlyList<string>>? Contexts { get; set; }
+    private void Opened() { if (!IsOpen) Model.From = Contexts?.Invoke(); base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
 
     public void Type(string text) { Query.Text = text; Selected = 0; Tell(null); Refresh(); }
 

@@ -200,11 +200,12 @@ public sealed class RepairPreview
     }
 
     // The preview that the host holds, of a word that is not the staged one: a program's draft, or any word a key previewed.
-    public void Take(HostWord made)
+    // names: its turns by name, where the window knows them.
+    public void Take(HostWord made, IReadOnlyList<string>? names = null)
     {
         Foreign = made; Facts = made.Facts;
         Letters = Array.Empty<Letter>();
-        string[] moves = Enumerable.Range(1, made.Steps).Select(step => "letter " + step.ToString(CultureInfo.InvariantCulture)).ToArray();
+        string[] moves = names?.ToArray() ?? Enumerable.Range(1, made.Steps).Select(step => "letter " + step.ToString(CultureInfo.InvariantCulture)).ToArray();
         Model.Show(Origin.Solver, "a word of " + moves.Length.ToString("N0", CultureInfo.InvariantCulture) + (moves.Length == 1 ? " letter" : " letters"), made.Source, moves,
             PreviewStatus.Ready, null, made.Facts.Effects, made.Facts.Protection, now(), wholeOnly: true, movedTotal: made.Facts.Moved);
     }

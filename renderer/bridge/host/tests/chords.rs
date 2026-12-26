@@ -539,7 +539,11 @@ impl Run {
 
     /// The answer of the reading `read`.
     fn reading(&self, read: &str) -> Value {
-        let request = format!(r#"{{"read":"{read}"}}"#);
+        self.answer(&format!(r#"{{"read":"{read}"}}"#))
+    }
+
+    /// The answer of a read that the window writes with its fields.
+    fn answer(&self, request: &str) -> Value {
         // SAFETY: a live handle and readable bytes.
         self.ok(unsafe { m6h_solve_read(self.host, request.as_ptr(), request.len()) });
         // SAFETY: a live handle; `read` gives the buffer its size.
@@ -943,6 +947,27 @@ fn a_typed_word_is_read_back_previewed_committed_and_undone() {
     commits(r#"{"draft":{"recipe":[{"kind":"word","moves":[1,-12]}]}}"#);
     assert_eq!(run.stands().0, digest);
     run.window("Ctrl+KeyZ");
+    run.settle();
+    // The draft line names the next undo: the head's entry lies behind what stands undone. The numbers have gaps, so the
+    // window asks for the page after an entry that it was given, and never for one after a number that it made up.
+    let page = |limit: u32, before: &str, at: &str| {
+        let rest = format!(r#""limit":{limit},"before":{before},"at":{at}"#);
+        run.answer(&format!(r#"{{"read":"history.page","history":"moves",{rest}}}"#))
+    };
+    let entry = |of: Option<&Value>| of.and_then(|of| of.get("entry")).and_then(Value::as_i64).expect("an entry");
+    let entries = |of: &Value| -> Option<Vec<i64>> {
+        let rows = of.get("value")?.get("entries")?.as_array()?;
+        Some(rows.iter().map(|row| entry(Some(row))).collect())
+    };
+    let newest = page(1, "null", "null");
+    let (first, head) =
+        (entries(&newest).expect("a page")[0], entry(newest.get("value").and_then(|of| of.get("head"))));
+    let at = newest.get("value").and_then(|of| of.get("reading")).expect("a reading").canonical();
+    assert!(first > head, "the newest entry stands undone: {first}, {head}");
+    let behind = entries(&page(50, &first.to_string(), &at)).expect("the page behind");
+    assert!(behind.contains(&head), "the head's entry is in it: {behind:?}, {head}");
+    let gap = (1..first).find(|number| !behind.contains(number)).expect("a number that no entry has");
+    assert_eq!(entries(&page(1, &gap.to_string(), &at)), None, "there is no page after the number {gap}");
 
     let long: Vec<_> = (0..12_286).map(|at| ((1 + at % 1_200) * [1, -1][at as usize % 2]).to_string()).collect();
     let since = std::time::Instant::now();

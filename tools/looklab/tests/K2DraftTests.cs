@@ -37,6 +37,13 @@ internal static partial class Program
         (nameof(K2DraftTheStepsComeOnceIntoAChangedLayout), K2DraftTheStepsComeOnceIntoAChangedLayout),
         (nameof(K2DraftThePreviewHasItsRoomBesideTheSteps), K2DraftThePreviewHasItsRoomBesideTheSteps),
         (nameof(K2DraftTheWindowKeepsToTheRules), K2DraftTheWindowKeepsToTheRules),
+        (nameof(K2DraftThePressPreviewsWhatTheStepsShow), K2DraftThePressPreviewsWhatTheStepsShow),
+        (nameof(K2DraftNoPressAndNoKeyCommits), K2DraftNoPressAndNoKeyCommits),
+        (nameof(K2DraftTheKeyOfThePreviewIsNoKeyInAText), K2DraftTheKeyOfThePreviewIsNoKeyInAText),
+        (nameof(K2DraftTheSearchNamesTheKeyOfItsPlace), K2DraftTheSearchNamesTheKeyOfItsPlace),
+        (nameof(K2DraftACloseNamesATypedWordAndNothingElse), K2DraftACloseNamesATypedWordAndNothingElse),
+        (nameof(K2DraftALongWordsFieldLetsNoKeyThrough), K2DraftALongWordsFieldLetsNoKeyThrough),
+        (nameof(K2DraftTheStepsOfAPreviewAreTheDraftsTurns), K2DraftTheStepsOfAPreviewAreTheDraftsTurns),
     };
 
     private static JsonNode K2DraftRecorded(string name) => JsonNode.Parse(Repo("renderer/bridge/host/tests/data/solve-readings.json"))!["cases"]!.AsArray().Single(one => (string)one!["name"]! == name)!["answer"]!["value"]!.DeepClone();
@@ -53,6 +60,13 @@ internal static partial class Program
         public string? Busy, Fails, Refuses, NamingWhy;
         public ulong? Preview;
         public string? Answer;
+        // The host works a preview out; a phase that does not read; the drafts that it was asked to preview.
+        public bool Works;
+        public string? Broken;
+        public readonly List<string> Previewed = new();
+        // The entry that the head stands at, by the recorded page's number, and what else a test changes in a page.
+        public int Head = 8;
+        public Action<JsonNode>? Page;
         public Action? OnPrepare, Meanwhile, OnSend;
         public SolveDraft Line = null!;
         public readonly List<string> Sent = new(), Said = new(), Asked = new(), Library = new();
@@ -76,7 +90,8 @@ internal static partial class Program
         public string? Prepare() { Action? now = OnPrepare; OnPrepare = null; now?.Invoke(); return Busy; }
         public void Say(string row, string why) => Said.Add(row + ": " + why);
         public int Route() => At + (ToDraft ? 4 : 0);
-        public ulong? Pending() => Preview;
+        HostPreview? IDraftHost.Preview() => new(Preview, true, 0, null, Works ? new WordAtWork(99, 5000) : null);
+        private int[] Letters(IEnumerable<JsonObject> parts) => parts.SelectMany(part => part["letters"] is JsonArray turns ? turns.Select(one => (int)one!) : new[] { 1, 2, 3, 4 }).ToArray();
         public string? Result(ulong preview) => Answer;
         void IDraftHost.Library(string phase, bool quiet) => Library.Add(phase + (quiet ? " quietly" : ""));
         public void OpenLibrary() => Library.Add("open");
@@ -108,6 +123,8 @@ internal static partial class Program
                         if (letters == null) why = "the word does not read: word[...] with whole numbers between commas";
                         else { Phases[(string)of["phase"]!] = letters.Length == 0 ? new() : new() { Turns(letters) }; writes = true; }
                         break;
+                    // Its own draft, as it stands now. The answer comes later, as a job's receipt (Previews).
+                    case SolveDraft.PreviewRow: Equal(args, SolveDraft.DraftRecord); Previewed.Add(string.Join(" | ", Names.Select(name => string.Join(",", Letters(Phases[name]))))); break;
                     default: throw new InvalidOperationException("the draft sent " + row);
                 }
             if (writes) { Workspace++; Entry++; }
@@ -116,12 +133,15 @@ internal static partial class Program
             return new SentCall(SentState.Ended) { Receipt = receipt };
         }
 
-        private JsonNode History(JsonNode asked)
+        // The recorded page: entry 8 is the head and 9 stands undone over it. The numbers have gaps, as in a solve with steps of the
+        // layout and undos between them, and the host knows no page from a number that is no entry (history.rs, history_page).
+        private JsonNode? History(JsonNode asked)
         {
-            // The recorded page: entry 8 is the head and 9 stands undone over it.
             JsonNode page = K2DraftRecorded("history first"); long? before = (long?)asked["before"];
-            JsonNode[] rows = page["entries"]!.AsArray().Where(row => before == null || (long)row!["entry"]! < before).Take((int)asked["limit"]!).Select(row => row!.DeepClone()).ToArray();
-            page["entries"] = new JsonArray(rows); page["next"] = rows.Length == 0 ? null : (long)rows[^1]["entry"]!;
+            JsonNode[] all = page["entries"]!.AsArray().Select(row => row!.DeepClone()).ToArray(); foreach (JsonNode row in all) row["entry"] = 10 * (long)row["entry"]!;
+            if (before != null && all.All(row => (long)row["entry"]! != before)) return null;
+            JsonNode[] left = all.Where(row => before == null || (long)row["entry"]! < before).ToArray(), rows = left.Take((int)asked["limit"]!).ToArray();
+            page["entries"] = new JsonArray(rows); page["next"] = rows.Length == left.Length ? null : (long)rows[^1]["entry"]!; page["head"]!["entry"] = 10 * Head; Page?.Invoke(page);
             return page;
         }
 
@@ -130,16 +150,18 @@ internal static partial class Program
             Reads++; JsonNode asked = JsonNode.Parse(request.Json)!; string read = (string)asked["read"]!; Asked.Add(read);
             Action? now = Meanwhile; Meanwhile = null; now?.Invoke();
             if (Fails != null) return request.Failed(Fails);
+            if (read == "history.page" && History(asked) == null) return request.Failed("no such entry");
             JsonNode value = read switch
             {
                 "solve.roles" => new JsonObject { ["policy"] = PolicyName },
-                "history.page" => History(asked),
+                "history.page" => History(asked)!,
                 _ => new JsonObject
                 {
                     ["phases"] = new JsonArray(Names.Select(name =>
                     {
                         // More than the host lists comes back as its length alone (readings.rs, PHASE_BYTES).
-                        int[] letters = Phases[name].SelectMany(part => part["letters"] is JsonArray turns ? turns.Select(one => (int)one!) : new[] { 1, 2, 3, 4 }).ToArray(); bool whole = letters.Length <= 4000;
+                        int[] letters = Letters(Phases[name]); bool whole = letters.Length <= 4000;
+                        if (Broken == name) return new JsonObject { ["phase"] = name, ["record"] = "solving/draft/" + name.ToLowerInvariant(), ["refusal"] = new JsonObject { ["code"] = "KN5:missing.record", ["message"] = "its macro is gone" }, ["turns"] = null, ["notice"] = null, ["letters"] = null, ["parts"] = new JsonArray() };
                         return (JsonNode)new JsonObject
                         {
                             ["phase"] = name, ["record"] = "solving/draft/" + name.ToLowerInvariant(), ["refusal"] = null, ["turns"] = letters.Length, ["notice"] = whole ? null : "This phase is too long to list.",
@@ -217,7 +239,7 @@ internal static partial class Program
         string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs");
         Check(line.Contains("var field = new LineEdit {", StringComparison.Ordinal), "the field is no text field");
         // Enter is the field's too, an echo writes nothing, and the focus stays: no key after it goes to the puzzle.
-        Check(line.Contains("NameFieldKeys.SubmitLater(field, e, _ => Send(SolveDraft.EditRow, SolveDraft.Enters + name))", StringComparison.Ordinal) && !line.Contains("ReleaseFocus", StringComparison.Ordinal), "Enter leaves the field");
+        Check(line.Contains("NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name))", StringComparison.Ordinal) && !line.Contains("ReleaseFocus", StringComparison.Ordinal), "Enter leaves the field");
         // A press of the mouse on a phase leaves the keys to the turns; only the key that opens a field goes on in it.
         Equal(Regex.Matches(line, "GrabFocus").Count, 1); Check(adapter.Contains("argument is null && _line is { } line) Callable.From(() => { if (GodotObject.IsInstanceValid(line)) line.FocusField(); })", StringComparison.Ordinal), "a press takes the keys away from the turns");
         // Typing sends nothing at all.
@@ -346,10 +368,10 @@ internal static partial class Program
         var host = new K2DraftHost(); host.Writes("Prepare", K2DraftHost.Turns(1)); host.Settle(); host.Previews(); host.Settle(); host.Turn(); host.Types("Core", "word[1]"); host.Settle();
         host.Line.Take(host.Receipt(SolveDraft.TurnRow, CommandOutcome.Refused, "no", SolveDraft.LockRefusal)); host.Settle(); Sequence(host.Sent, Array.Empty<string>());
         Equal((host.Phase("Core").Counts, host.Phase("Cleanup").Counts), ("empty", "empty"));
-        // Every press, each once, and what each of them sends: one row of the draft, no preview and no commit.
-        foreach (string press in new[] { "input.destination.set draft", "operation.phase.select open:Core", "operation.phase.edit typed:Core", "operation.cleanup.from_prepare", "operation.phase.edit clear:Core", "macro.save draft:Prepare", "protection.policy.set strict", "protection.policy.set yes:strict" })
+        // Every press, each once, and what each of them sends: one row of the draft and no commit, and no preview but by its own press.
+        foreach (string press in new[] { "input.destination.set draft", "operation.phase.select open:Core", "operation.phase.edit typed:Core", "operation.cleanup.from_prepare", "operation.phase.edit clear:Core", "macro.save draft:Prepare", "protection.policy.set strict", "protection.policy.set yes:strict", "operation.preview" })
         { int before = host.Sent.Count; string[] of = press.Split(' '); host.Line.Press(of[0], of.Length > 1 ? of[1] : null); Check(host.Sent.Count - before <= 1, press + " sent more than one row"); }
-        Sequence(host.Sent.Select(sent => sent.Split(' ')[0]).Distinct(), new[] { SolveDraft.RouteRow, SolveDraft.PhaseRow, SolveDraft.EditRow, SolveDraft.CleanupRow, SolveDraft.PolicyRow });
+        Sequence(host.Sent.Select(sent => sent.Split(' ')[0]).Distinct(), new[] { SolveDraft.RouteRow, SolveDraft.PhaseRow, SolveDraft.EditRow, SolveDraft.CleanupRow, SolveDraft.PolicyRow, SolveDraft.PreviewRow });
         string model = Read("app/Chrome/Model/SolveDraft.cs"); foreach (string row in new[] { "operation.execute", "macro.add", "macro.select", "session.undo" }) Check(!model.Contains(row, StringComparison.Ordinal), "the draft knows " + row);
     }
 
@@ -357,8 +379,8 @@ internal static partial class Program
     private static void K2DraftWithJumbleOnItIsOffAndSaysWhy()
     {
         var host = new K2DraftHost(); host.Writes("Core", K2DraftHost.Turns(1)); host.Previews(); host.Settle(); host.Types("Core", "word[2]"); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); int reads = host.Reads; host.Settle();
-        Equal((host.View.Off, host.Chip, host.View.Undo, host.View.Offer, host.Reads), (SolveDraft.JumbleOff, "none", null, null, reads)); Check(host.View.Phases.All(phase => phase is { Counts: "", Holds: "", Open: false, Filled: false }), "a phase still shows its turns");
-        foreach ((string row, string? argument) in new (string, string?)[] { (SolveDraft.RouteRow, "draft"), (SolveDraft.PhaseRow, "open:Core"), (SolveDraft.EditRow, "typed:Core"), (SolveDraft.CleanupRow, null), (SolveDraft.PolicyRow, null), (SolveDraft.SaveRow, "draft:Core") })
+        Equal((host.View.Off, host.Chip, host.View.Undo, host.View.Offer, host.Reads, host.View.NoPreview), (SolveDraft.JumbleOff, "none", null, null, reads, SolveDraft.JumbleOff)); Check(host.View.Phases.All(phase => phase is { Counts: "", Holds: "", Open: false, Filled: false }), "a phase still shows its turns");
+        foreach ((string row, string? argument) in new (string, string?)[] { (SolveDraft.RouteRow, "draft"), (SolveDraft.PhaseRow, "open:Core"), (SolveDraft.EditRow, "typed:Core"), (SolveDraft.CleanupRow, null), (SolveDraft.PolicyRow, null), (SolveDraft.SaveRow, "draft:Core"), (SolveDraft.PreviewRow, null), (SolveDraft.PreviewRow, "typed:Core") })
         { Equal(host.Line.Why(row, argument), SolveDraft.JumbleOff, row); host.Line.Press(row, argument); Check(host.Said[^1].EndsWith(SolveDraft.JumbleOff, StringComparison.Ordinal), row + " says nothing"); }
         Sequence(host.Sent, Array.Empty<string>()); host.Mode = "jumble_off"; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal((host.View.Off, host.Phase("Core").Holds, host.Line.Field("Core").Text), (null, "+1", "word[2]"), "after Jumble");
     }
@@ -397,12 +419,20 @@ internal static partial class Program
     // The undo is one history for the puzzle and the draft: what it takes back is named before it does.
     private static void K2DraftTheNextUndoIsNamedBefore()
     {
-        // The recorded page's newest entry, 9, stands undone; the head is 8, a word of two turns or what the recording has there.
+        // The recorded page's newest entry, 9, stands undone, as after an undo of a commit; the head is 8.
         var host = new K2DraftHost(); JsonNode head = K2DraftRecorded("history first")["entries"]!.AsArray().Single(row => (long)row!["entry"]! == 8)!; Equal((string)head["class"]!, "word");
         string turns = SolveHistory.Counted((long)head["letters"]!, "turn"); Equal(host.View.Undo, "Undo: " + turns); Check(host.Asked.Count(read => read == "history.page") == 2, "the entry over the head is named");
         host.Line.Press(SolveDraft.RouteRow, "draft"); Equal(host.View.Undo, $"Undo: {turns} on the puzzle", "turns go to the draft, and the undo does not");
         // Not known any more after a change, until it is read again.
         host.State++; host.Line.Take(host.Receipt()); Equal(host.View.Undo, "Undo: …"); host.Settle(); Equal(host.View.Undo, $"Undo: {turns} on the puzzle", "read again");
+        // More of them stand undone, and the head lies further below: it is looked for page by page, each after an entry that is there.
+        host.Head = 6; host.State++; host.Line.Take(host.Receipt()); host.Asked.Clear(); host.Settle(); Check(host.View.Undo is { } step && step.StartsWith("Undo: ", StringComparison.Ordinal) && step != "Undo: …" && !step.Contains(turns, StringComparison.Ordinal), "the step before: " + host.View.Undo); Equal(host.Asked.Count, 2);
+        // A layout step between the two pages makes the first one out of date: the search begins anew.
+        host.State++; host.Line.Take(host.Receipt()); host.Line.Step(true, false); host.Meanwhile = () => { host.Workspace++; host.Line.Take(host.Receipt()); }; host.Settle(12); Check(host.View.Undo is { } anew && anew != "Undo: …" && anew != "Undo: no such entry", "begun anew: " + host.View.Undo);
+        // Nothing is left, an undo that the host refuses, and a page that does not come: the line says so, and never goes.
+        host.Page = page => { page["head"]!["entry"] = 0; page["head"]!["undo"] = new JsonObject { ["unavailable"] = "KN5:stale.undo_superseded" }; }; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal(host.View.Undo, "Undo: nothing is left");
+        host.Page = page => page["head"]!["undo"] = new JsonObject { ["unavailable"] = "KN5:stale.undo_superseded" }; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal(host.View.Undo, "Undo: " + SolveAction.Words["KN5:stale.undo_superseded"]);
+        host.Page = null; host.Fails = "the session does not answer"; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal(host.View.Undo, "Undo: the session does not answer");
     }
 
     private static void K2DraftOnePhaseIsTheActiveOneEverywhere()
@@ -481,5 +511,120 @@ internal static partial class Program
         Check(adapter.Contains("_asked is null ? null : _asked with { Confirms = confirms }", StringComparison.Ordinal) && Regex.Matches(adapter, @"seat\.Send\(").Count == 1, "the draft answers for the solver");
         // The words on the screen are few and plain.
         var host = new K2DraftHost(); foreach (string words in new[] { SolveDraft.NoWord, SolveDraft.Same, SolveDraft.TooLong, SolveDraft.JumbleOff, SolveDraft.EarlierState }) Check(words.Split(' ').Length <= 8 && !Regex.IsMatch(words, @"KN\d|ADR|K2|revision|letter"), words);
+    }
+
+    // Package 7b, never 1: the press previews another draft than the one that the steps show.
+    private static void K2DraftThePressPreviewsWhatTheStepsShow()
+    {
+        static string Shown(K2DraftHost of) => string.Join(" | ", of.View.Phases.Select(phase => phase.Holds.Replace("+", "").Replace(" ", "")));
+        var host = new K2DraftHost(); void Press(string? argument = null) { host.Sent.Clear(); host.Previewed.Clear(); host.Line.Press(SolveDraft.PreviewRow, argument); }
+        void Stops(string what, string why, string? argument = null) { Press(argument); Equal((host.Previewed.Count, host.Said.LastOrDefault()), (0, SolveDraft.PreviewRow + ": " + why), what); }
+        void Previews(string what, string? argument = null) { Press(argument); Equal(host.Previewed.Count, 1, what + ": " + host.Said.LastOrDefault()); host.Settle(); Equal(host.Previewed[0], Shown(host), what); }
+        // The button says why it cannot act; nothing is sent then.
+        Equal(new K2DraftHost().View.NoPreview, SolveMacros.NoDraft); Stops("an empty draft", SolveMacros.NoDraft); Sequence(host.Sent, Array.Empty<string>());
+        host.Writes("Core", K2DraftHost.Turns(1, -2)); host.Settle(); Equal(host.View.NoPreview, null); Previews("the draft"); Sequence(host.Sent, new[] { SolveDraft.PreviewRow + " " + SolveDraft.DraftRecord });
+        // A typed word that is not entered: the button and the key stop and name its phase. The key in its field enters it first.
+        host.Types("Core", "word[7]"); Equal(host.View.NoPreview, "Core: " + SolveDraft.NotEntered); Stops("a typed word", "Core: " + SolveDraft.NotEntered); Sequence(host.Sent, Array.Empty<string>());
+        Previews("the word of the field", "typed:Core"); Equal((host.Previewed[0], host.Phase("Core").Typed, host.Sent.Count, host.Sent[0].Split(' ')[0]), (" | 7 | ", false, 2, SolveDraft.EditRow));
+        Previews("the same key without a new word", "typed:Core"); Equal(host.Sent.Count, 1, "an entered word is entered again");
+        // Another phase's word stops it before anything is written, and a wrong one after the host refused it. Both words stay.
+        host.Types("Core", "word[8]"); host.Types("Prepare", "word[9]"); Stops("another phase's word", "Prepare: " + SolveDraft.NotEntered, "typed:Core"); Equal((host.Sent.Count, host.Line.Field("Core").Text, host.Line.Field("Prepare").Text), (0, "word[8]", "word[9]"));
+        host.Line.Press(SolveDraft.EditRow, "drop:Prepare"); host.Types("Core", "word[8, x]"); Press("typed:Core"); Equal((host.Previewed.Count, host.Sent.Count, host.Phase("Core").Typed, host.Phase("Core").Refusal != null), (0, 1, true, true), "a wrong word"); host.Line.Press(SolveDraft.EditRow, "drop:Core");
+        // The draft is another one by now: by another hand, by a key on its way, or under the reading of it.
+        host.Writes("Prepare", K2DraftHost.Turns(3)); Previews("a draft that was not read yet"); Equal(host.Previewed[0], "3 | 7 | "); host.OnPrepare = () => host.Writes("Cleanup", K2DraftHost.Turns(4)); Previews("a key on its way"); Equal(host.Previewed[0], "3 | 7 | 4");
+        host.Writes("Core", K2DraftHost.Turns(5)); host.Meanwhile = () => host.Writes("Core", K2DraftHost.Turns(6)); Stops("a draft that changes under its reading", SolveDraft.NotRead); host.Settle(); Previews("the next press"); Equal(host.Previewed[0], "3 | 6 | 4");
+        host.Fails = "the session does not answer"; host.Writes("Core", K2DraftHost.Turns(1)); Stops("a draft that does not read", "the session does not answer"); host.Fails = null; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle();
+        host.Broken = "Core"; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle(); Equal(host.View.NoPreview, "Core: its macro is gone"); Stops("a phase without a word", "Core: its macro is gone"); host.Broken = null; host.Writes("Core", K2DraftHost.Turns(1)); host.Settle();
+        // One preview at a time, by the host's word for it; out of sight as well, where the line reads nothing by itself.
+        host.Works = true; Stops("while one is worked out", SolveDraft.Building); host.Settle(1); Equal(host.View.NoPreview, SolveDraft.Building); host.Works = false; host.Settle(1); Equal(host.View.NoPreview, null);
+        host.Writes("Core", K2DraftHost.Turns(2)); Equal(host.Line.Why(SolveDraft.PreviewRow, null), null, "what was not read yet is no reason"); Previews("out of sight");
+        // Another solve opens under the press, with a draft of its own.
+        host.OnPrepare = () => { host.Opening = "o2"; host.Phases["Core"] = new() { K2DraftHost.Turns(11) }; host.Line.Take(host.Receipt()); }; Stops("another solve", SessionRows.OtherSession);
+        host.Types("Core", "word[12]"); host.OnPrepare = () => { host.Opening = "o3"; host.Line.Take(host.Receipt()); }; Press("typed:Core"); Sequence(host.Sent, Array.Empty<string>(), "a word of the solve before"); host.Line.Close(); Press(); Sequence(host.Sent, Array.Empty<string>(), "no solve");
+    }
+
+    // Never 2: a press or a key of the preview commits.
+    private static void K2DraftNoPressAndNoKeyCommits()
+    {
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), LabRegistry());
+        Equal(keys.Resolve("Shift+Enter", new[] { Keymap.Global })!.Command, SolveDraft.PreviewRow); Equal(keys.Bindings.Count(b => b.Key == "Shift+Enter"), 1, "the key had another row");
+        // What commits stays as it is (ADR-D03.32).
+        Sequence(keys.Bindings.Where(b => KeyRules.Commits(b.Command)).Select(b => b.Context + " " + b.Key), new[] { "global Ctrl+Enter", "editor Ctrl+Shift+Enter" });
+        // With a preview that could be committed, every press of the line and of the key's row sends a preview at the most.
+        var host = new K2DraftHost(); host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); host.Previews(); host.Settle(); Equal(host.Chip, "Net · passed");
+        foreach (string? argument in new[] { null, "typed:Core", null }) host.Line.Press(SolveDraft.PreviewRow, argument); Check(host.Sent.Count == 3 && host.Sent.All(sent => sent == SolveDraft.PreviewRow + " " + SolveDraft.DraftRecord), "more than a preview: " + string.Join(" / ", host.Sent));
+        // Both presses of the line name that row, and the draft answers for it before the library does.
+        string line = Read("app/Chrome/Ui/DraftLine.cs"); Check(line.Contains("Preview.Pressed += () => Send(SolveDraft.PreviewRow, null);", StringComparison.Ordinal) && !line.Contains("operation.execute", StringComparison.Ordinal), "the button of the preview");
+        Check(SolveDraft.Handles(SolveDraft.PreviewRow, null) && SolveDraft.Handles(SolveDraft.PreviewRow, "typed:Prepare") && new[] { "history:t-1", "macro:cycle", "{\"first\":3}", "typed:", "typed:Other" }.All(other => !SolveDraft.Handles(SolveDraft.PreviewRow, other)), "the previews of the others");
+    }
+
+    // Never 3: the key acts in the editor or in a text field that is no phase's. The frame's own part of it runs in Godot (K2DraftUi).
+    private static void K2DraftTheKeyOfThePreviewIsNoKeyInAText()
+    {
+        string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs");
+        K2P4InOrder(adapter, "the key in a text", "public void Attach(AdapterSeat seat)", "var held = _held = seat.Frame.KeyHeldBack;", "seat.Frame.KeyHeldBack = key => held?.Invoke(key) == true || DraftLine.InText(seat.Frame, key);", "public void Detach()", "seat.Frame.KeyHeldBack = _held;");
+        Check(line.Contains("frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit", StringComparison.Ordinal) && line.Contains("frame.Keys?.Resolve(key, frame.KeyContexts()) is { Command: SolveDraft.PreviewRow, Argument: null, Context: Keymap.Global }", StringComparison.Ordinal), "a text gives the key away");
+        // The key of the editor's own context is another row of the map and stays the editor's.
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), LabRegistry()); Equal(keys.Resolve("Ctrl+Enter", new[] { "editor", Keymap.Global })!.Context, "editor");
+        Check(Read("app/Live/D03UiB.cs").Contains("K2DraftUi.Run(", StringComparison.Ordinal), "the checks in Godot do not run");
+    }
+
+    // The command search says the key that runs the row where the solver was when they opened it.
+    private static void K2DraftTheSearchNamesTheKeyOfItsPlace()
+    {
+        CommandRegistry registry = LabRegistry(); Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry); var list = new PaletteModel(registry, keys, (_, _) => null);
+        string Key(string row, params string[] from) { list.From = from.Length == 0 ? null : from; return list.Rows(row).First(one => one.Command == row && one.Argument == null).Keys; }
+        Equal((Key("operation.preview", "global"), Key("operation.execute", "global")), ("Shift+Enter", "Ctrl+Enter")); Equal((Key("operation.preview", "editor", "global"), Key("operation.execute", "editor", "global")), ("Ctrl+Enter", "Ctrl+Shift+Enter"));
+        // A key that runs another row there is not named, nor one of a place where the solver is not.
+        Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("", "R", "", "G"));
+        Equal(Key("operation.preview"), "Ctrl+Enter, Shift+Enter", "a host that does not say where");
+        // The place is taken before the list has the keys, and the editor's text is one.
+        K2P4InOrder(Read("app/Chrome/Ui/CommandPalette.cs"), "the place of the search", "if (!IsOpen) Model.From = Contexts?.Invoke();", "base.Open();");
+        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("palette.Contexts = () => frame.GetViewport()?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();", StringComparison.Ordinal), "the shell does not say where the keys went");
+    }
+
+    // Never 4: a close or a switch asks although nothing would be lost, or loses a typed word without a word.
+    private static void K2DraftACloseNamesATypedWordAndNothingElse()
+    {
+        var host = new K2DraftHost(); void Names(string what, params string[] phases) => Sequence(host.Line.Unentered, phases.Select(phase => phase + ": a typed word that is not entered").ToArray(), what);
+        Names("nothing typed"); host.Line.Press(SolveDraft.PhaseRow, "open:Core"); Names("an open field"); host.Types("Core", "word[1]"); Names("a typed word", "Core"); host.Types("Prepare", "wo"); Names("two", "Prepare", "Core");
+        host.Types("Prepare", ""); host.Types("Prepare", "  "); Names("spaces", "Core"); host.Enters("Core"); host.Settle(); Names("entered"); host.Types("Core", "word[1, 2]"); host.Types("Core", "word[+1]"); Names("typed back to what the phase has");
+        host.Types("Core", ""); Names("an emptied field"); host.Types("Core", "word[1, x]"); host.Enters("Core"); Names("a word that the host refused", "Core"); host.Line.Press(SolveDraft.EditRow, "drop:Core"); Names("thrown away"); host.Types("Core", "word[5]"); host.Line.Close(); Names("another solve");
+        // The close of the window names each in its own question.
+        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));", StringComparison.Ordinal), "the close is silent about a typed word");
+        // A switch of the solve has one question, with a line for each; a yes to it is enough, and nothing typed asks nothing more.
+        IReadOnlyList<string> typed = Array.Empty<string>(); const string two = @"C:\solves\two", line = "This would be lost: Core: a typed word that is not entered";
+        K2P2Window Begin() { var one = new K2P2Window(); one.Life.Drops = () => typed; return one; }
+        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { "Core: a typed word that is not entered" };
+        foreach (var (row, argument, does) in new[] { (SessionLifecycle.Resume, two, two), (SessionLifecycle.New, SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
+        {
+            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines, new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
+            window.Asks(row, argument); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice"); Equal(window.Host.Rows.Count, 1);
+            window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
+        }
+        window = Begin(); window.Asks(SessionLifecycle.Reset, null); Check(!window.Life.Question!.Lines.Contains(line), "a reset leaves the typed word where it is");
+        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains("Drops = () => ShellAdapters.Draft.Unentered", StringComparison.Ordinal), "the switch does not know of typed words");
+    }
+
+    // Never 5: the field of a long word gives a key to the window, and Ctrl+Z there undoes a turn. Its keys run in Godot (K2DraftUi).
+    private static void K2DraftALongWordsFieldLetsNoKeyThrough()
+    {
+        K2P4InOrder(Read("app/Chrome/Ui/DraftLine.cs"), "the field's keys", "if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) }) return;", "if (!field.Editable) field.AcceptEvent(); else if (!field.IsEditing()) field.Edit();");
+    }
+
+    // A preview of the draft names its turns; any other word keeps its numbers alone.
+    private static void K2DraftTheStepsOfAPreviewAreTheDraftsTurns()
+    {
+        HostWord Word(string name, Action<JsonNode>? change = null) { JsonNode answer = K2DraftPreview(name); change?.Invoke(answer); return HostWord.Read(answer.ToJsonString(), (ulong)answer["value"]!["id"]!)!; }
+        // The recorded answer is of word[1, -2, 3, 4], whose digest the host wrote.
+        HostWord word = Word("typed"); Equal(word.Steps, 4); var host = new K2DraftHost(); string? Named(HostWord of) => host.Line.Steps(of) is { } steps ? string.Join(" ", steps) : null;
+        host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(Named(word), "+1 -2 +3 +4"); host.Writes("Prepare", K2DraftHost.Turns(1)); host.Writes("Core", K2DraftHost.Turns(-2, 3)); host.Writes("Cleanup", K2DraftHost.Turns(4)); host.Settle(); Equal(Named(word), "+1 -2 +3 +4", "over the phases");
+        // Longer: the first of them, as a cut gives. Others, in another order, or fewer: no names.
+        host.Writes("Cleanup", K2DraftHost.Turns(4, 5)); host.Settle(); Equal(Named(word), "+1 -2 +3 +4", "the first of the draft");
+        foreach (int[] other in new[] { new[] { 1, -2, 3, -4 }, new[] { -2, 1, 3, 4 }, new[] { 1, -2, 3 }, Array.Empty<int>() }) { host.Writes("Prepare"); host.Writes("Cleanup"); host.Writes("Core", K2DraftHost.Turns(other)); host.Settle(); Equal(Named(word), null, string.Join(",", other)); }
+        host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(Named(word with { Literal = null }), null, "an answer without the digest"); host.Mode = "jumble_on"; host.Line.Take(host.Receipt()); Equal(Named(word), null, "with Jumble on");
+        // The pane shows the names that it is given, and else the numbers.
+        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "letter 2");
+        Check(Repo(K2P4PreviewSource).Contains("preview.Take(word, ShellAdapters.Draft.Steps(word));", StringComparison.Ordinal), "the pane gets no names");
     }
 }
