@@ -618,6 +618,9 @@ internal sealed partial class PuzzleBodyView : Control
             case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Left or Key.Right } key:
                 _choice.Step(_body, key.Keycode == Key.Right ? 1 : -1);
                 break;
+            // One press is one step. A held arrow stays with the body, or the focus would walk off to another control.
+            case InputEventKey { Pressed: true, Echo: true, Keycode: Key.Left or Key.Right }:
+                break;
             case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter or Key.Space }:
                 _choice.Choose(_body);
                 _chosen();

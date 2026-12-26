@@ -150,6 +150,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), view = adapter.Split("sealed partial class PuzzleBodyView : Control")[1], sheet = adapter.Split("sealed partial class SolveQuestionSheet : ChromeOverlay")[1].Split("sealed partial class PuzzleBodyView : Control")[0];
         foreach (string part in new[] { "InputEventMouseButton", "InputEventMouseMotion", "Key.Left", "Key.Right", "Key.Enter", "FocusModeEnum.All", "_choice.Turn(", "_choice.Settle(", "_choice.Step(", "_choice.Choose(" }) Check(view.Contains(part, StringComparison.Ordinal), "a body has no " + part);
+        Check(Regex.IsMatch(view, @"Echo: true, Keycode: Key\.Left or Key\.Right \}:\s*break;"), "a held arrow walks the focus off the body");
         foreach (string never in new[] { "Run(", "UserEvent", "Lifecycle(", "Send(" }) Check(!view.Contains(never, StringComparison.Ordinal), "a body does more than turn its picture: " + never);
         Check(sheet.Contains("question.Puzzle is", StringComparison.Ordinal) && Regex.IsMatch(sheet, @"var first = row\.GetChildren\(\)\.OfType<Button>\(\)\.First\(\);[\s\S]*Open\(\);\s*first\.GrabFocus\(\);"), "the card does not begin on its Confirm"); Check(Regex.IsMatch(adapter, @"new SolveQuestionSheet\([\s\S]{0,200}?lifecycle\.Choose\b"), "the choice does not go into the question");
         Check(!Regex.IsMatch(Repo(K2P2Source + "PuzzleChoice.cs"), @"\bGodot\b"), "the choice needs the engine");
