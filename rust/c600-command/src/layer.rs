@@ -117,7 +117,6 @@ use std::time::{Duration, Instant};
 use c600_digest::sha256_hex;
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
 use c600_jumble::levels::{self, Base, Derived};
-use c600_jumble::observe::cuts;
 use c600_jumble::q5::{identity4, transpose};
 use c600_jumble::rotation;
 use c600_jumble::twist::{Menu, Twist};
@@ -177,6 +176,7 @@ mod filters;
 pub mod history;
 pub mod library;
 mod lifecycle;
+pub mod listing;
 mod names;
 pub mod notes;
 mod origins;
@@ -186,6 +186,7 @@ mod run_preview;
 pub mod solving;
 
 use computing::Held;
+use listing::Listing;
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
     ResolvedObject, FIND_LIMIT, OBJECT_COPY_ROW,
@@ -501,10 +502,13 @@ enum JobKind {
         sheet: WorksheetRef,
         draft: String,
     },
-    /// `jumble.repair.list`'s job: the cap the invocation named.
+    /// `jumble.repair.list`'s job: the cap the invocation named, and how many pairs the kernel looks at in one piece.
     Repair {
         cap: i64,
+        chunk: usize,
     },
+    /// A repair list that the host took to compute it on a worker ([`listing`]).
+    Listing(Box<Listing>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
     /// invocation's arguments, which the host's document service runs, and what an export's admission took for it.
     Document {
@@ -689,7 +693,8 @@ pub struct Position {
 }
 
 /// A live job (K2 P1, draft; [`CommandLayer::live_jobs`]): its ID, the command and request that started it, its row, and
-/// whether it runs (the host took it, or it is a playback) or still waits.
+/// whether it runs (the host took it, or it is a playback) or still waits. `progress` is how much of a running repair list
+/// is done and how much there is, in pairs, once the kernel has counted them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveJob {
     pub id: u64,
@@ -697,6 +702,7 @@ pub struct LiveJob {
     pub request: String,
     pub row: String,
     pub running: bool,
+    pub progress: Option<(u64, u64)>,
 }
 
 /// A command an unattended playback step dispatched (EV4.22; K2 P1, draft): no shell sent it, so the host learns of it,
@@ -1063,8 +1069,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     filter_state: filters::FilterState,
     /// The newest completed `worksheet.compare` job and its comparison (draft). It is transient: a reopen keeps none.
     comparison: Option<(u64, Value)>,
-    /// The newest completed `jumble.repair.list` job and its list (draft). It is transient: a reopen keeps none.
-    repairs: Option<(u64, Value)>,
+    /// The newest complete list of `jumble.repair.list`, by its job, and after it a newer job's answer without rows, of a
+    /// blocked or a closed cap (draft). They are transient: a reopen keeps none.
+    repairs: Vec<(u64, Value)>,
     /// The host's provenance reader (PS1.16, KN5.26). Without one, record writes are refused, and so are record
     /// previews and comparisons in a solving session.
     provenance: Option<Box<dyn Provenance>>,
@@ -1175,7 +1182,7 @@ impl<S: Store> CommandLayer<S> {
             filters: BTreeMap::new(),
             filter_state: filters::FilterState::default(),
             comparison: None,
-            repairs: None,
+            repairs: Vec::new(),
             blocks: BTreeMap::new(),
             provenance: None,
             views: None,
@@ -2242,18 +2249,22 @@ impl<S: Store> CommandLayer<S> {
     pub fn live_jobs(&self) -> Vec<LiveJob> {
         let live = |id: u64, key: Key, row: &str, running: bool| {
             let request = self.receipts.get(&key).map(|record| record.request.clone()).unwrap_or_default();
-            LiveJob { id, command: key.1, request, row: row.to_owned(), running }
+            LiveJob { id, command: key.1, request, row: row.to_owned(), running, progress: None }
         };
         let waiting = self.jobs.iter().map(|job| {
             let row = match &job.kind {
                 JobKind::Preview { .. } | JobKind::Word(_) | JobKind::Computing(_) => "operation.preview",
                 JobKind::Program(program) => program.row.as_str(),
                 JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
-                JobKind::Repair { .. } => REPAIR_LIST_ROW,
+                JobKind::Repair { .. } | JobKind::Listing(_) => REPAIR_LIST_ROW,
                 JobKind::Document { row, .. } => row.as_str(),
             };
-            let running = matches!(job.kind, JobKind::Computing(_));
-            live(job.id, (job.scope.clone(), job.command.clone()), row, running)
+            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_));
+            let progress = match &job.kind {
+                JobKind::Listing(list) => list.progress(),
+                _ => None,
+            };
+            LiveJob { progress, ..live(job.id, (job.scope.clone(), job.command.clone()), row, running) }
         });
         let running = self
             .running
@@ -2616,7 +2627,7 @@ impl<S: Store> CommandLayer<S> {
         self.running.clear();
         self.fenced.clear();
         self.comparison = None;
-        self.repairs = None;
+        self.repairs.clear();
         self.retire_filter_transients();
         self.commit_held = false;
         self.explore = None;
@@ -2970,10 +2981,12 @@ impl<S: Store> CommandLayer<S> {
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
 
-    /// Whether the exclusive lane takes a job of the solver's. A preview that a worker computes holds it against runs
-    /// alone: the solver's next preview takes its place, and their other jobs run beside it ([`computing`]).
+    /// Whether the exclusive lane takes a job of the solver's. A preview or a repair list that a worker computes holds it
+    /// against runs alone: the solver's next one takes its place, and their other jobs run beside it ([`computing`],
+    /// [`listing`]).
     fn exclusive_free(&self) -> Result<(), Error> {
-        let holds = |job: &Job| job.lane == Lane::Exclusive && !matches!(job.kind, JobKind::Computing(_));
+        let elsewhere = |job: &Job| matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_));
+        let holds = |job: &Job| job.lane == Lane::Exclusive && !elsewhere(job);
         match self.jobs.iter().any(holds) {
             true => Err(Error::new(code::LANE_FULL, "the exclusive lane holds a job")),
             false => Ok(()),
@@ -2982,8 +2995,13 @@ impl<S: Store> CommandLayer<S> {
 
     fn exclusive_free_for_runs(&self) -> Result<(), Error> {
         self.exclusive_free()?;
-        match self.computing() {
-            Some(_) => Err(Error::new(code::LANE_FULL, "the exclusive lane holds a preview that is still computed")),
+        let computed = self.jobs.iter().find_map(|job| match job.kind {
+            JobKind::Computing(_) => Some("the exclusive lane holds a preview that is still computed"),
+            JobKind::Listing(_) => Some("the exclusive lane holds a repair list that is still computed"),
+            _ => None,
+        });
+        match computed {
+            Some(detail) => Err(Error::new(code::LANE_FULL, detail)),
             None => Ok(()),
         }
     }
@@ -3612,15 +3630,16 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Runs every queued preview job at the current revision, in order. Program jobs wait for their host, and a preview
-    /// that the host took ([`CommandLayer::take_preview_job`]) for its worker.
+    /// Runs every queued preview job at the current revision, in order. Program jobs wait for their host, and a preview or
+    /// a repair list that the host took ([`CommandLayer::take_preview_job`], [`CommandLayer::take_repair_job`]) for its
+    /// worker.
     pub fn run_jobs(&mut self) -> usize {
         self.reconcile_documents();
         let mut ran = 0;
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
-                JobKind::Program(_) | JobKind::Computing(_) => keep.push_back(job),
+                JobKind::Program(_) | JobKind::Computing(_) | JobKind::Listing(_) => keep.push_back(job),
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -3629,8 +3648,8 @@ impl<S: Store> CommandLayer<S> {
                     self.build_comparison(job.id, &(job.scope, job.command), &sheet, &draft);
                     ran += 1;
                 }
-                JobKind::Repair { cap } => {
-                    self.build_repair(job.id, &(job.scope, job.command), cap);
+                JobKind::Repair { cap, chunk } => {
+                    self.build_list(&job, cap, chunk);
                     ran += 1;
                 }
                 JobKind::Document { row, args, reserved } => {
@@ -3650,6 +3669,15 @@ impl<S: Store> CommandLayer<S> {
         if let Some(record) = self.receipts.get_mut(key).filter(|record| !record.durable) {
             record.receipt.status = status;
         }
+    }
+
+    /// Settles the receipts of every command that `job` answers: the one that started it, and those that asked for the same
+    /// repair list while it was computed.
+    fn settle_job(&mut self, job: &Job, status: Status) {
+        if let JobKind::Listing(list) = &job.kind {
+            list.joined.iter().for_each(|key| self.settle(key, status.clone()));
+        }
+        self.settle(&(job.scope.clone(), job.command.clone()), status);
     }
 
     // ----- operation.preview.cancel -----
@@ -3861,6 +3889,8 @@ impl<S: Store> CommandLayer<S> {
             Derivation::Refused(r) => (None, r.effect, r.protection),
         };
         let id = self.next_job();
+        // The press's preview takes the place of one that a worker still computes, as it does of the pending one.
+        self.end_computing(CancelReason::Superseded(invocation.command.clone()));
         let preview = Preview {
             head: PreviewHead {
                 id,
@@ -4227,13 +4257,13 @@ impl<S: Store> CommandLayer<S> {
                 self.note_end(&job, PreviewState::Discarded);
             }
             self.drop_pending_filter_job(job.id);
-            self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ReplacedRevision));
+            self.settle_job(&job, Status::Cancelled(CancelReason::ReplacedRevision));
         }
         self.jobs = keep;
         // A comparison analysed the state this action replaced (LB7.2: a stored result never stands in for a fresh
         // one), and a repair list speaks only of the input it read (JI.12).
         self.comparison = None;
-        self.repairs = None;
+        self.repairs.clear();
         let running = std::mem::take(&mut self.running);
         for (id, program) in running {
             if program.kind == Kind::File {
@@ -5634,15 +5664,19 @@ impl<S: Store> CommandLayer<S> {
 
     // ----- jumble.repair.list -----
 
-    /// The list that completed `jumble.repair.list` job `job` made, while it is the newest one and no action has moved
-    /// the state since (draft): the value its completion's result reference digests. A reopen keeps none.
+    /// The answer that completed `jumble.repair.list` job `job` made, while no newer list has taken its place and no action
+    /// has moved the state since (draft): the value its completion's result reference digests. A complete list stays until
+    /// the next complete one, an answer for a blocked or a closed cap until the next answer. A reopen keeps none.
     pub fn repair_list(&self, job: u64) -> Option<&Value> {
-        self.repairs.as_ref().filter(|(id, _)| *id == job).map(|(_, value)| value)
+        self.repairs.iter().find(|(id, _)| *id == job).map(|(_, value)| value)
     }
 
     /// `jumble.repair.list {snapshot, cap, max_chunk}` (BND.2, the 17 October exception; JI.12, JI.33; draft): the
-    /// repair list at the cap the invocation names, on the head's poses. Admission queues a job on the exclusive lane;
-    /// [`CommandLayer::run_jobs`] runs it ([`CommandLayer::build_repair`]). The row names its cap: an invocation
+    /// repair list at the cap the invocation names, on the head's poses. Admission queues a job on the exclusive lane,
+    /// which a host takes to its worker or [`CommandLayer::run_jobs`] runs ([`listing`]); while the worker computes one,
+    /// the solver's ask at its cap has the same job, and one at another cap takes its place. A run's list is not checked
+    /// again when it is computed: admission held it to a command the solver invoked, and the list is a query of the
+    /// revision it was admitted at that changes nothing and picks no pair. The row names its cap: an invocation
     /// without one is refused with `KN5:input.argument_form` before this admission, so no job starts for an unnamed
     /// cap (BND.64), and nothing here picks a cap. Refused, queuing nothing, in this order:
     /// - no pinned twist menu (`KN5:input.row_not_built`) or Jumble off (`KN5:input.menu_word_needs_jumble_on`);
@@ -5656,7 +5690,7 @@ impl<S: Store> CommandLayer<S> {
     fn admit_repair(&mut self, caller: &Caller, invocation: &Invocation) -> Result<(Option<u64>, Status), Error> {
         self.jumble_mode(REPAIR_LIST_ROW)?;
         let args = invocation.args.as_object().expect("the dispatch checked that the arguments are an object");
-        let cap = repair::named_cap(args)?;
+        let (cap, chunk) = repair::named_cap(args)?;
         let snapshot = args.get("snapshot").expect("the dispatch checked that the row's arguments are named");
         let row = self.known(REPAIR_LIST_ROW)?;
         let as_revision = Row { arguments: [("snapshot".to_owned(), "RevisionRef".to_owned())].into(), ..row.clone() };
@@ -5674,45 +5708,15 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         self.exclusive_free_for(caller)?;
-        let id = self.next_job();
+        self.generation += 1;
         let (command, scope) = (invocation.command.clone(), caller.scope());
-        self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind: JobKind::Repair { cap } });
-        self.generation += 1;
+        if let Some(id) = self.join_list(cap, &(scope.clone(), command.clone())) {
+            return Ok((Some(id), Status::Running(id)));
+        }
+        let id = self.next_job();
+        self.end_list(CancelReason::Superseded(command.clone()));
+        self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind: JobKind::Repair { cap, chunk } });
         Ok((Some(id), Status::Running(id)))
-    }
-
-    /// Runs `jumble.repair.list` job `id` and settles its receipt: `completed(query)` with the list's digest, kept as
-    /// the newest list ([`CommandLayer::repair_list`]), or failed with [`CommandLayer::repair_now`]'s error. Unlike a
-    /// run's preview, a run's list is not checked again here: admission held it to a command the solver invoked, and
-    /// the list is a query of the revision it was admitted at that changes nothing and picks no pair.
-    fn build_repair(&mut self, id: u64, key: &Key, cap: i64) {
-        let status = match self.repair_now(cap) {
-            Ok(value) => {
-                let result = ResultRef { job: Some(id), digest: digest(&value) };
-                self.repairs = Some((id, value));
-                let revision = self.revision.clone();
-                Status::Completed(Completion { kind: CompletionKind::Query, revision, result: Some(result) })
-            }
-            Err(error) => Status::Failed(error),
-        };
-        self.settle(key, status);
-        self.generation += 1;
-    }
-
-    /// The repair list at `cap` on the head's poses (draft): the kernel's answer whole
-    /// (`c600_jumble::observe::cuts::repair_list`, with no pair budget and no cancellation), worded by
-    /// [`repair::worded`]. Its `status` is the kernel's: `completed` with its rows, or `error` with no outcomes for a
-    /// blocked or closed cap, a fact about the configuration (BND.4). A state change cancels a queued job
-    /// ([`CommandLayer::end_revision`]), so the job reads the input it was admitted at. An engine fault is
-    /// `KN5:consistency.state_hash_mismatch`, as for the other jumbling rows.
-    fn repair_now(&self, cap: i64) -> Result<Value, Error> {
-        let (Some(twists), Some(jumbled)) = (&self.twists, &self.jumbled) else {
-            let detail = format!("`{REPAIR_LIST_ROW}` reads the poses: Jumble is off");
-            return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
-        };
-        let list = cuts::repair_list(&twists.context, jumbled.derived.state(), cap, None, None, None);
-        let engine = |error: String| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-        Ok(repair::worded(list.map_err(engine)?, cap))
     }
 
     /// The exact analysis of `letters` as one complete operation from the head under the protection and policy in

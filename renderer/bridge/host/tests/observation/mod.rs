@@ -446,6 +446,9 @@ fn the_same_state_opened_again_is_another_key() {
 #[test]
 fn a_new_head_ends_the_running_read_at_its_look() {
     let run = Run::empty("observed-looks");
+    // Every read has as many looks as the first one only when the shared tables are there: a read that waits for the
+    // worker that builds them looks as long as it waits.
+    c600_jumble::observe::tables(&model().1).expect("the shared tables");
     let (worker, probe) = watch(&run, false);
     begin(&run, created(&run, &run.folder), Path::new(&run.folder));
     assert_eq!(state(&settled(&run, M6H_NONE)), "complete");

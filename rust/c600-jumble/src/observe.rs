@@ -17,7 +17,8 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::time::Duration;
 
 use c600_kernel::json::Value;
 use num_bigint::BigInt;
@@ -510,13 +511,26 @@ pub fn tables(ctx: &Context) -> Result<&Tables, String> {
 }
 
 /// [`tables`], which `cancel` ends during a cold build: a half-built table is discarded so the next caller builds it
-/// cleanly, while two uncancelled concurrent callers still build it once.
+/// cleanly, while two uncancelled concurrent callers still build it once. `cancel` ends the wait for another caller's build
+/// too.
 pub fn tables_until<'a>(ctx: &'a Context, cancel: Cancel<'_>) -> Result<&'a Tables, Halt> {
     if let Some(ready) = ctx.observe.get() {
         return ready.as_ref().map_err(|e| Halt::Failed(e.clone()));
     }
     cancel.check()?;
-    let _guard = ctx.observe_build.lock().map_err(|_| Halt::Failed("observe tables lock poisoned".into()))?;
+    // The lock guards no data, so a build that panicked under it fails no later read. A read that waits for another
+    // one's build goes on asking whether to stop.
+    let _guard = loop {
+        match ctx.observe_build.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) if cancel.0.is_none() => {
+                break ctx.observe_build.lock().unwrap_or_else(PoisonError::into_inner);
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
+        cancel.check()?;
+    };
     if let Some(ready) = ctx.observe.get() {
         return ready.as_ref().map_err(|e| Halt::Failed(e.clone()));
     }
@@ -1972,6 +1986,44 @@ mod tests {
         assert_eq!(pose_rows(&ctx, &state).expect("pose rows"), rows);
         assert_eq!(t.m_facts.lock().unwrap().keys().cloned().collect::<BTreeSet<_>>(), own);
         assert_eq!(pose_rows(&ctx, &state).expect("pose rows"), rows);
+    }
+
+    /// K2 P7-06: a read that panicked while it built the tables fails no later one.
+    #[test]
+    fn a_panic_during_the_build_leaves_the_tables_to_the_next_read() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Context::load(&root.join("assets")).expect("model");
+        let asked = std::cell::Cell::new(0);
+        let panics = || {
+            asked.set(asked.get() + 1);
+            assert!(asked.get() < 5, "the test's own panic inside the build");
+            false
+        };
+        let read = std::panic::AssertUnwindSafe(|| tables_until(&ctx, Cancel(Some(&panics))).is_ok());
+        assert!(std::panic::catch_unwind(read).is_err());
+        assert!(ctx.observe_build.is_poisoned() && ctx.observe.get().is_none());
+        assert!(tables(&ctx).is_ok());
+        assert_eq!(table_builds(&ctx), 1);
+    }
+
+    /// K2 P7-06: a read that waits for another one's build still stops when it is asked to.
+    #[test]
+    fn a_read_stops_while_another_one_builds_the_tables() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Arc::new(Context::load(&root.join("assets")).expect("model"));
+        let building = ctx.observe_build.lock().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let reader = ctx.clone();
+        let read = std::thread::spawn(move || {
+            let asked = std::cell::Cell::new(0);
+            let stops = || asked.replace(asked.get() + 1) > 2;
+            let _ = tell.send(matches!(tables_until(&reader, Cancel(Some(&stops))), Err(Halt::Cancelled)));
+        });
+        let stopped = told.recv_timeout(std::time::Duration::from_secs(20));
+        drop(building);
+        read.join().expect("the read ends");
+        assert_eq!(stopped, Ok(true), "it waited for the build");
+        assert_eq!(table_builds(&ctx), 0);
     }
 
     #[test]

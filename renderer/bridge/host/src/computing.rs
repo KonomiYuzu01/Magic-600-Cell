@@ -78,38 +78,38 @@ fn compute(exact: &Exact, job: PreviewJob, watch: Option<&Watch>) -> Done {
 
 type Job = (PreviewJob, Option<Watch>);
 
-struct Worker {
-    jobs: Option<Sender<Job>>,
-    done: Receiver<Done>,
+/// One thread that does jobs of kind `J` in their order and gives a `D` for each.
+pub(crate) struct Worker<J, D> {
+    jobs: Option<Sender<J>>,
+    pub(crate) done: Receiver<D>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Worker {
-    fn start(exact: Arc<Exact>) -> Option<Worker> {
-        let (jobs, inbox) = channel::<Job>();
+impl<J: Send + 'static, D: Send + 'static> Worker<J, D> {
+    pub(crate) fn start(name: &str, mut work: impl FnMut(J) -> D + Send + 'static) -> Option<Worker<J, D>> {
+        let (jobs, inbox) = channel::<J>();
         let (outbox, done) = channel();
         let work = move || {
-            // A job that a newer one replaced ends at its first letter.
-            while let Ok((job, watch)) = inbox.recv() {
-                if outbox.send(compute(&exact, job, watch.as_ref())).is_err() {
+            while let Ok(job) = inbox.recv() {
+                if outbox.send(work(job)).is_err() {
                     return;
                 }
             }
         };
-        let thread = std::thread::Builder::new().name("c600-shell-preview".to_owned()).spawn(work).ok()?;
+        let thread = std::thread::Builder::new().name(name.to_owned()).spawn(work).ok()?;
         Some(Worker { jobs: Some(jobs), done, thread: Some(thread) })
     }
 
     /// Hands `job` to the thread, or gives it back when the thread has ended.
-    fn submit(&self, job: Job) -> Result<(), PreviewJob> {
+    pub(crate) fn submit(&self, job: J) -> Result<(), J> {
         match &self.jobs {
-            Some(jobs) => jobs.send(job).map_err(|error| error.0 .0),
-            None => Err(job.0),
+            Some(jobs) => jobs.send(job).map_err(|error| error.0),
+            None => Err(job),
         }
     }
 }
 
-impl Drop for Worker {
+impl<J, D> Drop for Worker<J, D> {
     /// Ends the thread with the job it has, and waits for it.
     fn drop(&mut self) {
         self.jobs = None;
@@ -123,7 +123,7 @@ impl Drop for Worker {
 /// end stops the worker.
 #[derive(Default)]
 pub(crate) struct Computing {
-    worker: Option<Worker>,
+    worker: Option<Worker<Job, Done>>,
     /// The answer of the newest job, should its thread be lost.
     lost: Option<BuiltPreview>,
     /// The picture of the pending preview, by its number, until the view draws it.
@@ -168,11 +168,14 @@ impl Computing {
     /// Hands `job` to the worker. Its result when there is no thread, so that it is computed here.
     fn submit(&mut self, job: PreviewJob, exact: &Arc<Exact>) -> Option<Done> {
         if self.worker.is_none() {
-            self.worker = Worker::start(Arc::clone(exact));
+            // A job that a newer one replaced ends at its first letter.
+            let exact = Arc::clone(exact);
+            let work = move |(job, watch): Job| compute(&exact, job, watch.as_ref());
+            self.worker = Worker::start("c600-shell-preview", work);
         }
         self.lost = Some(job.lost("the thread that computed the preview ended"));
         let job = match &self.worker {
-            Some(worker) => worker.submit((job, self.watch.clone())).err()?,
+            Some(worker) => worker.submit((job, self.watch.clone())).err()?.0,
             None => job,
         };
         Some(compute(exact, job, None))

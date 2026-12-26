@@ -655,6 +655,7 @@ impl Session {
             request: String::new(),
             row: None,
             running: true,
+            progress: None,
         };
         let live = BTreeMap::from([(base, Job { ticket: opening.clone(), row })]);
         Ok(Session {
@@ -688,7 +689,10 @@ impl Session {
             .map_err(|_| (M6H_E_HOST, stopped().message))?;
         self.live.insert(
             job,
-            Job { ticket, row: JobRow { owner: M6H_JOB_RESEARCH, job, command, request, row, running: false } },
+            Job {
+                ticket,
+                row: JobRow { owner: M6H_JOB_RESEARCH, job, command, request, row, running: false, progress: None },
+            },
         );
         Ok(job)
     }
@@ -1530,6 +1534,7 @@ mod tests {
             request: String::new(),
             row: None,
             running: true,
+            progress: None,
         };
         session.live.insert(7, Job { ticket: ticket.clone(), row });
         assert!(ticket.start() && ticket.publish(true));
