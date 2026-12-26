@@ -325,7 +325,7 @@ internal static partial class Program
         var feed = new SessionFeed(LabRegistry()); var session = new K2P1Session(); feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); feed.Take(session.Undo()); feed.End(); Check(feed.Moves == null, "the program has a list of its own");
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"), adapters = Repo("renderer/shell/project/ShellAdapters.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
         Check(Regex.IsMatch(chrome, @"new SessionFeed\(registry, SampleOn \? [^;]* : null\);") && chrome.Contains("history ?? ShellAdapters.History.Dock(frame, registry, layouts)", StringComparison.Ordinal), "the program's dock is not the host's history");
-        Check(adapters.Contains("new IShellAdapter[] { History, Lifecycle, Services, Research, Overlay, Views }", StringComparison.Ordinal), "a row for an entry goes to another package first");
+        Check(adapters.Contains("All => _all ??= new IShellAdapter[] { History, ", StringComparison.Ordinal), "a row for an entry goes to another package first");
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
         Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("Follow = FollowSolve };", StringComparison.Ordinal), "the packages follow by another way");
         Equal((HistoryReadouts.Position(K2HistRecord.Value["lived first"].Moves).Value, HistoryReadouts.Position((HistoryPlace?)null).Value), ("55/58", "0/0"));
