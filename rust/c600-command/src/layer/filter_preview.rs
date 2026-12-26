@@ -25,9 +25,9 @@ use super::filter_eval::{
 use super::filters::{fresh_opening, Applied};
 use super::{CommandLayer, JobOutput, PreviewState, ProgramJob};
 use crate::filter::{
-    check_rule_lengths, valid_style_id, DraftFilter, FilterBinding, FilterComposition, FilterKind, FilterPreviewBasis,
-    FilterPreviewDeps, FilterRef, FilterRule, OpenPreviewBasis, ResolvedFilter, FILTER_APPLY_RECORD,
-    FILTER_DRAFT_RECORD, MAX_FILTER_BINDINGS, MAX_FILTER_RULES,
+    check_rule_lengths, valid_style_id, DraftFilter, FilterAtomDeps, FilterBinding, FilterComposition, FilterKind,
+    FilterPreviewBasis, FilterPreviewDeps, FilterRef, FilterRule, OpenPreviewBasis, ResolvedFilter,
+    FILTER_APPLY_RECORD, FILTER_DRAFT_RECORD, MAX_FILTER_BINDINGS, MAX_FILTER_RULES,
 };
 use crate::receipt::{code, digest, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::store::{Store, Transaction};
@@ -72,6 +72,13 @@ impl StagedSource {
 pub(super) struct PendingFilterPreview {
     pub request: FilterPreviewRequest,
     resolved: ResolvedFilter,
+}
+
+impl PendingFilterPreview {
+    /// The `FilterRef` it was asked for.
+    pub(super) fn source(&self) -> &Value {
+        &self.resolved.source
+    }
 }
 
 /// Everything a preview's request holds but its job.
@@ -314,26 +321,8 @@ impl<S: Store> CommandLayer<S> {
         // The staged definition's reads, then those that only the applied one needed.
         let mut reads = workspace.reads().clone();
         reads.extend(source.resolved.reads.iter().map(|read| (read.record.clone(), read.clone())));
-        let state = &self.filter_state;
-        let shows_buffers = state.display_policy.show_reference_buffers;
-        let orbit = (deps.working_orbit || shows_buffers).then(|| (state.working_orbit_gen, self.working_orbit()));
-        let basis = FilterPreviewBasis {
-            session: self.revision.session.clone(),
-            epoch: self.revision.epoch,
-            model: self.revision.identity.clone(),
-            mode: self.revision.mode,
-            state: self.revision.state,
-            state_digest: self.state_digest().to_owned(),
-            active_filter: Some(self.filter_read(FILTER_APPLY_RECORD)?),
-            reads: reads.into_values().collect(),
-            working_orbit: orbit,
-            selected_piece: deps.selected.then_some((state.selected_piece_gen, state.selected_piece)),
-            protection: deps.protected.then(|| (self.revision.protection, self.protected_orbits_digest())),
-            open_preview: deps.preview.then(|| self.open_preview_basis()),
-            display_policy: state.display_policy,
-            deps,
-        };
-        let inputs = self.filter_inputs(basis.deps.preview, workspace.inputs(&names))?;
+        let basis = self.filter_basis(deps, self.filter_read(FILTER_APPLY_RECORD)?, reads.into_values().collect());
+        let inputs = self.filter_inputs(basis.deps.preview, Arc::new(workspace.inputs(&names)))?;
         Ok(PreparedPreview {
             resolved: source.resolved,
             origin: source.origin,
@@ -344,6 +333,35 @@ impl<S: Store> CommandLayer<S> {
             active,
             inputs,
         })
+    }
+
+    /// What a filter that reads `deps` is evaluated from now: the applied filter as `active` read it, the records it was
+    /// made from, and the present value of everything else that it reads.
+    pub(super) fn filter_basis(
+        &self,
+        deps: FilterAtomDeps,
+        active: RecordRead,
+        reads: Vec<RecordRead>,
+    ) -> FilterPreviewBasis {
+        let state = &self.filter_state;
+        let shows_buffers = state.display_policy.show_reference_buffers;
+        let orbit = (deps.working_orbit || shows_buffers).then(|| (state.working_orbit_gen, self.working_orbit()));
+        FilterPreviewBasis {
+            session: self.revision.session.clone(),
+            epoch: self.revision.epoch,
+            model: self.revision.identity.clone(),
+            mode: self.revision.mode,
+            state: self.revision.state,
+            state_digest: self.state_digest().to_owned(),
+            active_filter: Some(active),
+            reads,
+            working_orbit: orbit,
+            selected_piece: deps.selected.then_some((state.selected_piece_gen, state.selected_piece)),
+            protection: deps.protected.then(|| (self.revision.protection, self.protected_orbits_digest())),
+            open_preview: deps.preview.then(|| self.open_preview_basis()),
+            display_policy: state.display_policy,
+            deps,
+        }
     }
 
     /// The open operation preview as a filter reads it (A3 rule 10, P5-07): a fresh one that is ready or presented,
@@ -360,7 +378,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The positions that the open operation preview moves; none while its replacement waits.
-    pub(super) fn open_preview_positions(&self) -> Result<Vec<usize>, Error> {
+    pub fn open_preview_positions(&self) -> Result<Vec<usize>, Error> {
         let open = self.open_operation().filter(|_| !self.jobs.iter().any(super::Job::previews));
         let Some(open) = open else { return Ok(Vec::new()) };
         let homes = self.home_slots()?;
@@ -387,20 +405,27 @@ impl<S: Store> CommandLayer<S> {
         self.records.get(&read.record).map_or(0, |entry| entry.version) == read.version
     }
 
+    /// Whether every record that `basis` was made from is as it was read, the applied filter among them, in this opening
+    /// of this session.
+    pub(super) fn reads_stand(&self, basis: &FilterPreviewBasis) -> bool {
+        (basis.session.as_str(), basis.epoch) == (self.revision.session.as_str(), self.revision.epoch)
+            && basis.model == self.revision.identity
+            && basis.active_filter.iter().chain(&basis.reads).all(|read| self.read_stands(read))
+    }
+
     /// KN0.9's freshness with A3 rule 12, for a request that finishes, a preview that is applied, and the apply that is
     /// published: its editor stamp is the newest, and all it was captured from is unchanged.
-    fn filter_request_stands(&self, origin: &RequestOrigin, basis: &FilterPreviewBasis) -> bool {
+    pub(super) fn filter_request_stands(&self, origin: &RequestOrigin, basis: &FilterPreviewBasis) -> bool {
         let state = &self.filter_state;
         let newest = match origin {
             RequestOrigin::Editor(stamp) => state.current.as_ref() == Some(stamp),
             RequestOrigin::IndependentLayer => true,
         };
         newest
-            && (basis.session.as_str(), basis.epoch) == (self.revision.session.as_str(), self.revision.epoch)
-            && (basis.model.as_str(), basis.mode) == (self.revision.identity.as_str(), self.revision.mode)
+            && self.reads_stand(basis)
+            && basis.mode == self.revision.mode
             && (basis.state, basis.state_digest.as_str()) == (self.revision.state, self.state_digest())
             && basis.display_policy == state.display_policy
-            && basis.active_filter.iter().chain(&basis.reads).all(|read| self.read_stands(read))
             && basis.working_orbit.is_none_or(|held| held == (state.working_orbit_gen, self.working_orbit()))
             && basis.selected_piece.is_none_or(|held| held == (state.selected_piece_gen, state.selected_piece))
             && basis.protection.as_ref().is_none_or(|(revision, orbits)| {

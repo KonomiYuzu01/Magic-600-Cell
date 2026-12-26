@@ -4178,6 +4178,158 @@ mod p5 {
             assert_eq!((resolved.work.positions.len(), resolved.work.slots.len()), (24, 48));
         }
 
+        /// A number and what it counts are one selection: after a move, for every set, the members are as many as the
+        /// number says, each piece is the one that is in its place, and the composed sets are what they are called. What
+        /// cannot be compared has no number and no members.
+        #[test]
+        fn a_number_and_its_members_never_differ() {
+            use c600_command::CountedSet;
+            let members = |f: &P5Fixture, job: u64| {
+                let kept = f.layer.filter_preview(job).unwrap();
+                assert_eq!(kept.selection().state().digest(), f.layer.snapshot().digest());
+                CountedSet::ALL.map(|set| {
+                    let (mut sets, mut pair) = (MemberSets::default(), CountPair::default());
+                    for member in kept.selection().members(set)? {
+                        assert!(kept.selection().has(set, member.position), "{set:?}");
+                        assert_eq!(kept.selection().occupants()[member.position] as usize, member.piece);
+                        sets.positions.insert(member.position as u32);
+                        sets.pieces.insert(member.piece as u32);
+                        sets.slots.extend(member.slots);
+                        sets.stickers.extend(member.stickers());
+                        pair.pieces += 1;
+                        pair.slots += member.slots.len();
+                    }
+                    check_sets(f, &sets);
+                    let json = kept.counts().to_json();
+                    assert_eq!(json.get(set.name()), Some(&pair.to_json()), "{set:?}");
+                    Some(sets)
+                })
+            };
+            let mut f = p5_fixture();
+            f.commit_word(&[1, 5]);
+            f.apply_expression("O30 & cap_of(C3)", FilterKind::Query, FilterComposition::Replace);
+            let count = |f: &mut P5Fixture, text: &str, composition| {
+                let generation = f.next_gen;
+                f.next_gen += 1;
+                let staged = f.layer.prepare_filter(text, None, FilterKind::Query, composition, generation).unwrap();
+                counted(f, &staged)
+            };
+            let job = count(&mut f, "cell(C3)", FilterComposition::Subtract);
+            let [matched, work, visible, added, removed, reference] = members(&f, job).map(Option::unwrap);
+            assert!(
+                !matched.positions.is_disjoint(&removed.positions) && work.positions.is_disjoint(&removed.positions)
+            );
+            assert!(work.positions.is_disjoint(&matched.positions) && added == MemberSets::default());
+            assert_eq!((visible, reference), (work.clone(), MemberSets::default()));
+            assert_ne!(ids(&work.pieces), ids(&work.positions), "the move put other pieces there");
+
+            // With an applied filter that cannot be evaluated nothing is added or removed, not even nothing.
+            assert!(done(&f.save_set("identity", "Dep", &[1000], false)));
+            f.apply_expression("set(\"Dep\")", FilterKind::Query, FilterComposition::Replace);
+            assert!(done(&f.save_set("identity", "Dep", &[1001], true)));
+            let job = count(&mut f, "cell(C3)", FilterComposition::Replace);
+            let sets = members(&f, job);
+            assert!(sets[3].is_none() && sets[4].is_none(), "added and removed are unknown");
+            assert_eq!(f.layer.filter_preview(job).unwrap().selection().count(CountedSet::Added), None);
+        }
+
+        /// A worker evaluates the applied filter from what was captured, without the layer. What it gives is of that state,
+        /// and the layer says as soon as that is not the present one. The definition is read once, not at every move.
+        #[test]
+        fn a_worker_gives_the_applied_filter_of_the_captured_state_alone() {
+            use c600_command::CountedSet;
+            let given = |f: &P5Fixture, request: &c600_command::AppliedFilterRequest| {
+                let request = request.clone();
+                let selection = thread::spawn(move || evaluator().applied(&request)).join().unwrap().unwrap();
+                [CountedSet::Work, CountedSet::ReferenceOnly].map(|set| {
+                    let members: Vec<_> = selection.members(set).unwrap().collect();
+                    let of = |pick: &dyn Fn(&c600_command::Member) -> usize| {
+                        members.iter().map(|m| pick(m) as u32).collect()
+                    };
+                    let sets: [std::collections::BTreeSet<u32>; 2] = [of(&|m| m.position), of(&|m| m.piece)];
+                    assert_eq!(sets[0].len(), sets[1].len(), "{:?}", f.layer.revision());
+                    sets
+                })
+            };
+            let wanted = |f: &P5Fixture| {
+                let shown = f.layer.resolve_applied_membership().unwrap().unwrap();
+                [shown.work, shown.reference].map(|sets| [sets.positions, sets.pieces])
+            };
+            let mut f = p5_fixture();
+            assert!(f.layer.applied_filter_request(None).unwrap().is_none(), "no filter is applied");
+            for (text, kind) in [("O30 & unsolved", FilterKind::Query), ("O30 & cell(C3)", FilterKind::Identity)] {
+                f.apply_expression(text, kind, FilterComposition::Replace);
+                let before = f.layer.applied_filter_request(None).unwrap().unwrap();
+                assert!(f.layer.applied_filter_stands(&before));
+                let old = given(&f, &before);
+                assert_eq!(old, wanted(&f), "{kind:?}");
+
+                f.commit_word(&[1, 5]);
+                assert!(!f.layer.applied_filter_stands(&before), "it is of an earlier state");
+                let now = f.layer.applied_filter_request(Some(&before)).unwrap().unwrap();
+                assert!(f.layer.applied_filter_stands(&now));
+                assert_eq!(given(&f, &now), wanted(&f), "{kind:?}");
+                assert_eq!(given(&f, &before), old, "a captured request never changes");
+                assert_ne!(old, wanted(&f), "{kind:?}");
+
+                // An undo of the apply gives the earlier filter back, or none; what was captured says nothing of it.
+                undo(&mut f);
+                undo(&mut f);
+                assert!(!f.layer.applied_filter_stands(&now) && !f.layer.applied_filter_stands(&before));
+                assert!(f.layer.applied_filter_request(Some(&now)).unwrap().is_none(), "no filter is applied again");
+            }
+
+            // The working orbit is read only by a filter that names it.
+            f.layer.set_working_orbit(Some(30)).unwrap();
+            f.apply_expression("active", FilterKind::Query, FilterComposition::Replace);
+            let of_30 = f.layer.applied_filter_request(None).unwrap().unwrap();
+            f.layer.set_working_orbit(Some(5)).unwrap();
+            assert!(!f.layer.applied_filter_stands(&of_30));
+            let of_5 = f.layer.applied_filter_request(Some(&of_30)).unwrap().unwrap();
+            assert_eq!(given(&f, &of_5), wanted(&f));
+            f.layer.set_working_orbit(None).unwrap();
+            assert!(f.layer.applied_filter_request(Some(&of_5)).is_err(), "`active` needs a working orbit");
+        }
+
+        /// What an editor lists: the candidate and the draft while they stand, the counts that are asked for, and every
+        /// saved filter, the one that cannot be used with its reason.
+        #[test]
+        fn the_editor_s_lists_name_what_stands() {
+            let mut f = p5_fixture();
+            let staged = candidate(&mut f, "O30&cell(C3)", FilterKind::Position);
+            let (named, rules, composition, target) = f.layer.filter_candidate().unwrap();
+            assert_eq!((&named, composition, target), (&staged, FilterComposition::Replace, FilterKind::Position));
+            assert_eq!(rules, [FilterRule::work("O30 & cell(C3)")]);
+            let edit = start(&mut f, FILTER_EDIT_ROW, json::object([("predicate", staged.to_json())])).unwrap();
+            assert!(f.layer.draft_filter_ref().is_none());
+            assert!(done(
+                &f.layer.finish_program_job_with(edit, Ok(out_record(FILTER_EDIT_ROW, Value::Null))).unwrap()
+            ));
+            let draft = f.layer.draft_filter_ref().expect("the draft stands");
+            assert_eq!(draft, FilterRef { job: edit, digest: f.layer.draft_filter().unwrap().digest() });
+
+            let args = json::object([("predicate", draft.to_json()), ("revision", f.layer.revision().to_json())]);
+            let job = start(&mut f, FILTER_PREVIEW_ROW, args).unwrap();
+            assert_eq!(f.layer.filter_counts_asked().collect::<Vec<_>>(), [(job, &draft.to_json())]);
+            f.layer.run_filter_preview(job).unwrap();
+            assert_eq!(f.layer.filter_counts_asked().count(), 0);
+            assert_eq!(f.layer.filter_previews().map(|kept| kept.job).collect::<Vec<_>>(), [job]);
+            candidate(&mut f, "O05", FilterKind::Query);
+            assert!(f.layer.draft_filter_ref().is_none(), "a newer candidate supersedes the draft");
+
+            assert!(done(&f.save_set("identity", "Dep", &[1000], false)));
+            f.apply_expression("set(\"Dep\")", FilterKind::Query, FilterComposition::Replace);
+            assert!(done(&f.save_applied_filter(f.layer.applied_filter_ref().unwrap(), "By a set", false)));
+            f.apply_expression("O30", FilterKind::Query, FilterComposition::Replace);
+            assert!(done(&f.save_applied_filter(f.layer.applied_filter_ref().unwrap(), "Orbit % 30", false)));
+            assert!(done(&f.save_set("identity", "Dep", &[1001], true)));
+            let saved = f.layer.saved_filters();
+            let names: Vec<&str> = saved.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["By a set", "Orbit % 30"]);
+            assert!(saved[0].1.is_err() && f.layer.saved_filter_ref("By a set").is_none());
+            assert_eq!(saved[1].1.as_ref().ok(), f.layer.saved_filter_ref("Orbit % 30").as_ref());
+        }
+
         /// The pinned entry of `filter.preview` and the typed route compare the same layer with the same applied filter
         /// and give the same counts, whatever is applied and shown.
         #[test]
