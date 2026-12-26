@@ -22,6 +22,8 @@
     {"key": "F", "context": "global", "command": "layout.focus.toggle"},
     {"key": "M", "context": "global", "command": "layout.maximise.toggle"},
     {"key": "Ctrl+B", "context": "global", "command": "file.document.compile"},
+    {"key": "F2", "context": "global", "command": "view.global", "label": "Choose Global"},
+    {"key": "F3", "context": "global", "command": "view.local", "argument": "choose", "label": "Choose Local"},
     {"key": "T", "context": "global", "command": ""},
     {"key": "D", "context": "global", "command": ""},
     {"key": "Enter", "context": "global-view", "command": "script.bar"},

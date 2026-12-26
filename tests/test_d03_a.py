@@ -579,7 +579,8 @@ class FixEscapeDoesOneThing(unittest.TestCase):
     def test_one_escape_closes_the_topmost_transient_or_cancels(self):
         """Reduced run, defect 3: one Escape unpinned the key map and also cancelled the latest task, because the unpin sat
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
-        Escape does one thing: an open overlay, then the pinned key map, then the tuning panel's live change, then cancel
+        Escape does one thing: an open overlay, then the pinned key map, then the tuning panel's live change, then the preview
+        (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then cancel
         (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
         shell = text(PROJECT / "ShellChrome.cs")
         case = shell.split('case "transient.close":')[1].split("break;")[0]
@@ -587,9 +588,9 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         self.assertTrue(steps[0].startswith("if (frame.OpenOverlay is { } open) open.Close();"), steps)
         self.assertTrue(all(step.startswith("else if (") for step in steps[1:]), steps)
         self.assertEqual(steps[1], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Shown.Pinned", "Tuning.Escape()", "CancelLatest()", "frame.Model.FocusMode",
-                 "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(6)))
+        order = ["frame.OpenOverlay", "Shown.Pinned", "Tuning.Escape()", "_preview is { Pending: true }", "CancelLatest()",
+                 "frame.Model.FocusMode", "frame.Model.PairMaximised"]
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(7)))
 
 
 class FixTypedHint(unittest.TestCase):
@@ -679,7 +680,8 @@ class A10(unittest.TestCase):
     def test_the_notice_is_also_the_routed_views_status_line(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         has(self, "public void SayKey(string line, bool warning = false)", frame)
-        has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
+        # K2 P2 (the owner's pick B1.7): where a view is chosen, the keys are routed to it and not to the hovered one.
+        has(self, "public void SayKey(string line, bool warning = false) => SayIn(Made == null ? HoveredView : RoutedView, line, warning);", frame)
         has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
         # A21: a key's notice still comes first; a shortened label's full text is next (FullText.Line).
         has(self, "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", frame)
@@ -1950,9 +1952,10 @@ class A21FullText(unittest.TestCase):
         self.assertIn("            default:\n                return null;\n", measure)
         show = frame[frame.index("    public void ShowFullText(Control? under)"):]
         show = show[:show.index("\n    }\n") + 7]
-        # Only a control of this frame that is on screen; the routed view; and the view that showed it lets go.
+        # Only a control of this frame that is on screen; the view of the pointer (K2 P2: the routed view is now the one that
+        # was chosen, and this text is the pointer's); and the view that showed it lets go.
         self.assertIn("under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;", show)
-        self.assertIn("        ViewFrame? view = full == null ? null : RoutedView;\n", show)
+        self.assertIn("        ViewFrame? view = full == null ? null : PointedView;\n", show)
         self.assertIn("        if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;\n", show)
         # The frame asks at each process step, right after it reads the hovered view, with the control under the pointer.
         process = frame[frame.index("    public override void _Process(double delta)"):]

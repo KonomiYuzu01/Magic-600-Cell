@@ -51,6 +51,16 @@ public static class KeyMapModel
         ["global-view"] = "pointer over Global", ["local-view"] = "pointer over Local", ["editor"] = "in the editor", ["preview"] = "a preview is open", [Host] = "this window",
     };
 
+    // K2 P2 (the owner's pick B1.7): the same where the keys follow the view that was chosen and not the pointer.
+    public const string NoView = "no view is chosen";
+    public static string ChosenPlace(string? view, IReadOnlyList<string> contexts) => string.Join(", ",
+        contexts.Where(c => c is "editor" or "preview").Select(c => Where[c]).Prepend(view == null ? NoView : view + " is chosen"));
+
+    // While no view is chosen a letter or a digit runs nothing, so its cap says that it acts in another place.
+    public static IReadOnlyList<IReadOnlyList<KeyCap>> Waiting(IReadOnlyList<IReadOnlyList<KeyCap>> caps, bool ctrl, bool alt) =>
+        caps.Select(row => (IReadOnlyList<KeyCap>)row.Select(cap => cap.State is KeyCapState.Bound or KeyCapState.Twist or KeyCapState.Disclosed
+            && InputRoutes.Single(ctrl, alt, false, cap.Key, null) ? cap with { State = KeyCapState.OutOfContext } : cap).ToArray()).ToArray();
+
     // Twist keys have their own mark: they change the puzzle or the draft, the others do not.
     public static bool IsTwist(string command) => command == "operation.phase.append_twist";
 
@@ -141,10 +151,10 @@ public static class KeyMapModel
         return named.Length == 0 ? "everywhere" : string.Join(", ", named);
     }
 
-    public static string Header(string keySet, IReadOnlyList<string> contexts, bool ctrl, bool alt, bool shift, GripFrame? grip = null)
+    public static string Header(string keySet, IReadOnlyList<string> contexts, bool ctrl, bool alt, bool shift, GripFrame? grip = null, string? place = null)
     {
         string[] held = new[] { ctrl ? "Ctrl" : null, alt ? "Alt" : null, shift ? "Shift" : null }.Where(m => m != null).ToArray()!;
-        return $"Key set: {keySet} · {Place(contexts)} · " + (held.Length == 0 ? "no modifier held" : "with " + string.Join("+", held))
+        return $"Key set: {keySet} · {place ?? Place(contexts)} · " + (held.Length == 0 ? "no modifier held" : "with " + string.Join("+", held))
             + (grip is { Ready: true } ? $" · grip: cap {CapNaming.Cell(grip.Cap)}, frame {grip.Frame.ToString(CultureInfo.InvariantCulture)}" : "");
     }
 

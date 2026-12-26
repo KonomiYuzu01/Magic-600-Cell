@@ -771,7 +771,9 @@ public partial class Shell : Control
             let = true;
         }
         _chrome?.SawInput(@event);
-        if (@event is InputEventKey previewKey && _editor?.TextFocused != true && _chrome?.TakePreviewKey(previewKey) == true)
+        // K2 P2: a letter or a digit with no view chosen is nobody's, and a held one acts once (Shell.Input.cs).
+        if (@event is InputEventKey previewKey && (_chrome?.NobodyTakes(previewKey) == true
+            || (_editor?.TextFocused != true && _chrome?.TakePreviewKey(previewKey) == true)))
         {
             GetViewport().SetInputAsHandled();
             return;
@@ -786,6 +788,8 @@ public partial class Shell : Control
         // K2 P2: until the open solve is drawn, the pointer is on the picture of the earlier one and picks nothing there.
         menuPointer |= !OfOpenSolve(@event);
         menuPointer |= let;
+        // K2 P2: a press that did not go down in a view is not the view's, wherever it goes and ends.
+        menuPointer |= RoutePointer(@event, let);
         FollowGripInput(@event, menuPointer);
         // ADR-D03 D18 (ADR-D01.58; D03-E-07): a left press on a sticker of the selected piece carries that sticker's
         // typed reference out of the view. The camera and the pan take no part in that press, and its release is the
@@ -896,6 +900,7 @@ public partial class Shell : Control
     private void EndGestures()
     {
         _held.LetGoOfPointer();
+        _chrome?.Routes.EndDrag();
         _gripPress = null;
         _contextMenuPress = false;
         _camera.LetGo();
