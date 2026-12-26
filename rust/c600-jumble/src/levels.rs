@@ -76,6 +76,7 @@
 //! classification budget is taken (KN7 comes with LP3), so an uncertain letter is an engine error; and nothing here
 //! proposes or adopts a derived value, which is the command layer's and the session store's work.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -87,10 +88,10 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, ProtectionMode, Puzzle, Refusal, Verdict as ProtectionVerdict};
 
 use crate::kplus::{IntMat, ORDER};
-use crate::model::{CELL_SLOTS, NP, NS, SIG_WORDS};
+use crate::model::{CELL_SLOTS, NP, NS, POLES, SIG_WORDS};
 use crate::q5::{matmul, transpose, Mat4};
 use crate::regions::VForm;
-use crate::state::{EngineError, Pose, State, Status};
+use crate::state::{count, EngineError, Pose, State, Status};
 use crate::twist::{Menu, Twist};
 use crate::{b64, observe, Context};
 
@@ -956,6 +957,25 @@ fn sticker_slots(ctx: &Context, t: &Tables, state: &State) -> Result<Vec<Option<
     Ok(dest)
 }
 
+/// A state with its [`labels`], which are computed when they are first read and once.
+pub struct Labelled<'a> {
+    pub state: &'a State,
+    labels: OnceCell<Partial<Labels>>,
+}
+
+impl<'a> Labelled<'a> {
+    pub fn new(state: &'a State) -> Labelled<'a> {
+        Labelled { state, labels: OnceCell::new() }
+    }
+
+    pub fn labels(&self, ctx: &Context) -> Result<&Partial<Labels>, EngineError> {
+        if self.labels.get().is_none() {
+            let _ = self.labels.set(labels(ctx, self.state)?);
+        }
+        self.labels.get().ok_or_else(|| engine("the labels were not kept"))
+    }
+}
+
 /// π(X) (A3): total on a collision-free lattice configuration, partial otherwise.
 pub fn labels(ctx: &Context, state: &State) -> Result<Partial<Labels>, EngineError> {
     let t = tables(ctx)?;
@@ -1217,9 +1237,39 @@ pub fn word_digest(twists: &[Twist]) -> String {
     c600_digest::hex(&word.finish())
 }
 
+/// A running [`word_digest`]: a word's digest and length, which go on with the letters that follow it.
+#[derive(Clone, Debug)]
+pub struct WordDigest {
+    word: c600_digest::Sha256,
+    letters: usize,
+}
+
+impl WordDigest {
+    pub fn of(twists: &[Twist]) -> WordDigest {
+        let mut digest = WordDigest { word: c600_digest::Sha256::new(), letters: 0 };
+        digest.extend(twists);
+        digest
+    }
+
+    pub fn extend(&mut self, twists: &[Twist]) {
+        feed_word(&mut self.word, twists);
+        self.letters += twists.len();
+    }
+
+    pub fn letters(&self) -> usize {
+        self.letters
+    }
+
+    /// [`word_digest`] of all the letters so far.
+    pub fn digest(&self) -> String {
+        c600_digest::hex(&self.word.clone().finish())
+    }
+}
+
 /// Gives `word` the literal bytes of `twists` that [`word_digest`] hashes, in order, so a running digest of a word
 /// extends by its next letters.
 fn feed_word(word: &mut c600_digest::Sha256, twists: &[Twist]) {
+    count(|w| w.hashed += twists.len() as u64);
     for twist in twists {
         word.update(&(twist.grip as u32).to_le_bytes());
         word.update(crate::q5::matrix_compact(&twist.matrix).as_bytes());
@@ -1482,17 +1532,28 @@ pub fn label_checkpoint(
     reach: &Reachability,
     nu: Option<&[i64]>,
 ) -> Result<Verdict, EngineError> {
+    label_checkpoint_of(ctx, &Labelled::new(state), reach, nu)
+}
+
+/// [`label_checkpoint`] of a state whose labels the caller reads too.
+pub fn label_checkpoint_of(
+    ctx: &Context,
+    labelled: &Labelled,
+    reach: &Reachability,
+    nu: Option<&[i64]>,
+) -> Result<Verdict, EngineError> {
+    let state = labelled.state;
     if let Some(no) = not_a_checkpoint(ctx, state)? {
         return Ok(no);
     }
-    let labels = match labels(ctx, state)? {
+    let labels = match labelled.labels(ctx)? {
         Partial::Total(labels) => labels,
         // Every piece is on the lattice, so a partial labelling has two pieces in one chamber, which no word reaches;
         // KN2.14's validation does not test for it.
         Partial::Partial { missing, .. } => {
             return Ok(Verdict::No(fact("pieces_collide", vec![("collisions", int(missing.collisions))])))
         }
-        Partial::Undefined(reason) => return Ok(Verdict::Unknown(reason)),
+        Partial::Undefined(reason) => return Ok(Verdict::Unknown(reason.clone())),
     };
     if let Some(nu) = nu {
         if nu.len() != NU_LEN {
@@ -2136,6 +2197,56 @@ pub fn derive_flat(
     derive_claimed(ctx, base, identity, twists, mode, protect, true)
 }
 
+/// A shorter word is applied letter by letter: finding every piece's chamber costs about as much as five letters.
+const WHOLE_WORD: usize = 8;
+
+/// The state that `twists` reach from `start` with no guard, applied whole, or `None` when the word must go through
+/// [`State::apply`] letter by letter: a short word, a piece off the lattice, two pieces in one chamber, or a letter that
+/// is not the exact rotation of a K⁺ element about its own pole, or not in the menu. Otherwise every letter is
+/// admissible, since a lattice piece is never cut: the pieces a letter turns are those in the chambers of its cap
+/// (KN1.7's position), it carries each of these chambers onto another, and composes their pieces' poses. So a letter
+/// costs its cap's pieces and not the whole table, and the value is the one that [`State::apply`] reaches.
+fn lattice_word(ctx: &Context, start: &State, twists: &[Twist]) -> Option<State> {
+    let kp = &ctx.kplus;
+    let element = |twist: &Twist| {
+        let (c, k) = (twist.grip, twist.kidx?);
+        let turns = c < POLES
+            && kp.perms[k as usize][c] as usize == c
+            && *twist.matrix == *kp.matrix(k, &ctx.model)
+            && start.menu().is_none_or(|menu| menu.contains_element(ctx, c, k));
+        turns.then_some((c, k))
+    };
+    if twists.len() < WHOLE_WORD {
+        return None;
+    }
+    let letters: Vec<(usize, u16)> = twists.iter().map(element).collect::<Option<_>>()?;
+    let mut poses: Vec<u16> = (0..NP).map(|p| start.pose_of(p).kidx()).collect::<Option<_>>()?;
+    let t = tables(ctx).ok()?;
+    // The piece in each chamber.
+    let mut piece_at = vec![u32::MAX; NP];
+    for (p, &k) in poses.iter().enumerate() {
+        if std::mem::replace(&mut piece_at[t.image(ctx, p, k) as usize], p as u32) != u32::MAX {
+            return None;
+        }
+    }
+    let mut carried = Vec::new();
+    for (c, k) in letters {
+        let after = kp.products(k);
+        carried.clear();
+        for &chamber in ctx.model.cap_members(c) {
+            let (o, home) = ctx.regions.rep_of(chamber as usize);
+            let piece = piece_at[chamber as usize];
+            carried.push((t.piece_of[o * ORDER + after[home as usize] as usize], piece));
+            let pose = &mut poses[piece as usize];
+            *pose = after[*pose as usize];
+        }
+        for &(chamber, piece) in &carried {
+            piece_at[chamber as usize] = piece;
+        }
+    }
+    Some(State::of_lattice(start.menu_arc(), &poses))
+}
+
 /// [`derive`], whose derived value's claim is the base's carried along the word flat ([`derive_flat`]) when `flat`.
 fn derive_claimed(
     ctx: &Context,
@@ -2192,8 +2303,10 @@ fn derive_claimed(
 
     let strict = mode == ProtectionMode::Strict;
     let guard: &[u32] = if strict { &protected } else { &[] };
-    let mut state = start.clone();
-    for (index, twist) in twists.iter().enumerate() {
+    let whole = if guard.is_empty() { lattice_word(ctx, start, twists) } else { None };
+    let letters = if whole.is_some() { &[] } else { twists };
+    let mut state = whole.unwrap_or_else(|| start.clone());
+    for (index, twist) in letters.iter().enumerate() {
         let prefix = index as u64 + 1;
         let outcome = state.apply(ctx, twist, None, guard)?;
         match outcome.status {

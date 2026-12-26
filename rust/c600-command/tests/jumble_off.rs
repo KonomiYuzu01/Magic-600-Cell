@@ -19,6 +19,7 @@ use c600_jumble::levels::{self, Base};
 use c600_jumble::nu;
 use c600_jumble::q5::transpose;
 use c600_jumble::rotation;
+use c600_jumble::state::work;
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context;
 use c600_kernel::codes::IDENTITY_MISMATCH;
@@ -1189,4 +1190,135 @@ fn an_entry_after_a_long_chain_keeps_the_journal_s_flat_claim() {
     assert!(g.layer.recovery().is_none(), "{:?}", g.layer.recovery());
     assert_eq!(restored(&g.layer), restored(&f.layer));
     assert_eq!(g.layer.store().log, f.layer.store().log);
+}
+
+/// What an opening does, by its counts and not by a clock: each state's pose digest is computed once, a retained word
+/// that leads into Jumble is applied whole, and the letters given to literal digests grow with the solve's letters and
+/// not with letters times episodes. The live presses are counted the same way.
+#[test]
+fn a_reopen_of_many_episodes_does_nothing_twice() {
+    const EPISODES: u64 = 8;
+    const RETAINED: u64 = 24;
+    let mut f = fixture(&[]);
+    let (mut live, mut journal) = ([0; 2], Vec::new());
+    for episode in 0..EPISODES as i64 {
+        let letters: Vec<i64> = (0..RETAINED as i64).map(|j| 1 + (episode * 31 + j) * 179 % 1200).collect();
+        assert!(committed(&f.commit(&word(&letters))));
+        assert!(committed(&f.enter()));
+        assert!(committed(&f.menu_twist(&item(6))));
+        journal.extend(primitives(&letters));
+        journal.push(resolved(&item(6)));
+        // Off the lattice and back, so that the exit asks the ν row too.
+        let before = work();
+        assert!(committed(&f.menu_twist(&item(12))));
+        live[0] = live[0].max(work().digests - before.digests);
+        assert!(committed(&f.step(Direction::Undo)));
+        let before = work();
+        assert!(committed(&f.exit()));
+        live[1] = live[1].max(work().digests - before.digests);
+    }
+    let before = work();
+    let g = reopen_with(&f.layer, Some(pinned()));
+    let after = work();
+    assert!(g.layer.recovery().is_none(), "{:?}", g.layer.recovery());
+    assert_eq!(restored(&g.layer), restored(&f.layer));
+    // An episode has four states with a digest of their own: the entry's, and one after each twist and the undo.
+    let digests = after.digests - before.digests;
+    let turns = after.turns - before.turns;
+    let hashed = after.hashed - before.hashed;
+    println!("live {live:?}, digests {digests}, turns {turns}, hashed {hashed}");
+    assert_eq!(live, [1, 0], "digests of one twist and of one exit");
+    assert!(digests <= 4 * EPISODES + 2, "{digests} digests of {EPISODES} episodes");
+    assert_eq!(turns, 3 * EPISODES, "only the twists made with Jumble on are applied one at a time");
+    assert!(hashed <= 5 * EPISODES * (RETAINED + 3), "{hashed} letters hashed");
+
+    // The last exit's record names the whole journal from solved, as one digest over all its letters gives it.
+    let log = f.layer.store().log.clone();
+    let last = |kind| log.iter().rposition(|t| t.kind == kind).expect("an episode");
+    let (entry, exit) = (last(TransactionKind::Crossing), last(TransactionKind::Exit));
+    let named = log[exit].crossing.as_ref().and_then(|record| record.get("journal")).expect("its journal");
+    let expected = [("letters", Value::Int(journal.len() as i64)), ("word", text(&levels::word_digest(&journal)))];
+    assert_eq!(*named, json::object(expected));
+
+    // What was read or computed once is still checked: a damage in the last episode ends the replay before it.
+    let journal_of = |key: &str, value: Value| with(named, key, Some(value));
+    let other = || text(&"0".repeat(64));
+    let damages: [(&str, usize, &str, Value); 6] = [
+        ("the exit names a shorter journal", exit, "journal", journal_of("letters", Value::Int(RETAINED as i64 + 1))),
+        ("the exit names another journal", exit, "journal", journal_of("word", other())),
+        ("the exit names other poses", exit, "poses", other()),
+        ("the entry names another word", entry, "word", other()),
+        ("a turn reaches other poses", entry + 1, "", other()),
+        ("a turn off the lattice reaches other poses", entry + 2, "", other()),
+    ];
+    for (what, at, field, value) in damages {
+        let mut store = f.layer.store().clone();
+        match store.log[at].crossing.as_mut() {
+            Some(record) => {
+                assert!(record.get(field).is_some_and(|old| *old != value), "{what}");
+                *record = with(record, field, Some(value));
+            }
+            None => store.log[at].post = value.as_str().expect("a digest").to_owned(),
+        }
+        let g = reopen_store(store, Some(pinned()));
+        assert_eq!(g.layer.recovery().map(|error| error.code), Some(code::READ_ONLY_RECOVERY), "{what}");
+        assert_eq!(g.layer.position().order, at as u64, "{what}");
+    }
+}
+
+/// Each exit names the letters that lead to it and no others: after an exit was undone and another way taken, when two
+/// exits follow each other, and after the undo went back past an earlier exit. Every one of them opens again.
+#[test]
+fn an_exit_after_another_way_names_only_its_own_letters() {
+    let mut f = fixture(&[]);
+    let mut path = Vec::new();
+    let first: Vec<i64> = (0..9).map(|j| 1 + j * 179 % 1200).collect();
+    let second: Vec<i64> = (0..10).map(|j| 1 + (31 + j * 181) % 1200).collect();
+    let checked = |f: &Fixture, path: &[Twist], what: &str| {
+        let log = &f.layer.store().log;
+        let exit = log.iter().rfind(|t| t.kind == TransactionKind::Exit).expect("an exit");
+        let named = exit.crossing.as_ref().and_then(|record| record.get("journal")).expect("its journal");
+        let expected = [("letters", Value::Int(path.len() as i64)), ("word", text(&levels::word_digest(path)))];
+        assert_eq!(*named, json::object(expected), "{what}");
+        let g = reopen_with(&f.layer, Some(pinned()));
+        assert!(g.layer.recovery().is_none(), "{what}: {:?}", g.layer.recovery());
+        assert_eq!(restored(&g.layer), restored(&f.layer), "{what}");
+    };
+
+    assert!(committed(&f.commit(&word(&first))));
+    path.extend(primitives(&first));
+    assert!(committed(&f.enter()));
+    let entered = path.clone();
+    assert!(committed(&f.menu_twist(&item(6))));
+    path.push(resolved(&item(6)));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "the first exit");
+
+    // The exit and its twist are undone, and another twist leads to the next exit.
+    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.step(Direction::Undo)));
+    path = entered.clone();
+    assert!(committed(&f.menu_twist(&item(7))));
+    path.push(resolved(&item(7)));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "another twist after an undone exit");
+
+    // An exit with nothing between it and the one before.
+    assert!(committed(&f.enter()));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "two exits in a row");
+
+    // Back past both exits and the entry, and on with other letters.
+    for _ in 0..5 {
+        assert!(committed(&f.step(Direction::Undo)));
+    }
+    assert_eq!(f.layer.revision().mode, MODE);
+    path.truncate(first.len());
+    assert!(committed(&f.commit(&word(&second))));
+    path.extend(primitives(&second));
+    assert!(committed(&f.enter()));
+    assert!(committed(&f.menu_twist(&item(6))));
+    path.push(resolved(&item(6)));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "other letters after an undo past two exits");
 }

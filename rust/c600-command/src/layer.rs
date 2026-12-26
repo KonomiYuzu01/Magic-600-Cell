@@ -116,7 +116,7 @@ use std::time::{Duration, Instant};
 
 use c600_digest::sha256_hex;
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
-use c600_jumble::levels::{self, Base, Derived};
+use c600_jumble::levels::{self, Base, Derived, WordDigest};
 use c600_jumble::q5::{identity4, transpose};
 use c600_jumble::rotation;
 use c600_jumble::twist::{Menu, Twist};
@@ -760,12 +760,14 @@ struct Jumbled {
 }
 
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
-/// left, and the exit's record.
+/// left, and the exit's record. The digest of the journal to the exit's poses is kept too, so that a later exit does
+/// not read the journal from solved again.
 #[derive(Clone, Debug)]
 struct ExitPoint {
     poses: Jumbled,
     retained: Snapshot,
     record: Value,
+    journal: WordDigest,
 }
 
 /// What an adoption does to the mode.
@@ -4649,7 +4651,7 @@ impl<S: Store> CommandLayer<S> {
                     let detail = "the head hash differs from the head's recorded state";
                     return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
                 }
-                let ExitPoint { poses, retained, record } = *point;
+                let ExitPoint { poses, retained, record, .. } = *point;
                 let (mode, state, side) = match direction {
                     Direction::Undo => {
                         if poses.digest != self.nodes[&to].digest {
@@ -6051,7 +6053,12 @@ impl<S: Store> CommandLayer<S> {
             blocks: Vec::new(),
             budget: None,
         };
-        let point = ExitPoint { poses: head.clone(), retained: self.current.clone(), record: exit.record };
+        let point = ExitPoint {
+            poses: head.clone(),
+            retained: self.current.clone(),
+            record: exit.record,
+            journal: exit.journal,
+        };
         let change = Change::Exit { before: self.head, after: order, point: Box::new(point) };
         let tree = Tree::Push { node: Some((order, node)), change };
         let state = Some(exit.state);
@@ -6073,8 +6080,17 @@ impl<S: Store> CommandLayer<S> {
         if entry == 0 || self.nodes[&entry].recipe.is_some() {
             return Err(mismatch("the head's poses do not descend from an entry"));
         }
-        let journal = self.jumble_journal(self.head)?;
-        let exit = jumble::exit(twists, &self.kernel, &head.derived, &format!("e{entry}"), &journal)?;
+        // The journal's digest goes on from the last exit on the head's path, which moved no piece.
+        let mut known = entry;
+        while known != 0 && !matches!(self.changes.get(&known), Some(Change::Exit { .. })) {
+            known = self.nodes[&known].parent;
+        }
+        let mut journal = match self.changes.get(&known) {
+            Some(Change::Exit { point, .. }) => point.journal.clone(),
+            _ => WordDigest::of(&[]),
+        };
+        journal.extend(&self.jumble_journal(known, self.head)?);
+        let exit = jumble::exit(twists, &self.kernel, &head.derived, &format!("e{entry}"), journal)?;
         if exit.record.get("poses").and_then(Value::as_str) != Some(head.digest.as_str()) {
             return Err(mismatch("the checkpoint's poses are not the head's"));
         }
@@ -6365,16 +6381,17 @@ impl<S: Store> CommandLayer<S> {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };
-        let (derived, digest) = jumble::replay_poses(twists, &self.jumble_journal(to)?)?;
+        let (derived, digest) = jumble::replay_poses(twists, &self.jumble_journal(0, to)?)?;
         Ok(Jumbled { derived, digest })
     }
 
     /// The jumbling journal from solved to node `to` (draft): along the move tree's path from the start, the primitive
     /// letters of every retained commit, the twist of every pose move and the twists of every word commit, in order;
-    /// an entry and an exit move no piece. The start must be solved, as a crossing's witness needs (JI.25). The journal
+    /// an entry and an exit move no piece. Its part up to node `from` on that path is left out; 0, the start, leaves
+    /// nothing out. The start must be solved, as a crossing's witness needs (JI.25). The journal
     /// runs on through an exit: the exit's labels are its poses' labels, and a retained commit after it moves those
     /// poses as it moves the labels, so the journal replays from solved to poses whose labels are the retained state's.
-    fn jumble_journal(&self, to: u64) -> Result<Vec<Twist>, Error> {
+    fn jumble_journal(&self, from: u64, to: u64) -> Result<Vec<Twist>, Error> {
         let mismatch = |detail: String| Error::new(code::STATE_HASH_MISMATCH, detail);
         let Some(twists) = &self.twists else {
             return Err(mismatch(format!("`{JUMBLE_TWIST_ROW}` needs the host's pinned twist menu")));
@@ -6386,7 +6403,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let mut path = Vec::new();
         let mut node = to;
-        while node != 0 {
+        while node != from {
             path.push(node);
             node = self.nodes[&node].parent;
         }
