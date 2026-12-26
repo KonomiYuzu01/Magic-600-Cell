@@ -17,6 +17,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     private readonly VBoxContainer said = new() { Name = "MacrosSaid" }, naming = new() { Name = "MacroNaming", Visible = false }, below = new() { Name = "MacrosDraft" };
     private readonly Label question = Line("", "AccentLabel");
     private readonly HFlowContainer answers = new();
+    private Button? yes;
     private readonly ScrollContainer scroll;
     // The height that every row has: the taller of a plain and a chosen one under these tokens.
     private float tall;
@@ -46,6 +47,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         Filter.TextChanged += text => { scroll.ScrollVertical = 0; macros.SetFilter(text); };
         Filter.GuiInput += Key;
         Filter.FocusEntered += () => Callable.From(() => { if (Filter.HasFocus()) Filter.Edit(); }).CallDeferred();
+        NameField.TextChanged += _ => Ask();
         NameField.GuiInput += e =>
         {
             if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Escape }) { NameField.AcceptEvent(); Callable.From(macros.Stay).CallDeferred(); }
@@ -96,6 +98,8 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         }
         SessionWidgets.Clear(List);
         tall = Math.Max(most, t.Px("row.height"));
+        // A low dock scrolls as a whole, and one row of the list stays.
+        scroll.CustomMinimumSize = new Vector2(0, tall);
     }
 
     private void Rows(TokenSet t)
@@ -140,7 +144,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         else if (key.Echo) return;
         else if (key.ShiftPressed) Send(PreviewWords.BuildRow, null);
         else if (macros.ChosenRow is { } chosen) Send(SolveMacros.AddRow, chosen);
-        else macros.Refuse(SolveMacros.NeedsMacro);
+        else macros.Refuse(macros.ChosenWhy ?? SolveMacros.NeedsMacro);
     }
 
     // Brings a row into view.
@@ -148,7 +152,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     {
         int at = 0;
         while (at < macros.Rows.Count && SolveMacros.Of(macros.Rows[at]) != argument) at++;
-        if (at < macros.Rows.Count) scroll.ScrollVertical = (int)Math.Clamp(scroll.ScrollVertical, (at + 1) * tall - scroll.Size.Y, at * tall);
+        if (at < macros.Rows.Count) scroll.ScrollVertical = (int)VirtualRows.Into(scroll.ScrollVertical, at, tall, scroll.Size.Y);
     }
 
     // The question for a name. The field keeps what is typed; a new question begins with an empty one.
@@ -158,10 +162,16 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         naming.Visible = asked != null;
         SessionWidgets.Clear(answers);
         if (asked == null) { NameField.Text = ""; return; }
-        question.Text = asked.Text;
         if (!stood) { NameField.Text = asked.Name; NameField.CallDeferred(Control.MethodName.GrabFocus); }
-        Button yes = ChromeWidgets.Tool(asked.Yes, asked.Text); yes.Name = "MacroSave"; yes.Pressed += Save; answers.AddChild(yes);
+        yes = ChromeWidgets.Tool("", ""); yes.Name = "MacroSave"; yes.Pressed += Save; answers.AddChild(yes); Ask();
         Button no = ChromeWidgets.Tool(SolveMacroWords.Stay, "Save nothing"); no.Name = "MacroStay"; no.Pressed += macros.Stay; answers.AddChild(no);
+    }
+
+    // The question and its button are for the name that stands in the field.
+    private void Ask()
+    {
+        if (yes == null || macros.Asked?.For(NameField.Text) is not { } asked) return;
+        (question.Text, yes.Text, yes.TooltipText) = (asked.Text, asked.Yes, asked.Text);
     }
 
     private void Save() { if (macros.Asked is { } asked) Send(LibraryModel.SaveRow, asked.Argument(NameField.Text)); }

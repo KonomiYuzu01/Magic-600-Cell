@@ -26,6 +26,12 @@ internal static partial class Program
         (nameof(K2MacThousandsAreReadAPageAFrame), K2MacThousandsAreReadAPageAFrame),
         (nameof(K2MacTheDraftAndItsPreview), K2MacTheDraftAndItsPreview),
         (nameof(K2MacEveryWayIsTheSameWay), K2MacEveryWayIsTheSameWay),
+        (nameof(K2MacWhatWasOffIsOnOnceItIsRead), K2MacWhatWasOffIsOnOnceItIsRead),
+        (nameof(K2MacADoubleClickReplacesNothing), K2MacADoubleClickReplacesNothing),
+        (nameof(K2MacEnterTakesTheChoiceThatStands), K2MacEnterTakesTheChoiceThatStands),
+        (nameof(K2MacAListLowerThanARowStillShowsOne), K2MacAListLowerThanARowStillShowsOne),
+        (nameof(K2MacTheQuestionFollowsTheTypedName), K2MacTheQuestionFollowsTheTypedName),
+        (nameof(K2MacARestThatFailedIsNotStillRead), K2MacARestThatFailedIsNotStillRead),
     };
 
     // A host with a library, a draft and a choice. Each change of them is one of the workspace, as the layer counts it.
@@ -37,6 +43,8 @@ internal static partial class Program
         public string Opening = "o1", Mode = "jumble_off";
         public string? Fails;
         public int Workspace, State, Order, Generation = 1, Reads;
+        // The time that the window sees, in milliseconds.
+        public long Now = 10_000;
         // What happens under a reading.
         public Action? Meanwhile;
         private JsonObject Revision => new() { ["session"] = "solve", ["epoch"] = 1, ["identity"] = "full", ["mode"] = Mode, ["head"] = "e" + State, ["state"] = State, ["workspace"] = Workspace, ["protection"] = 0, ["digest"] = "d" + State };
@@ -105,7 +113,7 @@ internal static partial class Program
     private static void K2MacFrames(SolveMacros macros, ISolveReader host, int frames = 8) { for (int i = 0; i < frames; i++) macros.Step(host, seen: true, waits: false); }
     private static SolveMacros K2MacOpen(K2MacHost host, int limit = SolveMacros.PageSize)
     {
-        var macros = new SolveMacros(limit); macros.Take(host.Receipt()); K2MacFrames(macros, host);
+        var macros = new SolveMacros(limit, () => host.Now); macros.Take(host.Receipt()); K2MacFrames(macros, host);
         Check(macros.List.Stands && macros.Chosen.Stands && macros.Draft.Stands, "the library is not shown: " + macros.List.Untold);
         return macros;
     }
@@ -257,7 +265,7 @@ internal static partial class Program
         SolveMacros macros = K2MacNaming(host); Equal(macros.Asked!.Text, "Save Core, 2 turns, as a macro");
         K2MacNotSent(macros.Press(LibraryModel.SaveRow, macros.Asked.Argument(" cycle ")), null, "a save over a macro"); Equal(macros.Asked!.Text, "The library has cycle, version 7. Save Core, 2 turns, as its next version?");
         // A press before a frame drew that question agrees to nothing.
-        string agreed = macros.Asked.Argument("cycle"); Equal(agreed, "phase:Core:7:cycle"); K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), null, "a double press"); K2MacFrames(macros, host, 1);
+        string agreed = macros.Asked.Argument("cycle"); Equal(agreed, "phase:Core:7:cycle"); K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), null, "a double press"); K2MacFrames(macros, host, 1); host.Now += SolveMacros.Deliberate;
         MacroPress press = macros.Press(LibraryModel.SaveRow, agreed); K2MacArgs(press, "macro.save", """{"word":{"record":"solving/draft/core"},"name":"cycle","confirm":true}"""); Check(press.Confirms, "it is no confirmation");
         // The macro changed after the question: its new version is asked for.
         macros.Take(host.Writes(() => host.Library["cycle"] = (8, 5, "full", null))); K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), SolveMacros.Again, "a save by the names of before"); K2MacFrames(macros, host);
@@ -361,6 +369,72 @@ internal static partial class Program
         // With the dock out of sight nothing is read, and a row says so; the draft is previewed as the host has it.
         macros.Take(host.Writes(() => host.Library["cycle"] = (3, 4, "full", null))); macros.Step(host, seen: false, waits: false);
         Equal((macros.Why(SolveMacros.AddRow, null), macros.Why(LibraryModel.SaveRow, "phase:Core"), macros.Why(SolveMacros.OpenRow, null)), (SolveMacros.Closed, SolveMacros.Closed, null)); K2MacArgs(macros.Press(PreviewWords.BuildRow, null), "operation.preview", """{"draft":{"record":"solving/draft"}}""");
+    }
+
+    // The read of 25 December 2026, a: a control that is drawn while a reading is due is off, and the panel draws again only when
+    // something changed. It has to be drawn again when the reading ends, also where the answer is the one of before.
+    private static void K2MacWhatWasOffIsOnOnceItIsRead()
+    {
+        K2MacHost host = K2MacHolds(("cycle", 1, 4)); host.Chosen = ("cycle", 1); SolveMacros macros = K2MacOpen(host); string? off = "not drawn"; int drawn = 0;
+        void Draw() { off = macros.Why(SolveMacros.AddRow, null); drawn++; }
+        macros.Changed += Draw;
+        // P with the dock closed, a turn, and the dock is opened: it is drawn before the first reading.
+        macros.Step(host, seen: false, waits: false); macros.Activate(null); macros.Take(host.Turn()); Draw(); Equal(off, SolveMacros.Closed); K2MacFrames(macros, host); Equal(off, null, "the button of the chosen macro stays off after the dock was opened");
+        // A refusal, and a turn, which takes it from the screen.
+        macros.Refuse("no"); macros.Take(host.Turn()); Equal(off, SolveMacros.Again); K2MacFrames(macros, host); Equal(off, null, "the button of the chosen macro stays off after a turn");
+        // A turn that found nothing drawn as off draws nothing.
+        drawn = 0; macros.Take(host.Turn()); K2MacFrames(macros, host); Equal(drawn, 0, "each turn draws the library anew");
+    }
+
+    // The read, d: the button of the question stands where Save stood. The second click of a double click, or a second Enter, is
+    // not the solver's agreement, however many frames lie between.
+    private static void K2MacADoubleClickReplacesNothing()
+    {
+        K2MacHost host = K2MacHolds(("cycle", 7, 4)); host.Draft["Core"].Add((null, 0, new[] { 3, -7 })); SolveMacros macros = K2MacNaming(host);
+        macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("cycle")); string agreed = macros.Asked!.Argument("cycle"); K2MacFrames(macros, host, 30);
+        // Three more clicks, each within the double-click time of the one before.
+        for (int i = 0; i < 3; i++) { host.Now += SolveMacros.Deliberate - 100; K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), SolveMacros.NotAsked, "a save by click " + (i + 2) + " of one sequence"); K2MacFrames(macros, host, 1); }
+        Equal(macros.Asked?.Argument("cycle"), agreed, "the question went with a click"); host.Now += SolveMacros.Deliberate; Check(macros.Press(LibraryModel.SaveRow, agreed) is { Row: "macro.save", Confirms: true }, "a deliberate press does not save: " + macros.Refused);
+        // The time counts from the frame that drew the question, so a frame that took long is no time to read it.
+        macros.Stay(); macros.Press(LibraryModel.SaveRow, "phase:Core"); K2MacFrames(macros, host); macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("cycle")); host.Now += 5000; K2MacFrames(macros, host, 1);
+        K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), SolveMacros.NotAsked, "a click behind a long frame"); Check(SolveMacros.Deliberate >= 900, "Windows lets a double click take 900 ms");
+        // A new name needs no such wait.
+        Check(macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("fresh")).Row != null, "a new name waits: " + macros.Refused);
+    }
+
+    // The read, e: Down and Enter in one frame. The choice went to the host and is not read yet, so Enter has none to add.
+    private static void K2MacEnterTakesTheChoiceThatStands()
+    {
+        K2MacHost host = K2MacHolds(("a", 1, 2), ("b", 1, 3)); host.Chosen = ("a", 1); SolveMacros macros = K2MacOpen(host); Equal((macros.ChosenRow, macros.ChosenWhy), ("macro:1:a", (string?)null));
+        host.Chosen = ("b", 1); macros.Take(host.Receipt()); Equal((macros.ChosenRow, macros.ChosenWhy), (null, SolveMacros.Again), "Enter adds the macro that was chosen before"); K2MacFrames(macros, host); Equal(macros.ChosenRow, "macro:1:b");
+        macros.SetFilter("a"); Equal((macros.ChosenRow, macros.ChosenWhy), (null, SolveMacros.NeedsMacro)); string panel = Repo(K2MacFiles[1]);
+        Check(panel.Contains("else macros.Refuse(macros.ChosenWhy ?? SolveMacros.NeedsMacro);", StringComparison.Ordinal), "Enter says another reason");
+    }
+
+    // The read, f: a dock so low that the list has less than one row.
+    private static void K2MacAListLowerThanARowStillShowsOne()
+    {
+        foreach ((double offset, int row, double view, double to) in new[] { (0d, 3, 100d, 60d), (500, 3, 100, 120), (100, 3, 100, 100), (0, 3, 10, 120), (500, 3, 10, 120), (0, 0, 0, 0), (90, 2, 0, 80) })
+            Equal(VirtualRows.Into(offset, row, 40, view), to, FormattableString.Invariant($"row {row} from {offset} in a list of {view}"));
+        string panel = Repo(K2MacFiles[1]); Check(!panel.Contains("Math.Clamp(", StringComparison.Ordinal) && panel.Contains("VirtualRows.Into(scroll.ScrollVertical, at, tall, scroll.Size.Y)", StringComparison.Ordinal), "the panel has a place of its own for a row");
+        Check(panel.Contains("scroll.CustomMinimumSize = new Vector2(0, tall);", StringComparison.Ordinal), "a low dock leaves no row of the list");
+    }
+
+    // The read, i: the question and its button are for the name that stands in the field.
+    private static void K2MacTheQuestionFollowsTheTypedName()
+    {
+        K2MacHost host = K2MacHolds(("cycle", 7, 4)); host.Draft["Core"].Add((null, 0, new[] { 3, -7 })); SolveMacros macros = K2MacNaming(host); macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("cycle")); MacroNaming asked = macros.Asked!;
+        foreach ((string typed, string yes, string argument) in new[] { ("cycle", "Save next version", "phase:Core:7:cycle"), (" cycle ", "Save next version", "phase:Core:7:cycle"), ("cycles", "Save", "phase:Core:0:cycles"), ("", "Save", "phase:Core:0:") })
+            Equal((asked.For(typed).Yes, asked.For(typed).Text.Contains("cycle", StringComparison.Ordinal), asked.Argument(typed)), (yes, yes != "Save", argument), "the question for the name " + typed);
+        string panel = Repo(K2MacFiles[1]); Check(panel.Contains("NameField.TextChanged += _ => Ask();", StringComparison.Ordinal) && panel.Contains("macros.Asked?.For(NameField.Text)", StringComparison.Ordinal), "the panel does not follow the field");
+    }
+
+    // The read, b: a search whose rest cannot be read is not read any more.
+    private static void K2MacARestThatFailedIsNotStillRead()
+    {
+        K2MacHost host = K2MacHolds(Enumerable.Range(0, 40).Select(i => ($"m{i:00}", 1L, 2)).ToArray()); SolveMacros macros = K2MacOpen(host, 2); macros.SetFilter("m39"); Equal(SolveMacroWords.Nothing(macros), SolveMacroWords.Searching);
+        host.Fails = "the store is busy"; K2MacFrames(macros, host); Equal((SolveMacroWords.Nothing(macros), macros.List.Untold?.Why), (SolveMacroWords.NoMatchSoFar, "the store is busy"));
+        host.Fails = null; macros.ReadAgain(); Equal(SolveMacroWords.Nothing(macros), SolveMacroWords.Searching); K2MacFrames(macros, host, 40); Sequence(K2MacNames(macros), new[] { "m39" });
     }
 
     // A press in the dock, a key, the palette and a row's menu come to one place, and the history and the preview keep their rows.

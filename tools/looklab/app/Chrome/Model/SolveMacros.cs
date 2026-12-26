@@ -96,14 +96,17 @@ public sealed class SolveMacroList
 }
 
 // The window asks for a name before it saves a phase. Phase: what is saved, as it is shown. Stands: the macro that has the
-// name already, once the solver is told of it. Drawn: a frame has shown it; a press before that agrees to nothing.
-public sealed record MacroNaming(SolvePhase Phase, string Name = "", SolveMacro? Stands = null, bool Drawn = false)
+// name already, once the solver is told of it. Drawn: a frame has shown it; a press before that agrees to nothing. At: when it
+// was drawn, or pressed too early (SolveMacros.Deliberate).
+public sealed record MacroNaming(SolvePhase Phase, string Name = "", SolveMacro? Stands = null, bool Drawn = false, long At = 0)
 {
+    // The question for the name that stands in the field: another name than the macro's replaces nothing.
+    public MacroNaming For(string typed) => Stands == null || Stands.Name == typed.Trim() ? this : this with { Stands = null };
     public string Text => Stands == null ? $"Save {SolveMacroWords.Whole(Phase)}, as a macro"
         : $"The library has {Stands.Name}, version {SolveMacroWords.Number(Stands.Version)}. Save {SolveMacroWords.Whole(Phase)}, as its next version?";
     public string Yes => Stands == null ? "Save" : "Save next version";
     // The argument of the press names the phase, the version that the solver agreed to replace, and the name that is typed.
-    public string Argument(string typed) => $"{SolveMacros.PhasePrefix}{Phase.Phase}:{(Stands != null && Stands.Name == typed.Trim() ? SolveMacroWords.Number(Stands.Version) : "0")}:{typed.Trim()}";
+    public string Argument(string typed) => $"{SolveMacros.PhasePrefix}{Phase.Phase}:{(For(typed).Stands is { } stands ? SolveMacroWords.Number(stands.Version) : "0")}:{typed.Trim()}";
 }
 
 // What a press came to: a row to send with exactly these args, a refusal, or, with neither, a question (SolveMacros.Asked).
@@ -122,7 +125,12 @@ public sealed class SolveMacros
     private static readonly Regex Versioned = new(@"\Amacro:([0-9]{1,18}):(.+)\z", RegexOptions.CultureInvariant | RegexOptions.Singleline),
         Saves = new(@"\Aphase:(Prepare|Core|Cleanup)(?::([0-9]{1,18}):(.*))?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
-    public SolveMacros(int limit = PageSize) => List = new SolveMacroList(limit);
+    // The question whether to replace a macro takes the place of the button that raised it. So it takes no press until this many
+    // milliseconds after it was drawn, or after the last press that came too early: longer than any double click of Windows.
+    public const long Deliberate = 1000;
+    private readonly Func<long> clock;
+
+    public SolveMacros(int limit = PageSize, Func<long>? clock = null) => (List, this.clock) = (new SolveMacroList(limit), clock ?? (() => Environment.TickCount64));
 
     public SolveMacroList List { get; }
     public SolveOne<SolveChoice> Chosen { get; } = new(SolveRequests.Selected);
@@ -136,6 +144,8 @@ public sealed class SolveMacros
     public string? Refused { get; private set; }
     // Whether the dock is in sight: only then something is read.
     private bool watched;
+    // Whether somebody was told that something is still read, such as a control that was drawn off for it.
+    private bool early;
     private (SolveLibraryPage? Page, string Filter, IReadOnlyList<SolveMacro> Rows) matched = (null, "", Array.Empty<SolveMacro>());
     public event Action? Changed;
 
@@ -197,13 +207,15 @@ public sealed class SolveMacros
     {
         watched = seen;
         if (!seen) return;
-        if (Asked is { Drawn: false } asked) Asked = asked with { Drawn = true };
+        if (Asked is { Drawn: false } asked) Asked = asked with { Drawn = true, At = clock() };
         if (waits || Present is not { } present) return;
         bool all = Filter.Length > 0 || Asked != null;
         if (!Chosen.Wants && !Draft.Wants && !List.Wants(all)) return;
         bool changed = Chosen.Wants ? Chosen.Step(reader, present) : Draft.Wants ? Draft.Step(reader, present) && KeepNaming() : List.Step(reader, present, all);
         // A press that only came too early was refused for the reading that ends here.
         if (Refused is Again or NamesUnread && !Chosen.Wants && !Draft.Wants && !List.Wants(all)) (Refused, changed) = (null, true);
+        // What was off for a reading that is over is drawn again, also where the answer is the one of before.
+        if (early && !Chosen.Wants && !Draft.Wants && !List.Wants(all)) (early, changed) = (false, true);
         if (changed) Safe.Raise(Changed);
     }
 
@@ -251,19 +263,21 @@ public sealed class SolveMacros
         return Of(Rows[at < 0 ? 0 : Math.Clamp(at + by, 0, Rows.Count - 1)]);
     }
 
-    // The chosen macro while it is among the rows, as an argument: the Enter key adds nothing that the search hides.
-    public string? ChosenRow => Rows.FirstOrDefault(IsChosen) is { } macro ? Of(macro) : null;
+    // The chosen macro while it is among the rows, as an argument: the Enter key adds nothing that the search hides, and not the
+    // choice of before while a new one is on its way.
+    public string? ChosenRow => Chosen.Stands && Rows.FirstOrDefault(IsChosen) is { } macro ? Of(macro) : null;
+    public string? ChosenWhy => ChosenRow != null ? null : Chosen.Stands ? NeedsMacro : Chosen.Untold?.Why ?? NotRead();
 
     private static SolvePhase Phase(SolvePhases draft, string name) => name switch { "Prepare" => draft.Prepare, "Core" => draft.Core, _ => draft.Cleanup };
-    private string NotRead => watched ? Again : Closed;
+    private string NotRead() { early = true; return watched ? Again : Closed; }
 
     // The macro that an argument names: a row by its version and name, a name alone, or, without one, the chosen macro. It is
     // of what stands now, or there is a reason.
     private (SolveMacro? Macro, string? Why) Named(string? argument)
     {
         if (argument == null)
-            return !Chosen.Stands ? (null, Chosen.Untold?.Why ?? NotRead) : (Chosen.Shown!.Macro, Chosen.Shown.Macro != null ? null : Chosen.Shown.Gone?.Why ?? NeedsMacro);
-        if (!List.Stands) return (null, List.Untold?.Why ?? NotRead);
+            return !Chosen.Stands ? (null, Chosen.Untold?.Why ?? NotRead()) : (Chosen.Shown!.Macro, Chosen.Shown.Macro != null ? null : Chosen.Shown.Gone?.Why ?? NeedsMacro);
+        if (!List.Stands) return (null, List.Untold?.Why ?? NotRead());
         Match row = Versioned.Match(argument);
         string name = row.Success ? row.Groups[2].Value : argument;
         SolveMacro? found = List.Shown!.Macros.FirstOrDefault(macro => macro.Name == name);
@@ -289,7 +303,7 @@ public sealed class SolveMacros
         if (row == LibraryModel.SaveRow && !save.Success) return NeedsPhase;
         string? phase = row == EmptyRow ? argument![EmptyPrefix.Length..] : save.Success ? save.Groups[1].Value : null;
         if (row == EmptyRow && !Phases.Contains(phase)) return NoPhase;
-        if (!Draft.Stands) return Draft.Untold?.Why ?? NotRead;
+        if (!Draft.Stands) return Draft.Untold?.Why ?? NotRead();
         SolvePhases draft = Draft.Shown!;
         if (phase == null)
         {
@@ -334,6 +348,7 @@ public sealed class SolveMacros
         bool agreed = stands == null ? asked.Stands == null || asked.Stands.Name != name : asked.Drawn && asked.Stands == stands && SolveMacroWords.Number(stands.Version) == save.Groups[2].Value;
         if (!agreed) { Asked = asked with { Name = name, Stands = stands, Drawn = false }; return new(); }
         if (!asked.Drawn) return new(Why: Refused = NotAsked);
+        if (stands != null && clock() - asked.At < Deliberate) { Asked = asked with { At = clock() }; return new(Why: Refused = NotAsked); }
         return new(LibraryModel.SaveRow, $"{{\"word\":{{\"record\":{JsonSerializer.Serialize(asked.Phase.Record)}}},\"name\":{JsonSerializer.Serialize(name)},\"confirm\":true}}", true, name);
     }
 
@@ -357,7 +372,7 @@ public sealed class SolveMacros
 
 public static class SolveMacroWords
 {
-    public const string NoSolve = "No session is open", Reading = "Reading the library", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the library",
+    public const string NoSolve = "No session is open", Reading = "Reading the library", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the library", NoMatchSoFar = "No macro read so far has that in its name",
         ReadAgain = "Read again", Stay = "Stay", NoneChosen = "No macro chosen", Unknown = "Not known here: what it moves, where it came from, when it was saved", ReadingDraft = "Reading the draft";
     public static string Failed(SolveRefusal why) => "The library cannot be read: " + why.Why;
     public static string RestFailed(SolveRefusal why) => "The rest of the library cannot be read: " + why.Why;
@@ -371,7 +386,7 @@ public static class SolveMacroWords
     // Why there is no row, or null while there are some.
     public static string? Nothing(SolveMacros macros) => macros.Rows.Count > 0 ? null : macros.Present == null && macros.List.Untold == null ? NoSolve
         : macros.List.Shown is not { } page ? macros.List.Untold is { } why ? Failed(why) : Reading
-        : macros.Filter.Length > 0 && page.Macros.Count > 0 ? page.Next == null ? NoMatch : Searching : None;
+        : macros.Filter.Length > 0 && page.Macros.Count > 0 ? page.Next == null ? NoMatch : macros.List.Untold != null ? NoMatchSoFar : Searching : None;
 
     // A macro as the host gives it: its version, its length, why the draft does not take it, and the phases that hold it.
     public static string Detail(SolveMacro macro, SolvePhases? draft)
