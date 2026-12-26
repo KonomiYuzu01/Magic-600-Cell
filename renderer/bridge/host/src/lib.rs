@@ -120,6 +120,7 @@ use c600_render_ffi::DllCore;
 pub mod charts;
 pub mod computing;
 mod deferred;
+pub mod filters;
 pub mod fixture;
 mod grip;
 mod keys;

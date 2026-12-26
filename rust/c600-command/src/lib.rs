@@ -657,6 +657,10 @@
 //!     check the same contract, and a journal action that breaks it stops the replay before that action with
 //!     `KN5:consistency.unadmitted_journal_action`. A definition that is well formed but does not agree with the model
 //!     or with the sets it names stays in the session and is unavailable ([`CommandLayer::applied_filter_state`]).
+//!   - An evaluation gives what it selected place by place ([`Selection`]): every number of a count is read from it, and
+//!     so are the members of a [`CountedSet`]. What the applied filter reads is captured as an [`AppliedFilterRequest`]
+//!     ([`CommandLayer::applied_filter_request`]), which a worker evaluates ([`SyncFilterEvaluator::applied`]);
+//!     [`CommandLayer::applied_filter_stands`] says whether the present is still what it captured.
 //!   - A workspace completion of a row whose undo class is `workspace` is one undoable action: a language-defined
 //!     workspace row's (LG3.5, LB7.2; LP2's reading 18), `filter.apply`'s, and since the command table's freeze
 //!     `set.save`'s, `filter.save`'s and `structure.layer`'s too (LB7.2, CM.17). `session.undo` and `session.redo`
@@ -717,16 +721,16 @@ pub use documents::{
 };
 pub use filter::{
     decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
-    is_reserved_filter_record, legacy_layer_text, saved_filter_record, AppliedFilterState, AppliedMembership,
-    CheckedEvaluation, CountPair, DraftFilter, EditorStamp, FilterAtomDeps, FilterBinding, FilterComposition,
-    FilterCounts, FilterDisplayPolicy, FilterEvaluator, FilterKind, FilterPreview, FilterPreviewBasis,
-    FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterReport, FilterRule, FilterSetProvider, FilterUnavailable,
-    MemberSets, OpenPreviewBasis, ReportHandle, RequestId, RequestOrigin, ResolvedFilter, RuleScope, SavedFilter,
-    SavedFilterRef, StoredFilter, StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
-    FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS,
-    FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW,
-    MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES,
-    STRUCTURE_LAYER_ROW,
+    is_reserved_filter_record, legacy_layer_text, saved_filter_record, AppliedFilterRequest, AppliedFilterState,
+    AppliedMembership, CheckedEvaluation, CountPair, CountedSet, DraftFilter, EditorStamp, FilterAtomDeps,
+    FilterBinding, FilterComposition, FilterCounts, FilterDisplayPolicy, FilterEvaluator, FilterKind, FilterPreview,
+    FilterPreviewBasis, FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterReport, FilterRule,
+    FilterSetProvider, FilterUnavailable, Member, MemberSets, OpenPreviewBasis, ReportHandle, RequestId, RequestOrigin,
+    ResolvedFilter, RuleScope, SavedFilter, SavedFilterRef, Selection, StoredFilter, StoredFilterError,
+    SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_FORMAT_V1,
+    FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS, FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX,
+    FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW, MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH,
+    MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES, STRUCTURE_LAYER_ROW,
 };
 pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPreview};
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};

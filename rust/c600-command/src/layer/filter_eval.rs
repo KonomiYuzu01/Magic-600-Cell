@@ -7,8 +7,11 @@
 //!   keeps all come from one pass over the 177,120 positions.
 //! - A position has the scope of the first rule that selects it. A named set is evaluated once, after the sets it uses.
 //! - Buffers shown for reference are added after the capture, so no stored filter holds one.
+//! - The numbers and what they count are one thing: [`Selection`] says for every position which sets it is in, and the
+//!   counts, the member lists and a mask for the display are all read from it.
 //! - The membership of the applied filter ([`AppliedMembership`]) comes from the same functions. A filter selects
-//!   positions; the membership also has the pieces that are in them on the same state ([`MemberSets`]).
+//!   positions; the membership also has the pieces that are in them on the same state ([`MemberSets`]). A host has it
+//!   evaluated away from its frames: [`AppliedFilterRequest`] holds all that it reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -17,7 +20,7 @@ use c600_jumble::model::NS;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, PIECES};
-use c600_names::{ChoiceRefusal, Members, Names, Situation};
+use c600_names::{ChoiceRefusal, Members, Names, Object, Situation};
 
 use super::filter_check::NEEDS_NAMES;
 use super::{JobOutput, MODE};
@@ -91,7 +94,7 @@ pub(super) struct FilterInputs {
     pub protected_orbits: Vec<usize>,
     pub preview_positions: Vec<usize>,
     /// The named sets, each after every set it uses.
-    pub sets: Vec<(String, ResolvedSetInput)>,
+    pub sets: Arc<Vec<(String, ResolvedSetInput)>>,
     pub show_reference_buffers: bool,
 }
 
@@ -248,6 +251,14 @@ pub struct CountPair {
 }
 
 impl CountPair {
+    /// How many places `members` has, and how many slots they have.
+    pub fn of<'a>(members: impl Iterator<Item = Member<'a>>) -> CountPair {
+        members.fold(CountPair::default(), |sum, member| CountPair {
+            pieces: sum.pieces + 1,
+            slots: sum.slots + member.slots.len(),
+        })
+    }
+
     pub fn to_json(self) -> Value {
         json::object([("pieces", Value::Int(self.pieces as i64)), ("slots", Value::Int(self.slots as i64))])
     }
@@ -337,6 +348,7 @@ impl FilterCounts {
 pub struct CheckedEvaluation {
     id: RequestId,
     counts: FilterCounts,
+    selection: Arc<Selection>,
     definition: StoredFilter,
 }
 
@@ -348,6 +360,11 @@ impl CheckedEvaluation {
 
     pub fn counts(&self) -> FilterCounts {
         self.counts
+    }
+
+    /// What the counts count.
+    pub fn selection(&self) -> &Arc<Selection> {
+        &self.selection
     }
 
     /// The durable definition the request asks for: the composed live query, or the frozen capture.
@@ -384,9 +401,204 @@ impl FilterPreview {
         self.evaluation.counts
     }
 
+    /// What the counts count, on the state they were counted on. It is the present one only while the preview is fresh
+    /// ([`CommandLayer::filter_fresh`](super::CommandLayer::filter_fresh)).
+    pub fn selection(&self) -> &Arc<Selection> {
+        &self.evaluation.selection
+    }
+
     /// The definition that `filter.apply` publishes for it (A1 rule 2).
     pub fn definition(&self) -> &StoredFilter {
         &self.evaluation.definition
+    }
+}
+
+/// A set of places that a filter's evaluation tells apart: the names of [`FilterCounts`]. An applied filter has only
+/// `Work`, `ReferenceOnly` and both together, `Visible`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountedSet {
+    Matched,
+    Work,
+    Visible,
+    Added,
+    Removed,
+    ReferenceOnly,
+}
+
+impl CountedSet {
+    pub const ALL: [CountedSet; 6] = [
+        CountedSet::Matched,
+        CountedSet::Work,
+        CountedSet::Visible,
+        CountedSet::Added,
+        CountedSet::Removed,
+        CountedSet::ReferenceOnly,
+    ];
+
+    /// Its name in the counts' JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            CountedSet::Matched => "matched",
+            CountedSet::Work => "work",
+            CountedSet::Visible => "visible",
+            CountedSet::Added => "added",
+            CountedSet::Removed => "removed",
+            CountedSet::ReferenceOnly => "reference_only",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<CountedSet> {
+        CountedSet::ALL.into_iter().find(|set| set.name() == name)
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// One selected place and what is in it on the selection's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member<'a> {
+    pub position: usize,
+    /// The piece in it, named by its home.
+    pub piece: usize,
+    /// The slots of the position, in ascending order.
+    pub slots: &'a [u32],
+    labels: &'a [i32],
+}
+
+impl Member<'_> {
+    /// The sticker in each of `slots`, in their order, named by its home.
+    pub fn stickers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.slots.iter().map(|&slot| self.labels[slot as usize] as u32)
+    }
+}
+
+/// What one evaluation found, place by place: the sets each position is in, and the piece that was in it on the state it
+/// was evaluated on. Every number of the evaluation is counted here, so a number and its members cannot differ.
+#[derive(Clone)]
+pub struct Selection {
+    homes: Arc<HomeSlots>,
+    state: Snapshot,
+    occupants: Vec<u32>,
+    /// For each position the bits of its sets ([`CountedSet::bit`]).
+    marks: Vec<u8>,
+    /// Whether `Added` and `Removed` are known: not beside an applied filter that cannot be evaluated.
+    compared: bool,
+}
+
+impl Selection {
+    fn knows(&self, set: CountedSet) -> bool {
+        self.compared || !matches!(set, CountedSet::Added | CountedSet::Removed)
+    }
+
+    /// The state it was evaluated on.
+    pub fn state(&self) -> &Snapshot {
+        &self.state
+    }
+
+    /// Whether `position` is in `set`.
+    pub fn has(&self, set: CountedSet, position: usize) -> bool {
+        self.marks[position] & set.bit() != 0
+    }
+
+    /// The piece in every position, by its home.
+    pub fn occupants(&self) -> &[u32] {
+        &self.occupants
+    }
+
+    /// The positions that `wanted` takes, with what is in them, in ascending order.
+    pub fn places(&self, wanted: impl Fn(usize) -> bool) -> impl Iterator<Item = Member<'_>> {
+        let member = |position| Member {
+            position,
+            piece: self.occupants[position] as usize,
+            slots: self.homes.of(position),
+            labels: self.state.labels(),
+        };
+        (0..PIECES).filter(move |&position| wanted(position)).map(member)
+    }
+
+    /// The members of `set` by ascending position; `None` when the evaluation does not know it.
+    pub fn members(&self, set: CountedSet) -> Option<impl Iterator<Item = Member<'_>>> {
+        self.knows(set).then(|| self.places(move |position| self.has(set, position)))
+    }
+
+    /// How many positions, and so pieces, are in `set`, and how many slots they have.
+    pub fn count(&self, set: CountedSet) -> Option<CountPair> {
+        self.members(set).map(CountPair::of)
+    }
+
+    fn counts(&self) -> Result<FilterCounts, Error> {
+        let known = |set| self.count(set).unwrap_or_default();
+        FilterCounts {
+            matched: known(CountedSet::Matched),
+            work: known(CountedSet::Work),
+            visible: known(CountedSet::Visible),
+            added: self.count(CountedSet::Added),
+            removed: self.count(CountedSet::Removed),
+            reference_only: known(CountedSet::ReferenceOnly),
+            // No overlay is among an evaluation's inputs.
+            mandatory_overlays: CountPair::default(),
+        }
+        .sound()
+    }
+
+    fn sets(&self, set: CountedSet) -> MemberSets {
+        let mut sets = MemberSets::default();
+        for member in self.members(set).into_iter().flatten() {
+            sets.positions.insert(member.position as u32);
+            sets.pieces.insert(member.piece as u32);
+            sets.slots.extend(member.slots);
+            sets.stickers.extend(member.stickers());
+        }
+        sets
+    }
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Selection) -> bool {
+        self.compared == other.compared
+            && self.state.digest() == other.state.digest()
+            && self.marks == other.marks
+            && self.occupants == other.occupants
+    }
+}
+
+impl Eq for Selection {}
+
+impl std::fmt::Debug for Selection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Selection").field("state", &self.state.digest()).field("counts", &self.counts()).finish()
+    }
+}
+
+/// All that the applied filter's membership reads, captured on one state, so that a worker can evaluate it without the
+/// layer ([`SyncFilterEvaluator::applied`]). `CommandLayer::applied_filter_stands` says whether it is still the present.
+#[derive(Clone, Debug)]
+pub struct AppliedFilterRequest(pub(super) Arc<AppliedData>);
+
+/// The contents of an [`AppliedFilterRequest`].
+#[derive(Debug)]
+pub(super) struct AppliedData {
+    pub basis: FilterPreviewBasis,
+    pub revision: Revision,
+    pub definition: Arc<StoredFilter>,
+    pub inputs: FilterInputs,
+}
+
+impl AppliedFilterRequest {
+    /// The revision it is for.
+    pub fn revision(&self) -> &Revision {
+        &self.0.revision
+    }
+
+    pub fn definition(&self) -> &StoredFilter {
+        &self.0.definition
+    }
+
+    /// Whether both are the same capture, and not only an equal one.
+    pub fn is(&self, other: &AppliedFilterRequest) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -437,15 +649,29 @@ pub struct SyncFilterEvaluator {
     kernel: Arc<Kernel>,
     exact: Arc<Context>,
     names: Names,
-    homes: HomeSlots,
+    homes: Arc<HomeSlots>,
 }
 
 impl SyncFilterEvaluator {
     pub fn new(kernel: Arc<Kernel>, exact: Arc<Context>) -> Result<SyncFilterEvaluator, Error> {
         let names =
             Names::new(kernel.clone(), exact.clone()).map_err(|err| Error::new(code::NAMED_OBJECT_INVALID, err.0))?;
-        let homes = HomeSlots::of_model(&exact.model.slot_piece);
+        let homes = Arc::new(HomeSlots::of_model(&exact.model.slot_piece));
         Ok(SyncFilterEvaluator { kernel, exact, names, homes })
+    }
+
+    /// The name of `object` in its full typed form, as a filter reads it.
+    pub fn typed_name(&self, object: Object) -> Option<String> {
+        self.names.typed(object)
+    }
+
+    fn tables(&self) -> FilterTables<'_> {
+        FilterTables { kernel: &self.kernel, homes: &self.homes, names: Some(&self.names) }
+    }
+
+    /// What the applied filter shows on the captured state: its `Work`, its `ReferenceOnly` and both, `Visible`.
+    pub fn applied(&self, request: &AppliedFilterRequest) -> Result<Selection, Error> {
+        self.tables().applied(request)
     }
 }
 
@@ -455,7 +681,7 @@ impl FilterEvaluator for SyncFilterEvaluator {
     }
 
     fn evaluate(&self, request: &FilterPreviewRequest) -> Result<CheckedEvaluation, Error> {
-        evaluate_request(request, FilterTables { kernel: &self.kernel, homes: &self.homes, names: Some(&self.names) })
+        evaluate_request(request, self.tables())
     }
 }
 
@@ -538,7 +764,7 @@ type Scopes = Vec<Option<RuleScope>>;
 #[derive(Clone, Copy)]
 pub(super) struct FilterTables<'a> {
     pub kernel: &'a Kernel,
-    pub homes: &'a HomeSlots,
+    pub homes: &'a Arc<HomeSlots>,
     pub names: Option<&'a Names>,
 }
 
@@ -546,7 +772,7 @@ impl FilterTables<'_> {
     /// The members of the captured named sets. A set takes a query's work, never what it shows for reference.
     fn named_sets(&self, inputs: &FilterInputs) -> Result<BTreeMap<String, Members>, Error> {
         let mut sets = BTreeMap::new();
-        for (name, input) in &inputs.sets {
+        for (name, input) in inputs.sets.iter() {
             let members = match input {
                 ResolvedSetInput::FrozenPieces(pieces) => Members::Pieces(pieces.clone()),
                 ResolvedSetInput::FrozenPositions(positions) => Members::Positions(positions.clone()),
@@ -621,64 +847,71 @@ impl FilterTables<'_> {
         buffers.into_iter().flatten().filter(|&position| scopes[position].is_none()).collect()
     }
 
-    /// The number of the positions that `wanted` takes, and of all their slots.
-    fn count(&self, wanted: impl Fn(usize) -> bool) -> CountPair {
-        let mut count = CountPair::default();
-        for position in (0..PIECES).filter(|&position| wanted(position)) {
-            count.pieces += 1;
-            count.slots += self.homes.of(position).len();
-        }
-        count
-    }
-
-    /// Counts `result`, the composed scopes, with the buffers shown beside them, against the applied filter's scopes on
-    /// the same state. No overlay is among an evaluation's inputs, so mandatory overlays count nothing here.
-    fn project_counts(
+    /// The one pass that every number and every member comes from: `result`, the composed scopes, with the buffers shown
+    /// beside them, what `staged` selects by itself, and the applied filter's scopes on the same state, or `None` when
+    /// nothing can be compared with them.
+    fn select(
         &self,
         staged: &Scopes,
         result: &Scopes,
-        shown: &BTreeSet<usize>,
         active: Option<&Scopes>,
-    ) -> Result<FilterCounts, Error> {
-        let work = |scopes: &Scopes, position: usize| scopes[position] == Some(RuleScope::Work);
-        let differ = |more: &Scopes, less: &Scopes| self.count(|p| work(more, p) && !work(less, p));
-        FilterCounts {
-            matched: self.count(|p| staged[p].is_some()),
-            work: self.count(|p| work(result, p)),
-            visible: self.count(|p| result[p].is_some() || shown.contains(&p)),
-            added: active.map(|active| differ(result, active)),
-            removed: active.map(|active| differ(active, result)),
-            reference_only: self.count(|p| result[p] == Some(RuleScope::Reference) || shown.contains(&p)),
-            mandatory_overlays: CountPair::default(),
-        }
-        .sound()
+        inputs: &FilterInputs,
+    ) -> Result<Selection, Error> {
+        let shown = self.shown_buffers(result, inputs);
+        let sets = |position: usize| {
+            let work = |scopes: &Scopes| scopes[position] == Some(RuleScope::Work);
+            let (is, was) = (work(result), active.is_some_and(work));
+            let reference = result[position] == Some(RuleScope::Reference) || shown.contains(&position);
+            [
+                (CountedSet::Matched, staged[position].is_some()),
+                (CountedSet::Work, is),
+                (CountedSet::Visible, is || reference),
+                (CountedSet::Added, active.is_some() && is && !was),
+                (CountedSet::Removed, was && !is),
+                (CountedSet::ReferenceOnly, reference),
+            ]
+        };
+        let bits = |position| sets(position).iter().filter(|(_, is)| *is).fold(0, |bits, (set, _)| bits | set.bit());
+        Ok(Selection {
+            homes: self.homes.clone(),
+            state: inputs.snapshot.clone(),
+            occupants: self.homes.occupants(&inputs.snapshot)?.into_iter().map(|piece| piece as u32).collect(),
+            marks: (0..PIECES).map(bits).collect(),
+            compared: active.is_some(),
+        })
     }
 
-    /// The membership of an applied definition on the captured inputs, with the buffers shown beside it for reference.
-    pub(super) fn membership(
-        &self,
-        definition: &StoredFilter,
-        inputs: &FilterInputs,
-    ) -> Result<AppliedMembership, Error> {
+    /// What an applied definition selects on the captured inputs, with the buffers shown beside it for reference.
+    pub(super) fn applied(&self, request: &AppliedFilterRequest) -> Result<Selection, Error> {
+        let AppliedData { definition, inputs, basis, .. } = &*request.0;
+        self.check_model(basis, inputs)?;
         let sets = self.named_sets(inputs)?;
         let scopes = self.scopes(definition, &inputs.situation(&sets))?;
-        let shown = self.shown_buffers(&scopes, inputs);
-        let (occupants, labels) = (self.homes.occupants(&inputs.snapshot)?, inputs.snapshot.labels());
-        let members = |wanted: &dyn Fn(usize) -> bool| {
-            let positions: Vec<usize> = (0..PIECES).filter(|&position| wanted(position)).collect();
-            let slots = || positions.iter().flat_map(|&position| self.homes.of(position)).copied();
-            MemberSets {
-                positions: positions.iter().map(|&position| position as u32).collect(),
-                slots: slots().collect(),
-                pieces: positions.iter().map(|&position| occupants[position] as u32).collect(),
-                stickers: slots().map(|slot| labels[slot as usize] as u32).collect(),
-            }
-        };
+        self.select(&scopes, &scopes, None, inputs)
+    }
+
+    /// The membership of the applied filter that `request` captured.
+    pub(super) fn membership(&self, request: &AppliedFilterRequest) -> Result<AppliedMembership, Error> {
+        let selection = self.applied(request)?;
         Ok(AppliedMembership {
-            layer: definition.as_layer_predicate(),
-            work: members(&|p| scopes[p] == Some(RuleScope::Work)),
-            reference: members(&|p| scopes[p] == Some(RuleScope::Reference) || shown.contains(&p)),
+            layer: request.definition().as_layer_predicate(),
+            work: selection.sets(CountedSet::Work),
+            reference: selection.sets(CountedSet::ReferenceOnly),
         })
+    }
+
+    /// A retained filter needs Jumble off, and the tables must be those of the captured model.
+    fn check_model(&self, basis: &FilterPreviewBasis, inputs: &FilterInputs) -> Result<(), Error> {
+        if basis.mode != MODE {
+            let detail = "a retained filter is evaluated with Jumble off";
+            return Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, detail));
+        }
+        let model = self.kernel.identity().model_id;
+        if basis.model != model || inputs.snapshot.model_id() != model {
+            let detail = "the filter evaluation's request belongs to another model";
+            return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
+        }
+        Ok(())
     }
 }
 
@@ -739,21 +972,13 @@ pub(super) fn composed_rules(
     }
 }
 
-/// Evaluates a captured request: the one way to a [`CheckedEvaluation`]. A retained filter needs Jumble off, and the
-/// tables must be those of the request's model.
+/// Evaluates a captured request: the one way to a [`CheckedEvaluation`].
 pub(super) fn evaluate_request(
     request: &FilterPreviewRequest,
     tables: FilterTables<'_>,
 ) -> Result<CheckedEvaluation, Error> {
     let RequestData { id, basis, revision, staged, publish, active, inputs } = &*request.0;
-    if basis.mode != MODE {
-        return Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, "a retained filter is evaluated with Jumble off"));
-    }
-    let model = tables.kernel.identity().model_id;
-    if basis.model != model || inputs.snapshot.model_id() != model {
-        let detail = "the filter evaluation's request belongs to another model";
-        return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
-    }
+    tables.check_model(basis, inputs)?;
     let sets = tables.named_sets(inputs)?;
     let situation = inputs.situation(&sets);
     let staged_scopes = tables.scopes(&staged.definition, &situation)?;
@@ -785,9 +1010,8 @@ pub(super) fn evaluate_request(
                 .map_err(StoredFilterError::into_command_error)?
         }
     };
-    let shown = tables.shown_buffers(&result, inputs);
-    let counts = tables.project_counts(&staged_scopes, &result, &shown, active.as_ref())?;
-    Ok(CheckedEvaluation { id: id.clone(), counts, definition })
+    let selection = Arc::new(tables.select(&staged_scopes, &result, active.as_ref(), inputs)?);
+    Ok(CheckedEvaluation { id: id.clone(), counts: selection.counts()?, selection, definition })
 }
 
 /// Checks what the pinned `.6cs` entry of `filter.preview` returned: no record, and one view that names the request's

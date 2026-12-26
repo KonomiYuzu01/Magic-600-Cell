@@ -23,17 +23,18 @@ use super::filter_check::{
     check_filter_record, checked_payload_digest, CheckedDefinition, FilterCheck, FilterWorkspace, Unchecked,
 };
 use super::filter_eval::{
-    AppliedMembership, EditorStamp, FilterEvaluator, FilterInputs, FilterPreview, FilterTables, HomeSlots,
-    RequestOrigin, ResolvedSetInput,
+    AppliedData, AppliedFilterRequest, AppliedMembership, EditorStamp, FilterEvaluator, FilterInputs, FilterPreview,
+    FilterTables, HomeSlots, RequestOrigin, ResolvedSetInput,
 };
 use super::filter_preview::{FilterCandidate, PendingFilterPreview, StagedSource};
 use super::filter_writes::{PendingFilterWrite, SaveReplaceApproval};
 use super::origins::RecordOrigin;
 use super::{CommandLayer, JobKind, ProgramJob, MODE};
 use crate::filter::{
-    checked_filter_read, decode_legacy_layer_predicate, filter_ref, saved_filter_record, AppliedFilterState,
-    DraftFilter, FilterComposition, FilterDisplayPolicy, FilterKind, FilterRef, FilterUnavailable, ResolvedFilter,
-    SavedFilterRef, StoredFilter, StoredFilterError, FILTER_APPLY_RECORD, FILTER_DRAFT_RECORD, STRUCTURE_LAYER_ROW,
+    checked_filter_read, decode_legacy_layer_predicate, decode_saved_filter_name, filter_ref, saved_filter_record,
+    AppliedFilterState, DraftFilter, FilterComposition, FilterDisplayPolicy, FilterKind, FilterRef, FilterRule,
+    FilterUnavailable, ResolvedFilter, SavedFilterRef, StoredFilter, StoredFilterError, FILTER_APPLY_RECORD,
+    FILTER_DRAFT_RECORD, STRUCTURE_LAYER_ROW,
 };
 use crate::receipt::{code, Error};
 use crate::store::Store;
@@ -45,7 +46,7 @@ pub(super) struct FilterState {
     pub(super) opening: String,
     exact: Option<Arc<Context>>,
     names: OnceLock<Result<Names, NamesError>>,
-    homes: OnceLock<HomeSlots>,
+    homes: OnceLock<Arc<HomeSlots>>,
     pub(super) evaluator: Option<Box<dyn FilterEvaluator>>,
     pub(super) working_orbit_gen: u64,
     pub(super) selected_piece: Option<usize>,
@@ -211,14 +212,14 @@ impl<S: Store> CommandLayer<S> {
         names.as_ref().map(Some).map_err(|error| Error::new(code::NAMED_OBJECT_INVALID, error.0.clone()))
     }
 
-    pub(super) fn home_slots(&self) -> Result<&HomeSlots, Error> {
+    pub(super) fn home_slots(&self) -> Result<&Arc<HomeSlots>, Error> {
         if self.filter_state.homes.get().is_none() {
             let homes = match self.filter_exact_context() {
                 Some(context) => HomeSlots::of_model(&context.model.slot_piece),
                 None => HomeSlots::of_kernel(&self.kernel)?,
             };
             // The layer is not shared between threads while it is read, and every source gives the same table.
-            let _ = self.filter_state.homes.set(homes);
+            let _ = self.filter_state.homes.set(Arc::new(homes));
         }
         Ok(self.filter_state.homes.get().expect("set above"))
     }
@@ -306,24 +307,60 @@ impl<S: Store> CommandLayer<S> {
 
     /// Resolves the currently applied filter's membership on the present state, what counts as eligible work and what is
     /// shown for reference only, each as places and as the pieces in them, keeping `Unavailable` distinct everywhere
-    /// (P5-09).
+    /// (P5-09). It evaluates the filter here; a host that draws has a worker do it ([`AppliedFilterRequest`]).
     pub fn resolve_applied_membership(&self) -> Result<Option<AppliedMembership>, FilterUnavailable> {
         let refused = |error: Error| FilterUnavailable::Refused(error.code);
-        let mut workspace = self.filter_workspace().map_err(refused)?;
-        let applied = match self.applied(&mut workspace) {
-            Applied::None => return Ok(None),
-            Applied::Unavailable(why) => return Err(why),
-            Applied::Checked(applied) => applied,
+        let Some(request) = self.applied_filter_request(None)? else { return Ok(None) };
+        self.filter_tables().map_err(refused)?.membership(&request).map(Some).map_err(refused)
+    }
+
+    /// Captures all that the membership of the applied filter reads now, for a worker: `None` when no filter is applied.
+    /// It evaluates nothing. While the records stand that `earlier` was made from, the definition is taken from it and
+    /// not read and checked again, so that a turn costs the same whatever the filter holds.
+    pub fn applied_filter_request(
+        &self,
+        earlier: Option<&AppliedFilterRequest>,
+    ) -> Result<Option<AppliedFilterRequest>, FilterUnavailable> {
+        let refused = |error: Error| FilterUnavailable::Refused(error.code);
+        if self.record(FILTER_APPLY_RECORD).is_none() {
+            return Ok(None);
+        }
+        // A reference from before `filter-1` also needs the preview it names, so it is always read again.
+        let stored = self.record(FILTER_APPLY_RECORD).is_some_and(|value| value.payload.get("format").is_some());
+        let earlier = earlier.map(|earlier| &*earlier.0).filter(|earlier| stored && self.reads_stand(&earlier.basis));
+        let (definition, deps, reads, sets) = if let Some(earlier) = earlier {
+            let AppliedData { definition, basis, inputs, .. } = earlier;
+            (definition.clone(), basis.deps.clone(), basis.reads.clone(), inputs.sets.clone())
+        } else {
+            let mut workspace = self.filter_workspace().map_err(refused)?;
+            let applied = match self.applied(&mut workspace) {
+                Applied::None => return Ok(None),
+                Applied::Unavailable(why) => return Err(why),
+                Applied::Checked(applied) => applied,
+            };
+            let (deps, sets) = (applied.deps().clone(), Arc::new(workspace.inputs(applied.names())));
+            let reads = workspace.reads().values().cloned().collect();
+            (Arc::new(applied.into_definition()), deps, reads, sets)
         };
         if self.revision.mode != MODE {
             return Err(FilterUnavailable::Refused(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
         }
-        if applied.deps().working_orbit && self.working_orbit().is_none() {
+        if deps.working_orbit && self.working_orbit().is_none() {
             return Err(FilterUnavailable::Refused(code::NAMED_OBJECT_INVALID));
         }
-        let inputs = self.filter_inputs(applied.deps().preview, workspace.inputs(applied.names())).map_err(refused)?;
-        let tables = self.filter_tables().map_err(refused)?;
-        tables.membership(applied.definition(), &inputs).map(Some).map_err(refused)
+        let active = match earlier.and_then(|earlier| earlier.basis.active_filter.clone()) {
+            Some(read) => read,
+            None => self.filter_read(FILTER_APPLY_RECORD).map_err(refused)?,
+        };
+        let basis = self.filter_basis(deps, active, reads);
+        let inputs = self.filter_inputs(basis.deps.preview, sets).map_err(refused)?;
+        let revision = self.revision.clone();
+        Ok(Some(AppliedFilterRequest(Arc::new(AppliedData { basis, revision, definition, inputs }))))
+    }
+
+    /// Whether what `request` captured is still the present: the applied filter, the state and everything else it reads.
+    pub fn applied_filter_stands(&self, request: &AppliedFilterRequest) -> bool {
+        self.filter_request_stands(&RequestOrigin::IndependentLayer, &request.0.basis)
     }
 
     /// What the rules of a filter read besides the model, as it is now, with its named `sets`; the open operation
@@ -331,7 +368,7 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn filter_inputs(
         &self,
         reads_preview: bool,
-        sets: Vec<(String, ResolvedSetInput)>,
+        sets: Arc<Vec<(String, ResolvedSetInput)>>,
     ) -> Result<FilterInputs, Error> {
         Ok(FilterInputs {
             snapshot: self.current.clone(),
@@ -376,6 +413,52 @@ impl<S: Store> CommandLayer<S> {
         Ok(definition)
     }
 
+    /// The filter that the editor prepared last, with the `FilterRef` that names it: its rules in canonical text, how it
+    /// composes, and what applying it gives. `None` when a draft or a reopen replaced it.
+    pub fn filter_candidate(&self) -> Option<(FilterRef, &[FilterRule], FilterComposition, FilterKind)> {
+        let one = self.filter_state.candidate.as_ref()?;
+        Some((FilterRef { job: one.job, digest: one.digest.clone() }, &one.rules, one.composition, one.target))
+    }
+
+    /// The `FilterRef` of the staged draft, while no newer preparation supersedes it.
+    pub fn draft_filter_ref(&self) -> Option<FilterRef> {
+        let current = self.filter_state.draft.is_some() && self.filter_state.draft == self.filter_state.current;
+        self.origins.get(FILTER_DRAFT_RECORD).filter(|_| current).and_then(RecordOrigin::reference)
+    }
+
+    /// The standing layer predicate that `structure.layer` wrote, a cell and a layer, with the `FilterRef` that names it.
+    pub fn layer_predicate(&self) -> Option<(FilterRef, (u32, u32))> {
+        let reference = self.origins.get(STRUCTURE_LAYER_ROW).and_then(RecordOrigin::reference)?;
+        Some((reference, decode_legacy_layer_predicate(&self.record(STRUCTURE_LAYER_ROW)?.payload)?))
+    }
+
+    /// The filter previews that the layer keeps, by their jobs. One that is not fresh may be among them
+    /// ([`CommandLayer::filter_fresh`]).
+    pub fn filter_previews(&self) -> impl DoubleEndedIterator<Item = &FilterPreview> {
+        self.filters.values().map(Arc::as_ref)
+    }
+
+    /// The `filter.preview` jobs that wait or run, each with the `FilterRef` it counts.
+    pub fn filter_counts_asked(&self) -> impl Iterator<Item = (u64, &Value)> {
+        self.filter_state.previews.iter().map(|(&job, pending)| (job, pending.source()))
+    }
+
+    /// The saved filters by name, each with the reference that `filter.load` takes, or why it cannot be used now.
+    pub fn saved_filters(&self) -> Vec<(String, Result<SavedFilterRef, Error>)> {
+        let names = self.records.iter().filter(|(_, record)| record.value.is_some());
+        let names = names.filter_map(|(record, _)| decode_saved_filter_name(record));
+        names.map(|name| (name.clone(), self.usable_saved_filter(&name))).collect()
+    }
+
+    fn usable_saved_filter(&self, name: &str) -> Result<SavedFilterRef, Error> {
+        let missing = || Error::new(code::NAMED_OBJECT_INVALID, format!("no saved filter is named `{name}`"));
+        let record = saved_filter_record(name);
+        let value = self.record(&record).ok_or_else(missing)?;
+        let checked = check_filter_record(&record, value, &mut self.filter_workspace()?);
+        checked.map_err(StoredFilterError::into_command_error)?.usable()?;
+        self.saved_filter_destination(name)?.ok_or_else(missing)
+    }
+
     /// Reads the staged [`DraftFilter`] in `filter/draft`, if there is one that can be used now.
     pub fn draft_filter(&self) -> Option<DraftFilter> {
         let (definition, composition, target) = self.checked_draft(&mut self.filter_workspace().ok()?).ok()?;
@@ -397,11 +480,7 @@ impl<S: Store> CommandLayer<S> {
     /// Builds the current versioned [`SavedFilterRef`] for saved filter `name` (`filter/saved/<encoded-name>`), if it
     /// can be used now.
     pub fn saved_filter_ref(&self, name: &str) -> Option<SavedFilterRef> {
-        let record = saved_filter_record(name);
-        let mut workspace = self.filter_workspace().ok()?;
-        let checked = check_filter_record(&record, self.record(&record)?, &mut workspace).ok()?;
-        checked.usable().ok()?;
-        self.saved_filter_destination(name).ok()?
+        self.usable_saved_filter(name).ok()
     }
 
     /// The version and digest of what stands under saved filter `name`, whether or not it can be used now: what
