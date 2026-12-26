@@ -56,6 +56,8 @@ internal static partial class Program
         Equal(Step(), (after.Line, false)); Sequence(asked, new long[] { 1, 2 }); Sequence(shown.Select(one => one.Cell), new int?[] { 0 }); Equal(Step(), null, "it is found twice");
         // An answer of an earlier state is none.
         find.Ask("O30.C1.bad"); Equal(find.Step((_, _) => K2FindLater, (_, _) => throw new Exception("an earlier answer is shown")), null); Equal(Step(), (after.Line, false));
+        // A click while the name is looked up: the click stands, and the answer that comes after it selects nothing.
+        find.Ask("O30.C1.bad"); Equal(find.Step((_, _) => K2FindLater, (_, _) => true), null); find.Drop(); shown.Clear(); Equal(Step(), null, "a name from before the click is answered"); Equal(shown.Count, 0);
         // The window takes the slot from the host for the revision of the picture, and gives the selection that revision.
         string own = Repo(K2FindOwn); K2P4InOrder(own, "the picture's own place", "library.PiecePlaces(seat.Host, _adopted, [found.Id])", "if (seat.Follow() || answer is null || PiecePlaces.Read(answer, _adopted, [found.Id])", "return false;",
             "var sticker = place.Stickers.Min();", "(uint?)place.SlotOf(sticker), place.Lattice,", "_adopted);", "D02.ShellPick.Choose(picked);");
@@ -167,7 +169,7 @@ internal static partial class Program
         // The field stands only while nothing is selected, runs the same row as the palette, and hands on what was typed.
         K2P4InOrder(own, "the field", "\"Find a piece or a place\"", "seat.Run(Found.Row, name, UserEvent.Click(\"find field\"))", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
         // A place ends with the next click, and Local frames its cell only while no piece is selected.
-        K2P4InOrder(own, "a step", "if (D02.ShellPick.Clicks != _clicks) { _find.Drop();", "Ring(seat);"); Check(Repo("renderer/shell/project/D02/ShellLocal.cs").Contains("ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell", StringComparison.Ordinal), "Local does not frame a found place");
+        K2P4InOrder(own, "a step", "public void Step(ulong adopted)", "Clicked();", "Ring(seat);", "if (D02.ShellPick.Clicks != _clicks) { _find.Drop();"); Check(Repo("renderer/shell/project/D02/ShellLocal.cs").Contains("ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell", StringComparison.Ordinal), "Local does not frame a found place");
         // Off and in the sample it is not there, and a solve that is closed or another one takes it along.
         foreach (string line in new[] { "if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;", "seat.Feed.Received += _find.Take;", "seat.Feed.Closed += _find.Close;", "seat.Feed.Received -= _find.Take;", "seat.Feed.Closed -= _find.Close;" }) Check(own.Contains(line, StringComparison.Ordinal), line);
     }

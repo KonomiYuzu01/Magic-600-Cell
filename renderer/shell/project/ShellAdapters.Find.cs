@@ -77,6 +77,7 @@ internal sealed class FindAdapter : IShellAdapter
     {
         if (_seat is not { } seat) return;
         if ((SolveFind.Read(argument).Name.Length == 0 ? "it takes " + Found.Form : seat.Prepare()) is { } why) { Say(seat, why, true); return; }
+        Clicked();
         _find.Ask(argument);
         Try(seat);
     }
@@ -85,10 +86,15 @@ internal sealed class FindAdapter : IShellAdapter
     {
         if (_seat is not { } seat) return;
         _adopted = adopted;
-        if (D02.ShellPick.Clicks != _clicks) { _find.Drop(); _clicks = D02.ShellPick.Clicks; }
+        Clicked();
         // A reading would end the keys on their way.
         if (!D02.ShellTurn.Runs && !seat.Waits() && D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count == 0) Try(seat);
         Ring(seat);
+    }
+
+    private void Clicked()
+    {
+        if (D02.ShellPick.Clicks != _clicks) { _find.Drop(); _clicks = D02.ShellPick.Clicks; }
     }
 
     private void Try(AdapterSeat seat)

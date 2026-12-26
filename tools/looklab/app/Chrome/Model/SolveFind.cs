@@ -55,7 +55,8 @@ public sealed class SolveFind
     }
 
     public void Close() => (present, asked, Place) = (null, null, null);
-    public void Drop() => Place = null;
+    // The solver clicked: the click is what they want now, not a name from before it.
+    public void Drop() => (asked, Place) = (null, null);
     public void Ask(string? argument) => (asked, waited) = (Read(argument), 0);
 
     // One try: null while the solver has to wait, else what to say and whether it is a refusal. show puts up what was found, and
