@@ -183,7 +183,7 @@ impl Report {
                     let tx = field(&frame.value, "transaction")?;
                     let class = fold.classify(tx)?;
                     input.inspect(&frame)?;
-                    setups::check(&input, &mut index, tx)?;
+                    setups::check(&input, &mut index, tx, &kernel)?;
                     self.actions += 1;
                     ensure(
                         nat(tx, "order")? == self.actions && string(tx, "event")? == format!("e{}", self.actions),

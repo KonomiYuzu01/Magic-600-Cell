@@ -762,6 +762,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
         let added = row.id == POLICY_ROW
             || row.id == "protection.orbit.set"
             || row.id == c600_command::solving::TARGET_ROW
+            || row.id == "setup.row.use"
             || row.action_guard.is_some()
             || recording::recording_row(&row.id)
             || CUSTOMISATION_ROWS.contains(&row.id.as_str());
@@ -779,6 +780,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
     assert_eq!(of("protection.orbit.set"), Eligibility::User(UserReason::Confirm));
     assert_eq!(of(POLICY_ROW), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of(c600_command::solving::TARGET_ROW), Eligibility::User(UserReason::Confirmation));
+    assert_eq!(of("setup.row.use"), Eligibility::User(UserReason::Confirmation), "the solver's pick");
     assert_eq!(of("operation.preview"), Eligibility::User(UserReason::ExclusiveLane));
     assert_eq!(of("job.stop"), Eligibility::User(UserReason::FileOrApp));
     assert_eq!(of(RECORDING_PLAY_ROW), Eligibility::User(UserReason::Job));

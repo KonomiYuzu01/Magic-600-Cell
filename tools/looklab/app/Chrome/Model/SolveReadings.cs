@@ -93,8 +93,8 @@ public sealed record SolveAction(string? Row, string? Args, bool Confirm, string
         ? new(reason, Words.GetValueOrDefault(reason, NotNow)) : new("", RowWords.Plain(reason) ?? NotNow);
 }
 
-// Where the word or the change of an entry came from: turn, typed, macro, script, repair, import, part or workspace, each
-// with the fields of its kind.
+// Where the word or the change of an entry came from: turn, typed, macro, script, repair, import, way, part or workspace, each
+// with the fields of its kind. From is what a part is of, or what a way stands around, whose kind is unknown where nobody knows it.
 public sealed record SolveOrigin(string Kind, string? Record, long? Version, string? Document, string? Source, long? First, long? Of, SolveOrigin? From)
 {
     /// <summary>A scramble's own numbers, which the host recorded.</summary>
@@ -235,13 +235,13 @@ public static class SolveRequests
             { Steps = of.TryGetProperty("steps", out JsonElement steps) ? steps.GetInt64() : null };
     }
 
-    private static SolveOrigin? Origin(JsonElement of)
+    internal static SolveOrigin? Origin(JsonElement of)
     {
         if (of.ValueKind == JsonValueKind.Null) return null;
         string? Given(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetString() : null;
         long? Count(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetInt64() : null;
         return new(of.GetProperty("kind").GetString()!, Given("record"), Count("version"), Given("document"), Given("source"), Count("first"), Count("of"),
-            of.TryGetProperty("from", out JsonElement from) ? Origin(from) : null) { Length = Count("length"), Seed = Count("seed") };
+            of.TryGetProperty("from", out JsonElement from) ? Origin(from) ?? new("unknown", null, null, null, null, null, null, null) : null) { Length = Count("length"), Seed = Count("seed") };
     }
 
     private static SolveEntry Entry(JsonElement e)

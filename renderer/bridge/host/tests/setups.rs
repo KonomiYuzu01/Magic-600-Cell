@@ -13,6 +13,7 @@ use std::time::Instant;
 use c600_kernel::archive;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
+use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::results::*;
@@ -102,7 +103,8 @@ struct Run {
 }
 
 impl Run {
-    fn open(name: &str) -> Run {
+    /// A host that holds no solve yet.
+    fn bare(name: &str) -> Run {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("setups-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the test's folder");
@@ -113,13 +115,21 @@ impl Run {
         let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         let run = Run { shim, host, session: root.join("session"), root };
-        let (menu, folder) = (Self::menu(), path(run.session.clone()));
-        // SAFETY: a live handle, readable bytes and 16 readable floats.
+        // SAFETY: a live handle and 16 readable floats.
         unsafe {
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run.ok(m6h_set_camera(host, CAMERA.as_ptr()));
+        }
+        run
+    }
+
+    fn open(name: &str) -> Run {
+        let run = Run::bare(name);
+        let (menu, folder) = (Self::menu(), path(run.session.clone()));
+        // SAFETY: a live handle and readable bytes.
+        unsafe {
             run.ok(m6h_open_session(
-                host,
+                run.host,
                 M6H_PUZZLE_JUMBLE_OFF,
                 folder.as_ptr(),
                 folder.len(),
@@ -351,6 +361,11 @@ fn a_row_of_the_list_goes_around_core_in_one_step() {
     };
     let before = phases();
     run.done("setup.row.use", args);
+    let first = field(&run.reading(r#"{"read":"draft.phases"}"#), "phases").as_array().expect("three")[0].clone();
+    let part = field(&first, "parts").as_array().expect("a list")[0].clone();
+    for key in ["for", "node", "orbit", "position"] {
+        assert_eq!(field(&part, &format!("way/{key}")), field(&row, &format!("row/{key}")), "the draft names the way");
+    }
     let way = numbers(&row, "word");
     let undone: Vec<i64> = way.iter().rev().map(|letter| -letter).collect();
     assert_eq!(phases(), [undone.clone(), vec![3, -4], way]);
@@ -361,6 +376,39 @@ fn a_row_of_the_list_goes_around_core_in_one_step() {
     let draft = json::object([("draft", json::object([("record", string("solving/draft"))]))]);
     run.done("operation.cleanup.from_prepare", draft);
     assert_eq!(phases(), [vec![5, -8], vec![3, -4], vec![8, -5]]);
+}
+
+/// Never: a search of one solve gives a list in another one, or in the same one when it is opened again. Each solve here
+/// names the same place and the same buffers, so nothing but the switch takes the list away.
+#[test]
+fn a_switch_of_the_solve_ends_the_last_search() {
+    let run = Run::bare("switch");
+    let place = numbers(tree(33), "positions")[100];
+    let other = run.root.join("other");
+    let switch = |row: &str, folder: &Path, more: (&str, Value)| {
+        let args = [("session", string(&path(folder.to_path_buf()))), ("menu", string(&Run::menu())), more];
+        let request = json::object([("row", string(row)), ("args", json::object(args))]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        run.ok(unsafe { m6h_lifecycle(run.host, request.as_ptr(), request.len()) });
+        run.settle();
+    };
+    let pressed = || {
+        run.done("setup.search", search("target"));
+        field(&run.list("target"), "rows");
+    };
+    switch("session.new", &run.session, ("confirm", Value::Bool(true)));
+    run.hold(33);
+    run.name(place, place);
+    pressed();
+    switch("session.new", &other, ("confirm", Value::Bool(true)));
+    assert_eq!(run.why("target"), "name a wanted piece and its Target first");
+    run.hold(33);
+    run.name(place, place);
+    assert_eq!(run.why("target"), "press the search to see the ways", "a new solve");
+    pressed();
+    switch("session.resume", &run.session, ("puzzle", string("jumble-off")));
+    assert_eq!(run.why("target"), "press the search to see the ways", "the first solve again");
+    pressed();
 }
 
 /// Never: a press that goes past the host, or that brings its own place, counts as a search whose list nobody shows.

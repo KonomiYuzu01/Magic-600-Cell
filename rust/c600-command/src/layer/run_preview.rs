@@ -160,6 +160,9 @@ impl<S: Store> CommandLayer<S> {
     /// The block of `p`'s word as a captured commit step keeps it (EV4.10, EV4.23), so that the step never reads as a word
     /// that the solver typed (BND.21).
     pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
-        p.block.clone().or_else(|| self.word_block(p.resolved.as_ref()?))
+        // A block that names no program would say of a way of the table that the solver alone wrote it.
+        let table = matches!(p.head.origin, Some(Origin::Way { .. }));
+        let word = || self.word_block(p.resolved.as_ref()?).filter(|b| !table || self.block_source(b).is_some());
+        p.block.clone().or_else(word)
     }
 }
