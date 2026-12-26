@@ -224,6 +224,170 @@ pub(crate) fn small_matvec_pole(sm: &SmallMat, n1: &[i64; 4], n2: &[i64; 4]) -> 
     Some(std::array::from_fn(|i| Q5::of_i128_fast(y1[i], y2[i], d2)))
 }
 
+fn gcd_u128_local(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Common-denominator exact integer form `(G1 + G2*sqrt(5)) / D` of any `Mat4`, using `i128` when `|v| < 2^112`.
+pub(crate) enum MatInt {
+    I128 { g1: [[i128; 4]; 4], g2: [[i128; 4]; 4], d: i128 },
+    Big { g1: [[BigInt; 4]; 4], g2: [[BigInt; 4]; 4], d: BigInt },
+}
+
+impl MatInt {
+    pub(crate) fn of(m: &Mat4) -> MatInt {
+        let d = m.iter().flatten().fold(BigInt::one(), |acc, e| acc.lcm(e.d()));
+        let lim = 1u128 << 112;
+        if let Some(di) = d.to_i128().filter(|&v| v > 0 && (v as u128) < lim) {
+            let (mut g1, mut g2, mut ok) = ([[0i128; 4]; 4], [[0i128; 4]; 4], true);
+            'fit: for r in 0..4 {
+                for c in 0..4 {
+                    let s = &d / m[r][c].d();
+                    match ((m[r][c].a() * &s).to_i128(), (m[r][c].b() * &s).to_i128()) {
+                        (Some(a), Some(b)) if a.unsigned_abs() < lim && b.unsigned_abs() < lim => {
+                            (g1[r][c], g2[r][c]) = (a, b);
+                        }
+                        _ => {
+                            ok = false;
+                            break 'fit;
+                        }
+                    }
+                }
+            }
+            if ok {
+                return MatInt::I128 { g1, g2, d: di };
+            }
+        }
+        let g1 = std::array::from_fn(|r| std::array::from_fn(|c| m[r][c].a() * (&d / m[r][c].d())));
+        let g2 = std::array::from_fn(|r| std::array::from_fn(|c| m[r][c].b() * (&d / m[r][c].d())));
+        MatInt::Big { g1, g2, d }
+    }
+
+    pub(crate) fn from_small(sm: &SmallMat) -> MatInt {
+        MatInt::I128 { g1: sm.g1.map(|r| r.map(i128::from)), g2: sm.g2.map(|r| r.map(i128::from)), d: sm.d as i128 }
+    }
+
+    fn cell_i128(g1: &[[i128; 4]; 4], g2: &[[i128; 4]; 4], im: &IntMat, r: usize, c: usize) -> (i128, i128) {
+        let (mut a, mut b) = (0i128, 0i128);
+        for k in 0..4 {
+            let (t1, t2) = (im.g1[k][c] as i128, im.g2[k][c] as i128);
+            a += g1[r][k] * t1 + 5 * g2[r][k] * t2;
+            b += g1[r][k] * t2 + g2[r][k] * t1;
+        }
+        (a, b)
+    }
+
+    fn cell_big(g1: &[[BigInt; 4]; 4], g2: &[[BigInt; 4]; 4], im: &IntMat, r: usize, c: usize) -> (BigInt, BigInt) {
+        let (mut a, mut b) = (BigInt::zero(), BigInt::zero());
+        for k in 0..4 {
+            let (t1, t2) = (im.g1[k][c], im.g2[k][c]);
+            if t1 != 0 {
+                a += &g1[r][k] * t1;
+                b += &g2[r][k] * t1;
+            }
+            if t2 != 0 {
+                a += &g2[r][k] * (5 * t2);
+                b += &g1[r][k] * t2;
+            }
+        }
+        (a, b)
+    }
+
+    pub(crate) fn mul_int_mat(&self, im: &IntMat) -> Mat4 {
+        match self {
+            MatInt::I128 { g1, g2, d } => std::array::from_fn(|r| {
+                std::array::from_fn(|c| {
+                    let (a, b) = Self::cell_i128(g1, g2, im, r, c);
+                    Q5::of_i128_fast(a, b, d * im.d as i128)
+                })
+            }),
+            MatInt::Big { g1, g2, d } => {
+                let dd = d * im.d;
+                std::array::from_fn(|r| {
+                    std::array::from_fn(|c| {
+                        let (a, b) = Self::cell_big(g1, g2, im, r, c);
+                        Q5::new(a, b, dd.clone())
+                    })
+                })
+            }
+        }
+    }
+
+    pub(crate) fn mul_int_spaced(&self, im: &IntMat) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(224);
+        out.push('[');
+        for r in 0..4 {
+            if r > 0 {
+                out.push_str(", ");
+            }
+            out.push('[');
+            for c in 0..4 {
+                if c > 0 {
+                    out.push_str(", ");
+                }
+                match self {
+                    MatInt::I128 { g1, g2, d } => {
+                        let (a, b) = Self::cell_i128(g1, g2, im, r, c);
+                        let dd = d * im.d as i128;
+                        let g = gcd_u128_local(gcd_u128_local(a.unsigned_abs(), b.unsigned_abs()), dd as u128).max(1) as i128;
+                        let _ = write!(out, "[{}, {}, {}]", a / g, b / g, dd / g);
+                    }
+                    MatInt::Big { g1, g2, d } => {
+                        let (a, b) = Self::cell_big(g1, g2, im, r, c);
+                        let dd = d * im.d;
+                        let g = a.gcd(&b).gcd(&dd);
+                        if g.is_one() {
+                            let _ = write!(out, "[{a}, {b}, {dd}]");
+                        } else {
+                            let _ = write!(out, "[{}, {}, {}]", &a / &g, &b / &g, &dd / &g);
+                        }
+                    }
+                }
+            }
+            out.push(']');
+        }
+        out.push(']');
+        out
+    }
+}
+
+/// Checked `i128` conjugation `f^T * sm * f` for a K⁺ frame `f` and small rotation `sm`; `None` on overflow.
+pub(crate) fn small_conj_int_mat(f: &IntMat, sm: &SmallMat) -> Option<Mat4> {
+    let (mut t1, mut t2) = ([[0i128; 4]; 4], [[0i128; 4]; 4]);
+    for r in 0..4 {
+        for c in 0..4 {
+            for k in 0..4 {
+                let (f1, f2, s1, s2) = (f.g1[k][r] as i128, f.g2[k][r] as i128, sm.g1[k][c] as i128, sm.g2[k][c] as i128);
+                t1[r][c] = t1[r][c].checked_add(f1.checked_mul(s1)?)?.checked_add(f2.checked_mul(s2)?.checked_mul(5)?)?;
+                t2[r][c] = t2[r][c].checked_add(f1.checked_mul(s2)?)?.checked_add(f2.checked_mul(s1)?)?;
+            }
+        }
+    }
+    let d = (sm.d as i128).checked_mul(f.d as i128)?.checked_mul(f.d as i128)?;
+    if d <= 0 {
+        return None;
+    }
+    let mut out = std::array::from_fn(|_| std::array::from_fn(|_| Q5::zero()));
+    for r in 0..4 {
+        for c in 0..4 {
+            let (mut a, mut b) = (0i128, 0i128);
+            for k in 0..4 {
+                let (f1, f2) = (f.g1[k][c] as i128, f.g2[k][c] as i128);
+                a = a.checked_add(t1[r][k].checked_mul(f1)?)?.checked_add(t2[r][k].checked_mul(f2)?.checked_mul(5)?)?;
+                b = b.checked_add(t1[r][k].checked_mul(f2)?)?.checked_add(t2[r][k].checked_mul(f1)?)?;
+            }
+            out[r][c] = Q5::of_i128_fast(a, b, d);
+        }
+    }
+    Some(out)
+}
+
 /// Proven sign of `y · v - kappa` from `i64` intervals, or `0` when indeterminate.
 #[inline]
 fn iv_sign_dot_minus_kappa(y: &Iv4, v: &Iv4) -> i32 {

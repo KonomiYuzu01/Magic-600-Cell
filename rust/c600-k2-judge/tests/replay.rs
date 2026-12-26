@@ -600,6 +600,36 @@ fn stretches_of_a_long_solve() {
     assert_eq!(macros, 2);
 }
 
+#[test]
+fn coset_factored_jumble_after_lattice_prefix() {
+    let copy = Copy::new("coset-prefix");
+    let mut s = Solve::new(&copy.folder);
+    // 100 lattice turns before entering Jumble.
+    let prefix: Vec<i64> = (0..100).map(|i| 1 + (i * 179 + 3) % 1200).collect();
+    s.word(&prefix);
+    s.cross("jumble.on");
+    // A single jumble word with a leading lattice prefix (20 turns) followed by off-lattice jumble turns and a lattice turn.
+    let mut mixed: Vec<(Value, Value)> = (0..20).map(|i| s.jumble_item(1 + (i * 73 + 5) % 1200)).collect();
+    mixed.push(s.jumble_binding(0, 12));
+    mixed.push(s.jumble_binding(0, 12));
+    mixed.push(s.jumble_item(1)); // lattice turn while off-lattice
+    mixed.push(s.jumble_binding(0, 12));
+    s.jumble_word(mixed);
+    let mut s = s.reopen();
+    // Undo back to lattice, redo off-lattice, undo again and exit Jumble cleanly.
+    s.step("session.undo");
+    s.step("session.redo");
+    s.step("session.undo");
+    s.cross("jumble.off");
+    s.word(&[-prefix[99]]);
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    assert_eq!(v(a[2], "kind"), &text("word"));
+    assert_eq!(v(a[2], "after_domain"), &text("jumble"));
+    assert_eq!(v(a[4], "after"), v(a[2], "after"));
+    assert_eq!(v(a[5], "after"), v(a[1], "after"));
+}
+
 /// The long solve of the README's table: `K2_STRETCHES` stretches, and an episode of Jumble after each `K2_EPISODES`.
 #[test]
 #[ignore = "release workload generation, run separately from the measured processes"]
