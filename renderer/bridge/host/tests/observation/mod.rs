@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Mutex, OnceLock};
 
 use c600_display::jumble::contacts::contact_graph;
+use c600_display::produce::GeometryInput;
 use c600_jumble::model::{NP, POLES};
 use c600_jumble::observe::{self, Batch, Rows, Scope};
 use c600_jumble::state::State;
@@ -909,5 +910,57 @@ fn the_answers_are_those_kept_for_the_windows_tests() {
         return;
     }
     let was = std::fs::read_to_string(&file).unwrap_or_default().replace('\r', "");
-    assert!(was == now, "the host answers otherwise than {FILE}: write it anew (the command stands above) and run the window's tests");
+    assert!(
+        was == now,
+        "the host answers otherwise than {FILE}: write it anew (the command stands above) and run the window's tests"
+    );
+}
+
+/// The window reads a picked piece's pose row, and gives each piece its tint, by the piece's number alone. So a pick, the
+/// display's own array and the observation must number the pieces alike.
+#[test]
+fn a_pick_and_the_observation_number_the_pieces_alike() {
+    let homes = &model().1.model.slot_piece;
+    let geometry = GeometryInput::load(&checkout().join("assets")).expect("the geometry");
+    assert_eq!((homes.len(), homes.iter().max()), (SLOTS, Some(&(NP as u32 - 1))));
+    assert!(geometry.slot_piece.as_u32() == *homes, "the display and the exact model number the pieces otherwise");
+
+    let run = Run::empty("pick-numbers");
+    let mut turns = jumbled(&run, &run.folder, 3);
+    let of = poses(&mut turns);
+    begin(&run, turns, Path::new(&run.folder));
+    let answer = settled(&run, M6H_NONE);
+    let counter = field(&answer, "counter").as_i64().expect("a number") as u64;
+    let (mut count, mut ids) = (0, vec![u32::MAX; NP]);
+    // SAFETY: a live handle, a buffer for every piece and a writable count.
+    run.ok(unsafe { m6h_observation_poses(run.host, counter, ids.as_mut_ptr(), NP as u32, &mut count) });
+    run.show();
+    let rows = field(&answer, "observation/poses");
+    let rows = rows.as_array().expect("the poses");
+    assert!(
+        rows.len() > 1 && rows.iter().any(|row| field(row, "k") == Value::Null),
+        "pieces that turned off the lattice"
+    );
+    let mut picked = 0;
+    // In each pose row, stickers from the whole range of slots.
+    for (id, row) in rows.iter().enumerate() {
+        let own: Vec<usize> = (0..SLOTS).filter(|&slot| ids[homes[slot] as usize] as usize == id).collect();
+        for &sticker in own.iter().step_by((own.len() / 5).max(1)) {
+            run.fake().place(10, 20, sticker);
+            let (mut ticket, mut pick) = (0, M6hPick::default());
+            // SAFETY: a live handle, a writable ticket and a writable row.
+            run.ok(unsafe { m6h_pick_request(run.host, 10, 20, &mut ticket) });
+            run.fake().complete();
+            // SAFETY: as above.
+            run.ok(unsafe { m6h_pick_poll(run.host, ticket, &mut pick) });
+            assert_eq!((pick.state, pick.hit, pick.sticker), (M6H_PICK_READY, 1, sticker as u32));
+            // The pose row that the window reads for the picked piece is that piece's pose in the solve.
+            assert_eq!(ids[pick.piece as usize] as usize, id, "sticker {sticker}");
+            let k = of.pose_of(pick.piece as usize).kidx();
+            assert_eq!(field(row, "k"), k.map_or(Value::Null, |k| int(k.into())), "sticker {sticker}");
+            assert_eq!(pick.lattice == 1, k.is_some(), "sticker {sticker}");
+            picked += 1;
+        }
+    }
+    assert!(picked >= 5 * rows.len(), "{picked} picks");
 }

@@ -74,7 +74,7 @@ internal sealed class ShellCards
     {
         // K2 P7: a cap's facts are a jumbled state's.
         "card.pin" or "card.reference.set" when ShellJumble.Solving && !ShellJumble.Feed.State.Mode => "Jumble is off",
-        "card.reference.set" when ShellJumble.Solving => ShellJumble.Live.Why is { } why ? "this state is " + why : null,
+        "card.reference.set" when ShellJumble.Solving => ShellJumble.Live.Why is { } why ? "a reference needs this state's facts: " + why : null,
         "card.pin" => _cards.CapReason(argument, Picked),
         "card.track" => _cards.PinReason(PinnedCardKind.TrackedPiece, PickedPiece(argument)),
         "card.unpin" when ToUnpin(argument) == null => string.IsNullOrWhiteSpace(argument) ? "no pinned cards" : "no pinned card with that id",
@@ -147,7 +147,7 @@ internal sealed class ShellCards
             NumeralKind.Pending => ShellJumble.Solving ? LiveJumble.NotYet : Waiting,
             NumeralKind.Value when slot.Unit is { } unit => slot.Shown + " " + unit,
             _ => slot.Shown,
-        })).ToList();
+        }, slot.Value.Kind != NumeralKind.Pending)).ToList();
         // K2 P7: nothing gives the caps that a cap covers in a live solve yet, so its card does not name them.
         if (ShellJumble.Solving) return fields;
         CapCovers? covers = record == null ? null : CapCovers.FromRecord(record);

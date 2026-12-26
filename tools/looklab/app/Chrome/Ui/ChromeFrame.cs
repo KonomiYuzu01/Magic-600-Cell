@@ -946,6 +946,8 @@ public sealed partial class ChromeFrame : Control
     // ADR-D01's view.local: while Local is hidden its opening stays closed whatever cap it frames (ViewPanes.LocalOpen).
     public LocalHide LocalHide { get; } = new();
     public bool LocalOpen => ViewPanes.LocalOpen(localOpeningShown, LocalHide.Hidden);
+    // K2 P7: whether a turn is previewed in Local, whose opening then keeps its height.
+    public Func<bool> LocalBusy { get; set; } = () => false;
     private LocalOpeningLayout? localLayout;
     // D02-CU-05: the height the pair's views would like in the centre column (FrameFit.PairShare of it).
     private Func<int> pairWant = () => 0;
@@ -1629,9 +1631,17 @@ internal sealed partial class LocalOpeningLayout : Container
     {
         if (what != NotificationSortChildren || GetChildCount() < 2) return;
         int need = content != null && IsInstanceValid(content) && content.Visible ? (int)Math.Ceiling(content.GetCombinedMinimumSize().Y) : 0;
-        int height = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need);
+        int wanted = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need), height = steady.Next(wanted, (int)Size.Y, Held);
         FitChildInRect(GetChild<Control>(0), new Rect2(0, 0, Size.X, height));
         FitChildInRect(GetChild<Control>(1), new Rect2(0, height, Size.X, Math.Max(0, Size.Y - height)));
+    }
+
+    private readonly ViewPanes.SteadyHeight steady = new();
+    private bool Held => Input.GetMouseButtonMask() != 0 || frame.LocalBusy();
+
+    public override void _Process(double delta)
+    {
+        if (steady.Waits && !Held) QueueSort();
     }
 }
 

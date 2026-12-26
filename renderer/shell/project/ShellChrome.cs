@@ -1072,6 +1072,7 @@ public sealed class ShellChrome
             // ADR-D03.36: on a rail cell a view key goes to Global although no view was hovered yet, so X there is the
             // orbit's lock from the first press. Nothing else changes the chain: a run driven by keys alone keeps its keys.
             frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;
+            frame.LocalBusy = () => ShellSlice.Previews;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
             host.RequestSource = ShellJumble.Request;
@@ -1329,6 +1330,7 @@ public sealed class ShellChrome
 
     internal void SliceLine(string? words)
     {
+        if (Jumble is { Samples: false } host) words = host.SliceWords(words);
         if (Frame.Local.Readouts.GetNodeOrNull<Label>("CutSliceLine")?.Text == words) return;
         ViewLine.Set(Frame.Local, "CutSliceLine", words, ShellSlice.Model.Crossing, Frame.Tokens.C("text.dim"));
     }

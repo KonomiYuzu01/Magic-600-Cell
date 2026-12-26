@@ -181,6 +181,15 @@ public static class JumbleTint
     // when no state is bound, as after a twist to a state the samples do not hold; only no mode removes it.
     public static bool LegendKept(TintMode mode, bool shown, string line) => BorderRowKept(mode != TintMode.None, shown, line);
 
+    // Whether the legend has something in it.
+    public static bool Drawn(TintMode mode, IReadOnlyList<TintLegendEntry> entries) => entries.Any(e => e.Slot != null) || (mode == TintMode.OffLattice && entries.Count > 0);
+
+    // K2 P7: a solver's view has the legend only with something in it, or when the solver chose the mode, which then says why it
+    // draws nothing. While the next state's numbers are on their way (`waits`) a row that is shown stays, so that the view keeps
+    // its size.
+    public static bool Stands(TintMode mode, IReadOnlyList<TintLegendEntry> entries, bool chosen, bool shown, bool waits) =>
+        mode != TintMode.None && (chosen || Drawn(mode, entries) || (shown && waits));
+
     // A row on a view's border with words stays; one that is shown keeps its place blank while what it reads is still
     // asked for (a tint mode on, a cap named); a row asked for nothing goes, so only a choice changes the opening.
     public static bool BorderRowKept(bool asked, bool shown, string words) => words.Length > 0 || (shown && asked);

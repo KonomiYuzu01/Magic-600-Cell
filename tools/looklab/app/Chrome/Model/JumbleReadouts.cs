@@ -17,6 +17,11 @@ public readonly record struct ReadoutSlot(string Label, Numeral Value, string? U
     // a row's words name each value: "A 92 · N_c 957 seams · u 0". What the row draws is unchanged.
     public string Words => Label + " " + Shown + (Unit is { } unit ? " " + unit : "");
     public static string Line(IReadOnlyList<ReadoutSlot> slots) => string.Join(" · ", slots.Select(slot => slot.Words));
+
+    // K2 P7: a solver's row leaves out a slot that has no value at this state ("max" with nothing above 6). While the next
+    // state's numbers are on their way it keeps the slots that it had, so that the view keeps its size.
+    public static IReadOnlyList<ReadoutSlot> Known(IReadOnlyList<ReadoutSlot> slots, IReadOnlyList<ReadoutSlot>? before = null) => slots
+        .Where(slot => slot.Value.Kind != NumeralKind.Undefined && (slot.Value.Kind != NumeralKind.Pending || before == null || before.Any(had => had.Label == slot.Label))).ToArray();
 }
 
 // Global's border totals (ADR-D02.22): N with its on-grip and off-grip parts, the alignment domains, the off-lattice

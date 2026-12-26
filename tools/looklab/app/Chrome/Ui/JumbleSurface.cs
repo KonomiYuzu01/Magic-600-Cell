@@ -128,7 +128,7 @@ public sealed partial class JumbleSurface : VBoxContainer
     {
         TokenSet t = tokens();
         sentence.Visible = facts == null && !drawn;
-        sections.Visible = jumbleSections;
+        sections.Visible = jumbleSections && Accordion.Shown.Any();
         // The marks row sits space.3 below the top edge and is at most a control high (owner, 26 November 2026: the
         // marks covered the sentence at 2000x1200).
         gap.Visible = sentence.Visible; gap.CustomMinimumSize = new Vector2(0, MarksRoom(t));
@@ -245,7 +245,7 @@ public sealed partial class CapMapPanel : VBoxContainer
         ThresholdCounts? c = Map.Threshold.Counts(Map.Map);
         counts.Text = said ?? (c is ThresholdCounts n ? CapThreshold.Line(n) : "no threshold");
         counts.AddThemeColorOverride("font_color", t.C(said != null ? "state.invalid" : "text.dim"));
-        status.Text = Map.Named is int cap && Map.Layout != null ? JumbleViews.Tier1(Tier1(cap) + " · " + Map.Meeting.Count + " meeting caps", State)
+        status.Text = Map.Named is int cap && Map.Layout != null ? JumbleViews.Tier1(Tier1(cap) + " · " + MeetingCaps.Words(Map.Meeting.Count), State)
             : Map.Typed.Length > 0 ? "cap " + Map.Typed + "…  Enter names it" : "no cap named";
         status.AddThemeColorOverride("font_color", t.C(Map.Named != null ? "text" : "text.dim"));
         // SF6 (27 Nov 2026): the class rows stay while a layout is drawn and change their words in place; a bind rebuilt

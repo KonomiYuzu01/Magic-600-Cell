@@ -107,7 +107,7 @@ internal static partial class Program
         Equal(piece.Line, "piece 4021 · sticker 17 · cell C118"); Equal((piece with { Cell = null }).Line, "piece 4021 · sticker 17 · off lattice");
         Equal((piece with { Awaits = true }).Line, "piece 4021 · sticker 17 · cell C118 · draft · domain pending · height pending", "a watched start");
         var local = new LocalAccordion(LocalAccordion.Live);
-        Sequence(local.Sections, new[] { "named_cap", "twist_check" }); Sequence(local.Shown, new[] { "twist_check" }, "no cap is named"); local.SetCount("repair_list", 0); local.Toggle("twist_check"); Equal(local.Open, "twist_check");
+        Sequence(local.Sections, new[] { "named_cap", "twist_check" }); Sequence(local.Shown, Array.Empty<string>(), "no cap is named"); local.SetCount("repair_list", 0); local.Toggle("twist_check"); Equal(local.Open, "twist_check");
         Sequence(new LocalAccordion().Sections, JumbleChrome.LocalSections, "a watched start's sections");
     }
 
