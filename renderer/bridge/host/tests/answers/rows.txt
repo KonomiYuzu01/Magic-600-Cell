@@ -164,6 +164,7 @@ set.save
 setup.row.use
 setup.search
 solve.open
+solve.record.note
 sound.set
 structure.adjacency
 structure.compare

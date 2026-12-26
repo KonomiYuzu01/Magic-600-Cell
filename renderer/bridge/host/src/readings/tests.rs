@@ -718,7 +718,7 @@ fn record(solve: u64) -> Value {
     json::object([("read", text("solve.record")), ("solve", number(solve))])
 }
 
-/// A solve that is finished by its last step.
+/// A solve that is finished by two steps, with words on both and on itself.
 fn finished() -> Solve {
     let mut solve = Solve::new();
     solve.commit(&[1, 2]);
@@ -726,6 +726,10 @@ fn finished() -> Solve {
     solve.run("macro.add", json::object([("phase", text("Core")), ("macro", named("back", 1))]));
     solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
     solve.commit(&[-1]);
+    for (entry, words) in [(Value::Null, "Two turns there,\ntwo back."), (number(5), "All of it.")] {
+        let of = json::object([("solve", number(0)), ("entry", entry)]);
+        solve.run("solve.record.note", json::object([("record", of), ("text", text(words))]));
+    }
     solve
 }
 
@@ -735,8 +739,10 @@ fn a_record_is_that_of_the_solve_it_names() {
     let mut solve = finished();
     let read = solve.value(&record(0));
     assert_eq!(get(&read, "value"), &solve.layer.solve_record(0).unwrap());
+    assert_eq!(get(&read, "value.words.text"), &text("Two turns there,\ntwo back."));
     let steps = rows(&read, "value.finished");
     assert_eq!((steps.len(), get(&steps[0], "entry"), rows(&steps[0], "orbits").len()), (1, &number(5), 35));
+    assert_eq!(get(&steps[0], "words.text"), &text("All of it."));
     solve.refused(&record(3), c600_command::code::REVISION_GONE);
     let mut other = record(0).as_object().unwrap().clone();
     other.insert("entry".to_owned(), Value::Null);

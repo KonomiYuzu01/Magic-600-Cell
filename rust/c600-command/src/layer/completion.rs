@@ -141,6 +141,8 @@ pub(super) struct Completion {
     finishes: BTreeMap<u64, Vec<(usize, Since, Since)>>,
     /// The macros in a commit's word, where the journal tells them ([`CommandLayer::named_macros`]).
     pub(super) macros: BTreeMap<u64, BTreeSet<String>>,
+    /// The solver's words that the newest write of a record took the place of ([`super::solve_record`]).
+    pub(super) earlier: BTreeMap<String, String>,
 }
 
 impl Completion {
@@ -163,6 +165,7 @@ impl Completion {
             finished: None,
             finishes: BTreeMap::new(),
             macros: BTreeMap::new(),
+            earlier: BTreeMap::new(),
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());

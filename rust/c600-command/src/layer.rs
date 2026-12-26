@@ -165,7 +165,7 @@ use crate::workspace::{
 };
 use library::MACRO_SELECT_ROW;
 use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
-use solve_record::COMPLETION_ROW;
+use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
 pub mod completion;
 pub mod computing;
@@ -1426,6 +1426,7 @@ impl<S: Store> CommandLayer<S> {
         if stored.row == ROLLBACK_ROW && !matches!(stored.kind, TransactionKind::Undo | TransactionKind::Redo) {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
+        self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
         let meta = Meta::replay(stored);
         if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
             return Err(unadmitted("a solving row must write one record"));
@@ -3012,7 +3013,7 @@ impl<S: Store> CommandLayer<S> {
                 self.exclusive_free()
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
-            MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW | COMPLETION_ROW => Ok(()),
+            MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW | COMPLETION_ROW | SOLVE_NOTE_ROW => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if setups::row(id) => self.setups_gate(id),
@@ -3364,10 +3365,11 @@ impl<S: Store> CommandLayer<S> {
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
             history::ROW => Ok((None, Status::Accepted)),
-            // The window reads the record itself ([`CommandLayer::solve_record`]).
+            // The window reads the record itself ([`CommandLayer::solve_record`]): an answer never has the words.
             COMPLETION_ROW => {
                 self.check_solve_record(COMPLETION_ROW, &invocation.args).map(|()| (None, Status::Accepted))
             }
+            SOLVE_NOTE_ROW => self.write_solve_note(caller, invocation, request),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
@@ -4209,7 +4211,9 @@ impl<S: Store> CommandLayer<S> {
         for RecordWrite { name, value } in transaction.record.iter().chain(&transaction.records) {
             let record = self.records.entry(name.clone()).or_default();
             record.version += 1;
-            record.value = value.clone();
+            let before = std::mem::replace(&mut record.value, value.clone());
+            let words = before.and_then(|before| solve_record::read(name, &before));
+            self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
         }
         self.adopt_origins(&transaction);
         // The solver's own `workspace.set` keeps its value for the one-key commit (ADR-D01.12): a value a job's
@@ -6756,7 +6760,8 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(String, Vec<RecordWrite>), Error> {
         // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
         // customisations only by the solver's confirmation.
-        let kept = |name: &str| [OVERLAY_PREFIX, NOTE_PREFIX].iter().any(|prefix| name.starts_with(prefix));
+        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX];
+        let kept = |name: &str| kept.iter().any(|prefix| name.starts_with(prefix));
         if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || kept(name)) {
             let detail =
                 format!("the output's record `{name}` is the grip map's, the macro base's or the customisations'");
@@ -6812,11 +6817,12 @@ impl<S: Store> CommandLayer<S> {
 }
 
 /// The prefixes of the records that one row writes, each with its row.
-const OWNERS: [(&str, &str); 4] = [
+const OWNERS: [(&str, &str); 5] = [
     (SAVED_SET_PREFIX, SET_SAVE_ROW),
     (GRIP_PREFIX, GRIP_REBIND_ROW),
     (MACRO_PREFIX, MACRO_SAVE_ROW),
     (NOTE_PREFIX, MACRO_METADATA_ROW),
+    (SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW),
 ];
 
 /// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`

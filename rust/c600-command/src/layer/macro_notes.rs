@@ -14,7 +14,7 @@ use super::*;
 
 /// H-08's row that sets the tile and the note of a macro.
 pub const MACRO_METADATA_ROW: &str = "macro.metadata.set";
-pub(super) const NOTE_PREFIX: &str = "macro-note/";
+pub const NOTE_PREFIX: &str = "macro-note/";
 /// The most characters of a note.
 pub const NOTE_LENGTH: usize = 1_000;
 

@@ -34,7 +34,9 @@ DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "comm
                # jumbling delta is pinned by the closure's P7 manifest. The setup slot's two rows (ADR-D01.68) are here too.
                "command-rows-d02.json",
                # K2: the program's own settings of sound and of the small marks (SM-01, SM-12; owner, 25 December 2026).
-               "command-rows-28a.json")
+               "command-rows-28a.json",
+               # K2: the solver's own words on the record of a solve (SM-03; owner, 25 December 2026).
+               "command-rows-28b.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
 UNDO_ROWS = {"session.undo", "session.redo"}
@@ -68,6 +70,8 @@ DELTA_REQUIRED_ARGUMENTS = {
     # K2: the program's own settings. The level belongs to all sound together, and without one it stays (command-rows-28a.json).
     "sound.set": {"cue", "on"},
     "reward.set": {"occasion", "on"},
+    # K2: the words on a solve or on the step that finished an orbit; an empty text takes them away (command-rows-28b.json).
+    "solve.record.note": {"record", "text"},
     "jumble.twist.append": {"cap", "letter", "draft", "phase"},
     "jumble.survey": {"snapshot", "max_chunk"},
     "jumble.observe": {"snapshot", "fields", "scope", "max_chunk"},

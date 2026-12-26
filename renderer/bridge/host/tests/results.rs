@@ -693,6 +693,16 @@ fn the_checkers_record_is_off_by_default_and_names_the_frame_that_showed_each_co
     assert_eq!(field(&lines[0], "receipt/ticket"), int(ticket as i64));
     assert_eq!(field(&lines[1], "input"), Value::Null);
 
+    // The solver's own words are in no line.
+    let of = json::object([("solve", int(0)), ("entry", Value::Null)]);
+    let words = json::object([("record", of), ("text", string("my own words"))]);
+    assert_eq!(field(&run.invoke("solve.record.note", words).0, "status/name"), string("completed"));
+    run.settle();
+    run.show();
+    let lines = run.lines();
+    assert_eq!((lines.len(), field(&lines[0], "receipt/row")), (1, string("solve.record.note")));
+    assert!(!lines[0].canonical().contains("my own"));
+
     // A command that no frame showed before the close still gets its line.
     assert_eq!(run.press("KeyJ").0, M6H_PRESS_REFUSED);
     run.close(3);

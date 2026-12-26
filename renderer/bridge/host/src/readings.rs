@@ -15,7 +15,7 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
-//! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record ([`c600_command::layer::solve_record`]) |
+//! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record and the words on it ([`c600_command::layer::solve_record`]) |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |

@@ -1,4 +1,5 @@
-//! K2 SM-03 (draft; owner, 25 December 2026): the record of a solve.
+//! K2 SM-03 (draft; owner, 25 December 2026): the record of a solve, and the solver's own words on it. Each test is one
+//! case that must never happen; `c600-session`'s `solve_record.rs` has the ones of the disk, a backup and a log.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,9 +8,10 @@ use std::time::{Duration, SystemTime};
 
 use c600_command::macros::macro_record;
 use c600_command::{
-    code, draft_args, solving, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error, HeadlessFrames,
-    ImportPlan, LogFormat, MemoryStore, Provenance, Receipt, Reserved, Secret, Shell, Status, Table, JUMBLE_ON_ROW,
-    LOG_IMPORT_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, SCRAMBLE_ROW, TWIST_ROW,
+    code, draft_args, solving, Caller, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error, Fate,
+    HeadlessFrames, ImportPlan, Invocation, JobOutput, LogFormat, MemoryRecorder, MemoryStore, Overlay, Provenance,
+    Receipt, RecordValue, Reserved, Secret, Shell, Status, Table, Transaction, JUMBLE_ON_ROW, LOG_IMPORT_ROW,
+    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW, SCRAMBLE_ROW, TWIST_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::json::{self, Value};
@@ -17,6 +19,7 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const NOTE: &str = "solve.record.note";
 const COMPLETION: &str = "session.completion";
 
 fn repository() -> PathBuf {
@@ -70,6 +73,15 @@ fn star(orbit: i64) -> Vec<i64> {
 
 fn reference(solve: u64, entry: Option<u64>) -> Value {
     json::object([("entry", entry.map_or(Value::Null, number)), ("solve", number(solve))])
+}
+
+fn words(solve: u64, entry: Option<u64>, said: &str) -> Value {
+    json::object([("record", reference(solve, entry)), ("text", text(said))])
+}
+
+/// The arguments of `workspace.set` for a record that holds a text.
+fn kept(record: &str, payload: &str) -> Value {
+    json::object([("payload", text(payload)), ("provenance", text("{}")), ("record", text(record))])
 }
 
 /// A clock whose day a test sets; each reading is a second later.
@@ -171,6 +183,13 @@ fn landed(receipt: &Receipt) -> bool {
     matches!(receipt.status, Status::Committed(_) | Status::Completed(_))
 }
 
+fn refusal(receipt: &Receipt) -> &'static str {
+    match &receipt.status {
+        Status::Refused(error) => error.code,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
 /// The journal's layer, whatever it says of the journal.
 fn open(store: MemoryStore) -> CommandLayer {
     CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, ctx(), menu()).unwrap()
@@ -267,6 +286,12 @@ impl Solve {
         self.layer.current_draft().unwrap().concat()
     }
 
+    /// Stages such a scramble, commits it and gives its order.
+    fn scramble(&mut self, seed: i64) -> u64 {
+        self.stage(seed);
+        self.draft()
+    }
+
     fn empty(&mut self, phase: &str) {
         let nothing = json::object([("text", text("word[]"))]);
         self.done("operation.phase.edit", json::object([("phase", text(phase)), ("word", nothing)]));
@@ -275,6 +300,10 @@ impl Solve {
     /// Goes back into `entry`, after its first `keep` turns, and gives the order of that action.
     fn inside(&mut self, entry: u64, keep: usize) -> u64 {
         self.done(PARTIAL_UNDO_ROW, json::object([("entry", number(entry)), ("move", number(keep as u64))]))
+    }
+
+    fn say(&mut self, solve: u64, entry: Option<u64>, said: &str) {
+        self.done(NOTE, words(solve, entry, said));
     }
 
     /// The record of the solve that began at `solve`, which stands.
@@ -294,6 +323,18 @@ impl Solve {
             })
             .collect()
     }
+}
+
+/// The text of `words` in a record, or `None` where there are none.
+fn said(words: Option<&Value>) -> Option<String> {
+    words.expect("the field").get("text").and_then(Value::as_str).map(str::to_owned)
+}
+
+/// The words of the step `entry` in the record `read`, wherever it lists them.
+fn said_at(read: &Value, entry: u64) -> Option<String> {
+    let of = |list: &str| read.get(list).and_then(Value::as_array).map(<[Value]>::to_vec).unwrap_or_default();
+    let mut steps = of("finished").into_iter().chain(of("elsewhere"));
+    steps.find(|step| step.get("entry") == Some(&number(entry))).and_then(|step| said(step.get("words")))
 }
 
 /// The orbits but these.
@@ -364,6 +405,230 @@ fn an_orbit_is_finished_by_the_step_since_which_it_stands() {
     assert_eq!(f.finished(later), [(later, but(&[5]))]);
 }
 
+/// Never: words stand on another solve or another step than the one they were written for, also after undo of the
+/// scramble and a new one.
+#[test]
+fn words_stand_on_their_own_solve_and_step() {
+    let mut f = Solve::new();
+    let session = f.session("session.new");
+    let first = f.scramble(7);
+    f.say(first, None, "the first");
+    f.undo();
+    // The undone solve is no solve of the line. Its words are still there and say what they are of.
+    let gone = f.read(first);
+    assert_eq!((said(gone.get("words")).as_deref(), gone.get("finished")), (Some("the first"), Some(&Value::Null)));
+    assert_eq!(said(f.read(session).get("words")), None);
+    f.redo();
+    assert_eq!(said(f.read(first).get("words")).as_deref(), Some("the first"));
+    f.undo();
+    f.empty("Core");
+    let second = f.scramble(8);
+    assert_ne!(first, second);
+    assert_eq!((said(f.read(second).get("words")), said(f.read(session).get("words"))), (None, None));
+    assert_eq!(said(f.read(first).get("words")).as_deref(), Some("the first"), "confirmed words are not lost");
+    // They can still be changed and taken away, and no others are written to a solve that is gone.
+    f.say(first, None, "again");
+    assert_eq!(said(f.read(first).get("words")).as_deref(), Some("again"));
+    let gone = f.import(&[1]);
+    f.undo();
+    assert_eq!(refusal(&f.press(NOTE, words(gone, None, "none"))), code::REVISION_GONE);
+    assert_eq!(
+        refusal(&f.press(COMPLETION, json::object([("completion", reference(9_999, None))]))),
+        code::REVISION_GONE
+    );
+    assert_eq!(f.layer.solve_record(9_999).unwrap_err().code, code::REVISION_GONE);
+
+    // Steps: only one that finishes an orbit takes words, and they stay on it alone.
+    let (mut f, begun) = Solve::mixed();
+    let broken = f.turn(&star(5));
+    assert_eq!(refusal(&f.press(NOTE, words(begun, Some(broken), "no orbit"))), code::REVISION_GONE);
+    assert_eq!(refusal(&f.press(NOTE, words(broken, None, "no solve"))), code::REVISION_GONE);
+    f.undo();
+    let step = f.turn(&back(&star(20)));
+    let last = f.turn(&back(&star(33)));
+    f.say(begun, Some(step), "orbit 20");
+    assert_eq!(refusal(&f.press(NOTE, words(0, Some(step), "another solve"))), code::REVISION_GONE);
+    assert_eq!(refusal(&f.press(NOTE, words(begun, Some(begun), "its beginning"))), code::REVISION_GONE);
+    let read = f.read(begun);
+    assert_eq!((said_at(&read, step).as_deref(), said_at(&read, last)), (Some("orbit 20"), None));
+    assert_eq!((said_at(&read, begun), said(read.get("words"))), (None, None));
+    // The orbit is broken: the words are of the step still, and no longer of a finished orbit.
+    f.turn(&star(20));
+    let again = f.turn(&back(&star(20)));
+    let read = f.read(begun);
+    assert_eq!((said_at(&read, step).as_deref(), said_at(&read, again)), (Some("orbit 20"), None));
+    assert_eq!(read.get("elsewhere").and_then(Value::as_array).unwrap().len(), 1);
+    // Words on a step alone are not lost with their solve either.
+    while f.layer.undo_hint(Direction::Undo).is_some() {
+        f.undo();
+    }
+    assert_eq!(said_at(&f.read(begun), step).as_deref(), Some("orbit 20"));
+    (0..5).for_each(|_| f.redo());
+    assert_eq!(f.read(begun), read);
+    // A later solve has a record of its own, and the earlier one keeps its own.
+    let later = f.import(&star(5));
+    assert_eq!((f.read(begun), f.finished(later).len()), (read.clone(), 1));
+    assert_eq!(f.read(later).get("elsewhere"), Some(&Value::Array(vec![])));
+    assert_eq!(f.reopened().read(begun), read);
+    f.undo();
+    assert_eq!(f.read(begun), read);
+}
+
+/// Never: a failed write of words takes back a turn, or a turn's undo takes the words.
+#[test]
+fn a_failed_write_takes_no_turn_and_an_undo_takes_no_words() {
+    let (mut f, begun) = Solve::mixed();
+    let step = f.turn(&back(&star(20)));
+    f.say(begun, None, "stays");
+    f.say(begun, Some(step), "orbit 20");
+    let stands =
+        |f: &Solve| (f.layer.revision().head.clone(), f.layer.revision().digest.clone(), f.layer.position().order);
+    let before = (stands(&f), f.read(begun));
+    f.layer.store_mut().inject.push_back(Fate::RolledBack(Error::new(code::COMMIT_FATE, "the disk is full")));
+    let failed = f.press(NOTE, words(begun, None, "lost"));
+    assert!(!landed(&failed), "{:?}", failed.status);
+    assert_eq!((stands(&f), f.read(begun)), before);
+    // An unknown fate says so, and a restart finds the words written or not, and every turn.
+    for lands in [false, true] {
+        f.layer.store_mut().unknown_writes = lands;
+        f.layer.store_mut().inject.push_back(Fate::Unknown);
+        assert_eq!(f.press(NOTE, words(begun, None, "unsure")).status, Status::UnknownOutcome);
+        f.layer.restart(secret());
+        f.shell.restart(secret());
+        assert_eq!(f.layer.recovery(), None);
+        assert_eq!(said(f.read(begun).get("words")).as_deref(), Some(if lands { "unsure" } else { "stays" }));
+        assert_eq!((stands(&f).0, stands(&f).1), (before.0 .0.clone(), before.0 .1.clone()));
+    }
+    // The undo of the turn takes the turn. The words of its step wait for the redo, and the solve keeps its own.
+    f.undo();
+    let read = f.read(begun);
+    assert_eq!(
+        (said(read.get("words")).as_deref(), said_at(&read, step).as_deref()),
+        (Some("unsure"), Some("orbit 20"))
+    );
+    assert!(f.finished(begun).iter().all(|(entry, _)| *entry == begun));
+    f.redo();
+    assert_eq!(said_at(&f.read(begun), step).as_deref(), Some("orbit 20"));
+
+    // The text before stands beside the words, so that it can be put back, and an empty text takes them away.
+    let earlier = |f: &Solve| {
+        let read = f.read(begun);
+        let held = read.get("words").unwrap();
+        (held.get("version").and_then(Value::as_i64), said(Some(held)), said(held.get("earlier")))
+    };
+    let some = |s: &str| Some(s.to_owned());
+    let version = earlier(&f).0.unwrap();
+    assert_eq!(earlier(&f), (Some(version), some("unsure"), some("stays")));
+    f.say(begun, None, "");
+    let taken = (Some(version + 1), some(""), some("unsure"));
+    assert_eq!((earlier(&f), earlier(&f.reopened())), (taken.clone(), taken));
+    f.say(begun, None, "unsure");
+    assert_eq!(earlier(&f), (Some(version + 2), some("unsure"), some("")));
+    // What changes nothing is no write, so that the text before stays the one before.
+    assert_eq!(refusal(&f.press(NOTE, words(begun, None, "unsure"))), code::NAMED_OBJECT_INVALID);
+    // The bound is in characters, with line ends among them.
+    let longest = "é\n".repeat(1_000);
+    f.say(begun, None, &longest);
+    assert_eq!(said(f.reopened().read(begun).get("words")), Some(longest.clone()));
+    assert_eq!(refusal(&f.press(NOTE, words(begun, None, &(longest + "x")))), code::ARGUMENT_FORM);
+}
+
+/// Never: a write of words changes what undo or redo do next, or makes a standing preview or the Target useless.
+#[test]
+fn a_write_of_words_changes_no_step_no_preview_and_no_target() {
+    let (mut f, begun) = Solve::mixed();
+    let first = f.turn(&back(&star(20)));
+    f.turn(&[1]);
+    f.turn(&[2]);
+    f.undo();
+    f.undo();
+    let rows = kernel().positions(&kernel().solved(), &(0..1200).collect::<Vec<_>>()).unwrap();
+    let one = rows.iter().find(|row| row.orbit >= 0).unwrap();
+    let other = rows.iter().find(|row| row.orbit == one.orbit && row.piece != one.piece).unwrap();
+    let target = [("destination", Value::Int(other.piece as i64)), ("piece", Value::Int(one.piece as i64))];
+    f.done(solving::TARGET_ROW, json::object(target));
+    f.undo();
+    f.redo();
+    let hints = |f: &Solve| {
+        [Direction::Undo, Direction::Redo]
+            .map(|way| f.layer.undo_hint(way).map(|hint| hint.to_json().get("target").cloned()))
+    };
+    let before = hints(&f);
+    assert!(f.layer.current_target().unwrap().current);
+    let ready = f.preview_of(draft_args(&word(&back(&star(33)))));
+    f.say(begun, None, "between");
+    f.say(begun, Some(first), "a step");
+    f.say(begun, None, "");
+    assert_eq!(hints(&f), before);
+    assert!(f.layer.current_target().unwrap().current, "the Target stands");
+    let last = f.done("operation.execute", ready);
+    assert_eq!(f.finished(begun).last(), Some(&(last, vec![33])), "the preview was as good as before");
+    // The undo of the moves and that of the layout never reach the words.
+    while f.layer.undo_hint(Direction::Undo).is_some() {
+        f.undo();
+    }
+    assert_eq!(said_at(&f.read(begun), first).as_deref(), Some("a step"));
+    assert_eq!(f.layer.layout_hint(Direction::Undo), None);
+}
+
+/// Never: a script reads or writes the words, or a recording, a receipt or a page of the history has them.
+#[test]
+fn no_run_and_no_answer_has_the_words() {
+    const SECRET_WORDS: &str = "my own words 1f6b";
+    let (mut f, begun) = Solve::mixed();
+    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
+    f.press(RECORDING_START_ROW, json::object([("name", text("tape"))]));
+    let receipt = f.press(NOTE, words(begun, None, SECRET_WORDS));
+    assert!(landed(&receipt));
+    let turn = f.done(TWIST_ROW, twist(3));
+    f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
+    let tape = format!("{:?}", f.layer.recording("tape").unwrap());
+    assert!(tape.contains(TWIST_ROW) && !tape.contains(NOTE) && !tape.contains(SECRET_WORDS), "{tape}");
+    assert!(!format!("{receipt:?}").contains(SECRET_WORDS));
+
+    let run = Caller::Runtime { run: "tool".into() };
+    for (n, row, args) in [
+        (1, NOTE, words(begun, None, "a script's")),
+        (2, COMPLETION, json::object([("completion", reference(begun, None))])),
+    ] {
+        let epoch = f.layer.revision().epoch;
+        let invocation =
+            Invocation { command: format!("r{n}"), epoch, row: row.into(), args, token: None, budget: None };
+        assert_eq!(refusal(&f.layer.invoke(&run, invocation)), code::NOT_GRANTED, "{row}");
+    }
+    // No program can take the place of either row, and get the words so.
+    for row in [NOTE, COMPLETION] {
+        let overlay = Overlay { module: "tools/mine".into(), entry: "run".into() };
+        assert_eq!(f.layer.serve_row(row, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{row}");
+    }
+    // Nor does a program's output write words, in their own form or another.
+    f.layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
+    let note = format!("solve-note/{begun}");
+    let forged = f.layer.record(&note).unwrap().clone();
+    let other = RecordValue { payload: text("x"), ..forged.clone() };
+    for (name, value, lands) in [(&*note, forged, false), (&*note, other.clone(), false), ("design/theme", other, true)]
+    {
+        let Status::Running(job) = f.press("theme.select", json::object([("family", text("dawn"))])).status else {
+            panic!("no job")
+        };
+        f.layer.take_program_job().unwrap();
+        let output = JobOutput { value: Value::Null, views: Vec::new(), records: [(name.to_owned(), value)].into() };
+        let receipt = f.layer.finish_program_job_with(job, Ok(output)).unwrap();
+        assert_eq!(landed(&receipt), lands, "{:?}", receipt.status);
+    }
+    // Nor does the solver's own general row write there.
+    let args = kept(&format!("solve-note/{begun}"), "x");
+    assert_eq!(refusal(&f.press(RECORD_ROW, args)), code::ARGUMENT_FORM);
+    assert_eq!(said(f.read(begun).get("words")).as_deref(), Some(SECRET_WORDS));
+    for history in ["moves", "layout"] {
+        let page =
+            [("history", text(history)), ("limit", Value::Int(200)), ("before", Value::Null), ("at", Value::Null)];
+        let page = f.layer.history_page(&json::object(page)).unwrap().canonical();
+        assert!(!page.contains(SECRET_WORDS));
+    }
+    assert!(f.layer.head_entry().unwrap().0 == turn);
+}
+
 /// The arguments of `twist.apply` for item `item` of the menu, pressed at the cap 3.
 fn twist(item: u64) -> Value {
     let menu = menu();
@@ -376,6 +641,45 @@ fn twist(item: u64) -> Value {
     let Value::Object(mut fields) = binding.to_json() else { panic!("an object") };
     let cap = fields.remove("cap").unwrap();
     json::object([("cap", cap), ("rotation", Value::Object(fields))])
+}
+
+/// Never: a journal of today reads differently.
+#[test]
+fn a_journal_of_before_opens_as_it_did() {
+    // A record of the same name, from before the row had it, stays what it was and is no words.
+    let mut f = Solve::new();
+    let begun = f.session("session.new");
+    f.done(RECORD_ROW, kept("elsewhere", "mine"));
+    let mut store = f.layer.store().clone();
+    let name = format!("solve-note/{begun}");
+    store.log.last_mut().unwrap().record.as_mut().unwrap().name = name.clone();
+    let mut old = Solve::over(open(store));
+    assert_eq!(old.layer.recovery(), None);
+    assert_eq!(old.layer.record(&name).unwrap().payload, text("mine"));
+    assert_eq!(said(old.read(begun).get("words")), None);
+    old.say(begun, None, "mine now");
+    let words_of = old.read(begun).get("words").cloned();
+    assert_eq!(
+        (said(words_of.as_ref()).as_deref(), words_of.unwrap().get("earlier")),
+        (Some("mine now"), Some(&Value::Null))
+    );
+
+    // The writes that only the row makes are refused from anywhere else.
+    let (mut f, begun) = Solve::mixed();
+    f.say(begun, None, "mine");
+    let store = f.layer.store().clone();
+    let forge = |change: &dyn Fn(&mut Transaction)| {
+        let mut bad = store.clone();
+        change(bad.log.last_mut().unwrap());
+        open(bad).recovery().map(|error| error.code)
+    };
+    assert_eq!(forge(&|_| ()), None);
+    let refused = Some(code::UNADMITTED_JOURNAL_ACTION);
+    assert_eq!(forge(&|tx| tx.row = "setup.row.use".into()), refused, "words by another row");
+    assert_eq!(forge(&|tx| tx.caller = Caller::Runtime { run: "r".into() }), refused, "a run's words");
+    assert_eq!(forge(&|tx| tx.records[0].name = "solve-note/99".into()), refused, "words of a later solve");
+    assert_eq!(forge(&|tx| tx.records[0].name = "macro/m".into()), refused, "words as a macro");
+    assert_eq!(forge(&|tx| tx.records[0].value.as_mut().unwrap().payload = text("x")), refused, "another form");
 }
 
 /// Never: a solve gets a date that nobody measured, as the opening of an import would be.

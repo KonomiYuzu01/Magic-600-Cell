@@ -264,6 +264,7 @@
         "motion.reduced.set",
         "sound.set",
         "reward.set",
+        "solve.record.note",
         "panel.mount",
         "panel.unmount",
         "radial.edit",
