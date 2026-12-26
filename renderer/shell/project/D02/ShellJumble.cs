@@ -475,7 +475,7 @@ public static class ShellJumble
         {
             return;
         }
-        if (ShellPick.Selection is not { } picked || picked.Revision != (ulong)Feed.State.Revision)
+        if (ShellPick.NowAt((ulong)Feed.State.Revision) is not { } picked)
         {
             inspector.SelectPiece(null);
             return;
@@ -499,19 +499,27 @@ public static class ShellJumble
             { Awaits = Watched, Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
     }
 
+    /// <summary>K2: why the current selection names no Target, or null with its cell.</summary>
+    internal static string? WhyNoTarget(out int cell)
+    {
+        cell = -1;
+        if (ShellPick.NowAt((ulong)Feed.State.Revision) is not { } picked)
+        {
+            return "Pick a sticker at the current revision to name the Target.";
+        }
+        if (picked.Cell is not int at)
+        {
+            return "The picked piece is off the lattice and has no cell.";
+        }
+        cell = at;
+        // K2: the base puzzle names no cap, and a cap is named once. The solver's key says so.
+        return Solving ? Host?.Refusal(cell) : null;
+    }
+
     /// <summary>ADR-D01.67: the Target key names the cell of the current selection.</summary>
     private static void NamePickedTarget(ChromeFrame frame)
     {
-        if (ShellPick.Selection is not { } picked || picked.Revision != (ulong)Feed.State.Revision)
-        {
-            frame.Say("Pick a sticker at the current revision to name the Target.", true);
-        }
-        else if (picked.Cell is not int cell)
-        {
-            frame.Say("The picked piece is off the lattice and has no cell.", true);
-        }
-        // K2: the base puzzle names no cap, and a cap is named once. The solver's key says so.
-        else if (Solving && Host?.Refusal(cell) is { } why)
+        if (WhyNoTarget(out int cell) is { } why)
         {
             frame.Say(why, true);
         }
@@ -545,6 +553,7 @@ public static class ShellJumble
             frame.SetTopStrip(strip);
             frame.Rebuilt += strip.Refresh;
             ShellPick.SelectionChanged += InspectPicked;
+            ShellPick.PlacesChanged += InspectPicked;
             // K2 P4-02: a click that came too late says so at the edge of the view that was clicked.
             Action<ulong?> lost = view => frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, Presses.ClickMoved, true);
             ShellPick.ClickLost += lost;
@@ -552,6 +561,7 @@ public static class ShellJumble
             {
                 ShellPick.ClickLost -= lost;
                 ShellPick.SelectionChanged -= InspectPicked;
+                ShellPick.PlacesChanged -= InspectPicked;
                 _pickInspector = null;
             };
             // ADR-D01.67: the command table's Set Target row already has E in the key map.

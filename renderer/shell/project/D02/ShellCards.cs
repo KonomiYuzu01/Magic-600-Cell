@@ -29,11 +29,13 @@ internal sealed class ShellCards
         frame.Rebuilt += _panel.Refresh;
         frame.Recoloured += _panel.Refresh;
         ShellPick.Changed += ObservePicks;
+        ShellPick.PlacesChanged += _panel.Refresh;
         // The host and ShellTint have already subscribed, so the map, style and pose ids are ready here.
         ShellJumble.BindingChanged += Bind;
         frame.TreeExiting += () =>
         {
             ShellPick.Changed -= ObservePicks;
+            ShellPick.PlacesChanged -= _panel.Refresh;
             ShellJumble.BindingChanged -= Bind;
             if (_shown == this) _shown = null;
         };
@@ -42,6 +44,9 @@ internal sealed class ShellCards
     }
 
     private static ShellCards? _shown;
+
+    /// <summary>K2: the pieces that the cards follow.</summary>
+    internal static IEnumerable<int> Followed => _shown?._cards.Cards.Where(c => c.Kind == PinnedCardKind.TrackedPiece).Select(c => c.Subject) ?? [];
 
     /// <summary>K2 P2: another solve is open. The pinned cards, the reference state and the places of the picked pieces were
     /// the earlier one's; the cap on the cards is the solver's setting and stays.</summary>
@@ -173,8 +178,11 @@ internal sealed class ShellCards
             int piece = card.Subject;
             if (card.Kind == PinnedCardKind.Card) return cap(piece);
             locations.TryGetValue(piece, out var pick);
-            // K2: a live solve has no pose row, and a place that was picked before the last turn is no place of now.
-            if (ShellJumble.Solving) return PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
+            // K2: a live solve has no pose row. The host says where the piece is; a place that was picked before the last turn is
+            // no place of now.
+            if (ShellJumble.Solving) return ShellPick.Places.Of(piece) is { } place && place.Revision == revision() ? PinnedCards.Followed(place, (int?)pick?.Sticker)
+                : pick?.Revision != revision() && !ShellPick.Places.Refused(piece) ? PinnedCards.Awaited(piece)
+                : PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
             int? row = style != null && poses != null && piece < poses.Count ? poses[piece] : null;
             return new CardField[]
             {

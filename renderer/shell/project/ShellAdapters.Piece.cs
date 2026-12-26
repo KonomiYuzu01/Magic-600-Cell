@@ -1,0 +1,143 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>K2: where the pieces that the window shows are now, and the four buttons beside the selected one. The host's export
+/// is declared in HostLibrary.Place.cs, the rules are in <see cref="PiecePlaces"/> and <see cref="PieceButtons"/>.</summary>
+internal interface IPieceAdapter : IShellAdapter
+{
+    /// <summary>Whether one of the buttons lies under a point of the window: a left press there is the button's.</summary>
+    bool Has(Vector2 at);
+
+    /// <summary>Another solve is open, or none: no button of the earlier one stays, and a press on one is none.</summary>
+    void Forget();
+}
+
+internal static partial class ShellAdapters
+{
+    public static IPieceAdapter Piece { get; } = new PieceAdapter();
+}
+
+/// <summary>Each step asks the host at most one question, and only for a piece whose place in this picture nothing has said yet
+/// (<see cref="D02.ShellPick.Follow"/>). The buttons run rows that are there without them, and choose nothing.</summary>
+internal sealed class PieceAdapter : IPieceAdapter
+{
+    private readonly PieceButtons _buttons = new();
+    private AdapterSeat? _seat;
+    private PieceButtonsUi? _strip;
+    // The model's geometry, which is read once, on a thread of its own, when a piece is first selected.
+    private Task<CorePlaces>? _model;
+    private ulong _adopted;
+
+    public string? Missing => null;
+
+    public void Attach(AdapterSeat seat)
+    {
+        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero)
+        {
+            return;
+        }
+        _seat = seat;
+        var strip = _strip = new PieceButtonsUi(_buttons, () => seat.Frame.Tokens, Why, Press);
+        seat.Frame.Overlays.AddChild(strip);
+        seat.Frame.Overlays.MoveChild(strip, 0);
+        seat.Frame.Recoloured += strip.Dress;
+        seat.Frame.Rebuilt += strip.Dress;
+    }
+
+    public void Detach()
+    {
+        if (_seat is { } seat && _strip is { } strip)
+        {
+            seat.Frame.Recoloured -= strip.Dress;
+            seat.Frame.Rebuilt -= strip.Dress;
+        }
+        _buttons.Clear();
+        (_seat, _strip, _adopted) = (null, null, 0);
+    }
+
+    public bool Has(Vector2 at) => _strip is { } strip && GodotObject.IsInstanceValid(strip) && strip.Has(at);
+
+    public void Forget()
+    {
+        _buttons.Clear();
+        if (_strip is { } strip && GodotObject.IsInstanceValid(strip)) strip.Show(null);
+    }
+
+    public void Step(ulong adopted)
+    {
+        if (_seat is not { Library: { } library } seat || _strip is not { } strip || !GodotObject.IsInstanceValid(strip))
+        {
+            return;
+        }
+        _adopted = adopted;
+        D02.ShellPick.Follow(adopted, seat.Waits(), (revision, pieces) =>
+        {
+            var answer = library.PiecePlaces(seat.Host, revision, pieces) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
+            // The question may have ended a key that opened another solve: the answer is not of that one.
+            return seat.Follow() ? null : answer;
+        });
+        var on = D03.RowsA.Look is not { } look || !GodotObject.IsInstanceValid(look) || look.Look.PieceButtons;
+        var picked = on ? D02.ShellPick.NowAt(adopted) : null;
+        var place = picked is null ? null : D02.ShellPick.Places.Of((int)picked.Piece);
+        var held = !_buttons.Pressing && Input.GetMouseButtonMask() != 0 || D02.ShellTurn.Runs;
+        if (picked is null || place is not { Slots: { } slots } || Model() is not { } model)
+        {
+            if (_buttons.Follow(null, 0, held, on, Now, () => null)) strip.Show(null);
+            return;
+        }
+        var (views, panes) = seat.Panes(model);
+        // Another sticker of the piece, or one in the other view, moves the buttons as another view does.
+        var seen = HashCode.Combine(views, picked.View, picked.Sticker);
+        if (_buttons.Follow((place.Piece, adopted), seen, held, on, Now, () => Beside(panes, model, slots, picked, strip.Room))) strip.Show(_buttons.Box);
+    }
+
+    private static double Now => Time.GetTicksUsec() / 1e6;
+
+    // In the view that the piece was picked in, else in the other one, where that draws the piece and has the room.
+    private static PieceBox? Beside(IReadOnlyList<D02.ShellGrip.GripPane> panes, CorePlaces model,
+        IReadOnlyList<int> slots, D02.ShellPick.Picked picked, Vector2 room)
+    {
+        bool Own(D02.ShellGrip.GripPane pane) => pane.Name == "Global" == (picked.View != HostLibrary.Local);
+        foreach (var pane in panes.OrderByDescending(Own))
+        {
+            var inside = new PieceBox(pane.Rect.Position.X, pane.Rect.Position.Y, pane.Rect.Size.X, pane.Rect.Size.Y);
+            // The picked sticker comes first: where the whole piece leaves no room, the buttons stand beside that one.
+            var stickers = slots.OrderByDescending(slot => slot == picked.Slot).Select(slot => PieceBox.Around(model.Corners(slot, pane.View), inside)).OfType<PieceBox>().ToArray();
+            if (PieceButtons.Beside(stickers, room.X, room.Y, inside) is { } box) return box;
+        }
+        return null;
+    }
+
+    private CorePlaces? Model()
+    {
+        _model ??= Task.Run(() => CorePlaces.Load(System.Environment.GetEnvironmentVariable("M600_ASSETS")!));
+        return _model.IsCompletedSuccessfully ? _model.Result : null;
+    }
+
+    // The Target's row says only at the press why the selection names none, so its reason is asked where the row takes it from.
+    private string? Why(PieceButton button, int piece) => _seat?.Why(PieceButtons.Row(button), PieceButtons.Argument(button, piece))
+        ?? (button == PieceButton.Target ? D02.ShellJumble.WhyNoTarget(out _) : null);
+
+    // One press, for the piece that the buttons stood for when it began and stand for still. The row itself refuses, and says so.
+    private void Press(PieceButton button, int piece)
+    {
+        if (_seat is not { } seat || D02.ShellPick.NowAt(_adopted)?.Piece != piece)
+        {
+            return;
+        }
+        seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
+    }
+
+    public bool Handles(string command, string? argument) => _seat != null && command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look);
+
+    public string? Unavailable(string command, string? argument) => argument is null or "on" or "off" ? null : "nothing to do for " + argument;
+
+    public void Execute(string command, string? argument, UserEvent? asked) =>
+        D03.RowsA.Look!.Edit(a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
+}

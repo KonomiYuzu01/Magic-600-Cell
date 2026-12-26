@@ -53,7 +53,7 @@ public sealed partial class OverlaySession
     // ----- the list -----
 
     // The appearance's values that the overlay file has no place for.
-    private static readonly string[] NoPlaces = { "theme.contrast", "theme.motion", "theme.rewards" };
+    private static readonly string[] NoPlaces = { "theme.contrast", "theme.motion", "theme.rewards", "theme.buttons" };
     private const string SetPlace = "keys.";
     private static readonly string[] Order = { "layouts.", SetPlace, "keymap.", "theme.density", "theme.", "tools." };
 

@@ -144,10 +144,10 @@ internal static partial class Program
         Check(chrome.Contains("if (keyMap != null && pickKeys && host.Facts)", StringComparison.Ordinal) && chrome.Contains("if (picks && host.Facts) keyMap.Host[", StringComparison.Ordinal), "the key map names a pick layer that no pick asks for");
         string pinned = Repo("tools/looklab/app/Chrome/Ui/PinnedCardsPanel.cs");
         Check(pinned.Contains("None + (caps ? PinsCap : \"\") + Follows", StringComparison.Ordinal) && pinned.Contains("if (!caps) all.TooltipText = \"Unpin every card\";", StringComparison.Ordinal), "the cards name a cap's card or a reference state that a live solve has none of");
-        Check(Repo(K2P4Shell + "D02/ShellJumble.cs").Contains("else if (Solving && Host?.Refusal(cell) is { } why)", StringComparison.Ordinal), "the Target key says a cap that nothing names");
+        Check(Repo(K2P4Shell + "D02/ShellJumble.cs").Contains("return Solving ? Host?.Refusal(cell) : null;", StringComparison.Ordinal), "the Target key says a cap that nothing names");
         Check(chrome.Contains("bar.ShowCheck = ShellJumble.Watched;", StringComparison.Ordinal), "the solver's bar says that a checked preview is unchecked");
         Check(chrome.Contains("if (keyMap != null && ShellJumble.Watched) keyMap.Seats = ", StringComparison.Ordinal), "the solver's key map names a seat that nobody can hold");
-        Check(cards.Contains("if (ShellJumble.Solving) return PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);", StringComparison.Ordinal) && cards.Contains("caps: !ShellJumble.Solving)", StringComparison.Ordinal), "a card awaits a sample's row");
+        Check(cards.Contains(": PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);", StringComparison.Ordinal) && cards.Contains("caps: !ShellJumble.Solving)", StringComparison.Ordinal), "a card awaits a sample's row");
         Check(filters.Contains("if (D02.ShellJumble.Host is { Facts: true, FilterEditor: { } jumble })", StringComparison.Ordinal), "the filter's dock shows the sample's editor");
     }
 }

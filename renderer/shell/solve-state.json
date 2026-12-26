@@ -4,6 +4,7 @@
  "cleared": {
   "ShellPick.Retire": "ShellPick: Pending _pickedHoverAt",
   "ShellPick.Retire > ShellPick.DropClicks": "ShellPick: _click",
+  "ShellPick.Retire > PiecePlaces.Clear": "PiecePlaces: Revision known opening refused",
   "ShellPick.Retire > ShellPick.Point": "ShellPick: Hover _hover",
   "ShellPick.Retire > ShellPick.Clear": "ShellPick: Selection",
   "ServicesAdapter.Switched": "ServicesAdapter: _decided",
@@ -55,6 +56,8 @@
   "Shell.Switched > ShellPreview.Forget > RepairPreview.Forget > RepairPreview.Leave > RepairPreview.Drop > PreviewModel.Discard": "PreviewModel: Done",
   "Shell.Switched > ShellPreview.Forget > RepairPreview.Forget > PreviewModel.Refuse": "PreviewModel: Refused",
   "Shell.Switched > ShellPreview.Forget > RepairPreview.Forget > PreviewModel.Work": "PreviewModel: Working",
+  "Shell.Switched > PieceAdapter.Forget > PieceButtons.Clear": "PieceButtons: Box at moved of",
+  "Shell.Switched > PieceAdapter.Forget > PieceButtons.Clear > PieceButtons.LetGo": "PieceButtons: down pressed",
   "Shell.Switched > FiltersAdapter.Forget > SolveFilter.Forget": "SolveFilter: s",
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw": "FiltersAdapter: _signed _styled",
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw > ShellFilter.Refresh": "ShellFilter: _drawn"
@@ -89,6 +92,8 @@
   "OwnChangesSheet": "Changes state",
   "OwnView": "Band Drawing Focus Outside Row Run Stale Takes change marked now seen",
   "PanelStates": "armedJob busy",
+  "PieceAdapter": "_adopted",
+  "PieceButtons": "seen",
   "PieceFilterModel": "Preview appliedMask appliedUnavailable poses previewMask",
   "PreviewModel": "Flipped Pending Replaced Scrub shownAt",
   "PreviewOrder": "Result outlined",
@@ -139,7 +144,7 @@
   "ViewsAdapter": "_picked"
  },
  "window": {
-  "Appearance": "Density DisplayScale HighContrast OtherCharacter ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides",
+  "Appearance": "Density DisplayScale HighContrast OtherCharacter PieceButtons ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides",
   "AppearancePanel": "Look StartTheme marks",
   "BoundaryLedger": "Asked unasked",
   "CapCoversList": "Widths",
@@ -164,7 +169,7 @@
   "ContactGraph": "adjacent",
   "ContextMenuOverlay": "entries pointer selected",
   "CoreLibrary": "_handle",
-  "CorePlaces": "anchors firstSlot frames normal orbitPieces",
+  "CorePlaces": "anchors firstSlot frames normal offsets orbitPieces vertices",
   "CoreSurface": "Context Live _scene _surface",
   "CutSlice": "Item Shell",
   "D02Driver": "_age _cancels _doing _echoSeen _initial _next _played _pointerAt _pointerHeld _poll _rebuilds _reload _reloads _resolution _screenBefore _scriptName _sleep _stalled _steps _wait _window",
@@ -243,7 +248,9 @@
   "PaneDragLayer": "Pane Reason Target Zone area own",
   "PaneNode": "A Active B Horizontal Ratio Tabs",
   "PanelStates": "TwoAxes known states",
+  "PieceAdapter": "_model _seat",
   "PieceFilterModel": "Applied Compatibility Composition Error Kind Pieces Staged domains lattice rows saved",
+  "PiecePlaces": "Asked solve",
   "PinnedCards": "Cap enabled",
   "PinnedCardsPanel": "capControls",
   "PinnedMenu": "Items",

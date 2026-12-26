@@ -86,9 +86,26 @@ public sealed class PinnedCards
     }
 
     // ADR-D03.34: one action removes all. The reference state stays. Returns how many cards went.
-    // K2: the card of a piece that is followed in a live solve. Its place is known from a pick only, and only at the revision that
-    // the pick was made at (now): after a turn the piece may stand elsewhere, so the card asks for another pick and never repeats
-    // the old place.
+    // K2: the card of a piece that is followed in a live solve, at the place that the host says (PiecePlaces). `sticker` is the
+    // one that was picked: its cell and slot, or those of every sticker where the piece was named by its number.
+    public static IReadOnlyList<CardField> Followed(PiecePlace now, int? sticker)
+    {
+        int[] slots = now.Slots == null ? Array.Empty<int>() : sticker is int one && now.SlotOf(one) is int slot ? new[] { slot } : now.Slots.ToArray();
+        string All(Func<int, string> name) => now.Lattice ? string.Join(" ", slots.Select(name).Distinct()) : OffLattice;
+        return new CardField[]
+        {
+            new("Piece", now.Piece.ToString(CultureInfo.InvariantCulture)),
+            new("Cell", All(at => CapNaming.Cell(PiecePlace.CellOf(at)))), new("Slot", All(at => at.ToString(CultureInfo.InvariantCulture))),
+            new("Home", now.Home ? "yes" : "no"),
+        };
+    }
+
+    // The same from a new picture to the host's answer, some frames: nothing is said of the place, and nothing is asked for.
+    public static IReadOnlyList<CardField> Awaited(int piece) => new CardField[]
+        { new("Piece", piece.ToString(CultureInfo.InvariantCulture)), new("Cell", "…"), new("Slot", "…"), new("Home", "…") };
+
+    // The same where the host gives no answer. The place is then known from a pick only, and only at the revision that the pick was
+    // made at (now): after a turn the piece may stand elsewhere, so the card asks for another pick and never repeats the old place.
     public const string PickAgain = "pick it again", OffLattice = "off the lattice";
     public static IReadOnlyList<CardField> Followed(int piece, bool now, int? cell, uint? slot) => new CardField[]
     {

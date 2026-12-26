@@ -500,6 +500,8 @@ internal static partial class Program
         tests.AddRange(K2HistoryTests());
         // K2: the solver's start shows the surfaces on the live solve, and nothing of a sample.
         tests.AddRange(K2StartTests());
+        // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
+        tests.AddRange(K2PieceTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
