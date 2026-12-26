@@ -15,6 +15,9 @@ internal static class FileDialogs
 {
     private const string Used = "files";
 
+    /// <summary>Where the first dialog opens. Without a folder the system shows the program's own, where nobody's files are.</summary>
+    private static string Documents => System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments);
+
     /// <summary>The window's one chooser: whoever asks, one dialog stands at a time.</summary>
     public static FileChoice Files { get; } = new(Show, Kept(Used), folder => Keep(Used, folder));
 
@@ -32,7 +35,7 @@ internal static class FileDialogs
             _ => DisplayServer.FileDialogMode.OpenFile,
         };
         var kinds = question.Kinds.Select(kind => string.Join(",", kind.Endings.Select(end => "*" + end)) + ";" + kind.Words).ToArray();
-        var error = DisplayServer.FileDialogShow(question.Title, Directory.Exists(folder) ? folder : "", question.Name ?? "", false, mode, kinds,
+        var error = DisplayServer.FileDialogShow(question.Title, Directory.Exists(folder) ? folder : Documents, question.Name ?? "", false, mode, kinds,
             Callable.From((bool chosen, string[] paths, int kind) => answer(chosen ? paths : Array.Empty<string>(), kind)));
         return error == Error.Ok ? null : FileChoice.NoDialog;
     }
