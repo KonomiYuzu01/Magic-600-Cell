@@ -52,8 +52,9 @@ public sealed partial class OverlaySession
 
     // ----- the list -----
 
-    // The appearance's values that the overlay file has no place for.
-    private static readonly string[] NoPlaces = { "theme.contrast", "theme.motion", "theme.rewards", "theme.buttons" };
+    /// <summary>The program's own settings: what the overlay file has no place for is kept there at once, with no "Keep". Null
+    /// until the window has read them.</summary>
+    internal OwnSettings? Settings { get; set; }
     private const string SetPlace = "keys.";
     private static readonly string[] Order = { "layouts.", SetPlace, "keymap.", "theme.density", "theme.", "tools." };
 
@@ -66,10 +67,16 @@ public sealed partial class OverlaySession
         var all = new List<OwnChange>(); var places = live.Keys.Union(file.Keys).ToList();
         OwnChange Change(string place, IReadOnlyList<string> covers, PreviewChange line)
         {
+            // The program's own settings are written as they change, so they never wait for a "Keep".
+            if (covers.Any(OwnSettings.Holds))
+            {
+                string? unwritten = Settings == null ? OwnSettings.NotRead : Settings.Why;
+                return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, unwritten == null, false, unwritten == null ? null : OwnChanges.NotKept + ": " + unwritten) { Covers = covers };
+            }
             string? why = covers.Select(p => left.GetValueOrDefault(p) ?? (_refused.TryGetValue(p, out var no) && no.Value == live.GetValueOrDefault(p) ? no.Reason : null)).FirstOrDefault(reason => reason != null);
-            bool stands = covers.Any(live.ContainsKey), same = covers.All(p => live.GetValueOrDefault(p) == file.GetValueOrDefault(p)), can = why == null && !covers.Any(NoPlaces.Contains);
-            return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, why != null ? !stands : same, can,
-                why != null ? (stands ? OwnChanges.CannotKeep : NotInUse) + ": " + why : !can ? OwnChanges.NoPlace : same ? null : OwnChanges.NotKept) { Covers = covers };
+            bool stands = covers.Any(live.ContainsKey), same = covers.All(p => live.GetValueOrDefault(p) == file.GetValueOrDefault(p));
+            return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, why != null ? !stands : same, why == null,
+                why != null ? (stands ? OwnChanges.CannotKeep : NotInUse) + ": " + why : same ? null : OwnChanges.NotKept) { Covers = covers };
         }
         // The keys of a key set are one change, whether the set is in use or its keys are kept.
         if (SetIn(live) is { } set)
@@ -81,8 +88,8 @@ public sealed partial class OverlaySession
         return all.OrderBy(change => Array.FindIndex(Order, start => change.Place.StartsWith(start, StringComparison.Ordinal))).ToArray();
     }
 
-    /// <summary>What closing the program lets go: every change that the solver's file does not have, also those that it has no
-    /// place for. <see cref="OwnChange.CanKeep"/> tells the ones that can be kept.</summary>
+    /// <summary>What closing the program lets go: every change that no file has. <see cref="OwnChange.CanKeep"/> tells the ones that
+    /// "Keep" can write.</summary>
     public IReadOnlyList<OwnChange> NotKept => Own().Where(change => !change.Kept).ToArray();
 
     /// <summary>The same for the one question of a close. It asks where at least one of them can be kept, and names them all then:

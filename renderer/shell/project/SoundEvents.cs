@@ -101,37 +101,18 @@ internal sealed class SilentSink : ISoundSink
     public void Play(string cue, int variant, int softer) { }
 }
 
-/// <summary>What the solver set about sound: one mute for everything, and a switch for each cue.</summary>
+/// <summary>What the solver set about sound (<see cref="SoundChoice"/>), over what the table says by itself. The choice is the
+/// window's own, which its settings file keeps (<see cref="OwnSettings"/>); without a window it is a new one.</summary>
 internal sealed class SoundSettings
 {
     private readonly SoundTable _table;
-    private readonly SortedDictionary<string, bool> _set = new(StringComparer.Ordinal);
+    private readonly SoundChoice _own;
 
-    public SoundSettings(SoundTable table) => _table = table;
+    public SoundSettings(SoundTable table, SoundChoice? own = null) => (_table, _own) = (table, own ?? new SoundChoice());
 
-    public bool Muted { get; set; }
-    public bool On(string cue) => _set.TryGetValue(cue, out bool on) ? on : _table.Cues[cue];
-    public void Set(string cue, bool on) => _set[_table.Cues.ContainsKey(cue) ? cue : throw J.Error(cue, "unknown cue")] = on;
-
-    /// <summary>What the solver set, and nothing of what the table says by itself.</summary>
-    public string Store() => JsonSerializer.Serialize(new { muted = Muted, cues = _set });
-
-    /// <summary>Takes a stored record. Of one that does not read nothing is taken, and a cue that the table no longer has is left out.
-    /// </summary>
-    public bool Restore(string stored)
-    {
-        try
-        {
-            using JsonDocument document = J.Parse(stored);
-            bool muted = document.RootElement.GetProperty("muted").GetBoolean();
-            (string Cue, bool On)[] cues = document.RootElement.GetProperty("cues").EnumerateObject().Select(cue => (cue.Name, cue.Value.GetBoolean())).ToArray();
-            Muted = muted;
-            _set.Clear();
-            foreach (var (cue, on) in cues.Where(cue => _table.Cues.ContainsKey(cue.Cue))) _set[cue] = on;
-            return true;
-        }
-        catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException) { return false; }
-    }
+    public bool Muted { get => _own.Muted; set => _own.Muted = value; }
+    public bool On(string cue) => _own.Cues.TryGetValue(cue, out bool on) ? on : _table.Cues[cue];
+    public void Set(string cue, bool on) => _own.Set(_table.Cues.ContainsKey(cue) ? cue : throw J.Error(cue, "unknown cue"), on);
 }
 
 /// <summary>
@@ -148,7 +129,7 @@ internal sealed class Sounds
     private double _turned = double.NegativeInfinity;
     private int _softer, _variant = -1;
 
-    public Sounds(SoundTable table, ISoundSink sink, Func<double> seconds) => (_table, _sink, _seconds, Settings) = (table, sink, seconds, new SoundSettings(table));
+    public Sounds(SoundTable table, ISoundSink sink, Func<double> seconds) => (_table, _sink, _seconds, Settings) = (table, sink, seconds, new SoundSettings(table, OwnSettings.Sound));
 
     public SoundSettings Settings { get; }
     /// <summary>The solve that the window has open, or null where it does not say.</summary>

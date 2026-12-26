@@ -1222,7 +1222,7 @@ internal static partial class Program
         window.Press(OwnChanges.OpenRow); Equal((window.Notice, window.Lists), (OwnChanges.NoChange, 0));
         // By hand, in this window: a layout, a key set, the density, a knob, and what the file has no place for.
         window.Arrange(.7); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => a.SetKnob("blackLevel", a.Family.Knobs["blackLevel"].Default)); window.UseKeySet("own-keys"); window.Tracker.Record(); window.Tune(a => a.HighContrast = true);
-        Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped | Not kept", "keys.own-keys | own-keys | default | Not kept", "theme.density | Comfortable | Compact | Not kept", "theme.contrast | on | off | Cannot be kept yet" }, "the list by hand: " + string.Join("; ", window.Own));
+        Sequence(window.Own, new[] { "layouts.solve | panes rearranged | as shipped | Not kept", "keys.own-keys | own-keys | default | Not kept", "theme.density | Comfortable | Compact | Not kept", "theme.contrast | on | off | Not kept: settings.json is not read" }, "the list by hand: " + string.Join("; ", window.Own));
         Equal(OwnChanges.Tip(window.Overlay.Own(), window.State), "4 own changes, 3 not kept"); window.Press(OwnChanges.OpenRow); Equal(window.Lists, 1, "the list does not open");
         // Focus mode is no change of a layout; a change taken back by hand is none.
         window.Model.SetFocusMode(true); Check(window.Own.Contains("layouts.solve | panes rearranged | as shipped | Not kept"), "focus mode"); window.Model.SetFocusMode(false); window.Arrange(.5); window.Tune(a => { a.SetDensity("compact"); a.HighContrast = false; });
@@ -1242,12 +1242,12 @@ internal static partial class Program
 
     private static void K2C2NotKeptIsWhole()
     {
-        // One of each: a layout of the program's, one that was saved under a name, a value of the look, and the four that the file has no place for.
+        // One of each: a layout of the program's, one that was saved under a name, a value of the look, and four of the program's own settings, whose file this window has not read.
         const string rearranged = "layouts.solve | panes rearranged | as shipped | Not kept", saved = "layouts.my-blocks | new | none | Not kept";
         var host = new K2C1Host(); var window = new K2C1Window(host); string shipped = window.Tabs; double ratio = window.Model.PairRatio;
         window.Arrange(.7); window.SaveAs("My Blocks"); window.Tune(a => a.SetDensity("comfortable")); window.Tune(a => { a.HighContrast = true; a.ReducedMotion = true; a.Rewards = !a.Rewards; a.PieceButtons = false; });
         string[] Lines(IEnumerable<OwnChange> own) => own.Select(change => change.Place + (change.CanKeep ? "" : " | " + change.Note)).ToArray();
-        string[] without = { "theme.buttons | Cannot be kept yet", "theme.contrast | Cannot be kept yet", "theme.motion | Cannot be kept yet", "theme.rewards | Cannot be kept yet" };
+        string[] without = { "theme.buttons | Not kept: settings.json is not read", "theme.contrast | Not kept: settings.json is not read", "theme.motion | Not kept: settings.json is not read", "theme.rewards | Not kept: settings.json is not read" };
         Sequence(Lines(window.Overlay.NotKept), new[] { "layouts.my-blocks", "layouts.solve", "theme.density" }.Concat(without), "what closing lets go: " + string.Join("; ", window.Own));
         Check(window.Own.Contains(rearranged) && window.Own.Contains(saved), "the two layouts: " + string.Join("; ", window.Own));
         // Kept, it is a layout of the file: one tab, nothing moves, no step, and what cannot be kept is still said.
@@ -1938,7 +1938,7 @@ internal static partial class Program
         string adapter = Repo("renderer/shell/project/ShellAdapters.Services.cs"); Equal(Regex.Matches(adapter, @"_losses!\(\)").Count, 1, "the questions that name them"); Check(adapter.Split("private IReadOnlyList<Loss> Losses()")[1].Split("return lost;")[0].Contains("lost.AddRange(ShellAdapters.Overlay.Session.Lost);", StringComparison.Ordinal), "the window's own list has them not");
         // Kept: nothing is asked. One that cannot be kept is named beside one that can, and asks nothing alone.
         window.Keep(); Equal((window.Overlay.NotKept.Count, docs.Leaves(Lost())), (0, ""), "after Keep: " + window.Notice); window.Tune(a => a.HighContrast = true); Equal((window.Overlay.NotKept.Count, docs.Leaves(Lost())), (1, ""), "a question that no Keep can end");
-        window.Tune(a => a.SetDensity("comfortable")); Equal(docs.Leaves(Lost()), "Density: Comfortable | High contrast: on; Cannot be kept yet", "all of them");
+        window.Tune(a => a.SetDensity("comfortable")); Equal(docs.Leaves(Lost()), "Density: Comfortable | High contrast: on; Not kept: settings.json is not read", "all of them");
         // A step of the session that did not end holds kept changes: they would be lost too.
         (host, window) = K2C1Under(); host.StepRuns = 5; window.Press(K2C1Undo); Equal(docs.Leaves(Lost()), "Display scale: 1.25x", window.Notice);
     }

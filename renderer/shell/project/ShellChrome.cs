@@ -468,16 +468,21 @@ public sealed class ShellChrome
                 foreach (var overlay in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) overlay.FinishOpening();
             }
             gallery.Motion.Rewards = look.Rewards;
-            // E8: with rewards off, the Learn card's reward surface keeps its place and hides its words.
+            // E8: with rewards off, the Learn card's reward surface keeps its place and hides its words. K2 SM-01: each occasion
+            // has a switch of its own.
+            learnPane.Marks = look.Marks;
             learnPane.Rewards = look.Rewards;
             frame.ApplyTokens(look.Resolve(), rebuild);
-            if (history != null && history.Rewards != look.Rewards)
+            if (history != null && history.Rewards != look.Marks(Occasions.Orbit))
             {
-                history.Rewards = look.Rewards;
+                history.Rewards = look.Marks(Occasions.Orbit);
                 history.Refresh();
             }
         }
+        // K2 SM-12: the program's own settings, kept after each change; safe mode has them too, and sample data does not.
+        OwnSettings? own = live && !SampleOn ? RowsSettings.Follow(frame, appearance, Feed, overlay) : null;
         appearance.Changed += ApplyLook;
+        if (own != null) appearance.Edit(own.Lay, true, true);
         ShellScene.Load(frame, palettes, () => (look.Family, look.SceneLook),
             name => appearance.Edit(a => a.SetSceneLook(name), true, true));
         appearance.Changed += (rebuild, scene) => ShellScene.Refresh();

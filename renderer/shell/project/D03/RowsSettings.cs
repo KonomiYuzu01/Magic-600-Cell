@@ -1,0 +1,65 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell.D03;
+
+/// <summary>K2 SM-01 and SM-12: the rows of the program's own settings, sound.set and reward.set, and the file that keeps them
+/// (<see cref="OwnSettings"/>). What the rows mean and who may ask for them is <see cref="SettingRows"/>'s. A change is one edit of
+/// the appearance, as the panel's own switches make it, so it is one step of the layout history. A mark's switch hides a drawing
+/// only.</summary>
+public sealed class RowsSettings : IShellRows
+{
+    private IReadOnlyDictionary<string, bool>? _cues;
+
+    /// <summary>Reads the settings and writes them after each change of the appearance, an undo's too. The window lays them
+    /// (<see cref="OwnSettings.Lay"/>) once its appearance is followed.</summary>
+    internal static OwnSettings Follow(ChromeFrame frame, AppearancePanel appearance, SessionFeed feed, OverlaySession overlay)
+    {
+        var own = new OwnSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()));
+        (overlay.Settings, OwnSettings.Sound) = (own, appearance.Look.Sound);
+        void Say(string? line)
+        {
+            if (line == null) return;
+            feed.Console.Log(line);
+            frame.Say(line, true);
+        }
+        Say(own.Line);
+        appearance.Changed += (_, _) => Say(own.Keep(appearance.Look));
+        return own;
+    }
+
+    public bool Handles(string command, string? argument) => command is SettingRows.SoundRow or SettingRows.MarksRow && GodotObject.IsInstanceValid(RowsA.Look);
+
+    public string? Unavailable(string command, string? argument) => argument == null ? null : SettingRows.Read(command, argument, Cues).Why;
+
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (SettingRows.Refused(asked) is { } refused)
+        {
+            RowsA.Frame?.Say(refused, true);
+            return;
+        }
+        if (SettingRows.Read(command, argument, Cues).Change is not { } change) return;
+        RowsA.Look!.Edit(change, true, false);
+        // The setting is kept for a version that has sounds. A change that is not kept has said so already.
+        if (command == SettingRows.SoundRow && ShellAdapters.Overlay.Session.Settings?.Why == null) RowsA.Frame?.Say("Sound is set; " + SettingRows.NoSounds);
+    }
+
+    public void Dump(IDictionary<string, object?> line) { }
+
+    // The cues of the table of sound events. Without the table there is none to name.
+    private IReadOnlyDictionary<string, bool> Cues => _cues ??= Table();
+
+    private static IReadOnlyDictionary<string, bool> Table()
+    {
+        try
+        {
+            string folder = ShellChrome.DesignFolder() ?? throw new IOException("no design folder");
+            return SoundTable.Parse(File.ReadAllText(Path.Combine(folder, "sound-events.json")), MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), RowsA.Look!.Look.System)).Cues;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException) { return new Dictionary<string, bool>(); }
+    }
+}

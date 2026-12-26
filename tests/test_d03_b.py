@@ -117,8 +117,8 @@ class SamplePreview(unittest.TestCase):
         shell_session = text(PROJECT / "D02" / "ShellSession.cs")
         self.assertIn("SamplePreview = sample?.Demo.Preview;", shell_session)
         self.assertIn("internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;", shell_session)
-        # Part 1's track B handled no row; part 2's B9 adds the reward switch, its only row.
-        self.assertIn("public bool Handles(string command, string? argument) => command == RewardsRow && Godot.GodotObject.IsInstanceValid(RowsA.Look);",
+        # Track B handles no row: B9's reward switch is the table's reward.set (K2 SM-01; D03/RowsSettings.cs).
+        self.assertIn("public bool Handles(string command, string? argument) => false;",
                       text(PROJECT / "D03" / "RowsB.cs"))
         self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
                       text(PROJECT / "D02" / "ShellPreview.cs"))
@@ -499,7 +499,7 @@ class B8(unittest.TestCase):
 class B9(unittest.TestCase):
     """Part 2, B9 (ADR-D03.35; T3-Q9 (A), T3-K2, T5-Q3 (1); D03-S-18): rewards."""
 
-    ROW = "appearance.rewards.set"
+    ROW = "reward.set"
 
     def test_a_completion_stands_only_while_its_step_is_applied(self):
         self.assertTrue(registered("D03B9UndoWithdrawsTheCompletion"))
@@ -534,18 +534,19 @@ class B9(unittest.TestCase):
         self.assertLess(chrome.index("history.EarnedMarks = ShellJumble.On;"), chrome.index("ShellSession.Load("))
         self.assertNotIn("EarnedMarks = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
 
-    def test_the_switch_is_a_draft_row_with_no_key(self):
+    def test_the_switch_is_a_row_of_the_table_with_no_key(self):
+        # K2 SM-01 (owner, 25 December 2026): the draft row of CR-D03-7 is the table's row now, and no second name is left.
         design = LAB / "data" / "design"
-        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
-        self.assertEqual(rows[self.ROW]["request"], "CR-D03-7")
-        self.assertIn("Argument: on or off; none toggles.", rows[self.ROW]["note"])
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual((table[self.ROW]["kind"], table[self.ROW]["undo"]), ("workspace", "layout"))
         for keys in ("keymap.json", "keymap-d03.json"):
             self.assertNotIn(self.ROW, text(design / keys))
-        self.assertNotIn(self.ROW, text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
-        track = text(PROJECT / "D03" / "RowsB.cs")
-        self.assertIn(f'public const string RewardsRow = "{self.ROW}";', track)
+        self.assertNotIn("appearance.rewards.set", text(design / "command-rows-d03.json"))
+        for path in [*PROJECT.rglob("*.cs"), *CHROME.rglob("*.cs")]:
+            self.assertNotIn("appearance.rewards.set", text(path), path.name)
+        self.assertIn(f'MarksRow = "{self.ROW}"', text(PROJECT / "OwnSettings.cs"))
         # As the gallery's own switch does: one appearance edit, kept in the layout history.
-        self.assertIn('RowsA.Look!.Edit(a => a.Rewards = argument == null ? !a.Rewards : argument == "on", true, false);', track)
+        self.assertIn("RowsA.Look!.Edit(change, true, false);", text(PROJECT / "D03" / "RowsSettings.cs"))
 
 
 class B10(unittest.TestCase):

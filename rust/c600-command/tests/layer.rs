@@ -157,9 +157,10 @@ fn the_stored_table_reads() {
     // 193 at PR 415, plus ADR-D01's layout.undo, layout.redo, session.undo.partial, operation.preview.commit and
     // session.rollback (owner, 22 November 2026, item 4), plus LP5's 11 research panel rows of
     // command-rows-research.json (owner, 23 November 2026, item 3.1), 215 with `command-rows-lp4.json`'s six
-    // document rows (ADR-D01.84), and 218 with `command-rows-d02.json`'s `jumble.word.commit` (ADR-D01.12, revision 6)
-    // and the setup slot's two rows (ADR-D01.68).
-    assert_eq!(table.rows().count(), 218);
+    // document rows (ADR-D01.84), 218 with `command-rows-d02.json`'s `jumble.word.commit` (ADR-D01.12, revision 6)
+    // and the setup slot's two rows (ADR-D01.68), and 220 with `command-rows-28a.json`'s two rows of the program's own
+    // settings (K2 SM-01, SM-12).
+    assert_eq!(table.rows().count(), 220);
     let execute = table.row("operation.execute").unwrap();
     assert_eq!((execute.kind, execute.lane, execute.preview), (Kind::Commit, Lane::Commit, PreviewRule::Required));
     assert!(execute.has_gate("fresh_preview") && execute.has_gate("protection") && execute.takes_token());

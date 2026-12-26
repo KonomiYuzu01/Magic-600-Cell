@@ -8899,6 +8899,57 @@
    },
    "slot_map": "preserve",
    "decisions": []
+  },
+  {
+   "id": "sound.set",
+   "label": "Set sound",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "layout",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Turns all sound, or one cue of the table of sound events, on or off. A level from 0 to 10 belongs to all of them only; without one the level stays. A design-profile change: it belongs to the layout history (ADR-D01.14), so session.undo does not reach it. The program keeps it in its own settings, not in a solve. The solver's hand only: no program, recording or key runs it. While the program has no sounds the row keeps the setting and says so.",
+   "source": "K2 SM-12 (owner, 25 Dec 2026)",
+   "arguments": {
+    "cue": "all|CueId",
+    "on": "Bool",
+    "level": "Nat?"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "reward.set",
+   "label": "Set milestone marks",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "layout",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Shows or hides the small mark of one occasion, or of all of them: the first insertion, the first block, a finished orbit, the whole puzzle. It hides a drawing only: the completion entry, the counts, the record and the mark's place stay (ADR-D03.35). A design-profile change: it belongs to the layout history (ADR-D01.14), so session.undo does not reach it. The program keeps it in its own settings, not in a solve. The solver's hand only: no program, recording or key runs it.",
+   "source": "K2 SM-01 (owner, 25 Dec 2026)",
+   "arguments": {
+    "occasion": "all|first_insertion|first_block|orbit|whole",
+    "on": "Bool"
+   },
+   "slot_map": "preserve",
+   "decisions": []
   }
  ],
  "services": [
