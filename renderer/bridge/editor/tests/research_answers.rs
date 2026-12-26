@@ -103,6 +103,26 @@ impl Kept {
     }
 }
 
+/// The digests that name a run or its key, in the order in which they come.
+fn run_digests(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match value {
+                    Value::String(digest) if matches!(key.as_str(), "key" | "run") && digest.len() == 64 => {
+                        if !found.contains(digest) {
+                            found.push(digest.clone());
+                        }
+                    }
+                    value => run_digests(value, found),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| run_digests(item, found)),
+        _ => {}
+    }
+}
+
 /// A long answer with three of its rows: the first, the last and R01's.
 fn thin(mut answer: Value) -> Value {
     fn rows(value: &mut Value) {
@@ -249,7 +269,11 @@ fn the_windows_tests_have_the_hosts_own_answers() {
             let Value::Object(fields) = &mut granted else { panic!("{}", granted.canonical()) };
             let Some(Value::Array(lists)) = fields.get_mut("lists") else { panic!("a manifest lists no names") };
             assert_eq!(lists.len(), 632);
-            lists.retain(|name| name.as_str().is_some_and(|n| n.contains("/R01") || n.ends_with("/README.md")));
+            lists.retain(|name| {
+                name.as_str().is_some_and(|n| {
+                    n.contains("/R01") || Path::new(n).file_stem().is_some_and(|stem| stem == "README")
+                })
+            });
             kept.keep("manifest, granted", granted);
         } else {
             assert_eq!(granted.get("lists"), None, "a file that is no manifest lists names");
@@ -339,7 +363,15 @@ fn the_windows_tests_have_the_hosts_own_answers() {
 
     let line =
         |(name, case): &(String, Value)| format!("  {}: {}", Value::String(name.clone()).canonical(), case.canonical());
-    let now = format!("{{\n{}\n}}\n", kept.cases.iter().map(line).collect::<Vec<_>>().join(",\n"));
+    let mut now = format!("{{\n{}\n}}\n", kept.cases.iter().map(line).collect::<Vec<_>>().join(",\n"));
+    // A run's key holds the digests of the program's own sources, and its record has the key: both change with every
+    // change there and are no part of the answer. Each gets a digest of its own that stays, wherever it stands.
+    let mut runs = Vec::new();
+    kept.cases.iter().for_each(|(_, case)| run_digests(case, &mut runs));
+    assert!(!runs.is_empty(), "no run has a digest");
+    for (index, digest) in runs.iter().enumerate() {
+        now = now.replace(digest, &format!("{:064x}", index + 1));
+    }
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
     if std::env::var_os("C600_WRITE_ANSWERS").is_some() {
         std::fs::write(&file, now).expect("the answers are written");
