@@ -29,7 +29,14 @@ ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / "renderer" / "bridge"
 TIME_LIMIT_SECONDS = 1100
 # The parts with their long test programs, which open and copy whole sessions once per step that can fail.
-PARTS = {"independent_audit": ("independent_audit",), "lifecycle": ("lifecycle",), "writes": ("overlay", "preview_commit")}
+# The flows are the editor's programs and the host's longest readings, which grow with each part of the window.
+PARTS = {
+    "independent_audit": ("independent_audit",),
+    "lifecycle": ("lifecycle",),
+    "writes": ("overlay", "preview_commit"),
+    "flows": ("filter_answers", "flow", "k2_fixtures", "mixed_answers", "own_view", "preview_answers", "reads", "record",
+              "research", "research_answers", "tool"),
+}
 REST = "rest"
 
 
