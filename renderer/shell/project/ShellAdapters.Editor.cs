@@ -76,16 +76,7 @@ internal sealed class EditorAdapter
         Paint();
         frame.Rebuilt += Paint;
         frame.Recoloured += Paint;
-        panel.Offer(() => ShellDocuments.Run?.Invoke(NewRow, "script", UserEvent.Click("editor")), () =>
-        {
-            // The line asks for the path, as Save as does; the row's own answer says what became of it.
-            if (frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette)
-            {
-                palette.Open();
-                palette.Type($"> {OpenRow} ");
-                palette.Query.CaretColumn = palette.Query.Text.Length;
-            }
-        });
+        panel.Offer(() => ShellDocuments.Run?.Invoke(NewRow, "script", UserEvent.Click("editor")), () => ShellDocuments.Run?.Invoke(OpenRow, null, UserEvent.Click("editor")));
         panel.Body.AddChild(new EditorCommitKey
         {
             Typing = () => panel.TextFocused,

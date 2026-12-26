@@ -402,7 +402,10 @@ class ShellProject(unittest.TestCase):
         # The commit key goes to the window with the solver's press; nothing here commits, runs a row or prepares by itself.
         self.assertIn("OwnKey(key, name, row)", adapter)
         self.assertEqual(re.findall(r"\.(?:Send|Commit|Invoke\(Context)\w*\(", adapter), [])
-        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'])
+        # New and Open are the panel's two buttons, each one press for its own row.
+        presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
+        self.assertEqual(presses, ["NewRow", "OpenRow"])
+        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 2)
         # A script has no second, read-only copy beside the live editor.
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)

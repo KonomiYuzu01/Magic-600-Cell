@@ -1639,6 +1639,21 @@ fn a_crash_between_the_file_and_the_texts_loses_neither() {
     assert_eq!(stands(&desk.start().0, "a.6cs"), stand("two", None, true, Some("unknown")));
 }
 
+/// The places are only a hint: where their file cannot be written, the texts are kept all the same.
+#[test]
+fn places_that_cannot_be_written_hold_no_text_back() {
+    let desk = Desk::new();
+    desk.left("two");
+    let (docs, _) = desk.start();
+    let places = desk.tmp.saves().join("places.json");
+    fs::remove_file(&places).unwrap();
+    fs::create_dir(&places).unwrap();
+    docs.with(|s| s.edit("a.6cs", b"three")).unwrap();
+    select(&docs);
+    drop(docs);
+    assert_eq!(stands(&desk.start().0, "a.6cs"), stand("three", None, true, Some("unknown")));
+}
+
 #[test]
 fn a_file_that_another_solve_has_open_stays_there() {
     let desk = Desk::new();
