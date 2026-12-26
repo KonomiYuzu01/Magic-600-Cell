@@ -95,7 +95,12 @@ public sealed record SolveAction(string? Row, string? Args, bool Confirm, string
 
 // Where the word or the change of an entry came from: turn, typed, macro, script, repair, import, part or workspace, each
 // with the fields of its kind.
-public sealed record SolveOrigin(string Kind, string? Record, long? Version, string? Document, string? Source, long? First, long? Of, SolveOrigin? From);
+public sealed record SolveOrigin(string Kind, string? Record, long? Version, string? Document, string? Source, long? First, long? Of, SolveOrigin? From)
+{
+    /// <summary>A scramble's own numbers, which the host recorded.</summary>
+    public long? Length { get; init; }
+    public long? Seed { get; init; }
+}
 public sealed record SolvePlace(long Entry, long Applied);
 public sealed record SolveWitness(string? Literal, string Before, string After);
 
@@ -236,7 +241,7 @@ public static class SolveRequests
         string? Given(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetString() : null;
         long? Count(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetInt64() : null;
         return new(of.GetProperty("kind").GetString()!, Given("record"), Count("version"), Given("document"), Given("source"), Count("first"), Count("of"),
-            of.TryGetProperty("from", out JsonElement from) ? Origin(from) : null);
+            of.TryGetProperty("from", out JsonElement from) ? Origin(from) : null) { Length = Count("length"), Seed = Count("seed") };
     }
 
     private static SolveEntry Entry(JsonElement e)
