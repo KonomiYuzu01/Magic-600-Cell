@@ -101,6 +101,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod completion;
 mod engine;
 pub mod exact;
 pub mod json;
@@ -150,10 +151,11 @@ pub const PROTECTED_MESSAGE: &str =
     "Protected orbit would move. Remove that protection explicitly or choose a different macro.";
 
 /// The sources of the kernel and its adapter, hashed into [`build`].
-pub const SOURCES: [(&str, &[u8]); 12] = [
+pub const SOURCES: [(&str, &[u8]); 13] = [
     ("c600-kernel/Cargo.toml", include_bytes!("../Cargo.toml")),
     ("c600-kernel/src/archive.rs", include_bytes!("archive.rs")),
     ("c600-kernel/src/bin/c600-oracle-adapter.rs", include_bytes!("bin/c600-oracle-adapter.rs")),
+    ("c600-kernel/src/completion.rs", include_bytes!("completion.rs")),
     ("c600-kernel/src/engine.rs", include_bytes!("engine.rs")),
     ("c600-kernel/src/exact.rs", include_bytes!("exact.rs")),
     ("c600-kernel/src/json.rs", include_bytes!("json.rs")),
