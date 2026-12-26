@@ -1,0 +1,1212 @@
+//! Package 07, in event order
+//! - Admission must never pair one edit or workspace with another journal or evidence generation.
+//! - A reserved destination must never be taken twice or bypass public destination exclusions.
+//! - A failed restore must never touch live texts, preferences or any file of the old solve.
+//! - Jumble, missing source files and duplicate leaf names must never lose a tab or grant access.
+//! - Pending or foreign openings must never write or select a private checkpoint.
+//! - A stop during restart must never install half a generation or silently select older data.
+//! - A stopped, stale, corrupt or unsynced checkpoint must never displace a verified selection.
+//! - Restart must never choose by time, roll back later moves, resurrect discarded texts,
+//!   or fall through to stale drafts when the selected generation is unreadable.
+//! - An exit or save after an archive must never revive a discard or lose a clean detached tab.
+//! - An unread, stopped or unattempted opening must never publish, even after a local edit.
+//! - Cleanup must never discard either of the last two selections or an unrelated file.
+//! - An edit must never wait behind a capture blocked on the journal.
+//!
+//! The native log, which each save writes over
+//! 1. A text that reads must never stay away because another part of the log, or the log beside a selection, does not.
+//! 2. A log that does not read must never be written over or lost: a file beside it keeps it, and `kept` names that.
+//! 3. A session must never be unable to save or close because its log is damaged, or once the cause of a failed read is gone.
+//! 4. A read that failed must never pass for a log without texts: nothing is written over the log or selected in its place
+//!    before a read succeeds, and what that finds joins the documents that are open by then, each under a name of its own.
+//! 5. A damaged selection must never pass for a session without one, nor a damaged log for a damaged selection.
+//! 6. A crash between the copy, the new log and the first selection must never leave neither the old bytes nor the new texts.
+
+mod common;
+use c600_command::{
+    CommandLayer, DocumentKind, Documents, Secret, Shell, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, SESSION_DOCUMENT,
+};
+use c600_jumble::{twist::Menu, Context};
+use c600_kernel::{
+    json::{self, object, Value},
+    ProtectedSet,
+};
+use c600_session::{
+    admission,
+    command_store::SessionDisk,
+    disk::FsDisk,
+    documents::{on_points, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments},
+    persist::backup::{Backup, Fs, Phase, Publication},
+    Fresh, JournalStore,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "recovery-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn solve(&self) -> PathBuf {
+        self.0.join("source")
+    }
+    fn saves(&self) -> PathBuf {
+        self.solve().join("saves")
+    }
+    fn create(&self) -> CommandLayer<JournalStore> {
+        let kernel = common::kernel();
+        let store = JournalStore::create(Box::new(FsDisk::new(&self.solve()).unwrap())).unwrap();
+        CommandLayer::new(
+            kernel.clone(),
+            Table::h08(),
+            Secret::fixed([7; 32]),
+            store,
+            "here",
+            kernel.solved(),
+            ProtectedSet::none(),
+        )
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn run() -> AtomicBool {
+    AtomicBool::new(false)
+}
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+fn docs(folder: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
+    let (d, files) = unshared(folder, store);
+    (SharedDocuments::new(d), files)
+}
+fn unshared(folder: &Path, store: &JournalStore) -> (DocumentStore, Folders) {
+    let files = Folders::new(folder).unwrap();
+    let mut d = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        store.history_reader(),
+        Box::new(files.clone()),
+        "session.c600log",
+    );
+    d.set_session_files(Box::new(FsFiles::inside(folder, "saves").unwrap()));
+    d.set_preferences(Some("{}".into()));
+    d.set_places(Places::default());
+    (d, files)
+}
+fn add(d: &mut SharedDocuments, body: &str) -> String {
+    let name = d.create(DocumentKind::Script).unwrap().get("document").unwrap().as_str().unwrap().to_owned();
+    d.with(|s| s.edit(&name, body.as_bytes())).unwrap();
+    name
+}
+fn read(d: &SharedDocuments, id: &str) -> Value {
+    d.with(|s| s.document(id)).unwrap()
+}
+fn select(d: &SharedDocuments) {
+    d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap().select(&run()).unwrap();
+}
+
+fn latest_after(action: &str) {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, files) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let root = tmp.0.join("scripts");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("clean.6cs"), b"clean").unwrap();
+    let grant = files.grant(&root).unwrap();
+    d.open(&format!("{grant}/clean.6cs")).unwrap();
+    let id = add(&mut d, "original");
+    let discard = add(&mut d, "discard");
+    select(&d);
+    drop(d);
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    d.with(|s| s.edit(&id, b"saved")).unwrap();
+    d.close(&discard, true).unwrap();
+    if action == "exit" {
+        d.exit().unwrap();
+    } else {
+        d.save(SESSION_DOCUMENT).unwrap();
+        if action != "save" {
+            let cp = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+            if action == "failed" {
+                fs::write(tmp.saves().join(cp.name()), b"broken").unwrap();
+            }
+            assert!(cp.select(&AtomicBool::new(action == "stopped")).is_err());
+        }
+    }
+    drop((d, layer));
+    let store = JournalStore::open(Box::new(FsDisk::new(&tmp.solve()).unwrap())).unwrap();
+    let (back, _) = docs(&tmp.solve(), &store);
+    back.restore().unwrap();
+    assert_eq!(read(&back, &id).get("contents"), Some(&text("saved")));
+    assert!(back.with(|s| s.document(&discard)).is_err());
+    assert_eq!(read(&back, "clean.6cs").get("contents"), Some(&text("clean")));
+    assert_eq!(back.with(|s| s.unsaved()), 1);
+}
+
+#[test]
+fn selected_exit() {
+    latest_after("exit");
+}
+#[test]
+fn selected_save_and_crash() {
+    latest_after("save");
+}
+#[test]
+fn saved_before_stopped_select() {
+    latest_after("stopped");
+}
+#[test]
+fn saved_before_failed_select() {
+    latest_after("failed");
+}
+
+#[test]
+fn fresh_v2_exit_and_reopen() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "first");
+    let discard = add(&mut d, "discard");
+    let cp = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    let dir = tmp.0.join("restored");
+    let zip = tmp.saves().join(cp.name());
+    let fresh = Fresh::start(&dir, admission::SOLVE).unwrap();
+    let new = Backup::new(&common::kernel(), None, &Fs::default())
+        .stage(&zip, fresh, &mut |_| {}, &run())
+        .unwrap()
+        .publish(|| true)
+        .unwrap()
+        .open()
+        .unwrap();
+    let store = JournalStore::open_pending(new.prepare()).unwrap();
+    let (mut opened, _) = docs(&dir, &store);
+    opened.restore().unwrap();
+    opened.with(|s| s.edit(&id, b"second")).unwrap();
+    opened.close(&discard, true).unwrap();
+    opened.exit().unwrap();
+    drop(opened);
+    let (mut back, _) = docs(&dir, &store);
+    back.restore().unwrap();
+    assert_eq!(read(&back, &id).get("contents"), Some(&text("second")));
+    assert!(back.with(|s| s.document(&discard)).is_err());
+    back.close(&id, true).unwrap();
+    back.exit().unwrap();
+    let (last, _) = docs(&dir, &store);
+    last.restore().unwrap();
+    assert!(last.with(|s| s.open_documents().is_empty()));
+}
+
+fn refuses(load: &str, operation: &str) {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "stale");
+    d.exit().unwrap();
+    d.with(|s| s.edit(&id, b"selected")).unwrap();
+    select(&d);
+    let selection = tmp.saves().join("recovery.json");
+    let log = tmp.saves().join("session.c600log");
+    let (mut next, _) = docs(&tmp.solve(), layer.store());
+    match load {
+        "bad" => {
+            fs::write(&selection, b"cut").unwrap();
+            assert!(next.restore().is_err());
+        }
+        "stop" => assert!(next.restore_stoppable(None, &AtomicBool::new(true)).is_err()),
+        _ => (),
+    }
+    let before = (fs::read(&selection).unwrap(), fs::read(&log).unwrap());
+    let local = add(&mut next, "only here");
+    let refused = match operation {
+        "save" => next.save(SESSION_DOCUMENT).is_err(),
+        "exit" => next.exit().is_err(),
+        "checkpoint" => next.checkpoint().is_err(),
+        _ => next.capture(|| None).is_err(),
+    };
+    assert!(refused, "{load} {operation}");
+    assert_eq!(before, (fs::read(&selection).unwrap(), fs::read(&log).unwrap()));
+    assert_eq!(next.with(|s| s.open_documents().len()), 1);
+    assert_eq!(read(&next, &local).get("contents"), Some(&text("only here")));
+}
+
+#[test]
+fn damaged_save() {
+    refuses("bad", "save");
+}
+#[test]
+fn damaged_exit() {
+    refuses("bad", "exit");
+}
+#[test]
+fn stopped_exit() {
+    refuses("stop", "exit");
+}
+#[test]
+fn stopped_capture() {
+    refuses("stop", "capture");
+}
+#[test]
+fn stopped_checkpoint() {
+    refuses("stop", "checkpoint");
+}
+#[test]
+fn unopened_capture() {
+    refuses("none", "capture");
+}
+#[test]
+fn unopened_save() {
+    refuses("none", "save");
+}
+
+#[test]
+fn workspace_alone_invalidates_capture() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let view = slot.clone();
+    let capture = d.capture(move || view.lock().unwrap().clone()).unwrap();
+    let cp = capture.checkpoint(None, &mut |_| {}, &run()).unwrap();
+    *slot.lock().unwrap() = Some(Arc::new(b"changed".to_vec()));
+    assert!(!capture.is_current());
+    assert!(cp.select(&run()).is_err());
+}
+
+#[test]
+fn bounded_selection_only_retires_ours() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "version");
+    let mut paths = vec![];
+    for body in ["0", "1", "2", "3", "4"] {
+        d.with(|s| s.edit(&id, body.as_bytes())).unwrap();
+        let cp = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+        paths.push(tmp.saves().join(cp.name()));
+        cp.select(&run()).unwrap();
+        if body == "1" {
+            fs::write(&paths[0], b"another file").unwrap();
+            fs::write(tmp.saves().join("recovery-aaaaaaaaaaaaaaaa.zip"), b"other").unwrap();
+        }
+    }
+    assert_eq!(fs::read(&paths[0]).unwrap(), b"another file");
+    assert_eq!(fs::read(tmp.saves().join("recovery-aaaaaaaaaaaaaaaa.zip")).unwrap(), b"other");
+    assert!(paths[3].is_file() && paths[4].is_file());
+    assert!(!paths[1].exists() && !paths[2].exists());
+}
+
+#[test]
+fn journal_wait_releases_editor() {
+    use c600_command::Store;
+    use c600_session::{disk::MemDisk, documents::MemFiles};
+    use std::{sync::mpsc, thread, time::Duration};
+    let disk = MemDisk::new();
+    let k = common::kernel();
+    let store = JournalStore::create(Box::new(disk.clone())).unwrap();
+    let mut layer = CommandLayer::new(
+        k.clone(),
+        Table::h08(),
+        Secret::fixed([1; 32]),
+        store,
+        "test",
+        k.solved(),
+        ProtectedSet::none(),
+    );
+    let mut d = SharedDocuments::new(DocumentStore::new(
+        k,
+        Table::h08(),
+        layer.store().history_reader(),
+        Box::new(MemFiles::new()),
+        "session.c600log",
+    ));
+    d.restore().unwrap();
+    let id = add(&mut d, "edit");
+    let capture = d.capture(|| None).unwrap();
+    disk.hold_write(disk.writes());
+    let worker = thread::spawn(move || layer.store_mut().hand_out(b"\n", false));
+    disk.wait_held();
+    let (start, ready) = mpsc::channel();
+    let check = thread::spawn(move || {
+        start.send(()).unwrap();
+        capture.is_current()
+    });
+    ready.recv().unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let (send, recv) = mpsc::channel();
+    let editor = thread::spawn(move || send.send(d.with(|s| s.edit(&id, b"changed"))).unwrap());
+    let edit = recv.recv_timeout(Duration::from_secs(1));
+    disk.release();
+    assert!(worker.join().unwrap());
+    assert!(!check.join().unwrap());
+    editor.join().unwrap();
+    edit.unwrap().unwrap();
+}
+
+#[test]
+fn failed_selection_does_not_leak_an_archive() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    select(&d);
+    let p = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    let path = tmp.saves().join(p.name());
+    assert!(p.select(&AtomicBool::new(true)).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn old_opening_cannot_overwrite_a_new_selection() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut first, _) = docs(&tmp.solve(), layer.store());
+    first.restore().unwrap();
+    let stale = first.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    let (mut later, _) = docs(&tmp.solve(), layer.store());
+    later.restore().unwrap();
+    add(&mut later, "latest");
+    select(&later);
+    assert!(stale.select(&run()).is_err());
+    assert!(first.exit().is_err());
+}
+
+/// A native log with these unsaved documents, `(id, kind, contents)`, as a session without a selection has it.
+fn native(d: &SharedDocuments, texts: &[(&str, &str, &str)]) -> Vec<u8> {
+    let mut log = d.session().unwrap();
+    log.documents = texts
+        .iter()
+        .map(|(id, kind, contents)| c600_log::OpenDocument {
+            identity: c600_log::DocumentIdentity::Untitled((*id).into()),
+            kind: (*kind).into(),
+            contents: contents.as_bytes().to_vec(),
+            dirty: true,
+            saved: None,
+        })
+        .collect();
+    c600_log::write(&log).unwrap()
+}
+fn state(d: &SharedDocuments, key: &str) -> Value {
+    d.with(|s| s.drafts()).get(key).unwrap().clone()
+}
+fn names(names: &[&str]) -> Value {
+    Value::Array(names.iter().map(|n| text(n)).collect())
+}
+/// The open documents' contents by their ids.
+fn texts(d: &SharedDocuments) -> Vec<(String, String)> {
+    let ids: Vec<String> = d.with(|s| s.open_documents().iter().map(|id| (*id).to_owned()).collect());
+    ids.into_iter().map(|id| (id.clone(), read(d, &id).get("contents").unwrap().as_str().unwrap().to_owned())).collect()
+}
+fn pairs(texts: &[(&str, &str)]) -> Vec<(String, String)> {
+    texts.iter().map(|(id, contents)| ((*id).to_owned(), (*contents).to_owned())).collect()
+}
+const LOG: &str = "session.c600log";
+const KEPT: &str = "session.unread-1.c600log";
+const SECOND: &str = "session.unread-2.c600log";
+
+fn save(d: &mut SharedDocuments, operation: &str) -> Result<(), c600_command::Error> {
+    match operation {
+        "save" => d.save(SESSION_DOCUMENT).map(drop),
+        "exit" => d.exit().map(drop),
+        "checkpoint" => d.checkpoint().map(drop),
+        _ => {
+            let archive = d.capture(|| None)?.checkpoint(None, &mut |_| {}, &run())?;
+            archive.select(&run())
+        }
+    }
+}
+
+/// Rules 2, 3 and 5: a damaged log is no empty one, and no damaged selection either.
+#[test]
+fn broken_native_is_not_an_empty_generation() {
+    for operation in ["save", "exit", "checkpoint", "select"] {
+        let tmp = Temp::new();
+        let layer = tmp.create();
+        fs::create_dir(tmp.saves()).unwrap();
+        let (log, kept) = (tmp.saves().join(LOG), tmp.saves().join(KEPT));
+        fs::write(&log, b"cut").unwrap();
+        for _ in 0..2 {
+            let (d, _) = docs(&tmp.solve(), layer.store());
+            d.restore().unwrap();
+            assert_eq!((state(&d, "kept"), state(&d, "unread")), (names(&[KEPT]), Value::Null), "{operation}");
+            assert_eq!((fs::read(&log).unwrap(), fs::read(&kept).unwrap()), (b"cut".to_vec(), b"cut".to_vec()));
+        }
+        let (mut d, _) = docs(&tmp.solve(), layer.store());
+        d.restore().unwrap();
+        let id = add(&mut d, "new");
+        save(&mut d, operation).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"cut", "{operation}");
+        d.exit().unwrap();
+        assert!(c600_log::read(&fs::read(&log).unwrap()).is_ok(), "{operation}");
+        let (back, _) = docs(&tmp.solve(), layer.store());
+        back.restore().unwrap();
+        assert_eq!(texts(&back), pairs(&[(&id, "new")]), "{operation}");
+        assert_eq!(fs::read(&kept).unwrap(), b"cut", "{operation}");
+        assert!(!tmp.saves().join(SECOND).exists(), "one copy keeps it");
+    }
+}
+
+/// Rule 1, without a selection and beside one.
+#[test]
+fn a_text_that_reads_comes_back_without_the_part_that_does_not() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    fs::create_dir(tmp.saves()).unwrap();
+    let (first, _) = docs(&tmp.solve(), layer.store());
+    let bytes = native(&first, &[("untitled-1", "script", "reads"), ("untitled-2", "sketch", "unknown")]);
+    fs::write(tmp.saves().join(LOG), &bytes).unwrap();
+    for _ in 0..2 {
+        let (mut d, _) = docs(&tmp.solve(), layer.store());
+        d.restore().unwrap();
+        assert_eq!(texts(&d), pairs(&[("untitled-1", "reads")]));
+        assert_eq!(state(&d, "back"), names(&["untitled-1"]));
+        assert_eq!(fs::read(tmp.saves().join(KEPT)).unwrap(), bytes);
+        d.exit().unwrap();
+    }
+
+    // The selection has the texts by now, whatever became of the log.
+    fs::write(tmp.saves().join(LOG), b"a later version's log").unwrap();
+    let (d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    assert_eq!(texts(&d), pairs(&[("untitled-1", "reads")]));
+    assert_eq!(state(&d, "kept"), names(&[SECOND]));
+    assert_eq!(fs::read(tmp.saves().join(SECOND)).unwrap(), b"a later version's log");
+    drop(d);
+    fs::remove_file(tmp.saves().join(LOG)).unwrap();
+    fs::create_dir_all(tmp.saves().join(LOG).join("held")).unwrap();
+    let (mut d, files) = docs(&tmp.solve(), layer.store());
+    assert!(d.restore().is_err());
+    assert_eq!(texts(&d), pairs(&[("untitled-1", "reads")]), "only the log does not read");
+    assert_ne!(state(&d, "unread"), Value::Null);
+    d.with(|s| s.edit("untitled-1", b"edited")).unwrap();
+    assert!(d.save(SESSION_DOCUMENT).is_err() && d.exit().is_err());
+    // What does not write over that log goes on.
+    d.checkpoint().unwrap();
+    let chosen = tmp.0.join("logs");
+    fs::create_dir(&chosen).unwrap();
+    let grant = files.grant(&chosen).unwrap();
+    d.save_as(SESSION_DOCUMENT, &format!("{grant}/chosen.c600log")).unwrap();
+    assert!(d.exit().is_err() && tmp.saves().join(LOG).is_dir());
+    fs::remove_dir_all(tmp.saves().join(LOG)).unwrap();
+    d.exit().unwrap();
+    assert_eq!(state(&d, "unread"), Value::Null);
+    let (back, _) = docs(&tmp.solve(), layer.store());
+    back.restore().unwrap();
+    assert_eq!(texts(&back), pairs(&[("untitled-1", "edited")]));
+}
+
+/// What keeps a session from its log for a while. Dropping it ends that.
+struct Cause(Option<Box<dyn FnOnce()>>);
+impl Drop for Cause {
+    fn drop(&mut self) {
+        self.0.take().unwrap()();
+    }
+}
+fn cause(name: &str, tmp: &Temp, places: &Places) -> Cause {
+    let (saves, log, aside) = (tmp.saves(), tmp.saves().join(LOG), tmp.0.join("aside"));
+    Cause(Some(match name {
+        // A folder has the log's name.
+        "in the way" => {
+            fs::rename(&log, &aside).unwrap();
+            fs::create_dir(&log).unwrap();
+            Box::new(move || {
+                fs::remove_dir(&log).unwrap();
+                fs::rename(aside, log).unwrap();
+            })
+        }
+        "claimed" => {
+            let held = places.acquire(&FsFiles::new(&saves).unwrap(), LOG).unwrap().unwrap();
+            Box::new(move || drop(held))
+        }
+        "away" => {
+            fs::rename(&saves, &aside).unwrap();
+            Box::new(move || {
+                let _ = fs::remove_dir(&saves);
+                fs::rename(aside, saves).unwrap();
+            })
+        }
+        #[cfg(windows)]
+        "locked" => {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = fs::OpenOptions::new().read(true).share_mode(0).open(log).unwrap();
+            Box::new(move || drop(held))
+        }
+        _ => unreachable!(),
+    }))
+}
+
+/// Rules 3 and 4: the log that could not be read stays while the cause lasts. The next save, exit or checkpoint reads it,
+/// and its texts join those that were written meanwhile.
+#[test]
+fn a_failed_read_is_tried_again_and_joins() {
+    for name in ["in the way", "claimed", "away", if cfg!(windows) { "locked" } else { "claimed" }] {
+        for operation in ["save", "exit", "checkpoint"] {
+            let what = format!("{name}, {operation}");
+            let tmp = Temp::new();
+            let layer = tmp.create();
+            fs::create_dir(tmp.saves()).unwrap();
+            let places = Places::default();
+            let open = || {
+                let (mut d, _) = unshared(&tmp.solve(), layer.store());
+                d.set_places(places.clone());
+                SharedDocuments::new(d)
+            };
+            let bytes = native(&open(), &[("untitled-1", "script", "old"), ("untitled-2", "script", "same")]);
+            fs::write(tmp.saves().join(LOG), &bytes).unwrap();
+
+            let lasting = cause(name, &tmp, &places);
+            let mut d = open();
+            // A folder that is not there says nothing yet.
+            assert_eq!(d.restore().is_err(), name != "away", "{what}");
+            assert!(texts(&d).is_empty(), "{what}");
+            assert_eq!(add(&mut d, "new"), "untitled-1");
+            assert_eq!(add(&mut d, "same"), "untitled-2");
+            if name != "away" {
+                assert_ne!(state(&d, "unread"), Value::Null, "{what}");
+                assert!(save(&mut d, operation).is_err(), "{what}");
+                assert!(d.capture(|| None).is_err(), "{what}");
+                assert!(!tmp.saves().join("recovery.json").exists(), "{what}");
+                assert_eq!(texts(&d).len(), 2, "{what}");
+            }
+            drop(lasting);
+            assert_eq!(fs::read(tmp.saves().join(LOG)).unwrap(), bytes, "{what}");
+
+            save(&mut d, operation).unwrap();
+            let all = pairs(&[("untitled-1", "new"), ("untitled-1-2", "old"), ("untitled-2", "same")]);
+            assert_eq!(texts(&d), all, "{what}");
+            assert_eq!(state(&d, "back"), names(&["untitled-1-2"]), "{what}");
+            assert_eq!(state(&d, "unread"), Value::Null, "{what}");
+            if operation == "checkpoint" {
+                d.exit().unwrap();
+            }
+            drop(d);
+            let back = open();
+            back.restore().unwrap();
+            assert_eq!(texts(&back), all, "{what}");
+        }
+    }
+}
+
+/// Rules 2 and 3: the read that follows can find the log damaged.
+#[test]
+fn a_failed_read_can_turn_out_to_be_damage() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    fs::create_dir(tmp.saves()).unwrap();
+    fs::write(tmp.saves().join(LOG), b"cut").unwrap();
+    let lasting = cause("in the way", &tmp, &Places::default());
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    assert!(d.restore().is_err());
+    let id = add(&mut d, "new");
+    assert!(d.exit().is_err());
+    drop(lasting);
+    d.exit().unwrap();
+    assert_eq!(state(&d, "kept"), names(&[KEPT]));
+    assert_eq!(fs::read(tmp.saves().join(KEPT)).unwrap(), b"cut");
+    let (back, _) = docs(&tmp.solve(), layer.store());
+    back.restore().unwrap();
+    assert_eq!(texts(&back), pairs(&[(&id, "new")]));
+}
+
+/// Rule 4: a selection takes the place of the log, so it looks at the log that is there by then.
+#[test]
+fn a_first_selection_never_hides_a_log_that_came_back() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    fs::create_dir(tmp.saves()).unwrap();
+    let (first, _) = docs(&tmp.solve(), layer.store());
+    fs::write(tmp.saves().join(LOG), native(&first, &[("untitled-1", "script", "old")])).unwrap();
+    drop(first);
+    let away = cause("away", &tmp, &Places::default());
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    add(&mut d, "new");
+    drop(away);
+    assert!(save(&mut d, "select").is_err());
+    assert!(!tmp.saves().join("recovery.json").exists());
+    let all = pairs(&[("untitled-1", "new"), ("untitled-1-2", "old")]);
+    assert_eq!(texts(&d), all);
+    save(&mut d, "select").unwrap();
+    let (back, _) = docs(&tmp.solve(), layer.store());
+    back.restore().unwrap();
+    assert_eq!(texts(&back), all);
+}
+
+/// Rule 5: beside a damaged selection no log is read, kept or written, and one that reads again ends that.
+#[test]
+fn a_damaged_selection_is_not_a_session_without_one() {
+    for damaged in ["recovery.json", "texts"] {
+        let tmp = Temp::new();
+        let layer = tmp.create();
+        let (mut d, _) = docs(&tmp.solve(), layer.store());
+        d.restore().unwrap();
+        add(&mut d, "selected");
+        d.exit().unwrap();
+        drop(d);
+        let selection = json::parse(&fs::read(tmp.saves().join("recovery.json")).unwrap()).unwrap();
+        let file = match damaged {
+            "texts" => selection.get("file").unwrap().as_str().unwrap(),
+            name => name,
+        };
+        let whole = fs::read(tmp.saves().join(file)).unwrap();
+        fs::write(tmp.saves().join(file), b"cut").unwrap();
+        let old = fs::read(tmp.saves().join(LOG)).unwrap();
+        for log in [&old[..], b"cut"] {
+            fs::write(tmp.saves().join(LOG), log).unwrap();
+            let (mut d, _) = docs(&tmp.solve(), layer.store());
+            assert!(d.restore().is_err());
+            assert!(texts(&d).is_empty());
+            add(&mut d, "new");
+            for operation in ["save", "exit", "checkpoint", "select"] {
+                assert!(save(&mut d, operation).is_err(), "{damaged} {operation}");
+            }
+            assert_eq!(fs::read(tmp.saves().join(LOG)).unwrap(), log);
+            assert_eq!(fs::read(tmp.saves().join(file)).unwrap(), b"cut");
+            assert!(!tmp.saves().join(KEPT).exists());
+            assert_eq!(texts(&d), pairs(&[("untitled-1", "new")]));
+        }
+        let (mut d, _) = docs(&tmp.solve(), layer.store());
+        assert!(d.restore().is_err());
+        add(&mut d, "new");
+        fs::write(tmp.saves().join(file), whole).unwrap();
+        d.exit().unwrap();
+        let (back, _) = docs(&tmp.solve(), layer.store());
+        back.restore().unwrap();
+        assert_eq!(texts(&back), pairs(&[("untitled-1", "new"), ("untitled-1-2", "selected")]));
+    }
+}
+
+#[test]
+fn kept_child() {
+    let Some(name) = std::env::var_os("C600_KEPT_CHILD") else { return };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let index: usize = std::env::var("C600_TEXT_STOP").unwrap().parse().unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
+    let steps = AtomicUsize::new(0);
+    on_points(Some(Box::new(move |p| {
+        if [Point::Syncs, Point::Names].contains(&p) && steps.fetch_add(1, Ordering::Relaxed) == index {
+            std::process::exit(77);
+        }
+        true
+    })));
+    let (mut d, _) = docs(&dir, &store);
+    d.restore().unwrap();
+    add(&mut d, "new");
+    d.save(SESSION_DOCUMENT).unwrap();
+    std::process::exit(78);
+}
+
+/// Rule 6, at each name and each folder barrier from the opening to the end of the first save.
+#[test]
+fn a_crash_leaves_the_damaged_log_or_its_copy_and_whole_texts() {
+    for selected in [false, true] {
+        for cut in 0.. {
+            let tmp = Temp::new();
+            let layer = tmp.create();
+            let (mut d, _) = docs(&tmp.solve(), layer.store());
+            d.restore().unwrap();
+            if selected {
+                add(&mut d, "selected");
+                d.exit().unwrap();
+            }
+            drop((layer, d));
+            fs::create_dir_all(tmp.saves()).unwrap();
+            let log = tmp.saves().join(LOG);
+            fs::write(&log, b"cut").unwrap();
+            let serial = || fs::read(tmp.saves().join("recovery.json")).ok();
+            let before = serial();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "kept_child"])
+                .env("C600_KEPT_CHILD", tmp.solve().strip_prefix(env!("CARGO_TARGET_TMPDIR")).unwrap())
+                .env("C600_TEXT_STOP", cut.to_string())
+                .output()
+                .unwrap()
+                .status
+                .code();
+            let what = format!("selected {selected}, cut {cut}");
+            assert!([Some(77), Some(78)].contains(&status), "{what}: {status:?}");
+            let old = |file: &str| fs::read(tmp.saves().join(file)).is_ok_and(|bytes| bytes == b"cut");
+            assert!(old(LOG) || old(KEPT), "{what}: the old bytes are gone");
+            let newer = serial() != before || (!selected && !old(LOG));
+            assert!(newer || status == Some(77), "{what}");
+            let store = JournalStore::open(Box::new(FsDisk::new(&tmp.solve()).unwrap())).unwrap();
+            for _ in 0..2 {
+                let (mut back, _) = docs(&tmp.solve(), &store);
+                back.restore().unwrap();
+                let found: Vec<String> = texts(&back).into_iter().map(|(_, contents)| contents).collect();
+                let expected = [("selected", selected), ("new", newer)];
+                assert_eq!(found, expected.iter().filter(|e| e.1).map(|e| e.0).collect::<Vec<_>>(), "{what}");
+                back.exit().unwrap();
+                assert!(old(KEPT) && !tmp.saves().join(SECOND).exists(), "{what}");
+            }
+            if status == Some(78) {
+                assert!(cut >= 6, "{what}: the copy, the log and the selection each have a name and a barrier");
+                break;
+            }
+        }
+    }
+}
+
+/// After an uncertain selection an explicit restore reads what is selected, and doubles no text that is open.
+#[test]
+fn an_explicit_restore_ends_an_uncertain_selection() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "text");
+    let archive = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    let result = archive.select(&run());
+    on_points(None);
+    assert_eq!(result.unwrap_err().code, c600_command::code::COMMIT_FATE);
+    assert!(d.exit().is_err());
+    d.restore().unwrap();
+    assert_eq!(texts(&d), pairs(&[(&id, "text")]));
+    d.exit().unwrap();
+}
+
+#[test]
+fn missing_selector_cannot_revive_native() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "old");
+    d.exit().unwrap();
+    d.close(&id, true).unwrap();
+    select(&d);
+    fs::remove_file(tmp.saves().join("recovery.json")).unwrap();
+    let (mut back, _) = docs(&tmp.solve(), layer.store());
+    assert!(back.restore().is_err());
+    assert!(back.exit().is_err());
+    assert!(back.with(|s| s.open_documents().is_empty()));
+}
+
+#[test]
+fn chosen_log_and_forget_advance_the_same_generation() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, files) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "original");
+    select(&d);
+    let external = tmp.0.join("logs");
+    fs::create_dir(&external).unwrap();
+    let grant = files.grant(&external).unwrap();
+    d.save_as(SESSION_DOCUMENT, &format!("{grant}/chosen.c600log")).unwrap();
+    d.with(|s| s.edit(&id, b"chosen")).unwrap();
+    d.save(SESSION_DOCUMENT).unwrap();
+    let selection = tmp.saves().join("recovery.json");
+    let serial = || json::parse(&fs::read(&selection).unwrap()).unwrap().get("generation").unwrap().as_i64().unwrap();
+    assert_eq!(serial(), 3);
+    assert_eq!(fs::read(external.join("chosen.c600log")).unwrap(), c600_log::write(&d.session().unwrap()).unwrap());
+    let (mut back, _) = docs(&tmp.solve(), layer.store());
+    back.restore().unwrap();
+    assert_eq!(read(&back, &id).get("contents"), Some(&text("chosen")));
+    back.close(&id, true).unwrap();
+    back.forget().unwrap();
+    back.forget().unwrap();
+    assert_eq!(serial(), 4);
+    let (last, _) = docs(&tmp.solve(), layer.store());
+    last.restore().unwrap();
+    assert!(last.with(|s| s.open_documents().is_empty()));
+}
+
+#[test]
+fn uncertain_selection_retains_both_generations() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "old");
+    let point = || d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    let before = point();
+    let old = tmp.saves().join(before.name());
+    before.select(&run()).unwrap();
+    d.with(|s| s.edit(&id, b"new")).unwrap();
+    let after = point();
+    let new = tmp.saves().join(after.name());
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    let result = after.select(&run());
+    on_points(None);
+    assert_eq!(result.unwrap_err().code, c600_command::code::COMMIT_FATE);
+    assert!(old.is_file() && new.is_file());
+    assert!(d.capture(|| None).is_err());
+    assert!(d.exit().is_err());
+    assert_eq!(read(&d, &id).get("contents"), Some(&text("new")));
+    let (again, _) = docs(&tmp.solve(), layer.store());
+    again.restore().unwrap();
+    assert_eq!(read(&again, &id).get("contents"), Some(&text("new")));
+}
+
+#[test]
+fn generation_child() {
+    let Some(name) = std::env::var_os("C600_TEXT_CHILD") else { return };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let index: usize = std::env::var("C600_TEXT_STOP").unwrap().parse().unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&dir).unwrap())).unwrap();
+    let (mut d, _) = docs(&dir, &store);
+    d.restore().unwrap();
+    d.with(|s| s.edit("untitled-1", b"new")).unwrap();
+    d.close("untitled-2", true).unwrap();
+    let steps = AtomicUsize::new(0);
+    on_points(Some(Box::new(move |p| {
+        if p == Point::Syncs && steps.fetch_add(1, Ordering::Relaxed) == index {
+            std::process::exit(77);
+        }
+        true
+    })));
+    if std::env::var_os("C600_TEXT_ARCHIVE").is_some() {
+        select(&d);
+    } else {
+        d.save(SESSION_DOCUMENT).unwrap();
+    }
+    std::process::exit(78);
+}
+
+#[test]
+fn interrupted_generation_is_whole() {
+    for archive in [false, true] {
+        let barriers = if archive { 2 } else { 3 };
+        for cut in 0..=barriers {
+            let tmp = Temp::new();
+            let layer = tmp.create();
+            let (mut d, _) = docs(&tmp.solve(), layer.store());
+            d.restore().unwrap();
+            let edit = add(&mut d, "old");
+            let removed = add(&mut d, "discard");
+            select(&d);
+            drop((layer, d));
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "generation_child"])
+                .env("C600_TEXT_CHILD", tmp.solve().strip_prefix(env!("CARGO_TARGET_TMPDIR")).unwrap())
+                .env("C600_TEXT_STOP", cut.to_string());
+            if archive {
+                child.env("C600_TEXT_ARCHIVE", "1");
+            }
+            let status = child.output().unwrap().status;
+            assert_eq!(status.code(), Some(if cut < barriers { 77 } else { 78 }));
+            let store = JournalStore::open(Box::new(FsDisk::new(&tmp.solve()).unwrap())).unwrap();
+            let (back, _) = docs(&tmp.solve(), &store);
+            back.restore().unwrap();
+            let newer = cut + 1 >= barriers;
+            assert_eq!(read(&back, &edit).get("contents"), Some(&text(if newer { "new" } else { "old" })));
+            assert_eq!(back.with(|s| s.document(&removed)).is_err(), newer);
+        }
+    }
+}
+
+#[test]
+fn admission_detects_changes_and_releases_edits() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "old");
+    let editor = d.clone();
+    let editing = id.clone();
+    assert!(d
+        .capture(move || {
+            editor.with(|s| s.edit(&editing, b"new")).unwrap();
+            None
+        })
+        .is_err());
+    let journal = std::sync::Mutex::new(layer);
+    assert!(d
+        .capture(move || {
+            journal.lock().unwrap().run_handed_out(vec!["1".repeat(64)], "{}\n", None);
+            None
+        })
+        .is_err());
+    let captured = d.capture(|| None).unwrap();
+    d.with(|s| s.edit(&id, b"now")).unwrap();
+    assert!(!captured.is_current());
+    assert_eq!(captured.snapshot().tabs[0].contents.as_slice(), b"new");
+    let target = tmp.0.join("export");
+    let writer = captured.reserve(&target, admission::SOLVE.single).unwrap();
+    assert!(captured.reserve(&target, admission::SOLVE.single).is_err());
+    let publish = std::thread::spawn(move || writer.write(None, &mut |_| {}, &run(), || true)).join().unwrap();
+    assert!(matches!(publish, Publication::Published(_)));
+    let dir = tmp.0.join("copy");
+    let k = common::kernel();
+    let stage = Backup::new(&k, None, &Fs::default())
+        .stage(&target, Fresh::start(&dir, admission::SOLVE).unwrap(), &mut |_| {}, &run())
+        .unwrap();
+    let new = stage.publish(|| true).unwrap().open().unwrap();
+    let store = JournalStore::open_pending(new.prepare()).unwrap();
+    let (back, _) = docs(&dir, &store);
+    back.restore().unwrap();
+    assert_eq!(read(&back, &id).get("contents"), Some(&text("new")));
+    assert_eq!(read(&d, &id).get("contents"), Some(&text("now")));
+    assert_eq!(d.with(|s| s.unsaved()), 1);
+}
+
+#[test]
+fn backup_without_a_native_session_log() {
+    let tmp = Temp::new();
+    let mut layer = tmp.create();
+    let k = common::kernel();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ctx = Arc::new(Context::load(&root.join("assets")).unwrap());
+    let data = json::parse(&fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+    let menu = Menu::from_record(&ctx, data.get("menu").unwrap()).unwrap();
+    let pin = ctx.identity(Some(&menu));
+    layer.pin_menu(ctx, menu).unwrap();
+    let mut shell = Shell::new(Secret::fixed([7; 32]), "here");
+    let (mut d, files) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    for dir in ["private-one", "private-two"] {
+        let root = tmp.0.join(dir);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("same.6cs"), dir.as_bytes()).unwrap();
+        let grant = files.grant(&root).unwrap();
+        d.open(&format!("{grant}/same.6cs")).unwrap();
+    }
+    let id = add(&mut d, "yesterday");
+    d.exit().unwrap();
+    d.with(|s| s.edit(&id, b"// never run")).unwrap();
+    for (i, row) in [JUMBLE_ON_ROW, JUMBLE_OFF_ROW].into_iter().enumerate() {
+        let args = object([("revision", layer.revision().to_json())]);
+        assert_eq!(shell.invoke(&mut layer, row, args).unwrap().status.code(), None);
+        assert!(d.session().is_err());
+        let path = tmp.0.join(format!("backup-{i}"));
+        let capture = d.capture(|| None).unwrap();
+        let writer = capture.reserve(&path, admission::SOLVE.single).unwrap();
+        assert!(matches!(writer.write(Some(&pin), &mut |_| {}, &run(), || true), Publication::Published(_)));
+    }
+    drop((layer, d, files));
+    for dir in ["private-one", "private-two", "source"] {
+        fs::remove_dir_all(tmp.0.join(dir)).unwrap();
+    }
+    for i in 0..2 {
+        let dir = tmp.0.join(format!("new-{i}"));
+        fs::create_dir(&dir).unwrap();
+        Backup::new(&k, Some(&pin), &Fs::default())
+            .unpack(&tmp.0.join(format!("backup-{i}")), &dir, &mut |_| {}, &run())
+            .unwrap();
+        let store = JournalStore::open_pending(SessionDisk::existing(&dir).unwrap().prepare()).unwrap();
+        let (mut back, grants) = docs(&dir, &store);
+        back.restore().unwrap();
+        back.restore().unwrap();
+        assert!(grants.names().is_empty());
+        assert_eq!(back.with(|s| s.open_documents().len()), 3);
+        assert_eq!(back.with(|s| s.active().unwrap().to_owned()), id);
+        assert_eq!(back.with(|s| s.unsaved()), 1);
+        assert_eq!(read(&back, &id).get("contents"), Some(&text("// never run")));
+        assert_eq!(back.with(|s| s.preferences().unwrap().to_owned()), "{}");
+        let tabs = back.capture(|| None).unwrap();
+        let mut clean: Vec<_> = tabs.snapshot().tabs.iter().filter(|t| !t.dirty).collect();
+        clean.sort_by_key(|t| t.contents.clone());
+        assert_eq!(clean.len(), 2);
+        for (t, body) in clean.iter().zip(["private-one", "private-two"]) {
+            assert_eq!(t.name.as_deref(), Some("same.6cs"));
+            assert_eq!(t.contents.as_slice(), body.as_bytes());
+            assert_eq!(read(&back, &t.id).get("file"), Some(&Value::Null));
+            assert!(back.save(&t.id).is_err());
+        }
+    }
+}
+
+#[test]
+fn private_recovery_is_not_an_external_grant() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    add(&mut d, "one");
+    select(&d);
+    let snap = d.capture(|| None).unwrap();
+    assert!(snap.reserve(&tmp.saves().join("another"), admission::SOLVE.single).is_err());
+    let a = snap.checkpoint(None, &mut |_| {}, &run()).unwrap();
+    let b = snap.checkpoint(None, &mut |_| {}, &run()).unwrap();
+    assert_ne!(a.name(), b.name());
+    assert!(tmp.saves().join(a.name()).is_file());
+    assert!(a.verify(&run()).is_ok());
+    fs::write(tmp.saves().join(a.name()), b"cut").unwrap();
+    assert!(a.verify(&run()).is_err());
+    assert!(a.select(&run()).is_err());
+    assert!(b.verify(&run()).is_ok());
+}
+
+#[test]
+fn failed_or_late_selection_keeps_the_previous_generation() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "first");
+    select(&d);
+    let path = tmp.saves().join("recovery.json");
+    let first = fs::read(&path).unwrap();
+    d.with(|s| s.edit(&id, b"second")).unwrap();
+    let captured = d.capture(|| None).unwrap();
+    let mut stopped = run();
+    assert!(captured
+        .checkpoint(
+            None,
+            &mut |p| if p.phase == Phase::Verify {
+                stopped.store(true, Ordering::Release)
+            },
+            &stopped
+        )
+        .is_err());
+    stopped = run();
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    let failed = captured.checkpoint(None, &mut |_| {}, &stopped);
+    on_points(None);
+    assert!(failed.is_err());
+    let later = captured.checkpoint(None, &mut |_| {}, &stopped).unwrap();
+    d.with(|s| s.edit(&id, b"third")).unwrap();
+    assert!(later.select(&run()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), first);
+    let (again, _) = docs(&tmp.solve(), layer.store());
+    again.restore().unwrap();
+    assert_eq!(read(&again, &id).get("contents"), Some(&text("first")));
+    assert_eq!(read(&d, &id).get("contents"), Some(&text("third")));
+}
+
+#[test]
+fn restart_selects_once_and_empty_retires_stale_native_drafts() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "old log");
+    d.exit().unwrap();
+    d.with(|s| s.edit(&id, b"current")).unwrap();
+    select(&d);
+    d.with(|s| s.edit(&id, b"newer unselected")).unwrap();
+    d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    drop((d, layer));
+    let store = JournalStore::open(Box::new(FsDisk::new(&tmp.solve()).unwrap())).unwrap();
+    let layer = CommandLayer::open(common::kernel(), Table::h08(), Secret::fixed([9; 32]), store).unwrap();
+    let journal = fs::read(tmp.solve().join("journal")).unwrap();
+    let (mut again, _) = docs(&tmp.solve(), layer.store());
+    again.restore().unwrap();
+    again.restore().unwrap();
+    assert_eq!(again.with(|s| s.open_documents().len()), 1);
+    assert_eq!(read(&again, &id).get("contents"), Some(&text("current")));
+    assert_eq!(fs::read(tmp.solve().join("journal")).unwrap(), journal);
+    again.close(&id, true).unwrap();
+    select(&again);
+    let (back, _) = docs(&tmp.solve(), layer.store());
+    back.restore().unwrap();
+    assert!(back.with(|s| s.open_documents().is_empty()));
+    fs::write(tmp.saves().join("recovery.json"), b"cut").unwrap();
+    let (bad, _) = docs(&tmp.solve(), layer.store());
+    assert!(bad.restore().is_err());
+    assert!(bad.with(|s| s.open_documents().is_empty()));
+    assert_eq!(fs::read(tmp.saves().join("recovery.json")).unwrap(), b"cut");
+}
+
+#[test]
+fn pending_and_foreign_openings() {
+    let tmp = Temp::new();
+    drop(tmp.create());
+    let pending = SessionDisk::existing(&tmp.solve()).unwrap().prepare();
+    let pending_store = JournalStore::open_pending(pending.clone()).unwrap();
+    let (d, _) = docs(&tmp.solve(), &pending_store);
+    d.restore().unwrap();
+    assert!(d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).is_err());
+    assert!(!tmp.saves().exists());
+    drop((d, pending_store, pending));
+    let second = Temp::new();
+    let k = common::kernel();
+    let store = JournalStore::create(Box::new(FsDisk::new(&second.solve()).unwrap())).unwrap();
+    let mut layer = CommandLayer::new(
+        k.clone(),
+        Table::h08(),
+        Secret::fixed([8; 32]),
+        store,
+        "another",
+        k.solved(),
+        ProtectedSet::none(),
+    );
+    layer.run_handed_out(vec!["0".repeat(64)], "{}\n", None);
+    let (mut docs2, _) = docs(&second.solve(), layer.store());
+    docs2.restore().unwrap();
+    add(&mut docs2, "foreign");
+    select(&docs2);
+    fs::create_dir(tmp.saves()).unwrap();
+    for file in fs::read_dir(second.saves()).unwrap().flatten() {
+        fs::copy(file.path(), tmp.saves().join(file.file_name())).unwrap();
+    }
+    let store = JournalStore::open(Box::new(FsDisk::new(&tmp.solve()).unwrap())).unwrap();
+    let (back, _) = docs(&tmp.solve(), &store);
+    assert!(back.restore().is_err());
+    assert!(back.with(|s| s.open_documents().is_empty()));
+}
+
+#[test]
+fn stopped_restart_and_native_transition() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "first");
+    select(&d);
+    let (mut next, _) = docs(&tmp.solve(), layer.store());
+    let stop = AtomicBool::new(true);
+    assert!(next.restore_stoppable(None, &stop).is_err());
+    assert!(next.with(|s| s.open_documents().is_empty()));
+    next.restore().unwrap();
+    next.with(|s| s.edit(&id, b"native")).unwrap();
+    next.exit().unwrap();
+    // The same verified selection is made by the exit coordinator even
+    // when a native log fits again.
+    select(&next);
+    let (back, _) = docs(&tmp.solve(), layer.store());
+    back.restore().unwrap();
+    assert_eq!(read(&back, &id).get("contents"), Some(&text("native")));
+    let selected = json::parse(&fs::read(tmp.saves().join("recovery.json")).unwrap()).unwrap();
+    let selected = tmp.saves().join(selected.get("file").unwrap().as_str().unwrap());
+    fs::write(selected, b"cut").unwrap();
+    let (bad, _) = docs(&tmp.solve(), layer.store());
+    assert!(bad.restore().is_err());
+    assert!(bad.with(|s| s.open_documents().is_empty()));
+}
+
+#[test]
+fn selection_rechecks_in_the_naming_turn() {
+    let tmp = Temp::new();
+    let layer = tmp.create();
+    let (mut d, _) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let id = add(&mut d, "initial");
+    select(&d);
+    let old = fs::read(tmp.saves().join("recovery.json")).unwrap();
+    let point = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    on_points(Some(Box::new(move |p| {
+        if p == Point::Names {
+            d.with(|s| s.edit(&id, b"changed")).unwrap();
+        }
+        true
+    })));
+    let done = point.select(&run());
+    on_points(None);
+    assert!(done.is_err());
+    assert_eq!(fs::read(tmp.saves().join("recovery.json")).unwrap(), old);
+}

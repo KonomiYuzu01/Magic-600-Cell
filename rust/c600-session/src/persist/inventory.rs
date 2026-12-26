@@ -74,3 +74,167 @@ pub fn read(bytes: &[u8], session: &str, model: &str, set: &str, order: &str) ->
     }
     Ok(stored)
 }
+
+/// Folder grants and absolute paths have no meaning at the receiving end.
+pub(crate) fn leaf(s: &str) -> Option<&str> {
+    s.rsplit(['/', '\\', ':']).next().filter(|name| {
+        !matches!(*name, "" | "." | "..") && !name.chars().any(char::is_control) && !crate::place::temporary_name(name)
+    })
+}
+
+/// Keep a portable, unique tab key even when two folders held the same name.
+pub(crate) fn key(s: &str, ids: &mut BTreeSet<String>) -> String {
+    let base = leaf(s).unwrap_or("document");
+    let mut key = base.to_owned();
+    let mut n = ids.len() + 1;
+    while key == "session" || !ids.insert(key.clone()) {
+        key = format!("{base}-{n}");
+        n += 1;
+    }
+    key
+}
+
+/// Reject local references in structured metadata. Authored tab contents are
+/// handled separately and are never searched, rewritten or interpreted.
+pub(crate) fn portable(value: &Value) -> bool {
+    let local = |s: &str| {
+        s.contains('\\')
+            || s.contains(":/")
+            || s.starts_with(['/', '~'])
+            || s.contains("../")
+            || crate::place::temporary_name(s)
+    };
+    match value {
+        Value::String(s) => !local(s),
+        Value::Array(items) => items.iter().all(portable),
+        Value::Object(fields) => fields.iter().all(|(k, v)| !local(k) && portable(v)),
+        _ => true,
+    }
+}
+
+// Host preferences are either a settings object or Appearance.Store's
+// newline-separated settings. A lone escape or a tilde is legal in a value.
+// A tab's file is the only structured file reference in the host inventory.
+// Unknown extensions receive no such exemption.
+fn setting(name: &str) -> bool {
+    matches!(name, "theme" | "density" | "scale" | "contrast" | "scene" | "character" | "motion" | "rewards")
+        || name.starts_with("knob.") && leaf(name) == Some(name)
+}
+
+fn local_path(s: &str) -> bool {
+    s.contains(":/")
+        || s.contains(":\\")
+        || s.contains("\\\\")
+        || s.starts_with('/')
+        || s.starts_with("~/")
+        || s.starts_with("~\\")
+        || s.contains("../")
+        || s.contains("..\\")
+        || s.starts_with('\\') && s.len() > 1
+        || crate::place::temporary_name(s)
+}
+
+fn settings(value: &mut Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let n = fields.len();
+            fields.retain(|key, value| {
+                leaf(key) == Some(key)
+                    && match value {
+                        Value::String(s) if setting(key) => !local_path(s),
+                        _ => portable(value),
+                    }
+            });
+            n != fields.len()
+        }
+        Value::String(s) => {
+            let mut omitted = false;
+            let filtered: String = s
+                .split_inclusive('\n')
+                .filter(|line| {
+                    let keep = match line.trim_end().split_once('=') {
+                        Some((key, val)) if setting(key) => !local_path(val),
+                        _ => portable(&Value::String(line.to_string())),
+                    };
+                    omitted |= !keep;
+                    keep
+                })
+                .collect();
+            if omitted {
+                *s = filtered;
+            }
+            omitted
+        }
+        _ if !portable(value) => {
+            *value = Value::Null;
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn preferences(raw: &str) -> Result<Option<String>, Error> {
+    let mut v = json::parse(raw.as_bytes()).map_err(|_| Error::new(FORMAT, "invalid reference preferences"))?;
+    Ok(settings(&mut v).then(|| v.canonical()))
+}
+
+/// Rebuild the envelope after detaching every grant. The saved digest
+/// remains a comparison key and confers no access to the named file.
+pub(super) fn detached(mut stored: Value) -> Result<(Value, bool, bool), Error> {
+    let Value::Object(fields) = &mut stored else { unreachable!() };
+    let value = fields.get_mut("inventory").unwrap();
+    let Value::Object(inventory) = value else { unreachable!() };
+    let active = inventory.get("active").cloned();
+    let mut ids = BTreeSet::new();
+    let mut selected = None;
+    let mut detached = false;
+    let mut omitted = false;
+    let Value::Array(tabs) = inventory.get_mut("tabs").unwrap() else { unreachable!() };
+    for tab in tabs {
+        let Value::Object(tab) = tab else { unreachable!() };
+        let id = tab.get_mut("id").unwrap();
+        let new = Value::String(key(id.as_str().unwrap(), &mut ids));
+        if Some(&*id) == active.as_ref() {
+            selected = Some(new.clone());
+        }
+        detached |= new != *id;
+        *id = new;
+        if let Some(Value::String(file)) = tab.get_mut("file") {
+            *file = leaf(file).unwrap_or("document").to_owned();
+            detached = true;
+        }
+        tab.retain(|k, v| {
+            let keep =
+                matches!(k.as_str(), "id" | "file" | "text" | "saved" | "dirty") || leaf(k) == Some(k) && portable(v);
+            omitted |= !keep;
+            keep
+        });
+    }
+    if let Some(id) = selected {
+        inventory.insert("active".into(), id);
+    }
+    inventory.retain(|k, v| {
+        let keep = match k.as_str() {
+            "tabs" | "active" => true,
+            "preferences" => {
+                omitted |= settings(v);
+                true
+            }
+            "start_actions" => {
+                // Replay data is in the journal. Only retain whole portable descriptions.
+                if let Value::Array(actions) = v {
+                    let n = actions.len();
+                    actions.retain(portable);
+                    omitted |= actions.len() != n;
+                }
+                true
+            }
+            _ => leaf(k) == Some(k) && portable(v),
+        };
+        omitted |= !keep;
+        keep
+    });
+    let digest = sha256_hex(value.canonical().as_bytes());
+    fields.insert("sha256".into(), Value::String(digest));
+    Ok((stored, detached, omitted))
+}

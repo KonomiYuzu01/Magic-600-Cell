@@ -6,20 +6,9 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-pub(crate) trait Input: io::Read + io::Seek {
-    /// Only an advisory space estimate may reuse sidecar sizes. Capture always
-    /// checks the bytes through the pinned handle.
-    fn stamp(&self) -> io::Result<Option<EntryMetadata>> {
-        Ok(None)
-    }
-}
-impl Input for fs::File {
-    fn stamp(&self) -> io::Result<Option<EntryMetadata>> {
-        c600_platform::legacy::handle_metadata(self).map(Some)
-    }
-}
-// A new snapshot can replace a slice with different bytes of exactly the same length.
-impl Input for io::Cursor<&[u8]> {}
+pub(crate) trait Input: io::Read + io::Seek {}
+impl Input for fs::File {}
+impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
 
