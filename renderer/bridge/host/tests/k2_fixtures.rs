@@ -306,10 +306,8 @@ fn the_made_jumble_state_has_repairs_at_the_named_cap() {
         ("max_chunk", Value::Int(8)),
         ("snapshot", at(&start, "revision").clone()),
     ]);
-    let receipt = host.invoke("jumble.repair.list", &args).unwrap();
-    let Value::Object(mut list) = host.result(at(&receipt, "command").as_str().unwrap()).unwrap() else {
-        panic!("no list: {}", receipt.canonical())
-    };
+    // The host's worker computes the list: its receipt comes when it is whole.
+    let Value::Object(mut list) = value(&host, "jumble.repair.list", &args) else { panic!("no list") };
     assert_eq!(list.remove("statement"), Some(Value::Null), "a list with rows needs no words");
     let kernels = |n: usize| repair_list(&exact, &replayed(n), 57, None, None, None).unwrap();
     assert_eq!(Value::Object(list.clone()), kernels(2));
