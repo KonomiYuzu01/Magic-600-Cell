@@ -264,7 +264,8 @@ internal static partial class Program
         // The fields: empty is the host's own choice, and what the host would not take whole goes nowhere.
         Equal(MixWish.Read("", " ", out string? why), new MixWish()); Equal(why, null);
         Equal(MixWish.Read(" 10000", "9223372036854775807 ", out why), new MixWish(10_000, long.MaxValue)); Equal(MixWish.Read("1", "0", out why), new MixWish(1, 0));
-        foreach (string turns in new[] { "0", "10001", "-1", "1,000", "1e3", "x", "99999999999999999999" }) { Equal(MixWish.Read(turns, "", out why), null, turns); Equal(why, MixWish.BadTurns, turns); }
+        Equal(MixWish.Read("1,000", "", out why), new MixWish(1_000)); Equal(MixWish.Read("10,000", "", out why), new MixWish(10_000));
+        foreach (string turns in new[] { "0", "10001", "10,001", "-1", "1,00", "10,00", ",100", "1e3", "x", "99999999999999999999" }) { Equal(MixWish.Read(turns, "", out why), null, turns); Equal(why, MixWish.BadTurns, turns); }
         foreach (string seed in new[] { "-1", "9223372036854775808", "1.5", "0x7", "seven" }) { Equal(MixWish.Read("", seed, out why), null, seed); Equal(why, MixWish.BadSeed, seed); }
         string rust = Repo("rust/c600-command/src/layer/scramble.rs") + Repo("rust/c600-command/src/layer.rs") + Repo("renderer/bridge/host/src/services.rs");
         Check(Regex.IsMatch(rust, @"\b1_000\b") && Regex.IsMatch(rust, @"\b10_000\b") && rust.Contains(MixWish.BadTurns, StringComparison.Ordinal), "the host has other lengths");

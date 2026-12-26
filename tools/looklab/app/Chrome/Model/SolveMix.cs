@@ -31,6 +31,8 @@ public sealed record MixWish(long? Turns = null, long? Seed = null)
     {
         string digits = typed.Trim();
         number = long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long read) ? read : null;
+        // "1,000" is how the field itself shows the usual length: a number in just that form is taken too.
+        if (number == null && long.TryParse(digits, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out read) && read.ToString("N0", CultureInfo.InvariantCulture) == digits) number = read;
         return digits.Length == 0 || number != null;
     }
 
