@@ -20,6 +20,7 @@ public sealed partial class DraftLine : PanelContainer
     public Button RouteDirect { get; private set; } = null!;
     public Button GoalSlot { get; private set; } = null!;
     public Button CheckChip { get; private set; } = null!;
+    public Button Preview { get; private set; } = null!;
     public bool Settling => Time.GetTicksMsec() / 1000.0 < settleUntil;
     public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase).Select(CapNaming.Beside));
 
@@ -128,6 +129,7 @@ public sealed partial class DraftLine : PanelContainer
         yes = ChromeWidgets.Tool("", ""); yes.Name = "DraftYes"; yes.Pressed += () => Send(asks!.Row, asks.Argument); offer.AddChild(yes);
         no = ChromeWidgets.Tool("", ""); no.Name = "DraftNo"; no.Pressed += () => Send(asks!.Row, asks.NoArgument); offer.AddChild(no);
         foreach (string name in SolveDraft.Names) boxes.Add(Box(name));
+        Preview = ChromeWidgets.Tool("Preview", ""); Preview.Name = "DraftPreview"; Preview.Pressed += () => Send(SolveDraft.PreviewRow, null); column.AddChild(Preview);
         undo = Words("MicroLabel"); undo.Name = "DraftUndo"; column.AddChild(undo);
     }
 
@@ -142,14 +144,26 @@ public sealed partial class DraftLine : PanelContainer
         tools.AddChild(Icon("preview.discard", "Empty", $"Empty {name}", SolveDraft.EditRow, SolveDraft.Clears + name));
         Label holds = Words("MicroLabel"); column.AddChild(holds);
         var entry = new HBoxContainer { Name = "Entry" }; column.AddChild(entry);
-        var field = new LineEdit { Name = "Word" + name, PlaceholderText = "word[+1, -12]", SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = "Enter replaces " + name }; entry.AddChild(field);
+        var field = new LineEdit { Name = "Word" + name, PlaceholderText = "word[+1, -12]", SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = $"Enter replaces {name}; with Shift it previews too" }; entry.AddChild(field);
         field.TextChanged += text => source.Type(name, text);
-        field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, _ => Send(SolveDraft.EditRow, SolveDraft.Enters + name));
+        // With Shift the draft is previewed as soon as the word is in it.
+        field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name));
+        // Every key but the two that leave the field is the field's. One that it does not use would go on to the window's rows, and
+        // Ctrl+Z to the puzzle: so does each key where it only shows the beginning of a long word, or is not edited after Esc.
+        field.GuiInput += e =>
+        {
+            if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) }) return;
+            if (!field.Editable) field.AcceptEvent(); else if (!field.IsEditing()) field.Edit();
+        };
         entry.AddChild(Icon("step.forward", "Write", $"Write this word into {name}", SolveDraft.EditRow, SolveDraft.Enters + name));
         Button drop = Icon("preview.discard", "Drop", "Throw the typed word away", SolveDraft.EditRow, SolveDraft.Drops + name); entry.AddChild(drop);
         Label refused = Words("AccentLabel"); column.AddChild(refused);
         return new(name, head, holds, tools, entry, field, drop, refused);
     }
+
+    // The key of the preview is no key while a text has the focus: a phase's own field asks for its preview itself.
+    public static bool InText(ChromeFrame frame, string key) => frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit
+        && frame.Keys?.Resolve(key, frame.KeyContexts()) is { Command: SolveDraft.PreviewRow, Argument: null, Context: Keymap.Global };
 
     // The field of the phase that a key opened takes the next keys. A press of the mouse leaves them to the turns.
     public void FocusField() { foreach (PhaseBox box in boxes) if (box.Entry.IsVisibleInTree()) box.Field.GrabFocus(); }
@@ -171,6 +185,7 @@ public sealed partial class DraftLine : PanelContainer
         }
         note.Text = note.TooltipText = now.Off ?? now.Note ?? ""; Tell(undo, now.Undo);
         foreach ((Button button, _) in icons) button.Disabled = !on;
+        (Preview.Disabled, Preview.TooltipText) = (now.NoPreview != null, now.NoPreview ?? "Preview the three phases; nothing is committed");
         (asks, offer.Visible) = (now.Offer, now.Offer != null); offered.Text = asks?.Words ?? ""; yes.Text = asks?.Yes ?? ""; no.Text = asks?.No ?? ""; no.Visible = asks?.No != null;
         foreach ((PhaseBox box, DraftPhaseView phase) in boxes.Zip(now.Phases))
         {

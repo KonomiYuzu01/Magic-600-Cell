@@ -1,6 +1,8 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Magic600.Chrome;
@@ -16,9 +18,10 @@ public sealed record DraftPhaseView(string Name, bool Active, bool Open, string 
 public sealed record DraftOffer(string Words, string Yes, string Row, string Argument, string? No = null, string? NoArgument = null);
 
 // The whole line: Off is why it is off; Drafts whether the next turn goes to the draft, null where that is not known; Note how
-// the phases stand where they are not as of now; Undo what the next undo takes back.
+// the phases stand where they are not as of now; Undo what the next undo takes back; NoPreview why the phases as they stand here
+// cannot be previewed.
 public sealed record DraftView(string? Off, bool? Drafts, string? Active, string? Note, IReadOnlyList<DraftPhaseView> Phases,
-    (CheckMode Mode, CheckResult Net, CheckResult Strict)? Check, string? Undo, DraftOffer? Offer);
+    (CheckMode Mode, CheckResult Net, CheckResult Strict)? Check, string? Undo, DraftOffer? Offer, string? NoPreview = null);
 
 public interface IDraftSource
 {
@@ -71,8 +74,8 @@ public interface IDraftHost : ISolveReader
     // Where the next key's turn goes, as the key itself will say it: 1 to 3 for the phase, 4 more while turns go to the draft;
     // 0 where the host does not say.
     int Route();
-    // The preview that the host holds, and its answer for one.
-    ulong? Pending();
+    // The preview that the host holds or works out, and its answer for one.
+    HostPreview? Preview();
     string? Result(ulong preview);
     // The library adds its macros to this phase. quiet: no press of the solver chose it.
     void Library(string phase, bool quiet);
@@ -86,13 +89,14 @@ public interface IDraftHost : ISolveReader
 public sealed class SolveDraft : IDraftSource
 {
     public const string RouteRow = "input.destination.set", PhaseRow = SolveMacros.PhaseRow, EditRow = SolveMacros.EmptyRow, CleanupRow = "operation.cleanup.from_prepare",
-        PolicyRow = "protection.policy.set", SaveRow = LibraryModel.SaveRow, AppendRow = "operation.phase.append_twist", TurnRow = "twist.apply";
+        PolicyRow = "protection.policy.set", SaveRow = LibraryModel.SaveRow, AppendRow = "operation.phase.append_twist", TurnRow = "twist.apply", PreviewRow = PreviewWords.BuildRow;
     // What a press at a phase is for: to open or close its field, to enter the typed word, to throw it away, to clear the phase, to
     // keep it as a macro. The library's own arguments of these rows stay the library's.
     public const string Opens = "open:", Enters = "typed:", Drops = "drop:", Clears = "clear:", Draws = "draft:", Agrees = "yes:", Stays = "stay";
     public const string DraftRecord = "{\"draft\":{\"record\":\"solving/draft\"}}", LockRefusal = "KN2:protection.orbit_would_move";
     public const string NotRead = "not read yet", EarlierState = "earlier state", JumbleOff = "off while Jumble is on", Moved = "the solve changed meanwhile; press again", TooLong = "too long to list here",
-        NoWord = "type a word, such as word[+1, -12]", Same = "nothing new is typed", NoRow = "it needs a phase", NoPolicy = "it needs net or strict", NoRoute = "it needs live or draft", RouteUnread = "the session does not say where turns go";
+        NoWord = "type a word, such as word[+1, -12]", Same = "nothing new is typed", NoRow = "it needs a phase", NoPolicy = "it needs net or strict", NoRoute = "it needs live or draft", RouteUnread = "the session does not say where turns go",
+        NothingLeft = "nothing is left", NotEntered = "the typed word is not entered yet", Building = "a preview is being worked out";
     // The longest text that stands in the field as it is, and how much of a longer one does; how many letters and parts of a phase are listed.
     public const int FieldLimit = 2000, FieldHead = 40, LettersShown = 12, PartsShown = 6;
     // How many steps a wish to save waits for the library to be read.
@@ -106,19 +110,20 @@ public sealed class SolveDraft : IDraftSource
     private readonly Func<string, string?> label;
     private readonly SolveOne<SolvePhases> phases = new(SolveRequests.Phases);
     private readonly SolveOne<SolvePolicy> policy = new(Policy);
-    private readonly SolveOne<SolveHistoryPage> head = new(SolveRequests.History(false, 1));
     private SolveMoment? present;
     private int route;
     // The opening that the typed words are for: they outlive a receipt that does not read, and no change of the solve.
     private string? opening, opened;
     private bool told;
     private readonly Dictionary<string, string> typed = new(), refused = new();
-    // The entry that the next undo takes back, or none; due while it is to be read again.
-    private (SolveEntry? Entry, bool Known) undo;
+    // The entry that the next undo takes back, or why there is none; due while it is to be read again. behind: the page after which
+    // it is looked for.
+    private (SolveEntry? Entry, string? Why, bool Known) undo;
+    private SolveHistoryPage? behind;
     // The preview that was made of this draft, and what the host checked of it at this moment.
     private ulong? ours;
     private DraftCheck? check;
-    private bool look;
+    private bool look, works;
     private string? held;
     private CheckMode? asked;
     private (string Phase, int Left)? naming;
@@ -152,7 +157,7 @@ public sealed class SolveDraft : IDraftSource
                 foreach (string phase in refused.Keys.Where(phase => !typed.ContainsKey(phase)).ToArray()) refused.Remove(phase);
             }
             if (was == null || (now.Epoch, now.Identity, now.Mode, now.Protection) != (was.Epoch, was.Identity, was.Mode, was.Protection)) policy.Due();
-            undo.Known = false;
+            (undo.Known, behind) = (false, null);
             (check, look, held, asked) = (null, ours != null, null, null);
         }
         (present, opening) = (now, now?.Opening ?? opening);
@@ -182,8 +187,8 @@ public sealed class SolveDraft : IDraftSource
 
     private void Forget()
     {
-        phases.Forget(); policy.Forget(); head.Forget();
-        (present, route, undo, ours, check, look, held, asked, naming) = (null, 0, (null, false), null, null, false, null, null, null);
+        phases.Forget(); policy.Forget(); behind = null;
+        (present, route, undo, ours, check, look, works, held, asked, naming) = (null, 0, default, null, null, false, false, null, null, null);
     }
 
     // Once a frame, after it was drawn. seen: the line is in sight; waits: a turn moves or a key is on its way. Where the next turn
@@ -194,7 +199,7 @@ public sealed class SolveDraft : IDraftSource
         bool changed = false;
         if (seen && host.Route() is var now && now != route) (route, changed) = (now, true);
         if (!told && Active is { } phase) { host.Library(phase, true); told = true; }
-        if (present is { } at && seen && !waits && !Off) changed |= Due ? Read(at) : Look();
+        if (present is { } at && seen && !waits && !Off) changed |= Look() | (Due && Read(at));
         if (naming is var (wish, left))
         {
             string? why = host.Naming(wish);
@@ -210,42 +215,54 @@ public sealed class SolveDraft : IDraftSource
         return changed || !Due;
     }
 
-    // The page's first entry is the newest; the head stands below it where later ones are undone, and then its own page is asked for.
+    // A page's first entry is the newest one, and the head stands behind those that are undone or done with. A page is asked for only
+    // after one that the host gave: the numbers have gaps, since the layout's steps count with them, and none can be worked out here.
     private bool Undo(SolveMoment at)
     {
-        head.Due(); head.Step(host, at);
-        if (head.Wants || present != at) return false;
-        if (head.Shown is not { } page) { undo = (null, true); return true; }
-        bool can = page.At != 0 && page.Undo.Refusal == null;
-        SolveEntry? entry = can ? page.Entries.FirstOrDefault(one => one.Entry == page.At) : null;
-        if (can && entry == null)
-        {
-            var below = host.Read(SolveRequests.History(false, 1, page with { Next = page.At + 1 }), at);
-            if (present != at) return false;
-            entry = (below as SolveTold<SolveHistoryPage>)?.Value.Entries.FirstOrDefault(one => one.Entry == page.At);
-        }
-        undo = (entry, true);
-        return true;
+        SolveAnswer<SolveHistoryPage> answer = host.Read(behind is { } last ? SolveRequests.History(false, SolveRequests.PageLimit, last) : SolveRequests.History(false, 1), at);
+        if (present != at) return false;
+        SolveHistoryPage? page = (answer as SolveTold<SolveHistoryPage>)?.Value, before = behind; behind = null;
+        if (answer is SolveUntold<SolveHistoryPage> { Reason: var not }) { if (before != null && not.Code == SolveRequests.Stale) return false; undo = (null, not.Why, true); }
+        else if (page!.At == 0) undo = (null, NothingLeft, true);
+        else if (page.Undo.Refusal is { } refusal) undo = (null, refusal.Why, true);
+        else if (page.Entries.FirstOrDefault(one => one.Entry == page.At) is { } entry) undo = (entry, null, true);
+        else if (page.Next != null) behind = page;
+        else undo = (null, NotRead, true);
+        return undo.Known;
     }
 
     private bool Checked(SolveMoment at)
     {
         look = false;
-        check = ours is { } id && host.Pending() == id && host.Result(id) is { } answer && DraftCheck.Read(answer, id) is { } read && read.Of(at) ? read : null;
+        check = ours is { } id && host.Preview()?.Id == id && host.Result(id) is { } answer && DraftCheck.Read(answer, id) is { } read && read.Of(at) ? read : null;
         return true;
     }
 
-    // A preview that is dropped or replaced takes its result with it.
+    // A preview that is dropped or replaced takes its result with it, and none is begun while the host works one out.
     private bool Look()
     {
-        if (ours == null || host.Pending() == ours) return false;
-        bool shown = check != null; (ours, check) = (null, null);
-        return shown;
+        HostPreview? now = host.Preview(); bool shown = check != null, worked = works;
+        works = now?.Working != null;
+        if (ours != null && now?.Id != ours) (ours, check) = (null, null);
+        return works != worked || shown && check == null;
+    }
+
+    // Why the draft that the steps show cannot be previewed, or null. works: the host works one out. of: the phase whose typed word
+    // the press enters first. press: nothing but a reading of now will do.
+    private string? Unready(bool works, string? of = null, bool press = false)
+    {
+        if (present == null || Off) return Off ? JumbleOff : SessionRows.NoSession;
+        if (works) return Building;
+        if (Names.FirstOrDefault(name => name != of && typed.ContainsKey(name)) is { } open) return $"{open}: {NotEntered}";
+        if (of != null) return null;
+        if (phases.Shown is not { } draft || press && phases.Wants) return phases.Untold?.Why ?? NotRead;
+        SolvePhase[] all = { draft.Prepare, draft.Core, draft.Cleanup };
+        return all.FirstOrDefault(one => one.Refusal != null) is { } bad ? $"{bad.Phase}: {bad.Refusal!.Why}" : all.All(one => one.Turns == 0) ? SolveMacros.NoDraft : null;
     }
 
     // ----- what is shown -----
 
-    public DraftView? View => new(Off ? JumbleOff : null, Drafts, Active, Off ? null : Note, Names.Select(Phase).ToArray(), Result, Off ? null : Next, Off ? null : Offer);
+    public DraftView? View => new(Off ? JumbleOff : null, Drafts, Active, Off ? null : Note, Names.Select(Phase).ToArray(), Result, Off ? null : Next, Off ? null : Offer, Unready(works));
 
     private string? Note => present == null ? SessionRows.NoSession : phases.Shown == null ? phases.Untold?.Why ?? NotRead : phases.Wants ? EarlierState : null;
     private SolvePhase? Of(string name) => Off || phases.Shown is not { } draft ? null : name switch { "Prepare" => draft.Prepare, "Core" => draft.Core, "Cleanup" => draft.Cleanup, _ => null };
@@ -270,6 +287,16 @@ public sealed class SolveDraft : IDraftSource
     private static string Letters(IReadOnlyList<int> letters) =>
         string.Join(", ", letters.Take(LettersShown).Select(Letter)) + (letters.Count > LettersShown ? $" … and {SolveMacroWords.Number(letters.Count - LettersShown)} more" : "");
 
+    // The turns of a preview by their numbers, where they are the draft's or its first ones. The host gives the digest of its word
+    // (macros.rs, literal_digest), so a word that is not the draft's gets no names. Null: they are not known here.
+    public IReadOnlyList<string>? Steps(HostWord word)
+    {
+        if (Off || phases.Shown is not { Prepare.Letters: { } prepare, Core.Letters: { } core, Cleanup.Letters: { } cleanup }) return null;
+        int[] letters = prepare.Concat(core).Concat(cleanup).Take(word.Steps).ToArray(); var bytes = new byte[4 * letters.Length];
+        for (int i = 0; i < letters.Length; i++) BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4 * i), letters[i]);
+        return letters.Length == word.Steps && Convert.ToHexStringLower(SHA256.HashData(bytes)) == word.Literal ? letters.Select(Letter).ToArray() : null;
+    }
+
     // The policy is named only while it is the one of now, and a result only for the open preview of this draft, for this policy and
     // these locks.
     private (CheckMode, CheckResult, CheckResult)? Result
@@ -282,7 +309,7 @@ public sealed class SolveDraft : IDraftSource
         }
     }
 
-    private string? Next => present == null ? null : !undo.Known ? "Undo: …" : undo.Entry is not { } entry ? null
+    private string? Next => present == null ? null : !undo.Known ? "Undo: …" : undo.Entry is not { } entry ? "Undo: " + undo.Why
         : $"Undo: {SolveHistoryWords.Name(entry, label)}{(Drafts == true && entry.Class is ("turn" or "word" or "partial_undo") ? " on the puzzle" : "")}";
 
     private DraftOffer? Offer => asked is { } mode ? new(mode == CheckMode.Strict ? "Check every turn on the way, not only the end?" : "Check only the end, not the turns on the way?", mode.ToString(), PolicyRow, Agrees + mode.ToString().ToLowerInvariant(), "Stay", Stays)
@@ -309,6 +336,9 @@ public sealed class SolveDraft : IDraftSource
         if (said || stood != typed.ContainsKey(phase) || text.Length > FieldLimit) Safe.Raise(Changed);
     }
 
+    // The words that go with the solve, by name: each that was typed and that its phase does not have.
+    public IReadOnlyList<string> Unentered => Names.Where(name => typed.TryGetValue(name, out string? text) && Word(text) != null).Select(name => name + ": a typed word that is not entered").ToArray();
+
     // The word that a typed text is sent as: the text itself, and plain numbers with their signs and commas inside word[...]. Nothing
     // else is guessed; what the text means is the host's to say.
     public static string? Word(string text)
@@ -322,6 +352,7 @@ public sealed class SolveDraft : IDraftSource
 
     // Emptying a phase and saving one stay the library's where its own panel asks for them.
     public static bool Handles(string row, string? argument) => row is RouteRow or PhaseRow or CleanupRow or PolicyRow
+        || row == PreviewRow && (argument == null || Named(argument, Enters) != null)
         || row == EditRow && argument?.StartsWith(SolveMacros.EmptyPrefix, StringComparison.Ordinal) != true || row == SaveRow && Named(argument, Draws) != null;
 
     // The phase that an argument names after one of these beginnings, or null.
@@ -334,6 +365,7 @@ public sealed class SolveDraft : IDraftSource
         RouteRow => argument is null or "live" or "draft" ? route == 0 ? RouteUnread : null : NoRoute,
         PhaseRow => argument == null || Names.Contains(argument) || Named(argument, Opens) != null ? route == 0 ? RouteUnread : null : NoRow,
         EditRow => argument == null || Named(argument, Enters, Drops, Clears) != null ? null : NoRow,
+        PreviewRow => phases.Wants ? null : Unready(false, Named(argument, Enters)?.Phase),
         PolicyRow => argument is null or "net" or "strict" or Stays or Agrees + "net" or Agrees + "strict" ? null : NoPolicy,
         _ => null,
     };
@@ -348,6 +380,7 @@ public sealed class SolveDraft : IDraftSource
             case PhaseRow when Named(argument, Opens) is var (_, pressed): Open(pressed); break;
             case PhaseRow: Choose(argument ?? Names[route % 4 % Names.Count]); break;
             case CleanupRow: At("Cleanup", CleanupRow, DraftRecord); break;
+            case PreviewRow: Preview(Named(argument, Enters)?.Phase); break;
             case SaveRow: Save(argument![Draws.Length..]); break;
             case PolicyRow: Ask(argument); break;
             case EditRow when Named(argument, Enters) is var (_, enters): Enter(enters); break;
@@ -420,11 +453,24 @@ public sealed class SolveDraft : IDraftSource
     }
 
     // The typed word replaces what the phase holds. It leaves the field once the host took it, so a second Enter has nothing to write.
-    private void Enter(string phase)
+    private bool Enter(string phase)
     {
-        if (!typed.TryGetValue(phase, out string? text)) { refused[phase] = Same; return; }
-        if (Word(text) is not { } word) { refused[phase] = NoWord; return; }
-        if (At(phase, EditRow, $"{{\"phase\":\"{phase}\",\"word\":{{\"text\":{JsonSerializer.Serialize(word)}}}}}") && typed.GetValueOrDefault(phase) == text) typed.Remove(phase);
+        if (!typed.TryGetValue(phase, out string? text)) { refused[phase] = Same; return false; }
+        if (Word(text) is not { } word) { refused[phase] = NoWord; return false; }
+        if (!At(phase, EditRow, $"{{\"phase\":\"{phase}\",\"word\":{{\"text\":{JsonSerializer.Serialize(word)}}}}}")) return false;
+        if (typed.GetValueOrDefault(phase) == text) typed.Remove(phase);
+        return true;
+    }
+
+    // The host previews its own draft, and so only when that is the one of the steps: every typed word is in it, and it was read for
+    // the solve as it stands after the last key. It commits nothing.
+    private void Preview(string? phase)
+    {
+        if (phase != null && typed.ContainsKey(phase) && !Enter(phase)) return;
+        string? why = Settled();
+        if (why == null && phases.Wants) phases.Step(host, present!);
+        if ((why ?? Unready(host.Preview()?.Working != null, press: true)) is { } not) host.Say(PreviewRow, not);
+        else Sent(PreviewRow, DraftRecord);
     }
 
     // A change of the policy asks once; the answer names the policy that was asked for.

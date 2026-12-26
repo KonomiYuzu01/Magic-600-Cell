@@ -19,6 +19,13 @@ public static class ChromeWidgets
         return label;
     }
 
+    // A chip in a row that wraps: it takes the rest of its line, at least this width, and ends with "…" there. Its tooltip has the whole text.
+    public static void Shorten(PanelContainer chip, int least)
+    {
+        Label words = chip.GetChild<Label>(0); words.ClipText = true; words.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        chip.CustomMinimumSize = new Vector2(least, 0); chip.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+    }
+
     /// <summary>ADR-D03 A21 (ADR-D01.7; D03-P-13): the full text of a label or a button that is drawn shortened, or
     /// null: a control that is neither, a label that wraps, and one whose text fits the width it is drawn in.</summary>
     public static string? Shortened(Control? control)

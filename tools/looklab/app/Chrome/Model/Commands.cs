@@ -230,6 +230,11 @@ public sealed class Keymap
 
     public string KeysFor(string command, string? argument) =>
         string.Join(", ", Bindings.Where(b => b.Command == command && b.Argument == argument).Select(b => b.Key).Distinct());
+
+    // The same where these contexts have the keys: of the first that binds the row, and no key that runs another row there.
+    public string KeysFor(string command, string? argument, IReadOnlyList<string> contexts) =>
+        string.Join(", ", contexts.Select(context => Bindings.Where(b => b.Context == context && b.Command == command && b.Argument == argument && ReferenceEquals(Resolve(b.Key, contexts), b)).Select(b => b.Key).Distinct().ToArray())
+            .FirstOrDefault(keys => keys.Length > 0) ?? Array.Empty<string>());
 }
 
 public sealed record PaletteRow(string Command, string? Argument, string Label, string Location, string Keys, string? Unavailable, string Help, bool Pinned)
@@ -324,6 +329,9 @@ public sealed class PaletteModel
     private readonly SortedSet<string> pins = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> aliases = new(StringComparer.Ordinal);
     private long clock;
+    /// <summary>Where the keys went when the list was opened, or null where the host does not say: each row then names its key of there.</summary>
+    public IReadOnlyList<string>? From { get; set; }
+    private string KeysOf(string command, string? argument) => From is { } from ? keymap.KeysFor(command, argument, from) : keymap.KeysFor(command, argument);
 
     public PaletteModel(CommandRegistry registry, Keymap keymap, Func<string, string?, string?> unavailable)
     {
@@ -340,7 +348,7 @@ public sealed class PaletteModel
     {
         ChromeCommand c = registry.Commands[command];
         string id = command + "|" + (argument ?? "");
-        return new PaletteRow(command, argument, label ?? c.Label, CommandRegistry.Location(command), keymap.KeysFor(command, argument), unavailable(command, argument), c.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = registry.ShippedAlias(command) };
+        return new PaletteRow(command, argument, label ?? c.Label, CommandRegistry.Location(command), KeysOf(command, argument), unavailable(command, argument), c.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = registry.ShippedAlias(command) };
     }
 
     // ADR-D03.9 (A19): where the host gives its settings, each is a row of the "Settings" group: settings.show with the
@@ -351,7 +359,7 @@ public sealed class PaletteModel
     private PaletteRow SettingRow(Setting setting)
     {
         string id = SettingsList.Row + "|" + setting.Id;
-        return new PaletteRow(SettingsList.Row, setting.Id, setting.Line, SettingsList.Group + ": " + setting.Area, keymap.KeysFor(SettingsList.Row, setting.Id), unavailable(SettingsList.Row, setting.Id),
+        return new PaletteRow(SettingsList.Row, setting.Id, setting.Line, SettingsList.Group + ": " + setting.Area, KeysOf(SettingsList.Row, setting.Id), unavailable(SettingsList.Row, setting.Id),
             setting.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = setting.Words, Changed = setting.Differs };
     }
 

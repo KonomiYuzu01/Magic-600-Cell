@@ -219,6 +219,8 @@ internal sealed class SessionLifecycle
     public Func<string, string> Label { get; set; } = row => row;
     /// <summary>The window's texts, or null while no part of it holds documents.</summary>
     public Func<ISolveTexts?> Texts { get; set; } = () => null;
+    /// <summary>What else a switch would lose, by name: words that the solver typed and did not enter.</summary>
+    public Func<IReadOnlyList<string>> Drops { get; set; } = () => Array.Empty<string>();
     /// <summary>The whole change of the window to <see cref="Open"/>, made before anything else is done for that solve: another
     /// opening, no solve, or a reset in the open one.</summary>
     public Action Changed { get; set; } = () => { };
@@ -358,37 +360,38 @@ internal sealed class SessionLifecycle
     {
         (string? given, IReadOnlyList<HeldDocument> texts, SolveOpening of) = (questioned, Question!.Texts, Open.Opening);
         Decline();
-        if (texts.Count == 0) return Send(command, given);
+        if (texts.Count == 0) return Send(command, given, true);
         string? why;
         choosing = true;
         try { why = Texts()?.Choose(false, texts, asked); }
         finally { choosing = false; }
         if (Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
-        return why == null ? Send(command, given) : Anew(command, given, why);
+        return why == null ? Send(command, given, true) : Anew(command, given, why);
     }
 
     // What the question of a row says that the row does.
-    private IReadOnlyList<string> Tells(string command, string? given, MixWish? mix = null) => command switch
+    private IReadOnlyList<string> Tells(string command, string? given, MixWish? mix = null) => (command switch
     {
         New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + mix.Words }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
-    };
+    }).Concat(command == Reset ? Array.Empty<string>() : Drops().Select(one => Loss.Lost + " " + one)).ToArray();
 
     // What stops a switch before the host is asked for it, or null. It waits while the session does not have what was typed last, and
-    // then the solver is asked about the unsaved texts of the solve that is left. A reset leaves no session.
-    private SolveCall? Leaving(string command, string? given)
+    // then the solver is asked about the unsaved texts of the solve that is left, and, unless they agreed to it, about what else would be
+    // lost. A reset leaves no session.
+    private SolveCall? Leaving(string command, string? given, bool agreed = false)
     {
         SolveOpening of = Open.Opening;
         if (command == Reset || Texts()?.Read() is not { } read) return null;
         if (Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
-        return read.Refused is { } held ? new SolveCall(SolveEnd.Refused, held) : read.Unsaved.Count > 0 ? Asking(command, given, read.Unsaved) : null;
+        return read.Refused is { } held ? new SolveCall(SolveEnd.Refused, held) : read.Unsaved.Count > 0 || command == Resume && !agreed && Drops().Count > 0 ? Asking(command, given, read.Unsaved) : null;
     }
 
     // The session has other texts than the solver was asked about. They are asked about what it has now, and are told why.
     private SolveCall Anew(string command, string? given, string why) =>
-        Leaving(command, given) switch { null => new SolveCall(SolveEnd.Refused, Plain(why)), { End: SolveEnd.Asked } again => again with { Words = Plain(why) }, var stops => stops };
+        Leaving(command, given, true) switch { null => new SolveCall(SolveEnd.Refused, Plain(why)), { End: SolveEnd.Asked } again => again with { Words = Plain(why) }, var stops => stops };
 
     /// <summary>The solver chose the puzzle of the new solve that <paramref name="of"/> asks about, and with <paramref name="mix"/>
     /// that it starts mixed. Nothing is sent: it goes into that question, which stands in its place from then on. Null where
@@ -508,10 +511,10 @@ internal sealed class SessionLifecycle
     }
 
     // Sends one row, unless something that it would leave stops it.
-    private SolveCall Send(string command, string? given)
+    private SolveCall Send(string command, string? given, bool agreed = false)
     {
         SolveOpening of = Open.Opening;
-        if (Leaving(command, given) is { } stops) return stops;
+        if (Leaving(command, given, agreed) is { } stops) return stops;
         // The host ends the keys on their way before it takes a row, and one of them may leave the solve that the row was asked
         // for in. A solve that cannot be read now is the row's to judge.
         if (Follow() == null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);

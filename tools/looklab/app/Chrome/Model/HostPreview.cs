@@ -79,6 +79,8 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
 /// </summary>
 public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source, string Row, string Args, string? Refusal)
 {
+    /// <summary>The host's digest of the word's turns. The turns themselves are not in its answer.</summary>
+    public string? Literal { get; init; }
     public const string UnknownSource = "the session names a source of this word that the window does not know, so it cannot be committed here";
 
     // Where the word came from, by the host's name for it, or null for a name that the window does not know. The host previews
@@ -121,7 +123,7 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         string protection = held.Length == 0 ? "No protected orbits" : (against.Length == 0 ? "Protected and not moved: orbit " : "Protected: orbit ") + held;
         bool menu = value.TryGetProperty("commit_args", out JsonElement call) && call.ValueKind == JsonValueKind.Object;
         return new HostWord(new RepairPreviewFacts(id, end.ValueKind == JsonValueKind.String ? end.GetString()! : "", Array.Empty<int>(), effects, protection, pieces),
-            steps, source ?? "Unknown source", menu ? WordCommit.Row : PreviewWords.CommitRow, menu ? call.GetRawText() : PreviewWords.Named(id), refusal);
+            steps, source ?? "Unknown source", menu ? WordCommit.Row : PreviewWords.CommitRow, menu ? call.GetRawText() : PreviewWords.Named(id), refusal) { Literal = value.TryGetProperty("literal", out JsonElement of) ? of.GetString() : null };
     });
 }
 
