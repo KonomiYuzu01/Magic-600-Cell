@@ -29,6 +29,9 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>The solve that is open.</summary>
     OpenSolve Open => OpenSolve.None;
 
+    /// <summary>What happens in it, for every part of the window that shows or sounds it (SolveEventsLive.cs).</summary>
+    SolveEventsLive Events { get; }
+
     /// <summary>The folder of the open solve, a measured run's included, or null while none is open. What the window keeps with
     /// a solve is written there, and to no folder that was read before.</summary>
     string? Folder => null;
@@ -97,7 +100,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private (SolveQuestion Question, Action Opened)? _practises;
     // The two bodies of a new solve's question, read once. They are the model's, and no solve's.
     private PuzzleChoice? _bodies;
-    // What tells the sounds of the host's receipts.
+    // What tells the sounds of the open solve's events.
     private ReceiptSounds? _heard;
 
     public string? Missing => null;
@@ -107,6 +110,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public string? Fixture => _lifecycle?.Fixture;
     public string? Unread => _lifecycle?.Unread;
     public int ExitCode => _lifecycle?.ExitCode ?? 0;
+    public SolveEventsLive Events { get; } = new();
+
+    // The events wait for their picture here. A switch of the solve does not: it is made where the comparison finds it.
+    void IShellAdapter.Step(ulong adopted) => Events.Step(adopted);
 
     public bool Handles(string command, string? argument) => SessionLifecycle.Handles(command);
 
@@ -189,18 +196,23 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _sheet = null;
     }
 
-    // SM-12: what the receipts bring goes by the table of sound events to a sink that plays nothing yet. A table that does not read
-    // leaves the window without sounds and stops nothing else.
+    // SM-02, SM-12: what happens in the solve goes by the table of sound events to a sink that plays nothing yet. A table that
+    // does not read leaves the window without sounds and stops nothing else.
     private void Listen(AdapterSeat seat, SessionLifecycle lifecycle)
     {
+        Events.Attach(seat);
         try
         {
             var folder = ShellChrome.DesignFolder() ?? throw new IOException("no design folder");
             var motions = MotionTable.Parse(File.ReadAllText(Path.Combine(folder, "motion.json")), seat.Frame.Tokens.System);
             var table = SoundTable.Parse(File.ReadAllText(Path.Combine(folder, "sound-events.json")), motions);
             var sounds = new Sounds(table, new SilentSink(), () => Time.GetTicksMsec() / 1000.0) { Open = () => lifecycle.Open.IsOpen ? lifecycle.Open.Opening : null };
-            _heard = new ReceiptSounds(seat.Feed, table, () => D02.ShellJumble.Feed.State.Mode);
-            _heard.Happened += sounds.Take;
+            Events.Begins(events =>
+            {
+                _heard?.Dispose();
+                _heard = new ReceiptSounds(events, table, () => D02.ShellJumble.Feed.State.Mode);
+                _heard.Happened += sounds.Take;
+            });
         }
         catch (Exception ex)
         {
@@ -227,6 +239,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         _lifecycle?.LetGo();
         _lifecycle = null;
+        Events.Detach();
         _heard?.Dispose();
         _heard = null;
         (_quit, _practises) = (null, null);
@@ -322,6 +335,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         {
             return false;
         }
+        Events.Read(receipts);
         var switched = lifecycle.Follows(receipts, out var why);
         // The frame drops a line after some seconds. This one is said again for as long as the solve does not read.
         if (why is not null && (switched || seat.Frame.Message is null))
@@ -452,6 +466,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)
     {
         _sheet?.Close();
+        Events.Drop(lifecycle.Open.Opening);
         ShellAdapters.Services.Switched();
         seat.Frame.Unsay();
         D02.ShellPick.Retire();
