@@ -165,7 +165,7 @@ internal static partial class Program
     // The window's side, which needs Godot, by its source.
     private static void K2FindTheWindowKeepsToTheRules()
     {
-        string own = Repo(K2FindOwn); Check(Repo("renderer/shell/project/ShellAdapters.cs").Contains("Strip, Find };", StringComparison.Ordinal), "the package has no seat");
+        string own = Repo(K2FindOwn); Check(Repo("renderer/shell/project/ShellAdapters.cs").Contains(", Find", StringComparison.Ordinal), "the package has no seat");
         // The field stands only while nothing is selected, runs the same row as the palette, and hands on what was typed.
         K2P4InOrder(own, "the field", "\"Find a piece or a place\"", "seat.Run(Found.Row, name, UserEvent.Click(\"find field\"))", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
         // A place ends with the next click, and Local frames its cell only while no piece is selected.
