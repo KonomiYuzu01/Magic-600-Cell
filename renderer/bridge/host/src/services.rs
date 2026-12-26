@@ -560,7 +560,8 @@ palette.alias explore.set view.preview.open view.pin view.compare.wipe history.d
 session.undo.partial operation.preview.commit session.rollback research.archive.inventory research.claims
 research.check.report evidence.word research.runs research.obligations research.archive.import research.check.run
 research.run.reproduce research.bundle.export research.obligation.export file.document.new file.document.open
-jumble.word.commit setup.search setup.row.use sound.set reward.set";
+jumble.word.commit setup.search setup.row.use sound.set reward.set
+solve.record.note";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {

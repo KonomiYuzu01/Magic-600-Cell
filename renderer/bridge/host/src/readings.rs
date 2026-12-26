@@ -15,6 +15,7 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
+//! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record and the words on it ([`c600_command::layer::solve_record`]) |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
@@ -141,6 +142,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
         "solve.completion" => completion(layer, &asked),
+        "solve.record" => record(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
@@ -164,6 +166,12 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         ("refused", refused),
         ("value", value),
     ]))
+}
+
+fn record<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Error> {
+    let solve = asked.get("solve").and_then(Value::as_i64).and_then(|solve| u64::try_from(solve).ok());
+    let solve = solve.filter(|_| asked.as_object().is_some_and(|fields| fields.len() == 1));
+    layer.solve_record(solve.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "a record is that of one solve"))?)
 }
 
 fn library<S: Store>(layer: &CommandLayer<S>, effects: &Effects, asked: &Value) -> Result<Value, Error> {

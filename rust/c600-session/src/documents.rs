@@ -48,7 +48,7 @@ pub mod backup;
 pub(crate) mod generation;
 mod links;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -57,8 +57,11 @@ use std::time::{Duration, Instant};
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
 };
+use c600_command::layer::macro_notes::NOTE_PREFIX;
+use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
-    code as layer_code, Error, History, Note, Origin, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+    code as layer_code, Error, History, Note, Origin, RecordWrite, Table, Transaction, TransactionKind, UndoClass,
+    PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -906,9 +909,15 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// completion of the move history as a workspace node, and each layout-history step and its undo and redo in the
 /// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
 /// model and a session with Jumble on are refused.
+///
+/// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
+/// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
 }
+
+/// The records of the solver's own words: on a solve, on a step of it and on a macro.
+const WORDS: [&str; 2] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX];
 
 /// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
 fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
@@ -924,6 +933,12 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
+    let mut left = BTreeSet::new();
+    let mut goes = |write: &&RecordWrite| {
+        let words = WORDS.iter().any(|words| write.name.starts_with(words));
+        left.extend(words.then(|| write.name.clone()));
+        !words
+    };
     let blocks = history.transactions.iter().flat_map(|t| t.blocks.iter().chain(&t.block));
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     for t in &history.transactions {
@@ -958,17 +973,22 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 continue;
             }
             TransactionKind::Workspace if table.row(&t.row).is_some_and(|row| row.undo == UndoClass::Layout) => {
-                let records = Value::Array(t.records.iter().map(|r| r.to_json()).collect());
+                let records = Value::Array(t.records.iter().filter(&mut goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
             }
             TransactionKind::Workspace => {
-                let records = Value::Array(t.records.iter().map(|r| r.to_json()).collect());
+                let records: Vec<_> = t.records.iter().filter(&mut goes).map(|r| r.to_json()).collect();
+                // No undo or redo names the row that writes them alone.
+                if t.row == SOLVE_NOTE_ROW {
+                    continue;
+                }
+                let records = Value::Array(records);
                 let result = t.result.clone().map_or(Value::Null, Value::String);
                 workspace("workspace", json::object([("row", text(&t.row)), ("records", records), ("result", result)]))
             }
             TransactionKind::Record => {
-                let record = t.record.as_ref().map_or(Value::Null, |r| r.to_json());
+                let record = t.record.as_ref().filter(&mut goes).map_or(Value::Null, |r| r.to_json());
                 workspace("record", json::object([("row", text(&t.row)), ("record", record)]))
             }
             TransactionKind::Protection => {
@@ -996,6 +1016,9 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     }
     let state = c.state(&genesis.digest);
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
+    if !left.is_empty() {
+        log.workspace = json::object([("left_out", Value::Int(left.len() as i64))]);
+    }
     Ok(log)
 }
 
@@ -2331,7 +2354,8 @@ struct Export {
     place: Place,
     /// Whether no file may be there ([`unused`]), asked at the admission and again before the write.
     new: bool,
-    input: Result<Arc<Vec<u8>>, Error>,
+    /// The log's bytes, and how many of the solver's texts it left out.
+    input: Result<(Arc<Vec<u8>>, Option<Value>), Error>,
 }
 
 fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
@@ -2343,7 +2367,10 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result
     let (place, new) = held.with(|s| Ok((s.take(None, destination, at)?, s.asks)))?;
     pass(Point::Placed);
     unused(files.as_ref(), destination, new)?;
-    let input = held.with(|s| Ok(s.live()))?.bytes().map(Arc::new);
+    let input = held.with(|s| Ok(s.live()))?.log().and_then(|log| {
+        let bytes = c600_log::write(&log).map_err(from_problem)?;
+        Ok((Arc::new(bytes), log.workspace.get("left_out").cloned()))
+    });
     pass(Point::Taken);
     Ok(Reserved::new(Export { issuer, format, place, new, input }))
 }
@@ -2356,12 +2383,11 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
         })
         .flatten()
         .ok_or_else(cancelled)?;
-    let bytes = model.export((*input?).clone(), format, destination.ends_with(".gz"))?;
-    let answer = json::object([
-        ("format", text(format.name())),
-        ("file", text(&destination)),
-        ("sha256", text(&sha256_hex(&bytes))),
-    ]);
+    let (input, left_out) = input?;
+    let bytes = model.export((*input).clone(), format, destination.ends_with(".gz"))?;
+    let fields = [("format", text(format.name())), ("file", text(&destination)), ("sha256", text(&sha256_hex(&bytes)))];
+    let fields = fields.into_iter().chain(left_out.map(|n| ("left_out", n)));
+    let answer = Value::Object(fields.map(|(key, value)| (key.to_owned(), value)).collect());
     unused(files.as_ref(), &destination, new)?;
     held.decide()?;
     let export = reserved.take().and_then(|e| e.downcast::<Export>().ok()).ok_or_else(cancelled)?;

@@ -165,10 +165,10 @@ impl Fixture {
 
 /// CT-KN5-10 (whole): R-05 against the command layer, beside the session's rows in
 /// `c600-session/tests/conformance_rows.rs` and the layer's entry-point allowlist in `tests/kn5.rs`. With every orbit
-/// protected, each of the H-08 table's 220 rows (the 11 research panel rows of `command-rows-research.json` among them,
+/// protected, each of the H-08 table's 221 rows (the 11 research panel rows of `command-rows-research.json` among them,
 /// which no host serves here, the six document rows of `command-rows-lp4.json`, which need the host's document
-/// service, `command-rows-d02.json`'s word commit and setup rows, and `command-rows-28a.json`'s two rows, which the window
-/// carries out) is delivered from the shell, with its token where it takes one,
+/// service, `command-rows-d02.json`'s word commit and setup rows, `command-rows-28a.json`'s two rows, which the window
+/// carries out, and `command-rows-28b.json`'s words on a record) is delivered from the shell, with its token where it takes one,
 /// and on a run's channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the
 /// protected set. The table's `protection` gate names the seven rows the restriction blocks: `operation.execute`,
 /// `operation.preview.commit` (the solver's own macro kept in a record) and `twist.apply` are refused with the
@@ -253,8 +253,9 @@ fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
     let rows: Vec<Row> = f.layer.table().rows().filter(|row| row.overlay.is_none()).cloned().collect();
     // 198 before LP5's 11 research panel rows of command-rows-research.json (owner, 23 November 2026, item 3.1), 215
     // with `command-rows-lp4.json`'s six document rows (ADR-D01.84), 218 with `command-rows-d02.json`'s word
-    // commit and setup rows, and 220 with `command-rows-28a.json`'s settings of sound and marks.
-    assert_eq!(rows.len(), 220);
+    // commit and setup rows, 220 with `command-rows-28a.json`'s settings of sound and marks, and 221 with
+    // `command-rows-28b.json`'s words on a record.
+    assert_eq!(rows.len(), 221);
     let mut tally: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (n, row) in rows.iter().enumerate() {
         let args = formed(row, &f.layer.revision().to_json());
