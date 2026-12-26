@@ -2,7 +2,7 @@
  "format": "magic600-start-surfaces-1",
  "read_with": "tests/test_k2_start.py",
  "starts": [
-  {"start": "--solve", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true},
+  {"start": "--solve", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true, "last": true},
   {"start": "--session DIR", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true},
   {"start": "(none)", "variables": {"M600_MEASURED": "1"}, "watched": false, "solving": false},
   {"start": "--frame", "variables": {"M600_CHROME": "1", "M600_MEASURED": "1"}, "watched": false, "solving": false},

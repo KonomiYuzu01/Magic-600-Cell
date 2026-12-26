@@ -84,10 +84,10 @@ impl Solves {
 }
 
 /// One name in the folder of the solves, before anything in it is read.
-struct Found {
+pub(crate) struct Found {
     folder: PathBuf,
     link: bool,
-    copy: bool,
+    pub(crate) copy: bool,
     written: Option<i64>,
     size: u64,
 }
@@ -108,7 +108,7 @@ fn look((look, from): Page, listed: &mut Option<(i64, Vec<Found>)>) -> Result<Va
 }
 
 /// Every folder and every link beside the solves, in the order of the list. A reason names no path.
-fn list() -> Result<Vec<Found>, Failure> {
+pub(crate) fn list() -> Result<Vec<Found>, Failure> {
     let fail = |e| (M6H_E_SESSION, format!("the folder of the solves does not read: {e}"));
     let root = sessions_root().map_err(fail)?;
     let entries = match fs::read_dir(&root) {
@@ -143,7 +143,7 @@ fn list() -> Result<Vec<Found>, Failure> {
 }
 
 /// Whether a folder has the name that the window gives a practice copy: `NAME-practice-N`, and `practice-N` before that.
-fn named_as_copy(name: &str) -> bool {
+pub(crate) fn named_as_copy(name: &str) -> bool {
     name.rsplit_once("practice-").is_some_and(|(of, number)| {
         (of.is_empty() || of.ends_with('-')) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
     })

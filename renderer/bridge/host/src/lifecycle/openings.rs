@@ -26,6 +26,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::Value;
 use c600_kernel::Kernel;
 
+use super::last::Last;
 use super::{fail, invalid, nothing_unsaved, respond, Asked, Replayed};
 use crate::computing::Worker;
 use crate::evidence::{Fate, Held, Solve, Work};
@@ -198,6 +199,8 @@ pub(crate) struct Openings {
     ended: Option<(u64, Failure)>,
     issued: u64,
     watch: Option<Watch>,
+    /// Goes after the worker, which the end of the handle waits for.
+    pub(super) last: Last,
 }
 
 impl Drop for Openings {
@@ -294,6 +297,7 @@ impl ShellHost {
     /// Takes in what the worker finished, if anything. A refusal and a stop get their receipt here; a solve that stands
     /// waits for [`ShellHost::take_opening`].
     pub(crate) fn land_opening(&mut self) {
+        self.openings.last.polled(self.turns.is_some());
         // The receipt names the open solve's position, which a key batch in flight holds.
         if self.openings.now.is_none() || self.keys.flying() {
             return;
@@ -323,6 +327,7 @@ impl ShellHost {
     fn end_opening(&mut self, failure: Failure, stop: bool) {
         let Some(Now { job, row, work, .. }) = self.openings.now.take() else { return };
         work.end(if stop { Fate::Cancelled } else { Fate::Refused });
+        self.openings.last.mark = None;
         self.opening_receipt(job, row, Some((&failure.1, stop)));
         self.openings.ended = Some((job, failure));
     }
@@ -393,6 +398,7 @@ impl ShellHost {
         match entered {
             Ok(outcome) => respond(self, files.as_ref(), Some(outcome)),
             Err(failure) => {
+                self.openings.last.mark = None;
                 self.openings.ended = Some((job, failure.clone()));
                 Err(failure)
             }
