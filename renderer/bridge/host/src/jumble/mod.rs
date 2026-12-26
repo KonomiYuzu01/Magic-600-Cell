@@ -1,0 +1,405 @@
+//! Live detailed observations of the open jumbled solve on a single worker thread (K2 Part 2).
+//!
+//! Exposes `straddlers`, `covers`, `nu`, `seat_checks`, and `exit_pieces` through [`m6h_jumble_observe`].
+//! Every answer names the solve, head, and cap; at most one worker runs at a time; no frame call waits.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use c600_command::layer::JUMBLE_ON_MODE;
+use c600_command::Revision;
+use c600_jumble::levels::Derived;
+use c600_jumble::model::POLES;
+use c600_jumble::state::{Cancel, Halt};
+use c600_jumble::Context as Exact;
+use c600_kernel::json::{self, Value};
+
+use crate::results::RESULTS_VERSION;
+use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
+
+mod compute;
+
+/// Maximum rows returned in one page of a paged observation.
+pub const MAX_PAGE_ROWS: usize = 1000;
+/// Maximum canonical JSON bytes for one page of rows (512 KiB).
+pub const MAX_PAGE_BYTES: usize = 512 * 1024;
+/// Maximum corrections allowed in one correction-set check request.
+pub const MAX_CORRECTION_SET: usize = 256;
+const KEPT: usize = 4;
+
+/// Test hook called on the worker thread at look 0 (before starting) and before each cancel check.
+pub type Probe = Arc<dyn Fn(&str, &str, u64, &AtomicBool) -> Result<(), String> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueryKind { Straddlers, Covers, Nu, SeatChecks, ExitPieces }
+
+impl QueryKind {
+    fn parse(name: &str) -> Option<QueryKind> {
+        match name {
+            "straddlers" => Some(Self::Straddlers),
+            "covers" => Some(Self::Covers),
+            "nu" => Some(Self::Nu),
+            "seat_checks" => Some(Self::SeatChecks),
+            "exit_pieces" => Some(Self::ExitPieces),
+            _ => None,
+        }
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Straddlers => "straddlers",
+            Self::Covers => "covers",
+            Self::Nu => "nu",
+            Self::SeatChecks => "seat_checks",
+            Self::ExitPieces => "exit_pieces",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeadKey { opening: String, session: String, epoch: u64, digest: String, menu: String }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct QueryKey {
+    pub(super) kind: QueryKind,
+    pub(super) cap: Option<u32>,
+    pub(super) seat: Option<u8>,
+    pub(super) corrections: Vec<(u32, i64)>,
+    pub(super) budget: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkKey { head: HeadKey, query: QueryKey }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Page { limit: usize, after: Option<u64> }
+
+struct ParsedRequest { query: QueryKey, page: Page, cancel: bool }
+
+struct Present { key: HeadKey, jumble: bool, protection: u64, at: u64 }
+
+pub(super) enum Payload {
+    Straddlers { cap: u32, blocked: bool, counts: Value, exact_evaluations: u64, rows: Vec<(u32, String)> },
+    Covers { domain: Value, parameters: Value, rows: Vec<(u32, String)> },
+    Nu { value: Value },
+    SeatChecks { value: Value },
+    ExitPieces { allowed: bool, reason: Option<String>, detail: Option<String>, fact: Option<Value>, checkpoint: Option<Value>, pieces: Vec<u32> },
+}
+
+pub(super) enum Outcome {
+    Complete(Payload),
+    CutOff(Value),
+    Refused { code: String, message: String },
+    Failed(String),
+}
+
+struct Run { key: WorkKey, cancel: Arc<AtomicBool>, thread: Option<JoinHandle<Option<Outcome>>> }
+
+impl Run {
+    fn start(key: WorkKey, exact: Arc<Exact>, derived: Derived, probe: Option<Probe>) -> std::io::Result<Run> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (flag, digest, query) = (Arc::clone(&cancel), key.head.digest.clone(), key.query.clone());
+        let kind_name = query.kind.name();
+        let job = move || {
+            let probed = |look| probe.as_ref().map_or(Ok(()), |p| p(&digest, kind_name, look, &flag));
+            if let Err(err) = probed(0) { return Some(Outcome::Failed(err)); }
+            if flag.load(Ordering::Relaxed) { return None; }
+            let looks = Cell::new(0u64);
+            let stopped = || {
+                looks.set(looks.get() + 1);
+                let _ = probed(looks.get());
+                flag.load(Ordering::Relaxed)
+            };
+            let run = || compute::run_query(&exact, &derived, &query, Cancel(Some(&stopped)));
+            match catch_unwind(AssertUnwindSafe(run)) {
+                Ok(Ok(outcome)) => (!flag.load(Ordering::Relaxed)).then_some(outcome),
+                Ok(Err(Halt::Cancelled)) => None,
+                Ok(Err(Halt::Failed(err))) => Some(Outcome::Failed(err)),
+                Err(panic) => {
+                    let msg = panic.downcast_ref::<String>().map(String::as_str).or(panic.downcast_ref::<&str>().copied());
+                    Some(Outcome::Failed(format!("the observation panicked: {}", msg.unwrap_or("no words"))))
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("c600-shell-jumble-obs".to_owned()).spawn(job)?;
+        Ok(Run { key, cancel, thread: Some(thread) })
+    }
+
+    fn ended(&self) -> bool { self.thread.as_ref().is_none_or(JoinHandle::is_finished) }
+    fn take(&mut self) -> Option<Outcome> {
+        self.thread.take()?.join().unwrap_or_else(|_| Some(Outcome::Failed("the observation thread panicked".to_owned())))
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+    }
+}
+
+#[derive(Default)]
+pub struct Jumble {
+    #[doc(hidden)]
+    pub probe: Option<Probe>,
+    present: Option<Present>,
+    active: Option<QueryKey>,
+    run: Option<Run>,
+    kept: VecDeque<(WorkKey, Outcome)>,
+    counter: u64,
+}
+
+impl Jumble {
+    pub(crate) fn stands(&mut self, opening: &str, menu: &str, now: &Revision, at: u64) {
+        let key = HeadKey {
+            opening: opening.to_owned(), session: now.session.clone(), epoch: now.epoch,
+            digest: now.digest.clone(), menu: menu.to_owned(),
+        };
+        self.present = Some(Present { key, jumble: now.mode == JUMBLE_ON_MODE, protection: now.protection, at });
+        self.land();
+    }
+
+    fn want_key(&self) -> Option<WorkKey> {
+        let present = self.present.as_ref().filter(|p| p.jumble)?;
+        Some(WorkKey { head: present.key.clone(), query: self.active.as_ref()?.clone() })
+    }
+
+    fn kept_get(&mut self, key: &WorkKey) -> Option<&Outcome> {
+        let pos = self.kept.iter().position(|(k, _)| k == key)?;
+        let entry = self.kept.remove(pos)?;
+        self.kept.push_back(entry);
+        self.kept.back().map(|(_, out)| out)
+    }
+
+    fn keep(&mut self, key: WorkKey, outcome: Outcome) {
+        self.kept.retain(|(k, _)| k != &key);
+        self.kept.push_back((key, outcome));
+        while self.kept.len() > KEPT { self.kept.pop_front(); }
+    }
+
+    fn land(&mut self) {
+        let want = self.want_key();
+        let Some(run) = &mut self.run else { return };
+        let matches = want.as_ref() == Some(&run.key);
+        if !matches { run.cancel.store(true, Ordering::Relaxed); }
+        if run.ended() {
+            let of = run.key.clone();
+            let outcome = run.take().filter(|_| matches);
+            self.run = None;
+            if let Some(outcome) = outcome { self.keep(of, outcome); }
+        }
+    }
+}
+
+fn invalid(msg: &str) -> Failure { (M6H_E_INVALID_ARGUMENT, format!("the observation request {msg}")) }
+
+fn parse_cap(v: Option<&Value>, required: bool) -> Result<Option<u32>, Failure> {
+    match v {
+        None | Some(Value::Null) if !required => Ok(None),
+        Some(Value::Int(n)) if (0..POLES as i64).contains(n) => Ok(Some(*n as u32)),
+        _ => Err(invalid("needs a cap in 0..599")),
+    }
+}
+
+fn parse_opt_u64(v: Option<&Value>, name: &str) -> Result<Option<u64>, Failure> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Int(n)) if *n >= 0 => Ok(Some(*n as u64)),
+        _ => Err(invalid(&format!("needs a non-negative integer for `{name}`"))),
+    }
+}
+
+fn parse_limit(v: Option<&Value>, default: usize, max: usize) -> Result<usize, Failure> {
+    match v {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Int(n)) if *n >= 1 && (*n as usize) <= max => Ok(*n as usize),
+        _ => Err(invalid(&format!("needs `limit` in 1..={max}"))),
+    }
+}
+
+fn parse_request(raw: &str) -> Result<ParsedRequest, Failure> {
+    let doc = json::parse(raw.as_bytes()).map_err(|_| invalid("is not JSON"))?;
+    let fields = doc.as_object().ok_or_else(|| invalid("is not an object"))?;
+    let kind = fields.get("kind").and_then(Value::as_str).and_then(QueryKind::parse).ok_or_else(|| invalid("names an unknown `kind`"))?;
+    let cancel = match fields.get("cancel") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err(invalid("needs a boolean `cancel`")),
+    };
+    let budget = parse_opt_u64(fields.get("budget"), "budget")?;
+    let after = parse_opt_u64(fields.get("after"), "after")?;
+    let (cap, seat, corrections, limit) = match kind {
+        QueryKind::Straddlers => (parse_cap(fields.get("cap"), true)?, None, Vec::new(), parse_limit(fields.get("limit"), 200, MAX_PAGE_ROWS)?),
+        QueryKind::Covers => (parse_cap(fields.get("cap"), true)?, None, Vec::new(), parse_limit(fields.get("limit"), 80, 80)?),
+        QueryKind::Nu => {
+            let cap = parse_cap(fields.get("cap"), false)?;
+            let mut set = Vec::new();
+            if let Some(arr) = fields.get("corrections").filter(|v| *v != &Value::Null) {
+                let items = arr.as_array().ok_or_else(|| invalid("needs an array for `corrections`"))?;
+                if items.len() > MAX_CORRECTION_SET {
+                    return Err(invalid(&format!("exceeds the limit of {MAX_CORRECTION_SET} corrections")));
+                }
+                for entry in items {
+                    let pair = entry.as_array().filter(|p| p.len() == 2).ok_or_else(|| invalid("needs [id, mult] pairs"))?;
+                    let id = pair[0].as_i64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| invalid("needs a non-negative correction id"))?;
+                    let mult = pair[1].as_i64().ok_or_else(|| invalid("needs an integer multiplicity"))?;
+                    set.push((id, mult));
+                }
+            }
+            (cap, None, set, MAX_PAGE_ROWS)
+        }
+        QueryKind::SeatChecks => {
+            let cap = parse_cap(fields.get("cap"), true)?;
+            let seat = fields.get("seat").and_then(Value::as_i64).filter(|n| (1..=4).contains(n)).ok_or_else(|| invalid("needs `seat` in 1..=4"))? as u8;
+            (cap, Some(seat), Vec::new(), 12)
+        }
+        QueryKind::ExitPieces => (parse_cap(fields.get("cap"), false)?, None, Vec::new(), parse_limit(fields.get("limit"), MAX_PAGE_ROWS, MAX_PAGE_ROWS)?),
+    };
+    Ok(ParsedRequest { query: QueryKey { kind, cap, seat, corrections, budget }, page: Page { limit, after }, cancel })
+}
+
+fn page_serialized(rows: &[(u32, String)], page: Page) -> (String, Value) {
+    let start = rows.partition_point(|(id, _)| page.after.is_some_and(|a| u64::from(*id) <= a));
+    let (mut out, mut count, mut last_id) = (String::from("["), 0usize, None);
+    for &(id, ref text) in &rows[start..] {
+        if count >= page.limit || (count > 0 && out.len() + text.len() + 2 > MAX_PAGE_BYTES) { break; }
+        if count > 0 { out.push(','); }
+        out.push_str(text);
+        count += 1;
+        last_id = Some(id);
+    }
+    out.push(']');
+    let next = if start + count < rows.len() { last_id.map_or(Value::Null, |id| Value::Int(i64::from(id))) } else { Value::Null };
+    (out, next)
+}
+
+fn page_u32(pieces: &[u32], page: Page) -> (Vec<Value>, Value) {
+    let start = pieces.partition_point(|&id| page.after.is_some_and(|a| u64::from(id) <= a));
+    let (mut out, mut bytes, mut last) = (Vec::new(), 2usize, None);
+    for &id in &pieces[start..] {
+        if out.len() >= page.limit || (!out.is_empty() && bytes + 12 > MAX_PAGE_BYTES) { break; }
+        out.push(Value::Int(i64::from(id)));
+        bytes += 12;
+        last = Some(id);
+    }
+    let next = if start + out.len() < pieces.len() { last.map_or(Value::Null, |id| Value::Int(i64::from(id))) } else { Value::Null };
+    (out, next)
+}
+
+fn format_payload(payload: &Payload, page: Page) -> String {
+    match payload {
+        Payload::Straddlers { cap, blocked, counts, exact_evaluations, rows } => {
+            let (rows_json, next) = page_serialized(rows, page);
+            format!("{{\"blocked\":{blocked},\"cap\":{cap},\"counts\":{},\"exact_evaluations\":{exact_evaluations},\"next\":{},\"rows\":{rows_json},\"total\":{}}}", counts.canonical(), next.canonical(), rows.len())
+        }
+        Payload::Covers { domain, parameters, rows } => {
+            let (rows_json, next) = page_serialized(rows, page);
+            format!("{{\"domain\":{},\"next\":{},\"parameters\":{},\"rows\":{rows_json},\"total\":{}}}", domain.canonical(), next.canonical(), parameters.canonical(), rows.len())
+        }
+        Payload::Nu { value } | Payload::SeatChecks { value } => value.canonical(),
+        Payload::ExitPieces { allowed, reason, detail, fact, checkpoint, pieces } => {
+            let (page_pieces, next) = page_u32(pieces, page);
+            json::object([
+                ("allowed", Value::Bool(*allowed)),
+                ("reason", reason.as_deref().map_or(Value::Null, |s| Value::String(s.to_owned()))),
+                ("detail", detail.as_deref().map_or(Value::Null, |s| Value::String(s.to_owned()))),
+                ("fact", fact.clone().unwrap_or(Value::Null)),
+                ("checkpoint", checkpoint.clone().unwrap_or(Value::Null)),
+                ("total", Value::Int(pieces.len() as i64)),
+                ("pieces", Value::Array(page_pieces)),
+                ("next", next),
+            ]).canonical()
+        }
+    }
+}
+
+fn format_envelope(counter: u64, kind: QueryKind, state: &str, key: Option<(&HeadKey, Option<u32>)>, revision: u64, protection: Option<u64>, cut_off: Value, refusal: Value, message: Value, result_json: &str) -> String {
+    let key_val = key.map_or(Value::Null, |(h, cap)| json::object([
+        ("opening", Value::String(h.opening.clone())),
+        ("session", Value::String(h.session.clone())),
+        ("epoch", Value::Int(h.epoch as i64)),
+        ("digest", Value::String(h.digest.clone())),
+        ("menu", Value::String(h.menu.clone())),
+        ("cap", cap.map_or(Value::Null, |c| Value::Int(i64::from(c)))),
+    ]));
+    let prot = protection.map_or(Value::Null, |p| Value::Int(p as i64));
+    format!(
+        "{{\"counter\":{counter},\"cut_off\":{},\"key\":{},\"kind\":\"{}\",\"message\":{},\"protection_revision\":{},\"refusal\":{},\"result\":{result_json},\"revision\":{revision},\"state\":\"{state}\",\"version\":{RESULTS_VERSION}}}",
+        cut_off.canonical(), key_val.canonical(), kind.name(), message.canonical(), prot.canonical(), refusal.canonical(),
+    )
+}
+
+impl ShellHost {
+    pub(crate) fn poll_jumble(&mut self) {
+        self.jumble.present.take_if(|p| p.key.opening != self.opening);
+        self.jumble.kept.retain(|(k, _)| k.head.opening == self.opening);
+        self.jumble.land();
+    }
+
+    fn handle_jumble_observe(&mut self, req: ParsedRequest) -> String {
+        self.poll_jumble();
+        self.jumble.counter += 1;
+        let (counter, kind) = (self.jumble.counter, req.query.kind);
+        let Some(present) = &self.jumble.present else {
+            return format_envelope(counter, kind, "off", None, self.revision, None, Value::Null, Value::Null, Value::Null, "null");
+        };
+        let (revision, protection) = (present.at.max(self.revision), Some(present.protection));
+        if !present.jumble {
+            return format_envelope(counter, kind, "off", None, revision, protection, Value::Null, Value::Null, Value::Null, "null");
+        }
+        let head = present.key.clone();
+        if req.cancel {
+            self.jumble.active = None;
+            self.jumble.land();
+            let cut = json::object([("reason", Value::String("cancelled".to_owned()))]);
+            return format_envelope(counter, kind, "cancelled", Some((&head, req.query.cap)), revision, protection, cut, Value::Null, Value::Null, "null");
+        }
+        let shown = !self.keys.flying() && revision == self.revision && self.digests.get(&revision) == Some(&head.digest);
+        self.jumble.active = Some(req.query.clone());
+        self.jumble.land();
+        let work_key = WorkKey { head: head.clone(), query: req.query.clone() };
+        if shown && self.jumble.run.is_none() && self.jumble.kept_get(&work_key).is_none() {
+            if let Some((exact, derived)) = self.turns.as_ref().and_then(|t| t.jumbled_snapshot()) {
+                match Run::start(work_key.clone(), exact, derived, self.jumble.probe.clone()) {
+                    Ok(run) => self.jumble.run = Some(run),
+                    Err(err) => self.jumble.keep(work_key.clone(), Outcome::Failed(format!("worker did not start: {err}"))),
+                }
+            }
+        }
+        match if shown { self.jumble.kept_get(&work_key) } else { None } {
+            None => format_envelope(counter, kind, "pending", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, "null"),
+            Some(Outcome::Complete(payload)) => {
+                let res = format_payload(payload, req.page);
+                format_envelope(counter, kind, "complete", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, &res)
+            }
+            Some(Outcome::CutOff(cut)) => format_envelope(counter, kind, "cut_off", Some((&head, req.query.cap)), revision, protection, cut.clone(), Value::Null, Value::Null, "null"),
+            Some(Outcome::Refused { code, message }) => {
+                let r = json::object([("code", Value::String(code.clone())), ("message", Value::String(message.clone()))]);
+                format_envelope(counter, kind, "refused", Some((&head, req.query.cap)), revision, protection, Value::Null, r, Value::Null, "null")
+            }
+            Some(Outcome::Failed(msg)) => format_envelope(counter, kind, "failed", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::String(msg.clone()), "null"),
+        }
+    }
+}
+
+/// Asks for or polls one of the five detailed observations of the open jumbled solve (`straddlers`, `covers`,
+/// `nu`, `seat_checks`, `exit_pieces`). `request` (`request_len` UTF-8 bytes) is a JSON request; [`crate::m6h_answer`]
+/// returns the canonical JSON answer. Never blocks on the worker; malformed requests answer [`M6H_E_INVALID_ARGUMENT`].
+///
+/// # Safety
+/// `handle` is a live handle used by one thread at a time; `request` points to `request_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_jumble_observe(handle: *mut ShellHost, request: *const u8, request_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let raw = utf8(request, request_len, "request")?;
+            let parsed = parse_request(raw)?;
+            shell.answer = shell.handle_jumble_observe(parsed);
+            Ok(())
+        })
+    }
+}

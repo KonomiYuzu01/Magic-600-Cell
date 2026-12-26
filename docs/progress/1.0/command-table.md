@@ -2,7 +2,7 @@
 
 Status: **frozen at LP3 (chapter 12, PHS.53)**. The merge of the command-table freeze pull request is LP3's frozen candidate, on which the owner signs off C10 ([LP3 exit decisions](../../wiki/decisions/owner-decisions-2026-11-20-lp3-exit.md)). An item marked OPEN is not frozen, and a later change goes through PHS.52. The table joins the signed 3 October dispositions and carries DT-M1's fix-first items 2 to 4 and the [22 October answers](../../wiki/decisions/owner-decisions-2026-10-22-dt-m1.md). The owner answered LQ1 to LQ21 on [6 November 2026](../../wiki/decisions/owner-decisions-2026-11-06.md). The owner accepted the language ADRs and froze the language architecture on [15 November 2026](../../wiki/decisions/owner-decisions-2026-11-15-freeze.md). The design line remains closed.
 
-- **CM.1 [D]** [build_command_table.py](build_command_table.py) builds [command-table.json](command-table.json) from its retained rows, the signed join, [command-rows-jumbling.json](command-rows-jumbling.json), [command-rows-language.json](command-rows-language.json), [command-rows-design.json](command-rows-design.json), [command-rows-commit.json](command-rows-commit.json), [command-rows-research.json](command-rows-research.json), [command-rows-lp4.json](command-rows-lp4.json) and [command-rows-d02.json](command-rows-d02.json). The stored table has 216 commands: 152 retained-purpose and DT-M1 rows, 16 jumbling additions, seven language additions (the six of 6 November and LP3's record write `workspace.set`, CM.17), 18 ADR-D01 additions (CM.19), five ADR-D01 commit rows (CM.20), LP5's 11 research panel rows of `command-rows-research.json` (six queries, three file rows and two workspace rows with undo `none`; ordinary additions after the LP3 freeze under the owner's decision of 23 November 2026, item 3.1, `docs/wiki/decisions/owner-decisions-2026-11-23-lp4-lp5-start.md`) LP4's six document rows (CM.21) and ADR-D02's word commit (CM.22), with six existing rows amended by the jumbling delta, two notes by the language delta, seven rows by the commit delta and the three log rows by LP4's delta. It has `final: true` and equals a fresh default build. Nine service registrations (CM.16), 30 bridge reads (CM.18) and nine kernel rows (CM.23) are separate. `--draft-without-jumbling` builds the 152-row base with `final: false` for isolated checks. `final: true` marks a non-draft build; equality with a fresh default build and the delta checks show completeness. It is not an architecture approval. The working forms are HANDOFF H15.
+- **CM.1 [D]** [build_command_table.py](build_command_table.py) builds [command-table.json](command-table.json) from its retained rows, the signed join, [command-rows-jumbling.json](command-rows-jumbling.json), [command-rows-language.json](command-rows-language.json), [command-rows-design.json](command-rows-design.json), [command-rows-commit.json](command-rows-commit.json), [command-rows-research.json](command-rows-research.json), [command-rows-lp4.json](command-rows-lp4.json) and [command-rows-d02.json](command-rows-d02.json). The stored table has 218 commands: 152 retained-purpose and DT-M1 rows, 16 jumbling additions, seven language additions (the six of 6 November and LP3's record write `workspace.set`, CM.17), 18 ADR-D01 additions (CM.19), five ADR-D01 commit rows (CM.20), LP5's 11 research panel rows of `command-rows-research.json` (six queries, three file rows and two workspace rows with undo `none`; ordinary additions after the LP3 freeze under the owner's decision of 23 November 2026, item 3.1, `docs/wiki/decisions/owner-decisions-2026-11-23-lp4-lp5-start.md`) LP4's six document rows (CM.21), ADR-D02's word commit (CM.22) and the setup slot's two rows (CM.24), with six existing rows amended by the jumbling delta, two notes by the language delta, seven rows by the commit delta and the three log rows by LP4's delta. It has `final: true` and equals a fresh default build. Nine service registrations (CM.16), 30 bridge reads (CM.18) and nine kernel rows (CM.23) are separate. `--draft-without-jumbling` builds the 152-row base with `final: false` for isolated checks. `final: true` marks a non-draft build; equality with a fresh default build and the delta checks show completeness. It is not an architecture approval. The working forms are HANDOFF H15.
 
 ```text
 python -B docs/progress/1.0/build_command_table.py
@@ -175,18 +175,22 @@ The old busy-bearing rows now have lanes. Commit rows use `commit`; `session.res
   `note`, and optionally `extra_arguments`. The stored list is the packet's appendix A, nine rows; the build checks
   the row form, the levels and goals each puzzle holds, chapter 13's codes and that no ID is a command's, service's or
   read's. The tariffs are draft prices; LQ2's policy table (OV-5) is LP6's work.
+- **CM.24 [D]** The setup slot's two rows (ADR-D01.68) stand in [command-rows-d02.json](command-rows-d02.json) beside CM.22's row. They are ordinary additions, not PHS.52 changes and not part of `013900ff`.
+  - `setup.search {for: target | wanted}` is a query on no lane: it answers for the place the solver names, the Target or the Wanted piece's present place, with rows in a neutral order. It changes nothing and picks no row.
+  - `setup.row.use {row}` is a workspace row with the workspace's undo: the row the solver picked and its inverse go into Prepare and Cleanup around the macro in Core, as one draft change. It fills no empty Core and commits nothing.
+  - Until the layer builds them, both answer `KN5:input.row_not_built`. Neither has a default key.
 
 ## 3. What the table shows now
 
 | Kind | Commands | Examples |
 |---|---|---|
-| workspace | 85 | phases, buffers, intents, blocks, protection, macros, keymaps, timer, recordings, record writes, design profile, panels, palette, explore, named layouts |
+| workspace | 86 | phases, buffers, intents, blocks, protection, macros, keymaps, timer, recordings, record writes, design profile, panels, palette, explore, named layouts |
 | view | 47 | panels, cycle modes, inspection, display controls, camera, further views, preview view, A/B wipe, history dock |
-| query | 45 | check, preview, buffer analyser, recommendations, structure, filter counts, document compile |
+| query | 46 | check, preview, setup search, buffer analyser, recommendations, structure, filter counts, document compile |
 | commit | 20 | execute, live twist, shared undo and redo, layout undo and redo, partial undo, multi-step rollback, one-key commit, mode crossings, menu twist, word commit, new solve, reset, log import, checkpoint save/restore, branch selection, practice copy |
 | file, app | 19 | exports, backup, resume, stop a job, exit, clipboard, documents (new, open, save, save as, close) |
 
-These counts come from the stored final table, with the 11 rows of `command-rows-research.json` (two workspace, six query and three file rows) the six rows of `command-rows-lp4.json` (two app, three file and one query row) and the one commit row of `command-rows-d02.json`, and exclude the nine services and the 30 bridge reads. The row list below is checked against that same table. A commit row identifies an admission and transaction path; it does not imply that every such row changes puzzle labels. All labels and collateral remain present regardless of view filters.
+These counts come from the stored final table, with the 11 rows of `command-rows-research.json` (two workspace, six query and three file rows) the six rows of `command-rows-lp4.json` (two app, three file and one query row) and the three rows of `command-rows-d02.json` (one commit, one query and one workspace row), and exclude the nine services and the 30 bridge reads. The row list below is checked against that same table. A commit row identifies an admission and transaction path; it does not imply that every such row changes puzzle labels. All labels and collateral remain present regardless of view filters.
 
 Eleven top-down inventory rows remain in `not_commands`. That historical index does not replace the per-decision coverage check. The retained units behind old browser controls are mapped by purpose even where the separate browser infrastructure is deleted.
 
@@ -354,6 +358,8 @@ Eleven top-down inventory rows remain in `not_commands`. That historical index d
 | `jumble.off` | commit | commit |
 | `jumble.twist.menu` | commit | commit |
 | `jumble.word.commit` | commit | commit |
+| `setup.search` | query | none |
+| `setup.row.use` | workspace | none |
 | `jumble.twist.append` | workspace | none |
 | `jumble.survey` | query | exclusive |
 | `jumble.observe` | query | exclusive |

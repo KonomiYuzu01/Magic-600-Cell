@@ -731,7 +731,7 @@ class Picks(unittest.TestCase):
 
     def test_the_host_resolves_through_the_pose_projection(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("let projection = jumble::PoseProjection::new(&exact, &state)", lib)
+        self.assertIn("let projection = display_jumble::PoseProjection::new(&exact, &state)", lib)
         self.assertIn("if row.state == c600_render::abi::PICK_STALE || revision != shell.assigned {", lib)
         self.assertIn("const _: () = assert!(std::mem::size_of::<M6hPick>() == 40);", lib)
         turns = text(ROOT / "renderer" / "bridge" / "host" / "tests" / "turns.rs")

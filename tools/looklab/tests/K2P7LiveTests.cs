@@ -236,7 +236,7 @@ internal static partial class Program
         K2P4InOrder(jumble, "another solve", "Exit.Drop();", "Shows(null, 0);");
         Check(host.Contains("CapReadout? readout = cap is int c ? map.Readout(c) : null;", StringComparison.Ordinal) && slice.Contains("Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision))", StringComparison.Ordinal), "the named cap or the slice has another source");
         Check(host.Contains("private string? NoNumbers() => Samples ? null : LiveJumble.NoNumbers(Source.State.Mode, NotKnown());", StringComparison.Ordinal), "a map without facts says that the build has no layout");
-        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("Filters, Observation }", StringComparison.Ordinal), "nobody follows the host's answers");
+        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("Filters, Observation, ", StringComparison.Ordinal), "nobody follows the host's answers");
     }
 
     private static void K2P7LiveTheModelsFilesAreOfTheHostsModel()

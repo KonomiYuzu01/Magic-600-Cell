@@ -98,7 +98,7 @@ use c600_command::{
 use c600_display::array::Array;
 use c600_display::codes;
 use c600_display::host::{Backend, Host};
-use c600_display::jumble;
+use c600_display::jumble as display_jumble;
 use c600_display::pick::{LabelProjection, Partial, PresentedFrame, Projection};
 use c600_display::plan::*;
 use c600_display::produce::{self, full_set, GeometryInput};
@@ -124,6 +124,7 @@ mod evidence;
 pub mod filters;
 pub mod fixture;
 mod grip;
+pub mod jumble;
 mod keys;
 pub mod lifecycle;
 pub mod observation;
@@ -138,7 +139,10 @@ pub mod readings;
 pub mod reads;
 pub mod research;
 pub mod results;
+mod roles;
+mod route;
 pub mod services;
+mod setups;
 pub mod turns;
 pub mod view;
 use c600_run::meter::Amounts;
@@ -476,6 +480,7 @@ pub struct ShellHost {
     pub observation: observation::Observation,
     /// K2: what the read of a piece's place keeps ([`place`]).
     places: place::Places,
+    pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
@@ -604,10 +609,10 @@ pub fn adoption(
             Ok((base, bundle, Primitive::Retained(input)))
         }
         Head::Jumbled(exact, state) => {
-            let base = jumble::revision(exact, state, revision);
-            let posed = jumble::posed(exact, state)
+            let base = display_jumble::revision(exact, state, revision);
+            let posed = display_jumble::posed(exact, state)
                 .map_err(|missing| (M6H_E_HOST, format!("the posed row lacks data: {missing:?}")))?;
-            let bundle = jumble::bundle(&base, &posed);
+            let bundle = display_jumble::bundle(&base, &posed);
             Ok((base, bundle, Primitive::Posed(posed)))
         }
     }
@@ -695,6 +700,7 @@ impl ShellHost {
             research: research::Research::default(),
             observation: observation::Observation::default(),
             places: place::Places::default(),
+            jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),
             pressed: NO_PRESS,
@@ -1002,6 +1008,7 @@ impl ShellHost {
         }
         self.end_viewed();
         self.observe(false);
+        self.poll_jumble();
     }
 
     /// Ends the view runs whose record says how they ended, for the record of the run.
@@ -1314,6 +1321,7 @@ impl ShellHost {
     fn poll(&mut self) -> Result<(), Failure> {
         self.land_opening();
         self.observe(false);
+        self.poll_jumble();
         self.collect_views();
         self.host.pump();
         self.settle_views();
@@ -1332,6 +1340,11 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_reads(&mut self, watch: reads::Watch) {
         self.turns.as_mut().expect("an open session").watch_reads(watch);
+    }
+
+    #[doc(hidden)]
+    pub fn turns_for_test(&mut self) -> &mut Turns {
+        self.turns.as_mut().expect("an open session")
     }
 
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the
@@ -1497,10 +1510,10 @@ impl ShellHost {
             }
             Head::Jumbled(exact, state) => {
                 let piece = *exact.model.slot_piece.get(sticker as usize).ok_or_else(missing_sticker)?;
-                let projection = jumble::PoseProjection::new(&exact, &state)
+                let projection = display_jumble::PoseProjection::new(&exact, &state)
                     .map_err(|missing| (M6H_E_HOST, format!("the pose projection lacks data: {missing:?}")))?;
                 // The revision the frame drew, named as part 2 named it.
-                let subject = StateRef::Snapshot(jumble::revision(&exact, &state, self.assigned));
+                let subject = StateRef::Snapshot(display_jumble::revision(&exact, &state, self.assigned));
                 let slot = match projection.slot(&subject, &object) {
                     Partial::Total(slot) => slot,
                     _ => M6H_NONE,
@@ -3377,6 +3390,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.apply(steps);
             shell.opening = services::fresh_opening();
             shell.observe(false);
+            shell.poll_jumble();
             let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
             shell.check = record.canonical();
             out_pass.write(u32::from(pass));
@@ -3692,9 +3706,9 @@ impl ShellHost {
                 }
             }
             Head::Jumbled(exact, state) => {
-                let projection = jumble::PoseProjection::new(&exact, &state)
+                let projection = display_jumble::PoseProjection::new(&exact, &state)
                     .map_err(|missing| (M6H_E_HOST, format!("the pose projection lacks data: {missing:?}")))?;
-                let subject = StateRef::Snapshot(jumble::revision(&exact, &state, self.revision));
+                let subject = StateRef::Snapshot(display_jumble::revision(&exact, &state, self.revision));
                 let selected: std::collections::BTreeSet<_> = targets.iter().copied().collect();
                 for (home, &piece) in exact.model.slot_piece.iter().enumerate() {
                     if let Partial::Total(slot) = projection.slot(&subject, &ObjectId::Sticker(home as u32)) {

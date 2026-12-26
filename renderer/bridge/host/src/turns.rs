@@ -1476,6 +1476,19 @@ impl Turns {
         }
     }
 
+    /// The session's exact model and a read-only clone of the jumbled `Derived` value at the head, without
+    /// mutating the layer, the state, or its caches.
+    pub(crate) fn jumbled_snapshot(&self) -> Option<(Arc<Exact>, c600_jumble::levels::Derived)> {
+        let derived = self.layer.as_deref()?.jumbled()?.clone();
+        Some((Arc::clone(&self.exact), derived))
+    }
+
+    /// The live state's cache status `(groups_built, anchor_entries)`, for read-only verification in tests.
+    #[doc(hidden)]
+    pub fn jumbled_cache_state(&self) -> Option<(bool, usize)> {
+        Some(self.layer.as_deref()?.jumbled()?.state().cache_state())
+    }
+
     /// An exact release check of the selected menu letter at the current head, which a worker computes on a copy
     /// ([`crate::reads`]): its canonical text, or `None` while it is computed.
     pub(crate) fn release_check(&mut self, cap: u32, item: u64) -> Result<Option<String>, String> {
