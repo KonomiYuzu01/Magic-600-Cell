@@ -1,17 +1,20 @@
 //! K2 proof A. See the crate README for the boundary and the two witnesses.
 #![forbid(unsafe_code)]
 
+mod evidence;
 mod full;
 mod history;
 mod input;
 mod poses;
 mod replay;
+mod versions;
 
-use c600_digest::sha256_hex;
+use c600_digest::{hex, sha256_hex, Sha256};
 use c600_kernel::{
     json::{self, object, Value},
     Kernel,
 };
+pub use evidence::evidence;
 use full::{labels_hash, letters, Full};
 use history::Index;
 use poses::{Exact, Poses};
@@ -85,6 +88,23 @@ fn nat(v: &Value, k: &str) -> Result<u64> {
     field(v, k)?.as_i64().and_then(|n| n.try_into().ok()).ok_or_else(|| bad(format!("invalid {k}")))
 }
 
+fn extend<const N: usize>(mut row: Value, own: [(&str, Value); N]) -> Value {
+    if let Value::Object(fields) = &mut row {
+        fields.extend(own.map(|(k, v)| (k.to_owned(), v)));
+    }
+    row
+}
+
+/// What was kept apart from the evidence: one JSON object of at most `limit` bytes.
+fn document(path: &Path, limit: u64) -> Result<Value> {
+    let mut data = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut data)?;
+    ensure(data.len() as u64 <= limit, "expectation size")?;
+    let value = json::parse(&data).map_err(|_| bad("invalid expectation JSON"))?;
+    ensure(value.as_object().is_some(), "expectation must be an object")?;
+    Ok(value)
+}
+
 #[derive(Default)]
 struct Effect {
     steps: Vec<Value>,
@@ -113,11 +133,7 @@ impl Report {
     }
 
     fn run(&mut self, folder: &Path, expect: &Path, index_file: File) -> Result<()> {
-        let mut data = Vec::new();
-        File::open(expect)?.take(65537).read_to_end(&mut data)?;
-        ensure(data.len() <= 65536, "expectation size")?;
-        let expect = json::parse(&data).map_err(|_| bad("invalid expectation JSON"))?;
-        ensure(expect.as_object().is_some(), "expectation must be an object")?;
+        let expect = document(expect, 65536)?;
         for k in ["last", "length", "frames", "genesis", "session", "identity", "kernel"] {
             required(&expect, k)?;
         }
@@ -140,9 +156,12 @@ impl Report {
         ensure(string(&expect, "kernel")? == c600_kernel::build(), "wrong kernel identity")?;
         let kernel = Kernel::load(&assets).map_err(engine)?;
         let genesis = first.value.clone();
+        let mut whole = Sha256::new();
+        whole.update(&first.bytes);
         let (mut input, labels) = input::Input::open(folder, first, &kernel, length)?;
         let mut index = Index::new(index_file, File::open(folder.join("journal"))?)?;
         let mut fold = replay::Fold::new(&root, &kernel, &genesis, &expect, labels)?;
+        let mut versions = versions::Versions::default();
         self.emit(fold.boundary("genesis", self.frame))?;
         loop {
             let offset = reader.stream_position()?;
@@ -151,6 +170,7 @@ impl Report {
                 self.frame -= 1;
                 break;
             };
+            whole.update(&frame.bytes);
             let row = match string(&frame.value, "record")? {
                 "command_session" => return Err(bad("second genesis")),
                 "command_epoch" => {
@@ -168,11 +188,16 @@ impl Report {
                         "discontinuous action order",
                     )?;
                     let origin = input.origin(&frame.hash, self.actions)?;
-                    fold.action(&mut index, tx, offset, self.frame, class, origin)?
+                    let row = fold.action(&mut index, tx, offset, self.frame, class, origin.clone())?;
+                    let from = versions.action(&input, &mut index, tx, &origin)?;
+                    extend(row, [("recording", from)])
                 }
                 "command_workspace" => {
-                    let kind = string(&frame.value, "kind")?;
-                    return Err(missing(format!("command_workspace {kind} has no recorded state digests")));
+                    // The last state binds the actions. Only the digest of the file binds what stands beside them.
+                    required(&expect, "journal")?;
+                    let (kind, own) =
+                        versions.auxiliary(&frame, &input, &mut index, &kernel, &genesis, self.actions)?;
+                    extend(fold.boundary(kind, self.frame), own)
                 }
                 other => return Err(missing(format!("unsupported journal record {other}"))),
             };
@@ -187,6 +212,9 @@ impl Report {
         }
         ensure(self.actions == length && self.frame == frames, "extra journal entries")?;
         ensure(string(&expect, "last")? == fold.hash, "wrong external last digest")?;
+        if expect.get("journal").is_some_and(|seal| *seal != Value::Null) {
+            ensure(string(&expect, "journal")? == hex(&whole.finish()), "wrong external digest of the journal")?;
+        }
         self.ignored = int(input.ignored());
         Ok(())
     }

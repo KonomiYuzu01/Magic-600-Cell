@@ -41,7 +41,7 @@ impl Disk for Window {
 }
 
 pub(crate) struct Frame {
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     pub value: Value,
     pub hash: String,
 }
@@ -171,6 +171,12 @@ impl Input {
         let window = Window { disk: self.disk.clone(), bytes };
         let h = JournalStore::inspect(Box::new(window)).map_err(|e| refused("the record does not read", e.code))?;
         ensure(h.damaged.is_none(), "unreadable transaction or missing/damaged referenced object")
+    }
+
+    /// The value of an object that a record names, once [`Input::inspect`] read the record.
+    pub fn object(&self, name: &str) -> Result<Value> {
+        let bytes = Window { disk: self.disk.clone(), bytes: Vec::new() }.read(&format!("objects/{name}"))?;
+        json::parse(&bytes.unwrap_or_default()).map_err(|_| bad("an object that does not read"))
     }
 
     // Notes are separate, fallible evidence. Do not guess an origin from the row.

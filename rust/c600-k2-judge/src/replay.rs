@@ -36,6 +36,13 @@ fn orbits(tx: &Value) -> Result<Vec<usize>> {
     Ok(set)
 }
 
+/// The ID of a command without the name of a recording, which the solver typed: that of a played step is
+/// `NAME#ID/play/...` with the ID of the press that played it.
+fn unnamed(command: &str) -> &str {
+    let press = command.rfind("/play/").and_then(|play| command[..play].rfind('#'));
+    press.map_or(command, |at| &command[at + 1..])
+}
+
 pub(crate) type Class = (&'static str, &'static str);
 
 impl<'a> Fold<'a> {
@@ -387,7 +394,7 @@ impl<'a> Fold<'a> {
             ("number", field(tx, "order")?.clone()),
             ("epoch", int(self.epoch)),
             ("row", field(tx, "row")?.clone()),
-            ("command", field(tx, "command")?.clone()),
+            ("command", text(unnamed(string(tx, "command")?))),
             ("caller", field(tx, "caller")?.clone()),
             ("origin", origin),
             ("domain", domain),

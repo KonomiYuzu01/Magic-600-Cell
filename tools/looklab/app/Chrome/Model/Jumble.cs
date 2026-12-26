@@ -192,12 +192,18 @@ public static class JumbleChrome
 public sealed class LocalAccordion
 {
     public const string Unavailable = "unavailable";
+    // The section that a live solve fills (K2): the twist checks, whose releases are the solver's and whose answers the host's.
+    public static readonly IReadOnlyList<string> Live = new[] { "twist_check" };
     private readonly Dictionary<string, (int Count, string? Status)> counts =
         JumbleChrome.LocalSections.ToDictionary(s => s, _ => (0, (string?)null), StringComparer.Ordinal);
     public string? Open { get; private set; }
     public event Action? Changed;
 
-    public IReadOnlyList<string> Sections => JumbleChrome.LocalSections;
+    // The sections that Local shows; a count may be set for any of them.
+    public IReadOnlyList<string> Sections { get; }
+
+    public LocalAccordion(IReadOnlyList<string>? sections = null) { Sections = sections ?? JumbleChrome.LocalSections; }
+
     public int Count(string section) => counts[section].Count;
 
     public void SetCount(string section, int count, string? status = null)

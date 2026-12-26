@@ -1,0 +1,294 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Godot;
+
+namespace Magic600.Chrome;
+
+// The History dock of the open solve (ADR-D01.15; K2 wiring package P4). SolveHistory has the rules and the words; this panel
+// draws the rows in view and raises the rows of the command table. The newest entry comes first. An entry opens to what can be
+// done with it, one at a time, and what cannot be done says why on its control. A question and a refusal stand above the list,
+// where no scrolling hides them. The list keeps the solver's place by the number of the entry at the top while it is read again.
+public sealed partial class SolveHistoryPanel : VBoxContainer
+{
+    // How many rows before the last one the next page is asked for.
+    private const int Ahead = 8;
+    private readonly SolveHistory history;
+    private readonly LayoutHistory window;
+    private readonly Func<TokenSet> tokens;
+    private readonly Func<string, string?> label;
+    private readonly HBoxContainer head = new();
+    private readonly VBoxContainer said = new() { Name = "HistorySaid" };
+    private readonly ScrollContainer scroll;
+    // The height that every row has: the taller of a plain and a selected one under these tokens.
+    private float tall;
+    private TokenSet? measured;
+    // Where the entries begin, and the height of the open entry's tools: with them each entry's place is known unbuilt.
+    private float top, tools;
+    private (int First, int Count) built;
+    // How far the solver has scrolled into the entry at the top. Settling: a rebuilt list still has to go back there, for the
+    // two frames that its layout takes (from); after them the scroll is the solver's again.
+    private double into;
+    private bool settling, stale = true;
+    private ulong from;
+
+    public VBoxContainer List { get; } = new() { Name = "HistoryRows", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    public ScrollContainer Scroll => scroll;
+    // Why a row cannot run now, or null (RowGate). The press is the shell's to carry out.
+    public Func<string, string?, string?>? Unavailable { get; set; }
+    public event Action<string, string?>? Command;
+
+    public SolveHistoryPanel(SolveHistory history, LayoutHistory window, Func<TokenSet> tokens, Func<string, string?> label)
+    {
+        (this.history, this.window, this.tokens, this.label, Name) = (history, window, tokens, label, "SolveHistoryPanel");
+        AddChild(head); AddChild(new HSeparator()); AddChild(said);
+        scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
+        VScrollBar bar = scroll.GetVScrollBar();
+        bar.ValueChanged += Moved;
+        bar.Changed += Settle;
+        scroll.Resized += Follow;
+        history.Changed += Refresh; window.Changed += Refresh;
+        // Deferred: a panel that is just entering the tree has no theme yet to be measured with.
+        VisibilityChanged += () => { if (stale) Callable.From(() => { if (stale) Refresh(); }).CallDeferred(); };
+    }
+
+    private IReadOnlyList<SolveEntry> Entries => history.Showing.Shown?.Entries ?? Array.Empty<SolveEntry>();
+    private int Index(long entry) => Entries.TakeWhile(one => one.Entry > entry).Count();
+    private int OpenAt => history.Opened is { } open && Index(open) is var at && at < Entries.Count && Entries[at].Entry == open ? at : -1;
+    private double OffsetOf(int index) => top + index * tall + (OpenAt >= 0 && OpenAt < index ? tools : 0);
+    // Where the list belongs: at the solver's entry, or at the newest one.
+    private double Target => history.Showing.Place is var place && place == 0 ? 0 : OffsetOf(Index(place)) + into;
+
+    // The entries in view, with some to spare on both sides (VirtualRows).
+    private (int First, int Count) InView(int spare)
+    {
+        double view = scroll.Size.Y > 0 ? scroll.Size.Y : tall * LongLists.Unlaid, past = Math.Max(0, (settling ? Target : scroll.ScrollVertical) - top);
+        if (OpenAt >= 0 && past > (OpenAt + 1) * tall) past = Math.Max((OpenAt + 1) * tall, past - tools);
+        return VirtualRows.Range(Entries.Count, Math.Max(1, tall), past, view, spare);
+    }
+
+    // The solver scrolled: the entry at the top is their place, and the end of the list asks for what follows.
+    private void Moved(double value)
+    {
+        if (settling && Engine.GetProcessFrames() <= from + 1) return;
+        settling = false;
+        if (Entries.Count == 0) return;
+        int at = tall <= 0 ? 0 : Math.Clamp((int)((value - top) / tall), 0, Math.Max(0, Entries.Count - 1));
+        while (at > 0 && OffsetOf(at) > value) at--;
+        (int first, int count) = InView(0);
+        history.Showing.Seen(at == 0 ? 0 : Entries[at].Entry, Entries[first + count - 1].Entry);
+        into = value - OffsetOf(at);
+        Follow();
+    }
+
+    private void Follow()
+    {
+        if (!IsInstanceValid(this) || !IsVisibleInTree()) return;
+        (int first, int count) = InView(0);
+        if (first < built.First || first + count > built.First + built.Count) Refresh(); else More();
+    }
+
+    private void More() { if (built.First + built.Count + Ahead >= Entries.Count) history.Showing.More(); }
+
+    // The bar knows its new length, or a frame has passed.
+    private void Settle()
+    {
+        if (!settling || !IsInstanceValid(this)) return;
+        double to = Target;
+        scroll.ScrollVertical = (int)Math.Round(to);
+        if (Math.Abs(scroll.ScrollVertical - to) < 1) settling = false;
+    }
+
+    public void Refresh()
+    {
+        if (!IsInstanceValid(this)) return;
+        stale = !IsVisibleInTree();
+        if (stale) return;
+        TokenSet t = tokens(); SolveList list = history.Showing;
+        SessionWidgets.Clear(head); SessionWidgets.Clear(said); SessionWidgets.Clear(List);
+        if (!ReferenceEquals(t, measured)) Measure(t);
+        Head(t); Said(t, list);
+        var above = new VBoxContainer { Name = "HistoryAbove" }; List.AddChild(above);
+        if (history.ShowsLayout) Window(t, above);
+        Notices(above, list);
+        top = above.GetCombinedMinimumSize().Y;
+        above.Resized += () => { top = above.Size.Y; Settle(); };
+        if (list.Shown is not { } page) { (built, settling) = (default, false); return; }
+        settling = list.Place != 0 || scroll.ScrollVertical >= OffsetOf(1);
+        from = Engine.GetProcessFrames();
+        built = InView(2);
+        if (built.First > 0) List.AddChild(Room("RowsAbove", OffsetOf(built.First) - top));
+        for (int i = built.First; i < built.First + built.Count; i++)
+        {
+            SolveEntry entry = page.Entries[i];
+            List.AddChild(EntryRow(t, page, entry));
+            if (history.Opened != entry.Entry) continue;
+            Control open = Tools(t, page, entry); List.AddChild(open);
+            open.Resized += () => { tools = open.Size.Y; Settle(); };
+        }
+        int below = page.Entries.Count - built.First - built.Count;
+        if (below > 0) List.AddChild(Room("RowsBelow", below * tall + (OpenAt >= built.First + built.Count ? tools : 0)));
+        End(t, list, page);
+        Callable.From(Settle).CallDeferred();
+        More();
+    }
+
+    private void Measure(TokenSet t)
+    {
+        (measured, tall) = (t, 0);
+        float most = 0;
+        foreach (bool selected in new[] { false, true })
+        {
+            Control row = Row(selected, false, "0", "0", SessionWidgets.Tool("fold.closed", "", t, () => { }), null); List.AddChild(row);
+            most = Math.Max(most, row.GetCombinedMinimumSize().Y);
+        }
+        SessionWidgets.Clear(List);
+        tall = Math.Max(most, t.Px("row.height"));
+    }
+
+    private static Control Room(string name, double height) => new() { Name = name, CustomMinimumSize = new Vector2(0, (float)height) };
+
+    private void Send(string row, string? argument)
+    {
+        if (RowGate.Why(Unavailable, row, argument) != null) { Refresh(); return; }
+        Safe.Raise(Command, row, argument);
+    }
+
+    // A control for a row: off, with the reason, while the row cannot run.
+    private Button Press(TokenSet t, string icon, string tip, string row, string? argument, string? text = null) =>
+        SessionWidgets.Gate(SessionWidgets.Tool(icon, tip, t, () => Send(row, argument), text), Unavailable, row, argument);
+
+    private void Head(TokenSet t)
+    {
+        foreach ((bool layout, string title, string tip) in new[] { (false, "Moves", "The move history: committed transactions"), (true, "Layout", "The layout history: views, workspaces and appearance") })
+        {
+            string argument = layout ? "layout" : "moves";
+            Button tab = ChromeWidgets.Tool(title, tip, true, "TabButton"); tab.SetPressedNoSignal(history.ShowsLayout == layout); tab.SetMeta("history", title);
+            tab.Pressed += () => Send(SolveHistory.ShowRow, argument); head.AddChild(SessionWidgets.Gate(tab, Unavailable, SolveHistory.ShowRow, argument));
+        }
+        head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        bool own = history.ShowsLayout;
+        if (!own)
+        {
+            SolveHistoryPage? page = history.Moves.Shown;
+            head.AddChild(Press(t, "history.partial", "Step back one move inside the last entry", SolveHistory.PartialRow, SolveHistory.Of(page?.Inside?.Entry ?? page?.At ?? 0)));
+        }
+        head.AddChild(Press(t, "history.undo", own ? "Undo the last layout change (Ctrl+Alt+Z)" : "Undo the last entry (Ctrl+Z)", own ? "layout.undo" : SessionRows.Undo, null));
+        head.AddChild(Press(t, "history.redo", own ? "Redo the layout change (Ctrl+Alt+Y)" : "Redo (Ctrl+Y)", own ? "layout.redo" : SessionRows.Redo, null));
+    }
+
+    // The arrangement of this window is not kept in the solve: its steps have a list of their own above the solve's.
+    private void Window(TokenSet t, Control above)
+    {
+        above.AddChild(ChromeWidgets.Text("In this window", "MicroLabel"));
+        for (int i = window.Steps.Count - 1; i >= 0; i--)
+        {
+            string to = i.ToString(CultureInfo.InvariantCulture);
+            Control row = Row(i == window.Cursor, i > window.Cursor, window.Steps[i].Name, i == window.Cursor ? "now" : " ", null,
+                Press(t, "history.roll", "Roll to here", "layout.roll", to));
+            row.SetMeta("layout", i); above.AddChild(row);
+        }
+        if (window.Steps.Count == 0) above.AddChild(ChromeWidgets.Text("No layout change yet.", "DimLabel"));
+        above.AddChild(ChromeWidgets.Text("In this solve", "MicroLabel"));
+    }
+
+    // What the solver has to see wherever the list stands: a jump that stopped, a question, and why a press was not carried out.
+    private void Said(TokenSet t, SolveList list)
+    {
+        if (list.Shown?.Rollback is { Target: { } target } stopped && stopped.Landed < stopped.Of)
+        {
+            said.AddChild(Line(SolveHistoryWords.Stopped(stopped), "AccentLabel"));
+            said.AddChild(Press(t, "history.roll", "", SolveHistory.RollRow, SolveHistory.Of(target), "Go on"));
+        }
+        if (history.Asked is { } asked) said.AddChild(Question(asked));
+        if (history.Refused is { } refused && refused.Layout == history.ShowsLayout) said.AddChild(Line(refused.Why, "AccentLabel"));
+    }
+
+    // Above the entries: why there are none, and what the host could not record.
+    private void Notices(Control above, SolveList list)
+    {
+        if (list.Shown is { } page)
+        {
+            if (page.Unrecorded is { } left) above.AddChild(Line(left, "MicroLabel"));
+            if (page.Entries.Count == 0) above.AddChild(Line(history.ShowsLayout ? SolveHistoryWords.NoStep : SolveHistoryWords.None, "DimLabel"));
+        }
+        else if (list.Untold is { } why) { above.AddChild(Line(SolveHistoryWords.Failed(why), "DimLabel")); above.AddChild(ReadAgain()); }
+        else above.AddChild(Line(history.Present == null ? SolveHistoryWords.NoSolve : SolveHistoryWords.Reading, "DimLabel"));
+    }
+
+    // Behind the last entry: the start of the solve, or that more is read, or why it is not.
+    private void End(TokenSet t, SolveList list, SolveHistoryPage page)
+    {
+        if (list.Untold is { } why) { List.AddChild(Line(SolveHistoryWords.RestFailed(why), "DimLabel")); List.AddChild(ReadAgain()); }
+        else if (page.Next != null) List.AddChild(Line(SolveHistoryWords.Reading, "DimLabel"));
+        else if (!page.Layout) List.AddChild(Row(page.At == 0, false, SolveHistoryWords.Start, page.At == 0 ? "now" : " ", null, Roll(t, 0)));
+    }
+
+    private static Label Line(string text, string style)
+    {
+        Label line = ChromeWidgets.Text(text, style); line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.CustomMinimumSize = new Vector2(1, 0);
+        return line;
+    }
+
+    private Button ReadAgain()
+    {
+        Button again = ChromeWidgets.Tool(SolveHistoryWords.ReadAgain, SolveHistoryWords.ReadAgain); again.Name = "HistoryReadAgain";
+        again.Pressed += history.ReadAgain;
+        return again;
+    }
+
+    private Control EntryRow(TokenSet t, SolveHistoryPage page, SolveEntry entry)
+    {
+        bool open = history.Opened == entry.Entry, here = page.At == entry.Entry; string argument = SolveHistory.Of(entry.Entry);
+        string detail = SolveHistoryWords.Detail(entry, TimeZoneInfo.Local) + (here ? " \u00b7 now" : "");
+        Control row = Row(here, entry.State is not ("applied" or "not_undoable"), SolveHistoryWords.Name(entry, label), detail,
+            Press(t, open ? "fold.open" : "fold.closed", open ? "Hide what can be done with this entry" : "Show what can be done with this entry", SolveHistory.ToggleRow, argument), null);
+        row.SetMeta("entry", entry.Entry);
+        return row;
+    }
+
+    // The jump has a control only where the host says how many steps it takes; else none stands there.
+    private Button? Roll(TokenSet t, long entry) => history.Steps(entry) is not { } steps ? null
+        : Press(t, "history.roll", entry < (history.Moves.Shown?.At ?? 0) ? $"Go back {SolveHistory.Counted(steps, "step")} to here" : $"Go forward {SolveHistory.Counted(steps, "step")} to here", SolveHistory.RollRow, SolveHistory.Of(entry));
+
+    private Control Tools(TokenSet t, SolveHistoryPage page, SolveEntry entry)
+    {
+        var row = new HFlowContainer { Name = "EntryTools" }; string argument = SolveHistory.Of(entry.Entry);
+        row.AddChild(Press(t, "history.undo", "Undo this entry", page.Layout ? "layout.undo" : SessionRows.Undo, argument));
+        row.AddChild(Press(t, "history.redo", "Redo this entry", page.Layout ? "layout.redo" : SessionRows.Redo, argument));
+        if (!page.Layout)
+        {
+            row.AddChild(Press(t, "history.partial", "Step back one move inside this entry", SolveHistory.PartialRow, argument));
+            if (Roll(t, entry.Entry) is { } roll) row.AddChild(roll);
+            row.AddChild(Press(t, "history.copy", "Copy this entry's moves as script text", HistoryWord.CopyRow, argument));
+            row.AddChild(Press(t, "history.replay", "Bring this entry's moves back as a preview you commit; the replay itself never commits", PreviewWords.BuildRow, argument));
+        }
+        return row;
+    }
+
+    private Control Question(HistoryQuestion asked)
+    {
+        var all = new VBoxContainer { Name = "HistoryQuestion" }; all.AddChild(Line(asked.Text, "AccentLabel"));
+        var row = new HFlowContainer(); all.AddChild(row);
+        Button yes = ChromeWidgets.Tool(asked.Yes, asked.Text); yes.Name = "HistoryYes";
+        yes.Pressed += () => Send(asked.Row, asked.Argument); row.AddChild(SessionWidgets.Gate(yes, Unavailable, asked.Row, asked.Argument));
+        Button no = ChromeWidgets.Tool(SolveHistoryWords.Stay, SolveHistoryWords.Stay); no.Name = "HistoryStay"; no.Pressed += history.Stay; row.AddChild(no);
+        return all;
+    }
+
+    // Every row has a name and a line below it, so that all have one height.
+    private Control Row(bool selected, bool dim, string name, string detail, Button? fold, Button? roll)
+    {
+        var holder = new PanelContainer { ThemeTypeVariation = selected ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tall) };
+        var line = new HBoxContainer(); holder.AddChild(line);
+        if (fold != null) line.AddChild(fold);
+        var words = new VBoxContainer { Name = "EntryWords", SizeFlagsHorizontal = SizeFlags.ExpandFill }; words.AddThemeConstantOverride("separation", 0);
+        Label title = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.TooltipText = name; words.AddChild(title);
+        Label under = ChromeWidgets.Text(detail, "MicroLabel", true); under.TooltipText = detail; words.AddChild(under);
+        line.AddChild(words);
+        if (roll != null) line.AddChild(roll);
+        return holder;
+    }
+}

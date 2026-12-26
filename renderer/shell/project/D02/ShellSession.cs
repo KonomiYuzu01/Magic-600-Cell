@@ -15,7 +15,9 @@ internal static class ShellSession
     private static SessionCellModel cell = new();
     private static CompletionLog completions = new();
     private static ChromeFrame? frame;
+    // The sample window's History dock; the open solve's is the host's own (SolveHistory).
     private static HistoryPanel? history;
+    private static SessionFeed? feed;
     private static TimerCell? timerControl;
     private static SessionCell? cellControl;
     private static bool sampleOn, practice;
@@ -30,13 +32,14 @@ internal static class ShellSession
     internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample,
-        HistoryPanel history, MoveHistory moves, Action<string, string?> execute)
+        HistoryPanel? history, SessionFeed feed, Action<string, string?> execute)
     {
         Rows.Clear();
         Rows.UnionWith(registry.Order.Where(id => id is "session.timer.start" or "session.timer.stop" or
             "session.timer.toggle" or "session.practice" or "session.completion"));
         ShellSession.frame = frame;
         ShellSession.history = history;
+        ShellSession.feed = feed;
         sampleOn = sample != null;
         SamplePreview = sample?.Demo.Preview;
         practice = false;
@@ -64,12 +67,17 @@ internal static class ShellSession
         frame.Recoloured += sessionView.Refresh;
 
         var log = completions = new CompletionLog();
-        history.Completions = log;
-        moves.Changed += Refresh;
+        if (history != null)
+        {
+            history.Completions = log;
+            history.Moves.Changed += Refresh;
+        }
+        feed.Received += _ => Refresh();
+        feed.Closed += Refresh;
         log.Changed += Refresh;
         // ADR-D03.35: the check follows the sample state and the History (CompletionWatch): a step, an undo and a redo
         // change the History alone.
-        if (sample?.Solve.Demo is { } demo) _ = new CompletionWatch(demo, moves, log, () => history.EarnedMarks);
+        if (sample?.Solve.Demo is { } demo && history != null) _ = new CompletionWatch(demo, history.Moves, log, () => history.EarnedMarks);
         Refresh();
     }
 
@@ -155,10 +163,10 @@ internal static class ShellSession
 
     private static void Refresh()
     {
-        if (history == null) return;
-        MoveHistory moves = history.Moves;
-        string head = moves.Cursor == 0 ? "none" : moves.Entries[moves.Cursor - 1].Id;
-        var facts = new SessionFacts(moves.Entries.Count, moves.Entries.Sum(entry => entry.Moves.Count),
+        if (feed == null) return;
+        MoveHistory? moves = history?.Moves; CommandReceipt? last = feed.Last;
+        string? head = moves == null ? last?.Moment?.Head : moves.Cursor == 0 ? "none" : moves.Entries[moves.Cursor - 1].Id;
+        var facts = new SessionFacts(moves?.Entries.Count ?? last?.Moves.Length ?? 0, moves?.Entries.Sum(entry => entry.Moves.Count),
             Standing().Count, head, revision, SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest),
             sampleOn ? "sample session" : null,
             sampleOn ? "600-cell-Full sample" : "600-cell-Full", build, Sample: sampleOn);
@@ -170,7 +178,7 @@ internal static class ShellSession
 
     public static void Dump(Utf8JsonWriter json)
     {
-        if (frame is not { } host || history is not { } panel) return;
+        if (frame is not { } host || feed == null) return;
         json.WriteStartObject("session");
         json.WriteStartObject("timer");
         json.WriteBoolean("cell", InTree(timerControl));
@@ -220,8 +228,8 @@ internal static class ShellSession
             json.WriteEndObject();
         }
         json.WriteEndArray();
-        json.WriteNumber("historyRows", panel.List.GetChildren().Count(row => row.HasMeta("completion")));
-        json.WriteBoolean("momentSlot", panel.List.FindChild("MomentSlot", true, false) is Control);
+        json.WriteNumber("historyRows", history?.List.GetChildren().Count(row => row.HasMeta("completion")) ?? 0);
+        json.WriteBoolean("momentSlot", history?.List.FindChild("MomentSlot", true, false) is Control);
         json.WriteEndObject();
         ShellExplore.Dump(json);
         ShellScene.Dump(json);

@@ -18,6 +18,8 @@ public sealed class CapPrompt
     public const int Shown = 12;
     private readonly Func<CapMapModel> map;
     private readonly Func<int, string?> refusal;
+    // Whether the rows carry the cap's class and N_c. Without a source of them a row is the cap's name (K2).
+    private readonly bool facts;
     public string Query { get; private set; } = "";
     public IReadOnlyList<CapPromptRow> Rows { get; private set; } = Array.Empty<CapPromptRow>();
     // The highlighted row's index in Rows, or null: none until Up, Down or the pointer picks one.
@@ -27,9 +29,9 @@ public sealed class CapPrompt
     // Why the last Enter named nothing, until the next key.
     public string? Said { get; private set; }
 
-    public CapPrompt(Func<CapMapModel> map, Func<int, string?> refusal)
+    public CapPrompt(Func<CapMapModel> map, Func<int, string?> refusal, bool facts = true)
     {
-        this.map = map; this.refusal = refusal;
+        this.map = map; this.refusal = refusal; this.facts = facts;
         Open();
     }
 
@@ -42,7 +44,7 @@ public sealed class CapPrompt
         CapMapModel m = map();
         Rows = digits == null ? Array.Empty<CapPromptRow>() : Enumerable.Range(0, CapLayout.Caps)
             .Where(c => (c + 1).ToString(CultureInfo.InvariantCulture).StartsWith(digits, StringComparison.Ordinal))
-            .Select(c => new CapPromptRow(c, Label(m, c), refusal(c))).ToArray();
+            .Select(c => new CapPromptRow(c, facts ? Label(m, c) : "cap " + CapNaming.Cell(c), refusal(c))).ToArray();
     }
 
     // The cell-number prefix a query asks for: "", "C", "C15" or "c15" ("C" alone asks for every cap); null when the

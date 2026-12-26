@@ -6,7 +6,9 @@ namespace Magic600.Chrome;
 public sealed partial class PinnedCardsPanel : VBoxContainer
 {
     public const string PanelId = "cards";
-    private const string Empty = "No pinned cards. Pin card (palette) pins the selection's cap; Follow piece pins the Tracked piece.";
+    private const string None = "No pinned cards. ", PinsCap = "Pin card (palette) pins the selection's cap; ", Follows = "Follow piece pins the Tracked piece.";
+    // K2: whether this host pins caps too. A live solve has no record of a cap, so its cards are the followed pieces.
+    private readonly bool caps;
     private readonly PinnedCards model;
     private readonly Func<ICardReader> current;
     private readonly Func<TokenSet> tokens;
@@ -15,9 +17,9 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
     private bool capControls;
     public bool CapControls { get => capControls; set { if (capControls == value) return; capControls = value; Refresh(); } }
 
-    public PinnedCardsPanel(PinnedCards model, Func<ICardReader> current, Func<TokenSet> tokens)
+    public PinnedCardsPanel(PinnedCards model, Func<ICardReader> current, Func<TokenSet> tokens, bool caps = true)
     {
-        this.model = model; this.current = current; this.tokens = tokens; Name = "PinnedCards";
+        this.caps = caps; this.model = model; this.current = current; this.tokens = tokens; Name = "PinnedCards";
         model.Changed += Refresh;
         Refresh();
     }
@@ -30,7 +32,7 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
         if (model.Reference is { } name) AddChild(Text("Reference: " + name, "HeadingLabel"));
         if (model.Cards.Count == 0)
         {
-            Control empty = ChromeBody.PaneState("empty", Empty);
+            Control empty = ChromeBody.PaneState("empty", None + (caps ? PinsCap : "") + Follows);
             Label words = empty.GetChild<VBoxContainer>(0).GetChild<HBoxContainer>(1).GetChild<Label>(0);
             words.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             words.CustomMinimumSize = new Vector2(tokens().Px("row.height") * 5, 0);
@@ -78,6 +80,7 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
         more.Disabled = model.Cap >= PinnedCards.MaxCap;
         more.Pressed += () => model.SetCap(model.Cap + 1); head.AddChild(more);
         Button all = ChromeWidgets.Tool("Remove all", "Unpin every card; the reference state stays"); all.Name = "CardsRemoveAll";
+        if (!caps) all.TooltipText = "Unpin every card";
         all.Disabled = model.Cards.Count == 0;
         all.Pressed += () => model.UnpinAll(); head.AddChild(all);
         return head;
