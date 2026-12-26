@@ -181,6 +181,11 @@ public enum OpenRoute { Activate, Read, List, Missing }
 // the problem has none, such as a log's failed gate).
 public sealed record DocumentFeedback(string Source, int Line, string Text);
 
+// K2 gap package 11: one mistake that the live editor found in a text, its place counted from 1 (0 where it names none) and its code; and all that one
+// check found, of the text at this digest.
+public sealed record TextFinding(string Text, int Line, int Column, string? Code = null);
+public sealed record TextCheck(int Number, string Digest, IReadOnlyList<TextFinding> Findings);
+
 // K2 wiring package P3: an open document as the session's own store holds it (renderer/bridge/host/src/services.rs,
 // m6h_documents and m6h_document), and so what the window showed of it, which every call about it carries back (Expect).
 // File is the host's name of its file, or null while it was never saved; Text is null when its bytes are no text, and
@@ -231,6 +236,8 @@ public sealed class Document
     public string? SavedDigest { get; internal set; }
     public bool Pinned { get; internal set; }
     public CompileResult? Compile { get; internal set; }
+    // K2 gap package 11: the live editor's last check of this document. Where it is of other bytes than Compile, it is the newer one.
+    public TextCheck? Check { get; internal set; }
     public string? DiskText { get; internal set; }
     // ADR-D03 D16: the digest of the file's bytes read at the restore, and whether the pane shows the file on disk
     // in place of the contents at exit while both versions are kept (DiskChoice).
@@ -345,7 +352,7 @@ public sealed class DocumentSet
     private readonly IDocumentStore store;
     private readonly IDocumentCompiler compiler;
     private readonly List<Document> opened = new();
-    private int untitledNumber, compileNumber;
+    private int untitledNumber, compileNumber, checkNumber;
 
     public DocumentSet(IDocumentStore store, IDocumentCompiler compiler)
     {
@@ -547,6 +554,7 @@ public sealed class DocumentSet
     {
         if (Find(asked.Id) is not { } doc || !asked.Is(doc.Held) || doc.Held!.Edit != asked.Edit) return null;
         doc.Compile = new CompileResult(++compileNumber, asked.Digest, problems, gates, null, state);
+        if (doc.Check?.Digest != asked.Digest) doc.Check = null;
         return doc;
     }
 
@@ -578,6 +586,32 @@ public sealed class DocumentSet
             ? new DocumentFeedback(source, int.Parse(line.Groups[1].Value, CultureInfo.InvariantCulture), problem.Text.Substring(line.Length))
             : new DocumentFeedback(source, 0, problem.Text);
     }).ToArray();
+
+    /// <summary>K2 gap package 11: takes what the live editor found in the text that this document has now.</summary>
+    public void Checked(Document of, IReadOnlyList<TextFinding> found)
+    {
+        if (opened.Contains(of)) of.Check = new TextCheck(++checkNumber, of.Digest, found.OrderBy(one => one.Line).ThenBy(one => one.Column).ToArray());
+    }
+
+    /// <summary>K2 gap package 11: the live window's Problems of the open texts, document by document: what a document says of its file, what the
+    /// editor found from the first line on, and what a compile found beside that. The newest check of a text counts. While the text has other
+    /// bytes than it had then, its rows are dim and say which check it was.</summary>
+    public IReadOnlyList<Problem> Rows()
+    {
+        var rows = new List<Problem>();
+        foreach (Document doc in Documents)
+        {
+            string now = doc.Digest, name = Documents.Count(one => one.Name == doc.Name) > 1 ? doc.Path ?? doc.Name : doc.Name;
+            void Row(Severity severity, TextFinding found, string digest, string check) =>
+                rows.Add(new Problem(0, severity, digest == now ? found.Text : found.Text + " · " + check, name, found.Line, null, 1) { At = new TextPlace(doc, digest, found.Column, digest != now, found.Code) });
+            if (doc.Held?.PlaceNote is { } place) Row(Severity.Warning, new TextFinding(place, 0, 0), now, "");
+            foreach (TextFinding found in doc.Check?.Findings ?? Array.Empty<TextFinding>()) Row(Severity.Error, found, doc.Check!.Digest, FormattableString.Invariant($"check {doc.Check.Number}"));
+            if (doc.Compile is not { } result || doc.Check is { } check && check.Digest != result.Digest) continue;
+            foreach (string problem in result.Problems.Concat(result.Gates.Where(gate => !gate.Passed).Select(gate => gate.Detail)))
+                if (doc.Check?.Findings.Any(found => found.Text == problem) != true) Row(Severity.Error, new TextFinding(problem, 0, 0), result.Digest, FormattableString.Invariant($"compile {result.Number}"));
+        }
+        return rows;
+    }
 
     public IReadOnlyList<Document> Visible(int fit) => Documents.Take(Math.Max(1, fit)).ToArray();
     public IReadOnlyList<Document> Overflow(int fit) => Documents.Skip(Math.Max(1, fit)).ToArray();

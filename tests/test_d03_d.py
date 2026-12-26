@@ -211,8 +211,11 @@ class D3Documents(unittest.TestCase):
         self.assertIn("set.Route(argument) == OpenRoute.List", documents)
         self.assertIn("tabs.ShowList(argument!);", documents)
         # Review point 1: the reporting is D03's (RowsD.cs), and D02's file only calls it.
-        self.assertEqual(documents.count("D03.DocumentProblems.Report(set);"), 2)
-        self.assertIn("D03.DocumentProblems.Mount(sample?.Inspect.Feedback);", documents)
+        self.assertEqual(documents.count("D03.DocumentProblems.Report(set);"), 3)
+        # K2 gap package 11: the window's one list, the sample's or the live one, is given before the documents load.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        mounted = chrome.index("DocumentProblems.Mount(problems, sample == null ? Feed.Console : null);")
+        self.assertLess(mounted, chrome.index("ShellDocuments.Load(frame, registry, sample);"))
         self.assertNotIn("Reported", documents)
         rows = text(PROJECT / "D03" / "RowsD.cs")
         self.assertIn("tab.Report(Severity.Error, problem.Text, problem.Source, problem.Line);", rows)

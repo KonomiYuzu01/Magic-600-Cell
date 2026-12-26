@@ -56,6 +56,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The solver changed the text of that field.</summary>
     void Typed();
 
+    /// <summary>The open script that the field shows as the session has it, or null (<see cref="ScriptField.Shows"/>).</summary>
+    Document? Shows { get; }
+
     /// <summary>What the solver chose for a text that the session refused.</summary>
     void Copy();
     void Take();
@@ -279,6 +282,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
     }
 
     public void Typed() => _services?.Field.Read();
+
+    public Document? Shows => _services?.Field.Shows;
 
     public void Copy() => _services?.Field.Copy(DisplayServer.ClipboardSet);
 

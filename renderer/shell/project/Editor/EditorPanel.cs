@@ -14,8 +14,9 @@ namespace Magic600.Shell.Editor;
 /// loads the editor library from M600_EDITOR_DLL, and the host runs the macro in the language runtime's process, whose binary
 /// M600_RUNTIME names (route RT1). The look is a placeholder; it stays with the design line (ADR-D01's later rounds).
 ///
-/// Write: a code field (Godot's CodeEdit) whose text goes to the library after each change; the diagnostics list shows
-/// every diagnostic of EV1's diagnose with its code, line and column, and selecting one moves the caret there. Code
+/// Write: a code field (Godot's CodeEdit) whose text goes to the library after each change; the frame's Problems show every
+/// diagnostic of EV1's diagnose with its document and line, and a press on one moves the caret there (a window without a frame
+/// has a list in the panel instead). Code
 /// completion (Ctrl+Space, or as the solver types) asks the library's complete at the caret. The library reads the text on a
 /// worker (<see cref="TextChecks"/>); what it finds is shown in a later frame, and only while the field has that text.
 ///
@@ -30,8 +31,8 @@ namespace Magic600.Shell.Editor;
 /// Run: Ctrl+Enter in the code field runs the exported command at the caret (<see cref="EditorRunKey"/>), and only when
 /// the text is the activated version's; a language row also runs from the list and by its key through the host's router.
 /// Either queues a program job in the host's command layer, which the host runs on a thread of its own. Each frame the
-/// panel reads the newest run and the last result from the host and says how it ended. A run holds no token and the panel
-/// commits nothing: a word the macro proposes or returns becomes the open preview, with its provenance block, inside the
+/// panel reads the newest run and the last result from the host and says how it ended; what it left goes to the Console. A
+/// run holds no token and the panel commits nothing: a word the macro proposes or returns becomes the open preview, with its provenance block, inside the
 /// command that ran it. The solver commits it with the commit key (Ctrl+Enter, in the code field Ctrl+Shift+Enter; the
 /// key route's token) once a frame showed it (ADR-D03.32). Undo is session.undo's key (Ctrl+KeyZ).
 ///
@@ -73,8 +74,13 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
     private Checked? _checked;
-    /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
-    private readonly Dictionary<string, string> _active = new();
+    /// <summary>The active version of each module in the open session: the digest of its text, and the script that had it.</summary>
+    private readonly Dictionary<string, (string Text, Document? Of)> _active = new();
+    /// <summary>The row of Problems that the caret goes to once the field is to be seen.</summary>
+    private Problem? _goes;
+    /// <summary>The run that the Console has, with the reason of its end, and how often the host could have been asked for one.</summary>
+    private (long Session, ulong Job, string? Code) _printed;
+    private uint _asks;
     private readonly SolveRows _registered = new();
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
     private string _document => _ask?.Digest ?? string.Empty;
@@ -90,6 +96,8 @@ public sealed class EditorPanel : IShellModule
     private readonly Label _whose, _record;
 
     private const string StillRead = "the text is still being checked";
+    /// <summary>As much of a run's value as the status line shows.</summary>
+    private const int Said = 200;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string[] Entries, string Document, string Candidate, string Reference,
@@ -172,8 +180,10 @@ public sealed class EditorPanel : IShellModule
         column.AddChild(_choice);
         column.AddChild(_whose = Words());
         column.AddChild(_record = Words());
-        column.AddChild(new Label { Text = "Diagnostics" });
+        // In the frame Problems has them.
+        column.AddChild(new Label { Text = "Diagnostics", Visible = !pane });
         _diagnostics = Rows();
+        _diagnostics.Visible = !pane;
         _diagnostics.ItemSelected += index => GoTo((int)index);
         column.AddChild(_diagnostics);
         column.AddChild(new Label { Text = "Palette" });
@@ -456,15 +466,22 @@ public sealed class EditorPanel : IShellModule
         var root = answer.RootElement;
         _diagnostics.Clear();
         _places.Clear();
+        var problems = new List<TextFinding>();
         foreach (var diagnostic in root.GetProperty("diagnostics").EnumerateArray())
         {
             var at = diagnostic.GetProperty("at");
             var (line, column) = at.ValueKind == JsonValueKind.Object
                 ? (at.GetProperty("line").GetInt32(), at.GetProperty("column").GetInt32())
                 : (0, 0);
+            var (code, summary) = (diagnostic.GetProperty("code").GetString(), diagnostic.GetProperty("summary").GetString());
             _places.Add((line, column));
-            _diagnostics.AddItem(
-                $"{line}:{column}  {diagnostic.GetProperty("code").GetString()}  {diagnostic.GetProperty("summary").GetString()}");
+            _diagnostics.AddItem($"{line}:{column}  {code}  {summary}");
+            problems.Add(new TextFinding(ServiceAnswers.Plain(summary), line, column, code));
+        }
+        // The session has the field's text, so what was found in it is of that document as it is now.
+        if (_ask?.Text == _code.Text)
+        {
+            D03.DocumentProblems.Checked(ShellAdapters.Services.Shows, problems);
         }
         _commands.Clear();
         foreach (var command in root.GetProperty("commands").EnumerateArray())
@@ -503,13 +520,18 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
+    internal void GoTo(Problem row) => _goes = row;
+
     private void GoTo(int index)
     {
-        if (index < 0 || index >= _places.Count)
+        if (index >= 0 && index < _places.Count)
         {
-            return;
+            GoTo(_places[index].Line, _places[index].Column);
         }
-        var (line, column) = _places[index];
+    }
+
+    private void GoTo(int line, int column)
+    {
         if (line <= 0 || column <= 0)
         {
             return;
@@ -575,7 +597,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         SyncNow();
-        var module = _active.Where(active => active.Value == _document).Select(active => active.Key).FirstOrDefault();
+        var module = _active.Where(active => active.Value.Text == _document).Select(active => active.Key).FirstOrDefault();
         if (module is null)
         {
             Say(_active.Count == 0
@@ -674,6 +696,7 @@ public sealed class EditorPanel : IShellModule
             Say("not activated: the text changed after its check; Check it again");
             return;
         }
+        var script = ShellAdapters.Services.Shows;
         // The library's handle is the worker's until it has no text left.
         if (_checks.Busy)
         {
@@ -703,7 +726,7 @@ public sealed class EditorPanel : IShellModule
             Say($"not activated: {refused}");
             return;
         }
-        _active[candidate.Module] = candidate.Document;
+        _active[candidate.Module] = (candidate.Document, script);
         ShellAdapters.Services.Activated();
         foreach (var entry in candidate.Entries)
         {
@@ -744,6 +767,12 @@ public sealed class EditorPanel : IShellModule
             }
             Say($"job {job} ended: {code}: {detail}");
         }
+        // The host writes its whole answer anew for each question. A long one is asked for less often, so that what one run
+        // left holds no later frame back.
+        if (_asks++ % (1 + Math.Min(_shown.Length / 100_000, 60)) != 0)
+        {
+            return;
+        }
         var answer = host.ProgramResult(Context.HostHandle) == HostLibrary.Ok ? host.Answer(Context.HostHandle) : _shown;
         // The answer of another solve waits for the next frame, when the panel has let go of this one's.
         if (Follow() || answer == _shown)
@@ -753,12 +782,38 @@ public sealed class EditorPanel : IShellModule
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _status.Text);
+        Print(newest.RootElement.GetProperty("session").GetInt64(), run, result);
         Shown(run, result);
         // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one.
         if (_status.Text != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
         {
             Say($"{_status.Text} · it ran the activated version, not the text that is shown");
         }
+    }
+
+    /// <summary>The Console gets what a run left once it has ended, under its script, its entry and its job, and the reason
+    /// once more where its result gets one later.</summary>
+    private void Print(long session, JsonElement run, JsonElement result)
+    {
+        if (run.ValueKind != JsonValueKind.Object || run.GetProperty("status").GetString() is not { } status || status == "running")
+        {
+            return;
+        }
+        var (job, row) = (run.GetProperty("job").GetUInt64(), run.GetProperty("row").GetString()!);
+        // The result is the last one that a run gave, so it may be of an earlier run.
+        var own = status == "completed" && result.ValueKind == JsonValueKind.Object && result.GetProperty("job").GetUInt64() == job;
+        var ended = own ? result : run;
+        var code = ended.GetProperty("code").GetString();
+        if (_printed == (session, job, code))
+        {
+            return;
+        }
+        var output = own && (_printed.Session, _printed.Job) != (session, job) ? result.GetProperty("output").GetString() : null;
+        _printed = (session, job, code);
+        var script = _active.Where(active => row.StartsWith($"tool.{active.Key}.", StringComparison.Ordinal))
+            .OrderByDescending(active => active.Key.Length).FirstOrDefault().Value.Of?.Name;
+        D03.DocumentProblems.Ran(RunLines.Of(script, row, job, output,
+            code == null ? status : $"{code}: {ended.GetProperty("detail").GetString()}", code != null));
     }
 
     /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits. The changes of a
@@ -795,7 +850,7 @@ public sealed class EditorPanel : IShellModule
         }
         if (word.ValueKind != JsonValueKind.Array)
         {
-            Say($"the macro returned {result.GetProperty("output").GetString()?.Trim()}");
+            Say($"the macro returned {RunLines.Shown((result.GetProperty("output").GetString() ?? "").Trim(), Said)}");
             return;
         }
         if (result.GetProperty("state").GetString() != "preview")
@@ -804,7 +859,7 @@ public sealed class EditorPanel : IShellModule
         }
         var text = string.Join(", ",
             word.EnumerateArray().Select(l => l.GetInt32().ToString("+0;-0", CultureInfo.InvariantCulture)));
-        Say($"the macro returned word[{text}] (process); it is the open preview: "
+        Say($"the macro returned word[{RunLines.Shown(text, Said)}] (process); it is the open preview: "
             + "commit it with Ctrl+Enter, in the code field with Ctrl+Shift+Enter");
     }
 
@@ -817,6 +872,7 @@ public sealed class EditorPanel : IShellModule
         {
             _active.Clear();
             _shown = string.Empty;
+            _goes = null;
             // Why the field takes no change may be of the solve that is open now.
             Say(_unavailable ?? string.Empty);
         }
@@ -838,6 +894,14 @@ public sealed class EditorPanel : IShellModule
         if (!_read && !_late && _ask != null && ReferenceEquals(before, _ask))
         {
             Late();
+        }
+        if (_goes is { } row && _code.IsVisibleInTree())
+        {
+            _goes = null;
+            if (ShellAdapters.Services.Shows == row.At!.Of)
+            {
+                GoTo(row.Lands, row.At.Column);
+            }
         }
         // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
         // that a turn holds no frame.

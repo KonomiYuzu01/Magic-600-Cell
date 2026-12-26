@@ -237,7 +237,7 @@ public sealed class SessionFeed
     public MoveHistory? Moves { get; }
     public SessionJobs Jobs { get; }
     /// <summary>The console's lines, for a Console panel. The jobs as tasks are Jobs.Feedback, for a Tasks panel.</summary>
-    public FeedbackModel Console { get; } = new() { Kept = 100 };
+    public FeedbackModel Console { get; } = new();
     /// <summary>The newest receipt's number: what the next read asks the receipts after.</summary>
     public ulong Latest { get; private set; }
     /// <summary>The newest receipt of the open session, or null while none is open.</summary>

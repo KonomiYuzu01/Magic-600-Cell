@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 
 namespace Magic600.Chrome;
 
@@ -295,7 +296,61 @@ public sealed class InspectorModel
 public enum Severity { Error, Warning, Info }
 
 // One row of Problems: repeats of the same report are merged into a count (ADR-D01.27).
-public sealed record Problem(int Id, Severity Severity, string Text, string Source, int Line, string? Element, int Count);
+public sealed record Problem(int Id, Severity Severity, string Text, string Source, int Line, string? Element, int Count)
+{
+    // K2 gap package 11: where a row about an open text of the session is. Null: a failure of the program, or a row of the sample.
+    public TextPlace? At { get; init; }
+    // The line that a press goes to, or 0: in a text that changed since its check only where the row says so.
+    public int Lands => At is { } at && (at.Dim || at.Digest == at.Of.Digest) ? Line : 0;
+}
+
+// K2 gap package 11: the document that a row is about, the digest of the bytes that it was found in, its column, counted from 1, and its
+// code in the language's list of errors. Dim: the text has other bytes by now.
+public sealed record TextPlace(Document Of, string Digest, int Column, bool Dim, string? Code);
+
+// K2 gap package 11: what the Console says of one run of a program. What the run left is plain text: each of its lines is a result, so none is
+// taken for a word of the window, and a sign that would steer the drawing is only a mark. A run has at most as many lines as the
+// Console keeps, so its head stays above them.
+public static class RunLines
+{
+    public const int Longest = 1000;
+    private const int Room = FeedbackModel.ConsoleKept - 3;
+
+    public static IReadOnlyList<string> Of(string? document, string entry, ulong job, string? output, string end, bool failed)
+    {
+        string[] left = Left(output); int gone = Math.Max(0, left.Length - Room);
+        var lines = new List<string> { Shown("run of " + (document == null ? "" : document + " · ") + entry + FormattableString.Invariant($" · job {job}")) };
+        if (gone > 0) lines.Add("not shown: " + SolveHistory.Counted(gone, "earlier line"));
+        lines.AddRange(left.Skip(gone).Select(line => ConsoleRows.Write(ConsoleKind.Result, Shown(line))));
+        lines.Add(ConsoleRows.Write(failed ? ConsoleKind.Error : ConsoleKind.Echo, Shown("ended: " + end)));
+        return lines;
+    }
+
+    // A text, and each text of a list of them, by its lines; any other value as the program wrote it; none where nothing was returned.
+    private static string[] Left(string? output)
+    {
+        string[] texts = { (output ?? "").TrimEnd('\n') };
+        try
+        {
+            using JsonDocument json = JsonDocument.Parse(texts[0]); JsonElement value = json.RootElement;
+            if (value.ValueKind == JsonValueKind.Null) return Array.Empty<string>();
+            if (value.ValueKind == JsonValueKind.String) texts[0] = value.GetString()!;
+            else if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 && value.EnumerateArray().All(one => one.ValueKind == JsonValueKind.String))
+                texts = value.EnumerateArray().Select(one => one.GetString()!).ToArray();
+        }
+        catch (JsonException) { if (texts[0].Length == 0) return Array.Empty<string>(); }
+        return texts.SelectMany(text => text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n')).ToArray();
+    }
+
+    /// <summary>One line of a program's text as a label can draw it: without steering signs, and cut where it is too long.</summary>
+    public static string Shown(string line, int longest = Longest)
+    {
+        int cut = line.Length <= longest ? line.Length : char.IsHighSurrogate(line[longest - 1]) ? longest - 1 : longest;
+        string plain = string.Concat(line.Take(cut).Select(sign => sign != '\t' && char.GetUnicodeCategory(sign) is UnicodeCategory.Control or UnicodeCategory.Format
+            or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator ? '\uFFFD' : sign));
+        return cut == line.Length ? plain : plain + " … " + SolveHistory.Counted(line.Length - cut, "more character");
+    }
+}
 
 // K2 P1: a host's job is Stopping from the ask of its stop until the host answers, and Unknown when nothing says how it ended.
 public enum TaskState { Running, Ok, Failed, Cancelled, Stopping, Unknown }
@@ -359,9 +414,6 @@ public sealed record TaskItem(int Id, string Name, string Origin, bool ReadsStat
 public sealed class FeedbackModel
 {
     public const int ConsoleKept = 500;
-    // K2 P1: how many console lines this model keeps. The panel draws every kept line again at each new one, so a console
-    // that gets one line per twist keeps fewer.
-    public int Kept { get; init; } = ConsoleKept;
     public IReadOnlyList<Problem> Problems => problems;
     public IReadOnlyList<string> Console => console;
     public IReadOnlyList<TaskItem> Tasks => tasks;
@@ -381,11 +433,22 @@ public sealed class FeedbackModel
 
     public Problem Report(Severity severity, string text, string source, int line, string? element = null)
     {
-        int at = problems.FindIndex(p => p.Severity == severity && p.Text == text && p.Source == source && p.Line == line);
+        int at = problems.FindIndex(p => p.At == null && p.Severity == severity && p.Text == text && p.Source == source && p.Line == line);
         Problem problem = at >= 0 ? problems[at] with { Count = problems[at].Count + 1 } : new Problem(next++, severity, text, source, line, element, 1);
         if (at >= 0) problems.RemoveAt(at);
         problems.Add(problem); Safe.Raise(Changed);
         return problem;
+    }
+
+    /// <summary>K2 gap package 11: the rows of the open texts (DocumentSet.Rows), the first on top. They take the place of the texts' rows of before, in
+    /// one change and only where one differs, and of no other row: a failure of the program stays. A row that stays keeps its number.</summary>
+    public void Texts(IReadOnlyList<Problem> rows)
+    {
+        Problem[] before = problems.Where(p => p.At != null).ToArray();
+        Dictionary<Problem, int> known = before.ToDictionary(p => p with { Id = 0 }, p => p.Id);
+        Problem[] now = rows.Distinct().Reverse().Select(p => p with { Id = known.TryGetValue(p, out int id) ? id : next++ }).ToArray();
+        if (now.SequenceEqual(before)) return;
+        problems.RemoveAll(p => p.At != null); problems.AddRange(now); Safe.Raise(Changed);
     }
 
     public void ClearSource(string source) { if (problems.RemoveAll(p => p.Source == source) > 0) Safe.Raise(Changed); }
@@ -394,6 +457,8 @@ public sealed class FeedbackModel
 
     /// <summary>D-F4: how many lines were ever logged, kept or not, so a reader can take the lines since its last read.</summary>
     public long Logged { get; private set; }
+    // K2 gap package 11: how many of them went for newer ones.
+    public long Gone => Logged - console.Count;
 
     /// <summary>D-F4: the echo rows (ConsoleRows' unprefixed kind: the commands and actions the window echoed) logged
     /// after <paramref name="seen"/> lines, of those still kept, and the new count to pass next time.</summary>
@@ -405,9 +470,12 @@ public sealed class FeedbackModel
         return (lines, Logged);
     }
 
-    public void Log(string line)
+    public void Log(string line) => Log(new[] { line });
+
+    // K2 gap package 11: several lines are one change, so the panel draws once for them.
+    public void Log(IReadOnlyCollection<string> lines)
     {
-        console.Add(line); Logged++; if (console.Count > Kept) console.RemoveAt(0);
+        console.AddRange(lines); Logged += lines.Count; console.RemoveRange(0, Math.Max(0, console.Count - ConsoleKept));
         Safe.Raise(Changed);
     }
 
