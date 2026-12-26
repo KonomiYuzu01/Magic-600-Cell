@@ -123,7 +123,8 @@ impl<'a> Fold<'a> {
             ("exit", "jumble.off") => "jumble_off",
             ("jumble_move", "jumble.twist.menu") => "turn",
             ("jumble_word", "jumble.word.commit") => "word",
-            ("policy", "protection.policy.set") | ("protection", "protection.orbit.set") => "protection",
+            ("policy", "protection.policy.set")
+            | ("protection", "protection.orbit.set" | "protection.orbit.unlock") => "protection",
             ("record", "session.new" | "session.practice" | "session.reset") => "record",
             ("record", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => "record",
             ("workspace", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => {
@@ -246,6 +247,8 @@ impl<'a> Fold<'a> {
                 !self.locks.iter().any(|o| !next.contains(o)) || field(tx, "confirm")? == &Value::Bool(true),
                 "unconfirmed release",
             )?;
+            let one_less = next.len() + 1 == self.locks.len() && next.iter().all(|o| self.locks.contains(o));
+            ensure(string(tx, "row")? != "protection.orbit.unlock" || one_less, "an unlock of other than one orbit")?;
             self.locks = next;
         }
         if nat(tx, "order")? != order {

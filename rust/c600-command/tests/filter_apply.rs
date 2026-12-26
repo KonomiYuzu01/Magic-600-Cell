@@ -849,6 +849,15 @@ mod p5 {
         }
     }
 
+    impl P5Fixture {
+        /// The solver switches to work on `orbit`.
+        fn work_on(&mut self, orbit: usize) {
+            let args = json::object([("orbit", Value::Int(orbit as i64))]);
+            let switched = self.shell.invoke(&mut self.layer, "orbit.switch", args).unwrap();
+            assert!(matches!(switched.status, Status::Completed(_)), "{switched:?}");
+        }
+    }
+
     fn reopen_p5(layer: &CommandLayer) -> CommandLayer {
         let store = layer.store().clone();
         let mut reopened =
@@ -1289,7 +1298,7 @@ mod p5 {
     #[test]
     fn dependencies_are_captured_before_dispatch() {
         let mut f = p5_fixture();
-        f.layer.set_filter_working_orbit(Some(30)).unwrap();
+        f.work_on(30);
         let cand =
             f.layer.prepare_filter("active", Some(30), FilterKind::Query, FilterComposition::Replace, 1).unwrap();
 
@@ -1313,7 +1322,7 @@ mod p5 {
         });
 
         start_barrier.wait();
-        f.layer.set_filter_working_orbit(Some(5)).unwrap();
+        f.work_on(5);
         finish_barrier.wait();
 
         let worker_eval = worker.join().unwrap().unwrap();
@@ -1351,7 +1360,7 @@ mod p5 {
                 Mutation::DisplayPolicy,
             ] {
                 let mut f = p5_fixture();
-                f.layer.set_filter_working_orbit(Some(30)).unwrap();
+                f.work_on(30);
                 f.layer.set_selected_piece(Some(1000)).unwrap();
                 assert!(matches!(f.save_set("identity", "S", &[1000], false).status, Status::Completed(_)));
                 let expr = match mutation {
@@ -1366,7 +1375,7 @@ mod p5 {
                     f.layer.prepare_filter(expr, Some(30), FilterKind::Query, FilterComposition::Replace, 1).unwrap();
 
                 let mutate = |f: &mut P5Fixture| match mutation {
-                    Mutation::WorkingOrbit => f.layer.set_filter_working_orbit(Some(5)).unwrap(),
+                    Mutation::WorkingOrbit => f.work_on(5),
                     Mutation::Selected => f.layer.set_selected_piece(Some(1001)).unwrap(),
                     Mutation::Protection => {
                         let r = f
@@ -1446,7 +1455,7 @@ mod p5 {
         let (pjob, pdone) = f.run_preview(cand.to_json());
         assert!(matches!(pdone.status, Status::Completed(_)));
         let pref = f.layer.filter_preview(pjob).unwrap().reference();
-        f.layer.set_filter_working_orbit(Some(12)).unwrap();
+        f.work_on(12);
         f.layer.set_selected_piece(Some(1000)).unwrap();
         assert!(matches!(
             f.shell
@@ -2887,13 +2896,13 @@ mod p5 {
         assert_eq!(f.layer.pending_filter_jobs(), 0);
     }
 
-    /// P5-16: a changed working orbit, and one that goes away and comes back through either setter, stops a count that
-    /// reads it; the bound short name `C3.bad` does not depend on either setter.
+    /// P5-16: a changed working orbit, and one that goes away and comes back, stops a count that reads it; the bound short
+    /// name `C3.bad` does not depend on it.
     #[test]
     fn p5_16_working_orbit_race_and_bound_name_independence() {
-        // 1. Net change via `set_working_orbit` invalidates `active` preview.
+        // 1. A switch invalidates an `active` preview.
         let mut f = p5_fixture();
-        f.layer.set_working_orbit(Some(30)).unwrap();
+        f.work_on(30);
         let cand =
             f.layer.prepare_filter("active", Some(30), FilterKind::Query, FilterComposition::Replace, 1).unwrap();
         let rev = f.layer.revision().to_json();
@@ -2904,39 +2913,36 @@ mod p5 {
         let Status::Running(job) = r.status else { panic!("{r:?}") };
         f.layer.take_program_job().unwrap();
         let eval = f.evaluator.evaluate(f.layer.filter_preview_request(job).unwrap()).unwrap();
-        f.layer.set_working_orbit(Some(5)).unwrap();
+        f.work_on(5);
         let done = f.layer.finish_filter_preview(FilterReport::evaluated(eval)).unwrap();
         assert_eq!(done.status.code(), Some(code::STALE_FILTER_PREVIEW));
 
-        // 2. Away and back is a change too, through each setter.
-        type Setter = fn(&mut CommandLayer, Option<usize>) -> Result<(), Error>;
-        for set in [CommandLayer::set_filter_working_orbit as Setter, CommandLayer::set_working_orbit as Setter] {
-            let mut f2 = p5_fixture();
-            set(&mut f2.layer, Some(30)).unwrap();
-            let cand2 =
-                f2.layer.prepare_filter("active", Some(30), FilterKind::Query, FilterComposition::Replace, 1).unwrap();
-            let rev2 = f2.layer.revision().to_json();
-            let args = json::object([("predicate", cand2.to_json()), ("revision", rev2)]);
-            let r2 = f2.shell.invoke(&mut f2.layer, FILTER_PREVIEW_ROW, args).unwrap();
-            let Status::Running(job2) = r2.status else { panic!("{r2:?}") };
-            f2.layer.take_program_job().unwrap();
-            let eval2 = f2.evaluator.evaluate(f2.layer.filter_preview_request(job2).unwrap()).unwrap();
-            set(&mut f2.layer, Some(5)).unwrap();
-            set(&mut f2.layer, Some(30)).unwrap();
-            let done2 = f2.layer.finish_filter_preview(FilterReport::evaluated(eval2)).unwrap();
-            assert_eq!(done2.status.code(), Some(code::STALE_FILTER_PREVIEW));
-        }
+        // 2. Away and back is a change too.
+        let mut f2 = p5_fixture();
+        f2.work_on(30);
+        let cand2 =
+            f2.layer.prepare_filter("active", Some(30), FilterKind::Query, FilterComposition::Replace, 1).unwrap();
+        let rev2 = f2.layer.revision().to_json();
+        let args = json::object([("predicate", cand2.to_json()), ("revision", rev2)]);
+        let r2 = f2.shell.invoke(&mut f2.layer, FILTER_PREVIEW_ROW, args).unwrap();
+        let Status::Running(job2) = r2.status else { panic!("{r2:?}") };
+        f2.layer.take_program_job().unwrap();
+        let eval2 = f2.evaluator.evaluate(f2.layer.filter_preview_request(job2).unwrap()).unwrap();
+        f2.work_on(5);
+        f2.work_on(30);
+        let done2 = f2.layer.finish_filter_preview(FilterReport::evaluated(eval2)).unwrap();
+        assert_eq!(done2.status.code(), Some(code::STALE_FILTER_PREVIEW));
 
-        // 3. Bound short name `C3.bad` entered in O30 stays independent of working-orbit changes through BOTH setters!
+        // 3. Bound short name `C3.bad` entered in O30 stays independent of every switch.
         let mut f3 = p5_fixture();
-        f3.layer.set_working_orbit(Some(30)).unwrap();
+        f3.work_on(30);
         let bound =
             f3.layer.prepare_filter("C3.bad", Some(30), FilterKind::Query, FilterComposition::Replace, 1).unwrap();
         let (pjob, pdone) = f3.run_preview(bound.to_json());
         assert!(matches!(pdone.status, Status::Completed(_)));
         let pref = f3.layer.filter_preview(pjob).unwrap().reference();
-        f3.layer.set_working_orbit(Some(5)).unwrap();
-        f3.layer.set_filter_working_orbit(Some(12)).unwrap();
+        f3.work_on(5);
+        f3.work_on(12);
         assert!(matches!(f3.apply_preview(pref).status, Status::Completed(_)));
         assert_eq!(f3.layer.applied_filter().unwrap().unwrap().rules[0].text, "O30.C3.bad");
     }
@@ -4095,9 +4101,9 @@ mod p5 {
                 check_sets(&f, &live.work);
                 check_sets(&f, &live.reference);
 
+                f.work_on(30);
                 for kind in [FilterKind::Position, FilterKind::Identity] {
                     // The buffers of O30 are shown while the filter is counted and applied.
-                    f.layer.set_working_orbit(Some(30)).unwrap();
                     f.layer.set_filter_display_policy(FilterDisplayPolicy { show_reference_buffers: true });
                     let counts = apply(&mut f, kind);
                     let shown = f.layer.resolve_applied_membership().unwrap().unwrap();
@@ -4280,14 +4286,16 @@ mod p5 {
             }
 
             // The working orbit is read only by a filter that names it.
-            f.layer.set_working_orbit(Some(30)).unwrap();
+            f.work_on(30);
             f.apply_expression("active", FilterKind::Query, FilterComposition::Replace);
             let of_30 = f.layer.applied_filter_request(None).unwrap().unwrap();
-            f.layer.set_working_orbit(Some(5)).unwrap();
+            f.work_on(5);
             assert!(!f.layer.applied_filter_stands(&of_30));
             let of_5 = f.layer.applied_filter_request(Some(&of_30)).unwrap().unwrap();
             assert_eq!(given(&f, &of_5), wanted(&f));
-            f.layer.set_working_orbit(None).unwrap();
+            let args = json::object([("session", text("s-p5")), ("confirm", Value::Bool(true))]);
+            let new = f.shell.invoke(&mut f.layer, "session.reset", args).unwrap();
+            assert_eq!(f.layer.working_orbit(), None, "another solve begins without one: {new:?}");
             assert!(f.layer.applied_filter_request(Some(&of_5)).is_err(), "`active` needs a working orbit");
         }
 
@@ -4356,7 +4364,7 @@ mod p5 {
                 for buffers in [false, true] {
                     let mut f = p5_fixture();
                     arrange(&mut f);
-                    f.layer.set_filter_working_orbit(Some(30)).unwrap();
+                    f.work_on(30);
                     f.layer.set_filter_display_policy(FilterDisplayPolicy { show_reference_buffers: buffers });
                     let args = json::object([("cell", Value::Int(2)), ("layer", Value::Int(1))]);
                     let layer_job = start(&mut f, STRUCTURE_LAYER_ROW, args).unwrap();
@@ -4544,7 +4552,6 @@ mod p5 {
             /// A count that has ended here, and one of another layer.
             ended: Option<FilterPreviewRequest>,
             foreign: FilterPreviewRequest,
-            orbit: u64,
             selected: u64,
             /// The preparation that is in force in the editor, and how many have been asked for.
             editor: u64,
@@ -4582,7 +4589,6 @@ mod p5 {
                     approved: None,
                     ended: None,
                     foreign: other.layer.filter_preview_request(job).unwrap().clone(),
-                    orbit: 0,
                     selected: 0,
                     editor: 0,
                     asked: 0,
@@ -4635,7 +4641,7 @@ mod p5 {
                     Fact::Record(name) => self.version(name).to_string(),
                     Fact::State => format!("{} {}", layer.revision().state, layer.snapshot().digest()),
                     Fact::Protection => layer.revision().protection.to_string(),
-                    Fact::Orbit => self.orbit.to_string(),
+                    Fact::Orbit => self.version("solving/orbit").to_string(),
                     Fact::Selected => self.selected.to_string(),
                     Fact::Policy => layer.filter_display_policy().show_reference_buffers.to_string(),
                     Fact::Editor => self.editor.to_string(),
@@ -4952,7 +4958,6 @@ mod p5 {
                     self.f.layer = reopen_p5(&self.f.layer);
                     self.f.shell = Shell::new(Secret::fixed(SECRET), "shell");
                     self.f.layer.set_program_capacity(64);
-                    self.f.layer.set_working_orbit(Some(30)).unwrap();
                     self.f.layer.set_selected_piece(Some(1000)).unwrap();
                 } else {
                     self.f.layer.restart(Secret::fixed([11; 32]));
@@ -4960,7 +4965,6 @@ mod p5 {
                 }
                 self.f.frames = HeadlessFrames::new();
                 self.opening += 1;
-                self.orbit += 1;
                 self.selected += 1;
                 self.f.next_gen = 1;
                 self.dropped = self.counted.pop().map(|old| (old.job, old.reference)).or(self.dropped.take());
@@ -5236,8 +5240,9 @@ mod p5 {
                         mechanical = true;
                     }
                     Op::Orbit(orbit) => {
-                        self.f.layer.set_working_orbit(Some(orbit)).unwrap();
-                        self.orbit += 1;
+                        if self.f.layer.working_orbit() != Some(orbit) {
+                            self.f.work_on(orbit);
+                        }
                     }
                     Op::Select(piece) => {
                         self.f.layer.set_selected_piece(Some(piece)).unwrap();

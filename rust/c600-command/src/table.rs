@@ -496,8 +496,8 @@ const LAYER_ROWS: [&str; 50] = [
     crate::documents::LOG_IMPORT_ROW,
     crate::documents::EXIT_ROW,
     crate::documents::BACKUP_ROW,
-    // K2: the roles of a solve and its setups (`layer/roles.rs`, `layer/setups.rs`; the host answers the search). They are
-    // prepared and not built, and no entry takes their place: what they set is the solver's.
+    // K2: the roles of a solve and its setups (`layer/roles.rs`, `layer/setups.rs`; the host answers the search). No entry
+    // takes their place, built or not: what they set is the solver's.
     "orbit.switch",
     "buffer.assign",
     "protection.orbit.unlock",

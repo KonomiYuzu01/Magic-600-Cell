@@ -345,7 +345,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> FilterPreviewBasis {
         let state = &self.filter_state;
         let shows_buffers = state.display_policy.show_reference_buffers;
-        let orbit = (deps.working_orbit || shows_buffers).then(|| (state.working_orbit_gen, self.working_orbit()));
+        let orbit = (deps.working_orbit || shows_buffers).then(|| self.working_orbit_stamp());
         FilterPreviewBasis {
             session: self.revision.session.clone(),
             epoch: self.revision.epoch,
@@ -426,7 +426,7 @@ impl<S: Store> CommandLayer<S> {
             && basis.mode == self.revision.mode
             && (basis.state, basis.state_digest.as_str()) == (self.revision.state, self.state_digest())
             && basis.display_policy == state.display_policy
-            && basis.working_orbit.is_none_or(|held| held == (state.working_orbit_gen, self.working_orbit()))
+            && basis.working_orbit.is_none_or(|held| held == self.working_orbit_stamp())
             && basis.selected_piece.is_none_or(|held| held == (state.selected_piece_gen, state.selected_piece))
             && basis.protection.as_ref().is_none_or(|(revision, orbits)| {
                 *revision == self.revision.protection && *orbits == self.protected_orbits_digest()

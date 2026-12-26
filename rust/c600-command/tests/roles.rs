@@ -1,0 +1,791 @@
+//! K2, the solver's working orbit, the two buffers and the opening of one lock (draft). Each test is one case that must
+//! never happen.
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use c600_command::layer::roles::{self, Place, Roles};
+use c600_command::layer::solving;
+use c600_command::{
+    code, Caller, CommandLayer, Direction, Error, Fate, HeadlessFrames, Invocation, MemoryStore, Overlay, Provenance,
+    Receipt, RecordValue, RecordWrite, Secret, Shell, Status, Table, Transaction, TransactionKind, JUMBLE_ON_ROW,
+    POLICY_ROW, RECORD_ROW,
+};
+use c600_jumble::completion::PieceIssue;
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
+use c600_kernel::json::{self, Value};
+use c600_kernel::{Kernel, ProtectionMode, PIECES};
+
+const SWITCH: &str = "orbit.switch";
+const ASSIGN: &str = "buffer.assign";
+const UNLOCK: &str = "protection.orbit.unlock";
+const LOCK: &str = "protection.orbit.set";
+const TARGET: &str = "target.current.set";
+
+const ORBIT_RECORD: &str = "solving/orbit";
+const A_RECORD: &str = "solving/buffer/a";
+const B_RECORD: &str = "solving/buffer/b";
+const TARGET_RECORD: &str = "solving/target";
+
+/// Positions of O33, by their numbers. None is one of the certified buffers 2712 and 175618.
+const O33: [i64; 4] = [115, 237, 364, 431];
+/// Positions of O30.
+const O30: [i64; 3] = [83, 91, 97];
+
+/// The kernel, the engine's context and the record of the pinned menu.
+fn model() -> &'static (Arc<Kernel>, Arc<Context>, Value) {
+    static MODEL: OnceLock<(Arc<Kernel>, Arc<Context>, Value)> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let context = Arc::new(Context::load(&repo.join("assets")).unwrap());
+        let bytes = std::fs::read(repo.join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let menu = json::parse(&bytes).unwrap().get("menu").unwrap().clone();
+        (Arc::new(Kernel::load(&repo.join("assets")).unwrap()), context, menu)
+    })
+}
+
+fn secret() -> Secret {
+    Secret::fixed([9; 32])
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.to_owned())
+}
+
+fn one(name: &str, value: Value) -> Value {
+    json::object([(name, value)])
+}
+
+fn orbit(n: i64) -> Value {
+    one("orbit", Value::Int(n))
+}
+
+fn assign(role: &str, position: i64) -> Value {
+    json::object([("role", text(role)), ("position", Value::Int(position))])
+}
+
+fn unlock(n: i64) -> Value {
+    json::object([("orbit", Value::Int(n)), ("confirm", Value::Bool(true))])
+}
+
+fn lock(orbits: &[i64]) -> Value {
+    let orbits = Value::Array(orbits.iter().copied().map(Value::Int).collect());
+    json::object([("orbits", orbits), ("confirm", Value::Bool(true))])
+}
+
+fn target(piece: i64, destination: i64) -> Value {
+    json::object([("piece", Value::Int(piece)), ("destination", Value::Int(destination))])
+}
+
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+struct Fixture {
+    layer: CommandLayer,
+    shell: Shell,
+    frames: HeadlessFrames,
+}
+
+fn fixture() -> Fixture {
+    begun(true)
+}
+
+/// A new solve, with or without the pinned menu and its exact model.
+fn begun(pinned: bool) -> Fixture {
+    let (kernel, context, menu) = model();
+    let (start, free) = (kernel.solved(), kernel.protected_set(&[]).unwrap());
+    let (table, store) = (Table::h08().with_drafts(), MemoryStore::default());
+    let mut layer = CommandLayer::new(kernel.clone(), table, secret(), store, "solve", start, free);
+    if pinned {
+        layer.pin_menu(context.clone(), Menu::from_record(context, menu).unwrap()).unwrap();
+    }
+    layer.set_provenance(Box::new(Reader));
+    layer.set_settle(Duration::ZERO);
+    let mut f = Fixture { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() };
+    f.session("session.new");
+    f
+}
+
+fn reopen(store: MemoryStore) -> CommandLayer {
+    let (kernel, context, menu) = model();
+    let (table, menu) = (Table::h08().with_drafts(), Menu::from_record(context, menu).unwrap());
+    CommandLayer::open_with_menu(kernel.clone(), table, secret(), store, context.clone(), menu).unwrap()
+}
+
+/// All that the solver sees of the roles, the locks and the policy, with the puzzle that it belongs to.
+type Seen = (Roles, Vec<usize>, ProtectionMode, String);
+
+fn seen(layer: &CommandLayer) -> Seen {
+    let digest = layer.snapshot().digest().to_owned();
+    (layer.roles().unwrap(), layer.protected().orbits().to_vec(), layer.policy(), digest)
+}
+
+fn place(position: i64, occupant: i64) -> Option<Place> {
+    Some(Place { position, occupant: Some(occupant) })
+}
+
+/// What `roles` answers when the solver named nothing in this solve.
+fn nothing() -> Roles {
+    Roles { orbit: None, target: None, buffers: [None, None], certified: None }
+}
+
+impl Fixture {
+    fn call(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    /// Presses `row`, which must become one action, and gives its number.
+    #[track_caller]
+    fn done(&mut self, row: &str, args: Value) -> u64 {
+        let actions = self.layer.store().log.len();
+        let status = self.call(row, args).status;
+        assert!(matches!(status, Status::Committed(_) | Status::Completed(_)), "{row}: {status:?}");
+        assert_eq!(self.layer.store().log.len(), actions + 1, "{row} is one action");
+        self.layer.position().order
+    }
+
+    /// Presses `row`, which must be refused with `code` and these words, and must write nothing.
+    #[track_caller]
+    fn refused(&mut self, row: &str, args: Value, code: &str, words: &str) {
+        let stands = |f: &Fixture| (f.layer.store().log.len(), f.layer.records().clone(), seen(&f.layer));
+        let before = stands(self);
+        let status = self.call(row, args).status;
+        let Status::Refused(error) = status else { panic!("{row} is not refused: {status:?}") };
+        assert_eq!((error.code, error.detail.as_str()), (code, words), "{row}");
+        assert_eq!(stands(self), before, "{row} left something");
+    }
+
+    fn session(&mut self, row: &str) -> u64 {
+        self.done(row, json::object([("session", text("solve")), ("confirm", Value::Bool(true))]))
+    }
+
+    #[track_caller]
+    fn commit(&mut self, draft: Value) -> Status {
+        let status = self.call("operation.preview", one("draft", draft)).status;
+        let Status::Running(id) = status else { panic!("{status:?}") };
+        self.layer.run_jobs();
+        if self.frames.present(&mut self.shell, &mut self.layer, id).is_err() {
+            return self.layer.preview().map_or(Status::Accepted, |_| Status::Accepted);
+        }
+        self.call("operation.execute", one("preview", Value::Int(id as i64))).status
+    }
+
+    #[track_caller]
+    fn turn(&mut self, letters: &[i64]) {
+        let moves = Value::Array(letters.iter().copied().map(Value::Int).collect());
+        let word = json::object([("kind", text("word")), ("moves", moves)]);
+        let status = self.commit(one("recipe", Value::Array(vec![word])));
+        assert!(matches!(status, Status::Committed(_)), "{status:?}");
+    }
+
+    /// Mixes the puzzle, which begins another solve.
+    fn scramble(&mut self) {
+        let args = json::object([("seed", Value::Int(7)), ("length", Value::Int(20)), ("phase", text("Core"))]);
+        self.done("session.scramble", args);
+        let status = self.commit(solving::draft_ref());
+        assert!(matches!(status, Status::Committed(_)), "{status:?}");
+    }
+
+    #[track_caller]
+    fn step(&mut self, direction: Direction) {
+        let hint = self.layer.undo_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        self.done(row, json::object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
+    }
+
+    fn undo(&mut self) {
+        self.step(Direction::Undo);
+    }
+
+    fn redo(&mut self) {
+        self.step(Direction::Redo);
+    }
+
+    /// O33 with a Target and two buffers that the solver chose, none of them certified.
+    fn roles_of_o33(&mut self) {
+        self.done(SWITCH, orbit(33));
+        self.done(TARGET, target(O33[2], O33[3]));
+        self.done(ASSIGN, assign("A", O33[0]));
+        self.done(ASSIGN, assign("B", O33[1]));
+    }
+
+    /// The solve opened again from what its journal says as text, as one on a disk is read.
+    fn reopened(&self) -> CommandLayer {
+        let store = self.layer.store().clone();
+        for transaction in &store.log {
+            let written = json::parse(transaction.to_json().canonical().as_bytes()).unwrap();
+            let read = Transaction::from_json(&written);
+            assert_eq!(read.as_ref(), Some(transaction), "the journal does not read back");
+        }
+        let layer = reopen(store);
+        assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
+        layer
+    }
+}
+
+/// The piece in every position, counted from the labels alone.
+fn occupants(layer: &CommandLayer) -> Vec<Option<i64>> {
+    let (labels, slot_piece) = (layer.snapshot().labels(), &model().1.model.slot_piece);
+    let mut found: Vec<Option<i64>> = vec![None; PIECES];
+    for (slot, &position) in slot_piece.iter().enumerate() {
+        let piece = i64::from(slot_piece[labels[slot] as usize]);
+        let held = found[position as usize].get_or_insert(piece);
+        assert_eq!(*held, piece, "a position with parts of two pieces");
+    }
+    found
+}
+
+/// The positions of `orbit` whose stickers are not all home, by their numbers, each with what is wrong.
+fn unfinished(layer: &CommandLayer, orbit: i64) -> Vec<(i64, Option<i64>, PieceIssue)> {
+    let (labels, model) = (layer.snapshot().labels(), &model().1.model);
+    let mut wrong = std::collections::BTreeSet::new();
+    for (slot, &position) in model.slot_piece.iter().enumerate() {
+        if labels[slot] != slot as i32 && i64::from(model.orbit_id[position as usize]) == orbit {
+            wrong.insert(position as usize);
+        }
+    }
+    let occupants = occupants(layer);
+    let issue = |position: usize| match occupants[position] {
+        Some(piece) if piece == position as i64 => PieceIssue::TurnedInPlace,
+        _ => PieceIssue::Moved,
+    };
+    wrong.into_iter().map(|position| (position as i64, occupants[position], issue(position))).collect()
+}
+
+// ----- 1 -----
+
+/// Never: a role, a lock or the policy is another after closing and opening again, or after steps back and forward; a
+/// role of an undone step is still shown.
+#[test]
+fn roles_locks_and_policy_open_again_as_they_were() {
+    let mut f = fixture();
+    let mut stood = vec![seen(&f.layer)];
+    assert_eq!(stood[0].0, nothing());
+    let acts: [(&str, Value); 8] = [
+        (SWITCH, orbit(33)),
+        (TARGET, target(O33[2], O33[3])),
+        (ASSIGN, assign("A", O33[0])),
+        (ASSIGN, assign("B", O33[1])),
+        (ASSIGN, assign("B", 175618)),
+        (LOCK, lock(&[2, 5, 30])),
+        (UNLOCK, unlock(5)),
+        (POLICY_ROW, json::object([("policy", text("strict")), ("confirm", Value::Bool(true))])),
+    ];
+    for (row, args) in acts {
+        f.done(row, args);
+        stood.push(seen(&f.layer));
+        assert_eq!(seen(&f.reopened()), *stood.last().unwrap(), "{row}, opened again");
+    }
+    let (roles, locked, policy, _) = stood.last().unwrap();
+    assert_eq!(roles.orbit, Some(33));
+    assert_eq!(roles.buffers, [place(O33[0], O33[0]), place(175618, 175618)]);
+    let named = roles.target.as_ref().unwrap();
+    assert_eq!((&named.place, named.wanted, named.wanted_at), (&place(O33[3], O33[3]).unwrap(), O33[2], Some(O33[2])));
+    assert!(named.current);
+    assert_eq!((locked.as_slice(), *policy), (&[2, 30][..], ProtectionMode::Strict));
+
+    let last = stood.len() - 1;
+    for at in (0..last).rev() {
+        f.undo();
+        assert_eq!(seen(&f.layer), stood[at], "step {at} back");
+        assert_eq!(seen(&f.reopened()), stood[at], "step {at} back, opened again");
+    }
+    for (at, then) in stood.iter().enumerate().skip(1) {
+        f.redo();
+        assert_eq!(seen(&f.layer), *then, "step {at} again");
+    }
+    assert_eq!(seen(&f.reopened()), stood[last]);
+}
+
+/// Never: a role of one solve is shown for another. A scramble and a reset begin a solve in which nothing is named; the
+/// step back over them gives the solve before with all it had.
+#[test]
+fn another_solve_begins_without_roles_and_a_step_back_brings_them() {
+    let reset = |f: &mut Fixture| {
+        f.session("session.reset");
+    };
+    let begins: [fn(&mut Fixture); 2] = [Fixture::scramble, reset];
+    for (which, begin) in begins.into_iter().enumerate() {
+        let mut f = fixture();
+        f.turn(&[1, 14]);
+        f.roles_of_o33();
+        let before = seen(&f.layer);
+        begin(&mut f);
+        assert_eq!(f.layer.roles().unwrap(), nothing(), "solve {which}");
+        assert_eq!((roles::working_orbit(&f.layer), roles::buffers(&f.layer)), (None, [None, None]));
+        assert_eq!(f.layer.working_orbit(), None, "the filter reads the orbit of the solve before");
+        assert_eq!(f.reopened().roles().unwrap(), nothing(), "solve {which}, opened again");
+        let words = "choose a working orbit first";
+        f.refused(ASSIGN, assign("A", O33[0]), code::NAMED_OBJECT_INVALID, words);
+
+        // The same orbit is named anew, and nothing of the solve before comes with it.
+        f.done(SWITCH, orbit(33));
+        let roles = f.layer.roles().unwrap();
+        assert_eq!((roles.orbit, &roles.target, &roles.buffers), (Some(33), &None, &[None, None]), "solve {which}");
+        f.done(ASSIGN, assign("B", O33[0]));
+        assert_eq!(seen(&f.reopened()), seen(&f.layer));
+
+        while f.layer.snapshot().digest() != before.3 || f.layer.roles().unwrap() == nothing() {
+            f.undo();
+        }
+        if which == 0 && f.layer.record("solving/draft/core").is_some() {
+            f.undo();
+        }
+        assert_eq!(seen(&f.layer), before, "solve {which}");
+        assert_eq!(seen(&f.reopened()), before, "solve {which}, opened again");
+    }
+}
+
+// ----- 2 -----
+
+/// Never: a switch loses the Target or a buffer without a way back, or one step brings back a part of them.
+#[test]
+fn a_switch_lets_all_three_go_and_one_undo_brings_all_three_back() {
+    let mut f = fixture();
+    f.roles_of_o33();
+    let before =
+        (seen(&f.layer), [ORBIT_RECORD, TARGET_RECORD, A_RECORD, B_RECORD].map(|r| f.layer.record(r).cloned()));
+    f.done(SWITCH, orbit(30));
+    let roles = f.layer.roles().unwrap();
+    assert_eq!((roles.orbit, &roles.target, &roles.buffers), (Some(30), &None, &[None, None]));
+    assert!(f.layer.current_target().is_none(), "the Target stays although the orbit changed");
+    let after = seen(&f.layer);
+
+    f.undo();
+    let now = (seen(&f.layer), [ORBIT_RECORD, TARGET_RECORD, A_RECORD, B_RECORD].map(|r| f.layer.record(r).cloned()));
+    assert_eq!(now, before);
+    assert_eq!(seen(&f.reopened()), before.0);
+    f.redo();
+    assert_eq!(seen(&f.layer), after);
+    assert_eq!(seen(&f.reopened()), after);
+}
+
+/// Never: a write that did not land, or of which nobody knows whether it did, leaves half a switch.
+#[test]
+fn a_switch_lands_whole_or_not_at_all() {
+    let lost = Error::new(code::COMMIT_FATE, "the disk is full");
+    for (fate, writes) in [(Fate::RolledBack(lost), false), (Fate::Unknown, false), (Fate::Unknown, true)] {
+        let mut f = fixture();
+        f.roles_of_o33();
+        let before = seen(&f.layer);
+        let store = f.layer.store_mut();
+        (store.unknown_writes, store.inject) = (writes, [fate].into());
+        let status = f.call(SWITCH, orbit(30)).status;
+        assert!(matches!(status, Status::Failed(_) | Status::UnknownOutcome), "{status:?}");
+        assert_eq!(seen(&f.layer), before, "nothing is adopted before the write is known");
+        let opened = seen(&f.reopened());
+        let expected = match writes {
+            false => before,
+            true => {
+                (Roles { orbit: Some(30), certified: opened.0.certified, ..nothing() }, before.1, before.2, before.3)
+            }
+        };
+        assert_eq!(opened, expected, "written: {writes}");
+    }
+}
+
+/// Never: a press that changes nothing takes an undo step, which would also throw away what a redo can bring back.
+#[test]
+fn naming_what_stands_already_writes_nothing() {
+    let mut f = fixture();
+    f.roles_of_o33();
+    f.done(SWITCH, orbit(30));
+    f.undo();
+    f.refused(SWITCH, orbit(33), code::NAMED_OBJECT_INVALID, "O33 is the working orbit already");
+    f.refused(ASSIGN, assign("A", O33[0]), code::NAMED_OBJECT_INVALID, "buffer A is at position 115 already");
+    f.redo();
+    assert_eq!(roles::working_orbit(&f.layer), Some(30));
+}
+
+/// Never: an orbit that is none, a position outside the working orbit, or two roles at one position.
+#[test]
+fn what_is_no_role_is_refused_in_words() {
+    let mut f = fixture();
+    let invalid = code::NAMED_OBJECT_INVALID;
+    f.refused(ASSIGN, assign("A", O33[0]), invalid, "choose a working orbit first");
+    for outside in [-1, 35] {
+        f.refused(SWITCH, orbit(outside), invalid, &format!("orbit {outside} is out of range (0 to 34)"));
+    }
+    f.refused(SWITCH, json::object([]), code::ARGUMENT_FORM, r#"`orbit.switch` takes {"orbit": "OrbitId"}"#);
+    for value in [Value::Null, text("O33")] {
+        f.refused(SWITCH, one("orbit", value), code::ARGUMENT_FORM, "`orbit` is an orbit's number");
+    }
+    f.roles_of_o33();
+    let three = "the Target and the buffers are three different positions";
+    f.refused(ASSIGN, assign("A", O33[1]), invalid, &format!("buffer B is at position 237: {three}"));
+    f.refused(ASSIGN, assign("B", O33[0]), invalid, &format!("buffer A is at position 115: {three}"));
+    f.refused(ASSIGN, assign("B", O33[3]), invalid, &format!("the Target is at position 431: {three}"));
+    f.refused(ASSIGN, assign("A", O30[0]), invalid, "position 83 is outside the working orbit O33");
+    f.refused(ASSIGN, assign("A", 0), invalid, "position 0 is outside the working orbit O33");
+    f.refused(ASSIGN, assign("A", PIECES as i64), invalid, "Position must be an integer in 0..177119");
+    let words = r#"`buffer.assign` takes {"position": "PositionId", "role": "A|B"}"#;
+    f.refused(ASSIGN, json::object([("role", text("A"))]), code::ARGUMENT_FORM, words);
+    for role in ["C", "a"] {
+        f.refused(ASSIGN, assign(role, O33[0]), code::ARGUMENT_FORM, "`role` is A or B");
+    }
+}
+
+// ----- 3 -----
+
+/// Never: a lock is taken away without a confirmed press, or with it another lock; a lock that is on the list does not
+/// refuse the next commit, or one that is not on it does.
+#[test]
+fn an_unlock_takes_the_named_lock_alone_and_only_confirmed() {
+    let mut f = fixture();
+    f.done(LOCK, lock(&[5, 30, 33]));
+    let words = "releasing a protected orbit needs confirmation";
+    for args in [orbit(30), json::object([("orbit", Value::Int(30)), ("confirm", Value::Bool(false))])] {
+        f.refused(UNLOCK, args, code::CONFIRMATION_REQUIRED, words);
+    }
+    f.refused(UNLOCK, unlock(7), code::NAMED_OBJECT_INVALID, "O07 is not locked");
+    f.refused(UNLOCK, unlock(35), code::NAMED_OBJECT_INVALID, "orbit 35 is out of range (0 to 34)");
+    let protection = f.layer.revision().protection;
+    f.done(UNLOCK, unlock(30));
+    assert_eq!((f.layer.protected().orbits(), f.layer.revision().protection), (&[5, 33][..], protection + 1));
+    let refused = |f: &mut Fixture| {
+        let word = json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(1)]))]);
+        !matches!(f.commit(one("recipe", Value::Array(vec![word]))), Status::Committed(_))
+    };
+    assert!(refused(&mut f), "every turn moves pieces of O05 and O33");
+    f.done(UNLOCK, unlock(5));
+    assert!(refused(&mut f), "every turn moves pieces of O33");
+    f.done(UNLOCK, unlock(33));
+    assert!(!refused(&mut f), "nothing is locked");
+    f.undo();
+    f.undo();
+    assert_eq!(f.layer.protected().orbits(), [33]);
+    assert!(refused(&mut f), "the undo of the unlock locks again");
+    assert_eq!(seen(&f.reopened()), seen(&f.layer));
+}
+
+// ----- 4 -----
+
+/// Never: the program fills in a buffer, a Target or an orbit. The certified buffers are told as a fact beside them, for
+/// each of the 35 orbits those of the star itself.
+#[test]
+fn nothing_is_chosen_for_the_solver() {
+    let (kernel, context, _) = model();
+    let mut f = fixture();
+    for n in 0..35 {
+        f.done(SWITCH, orbit(n));
+        let roles = f.layer.roles().unwrap();
+        assert_eq!((roles.orbit, &roles.target, &roles.buffers), (Some(n), &None, &[None, None]), "O{n:02}");
+        let [a, b, third] = roles.certified.expect("every orbit has certified buffers");
+        assert_eq!(kernel.orbit_buffers(n as usize), Some([a as usize, b as usize]));
+        if [30, 33, 34].contains(&n) {
+            // The three positions of the orbit that the star of the tree's root moves.
+            let star =
+                [("kind", text("star")), ("orbit", Value::Int(n)), ("node", Value::Int(0)), ("sign", Value::Int(1))];
+            let star = kernel.recipe(&Value::Array(vec![json::object(star)])).unwrap();
+            let effect = kernel.effect(&star).unwrap();
+            let of = |slot: &i32| i64::from(context.model.slot_piece[*slot as usize]);
+            let mut moved: Vec<i64> = effect.destination().iter().map(of).collect();
+            moved.retain(|&p| i64::from(context.model.orbit_id[p as usize]) == n);
+            moved.sort_unstable();
+            moved.dedup();
+            let mut told = vec![a, b, third];
+            told.sort_unstable();
+            assert_eq!(moved, told, "O{n:02}");
+        }
+    }
+}
+
+/// Never: the list of unfinished positions is ordered by anything but the number, leaves one out, or names a turned piece
+/// as finished.
+#[test]
+fn the_unfinished_positions_come_by_number_and_none_is_missing() {
+    let mut f = fixture();
+    for n in [0, 33] {
+        let none = f.layer.unfinished(n, None, 10).unwrap();
+        assert_eq!((none.positions.len(), none.left, none.more), (0, Some(0), false), "O{n:02} of the solved puzzle");
+    }
+    f.scramble();
+    let mut turned = 0;
+    for n in 0..35 {
+        let expected = unfinished(&f.layer, n);
+        turned += expected.iter().filter(|(_, _, issue)| *issue == PieceIssue::TurnedInPlace).count();
+        let (mut read, mut after) = (Vec::new(), None);
+        loop {
+            let page = f.layer.unfinished(n, after, 997).unwrap();
+            assert_eq!(page.left, Some(expected.len()), "O{n:02}");
+            read.extend(page.positions.iter().map(|at| (at.position, at.occupant, at.issue)));
+            if !page.more {
+                break;
+            }
+            assert_eq!(page.positions.len(), 997);
+            after = page.positions.last().map(|at| at.position);
+        }
+        assert_eq!(read, expected, "O{n:02}");
+        let row = &f.layer.completion().facts.unwrap().orbits[n as usize + 1];
+        assert_eq!((row.orbit, row.pieces - row.home), (n as i32, expected.len()), "the same number as the facts");
+    }
+    assert!(turned > 0, "the mixed puzzle has no turned piece to tell");
+    // A page behind the last position is empty and still says how many are left.
+    let behind = f.layer.unfinished(33, Some(PIECES as i64), 5).unwrap();
+    assert!(behind.positions.is_empty() && behind.left.unwrap() > 0);
+    let refused = f.layer.unfinished(35, None, 5).unwrap_err();
+    assert_eq!((refused.code, &*refused.detail), (code::NAMED_OBJECT_INVALID, "orbit 35 is out of range (0 to 34)"));
+}
+
+/// Never: a role tells another occupant than the one that sits there now, or a Target that was named before the last
+/// commit passes for one that was named now.
+#[test]
+fn the_occupants_are_those_of_the_head() {
+    let mut f = fixture();
+    f.roles_of_o33();
+    for letter in [3, 17, 400, 1100, 5, 88] {
+        f.turn(&[letter]);
+    }
+    let (roles, occupants) = (f.layer.roles().unwrap(), occupants(&f.layer));
+    let sits = |position: i64| Some(Place { position, occupant: occupants[position as usize] });
+    assert_eq!(roles.buffers, [sits(O33[0]), sits(O33[1])]);
+    let named = roles.target.unwrap();
+    assert_eq!((Some(named.place), named.wanted, named.current), (sits(O33[3]), O33[2], false));
+    assert_eq!(named.wanted_at, occupants.iter().position(|&piece| piece == Some(O33[2])).map(|p| p as i64));
+}
+
+// ----- 6 -----
+
+/// Never: a journal without these records is refused, or one with a value that no press of the solver wrote is believed.
+#[test]
+fn a_journal_with_a_foreign_role_is_refused() {
+    let mut plain = fixture();
+    plain.turn(&[1]);
+    plain.done(LOCK, lock(&[2]));
+    assert_eq!(plain.reopened().roles().unwrap(), nothing(), "a journal from before the roles");
+
+    let mut f = fixture();
+    f.done(LOCK, lock(&[2, 5, 30]));
+    f.roles_of_o33();
+    f.done(SWITCH, orbit(30));
+    f.done(UNLOCK, unlock(5));
+    f.reopened();
+    let value = |payload: Value, row: &str| Some(RecordValue { payload, provenance: row.into() });
+    let at = |row: &str, nth: usize| {
+        let log = f.layer.store().log.iter().enumerate();
+        log.filter(|(_, tx)| tx.row == row).nth(nth).expect(row).0
+    };
+    let write = |tx: &mut Transaction, name: &str, to: Option<RecordValue>| {
+        let mut writes = tx.record.iter_mut().chain(&mut tx.records);
+        writes.find(|write| write.name == name).expect(name).value = to;
+    };
+    type Change<'a> = Box<dyn Fn(&mut Transaction) + 'a>;
+    let (second, first, a, b, opened) = (at(SWITCH, 1), at(SWITCH, 0), at(ASSIGN, 0), at(ASSIGN, 1), at(UNLOCK, 0));
+    let cases: Vec<(&str, usize, Change)> = vec![
+        ("the Target stays", second, Box::new(|tx| tx.records.retain(|write| write.name != TARGET_RECORD))),
+        ("buffer A stays", second, Box::new(|tx| tx.records.retain(|write| write.name != A_RECORD))),
+        (
+            "buffer B is another",
+            second,
+            Box::new(move |tx| write(tx, B_RECORD, value(one("position", Value::Int(O30[0])), ASSIGN))),
+        ),
+        ("the same orbit", second, Box::new(move |tx| write(tx, ORBIT_RECORD, value(orbit(33), SWITCH)))),
+        ("no orbit", second, Box::new(move |tx| write(tx, ORBIT_RECORD, None))),
+        ("an orbit that is none", first, Box::new(move |tx| write(tx, ORBIT_RECORD, value(orbit(35), SWITCH)))),
+        (
+            "more than an orbit",
+            first,
+            Box::new(move |tx| {
+                let more = json::object([("orbit", Value::Int(33)), ("next", Value::Int(34))]);
+                write(tx, ORBIT_RECORD, value(more, SWITCH));
+            }),
+        ),
+        ("another maker", first, Box::new(move |tx| write(tx, ORBIT_RECORD, value(orbit(33), "a run")))),
+        ("a record beside them", first, Box::new(|tx| tx.records.push(RecordWrite { name: "x".into(), value: None }))),
+        ("another result", first, Box::new(|tx| tx.result = Some("0".repeat(64)))),
+        ("a run switched", first, Box::new(|tx| tx.caller = Caller::Runtime { run: "job-1".into() })),
+        ("another row switched", first, Box::new(|tx| tx.row = "filter.apply".into())),
+        ("a set of the solver switched", first, Box::new(|tx| tx.row = "set.save".into())),
+        (
+            "one record alone",
+            first,
+            Box::new(|tx| {
+                tx.kind = TransactionKind::Record;
+                tx.record = tx.records.iter().find(|write| write.name == ORBIT_RECORD).cloned();
+                (tx.records, tx.job, tx.result) = (Vec::new(), None, None);
+            }),
+        ),
+        (
+            "a buffer in another orbit",
+            a,
+            Box::new(move |tx| write(tx, A_RECORD, value(one("position", Value::Int(O30[0])), ASSIGN))),
+        ),
+        (
+            "two buffers at one place",
+            b,
+            Box::new(move |tx| write(tx, B_RECORD, value(one("position", Value::Int(O33[0])), ASSIGN))),
+        ),
+        (
+            "a buffer at the Target",
+            b,
+            Box::new(move |tx| write(tx, B_RECORD, value(one("position", Value::Int(O33[3])), ASSIGN))),
+        ),
+        ("a buffer under another row", a, Box::new(|tx| tx.row = RECORD_ROW.into())),
+        ("a buffer as the Target", a, Box::new(|tx| tx.row = TARGET.into())),
+        (
+            "a buffer row that writes the orbit",
+            a,
+            Box::new(|tx| tx.record.as_mut().unwrap().name = ORBIT_RECORD.into()),
+        ),
+        (
+            "a buffer row that writes the Target",
+            a,
+            Box::new(|tx| tx.record.as_mut().unwrap().name = TARGET_RECORD.into()),
+        ),
+        ("a run named a buffer", a, Box::new(|tx| tx.caller = Caller::Runtime { run: "job-1".into() })),
+        ("an unlock of two", opened, Box::new(|tx| tx.orbits = vec![2])),
+        ("an unlock of another", opened, Box::new(|tx| tx.orbits = vec![2, 5, 30, 33])),
+        ("an unlock that locks", opened, Box::new(|tx| tx.orbits = vec![2, 31])),
+        ("an unlock of none", opened, Box::new(|tx| tx.orbits = vec![2, 5, 30])),
+        ("an unlock without its confirmation", opened, Box::new(|tx| tx.confirm = false)),
+        ("a run unlocked", opened, Box::new(|tx| tx.caller = Caller::Runtime { run: "job-1".into() })),
+        ("an unlock as a switch", opened, Box::new(|tx| tx.row = SWITCH.into())),
+    ];
+    for (what, order, change) in cases {
+        let mut store = f.layer.store().clone();
+        change(&mut store.log[order]);
+        let opened = reopen(store);
+        let why = opened.recovery().unwrap_or_else(|| panic!("{what} is believed"));
+        assert_eq!(why.code, code::UNADMITTED_JOURNAL_ACTION, "{what}: {why:?}");
+        assert_eq!(opened.position().order, order as u64, "{what}: what stood before it stands");
+    }
+}
+
+/// Never: a language module takes the place of a row that decides a role.
+#[test]
+fn no_entry_serves_a_role_row() {
+    let mut table = Table::h08().with_drafts();
+    for row in [SWITCH, ASSIGN, UNLOCK] {
+        let overlay = Overlay { module: "tools/own".into(), entry: "run".into() };
+        assert_eq!(table.serve_row(row, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "{row}");
+    }
+}
+
+/// Never: another row or a run writes the working orbit, a buffer or, as a switch, the Target.
+#[test]
+fn only_the_role_rows_write_the_roles() {
+    let mut f = fixture();
+    let words = "only the role rows write the working orbit and the buffers";
+    for name in [ORBIT_RECORD, A_RECORD, B_RECORD] {
+        let args = json::object([("payload", orbit(3)), ("provenance", text("ok")), ("record", text(name))]);
+        f.refused(RECORD_ROW, args, code::ARGUMENT_FORM, words);
+    }
+    f.done(LOCK, lock(&[5]));
+    for (row, args) in [(SWITCH, orbit(3)), (ASSIGN, assign("A", 7)), (UNLOCK, unlock(5))] {
+        let before = (seen(&f.layer), f.layer.store().log.len());
+        let command = format!("run/{row}");
+        let epoch = f.layer.revision().epoch;
+        let run = Invocation { command, row: row.into(), args, token: None, epoch, budget: None };
+        let status = f.layer.invoke(&Caller::Runtime { run: "stray".into() }, run).status;
+        assert!(!matches!(status, Status::Completed(_) | Status::Running(_)), "{row}: {status:?}");
+        assert_eq!((seen(&f.layer), f.layer.store().log.len()), before, "{row}");
+    }
+}
+
+// ----- 7 -----
+
+/// Never: with Jumble on a role is named or read as if the labels of the retained puzzle were true. The names stay, what
+/// sits there is not known, and a lock can still be opened.
+#[test]
+fn with_jumble_on_no_occupant_is_told_and_no_role_is_named() {
+    let mut f = fixture();
+    f.roles_of_o33();
+    f.done(LOCK, lock(&[5, 30]));
+    let named = f.layer.roles().unwrap();
+    let revision = f.layer.revision().to_json();
+    f.done(JUMBLE_ON_ROW, one("revision", revision));
+    let words = "the retained workflow needs Jumble off";
+    for (row, args) in [(SWITCH, orbit(30)), (ASSIGN, assign("A", O33[2]))] {
+        assert_eq!(f.layer.availability(row).unwrap_err().code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+        f.refused(row, args, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, words);
+    }
+    assert_eq!(f.layer.unfinished(33, None, 5).unwrap_err().code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+    let roles = f.layer.roles().unwrap();
+    let unknown = |position| Some(Place { position, occupant: None });
+    assert_eq!((roles.orbit, roles.certified), (Some(33), named.certified));
+    assert_eq!(roles.buffers, [unknown(O33[0]), unknown(O33[1])]);
+    let target = roles.target.unwrap();
+    assert_eq!((Some(target.place), target.wanted, target.wanted_at), (unknown(O33[3]), O33[2], None));
+    assert!(!target.current);
+    f.done(UNLOCK, unlock(5));
+    assert_eq!(f.layer.protected().orbits(), [30]);
+    assert_eq!(seen(&f.reopened()), seen(&f.layer));
+}
+
+// ----- 8 and the filter -----
+
+/// Never: a filter reads another working orbit than the one of the solve, or keeps one that was undone.
+#[test]
+fn the_filter_and_the_short_names_read_the_same_orbit() {
+    let mut f = fixture();
+    f.roles_of_o33();
+    let both = |layer: &CommandLayer| (layer.working_orbit(), roles::working_orbit(layer));
+    assert_eq!(both(&f.layer), (Some(33), Some(33)));
+    f.done(SWITCH, orbit(30));
+    assert_eq!(both(&f.layer), (Some(30), Some(30)));
+    assert_eq!(both(&f.reopened()), (Some(30), Some(30)));
+    f.undo();
+    assert_eq!(both(&f.layer), (Some(33), Some(33)));
+}
+
+/// Never: a reading for one orbit walks over the pieces of all, or holds up the thread that draws. The readings of the
+/// small O34 are held to a part of the time of one pass over the puzzle, which a busy computer slows as much. It prints
+/// what they take, and those of the large O05.
+#[test]
+fn a_reading_for_one_orbit_reads_that_orbit_alone() {
+    let mut f = fixture();
+    f.scramble();
+    let middle = |what: &str, read: &dyn Fn()| {
+        read();
+        let mut took: Vec<Duration> = (0..41).map(|_| (Instant::now(), read()).0.elapsed()).collect();
+        took.sort_unstable();
+        println!("{what}: middle {:?}, longest {:?}", took[20], took[40]);
+        took[20]
+    };
+    for n in [34, 5] {
+        let orbit_id = &model().1.model.orbit_id;
+        let own: Vec<i64> = (0..PIECES).filter(|&p| i64::from(orbit_id[p]) == n).map(|p| p as i64).collect();
+        f.done(SWITCH, orbit(n));
+        f.done(ASSIGN, assign("A", own[0]));
+        f.done(ASSIGN, assign("B", own[1]));
+        // The longest way to the wanted piece: it stands at the last position of its orbit.
+        let last = *own.last().unwrap();
+        f.done(TARGET, target(occupants(&f.layer)[last as usize].unwrap(), own[2]));
+        assert_eq!(f.layer.roles().unwrap().target.unwrap().wanted_at, Some(last));
+        let layer = &f.layer;
+        let pass = middle("one pass over the labels", &|| drop(layer.positions(&[0]).unwrap()));
+        let page = |limit| layer.unfinished(n, None, limit).unwrap();
+        let readings = [
+            middle(&format!("solve.roles, O{n:02}"), &|| drop(layer.roles().unwrap())),
+            middle(&format!("solve.unfinished, 20 of O{n:02}"), &|| drop(page(20))),
+            middle(&format!("solve.unfinished, 1000 of O{n:02}"), &|| drop(page(1000))),
+        ];
+        assert!(n != 34 || readings.iter().all(|&took| took * 2 < pass), "{readings:?}, and one pass takes {pass:?}");
+    }
+}
+
+/// Never: a session without the exact model, as one whose menu is not pinned, knows other orbits than the rest.
+#[test]
+fn the_orbits_are_the_same_without_the_exact_model() {
+    let mut f = begun(false);
+    f.done(SWITCH, orbit(33));
+    f.refused(ASSIGN, assign("A", O30[0]), code::NAMED_OBJECT_INVALID, "position 83 is outside the working orbit O33");
+    f.done(ASSIGN, assign("A", O33[0]));
+    f.turn(&[1, 14, 700]);
+    for n in 0..35 {
+        let read = f.layer.unfinished(n, None, PIECES).unwrap().positions;
+        let read: Vec<_> = read.iter().map(|at| (at.position, at.occupant, at.issue)).collect();
+        assert_eq!(read, unfinished(&f.layer, n), "O{n:02}");
+    }
+}

@@ -1872,9 +1872,6 @@ fn a_row_and_a_reading_without_their_package_say_so_and_change_nothing() {
     let before = stands();
     let row = json::object([("node", int(1)), ("orbit", int(33)), ("setup", Value::Array(vec![int(2)]))]).canonical();
     let rows = [
-        ("orbit.switch", json::object([("orbit", int(3))])),
-        ("buffer.assign", json::object([("role", string("A")), ("position", int(7))])),
-        ("protection.orbit.unlock", json::object([("orbit", int(3)), ("confirm", truth(true))])),
         ("setup.search", args([("for", "target")])),
         ("setup.row.use", args([("row", &row)])),
         ("operation.cleanup.from_prepare", json::object([("draft", draft("solving/draft"))])),
@@ -1887,12 +1884,7 @@ fn a_row_and_a_reading_without_their_package_say_so_and_change_nothing() {
         assert_eq!(words, format!("`{row}` is not built in the headless layer"));
         assert_eq!(stands(), before, "{row}");
     }
-    for request in [
-        r#"{"read":"solve.roles"}"#,
-        r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
-        r#"{"read":"setup.rows","for":"target"}"#,
-        r#"{"read":"input.route"}"#,
-    ] {
+    for request in [r#"{"read":"setup.rows","for":"target"}"#, r#"{"read":"input.route"}"#] {
         // SAFETY: a live handle and readable bytes.
         run.ok(unsafe { m6h_solve_read(run.host, request.as_ptr(), request.len()) });
         let answer = run.answer();

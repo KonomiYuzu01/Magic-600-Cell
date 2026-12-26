@@ -548,12 +548,7 @@ fn the_facts_name_their_head_and_the_pieces_come_in_number_order() {
 fn a_reading_that_is_not_built_says_so_and_nothing_else() {
     let mut solve = told();
     let before = stood(&solve);
-    for request in [
-        r#"{"read":"solve.roles"}"#,
-        r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
-        r#"{"read":"setup.rows","for":"target"}"#,
-        r#"{"read":"input.route"}"#,
-    ] {
+    for request in [r#"{"read":"setup.rows","for":"target"}"#, r#"{"read":"input.route"}"#] {
         let answer = answer(&mut solve.layer, beside(), request).unwrap();
         let refused = json::object([("code", text(code::ROW_NOT_BUILT)), ("message", text("not in this build yet"))]);
         assert_eq!((get(&answer, "refused"), get(&answer, "value")), (&refused, &Value::Null), "{request}");

@@ -35,6 +35,38 @@ fn full_word_partial_inverse_branch_and_reopens() {
     assert_eq!(v(a[8], "kind"), &text("protection"));
 }
 
+/// The working orbit, the buffers and an unlock replay with their steps back and forward, also after a restart, and an
+/// unlock that takes away another set than one orbit proves nothing.
+#[test]
+fn roles_and_an_unlock_are_replayed() {
+    let copy = Copy::new("roles");
+    let mut s = Solve::new(&copy.folder);
+    let int = |name: &'static str, n: i64| (name, Value::Int(n));
+    let assign = |role: &str, position| object([("role", text(role)), int("position", position)]);
+    s.send("orbit.switch", object([int("orbit", 33)]));
+    s.send("target.current.set", object([int("piece", 364), int("destination", 431)]));
+    s.send("buffer.assign", assign("A", 115));
+    s.send("orbit.switch", object([int("orbit", 30)])); // 4: the Target and buffer A go
+    s.step("session.undo");
+    s.send("buffer.assign", assign("B", 237));
+    s.send("protection.orbit.set", object([("orbits", Value::Array([2, 5].map(Value::Int).to_vec()))]));
+    s.send("protection.orbit.unlock", object([int("orbit", 5), ("confirm", Value::Bool(true))]));
+    let mut s = s.reopen();
+    s.step("session.undo");
+    let hint = s.layer.undo_hint(c600_command::Direction::Redo).unwrap();
+    s.send("session.redo", object([("hint", hint.to_json()), ("confirm", Value::Bool(true))]));
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let kinds: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").clone()).collect();
+    let told = ["record", "record", "record", "record", "undo", "record", "protection", "protection", "undo", "redo"];
+    assert_eq!(kinds, told.map(text));
+    for orbits in [vec![], vec![2, 5], vec![5, 7]] {
+        let orbits = Value::Array(orbits.into_iter().map(Value::Int).collect());
+        let said = forged(&copy, &expect, 8, |tx| *change(tx, "orbits") = orbits.clone());
+        assert!(said.contains("an unlock of other than one orbit"), "{said}");
+    }
+}
+
 #[test]
 fn every_generator_and_a_first_crossing_from_a_retained_word() {
     let copy = Copy::new("generators");
