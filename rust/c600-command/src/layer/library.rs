@@ -20,12 +20,20 @@
 
 use std::ops::Bound;
 
+use super::macro_notes::MacroNote;
+use super::setups::TableWay;
 use super::*;
+use crate::macros::MENU_ITEMS;
 
 /// H-08's row that marks a macro of the library.
 pub const MACRO_SELECT_ROW: &str = "macro.select";
 /// H-08's row that appends a macro or a word to a phase of the draft.
 pub const MACRO_ADD_ROW: &str = "macro.add";
+/// H-08's row that puts one macro in the place of everything that a phase of the draft holds.
+pub const MACRO_REPLACE_ROW: &str = "macro.replace";
+
+/// The most turns of a page of one macro ([`CommandLayer::macro_word`]).
+pub const WORD_LIMIT: usize = 1_000;
 
 /// H-08's `MacroRevisionRef`, `{"record": "macro/<name>", "version": n}`: one version of one macro.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +68,14 @@ pub struct LibraryMacro {
     pub word: Option<LibraryWord>,
     /// What `macro.add` answers for this macro now, whatever the draft holds; `None` when the draft takes it.
     pub refusal: Option<Error>,
+    /// Where the word came from, `{"kind", "phase", "entries", "label"}` ([`CommandLayer::library_origin`]); null for a
+    /// record that gives no macro.
+    pub origin: Value,
+    /// When the version that stands was saved, as `2026-12-25T12:03:04Z`; `None` where no note says it.
+    pub saved: Option<String>,
+    /// The ways of the program's table in the word.
+    pub ways: Vec<TableWay>,
+    pub note: MacroNote,
 }
 
 /// What a macro's record says of its word.
@@ -70,6 +86,9 @@ pub struct LibraryWord {
     pub length: u64,
     /// The digest of the literal letters ([`crate::macros::literal_digest`]).
     pub literal: String,
+    pub letters: Vec<i64>,
+    /// Whether these are turns of the retained puzzle in this session's own model, so that its kernel can apply them.
+    pub applies: bool,
 }
 
 /// A word to save as a macro: its letters, its source and its provenance block.
@@ -131,6 +150,33 @@ fn inline_block(block: &str) -> bool {
     block == MACRO_PROVENANCE || block_form(block).is_some()
 }
 
+/// The macro's `source` with the ways of the program's table that its word has, if it has any.
+fn with_ways(mut source: Value, ways: &[TableWay]) -> Value {
+    if let (Value::Object(fields), false) = (&mut source, ways.is_empty()) {
+        fields.insert("ways".to_owned(), Value::Array(ways.iter().map(TableWay::to_json).collect()));
+    }
+    source
+}
+
+/// One turn of [`CommandLayer::macro_word`].
+fn turn_json(read: &Macro, letter: i64) -> Result<Value, Error> {
+    let told = match read.alphabet {
+        Alphabet::Full => c600_names::turns(&[letter as i32]),
+        Alphabet::Menu => {
+            let digest = |of: &Option<String>| of.clone().unwrap_or_default();
+            let at = (letter as usize / MENU_ITEMS, letter as usize % MENU_ITEMS);
+            c600_names::menu_turns(&digest(&read.identity.menu_id), &digest(&read.identity.menu_order), &[at])
+        }
+    };
+    let refused = |_| Error::new(code::NAMED_OBJECT_INVALID, "the macro has a turn that this puzzle does not have");
+    let told = told.map_err(refused)?.remove(0);
+    Ok(json::object([
+        ("letter", Value::Int(letter)),
+        ("cell", Value::Int(told.cell() as i64)),
+        ("turn", Value::String(told.cycles())),
+    ]))
+}
+
 fn read_macro(value: &RecordValue) -> Result<Macro, Error> {
     Macro::read(&value.payload).map_err(|why| Error::new(code::NAMED_OBJECT_INVALID, why))
 }
@@ -157,14 +203,87 @@ impl<S: Store> CommandLayer<S> {
         Some(LibraryMacro {
             reference: MacroRevisionRef { record: record.to_owned(), version: held.version },
             name: record.strip_prefix(MACRO_PREFIX)?.to_owned(),
+            // Turning Jumble off helps only a macro that nothing else keeps out.
+            refusal: taken.and_then(|()| self.retained_mode()).err(),
+            origin: read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance)),
+            saved: self
+                .origins
+                .get(record)
+                .and_then(|by| self.ledger.notes.get(&by.order))
+                .map(|note| note.utc.clone()),
+            ways: read.as_ref().map(Macro::ways).unwrap_or_default(),
+            note: self.macro_note(record),
             word: read.ok().map(|read| LibraryWord {
+                applies: read.alphabet == Alphabet::Full && read.identity == self.kernel.identity(),
                 alphabet: read.alphabet,
                 length: read.length,
                 literal: read.literal,
+                letters: read.letters,
             }),
-            // Turning Jumble off helps only a macro that nothing else keeps out.
-            refusal: taken.and_then(|()| self.retained_mode()).err(),
         })
+    }
+
+    /// Where the macro `read` with `block` came from. `kind` is `program` or `imported` for a word that a program made or
+    /// that came from a file, whichever way it was saved, and otherwise how it was saved: `typed`, from a `phase` of the
+    /// draft, from the `history`, `recorded`, or from another `kept` record. `phase` and `entries` say which. `label` is
+    /// OV-5's label ([`CommandLayer::block_source`]) when a program had a part in the word.
+    fn library_origin(&self, read: &Macro, block: &str) -> Value {
+        let text = |s: &str| Value::String(s.to_owned());
+        let stored = read.stored().map(|(record, _)| record);
+        let (phase, entries) = (stored.and_then(solving::phase_named), read.source.get("history"));
+        let own = block == MACRO_PROVENANCE || own_block(block, &[]);
+        let kind = match (self.block_origin(block).filter(|_| !own), stored) {
+            (Some(notes::Origin::Script { .. }), _) => "program",
+            (Some(notes::Origin::Import), _) => "imported",
+            _ if entries.is_some() => "history",
+            _ if phase.is_some() => "phase",
+            (_, Some(record)) if record.starts_with(crate::recording::DRAFT_PREFIX) => "recorded",
+            (_, Some(_)) => "kept",
+            (_, None) => "typed",
+        };
+        let label = if own { None } else { self.block_source(block).map(|(label, _)| label) };
+        json::object([
+            ("kind", text(kind)),
+            ("phase", phase.map_or(Value::Null, text)),
+            ("entries", entries.cloned().unwrap_or(Value::Null)),
+            ("label", label.unwrap_or(Value::Null)),
+        ])
+    }
+
+    /// A page of the turns of one macro: `{"macro", "after", "limit"}` asks for up to `limit` of them, 1 to [`WORD_LIMIT`],
+    /// after the first `after`. The answer is `{"macro", "alphabet", "length", "literal", "turns", "next"}`. A turn is
+    /// `{"letter", "cell", "turn"}`: the letter of the record, the cell that it turns and the turn as it is written
+    /// beside a cell. Each letter is told alone, also where two of them make one turn together. `next` is the `after` of
+    /// the next page, or null. Another version than the macro's own is refused, so no page is of other letters.
+    ///
+    /// A word that is not only the solver's own is remembered with its block, as [`CommandLayer::history_action`] does
+    /// with a copy, so that letters taken from here stay what they are.
+    pub fn macro_word(&mut self, request: &Value) -> Result<Value, Error> {
+        let form =
+            || Error::new(code::ARGUMENT_FORM, "a page of a macro takes the macro, a limit and a turn to go on after");
+        let fields = request.as_object().filter(|fields| fields.len() == 3).ok_or_else(form)?;
+        let whole = |name: &str| fields.get(name).and_then(Value::as_i64).and_then(|n| usize::try_from(n).ok());
+        let limit = whole("limit").filter(|limit| (1..=WORD_LIMIT).contains(limit)).ok_or_else(form)?;
+        let pin = self.macro_pin(fields.get("macro").ok_or_else(form)?)?;
+        let value = self.record(&pin.record).expect("the pin found it");
+        let (read, block) = (read_macro(value)?, value.provenance.clone());
+        let after = whole("after").filter(|&after| after < read.letters.len().max(1)).ok_or_else(form)?;
+        let end = read.letters.len().min(after + limit);
+        let turns =
+            read.letters[after..end].iter().map(|&letter| turn_json(&read, letter)).collect::<Result<_, _>>()?;
+        let next = if end < read.letters.len() { Value::Int(end as i64) } else { Value::Null };
+        let page = json::object([
+            ("macro", MacroRevisionRef { record: pin.record, version: pin.version }.to_json()),
+            ("alphabet", Value::String(read.alphabet.name().to_owned())),
+            ("length", Value::Int(read.length as i64)),
+            ("literal", Value::String(read.literal.clone())),
+            ("turns", Value::Array(turns)),
+            ("next", next),
+        ]);
+        if read.alphabet == Alphabet::Full && block != MACRO_PROVENANCE && !own_block(&block, &[]) {
+            self.ledger.proposed.add(read.literal, Some(Arc::new(notes::Maker { block, document: None })));
+        }
+        Ok(page)
     }
 
     /// The macro `macro.select` marked, as the library lists it now. A macro that changed or went since then is
@@ -215,6 +334,24 @@ impl<S: Store> CommandLayer<S> {
         let read = read_macro(value)?;
         self.takes_macro(&read, value, admit)?;
         Ok(read.letters)
+    }
+
+    /// The draft `{"macro": reference}` of `operation.preview`: the turns of the macro at the version that `reference`
+    /// names, admitted as `macro.add` admits them, and bound to that version. Only the solver looks at a macro, as only the
+    /// solver adds one.
+    pub(super) fn resolve_macro(
+        &self,
+        caller: &Caller,
+        draft: &Value,
+        reference: &Value,
+    ) -> Result<(Recipe, ResolvedDraft), Error> {
+        if matches!(caller, Caller::Runtime { .. }) {
+            return Err(Error::new(code::NOT_GRANTED, "only the solver previews a macro"));
+        }
+        let pin = self.macro_pin(reference)?;
+        let letters = self.macro_turns(self.record(&pin.record).expect("the pin found it"), true)?;
+        let turns: Vec<i32> = letters.iter().map(|&letter| letter as i32).collect();
+        Ok((self.recipe_of(&turns)?, ResolvedDraft { source: draft.clone(), letters, reads: vec![pin] }))
     }
 
     /// Whether the draft takes the macro `read` of the record `value`, as [`CommandLayer::macro_turns`] says.
@@ -296,30 +433,90 @@ impl<S: Store> CommandLayer<S> {
         if letters.is_empty() {
             return Err(empty());
         }
-        let provenance = match &blocks[..] {
-            [] => self.inline_macro_block(),
+        let provenance = self.block_over(&letters, &blocks, single)?;
+        let source = crate::macros::stored_source(name, &value.digest());
+        let ways = self.ways_in(solving::parts(value).unwrap_or_default());
+        Ok(SavedWord { letters, source: with_ways(source, &ways), provenance })
+    }
+
+    /// The word of the entries of the history that `bounds` names ([`CommandLayer::entries_word`]) as a macro of their
+    /// turns. The ways of the table are those that the entries' notes name and that still stand in the word.
+    pub(super) fn entries_macro(&self, bounds: &Value) -> Result<SavedWord, Error> {
+        let run = self.entries_word(bounds)?;
+        let mut ways = Vec::new();
+        for order in run.orders {
+            let mut origin = self.origin_at(order);
+            if let Some(notes::Origin::Part { from, .. }) = origin {
+                origin = Some(*from);
+            }
+            let Some(notes::Origin::Way { ways: named, .. }) = origin else { continue };
+            for way in named {
+                if !ways.contains(&way) && self.way_stands(&way, &run.letters) {
+                    ways.push(way);
+                }
+            }
+        }
+        let provenance = self.block_over(&run.letters, &run.blocks, run.single)?;
+        let source = json::object([("history", bounds.clone())]);
+        Ok(SavedWord { letters: run.letters, source: with_ways(source, &ways), provenance })
+    }
+
+    /// Whether the table has `way` as it says, and its letters stand in `letters`, forwards or undone.
+    fn way_stands(&self, way: &TableWay, letters: &[i64]) -> bool {
+        self.table_word(way).is_some_and(|word| {
+            let undone = solving::undone(&word);
+            let stands = |word: &[i64]| !word.is_empty() && letters.windows(word.len()).any(|turns| turns == word);
+            stands(&word) || stands(&undone)
+        })
+    }
+
+    /// The block of a word that the solver made of words with `blocks`, or that is one of them (`single`).
+    fn block_over(&self, letters: &[i64], blocks: &[String], single: bool) -> Result<String, Error> {
+        Ok(match blocks {
+            [] => self.made_again(letters).unwrap_or_else(|| self.inline_macro_block()),
             [block] if single => block.clone(),
             blocks => {
                 let unread = || Error::new(code::ROW_NOT_BUILT, "the macro's block needs the host's provenance reader");
                 let block = self.provenance.as_ref().ok_or_else(unread)?.assemble("draft", None, blocks)?;
                 if !own_block(&block, blocks) {
-                    let detail = "the host's block does not list the words of the phase";
+                    let detail = "the host's block does not list the words that the macro is made of";
                     return Err(Error::new(code::PROVENANCE_INCOMPATIBLE, detail));
                 }
                 block
             }
-        };
-        let mut source = crate::macros::stored_source(name, &value.digest());
-        let ways = self.ways_in(solving::parts(value).unwrap_or_default());
-        if let (Value::Object(fields), false) = (&mut source, ways.is_empty()) {
-            fields.insert("ways".to_owned(), Value::Array(ways.iter().map(setups::TableWay::to_json).collect()));
+        })
+    }
+
+    /// The block of the word `letters` when somebody else than the solver had a part in it and the solver enters it again: a
+    /// word that was handed out, or that of a macro in the library, which also the next opening knows. A block of another
+    /// form is not taken over, since a replay would refuse the macro with it ([`inline_block`]).
+    pub(super) fn made_again(&self, letters: &[i64]) -> Option<String> {
+        if let Some(maker) = self.handed_out(letters) {
+            return Some(maker.block.clone());
         }
-        Ok(SavedWord { letters, source, provenance })
+        let literal = crate::macros::literal_digest(Alphabet::Full, letters);
+        let same = |value: &RecordValue| {
+            let block = &value.provenance;
+            value.payload.get("literal").and_then(Value::as_str) == Some(&literal)
+                && block_form(block).is_some()
+                && !own_block(block, &[])
+                && read_macro(value).is_ok_and(|read| read.alphabet == Alphabet::Full && read.letters == letters)
+                && self.provenance.as_ref().is_none_or(|reader| reader.check(block.as_bytes()).is_ok())
+        };
+        let mut library = self.records.range(MACRO_PREFIX.to_owned()..);
+        let value = library.by_ref().take_while(|(name, _)| name.starts_with(MACRO_PREFIX));
+        value
+            .filter_map(|(_, held)| held.value.as_ref())
+            .find(|value| same(value))
+            .map(|value| value.provenance.clone())
     }
 
     /// Whether `macro.save` writes `read` with `block` while the records stand as they do: the rule a replay checks
     /// (BND.32; B7). An inline word has an inline block; a stored word and a phase are the source's as it stands.
     pub(super) fn macro_as_saved(&self, read: &Macro, block: &str) -> bool {
+        if let Some(bounds) = read.source.get("history") {
+            return self.entries_as_saved(read, block, bounds);
+        }
         let Some((record, digest)) = read.stored() else {
             return inline_block(block) && read.source.get("ways").is_none();
         };
@@ -339,5 +536,23 @@ impl<S: Store> CommandLayer<S> {
             blocks => own_block(block, blocks),
         };
         as_written && !letters.is_empty() && letters == read.letters
+    }
+
+    /// [`CommandLayer::macro_as_saved`] of a macro of entries: their turns, a block over theirs, and only ways of the table
+    /// that stand in the word. Which ways the entries had is in their notes, and no journal can say that one is missing.
+    fn entries_as_saved(&self, read: &Macro, block: &str, bounds: &Value) -> bool {
+        let Ok(run) = self.entries_word(bounds) else { return false };
+        let ways = read.ways();
+        let source = with_ways(json::object([("history", bounds.clone())]), &ways);
+        let as_written = match &run.blocks[..] {
+            [] => inline_block(block),
+            [one] if run.single => one == block,
+            blocks => own_block(block, blocks),
+        };
+        read.alphabet == Alphabet::Full
+            && read.letters == run.letters
+            && read.source == source
+            && ways.iter().all(|way| self.way_stands(way, &run.letters))
+            && as_written
     }
 }

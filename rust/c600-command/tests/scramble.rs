@@ -349,6 +349,19 @@ fn a_scramble_and_the_solver_s_turns_never_share_a_draft() {
     assert_eq!(f.letters("Core"), [5]);
 }
 
+/// A practice copy is made beside the work, so its making is no step of a running recording: a playback makes no copy.
+#[test]
+fn a_recording_leaves_the_making_of_a_practice_copy_out() {
+    let mut f = fixture();
+    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
+    f.done(RECORDING_START_ROW, json::object([("name", text("r"))]));
+    let copy = json::object([("session", text("copy")), ("fixture", text("start")), ("confirm", Value::Bool(true))]);
+    f.call("session.practice", copy);
+    f.done(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
+    let recording = f.layer.recording("r").unwrap();
+    assert!(recording.steps.is_empty(), "{:?}", recording.steps);
+}
+
 /// 2. A running recording keeps the solver's own work and leaves the scramble out, as 0.4 left it out of a macro.
 #[test]
 fn a_recording_leaves_the_scramble_out() {
@@ -653,4 +666,103 @@ fn another_solve_takes_the_route_back_to_the_puzzle() {
         assert_eq!(f.shell.route().destination, left);
     }
     assert_eq!(f.solve().0, before);
+}
+
+/// What `action` gives for the entry `order`, or for the entries `from` to `order`.
+fn action_of(f: &mut Fixture, action: &str, order: u64, from: Option<u64>) -> Value {
+    let page = history(&f.layer);
+    let at = page.get("reading").unwrap().clone();
+    let asked = [("history", text("moves")), ("at", at), ("entry", Value::Int(order as i64)), ("action", text(action))];
+    let Value::Object(mut asked) = json::object(asked) else { unreachable!() };
+    asked.extend(from.map(|from| ("from".to_owned(), Value::Int(from as i64))));
+    f.layer.history_action(&Value::Object(asked)).unwrap()
+}
+
+/// Never: a scramble's turns, or a part of them, become a macro. Not from the history, alone or among the solver's
+/// turns, not as a copy of its word, not as a part of it forwards or undone, and not by way of a phase, also in the next
+/// opening. The solver's own turns do.
+#[test]
+fn no_turns_of_a_scramble_become_a_macro() {
+    let mut f = fixture();
+    let own = f.commit(&[5, 6, 7]);
+    let word = f.stage(11, 60, "Core");
+    let preview = f.preview(solving::draft_ref());
+    let mixed = f.execute(preview);
+    f.done(EDIT, clear("Core"));
+    let after = f.commit(&[8, 9, 10, 12]);
+    let opening = after + 1;
+
+    let save =
+        |name: &str, word: Value| json::object([("name", text(name)), ("confirm", Value::Bool(true)), ("word", word)]);
+    let entries = |first: u64, last: u64| {
+        let bounds = [("first", Value::Int(first as i64)), ("last", Value::Int(last as i64))];
+        json::object([("history", json::object(bounds))])
+    };
+    let hint = |f: &Fixture, order: u64| {
+        let page = history(&f.layer);
+        entry_of(&page, order).get("actions").unwrap().get("save").unwrap().clone()
+    };
+    let undone: Vec<i64> = word.iter().rev().map(|letter| -letter).collect();
+    let among = [&[5, 6][..], &word[20..30], &[7]].concat();
+    let every_way = |f: &mut Fixture| {
+        assert!(hint(f, mixed).get("unavailable").is_some(), "the scramble's entry offers it");
+        assert!(hint(f, after).get("unavailable").is_none(), "the solver's own entry does not");
+        for (last, from) in [(mixed, None), (after, Some(mixed)), (after, Some(own)), (mixed, Some(own))] {
+            let said = action_of(f, "save", last, from);
+            assert!(said.get("unavailable").is_some(), "{from:?} to {last}: {said:?}");
+            let press = f.call(MACRO_SAVE_ROW, save("x", entries(from.unwrap_or(last), last))).status;
+            assert_eq!(press.code(), Some(code::NAMED_OBJECT_INVALID), "{from:?} to {last}: {press:?}");
+        }
+        let copy = action_of(f, "copy", mixed, None);
+        for (what, word) in [
+            ("a copy", copy),
+            ("its beginning", recipe(&word[..20])),
+            ("its middle", recipe(&word[17..22])),
+            ("three of its turns", recipe(&word[40..43])),
+            ("it, undone", recipe(&undone)),
+            ("a part, undone", recipe(&undone[3..9])),
+            ("a part among other turns", recipe(&among)),
+        ] {
+            let press = f.call(MACRO_SAVE_ROW, save("x", word.clone())).status;
+            assert_eq!(press.code(), Some(code::NAMED_OBJECT_INVALID), "{what}: {press:?}");
+            f.done(EDIT, edit("Core", word));
+            let phase = json::object([("record", text("solving/draft/core"))]);
+            let press = f.call(MACRO_SAVE_ROW, save("x", phase)).status;
+            assert_eq!(press.code(), Some(code::NAMED_OBJECT_INVALID), "{what}, by a phase: {press:?}");
+            f.done(EDIT, clear("Core"));
+        }
+        assert!(f.layer.record("macro/x").is_none());
+    };
+    every_way(&mut f);
+    f.done(MACRO_SAVE_ROW, save("own", entries(after, after)));
+    f.done(MACRO_SAVE_ROW, save("typed", recipe(&[5, 6, 7])));
+    let mut again = equip(reopen(f.layer.store().clone()));
+    assert!(again.layer.recovery().is_none());
+    every_way(&mut again);
+    // Undone, and with another one staged and taken away, it is still a scramble.
+    f.step(Direction::Undo);
+    let staged = f.stage(12, 30, "Prepare");
+    f.done(EDIT, clear("Prepare"));
+    let press = f.call(MACRO_SAVE_ROW, save("x", recipe(&staged[4..12]))).status;
+    assert_eq!(press.code(), Some(code::NAMED_OBJECT_INVALID), "one that was never committed: {press:?}");
+    assert!(opening > after);
+}
+
+/// Never: the start of a solve, a reset or an import is saved as the solver's macro, alone or in a row of entries.
+#[test]
+fn no_start_and_no_reset_is_saved_as_a_macro() {
+    let mut f = fixture();
+    let opening = f.layer.position().order;
+    let first = f.commit(&[5, 6, 7]);
+    let reset = f.session("session.reset");
+    let last = f.commit(&[8]);
+    for (from, to) in [(opening, opening), (opening, first), (reset, reset), (first, last), (reset, last)] {
+        let bounds = [("first", Value::Int(from as i64)), ("last", Value::Int(to as i64))];
+        let word = json::object([("history", json::object(bounds))]);
+        let args = json::object([("name", text("x")), ("confirm", Value::Bool(true)), ("word", word)]);
+        let press = f.call(MACRO_SAVE_ROW, args).status;
+        assert_eq!(press.code(), Some(code::NAMED_OBJECT_INVALID), "{from} to {to}: {press:?}");
+        let said = action_of(&mut f, "save", to, (from < to).then_some(from));
+        assert!(said.get("unavailable").is_some(), "{from} to {to}: {said:?}");
+    }
 }

@@ -2,6 +2,8 @@
 //! worker stands still at a step that the test names until the test lets it go on, so nothing here depends on how fast
 //! either side is: a call of the host's that waited for the worker would never return.
 
+mod practice;
+
 use super::*;
 use c600_command::code::{BY_USER, CONFIRMATION_REQUIRED, LANE_FULL};
 use c600_session::command_store::SessionDisk;

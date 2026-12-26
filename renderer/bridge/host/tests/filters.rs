@@ -747,6 +747,55 @@ fn the_structure_rows_answer() {
     assert_eq!(at(&run.answer(), "value"), parsed(&format!(r#"{{"cells":[2,599],"steps":{steps}}}"#)));
 }
 
+/// Never: a saved layer around a cell counts the state that it was saved in, or showing it makes a turn. (Each row of a
+/// filter is a workspace step of the move history, by ADR-D01.14.) Its count is the kernel's own, and it reads and counts
+/// as the text of the same layer.
+#[test]
+fn a_saved_layer_is_of_the_present_places() {
+    let run = Run::open("layer");
+    let marked = |cell: i64| {
+        assert_eq!(count(&run.shown(), "shown/work/pieces"), kernel().layer_counts(cell, 2).unwrap().pieces);
+        let (mask, _) = run.mask(APPLIED).unwrap();
+        (0..PIECES).filter(|&piece| mask[piece] & 3 == MASK_WORK).collect::<BTreeSet<_>>()
+    };
+    let turns = || ["after/state", "after/digest"].map(|field| at(run.receipts().last().unwrap(), field));
+    let show = |predicate: Value| {
+        run.done(
+            "filter.preview",
+            &json::object([("predicate", predicate.clone()), ("revision", at(&run.filters(), "revision"))]),
+        );
+        let counted = list(&run.filters(), "previews").remove(0);
+        assert_eq!(at(&counted, "predicate"), predicate, "the panel finds the count by it");
+        run.done("filter.apply", &json::object([("preview", at(&counted, "preview"))]));
+    };
+    let start = turns();
+    run.apply(r#"{"text":"layer(C1, L2)"}"#);
+    assert!(marked(0) == kernel().layer_members(0, 2).unwrap().pieces.into_iter().collect());
+
+    // The key's turn is of cell 1, which keeps every layer around that cell, so the rest is of cell 3.
+    let members = kernel().layer_members(2, 2).unwrap().pieces;
+    let before = at(&run.filters(), "applied/filter");
+    run.done("structure.layer", &parsed(r#"{"cell":2,"layer":2}"#));
+    assert_eq!(at(&run.filters(), "applied/filter"), before, "a layer is shown before it is applied");
+    assert_eq!(["layer/cell", "layer/layer"].map(|field| count(&run.filters(), field)), [2, 2]);
+    show(at(&run.filters(), "layer/predicate"));
+    assert_eq!(word(&list(&run.filters(), "applied/filter/rules")[0], "text"), "layer(C3, L2)");
+    assert!(marked(2) == members.iter().copied().collect());
+    let predicate = at(&run.filters(), "applied/filter/predicate");
+    run.done("filter.save", &json::object([("predicate", predicate), ("name", Value::String("second".into()))]));
+    run.apply(r#"{"text":"all"}"#);
+    assert_eq!(turns(), start, "a display change is a turn");
+
+    run.press();
+    let held = occupants(&turned(&run));
+    run.settle();
+    let now: BTreeSet<usize> = members.iter().map(|&position| held[position]).collect();
+    assert!(now != members.iter().copied().collect(), "the turn put other pieces there");
+    run.done("filter.load", &json::object([("filter", at(&list(&run.filters(), "saved")[0], "filter"))]));
+    show(at(&run.filters(), "draft/predicate"));
+    assert!(marked(2) == now, "the layer is of the state that it was saved in");
+}
+
 /// With Jumble on a filter is neither counted nor applied, and the panel says why; with Jumble off again it is there again.
 #[test]
 fn jumble_on_has_no_stored_filter() {

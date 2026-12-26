@@ -37,6 +37,8 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     public ScrollContainer Scroll => scroll;
     // Why a row cannot run now, or null (RowGate). The press is the shell's to carry out.
     public Func<string, string?, string?>? Unavailable { get; set; }
+    // The macro of a record, for its tile beside its name.
+    public Func<string, SolveMacro?>? MacroOf { get; set; }
     public event Action<string, string?>? Command;
 
     public SolveHistoryPanel(SolveHistory history, LayoutHistory window, Func<TokenSet> tokens, Func<string, string?> label)
@@ -244,7 +246,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         bool open = history.Opened == entry.Entry, here = page.At == entry.Entry; string argument = SolveHistory.Of(entry.Entry);
         string detail = SolveHistoryWords.Detail(entry, TimeZoneInfo.Local) + (here ? " \u00b7 now" : "");
         Control row = Row(here, entry.State is not ("applied" or "not_undoable"), SolveHistoryWords.Name(entry, label), detail,
-            Press(t, open ? "fold.open" : "fold.closed", open ? "Hide what can be done with this entry" : "Show what can be done with this entry", SolveHistory.ToggleRow, argument), null);
+            Press(t, open ? "fold.open" : "fold.closed", open ? "Hide what can be done with this entry" : "Show what can be done with this entry", SolveHistory.ToggleRow, argument), null, SolveHistoryWords.Macros(entry.Origin));
         row.SetMeta("entry", entry.Entry);
         return row;
     }
@@ -264,6 +266,9 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
             if (Roll(t, entry.Entry) is { } roll) row.AddChild(roll);
             row.AddChild(Press(t, "history.copy", "Copy this entry's moves as script text", HistoryWord.CopyRow, argument));
             row.AddChild(Press(t, "history.replay", "Bring this entry's moves back as a preview you commit; the replay itself never commits", PreviewWords.BuildRow, argument));
+            (long first, long last) = history.Stretch(entry.Entry);
+            row.AddChild(Press(t, "preview.promote", first == last ? "Save this entry's moves as a macro" : $"Save the moves of entries {first} to {last} as a macro", LibraryModel.SaveRow, argument));
+            Button mark = ChromeWidgets.Tool("Mark", "Mark one end of a stretch; then save it from the entry at its other end", true, "TabButton"); mark.SetPressedNoSignal(history.Marked == entry.Entry); mark.Pressed += () => history.Mark(entry.Entry); row.AddChild(mark);
         }
         return row;
     }
@@ -279,11 +284,12 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     }
 
     // Every row has a name and a line below it, so that all have one height.
-    private Control Row(bool selected, bool dim, string name, string detail, Button? fold, Button? roll)
+    private Control Row(bool selected, bool dim, string name, string detail, Button? fold, Button? roll, IEnumerable<string>? named = null)
     {
         var holder = new PanelContainer { ThemeTypeVariation = selected ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tall) };
         var line = new HBoxContainer(); holder.AddChild(line);
         if (fold != null) line.AddChild(fold);
+        if (named != null) MacroTile.Before(line, named, MacroOf, tokens());
         var words = new VBoxContainer { Name = "EntryWords", SizeFlagsHorizontal = SizeFlags.ExpandFill }; words.AddThemeConstantOverride("separation", 0);
         Label title = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.TooltipText = name; words.AddChild(title);
         Label under = ChromeWidgets.Text(detail, "MicroLabel", true); under.TooltipText = detail; words.AddChild(under);

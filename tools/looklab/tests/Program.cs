@@ -507,6 +507,8 @@ internal static partial class Program
         tests.AddRange(K2HistoryTests());
         // K2 wiring package P4: the macro library of the open solve and the draft.
         tests.AddRange(K2MacroTests());
+        // K2 gap package 22b: the tile of a macro, what its row says, its blocks, and a macro from the history.
+        tests.AddRange(K2MacroWindowTests());
         // K2: the solver's start shows the surfaces on the live solve, and nothing of a sample.
         tests.AddRange(K2StartTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
@@ -520,12 +522,18 @@ internal static partial class Program
         tests.AddRange(K2StripTests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
+        tests.AddRange(K2FindTests());
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
         tests.AddRange(K2EditorTests());
+        // K2 gap package 11: mistakes in a script and what it printed have their places.
+        tests.AddRange(K2ProblemsTests());
         // K2 gap package 17: a checked log comes into the solve.
         tests.AddRange(K2LogImportTests());
+        tests.AddRange(K2PracticeTests());
+        // K2 gap package 18: the list of the user's solves.
+        tests.AddRange(K2SolvesTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

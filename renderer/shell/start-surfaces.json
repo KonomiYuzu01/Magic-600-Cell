@@ -86,6 +86,9 @@
   "renderer/shell/project/D03/ViewLines.cs": [
    {"at": "ZoomOf(", "verdict": "live", "what": "the zoom in the view's line"}
   ],
+  "renderer/shell/project/PracticeWindow.cs": [
+   {"at": "\"M600_CHROME\"", "verdict": "live", "what": "the practice copy's window has the frame, as the solve's has"}
+  ],
   "renderer/shell/project/Shell.Input.cs": [
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
   ],
@@ -129,6 +132,9 @@
   ],
   "renderer/shell/project/ShellAdapters.Observation.cs": [
    {"at": "if (!D02.ShellJumble.Solving", "verdict": "live", "what": "the facts of the open jumbled solve are followed"}
+  ],
+  "renderer/shell/project/ShellAdapters.Practice.cs": [
+   {"at": "D02.ShellJumble.Watched || PracticeWindow.Own ? null", "verdict": "left out", "what": "a watched start opens no practice copy and has no line for one"}
   ],
   "renderer/shell/project/ShellAdapters.Rail.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}

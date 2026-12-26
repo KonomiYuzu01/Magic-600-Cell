@@ -233,8 +233,8 @@ internal static partial class Program
             "the echo: " + string.Join(" | ", feed.Console.Console));
         CommandRegistry registry = LabRegistry();
         foreach (string line in feed.Console.Console) Check(CallLine.Read(line, registry) != null, "the echo does not read back: " + line);
-        for (int i = 0; i < 200; i++) feed.Console.Log("line " + i);
-        Equal(feed.Console.Console.Count, 100, "the lines kept");
+        for (int i = 0; i < 600; i++) feed.Console.Log("line " + i);
+        Equal(feed.Console.Console.Count, FeedbackModel.ConsoleKept, "the lines kept");
     }
 
     // Items 1 and 3: the line a command gives. One that ran says nothing; an unknown end is said as unknown.

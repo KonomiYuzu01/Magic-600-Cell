@@ -104,7 +104,7 @@ public sealed record HistoryQuestion(string Reading, bool Layout, long Entry, st
 
 // What a press came to: a row to send with exactly these args, a text for the clipboard, a refusal, or, with none of them, a
 // question (SolveHistory.Asked).
-public sealed record SolvePress(long Entry, bool Layout, string? Row = null, string? Args = null, bool Confirms = false, string? Copy = null, string? Why = null);
+public sealed record SolvePress(long Entry, bool Layout, string? Row = null, string? Args = null, bool Confirms = false, string? Copy = null, string? Why = null, long? Letters = null);
 
 public sealed class SolveHistory
 {
@@ -125,6 +125,8 @@ public sealed class SolveHistory
     // The entry whose tools are open, by its number.
     public long? Opened { get; private set; }
     public HistoryQuestion? Asked { get; private set; }
+    // The other end of a stretch that is saved as a macro: the solver's own mark.
+    public long? Marked { get; private set; }
     // The last press that was not carried out, until the solve changes or the next press.
     public (long Entry, bool Layout, string Why)? Refused { get; private set; }
     public event Action? Changed;
@@ -136,7 +138,7 @@ public sealed class SolveHistory
     private static (bool Layout, string Action)? ActionOf(string row) => row switch
     {
         SessionRows.Undo => (false, "undo"), SessionRows.Redo => (false, "redo"), PartialRow => (false, "partial"), RollRow => (false, "rollback"),
-        HistoryWord.CopyRow => (false, "copy"), PreviewWords.BuildRow => (false, "preview"), "layout.undo" => (true, "undo"), "layout.redo" => (true, "redo"), _ => null,
+        HistoryWord.CopyRow => (false, "copy"), PreviewWords.BuildRow => (false, "preview"), LibraryModel.SaveRow => (false, "save"), "layout.undo" => (true, "undo"), "layout.redo" => (true, "redo"), _ => null,
     };
 
     // Whether a row with this argument is the history's. The three that need an entry are its without one too, to say so.
@@ -161,7 +163,7 @@ public sealed class SolveHistory
 
     private void Forget()
     {
-        (Present, Asked, Refused, Opened) = (null, null, null, null);
+        (Present, Asked, Refused, Opened, Marked) = (null, null, null, null, null);
         Moves.Forget(); Layout.Forget();
     }
 
@@ -192,6 +194,9 @@ public sealed class SolveHistory
     }
 
     public void Stay() { Asked = null; Safe.Raise(Changed); }
+    public void Mark(long entry) { Marked = Marked == entry ? null : entry; Safe.Raise(Changed); }
+    // What a save of this entry takes: from the marked one to it, or it alone.
+    public (long First, long Last) Stretch(long entry) => (Math.Min(entry, Marked ?? entry), Math.Max(entry, Marked ?? entry));
 
     // ----- what can be done with an entry -----
 
@@ -238,7 +243,8 @@ public sealed class SolveHistory
         HistoryQuestion? agreedTo = agreed == null ? null : stood is { Drawn: true } && (stood.Layout, stood.Entry, stood.Action, (long?)stood.Steps) == (layout, entry, action, agreed) ? stood : null;
         if (agreed != null && agreedTo == null) return No(NotAsked);
         SolveMoment present = Present!;
-        SolveAnswer<SolveAction> answer = reader.Read(SolveRequests.Action(list.Shown!, entry, action), present);
+        (long first, long last) = action == "save" ? Stretch(entry) : (entry, entry);
+        SolveAnswer<SolveAction> answer = reader.Read(SolveRequests.Action(list.Shown!, last, action, from: first == last ? null : first), present);
         // The reading ended a key that changed the solve: the entry is of the one before.
         if (Present != present || !list.Stands) return new SolvePress(entry, layout, Why: SolveRequests.Changed);
         if (answer is not SolveTold<SolveAction> { Value: var told })
@@ -250,6 +256,8 @@ public sealed class SolveHistory
         if (told.Refusal is { } refusal) return No(refusal.Why);
         if (action == "copy") return Text(told.Recipe) is { } text ? new SolvePress(entry, layout, Copy: text) : No(NoText);
         if (told.Row == null || told.Args == null) return No(SessionFeed.Unreadable);
+        // The library asks for the name, and that is the agreement.
+        if (action == "save") { Marked = null; Safe.Raise(Changed); return new SolvePress(entry, layout, told.Row, told.Args, Letters: told.Letters ?? 0); }
         bool jump = action == "rollback";
         if ((jump ? told.Steps ?? Steps(entry) : 1) is not { } steps) return No(NoCount);
         if (jump || told.Confirm)
@@ -337,6 +345,9 @@ public static class SolveHistoryWords
         "part" => $"first {origin.First?.ToString(CultureInfo.InvariantCulture)} of {SolveHistory.Counted(origin.Of ?? 0, "turn")}" + (Origin(origin.From) is { } from ? ", " + from : ""),
         _ => null,
     };
+
+    // The macro that an origin names, also as a part of it.
+    public static IEnumerable<string> Macros(SolveOrigin? origin) => origin == null ? Array.Empty<string>() : origin is { Kind: "macro", Record: { } record } ? new[] { record } : Macros(origin.From);
 
     public static string? State(SolveEntry entry) => entry.State switch
     {

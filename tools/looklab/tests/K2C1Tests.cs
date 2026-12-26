@@ -1929,6 +1929,10 @@ internal static partial class Program
     {
         var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); var docs = new K2P3Host(); Loss[] Lost() => window.Overlay.Lost.ToArray();
         Equal(docs.Leaves(Lost()), "", "a close with nothing to lose asks");
+        // A look at the list of problems is no change to ask about, though the solver may keep it; a moved pane beside it is one.
+        var other = new K2C1Window(new K2C1Host(), keySteps: false); Loss[] Looked() => other.Overlay.Lost.ToArray();
+        Check(other.Model.ShowDock(DockSide.Left, "library") && other.Model.ToggleDock(DockSide.Left, "library"), "the dock"); other.Tracker.Record();
+        Equal((other.Overlay.NotKept.Count, docs.Leaves(Looked())), (1, ""), "a dock's panel alone asks"); other.Arrange(.7); Equal(docs.Leaves(Looked()), "Layout Solve: panes rearranged");
         // One key change and one layout, not kept: both are named, with what stands now, and a yes closes.
         window.UseKeySet("own-keys"); window.Arrange(.7); const string both = "Layout Solve: panes rearranged | Key set: own-keys"; Equal(docs.Leaves(Lost()), both, "the question"); Equal(docs.Decides(Lost()), "", "the solver's yes does not close");
         // The answer is for these: a change since is asked about.

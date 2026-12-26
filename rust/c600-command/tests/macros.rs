@@ -893,3 +893,370 @@ fn the_save_keeps_the_blocks_it_lists() {
     let kept = &f.layer.store().log.last().unwrap().blocks;
     assert_eq!(kept.iter().map(|b| sha256_hex(b.as_bytes())).collect::<Vec<_>>(), [sha256_hex(tool.as_bytes())]);
 }
+
+// ----- a macro looked at, put in a phase's place, noted and saved from the history -----
+
+const REPLACE: &str = "macro.replace";
+const NOTE: &str = "macro.metadata.set";
+
+/// The draft of one saved macro.
+fn alone(name: &str, version: i64) -> Value {
+    json::object([("draft", select(revision(name, version)))])
+}
+
+fn replace(phase: &str, reference: Value) -> Value {
+    add(phase, reference)
+}
+
+fn note(reference: Value, tile: Option<(i64, i64)>, note: &str) -> Value {
+    let tile = tile
+        .map_or(Value::Null, |(lit, colour)| json::object([("colour", Value::Int(colour)), ("lit", Value::Int(lit))]));
+    json::object([("macro", reference), ("metadata", json::object([("note", text(note)), ("tile", tile)]))])
+}
+
+/// The word of the entries `first` to `last` of the history.
+fn entries(first: u64, last: u64) -> Value {
+    let bounds = [("first", Value::Int(first as i64)), ("last", Value::Int(last as i64))];
+    json::object([("history", json::object(bounds))])
+}
+
+impl Fixture {
+    /// Previews what `args` draft; its number.
+    fn look(&mut self, args: Value) -> u64 {
+        let answer = self.call("operation.preview", args);
+        let Status::Running(id) = answer.status else { panic!("the preview: {:?}", answer.status) };
+        assert_eq!(self.layer.run_jobs(), 1);
+        id
+    }
+
+    fn letters_shown(&self) -> Vec<i64> {
+        let recipe = &self.layer.preview().expect("a preview").recipe;
+        model().0.letters(recipe).unwrap().into_iter().map(i64::from).collect()
+    }
+
+    /// Whose word the pending preview shows (OV-5).
+    fn label(&self) -> Option<Value> {
+        self.layer.preview().expect("a preview").source.clone()
+    }
+
+    /// Commits what `args` draft; the entry of the history.
+    fn play(&mut self, args: Value) -> u64 {
+        self.layer.set_settle(std::time::Duration::ZERO);
+        let id = self.look(args);
+        HeadlessFrames::after(&self.layer).present(&mut self.shell, &mut self.layer, id).unwrap();
+        let done = self.call("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+        assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
+        self.layer.store().log.last().unwrap().order
+    }
+
+    fn turn(&mut self, moves: &[i64]) -> u64 {
+        self.play(json::object([("draft", recipe(moves))]))
+    }
+
+    /// What the history answers for `save` at the entry `last`, or for the entries `first` to `last`.
+    fn save_of(&mut self, last: u64, first: Option<u64>) -> Value {
+        let page = [("history", text("moves")), ("limit", Value::Int(1)), ("before", Value::Null), ("at", Value::Null)];
+        let at = self.layer.history_page(&json::object(page)).unwrap().get("reading").unwrap().clone();
+        let asked =
+            [("history", text("moves")), ("at", at), ("entry", Value::Int(last as i64)), ("action", text("save"))];
+        let Value::Object(mut asked) = json::object(asked) else { unreachable!() };
+        asked.extend(first.map(|first| ("from".to_owned(), Value::Int(first as i64))));
+        self.layer.history_action(&Value::Object(asked)).unwrap()
+    }
+
+    fn saved(&self, name: &str) -> Macro {
+        Macro::from_payload(&self.layer.record(&macro_record(name)).expect("the macro").payload).unwrap()
+    }
+}
+
+/// Never: a program's word becomes the solver's own by a look at it, a replaced phase, a tile and a note, the history or a
+/// new name. Its label and its block are the same before and after, also in the next opening.
+#[test]
+fn a_programs_word_stays_the_programs_by_every_way_to_it() {
+    let mut f = fixture();
+    let tool = program(Author::BuiltIn);
+    f.keep("tool", &[7, 8], &tool);
+    f.write(EDIT, edit("Core", stored("tool")));
+    f.write(MACRO_SAVE_ROW, save("tooled", stored(CORE)));
+    f.shown();
+    let label = f.label();
+    assert_eq!(label.as_ref().and_then(|label| label.get("producer")), Some(&text("program")));
+
+    // A look at it alone, and its commit.
+    f.look(alone("tooled", 1));
+    assert_eq!(f.label(), label, "a look");
+    let entry = f.play(alone("tooled", 1));
+    assert_eq!(f.layer.store().log.last().unwrap().block.as_deref(), Some(&*tool), "the commit of a look");
+    // In a phase's place.
+    f.write(EDIT, edit("Core", typed("word[4]")));
+    f.write(REPLACE, replace("Core", revision("tooled", 1)));
+    assert_eq!(f.shown().1, [7, 8]);
+    assert_eq!(f.label(), label, "a replaced phase");
+    // With a tile and a note.
+    f.write(NOTE, note(revision("tooled", 1), Some((5, 2)), "mine"));
+    assert_eq!(f.block("macro/tooled"), tool);
+    f.look(alone("tooled", 1));
+    assert_eq!(f.label(), label, "a note");
+    // From the history, alone and among the solver's turns.
+    f.write(MACRO_SAVE_ROW, save("again", entries(entry, entry)));
+    assert_eq!(f.block("macro/again"), tool);
+    f.look(alone("again", 1));
+    assert_eq!(f.label(), label, "the history");
+    let last = f.turn(&[5]);
+    f.write(MACRO_SAVE_ROW, save("both", entries(entry, last)));
+    assert_eq!((f.saved("both").letters, f.block("macro/both")), (vec![7, 8, 5], &*manual(&[&tool])));
+    f.look(alone("both", 1));
+    let mixed = f.label().expect("the program's part");
+    assert_eq!(mixed.get("classes").and_then(Value::as_array), Some(&[text("built_in"), text("own")][..]));
+    // Under a new name, by its letters.
+    f.write(MACRO_SAVE_ROW, save("mine", recipe(&[7, 8])));
+    assert_eq!(f.block("macro/mine"), tool);
+
+    let mut again = reopened(f.layer.store().clone());
+    for name in ["tooled", "again", "mine"] {
+        again.look(alone(name, 1));
+        assert_eq!(again.label(), label, "{name} in the next opening");
+    }
+    again.look(alone("both", 1));
+    assert_eq!(again.label(), Some(mixed));
+}
+
+/// Never: letters that are read from a program's macro, turn by turn, and typed again become the solver's own. The page
+/// names the cell and the turn of each letter, in order, and is refused once the macro has another version.
+#[test]
+fn turns_read_from_a_programs_macro_stay_the_programs() {
+    let mut f = fixture();
+    let tool = program(Author::BuiltIn);
+    f.keep("tool", &[7, -8, 1200], &tool);
+    f.write(MACRO_SAVE_ROW, save("tooled", stored("tool")));
+    let mut f = reopened(f.layer.store().clone());
+    let page = |f: &mut Fixture, version: i64, after: i64| {
+        let asked = [("macro", revision("tooled", version)), ("after", Value::Int(after)), ("limit", Value::Int(2))];
+        f.layer.macro_word(&json::object(asked))
+    };
+    let first = page(&mut f, 1, 0).unwrap();
+    let turn = |letter: i64, cell: i64, turn: &str| {
+        json::object([("cell", Value::Int(cell)), ("letter", Value::Int(letter)), ("turn", text(turn))])
+    };
+    let turns = |page: &Value| page.get("turns").and_then(Value::as_array).unwrap().to_vec();
+    assert_eq!(turns(&first), [turn(7, 3, "(ad)(bc)"), turn(-8, 3, "(abc)")], "one row for each letter");
+    assert_eq!((first.get("next"), first.get("length")), (Some(&Value::Int(2)), Some(&Value::Int(3))));
+    let last = page(&mut f, 1, 2).unwrap();
+    assert_eq!((turns(&last), last.get("next")), (vec![turn(1200, 599, "(acb)")], Some(&Value::Null)));
+    assert_eq!(page(&mut f, 1, 3).unwrap_err().code, code::ARGUMENT_FORM);
+
+    f.write(EDIT, edit("Core", typed("word[7, -8, 1200]")));
+    f.shown();
+    let label = f.label().expect("the program's label");
+    assert_eq!(label.get("producer"), Some(&text("program")));
+    f.write(MACRO_SAVE_ROW, save("tooled", recipe(&[1])));
+    assert_eq!(page(&mut f, 1, 0).unwrap_err().code, code::REVISION_CHANGED);
+    assert_eq!(turns(&page(&mut f, 2, 0).unwrap()), [turn(1, 0, "(ad)(bc)")]);
+}
+
+/// Never: letters that only the library knows as a program's are saved as the solver's own. Nothing was committed and no
+/// run of this opening gave them, so no other list has them.
+#[test]
+fn a_new_name_for_a_programs_macro_keeps_its_block_after_a_reopen() {
+    let mut f = fixture();
+    let tool = program(Author::BuiltIn);
+    f.keep("tool", &[7, 8], &tool);
+    f.write(MACRO_SAVE_ROW, save("tooled", stored("tool")));
+    let mut again = reopened(f.layer.store().clone());
+    again.write(MACRO_SAVE_ROW, save("mine", recipe(&[7, 8])));
+    assert_eq!(again.block("macro/mine"), tool);
+    // Another word is the solver's.
+    again.write(MACRO_SAVE_ROW, save("other", recipe(&[7, 8, 9])));
+    assert_eq!(again.block("macro/other"), manual(&[]));
+    assert_eq!(open(again.layer.store().clone()).recovery(), None);
+}
+
+/// Never: a preview of a macro shows another version than the one asked for. The macro that changes meanwhile makes the
+/// preview stale, and nothing takes its place.
+#[test]
+fn a_look_at_a_macro_shows_the_version_that_was_asked_for() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 2])));
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[3, -7, 12])));
+    f.refused("operation.preview", alone("m", 1), code::REVISION_CHANGED);
+    f.refused("operation.preview", alone("m", 3), code::REVISION_CHANGED);
+    f.refused("operation.preview", alone("other", 1), code::NAMED_OBJECT_INVALID);
+    assert!(f.layer.preview().is_none());
+    let id = f.look(alone("m", 2));
+    assert_eq!(f.letters_shown(), [3, -7, 12]);
+    let pin = f.pin("macro/m");
+    assert_eq!(f.layer.preview().unwrap().resolved.as_ref().unwrap().reads, [pin]);
+    HeadlessFrames::new().present(&mut f.shell, &mut f.layer, id).unwrap();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[5])));
+    let answer = f.call("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+    assert_eq!(answer.status.code(), Some(code::REVISION_CHANGED), "{:?}", answer.status);
+    // Committed and undone in one step, and noted as the macro.
+    f.play(alone("m", 3));
+    let origin = f.layer.store().notes.last_key_value().unwrap().1.origin.clone();
+    assert_eq!(origin, Some(Origin::Macro { record: macro_record("m"), version: 3 }));
+    f.step(Direction::Undo);
+    assert_eq!(f.layer.head_entry(), None);
+    // The draft is another matter: a look does not touch it.
+    assert!(f.layer.record(CORE).is_none());
+}
+
+/// The phase holds exactly the macro afterwards, and one step brings back what stood there.
+#[test]
+fn a_replaced_phase_holds_the_macro_alone_and_comes_back_in_one_step() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 2])));
+    f.write(EDIT, edit("Core", typed("word[4, 5]")));
+    f.write(ADD, add("Core", revision("m", 1)));
+    let before = f.layer.record(CORE).cloned();
+    f.refused(REPLACE, replace("Core", revision("m", 2)), code::REVISION_CHANGED);
+    f.refused(REPLACE, replace("Middle", revision("m", 1)), code::ARGUMENT_FORM);
+    f.write(REPLACE, replace("Core", revision("m", 1)));
+    assert_eq!(f.parts(), [f.pin("macro/m").to_json()]);
+    assert_eq!(f.shown().1, [1, 2]);
+    f.step(Direction::Undo);
+    assert_eq!(f.layer.record(CORE).cloned(), before);
+    f.step(Direction::Redo);
+    let store = f.layer.store().clone();
+    assert_eq!(reopened(store.clone()).shown().1, [1, 2]);
+    // A journal in which the row keeps what stood there, or writes a word, is none that it makes.
+    let pin = f.pin("macro/m").to_json();
+    let word = json::object([("letters", letters(&[1, 2]))]);
+    for parts in [vec![word.clone(), pin.clone()], vec![pin.clone(), pin], vec![word], vec![]] {
+        let mut bad = store.clone();
+        let payload = json::object([("parts", Value::Array(parts))]);
+        let provenance = format!("{REPLACE}/{CORE}/{}", c600_command::digest(&payload));
+        let write = bad.log.iter_mut().rev().find(|tx| tx.row == REPLACE).unwrap().record.as_mut().unwrap();
+        write.value = Some(RecordValue { payload, provenance });
+        assert_eq!(open(bad).recovery().map(|e| e.code), Some(code::UNADMITTED_JOURNAL_ACTION));
+    }
+}
+
+/// Never: a tile or a note changes the macro's version or its content, or makes a draft or a preview that uses the macro
+/// stale. A step takes the note back.
+#[test]
+fn a_note_leaves_the_macro_and_all_that_uses_it_as_they_are() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 2])));
+    f.write(ADD, add("Core", revision("m", 1)));
+    f.call(SELECT, select(revision("m", 1)));
+    let (pin, draft) = (f.pin("macro/m"), f.layer.record(CORE).cloned());
+    let (id, _) = f.shown();
+    HeadlessFrames::new().present(&mut f.shell, &mut f.layer, id).unwrap();
+    f.write(NOTE, note(revision("m", 1), Some((9, 3)), "a three-cycle"));
+    assert_eq!((f.pin("macro/m"), f.layer.record(CORE).cloned()), (pin.clone(), draft));
+    assert!(f.layer.selected_macro().unwrap().is_ok());
+    let done = f.call("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+    assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
+    let held = |layer: &CommandLayer| layer.record("macro-note/m").map(|value| value.payload.clone());
+    let first = held(&f.layer).expect("the note");
+    assert_eq!(first.get("note"), Some(&text("a three-cycle")));
+    // The next one takes its place, for the same macro at the same version.
+    f.write(NOTE, note(revision("m", 1), None, "again"));
+    assert_eq!(held(&f.layer).unwrap().get("tile"), Some(&Value::Null));
+    f.step(Direction::Undo);
+    assert_eq!(held(&f.layer).as_ref(), Some(&first));
+    assert_eq!(f.pin("macro/m"), pin);
+    let again = reopened(f.layer.store().clone());
+    assert_eq!((held(&again.layer), again.pin("macro/m")), (Some(first), pin));
+    // Another version of the macro is asked for by its own number, and a note has one form.
+    f.refused(NOTE, note(revision("m", 2), None, "x"), code::REVISION_CHANGED);
+    f.refused(NOTE, note(revision("other", 1), None, "x"), code::NAMED_OBJECT_INVALID);
+    for tile in [(-1, 0), (16, 0), (0, -1), (0, 4)] {
+        f.refused(NOTE, note(revision("m", 1), Some(tile), "x"), code::ARGUMENT_FORM);
+    }
+    f.refused(NOTE, note(revision("m", 1), None, &"x".repeat(1001)), code::ARGUMENT_FORM);
+    let more = json::object([("label", text("x")), ("note", text("x")), ("tile", Value::Null)]);
+    f.refused(NOTE, json::object([("macro", revision("m", 1)), ("metadata", more)]), code::ARGUMENT_FORM);
+    // Only its row writes it.
+    let set = [("payload", text("x")), ("provenance", text("x")), ("record", text("macro-note/m"))];
+    f.refused(RECORD_ROW, json::object(set), code::ARGUMENT_FORM);
+}
+
+/// Never: a journal of today replays otherwise. `workspace.set` could write any name that no row had, so also one under
+/// `macro-note/`: such a record stays as it is, and it is no note. A forged note does not replay.
+#[test]
+fn a_journal_from_before_the_notes_replays_as_it_did() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 2])));
+    f.keep("elsewhere", &[3], &manual(&[]));
+    let mut store = f.layer.store().clone();
+    store.log.last_mut().unwrap().record.as_mut().unwrap().name = "macro-note/m".into();
+    let mut again = reopened(store);
+    let old = again.layer.record("macro-note/m").cloned().expect("the record of before");
+    assert_eq!(old.payload, letters(&[3]));
+    assert_eq!(again.saved("m").letters, [1, 2], "an old macro reads without a note");
+    // The row's first note takes its place, and a step brings it back.
+    again.write(NOTE, note(revision("m", 1), Some((1, 1)), "x"));
+    let store = again.layer.store().clone();
+    again.step(Direction::Undo);
+    assert_eq!(again.layer.record("macro-note/m"), Some(&old));
+    assert_eq!(open(store.clone()).recovery(), None);
+
+    let forge = |change: &dyn Fn(&mut c600_command::Transaction)| {
+        let mut bad = store.clone();
+        change(bad.log.last_mut().unwrap());
+        open(bad).recovery().map(|error| error.code)
+    };
+    let refused = Some(code::UNADMITTED_JOURNAL_ACTION);
+    assert_eq!(forge(&|tx| tx.row = RECORD_ROW.into()), refused, "a note by another row");
+    assert_eq!(forge(&|tx| tx.caller = Caller::Runtime { run: "r".into() }), refused, "a run's note");
+    assert_eq!(forge(&|tx| tx.record.as_mut().unwrap().name = "macro-note/n".into()), refused, "a note of no macro");
+    assert_eq!(forge(&|tx| tx.record.as_mut().unwrap().name = "macro/m".into()), refused, "a note as the macro");
+    let payload = |tx: &mut c600_command::Transaction, payload: Value| {
+        tx.record.as_mut().unwrap().value.as_mut().unwrap().payload = payload;
+    };
+    assert_eq!(forge(&|tx| payload(tx, text("x"))), refused, "another form");
+}
+
+/// One entry, or entries in a row, as a macro: their letters in order, their source and, for the solver's turns, their own
+/// block. The history says which row saves them, and an undone branch is as good as the one that stands.
+#[test]
+fn entries_of_the_history_are_saved_with_what_they_are() {
+    let mut f = fixture();
+    let first = f.turn(&[1, 2]);
+    let second = f.turn(&[3]);
+    let last = f.turn(&[-5, 9]);
+    let action = f.save_of(last, Some(first));
+    assert_eq!(action.get("row"), Some(&text(MACRO_SAVE_ROW)), "{}", action.canonical());
+    assert_eq!(action.get("confirm"), Some(&Value::Bool(true)));
+    assert_eq!(action.get("args"), Some(&json::object([("word", entries(first, last))])));
+    f.write(MACRO_SAVE_ROW, save("run", entries(first, last)));
+    let saved = f.saved("run");
+    assert_eq!(
+        (&*saved.letters, saved.source, f.block("macro/run")),
+        (&[1, 2, 3, -5, 9][..], entries(first, last), &*manual(&[]))
+    );
+    let one = f.save_of(second, None);
+    assert_eq!(one.get("args"), Some(&json::object([("word", entries(second, second))])));
+    f.write(MACRO_SAVE_ROW, save("one", entries(second, second)));
+    assert_eq!(f.saved("one").letters, [3]);
+
+    // An entry that another one replaced still has its word, but none of them follow each other over the fork.
+    for _ in 0..4 {
+        f.step(Direction::Undo);
+    }
+    let other = f.turn(&[11]);
+    f.write(MACRO_SAVE_ROW, save("old", entries(second, second)));
+    f.refused(MACRO_SAVE_ROW, save("x", entries(second, other)), code::NAMED_OBJECT_INVALID);
+    f.refused(MACRO_SAVE_ROW, save("x", entries(other, first)), code::NAMED_OBJECT_INVALID);
+    f.refused(MACRO_SAVE_ROW, save("x", entries(0, first)), code::NAMED_OBJECT_INVALID);
+    f.refused(MACRO_SAVE_ROW, save("x", entries(first, 999)), code::NAMED_OBJECT_INVALID);
+    assert!(f.save_of(other, Some(second)).get("unavailable").is_some());
+
+    // The replay reads the same entries.
+    let store = f.layer.store().clone();
+    assert_eq!(open(store.clone()).recovery(), None);
+    let forged = |change: &dyn Fn(&mut RecordValue)| {
+        let mut bad = store.clone();
+        change(bad.log.last_mut().unwrap().record.as_mut().unwrap().value.as_mut().unwrap());
+        open(bad).recovery().map(|error| error.code)
+    };
+    let source = |value: &mut RecordValue, source: Value| {
+        let Value::Object(fields) = &mut value.payload else { unreachable!() };
+        fields.insert("source".into(), source);
+    };
+    let refused = Some(code::UNADMITTED_JOURNAL_ACTION);
+    assert_eq!(forged(&|value| source(value, entries(first, first))), refused, "other letters");
+    assert_eq!(forged(&|value| source(value, entries(first, second))), refused, "more letters");
+    assert_eq!(forged(&|value| value.provenance = "lost".into()), refused, "no block");
+}

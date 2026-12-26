@@ -2312,8 +2312,13 @@ fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
     const OVERLAY: &str = "d192cdb4035979d847a49c39e8f3ee06e0c60e08fdbf1fc1fcdd1e5060f06ae9";
     let now = answers::answers();
-    let before: Fields = include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
+    let mut before: Fields =
+        include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
     let mut now: Fields = now.iter().map(|line| line.split_once(" = ").unwrap()).collect();
+    // Practice begins with the copy as it was made: there is nothing to undo yet (K2 gap 13).
+    for field in ["practice/mechanical/undo/order", "practice/mechanical/undo/target"] {
+        assert_eq!((before.remove(field), now.get(field)), (Some("3"), None));
+    }
     assert_eq!(before.keys().find(|field| !now.contains_key(*field)), None);
     // A new session is opened as every other one, in an epoch of its own, which the names of its commands hold.
     let opened = [
@@ -2351,6 +2356,10 @@ fn a_caller_gets_what_it_got_before() {
         ("new overlay", OVERLAY),
         ("new after another overlay", OVERLAY),
         ("practice overlay", OVERLAY),
+        ("practice/mechanical/cursor", "0"),
+        ("practice/mechanical/length", "0"),
+        ("practice/mechanical/undo", "null"),
+        ("practice/copy", "true"),
     ];
     for (field, value) in opened {
         assert_eq!(now.remove(field), Some(value), "{field}");
@@ -2364,7 +2373,8 @@ fn a_caller_gets_what_it_got_before() {
         let name = ours && field.ends_with("/session") && before.get(field) == Some(&"\"c9-shell\"");
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
-        // SM-04: a receipt tells the moments of a finished puzzle that its command earned.
+        // SM-04: a receipt tells the moments of a finished puzzle that its command earned. K2 gap 13: every report says
+        // whether the open solve is a practice copy.
         let told = [
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
@@ -2372,6 +2382,7 @@ fn a_caller_gets_what_it_got_before() {
             ("/opening", "<varies>"),
             ("/document", "null"),
             ("/moments", "[]"),
+            ("/copy", "false"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
         // The rows that the program serves grow with every package, and none of those that it served may go.

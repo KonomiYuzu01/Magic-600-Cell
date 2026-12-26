@@ -297,8 +297,8 @@ internal static partial class Program
         foreach (string row in new[] { "session.undo", "session.redo", "operation.preview", "layout.undo", "layout.redo" }) Check(!SolveHistory.Handles(row, null), row + " without an entry is the history's");
         string panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs");
         Check(!Regex.IsMatch(panel, @"macro\.save|""save""|""branch""|session\.branch"), "what is not built has a control");
-        // A button is made by Press, which has the row's reason, or it is one of the five that are named here.
-        Equal(Regex.Matches(panel, @"ChromeWidgets\.Tool\(").Count, 4, "a button that no one gives a reason"); Equal(Regex.Matches(panel, @"SessionWidgets\.Tool\(").Count, 2, "a button beside Press and the row that is measured");
+        // A button is made by Press, which has the row's reason, or it is one of the six that are named here.
+        Equal(Regex.Matches(panel, @"ChromeWidgets\.Tool\(").Count, 5, "a button that no one gives a reason"); Equal(Regex.Matches(panel, @"SessionWidgets\.Tool\(").Count, 2, "a button beside Press and the row that is measured");
         (SolveHistory start, _) = K2HistOpen(4, "history empty"); Equal(start.Why("session.undo.partial", SolveHistory.Of(start.Moves.Shown!.At)), SessionRows.NothingToUndo, "a step back in a new solve");
     }
 

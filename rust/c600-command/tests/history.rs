@@ -612,9 +612,10 @@ fn actions_use_exact_arguments_and_require_confirmation() {
     let copy = f.resolve(&p, 1, "copy");
     println!("COPY {}", copy.canonical());
     assert_eq!(get(&copy, "recipe"), &word(&[1, 2, 3]));
-    for action in ["branch", "save"] {
-        assert!(get(&f.resolve(&p, 1, action), "unavailable").as_str().unwrap().contains("not built"));
-    }
+    assert!(get(&f.resolve(&p, 1, "branch"), "unavailable").as_str().unwrap().contains("not built"));
+    let save = f.resolve(&p, 1, "save");
+    println!("SAVE {}", save.canonical());
+    assert_eq!((get(&save, "row"), get(&save, "confirm")), (&text("macro.save"), &Value::Bool(true)));
     let stale = f.resolve(&p, 0, "rollback");
     f.protect(&[0]); // 2
     f.protect(&[]); // 3

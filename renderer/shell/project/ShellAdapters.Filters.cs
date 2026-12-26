@@ -238,6 +238,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         SolveFilterRows.Working => SolveFilter.WorkingOrbit(argument, out _),
         SolveFilterRows.Save => _filter.NoSave ?? (string.IsNullOrWhiteSpace(argument) ? "it needs a name" : null),
         SolveFilterRows.Preview => argument is { Length: > 0 } || _filter.NoText == null || _filter.NoConditions == null ? null : "it needs an expression, as in O30 & unsolved",
+        SolveFilterRows.Layer => argument == null ? _filter.NoLayer : "the Focus layer panel takes the cell and the layer",
         // What is applied is the count that the solver sees.
         SolveFilterRows.Apply => _panel?.Drawn == null ? "the Focus layer panel shows no count of the present state" : null,
         _ => null,
@@ -281,6 +282,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
                     _filter.SetText(argument);
                 }
                 Pressed(_filter.NoText == null ? _filter.CountText : _filter.CountConditions, asked);
+                break;
+            case SolveFilterRows.Layer:
+                Pressed(_filter.CountLayer, asked);
                 break;
             case SolveFilterRows.Apply when panel.Drawn is { } count:
                 Pressed(host => _filter.Apply(host, count), asked);

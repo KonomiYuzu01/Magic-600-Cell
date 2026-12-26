@@ -343,10 +343,15 @@ impl<S: Store> CommandLayer<S> {
     /// Whether `mark` is what the table says of the way `letters` to the place that the solver names now. The kernel's
     /// sources are not compared: another build wrote what an old journal holds.
     fn is_marked(&self, mark: &TableWay, letters: &[i64]) -> bool {
-        mark.table == self.kernel.trees_sha256()
-            && self.named_place(&mark.named).is_ok_and(|at| at == (mark.orbit as usize, mark.position))
-            && self.kernel.setup_nodes(mark.orbit, mark.position).is_ok_and(|at| at.contains(&(mark.node as usize)))
-            && self.setup_way(mark.orbit, mark.node).is_ok_and(|way| way.word == letters)
+        self.named_place(&mark.named).is_ok_and(|at| at == (mark.orbit as usize, mark.position))
+            && self.table_word(mark).is_some_and(|word| word == letters)
+    }
+
+    /// The letters that the table has for `mark`, if it has such a way.
+    pub(super) fn table_word(&self, mark: &TableWay) -> Option<Vec<i64>> {
+        let at = self.kernel.setup_nodes(mark.orbit, mark.position).ok()?;
+        let there = mark.table == self.kernel.trees_sha256() && at.contains(&(mark.node as usize));
+        self.setup_way(mark.orbit, mark.node).ok().filter(|_| there).map(|way| way.word)
     }
 
     pub(super) fn write_setup(

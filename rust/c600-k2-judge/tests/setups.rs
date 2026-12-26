@@ -25,16 +25,8 @@ fn phase(s: &mut Solve, name: &str, letters: &[i64]) {
     s.send("operation.phase.edit", object([("phase", text(name)), ("word", word)]));
 }
 
-/// Two ways used and one Cleanup made from a Prepare with a macro in it, each played, with undos, a redo and a restart.
-/// The two actions are the second use and the Cleanup.
-fn solved(copy: &Copy) -> (Value, i64, i64) {
-    let atlas = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/seed_atlas.json")).unwrap();
-    let seed = json::parse(&atlas).unwrap().as_array().unwrap()[33].clone();
-    let to = numbers(v(&seed, "relocation"));
-    let back: Vec<i64> = to.iter().rev().map(|letter| -letter).collect();
-    let core = [back, numbers(v(&seed, "word")), to].concat();
-    let mut s = Solve::new(&copy.folder);
-    // By the solver's rows, or, where they are not built, as the records that they write.
+/// Names the two buffers of orbit 33, by the solver's rows, or, where they are not built, as the records that they write.
+fn buffers(s: &mut Solve) {
     let built = s.layer.availability("orbit.switch").is_ok();
     if built {
         s.send("orbit.switch", object([("orbit", Value::Int(33))]));
@@ -47,24 +39,40 @@ fn solved(copy: &Copy) -> (Value, i64, i64) {
             s.layer.fault_replace_record(name, RecordValue { payload, provenance: "buffer.assign".into() });
         }
     }
-    phase(&mut s, "Core", &core);
-    // A position of orbit 33 that no single turn leads to.
+}
+
+/// Puts a way around the Core, from a position of orbit 33 that no single turn leads to.
+fn around(s: &mut Solve) {
     let target = 7914;
+    s.send("target.current.set", object([("piece", Value::Int(target)), ("destination", Value::Int(target))]));
+    let place = s.layer.setup_place("target").unwrap();
+    let way = s.layer.setup_ways(&place).unwrap().remove(0);
+    assert!(way.word.len() > 1);
+    let row = [
+        ("for", text("target")),
+        ("node", Value::Int(way.node)),
+        ("orbit", Value::Int(place.orbit)),
+        ("position", Value::Int(place.position)),
+    ];
+    s.send(USE, object([("row", object(row))]));
+}
+
+/// Two ways used and one Cleanup made from a Prepare with a macro in it, each played, with undos, a redo and a restart.
+/// The two actions are the second use and the Cleanup.
+fn solved(copy: &Copy) -> (Value, i64, i64) {
+    let atlas = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/seed_atlas.json")).unwrap();
+    let seed = json::parse(&atlas).unwrap().as_array().unwrap()[33].clone();
+    let to = numbers(v(&seed, "relocation"));
+    let back: Vec<i64> = to.iter().rev().map(|letter| -letter).collect();
+    let core = [back, numbers(v(&seed, "word")), to].concat();
+    let mut s = Solve::new(&copy.folder);
+    buffers(&mut s);
+    phase(&mut s, "Core", &core);
     let mut used = 0;
     for _ in 0..2 {
         // The draft stands after a commit, and a way that stands there is not written again.
         phase(&mut s, "Prepare", &[3]);
-        s.send("target.current.set", object([("piece", Value::Int(target)), ("destination", Value::Int(target))]));
-        let place = s.layer.setup_place("target").unwrap();
-        let way = s.layer.setup_ways(&place).unwrap().remove(0);
-        assert!(way.word.len() > 1);
-        let row = [
-            ("for", text("target")),
-            ("node", Value::Int(way.node)),
-            ("orbit", Value::Int(place.orbit)),
-            ("position", Value::Int(place.position)),
-        ];
-        s.send(USE, object([("row", object(row))]));
+        around(&mut s);
         used = s.layer.position().order as i64;
         s.step("session.undo");
         s.step("session.redo");
@@ -209,6 +217,68 @@ fn a_cleanup_after_an_undo_is_of_the_prepare_that_stands() {
     s.send(FROM_PREPARE, object([("draft", c600_command::solving::draft_ref())]));
     assert_eq!(s.layer.current_draft().unwrap(), [vec![2, -5], vec![], vec![5, -2]]);
     copy.judge(&s.close(), 0);
+}
+
+/// A macro that was saved from a recording leads to it also where a way of the table stands in the word: to the version
+/// when the word is the macro's, and to `unsaid` when the way's turns stand around it. A way around a program's word, or
+/// a program's word or a scramble under the same turns, leads to no version.
+#[test]
+fn a_way_beside_a_saved_recording_leads_to_it() {
+    let copy = Copy::new("setups-recording");
+    let mut s = Solve::new(&copy.folder);
+    buffers(&mut s);
+    s.record("Corner", |s| {
+        s.turn(1);
+        s.turn(14);
+    });
+    s.convert("Corner", "draft");
+    s.save("m", object([("record", text("draft/recording/Corner"))]));
+    s.play_saved("m");
+    let revision = object([("record", text("macro/m")), ("version", Value::Int(1))]);
+    s.send("macro.add", object([("macro", revision), ("phase", text("Core"))]));
+    around(&mut s);
+    s.play_draft(c600_command::solving::draft_ref());
+    let expect = s.close();
+
+    let notes = copy.folder.join("notes");
+    let whole = fs::read_to_string(&notes).unwrap();
+    let played: Vec<&str> = whole.lines().filter(|line| line.contains(r#""record":"macro/m""#)).collect();
+    let origin = |line: &str| v(&json::parse(line.as_bytes()).unwrap(), "origin").clone();
+    let [alone, within] = [0, 1].map(|at| origin(played[at]));
+    assert_eq!((v(&alone, "kind"), v(&within, "kind"), v(&within, "from")), (&text("macro"), &text("way"), &alone));
+    // What the two plays are of, when the note of the one at `at` says `origin`.
+    let told = |at: usize, origin: &Value| -> Vec<Value> {
+        let mut note = json::parse(played[at].as_bytes()).unwrap();
+        *change(&mut note, "origin") = origin.clone();
+        fs::write(&notes, whole.replace(played[at], &note.canonical())).unwrap();
+        let report = copy.judge(&expect, 0);
+        let rows = actions(&report);
+        let of =
+            |row: &str| rows.iter().filter(|r| v(r, "row") == &text(row)).map(|r| v(r, "recording").clone()).collect();
+        let saved: Vec<Value> = of("macro.save");
+        assert!(saved[0].as_str().is_some_and(|version| version.len() == 64), "the macro is the recording's");
+        [saved, of("operation.execute")].concat()
+    };
+    let version = told(0, &alone)[0].clone();
+    let unsaid = text("unsaid");
+    assert_eq!(told(0, &alone), [version.clone(), version.clone(), unsaid.clone()], "as the product writes it");
+    let with = |from: Value| {
+        let mut way = within.clone();
+        *change(&mut way, "from") = from;
+        way
+    };
+    assert_eq!(told(0, &with(alone.clone())), [version.clone(), version.clone(), unsaid.clone()], "the same word");
+    let script = object([("document", Value::Null), ("kind", text("script")), ("source", Value::Null)]);
+    let scramble = object([
+        ("generator", text("c600-scramble-1")),
+        ("kind", text("scramble")),
+        ("length", Value::Int(2)),
+        ("seed", Value::Int(7)),
+    ]);
+    for other in [with(script.clone()), script, scramble] {
+        assert_eq!(told(0, &other), [version.clone(), unsaid.clone(), unsaid.clone()], "{}", other.canonical());
+        assert_eq!(told(1, &other), [version.clone(), version.clone(), Value::Null], "{}", other.canonical());
+    }
 }
 
 /// The origin of a word with a way: its ways, each with its own fields, and what the other turns are from. Where it says

@@ -744,8 +744,11 @@ pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_RO
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
-pub use layer::library::{LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
+pub use layer::library::{
+    LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_REPLACE_ROW, MACRO_SELECT_ROW,
+};
 pub use layer::listing::{BuiltRepairList, RepairListJob};
+pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
 pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
 pub use layer::setups::TableWay;
@@ -753,9 +756,9 @@ pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
-    NameReason, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob, ResolvedObject, Rollback,
-    RunEnd, RunWord, TowerAtHead, WordPreview, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
-    OBJECT_COPY_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    NameReason, NamesBuild, NamesTable, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob,
+    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WordPreview, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW,
+    LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -830,6 +833,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/library.rs", include_bytes!("layer/library.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/listing.rs", include_bytes!("layer/listing.rs")),
+    ("c600-command/src/layer/macro_notes.rs", include_bytes!("layer/macro_notes.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),

@@ -18,7 +18,7 @@ internal sealed partial class ShellFilter : VBoxContainer
 {
     // Words: what stands on the panel beside the numbers, the solver's own names and what the host says.
     private const string AllWord = "Show everything", EditWord = "Edit", OrbitWord = "Orbit", UnsolvedWord = "Unsolved", TurnedWord = "Misoriented",
-        WorkingWord = "Working orbit", NearWord = "Near cell", CountWord = "Count", LoadWord = "Load", TextWord = "Expression", ApplyWord = "Apply",
+        WorkingWord = "Working orbit", NearWord = "Near cell", AroundWord = "Layer around cell", CountWord = "Count", LoadWord = "Load", TextWord = "Expression", ApplyWord = "Apply",
         AgainWord = "Count again", NameWord = "Name", SaveWord = "Save", ReplaceWord = "Replace", KeepWord = "Keep it", MoreWord = "More pieces";
     // End of the words.
     private static readonly Dictionary<string, (string Word, string Tip)> PresetWords = new()
@@ -43,7 +43,9 @@ internal sealed partial class ShellFilter : VBoxContainer
         _replace = new("FilterReplace", ReplaceWord, "Put the applied focus layer in the place of the saved one"), _keep = new("FilterKeep", KeepWord, "Leave the saved focus layer as it is (Escape)"),
         _more = new("FilterMore", MoreWord, "Name the next pieces");
     private readonly OwnedChoice _saved = new("FilterSaved", "The saved focus layers");
-    private readonly LineEdit _near = Field("FilterNear", NearWord), _text = Field("FilterText", TextWord), _name = Field("FilterName", NameWord);
+    private readonly OwnedChoice _depth = new("FilterDepth", "How many faces to cross from the cell: L0 is the cell itself");
+    private readonly OwnedButton _layer = new("FilterLayer", CountWord, "");
+    private readonly LineEdit _around = Field("FilterAround", AroundWord), _near = Field("FilterNear", NearWord), _text = Field("FilterText", TextWord), _name = Field("FilterName", NameWord);
     private readonly TextEdit _names = new() { Name = "FilterNames", Editable = false, CustomMinimumSize = new Vector2(0, 120), WrapMode = TextEdit.LineWrappingMode.Boundary };
     private readonly OrbitGrid _orbits;
     // The count that the Apply button stands at, as it was drawn last: a press applies this one or nothing.
@@ -59,7 +61,7 @@ internal sealed partial class ShellFilter : VBoxContainer
         // What is applied: its text, its numbers, and what shows although it is left out.
         Add(_applied, _state, Numbers("applied", "work", "reference", "left_out"), Numbers("applied", "protected", "preview", "blocked", "selected"), Row(_all, _edit), new HSeparator());
         // The ways to another one.
-        Add(_presets, _orbits, Row(_working, _orbit), Row(_near, _count), Row(_saved, _load), _text, new HSeparator());
+        Add(_presets, _orbits, Row(_working, _orbit), Row(_near, _count), Row(_around, _depth, _layer), Row(_saved, _load), _text, new HSeparator());
         // What was counted.
         Add(_counted, Numbers("count", "visible", "added", "removed", "matched", "work", "reference_only", "mandatory_overlays"), Row(_apply, _again), _said, Row(_name, _save), _question, Row(_replace, _keep), new HSeparator());
         Add(_listed, _names, _more);
@@ -71,6 +73,11 @@ internal sealed partial class ShellFilter : VBoxContainer
         _all.Pressed += () => _press(_filter.Everything);
         _edit.Pressed += () => { _filter.Edit(); Refresh(); _text.GrabFocus(); };
         _count.Pressed += () => _press(_filter.CountConditions);
+        for (int steps = 0; steps < SolveFilter.Layers; steps++) _depth.AddItem("L" + steps);
+        _depth.ItemSelected += steps => { _filter.SetDepth((int)steps); Refresh(); };
+        _around.TextChanged += cell => { _filter.SetAround(cell); Refresh(); };
+        _around.TextSubmitted += _ => _press(_filter.CountLayer);
+        _layer.Pressed += () => _press(_filter.CountLayer);
         _load.Pressed += Load;
         _apply.Pressed += Apply;
         _again.Pressed += () => _press(_filter.Again);
@@ -137,6 +144,9 @@ internal sealed partial class ShellFilter : VBoxContainer
         if (now == null && _name.Text.Length > 0) _name.Text = "";
         if (_text.Text != _filter.Text) _text.Text = _filter.Text;
         Can(_count, closed ?? _filter.NoConditions, "Count the pieces of the chosen orbits on the cells that share a face with this one, or of one condition alone (Enter in the field)");
+        if (_around.Text != _filter.Around) _around.Text = _filter.Around;
+        _depth.Select(_filter.Depth ?? -1);
+        Can(_layer, closed ?? _filter.NoLayer, "Count the places of this layer, with the pieces that are in them now (Enter in the field). For the pieces whose home is there, type home_layer(C##, L#) as the expression");
         Names(now?.Saved.Select(one => one.Name).ToArray() ?? Array.Empty<string>()); _saved.Visible = _load.Visible = _saved.ItemCount > 0;
         Can(_load, closed ?? RowWords.Plain(_filter.NoLoad(Chosen)), "Count this saved focus layer");
         // The count, and the one button that applies it.

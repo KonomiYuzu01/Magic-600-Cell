@@ -186,6 +186,7 @@
     "commit.bar.whole_only": "neutral.9",
     "mark.practice": "amber.8",
     "mark.jumble": "violet.8",
+    "tile.1": "magenta.9", "tile.2": "teal.10", "tile.3": "amber.10", "tile.4": "blue.9",
     "slot.tool.empty": "neutral.7",
     "slot.tool.pending": "violet.9",
     "slot.tool.ready": "neutral.11",

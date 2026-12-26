@@ -811,7 +811,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P7-06: the same for a repair list, which is a query.
     let listing = ["take_repair_job", "finish_repair_job"].map(|name| (name, false));
     // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
-    let library = [("fault_replace_record", true)];
+    // A page of a macro's turns remembers a word that is not only the solver's own, as a page's action does.
+    let library = [("macro_word", false), ("fault_replace_record", true)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("completion.rs", &[]),
@@ -827,6 +828,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("library.rs", &library),
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
+        ("macro_notes.rs", &[]),
         ("names.rs", &names),
         ("notes.rs", &notes),
         ("origins.rs", &[]),
@@ -860,6 +862,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // `step_arguments` and `step_draft` read the step a playback waits at (EV4.20, LP4-9).
     // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
     // `availability`, `completion` and `jumbled` read whether turns may go into the draft (K2, the draft route).
+    // `nothing_to_undo` words the refusal of an undo with nothing to take back (K2 gap 13).
     let reads = [
         "availability",
         "completion",
@@ -869,6 +872,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         "jumbled",
         "layout_hint",
         "none_computing",
+        "nothing_to_undo",
         "revision",
         "step_arguments",
         "step_draft",

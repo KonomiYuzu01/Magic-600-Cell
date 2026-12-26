@@ -169,7 +169,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
         for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial = text(PROJECT / f"HostLibrary.{package}.cs")
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
@@ -1543,8 +1543,9 @@ class D02Launch(unittest.TestCase):
             self.assertIsNone(re.search(r"extern\s+\w+\s+SetFocus\s*\(|EntryPoint\s*=\s*\"SetFocus\"", body), path.name)
             calls = re.findall(r"SetForegroundWindow\((\w+)\)", body)
             if calls:
-                # The one activation is the hand-back: of the window that had the foreground, never the shell's own.
-                self.assertEqual((path.name, calls), ("D02Window.cs", ["previous"]))
+                # Two activations, never of the shell's own window: the hand-back to the window that had the foreground,
+                # and the practice copy's window, which is another process, at the solver's press on its line.
+                self.assertIn((path.name, calls), (("D02Window.cs", ["previous"]), ("PracticeWindow.cs", ["window"])))
         window = text(PROJECT / "D02" / "D02Window.cs")
         # The window only ever goes behind another one (the previous or the current foreground window); behind a
         # topmost window it goes behind the launch's previous window, or to the bottom (checkpoint C1); never to the

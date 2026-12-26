@@ -12,7 +12,7 @@ namespace Magic600.Chrome;
 
 // One phase as the line shows it. Counts and Holds are the host's, or say that they are not known; Refusal is why the last
 // press at this phase did nothing; Typed says that its field has a word that is not entered.
-public sealed record DraftPhaseView(string Name, bool Active, bool Open, string Counts, string Holds, string? Refusal, bool Typed, bool Filled);
+public sealed record DraftPhaseView(string Name, bool Active, bool Open, string Counts, string Holds, string? Refusal, bool Typed, bool Filled, IReadOnlyList<string> Macros);
 
 // A question or an offer in one line: its words, and what each button sends.
 public sealed record DraftOffer(string Words, string Yes, string Row, string Argument, string? No = null, string? NoArgument = null);
@@ -271,7 +271,7 @@ public sealed class SolveDraft : IDraftSource
     {
         SolvePhase? phase = Of(name);
         string counts = phase == null ? "" : phase.Refusal != null ? "no word" : phase.Turns is { } turns ? turns == 0 && phase.Parts?.Count == 0 ? "empty" : SolveHistory.Counted(turns, "turn") : "length not known";
-        return new(name, Active == name, opened == name && !Off, counts, phase == null ? "" : Holds(phase), refused.GetValueOrDefault(name), typed.ContainsKey(name), phase != null && (phase.Refusal != null || phase.Parts?.Count != 0));
+        return new(name, Active == name, opened == name && !Off, counts, phase == null ? "" : Holds(phase), refused.GetValueOrDefault(name), typed.ContainsKey(name), phase != null && (phase.Refusal != null || phase.Parts?.Count != 0), phase == null ? Array.Empty<string>() : SolveMacroWords.Names(phase));
     }
 
     // The parts as the host lists them, in their order. What is left out is counted, so that a cut list never looks like a whole one.
@@ -353,7 +353,7 @@ public sealed class SolveDraft : IDraftSource
     // Emptying a phase and saving one stay the library's where its own panel asks for them.
     public static bool Handles(string row, string? argument) => row is RouteRow or PhaseRow or CleanupRow or PolicyRow
         || row == PreviewRow && (argument == null || Named(argument, Enters) != null)
-        || row == EditRow && argument?.StartsWith(SolveMacros.EmptyPrefix, StringComparison.Ordinal) != true || row == SaveRow && Named(argument, Draws) != null;
+        || row == EditRow && argument?.StartsWith(SolveMacros.EmptyPrefix, StringComparison.Ordinal) != true && !SolveMacros.OfBlock(argument) || row == SaveRow && Named(argument, Draws) != null;
 
     // The phase that an argument names after one of these beginnings, or null.
     private static (string Prefix, string Phase)? Named(string? argument, params string[] prefixes) =>

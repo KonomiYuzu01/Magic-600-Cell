@@ -222,6 +222,71 @@ fn j0_recording_again_under_the_same_name() {
     altered(&copy, &longer, &twice, false, 0);
 }
 
+/// A macro that is saved from one entry of the history is of the recording that this entry is of, and of none when the
+/// entry says none. One of more entries is of none. A scramble is no macro, and where the entry's note calls its turns a
+/// program's or a scramble's, neither the entry nor the macro has the version.
+#[test]
+fn j0_a_macro_saved_from_the_history() {
+    let copy = Copy::new("from-history");
+    let mut s = Solve::new(&copy.folder);
+    s.record(CORNER, |s| {
+        s.turn(1);
+        s.turn(14);
+    });
+    s.convert(CORNER, "draft");
+    s.save("m", draft());
+    let entries = |first: u64, last: u64| {
+        object([("history", object([("first", Value::Int(first as i64)), ("last", Value::Int(last as i64))]))])
+    };
+    s.play_saved("m");
+    // Each empties the draft after its commit.
+    let committed = |s: &Solve| s.layer.position().order - 1;
+    let played = committed(&s);
+    s.word(&[3]);
+    let typed = s.layer.position().order;
+    s.save("again", entries(played, played));
+    s.save("typed", entries(typed, typed));
+    s.save("both", entries(played, typed));
+    let mut s = s.reopen();
+    s.play_saved("again");
+    s.scramble(7, 3);
+    let scramble = s.layer.position().order;
+    s.refused(
+        "macro.save",
+        object([("confirm", Value::Bool(true)), ("name", text("no")), ("word", entries(scramble, scramble))]),
+    );
+    let expect = s.close();
+
+    let of = |row: &str| -> Vec<Value> {
+        let report = copy.judge(&expect, 0);
+        actions(&report).iter().filter(|r| v(r, "row") == &text(row)).map(|r| v(r, "recording").clone()).collect()
+    };
+    let version = of("macro.save")[0].clone();
+    assert!(version.as_str().is_some_and(|version| version.len() == 64));
+    let none = Value::Null;
+    assert_eq!(of("macro.save"), [version.clone(), version.clone(), none.clone(), none.clone()]);
+    assert_eq!(of("operation.execute"), [version.clone(), none.clone(), version.clone(), none.clone()]);
+
+    let notes = copy.folder.join("notes");
+    let whole = fs::read_to_string(&notes).unwrap();
+    let line = whole.lines().find(|line| line.contains(r#""record":"macro/m""#)).unwrap();
+    let script = object([("document", Value::Null), ("kind", text("script")), ("source", Value::Null)]);
+    let scramble = object([
+        ("generator", text("c600-scramble-1")),
+        ("kind", text("scramble")),
+        ("length", Value::Int(2)),
+        ("seed", Value::Int(7)),
+    ]);
+    for origin in [script, scramble] {
+        let mut note = json::parse(line.as_bytes()).unwrap();
+        *change(&mut note, "origin") = origin.clone();
+        fs::write(&notes, whole.replace(line, &note.canonical())).unwrap();
+        let said = of("macro.save");
+        assert_eq!((&said[0], said[1] == version), (&version, false), "{}", origin.canonical());
+        assert!(of("operation.execute").iter().all(|said| said != &version), "{}", origin.canonical());
+    }
+}
+
 /// A version that is told in the place of another one.
 #[test]
 fn j0_a_version_in_the_place_of_another() {

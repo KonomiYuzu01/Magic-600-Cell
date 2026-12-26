@@ -1,0 +1,119 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Magic600.Chrome;
+
+// K2 gap package 18: the list of the user's solves, as the host read it (m6h_solve_list). This file draws nothing and calls no host:
+// while the list is open the shell sends Request once a frame and gives what comes back to Take. A folder stays in here. What is
+// shown, and what a row is run with, is its name, because the Console and the record of a run repeat both.
+public sealed record ListedSolve(string Folder, DateTime? Written, long Size, bool? Practice, string? Puzzle, bool InUse, string? Why)
+{
+    public string Name => SolveFolders.NameOf(Folder);
+    // Whether it stands with the practice copies: its journal says so, or its name where the journal says nothing.
+    public bool Copy => Practice ?? Regex.IsMatch(Name, @"(^|-)practice-\d+$");
+    // Whether its row can be pressed. The opening itself still reads the whole solve, and may refuse it.
+    public bool Opens => Why == null && !InUse;
+    public override string ToString() => Name;
+}
+
+public sealed class SolveFolders
+{
+    public const string None = "No solve yet.", Looking = "Looking…", Unlike = "the list of the solves does not read";
+    private readonly List<ListedSolve> solves = new();
+    // The number of the look, new for each one, so that the host looks again and its answer to an earlier one is known.
+    private long look;
+    private bool waits;
+    private int total;
+    // The folder that the solver picked beside the list. It has its name until the next look.
+    private string? picked;
+
+    public IReadOnlyList<ListedSolve> Solves => solves;
+    // How many more there are.
+    public int Left => total - solves.Count;
+    // Why the list is not whole, or null.
+    public string? Why { get; private set; }
+    // The line under the title, or null.
+    public string? State => Why ?? (waits ? Looking : solves.Count == 0 ? None : null);
+    public event Action? Changed;
+
+    // What the host is asked now, or null: for one page, until it is there.
+    public string? Request => waits ? JsonSerializer.Serialize(new { look, from = solves.Count }) : null;
+
+    public void Look()
+    {
+        solves.Clear(); look++; (total, picked, Why, waits) = (0, null, null, true);
+        Safe.Raise(Changed);
+    }
+
+    public void More()
+    {
+        if (waits || Left == 0) return;
+        (Why, waits) = (null, true);
+        Safe.Raise(Changed);
+    }
+
+    public void Refused(string why)
+    {
+        (Why, waits) = (why, false);
+        Safe.Raise(Changed);
+    }
+
+    public void Take(string answer)
+    {
+        if (!waits) return;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(answer);
+            JsonElement root = document.RootElement;
+            if (root.GetProperty("look").GetInt64() != look || root.GetProperty("status").GetString() == "pending" || root.GetProperty("from").GetInt32() != solves.Count) return;
+            ListedSolve[] page = root.GetProperty("solves").EnumerateArray().Select(Read).ToArray();
+            solves.AddRange(page);
+            (total, waits) = (page.Length == 0 ? solves.Count : root.GetProperty("total").GetInt32(), false);
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { Refused(Unlike); return; }
+        Safe.Raise(Changed);
+    }
+
+    private static ListedSolve Read(JsonElement one) => new(one.GetProperty("folder").GetString()!,
+        one.GetProperty("written") is { ValueKind: JsonValueKind.Number } at ? DateTime.UnixEpoch.AddMilliseconds(at.GetInt64()) : null, one.GetProperty("size").GetInt64(),
+        one.GetProperty("practice").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }, one.GetProperty("puzzle").GetString(),
+        one.GetProperty("open").ValueKind == JsonValueKind.True, one.GetProperty("why").GetString());
+
+    public static string NameOf(string folder)
+    {
+        string whole = folder.TrimEnd('/', '\\');
+        return whole[(whole.LastIndexOfAny(new[] { '/', '\\' }) + 1)..];
+    }
+
+    // Takes a folder that the solver picked, and gives the name that a row is run with.
+    public string Pick(string folder) => NameOf(picked = folder);
+
+    // The folder of a name, or null where the list has none.
+    public string? Folder(string name) => picked != null && NameOf(picked) == name ? picked : solves.FirstOrDefault(solve => solve.Name == name)?.Folder;
+
+    // A row's words. `here` is the folder of the solve that this window has open.
+    public static string Words(ListedSolve solve, string? here, TimeZoneInfo zone) => string.Join(", ", new[]
+    {
+        solve.Written is { } at ? TimeZoneInfo.ConvertTimeFromUtc(at, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : null,
+        solve.Puzzle switch { "jumble-off" => "Standard", "jumble-on" => "Jumbling", _ => null },
+        solve.Size >= 1 << 20 ? FormattableString.Invariant($"{Math.Round(solve.Size / 1048576.0)} MB") : FormattableString.Invariant($"{Math.Ceiling(solve.Size / 1024.0)} KB"),
+        // The host names a solve with 64 digits, of which the first eight tell it from the others.
+        Regex.Replace(solve.Name, "^([0-9a-f]{8})[0-9a-f]{56}", "$1"),
+        solve.Why switch
+        {
+            null => !solve.InUse ? null : solve.Folder == here ? "open in this window" : "open in another window",
+            "unfinished" => "its creation was not finished",
+            "missing" => "its journal is missing",
+            "damaged" => "its journal is damaged",
+            "version" => "made by another version of the program",
+            "other" => "not a solve",
+            "link" => "a link to another place, which the list does not follow",
+            "unread" => "the system does not let it be read",
+            _ => "it does not read",
+        },
+    }.OfType<string>());
+}

@@ -9,13 +9,15 @@
 //! | Request | `value` of the answer |
 //! |---|---|
 //! | `{"read": "history.page", "history", "limit", "before", "at"}` | [`CommandLayer::history_page`]'s page |
-//! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"]}` | [`CommandLayer::history_action`]'s answer |
+//! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
+//! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //!
 //! ## An answer
@@ -34,8 +36,19 @@
 //! starts at the first page again: no list goes on over a change.
 //!
 //! - A macro is `{"reference": {"record", "version"}, "name", "word": null | {"alphabet", "length", "literal"}, "refusal":
-//!   null | {"code", "message"}}`. `reference` is what `macro.select` and `macro.add` take. `word` is null for a record that
-//!   gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
+//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "effect", "pending"}`. `reference` is what
+//!   `macro.select`, `macro.add`, `macro.replace` and `macro.metadata.set` take. `word` is null for a record that gives no
+//!   macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
+//!   - `origin` is `{"kind", "phase", "entries", "label"}`, or null with `word`. `kind` is `program`, `imported`, `typed`,
+//!     `phase`, `history`, `recorded` or `kept`; `phase` names the phase and `entries` is `{"first", "last"}` where it was
+//!     saved from one; `label` is OV-5's label when a program had a part in the word. `ways` are the ways of the program's
+//!     table in it. `saved` is the time of this version, or null when no note has it.
+//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them.
+//!   - `effect` is `[[orbit, pieces, stickers], ...]`: how many of each orbit the word carries elsewhere, with -1 for the
+//!     centres. `pending` says that it is still worked out (`effects.rs`), and the window asks for the page again. Null
+//!     without that is a word whose effect this puzzle does not have, as one of the twist menu.
+//! - A page of the library also ends after [`PAGE_TURNS`] turns of its macros, since each is read whole and checked. A page
+//!   of `macro.word` has no `at`: the version of the macro binds it.
 //! - A phase is `{"phase", "record", "parts", "turns", "letters", "refusal", "notice"}`: its parts in order, the number of
 //!   its turns and the turns, or why it gives none. Parts or letters that are too long for an answer are null, and `notice`
 //!   says so; no part is left out of a list. A named part with `"inverse": true` is that word played backwards, and one with
@@ -56,16 +69,18 @@ use c600_command::keys::Route;
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::solving::DraftPhase;
-use c600_command::{code, CommandLayer, Error, LibraryMacro, Store};
+use c600_command::{code, CommandLayer, Error, LibraryMacro, Store, TableWay, Tile};
 use c600_jumble::completion::{CompletionFacts, LeftPiece, OrbitCompletion, PieceIssue};
 use c600_kernel::completion::moments::SolveStart;
 use c600_kernel::json::{self, Value};
 
+use self::effects::Effects;
 use crate::results::moment_json;
 use crate::services::stamped;
 use crate::turns::Turns;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+pub(crate) mod effects;
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +90,8 @@ pub const READINGS_VERSION: i64 = 1;
 const PHASE_BYTES: usize = PAGE_BYTES / 8;
 /// The most pieces that a page of `solve.completion` lists.
 pub const LEFT_LIMIT: usize = 1000;
+/// The turns of macros that one page of the library reads at most, but for its first macro.
+const PAGE_TURNS: u64 = 100_000;
 const LONG_PHASE: &str = "This phase is too long to list.";
 
 fn text(value: &str) -> Value {
@@ -96,12 +113,16 @@ fn invalid(what: &str) -> Failure {
 /// What a reading asks the host for beside the layer.
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
+    pub effects: effects::Effects,
+    pub names: crate::find::Names,
     pub route: Route,
 }
 
 impl Beside {
     fn of(turns: &mut Turns) -> Self {
-        Self { setups: turns.services().setups.clone(), route: turns.route() }
+        let services = turns.services();
+        let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
+        Self { setups, effects, names, route: turns.route() }
     }
 }
 
@@ -117,12 +138,14 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     let value = match read.as_str() {
         "history.page" => layer.history_page(&asked),
         "history.action" => layer.history_action(&asked),
-        "macro.library" => library(layer, &asked),
+        "macro.library" => library(layer, &beside.effects, &asked),
+        "macro.word" => layer.macro_word(&asked),
         "solve.completion" => completion(layer, &asked),
-        "macro.selected" if bare => Ok(selected(layer)),
+        "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
         "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
@@ -143,7 +166,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     ]))
 }
 
-fn library<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Error> {
+fn library<S: Store>(layer: &CommandLayer<S>, effects: &Effects, asked: &Value) -> Result<Value, Error> {
     let form =
         || Error::new(code::ARGUMENT_FORM, "a page of the library takes a limit, a macro to go on after and a reading");
     let fields = asked.as_object().filter(|fields| fields.len() == 3).ok_or_else(form)?;
@@ -160,13 +183,15 @@ fn library<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Er
         }
         _ => return Err(form()),
     };
-    let (mut rows, mut bytes, mut last) = (Vec::new(), 0, Value::Null);
+    let (mut rows, mut bytes, mut turns, mut last) = (Vec::new(), 0, 0, Value::Null);
     let mut held = layer.macro_library_after(after).peekable();
     while let Some(held) = held.next_if(|_| rows.len() < limit) {
-        let (row, record) = (macro_json(&held), Value::String(held.reference.record));
+        let (row, record) = (macro_json(layer, effects, &held), Value::String(held.reference.record));
         bytes += row.canonical().len() + 1;
+        turns += held.word.as_ref().map_or(0, |word| word.length);
         // The fields' names, the brackets and a cursor after this row.
-        if !rows.is_empty() && bytes + record.canonical().len() + 32 > PAGE_BYTES {
+        let over = turns > PAGE_TURNS || bytes + record.canonical().len() + 32 > PAGE_BYTES;
+        if !rows.is_empty() && over {
             return Ok(json::object([("macros", Value::Array(rows)), ("next", last)]));
         }
         rows.push(row);
@@ -176,7 +201,7 @@ fn library<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Er
     Ok(json::object([("macros", Value::Array(rows)), ("next", next)]))
 }
 
-fn macro_json(held: &LibraryMacro) -> Value {
+fn macro_json<S: Store>(layer: &CommandLayer<S>, effects: &Effects, held: &LibraryMacro) -> Value {
     let word = held.word.as_ref().map_or(Value::Null, |word| {
         json::object([
             ("alphabet", text(word.alphabet.name())),
@@ -184,18 +209,28 @@ fn macro_json(held: &LibraryMacro) -> Value {
             ("literal", text(&word.literal)),
         ])
     });
+    let applies = held.word.as_ref().filter(|word| word.applies);
+    let effect = applies.map(|word| effects.of(layer.kernel(), &word.literal, &word.letters));
+    let (effect, pending) = effect.unwrap_or((Value::Null, false));
     json::object([
         ("reference", held.reference.to_json()),
         ("name", text(&held.name)),
         ("word", word),
         ("refusal", held.refusal.as_ref().map_or(Value::Null, why)),
+        ("origin", held.origin.clone()),
+        ("saved", held.saved.as_deref().map_or(Value::Null, text)),
+        ("ways", Value::Array(held.ways.iter().map(TableWay::to_json).collect())),
+        ("tile", held.note.tile.map_or(Value::Null, Tile::to_json)),
+        ("note", text(&held.note.note)),
+        ("effect", effect),
+        ("pending", Value::Bool(pending)),
     ])
 }
 
-fn selected<S: Store>(layer: &CommandLayer<S>) -> Value {
+fn selected<S: Store>(layer: &CommandLayer<S>, effects: &Effects) -> Value {
     let (held, refusal) = match layer.selected_macro() {
         None => (Value::Null, Value::Null),
-        Some(Ok(held)) => (macro_json(&held), Value::Null),
+        Some(Ok(held)) => (macro_json(layer, effects, &held), Value::Null),
         Some(Err(gone)) => (Value::Null, why(&gone)),
     };
     json::object([("macro", held), ("refusal", refusal)])

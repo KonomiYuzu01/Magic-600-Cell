@@ -126,10 +126,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered, Texts = () => _texts };
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered, Texts = () => _texts };
         // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
         var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
         lifecycle.Begins(measured, folder);
+        lifecycle.Beside = ShellAdapters.Practice.For(measured);
         if (measured)
         {
             return null;
@@ -156,6 +157,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
         lifecycle.Changed = () => Switched(seat, lifecycle);
+        lifecycle.Listed = ShellAdapters.Solves.Folder;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens, Bodies, lifecycle.Choose);
@@ -171,7 +173,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         };
         seat.Frame.Overlays.AddChild(_sheet);
         Listen(seat, lifecycle);
-        D02.ShellSession.Practice(lifecycle.Open.Practice);
+        Marked(seat, lifecycle);
         if (lifecycle.Start() is { } started)
         {
             // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
@@ -183,10 +185,20 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public void Texts(ISolveTexts? texts) => _texts = texts;
 
     // A mix that still runs ends with the window, and leaves the solve solved and its draft empty. Nothing more is asked about it.
+    // The practice copy's window is asked to close, and nobody waits for it.
     public void Closing(HostLibrary library, IntPtr host)
     {
         _lifecycle?.Mix?.Leave();
         _lifecycle?.Unmix();
+        ShellAdapters.Practice.Leaves();
+    }
+
+    // Every view and the title say whether this is a practice copy.
+    private static void Marked(AdapterSeat seat, SessionLifecycle lifecycle)
+    {
+        var window = seat.Frame.GetWindow();
+        window.Title = PracticeWindow.Titled(window.Title, lifecycle.InCopy);
+        D02.ShellSession.Practice(lifecycle.InCopy);
     }
 
     public void Detach()
@@ -277,6 +289,12 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             case SolveEnd.Switched:
                 Ended(seat, call);
                 Mixes(seat, lifecycle);
+                break;
+            case SolveEnd.Beside:
+                Ended(seat, call);
+                break;
+            case SolveEnd.Listed:
+                ShellAdapters.Solves.Show();
                 break;
         }
     }
@@ -400,6 +418,9 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
                 Practised(lifecycle, opened);
                 break;
+            case SolveAsks.Copy when word != SessionLifecycle.CancelWord:
+                seat.Run(question.Row, word == SessionLifecycle.AgainWord ? SessionLifecycle.AgainArgument : SessionLifecycle.ConfirmArgument, pressed);
+                break;
             case SolveAsks.Ended when word == SessionLifecycle.CloseWord:
                 _quit?.Invoke();
                 break;
@@ -478,7 +499,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         D02.ShellJumble.Host?.ForgetSolve();
         D02.ShellTint.Switched(lifecycle.Folder);
         D02.ShellSession.Restart();
-        D02.ShellSession.Practice(lifecycle.Open.Practice);
+        Marked(seat, lifecycle);
         if (!lifecycle.Open.Practice)
         {
             D03.RowsE.Leave();

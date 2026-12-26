@@ -454,11 +454,14 @@ public sealed class ShellChrome
         // ADR-D03 track E, M2's start (Fable's answer; integrator's exception): the levels the ladder's store marks passed
         // start opened and used in the key map's disclosure, so their keys read quiet; the rest start unopened.
         if (ShellJumble.On && learnPane.Ladder is { } startLadder && keyMap != null) startLadder.StartDisclosure(keyMap.Disclosure, keymap.Bindings);
+        // K2 gap package 11: one list of problems for all who write it: the documents, the live editor and the program's own failures.
+        FeedbackModel problems = sample?.Inspect.Feedback ?? LiveProblems(frame);
+        DocumentProblems.Mount(problems, sample == null ? Feed.Console : null);
         ShellDocuments.Load(frame, registry, sample);
         ShellSession.Load(frame, registry, sample, history, Feed, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("session timer")));
         ShellExplore.Load(frame);
         // Failures show in Problems with the error lamp, in every mode, and go to the run's errors.log.
-        ChromeErrors.Mount(frame, sample?.Inspect.Feedback, "shell",
+        ChromeErrors.Mount(frame, problems, "shell",
             System.Environment.GetEnvironmentVariable("M600_EVENTS_DIR") is { Length: > 0 } events ? Path.Combine(events, "errors.log") : null);
 
         void ApplyLook(bool rebuild, bool scene)
@@ -1187,6 +1190,26 @@ public sealed class ShellChrome
     // rows and its tab's busy sign, whose Cancel stops the job. Sample mode keeps its own Console, Tasks and jobs.
     private const string RecoveryGlyph = "severity.warning";
 
+    // K2 gap package 11: the live window's one list of problems, in the frame's Problems, with its count on the dock's tab
+    // while that is shut too (ADR-D01.27). A count that was shown stays at 0: a badge that comes or goes lays the frame out
+    // again, and the editor checks after each change.
+    private static FeedbackModel LiveProblems(ChromeFrame frame)
+    {
+        var problems = new FeedbackModel();
+        var panel = new FeedbackPanel(problems, FeedbackPanel.Kind.Problems, () => frame.Tokens);
+        panel.Opened += ShellDocuments.Open;
+        frame.SetContent("problems", panel);
+        void Dress() { if (GodotObject.IsInstanceValid(panel)) panel.Refresh(); }
+        frame.Rebuilt += Dress; frame.Recoloured += Dress;
+        problems.Changed += () =>
+        {
+            int errors = problems.Count(Severity.Error), warnings = problems.Count(Severity.Warning);
+            if (GodotObject.IsInstanceValid(frame)) frame.SetBadge("problems", (errors > 0 ? errors : warnings).ToString(CultureInfo.InvariantCulture),
+                errors > 0 ? "severity.error" : warnings > 0 ? "severity.warning" : "text.dim", $"{SolveHistory.Counted(errors, "error")}, {SolveHistory.Counted(warnings, "warning")}");
+        };
+        return problems;
+    }
+
     private void AttachFeed(HistoryPanel? history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
     {
         ChromeFrame frame = Frame;
@@ -1211,8 +1234,7 @@ public sealed class ShellChrome
         if (!own) return;
         var tasks = new FeedbackPanel(Feed.Jobs.Feedback, FeedbackPanel.Kind.Tasks, () => frame.Tokens);
         frame.SetContent("tasks", tasks);
-        // The Console panel draws every line again at each new one, so it is made when it is first seen. It has no typed
-        // line here: nothing in this window reads one.
+        // The Console panel is made when it is first seen. It has no typed line here: nothing in this window reads one.
         var place = new VBoxContainer { Name = "ConsolePlace" };
         FeedbackPanel? console = null;
         place.VisibilityChanged += () =>

@@ -67,8 +67,6 @@ internal static class ShellDocuments
         // The live solve's question outlives a frame that is built anew.
         gate.Asked -= AskImport;
         gate.Asked += AskImport;
-        // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
-        D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
         // ADR-D03 D4: in sample mode, picks, rail cells and the caret reach the inspector and the editor.
         if (sample != null) D03.SamplePicks.Mount(frame, sample);
 
@@ -77,6 +75,7 @@ internal static class ShellDocuments
         sampleDemo = demo;
         // K2 P3: the session's own documents, which its services keep (ShellAdapters.Services.cs); the sample's in sample mode.
         var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;
+        // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
         D03.DocumentProblems.Report(set);
 
         var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false);
@@ -122,6 +121,7 @@ internal static class ShellDocuments
     internal static void Refresh(bool forward)
     {
         if (sampleOn || documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        D03.DocumentProblems.Report(set);
         row?.Refresh();
         forward |= DropClosed(frame, set);
         if (forward || PaneOf(set.Active) != shownPane)
@@ -150,6 +150,21 @@ internal static class ShellDocuments
             if (Bodies.Remove(pane, out DocumentBody? body)) body.QueueFree();
         }
         return went;
+    }
+
+    /// <summary>K2 gap package 11: a press on a row of Problems shows its document, and the editor goes to its line. A failure
+    /// of the program has none.</summary>
+    internal static void Open(Problem row)
+    {
+        if (sampleOn || documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        if (row.At is not { } at || !set.Documents.Contains(at.Of)) return;
+        if (ShellAdapters.Services.Select(at.Of.Id) is { } why)
+        {
+            frame.Say(why, true);
+            return;
+        }
+        ShowActive(frame, set);
+        ShellAdapters.Editor.GoTo(row);
     }
 
     /// <summary>K2 P3: the open row's argument matches open documents only, so the searchable list opens with it.</summary>
