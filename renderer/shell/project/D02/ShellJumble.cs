@@ -96,6 +96,67 @@ public static class ShellJumble
     /// <summary>The Jumble facts of each newly shown revision (B6), from the host's state digests.</summary>
     public static JumbleFeed Feed { get; } = new();
 
+    // K2 P7: what the window knows of the open jumbled solve, in the solver's start. Everything below that a sample answers in a
+    // watched start is read from this one record there. It follows the state that Bind names.
+    private static readonly LiveReads Reading = new();
+    private static readonly ExitRefusal Exit = new();
+    public static LiveJumble Live => Reading.Now;
+    /// <summary>K2 P7: the number of the solve's locks, as the host last told it. What a turn does depends on them.</summary>
+    internal static ulong? Locks => Reading.Locks;
+    /// <summary>K2 P7: what is known of a cap at this revision.</summary>
+    internal static CapClass Known(int cap, ulong revision) => Live.Facts is { } facts && Live.Revision == revision ? facts.Caps.Class(cap) : CapClass.Pending;
+
+    /// <summary>K2 P7: asks the host once a frame for the facts of the shown state; no frame waits for them. A record that is
+    /// another one goes to every reader at once.</summary>
+    internal static void Follow(ILiveHost host)
+    {
+        if (!Solving)
+        {
+            return;
+        }
+        var before = Live;
+        // That an answer is on its way is nothing new for a reader that has no facts.
+        if (!Reading.Follow(host) || (Live.Facts, Live.Why) == (before.Facts, before.Why))
+        {
+            return;
+        }
+        _host?.Hold();
+        try
+        {
+            BindingChanged?.Invoke();
+        }
+        finally
+        {
+            _host?.Release();
+        }
+        InspectPicked();
+    }
+
+    /// <summary>K2 P7: the host's receipts; an exit that pieces off the lattice refused names them on Global's border.</summary>
+    internal static void Received(CommandReceipt receipt)
+    {
+        if (Exit.Received(receipt))
+        {
+            BindingChanged?.Invoke();
+        }
+    }
+
+    /// <summary>K2 P7: the host's handle ends with the window, or before a frame stands: nobody is told.</summary>
+    internal static void ForgetHost()
+    {
+        Exit.Drop();
+        Reading.Forget();
+    }
+
+    // The window shows another state from now on. What was known of the one before goes to no reader any more.
+    private static void Shows(string? digest, long revision)
+    {
+        if (Solving && Reading.Show(digest, (ulong)Math.Max(0, revision)))
+        {
+            BindingChanged?.Invoke();
+        }
+    }
+
     /// <summary>
     /// The words the Jumble host shows, from the design folder's jumble-words.json: the record's display names by id,
     /// Local's empty sentence and the words of a section with nothing in it.
@@ -136,7 +197,7 @@ public static class ShellJumble
     {
         if (Bound is not { } state)
         {
-            return GlobalTotals.Pending;
+            return Live.Facts?.Totals ?? GlobalTotals.Pending;
         }
         var path = Path.Combine(JumbleFolder(), state, "totals.json");
         return Kept(path, text => GlobalTotals.Read(text, SeamCoverage.Complete)) ?? GlobalTotals.Pending;
@@ -168,7 +229,30 @@ public static class ShellJumble
     public static CapLayout? Layout()
     {
         var path = Path.Combine(JumbleFolder(), "cap-layout.json");
-        return Sampled(path) ? CapLayout.Read(File.ReadAllText(path)) : null;
+        return Solving ? OfModel(path, ref _sheet, CapLayout.Read) : Sampled(path) ? CapLayout.Read(File.ReadAllText(path)) : null;
+    }
+
+    // K2 P7: the ring sheet and the meeting caps are of the model and of no state. A live solve takes them only where the host's
+    // observation, the program's manifest and the file name one model (ModelFiles), once, and keeps them: a model never changes.
+    private static CapLayout? _sheet;
+    private static MeetingCaps? _meets;
+    private static readonly HashSet<string> Tried = new(StringComparer.Ordinal);
+
+    private static T? OfModel<T>(string path, ref T? kept, Func<string, T> read) where T : class
+    {
+        if (kept == null && Live.Model.Length > 0 && Tried.Add(path) && System.Environment.GetEnvironmentVariable("M600_ASSETS") is { Length: > 0 } assets)
+        {
+            try
+            {
+                var file = File.ReadAllText(path);
+                kept = ModelFiles.Fits(file, File.ReadAllText(Path.Combine(assets, "manifest.json")), Live.Model) ? read(file) : null;
+            }
+            catch (Exception error) when (error is IOException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                Safe.Report(error);
+            }
+        }
+        return kept;
     }
 
     /// <summary>
@@ -179,7 +263,7 @@ public static class ShellJumble
     {
         if (Bound is not { } state)
         {
-            return CapMapModel.Pending();
+            return Live.Facts?.Caps ?? CapMapModel.Pending();
         }
         var path = Path.Combine(JumbleFolder(), state, "rim.json");
         CapReadout? RecordAt(int cap) => CapRecord(state, cap);
@@ -196,6 +280,12 @@ public static class ShellJumble
             // Local is never empty: the host draws the default cap while a state is bound (owner, 26 November 2026), and in a
             // live solve of the jumbled puzzle always.
             value?.SetStateBound(() => Bound != null || (Solving && Feed.State.Mode));
+            if (value != null && Solving)
+            {
+                value.NotKnown = () => Live.Why;
+                value.FactsLine = () => Live.Line;
+                value.ExitLine = () => Exit.Line(Live, (ulong)Math.Max(0, Feed.State.Revision));
+            }
             if (value != null && SeedWord() is { } word)
             {
                 // D02-10: the log tab's levels read the seed atlas in orbit-id order until a rail gives its own.
@@ -285,7 +375,7 @@ public static class ShellJumble
     {
         if (Bound is not { } state)
         {
-            return null;
+            return Live.Facts?.Style;
         }
         var path = Path.Combine(JumbleFolder(), state, "style.json");
         return Kept(path, PoseStyle.Read);
@@ -296,7 +386,7 @@ public static class ShellJumble
     {
         if (Bound is not { } state)
         {
-            return null;
+            return Live.Facts?.Contact;
         }
         var path = Path.Combine(JumbleFolder(), state, "contact.json");
         return Kept(path, ContactGraph.Read);
@@ -306,11 +396,11 @@ public static class ShellJumble
     /// B15: the bound state's pose ids (poses.json), each piece's pose row checked against the digest and the style's
     /// row count, with the state digest they belong to; null without a bound state or the file.
     /// </summary>
-    public static (int[] Poses, string Digest)? Poses(int rows)
+    public static (IReadOnlyList<int> Poses, string Digest)? Poses(int rows)
     {
         if (Bound is not { } state)
         {
-            return null;
+            return Live.Facts is { } facts ? (facts.Poses, Live.Digest) : null;
         }
         var path = Path.Combine(JumbleFolder(), state, "poses.json");
         return Kept(path, text => ReadPoses(text, rows), rows.ToString(CultureInfo.InvariantCulture)) is { } read
@@ -330,7 +420,7 @@ public static class ShellJumble
     public static MeetingCaps? Meeting()
     {
         var path = Path.Combine(JumbleFolder(), "meeting-caps.json");
-        return Sampled(path) ? MeetingCaps.Read(File.ReadAllText(path)) : null;
+        return Solving ? OfModel(path, ref _meets, MeetingCaps.Read) : Sampled(path) ? MeetingCaps.Read(File.ReadAllText(path)) : null;
     }
 
     /// <summary>
@@ -413,7 +503,9 @@ public static class ShellJumble
         try
         {
             var fed = EventLog.Now();
-            Feed.Adopt(JumbleFeed.Read(digests, revision));
+            JumbleState next = JumbleFeed.Read(digests, revision);
+            Shows(next.Mode ? StateDigest : null, revision);
+            Feed.Adopt(next);
             Part("feed", fed);
             Rebind(bound);
         }
@@ -433,6 +525,7 @@ public static class ShellJumble
         _host?.Hold();
         try
         {
+            Shows(null, revision);
             Feed.Adopt(Feed.State with { LatticeFlag = false, Revision = revision });
             Rebind(null);
         }
@@ -448,9 +541,11 @@ public static class ShellJumble
     internal static void Unbind()
     {
         (StateDigest, StateRevision) = ("", -1);
+        Exit.Drop();
         _host?.Hold();
         try
         {
+            Shows(null, 0);
             Rebind(null);
         }
         finally
@@ -484,7 +579,7 @@ public static class ShellJumble
         try
         {
             if (Style() is { } style && style.Digest == StateDigest && Poses(style.RowCount) is { } poses
-                && poses.Digest == StateDigest && picked.Piece < poses.Poses.Length)
+                && poses.Digest == StateDigest && picked.Piece < poses.Poses.Count)
             {
                 int row = poses.Poses[(int)picked.Piece];
                 sample = style.InspectRow(row);
@@ -496,7 +591,7 @@ public static class ShellJumble
         }
         // K2 P4-03: a pick chooses a cap and turns nothing. What the cap's turns would do is the host's word.
         inspector.SelectPiece(new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, Feed.State.Mode, sample)
-            { Awaits = Watched, Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
+            { Awaits = Watched, Why = Solving ? Live.Why : null, Observed = Solving, Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
     }
 
     /// <summary>ADR-D01.67: the Target key names the cell of the current selection.</summary>

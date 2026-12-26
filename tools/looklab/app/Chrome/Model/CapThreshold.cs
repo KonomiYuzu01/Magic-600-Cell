@@ -160,8 +160,11 @@ public sealed class CapNaming
     public const string Form = "C###";
     public static string Ask(string sentence) => sentence.Replace("{cap}", Form, StringComparison.Ordinal);
 
-    // The same sentence where no cap map is shown (K2): the palette's way alone.
-    public static string WithoutMap(string sentence) => sentence.Replace("click a numbered cap on the cap map, or ", "", StringComparison.Ordinal);
+    // How a solver names a cap (K2 P7), in the words of the screen. `key` picks the target at the picked sticker's cell; it
+    // stands as a key cap (HintWords).
+    public static string HowTo(string key) => "Open the cap map below, or pick a sticker and press " + HintWords.Key(key);
+    // The same for a tooltip, which has room to say where.
+    public const string MapButton = "The map button at the bottom left opens the cap map, and a click on a cap there names it.";
 
     // A script statement on the screen. The statement is language and keeps the cap's ID; the cell stands beside it
     // (notation.md, conflict 9). A statement that names no cap stands alone.
@@ -183,7 +186,7 @@ public sealed class CapNaming
     public static string? Refusal(int cap, bool jumbleOn, int? named) =>
         cap is < 0 or >= CapLayout.Caps ? BadCap
         : !jumbleOn ? "Jumble is off: a cap is named only while Jumble is on"
-        : named == cap ? "cap " + Cell(cap) + " is already named; F1 › jumble.cap.unname un-names it"
+        : named == cap ? "cap " + Cell(cap) + " is already named; F1 › Un-name the cap takes the name away"
         : null;
 
     // A cell's tooltip: the hint, or why a click names nothing, over what the cell shows.
@@ -203,6 +206,10 @@ public sealed class MeetingCaps
     private MeetingCaps(int[][] caps) { this.caps = caps; }
 
     public IReadOnlyList<int> Of(int cap) => caps[cap];
+
+    // How many caps meet the named one, or that the build does not have them (0): its file is missing, or of another model.
+    public const string Missing = "not in this build";
+    public static string Words(int count) => count == 0 ? "meeting caps " + Missing : count.ToString(CultureInfo.InvariantCulture) + " meeting caps";
 
     public static MeetingCaps Read(string text)
     {
@@ -253,7 +260,7 @@ public static class CapFacts
             ("cap", CapNaming.Cell(readout.Cap)), ("ring", (row + 1).ToString(CultureInfo.InvariantCulture)),
             ("place", (column + 1).ToString(CultureInfo.InvariantCulture)), ("class", CapMapModel.Word(map.Class(readout.Cap))),
             ("In", Word(readout.In)), ("Out", Word(readout.Out)), ("A", Word(readout.A)), ("N_c", Word(readout.Nc)),
-            ("floor", Word(readout.Floor)), ("u", Word(readout.U)), ("meeting caps", meeting.ToString(CultureInfo.InvariantCulture)),
+            ("floor", Word(readout.Floor)), ("u", Word(readout.U)), ("meeting caps", meeting == 0 ? MeetingCaps.Missing : meeting.ToString(CultureInfo.InvariantCulture)),
         };
         return facts;
     }

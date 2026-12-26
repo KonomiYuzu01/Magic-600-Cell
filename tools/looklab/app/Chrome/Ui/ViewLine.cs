@@ -1,3 +1,4 @@
+using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -29,5 +30,31 @@ public static class ViewLine
         line.CustomMinimumSize = Vector2.Zero;
         line.Text = words; line.TooltipText = tip ?? "";
         line.AddThemeColorOverride("font_color", colour);
+    }
+
+    // K2 P7: a line that names keys (HintWords): its words, and each key as a key cap, wrapping as the readouts do. Its tooltip is
+    // `tip`, which says the same and more, or the words.
+    public static void SetHint(ViewFrame view, string name, string? words, Color colour, string? tip = null)
+    {
+        if (!GodotObject.IsInstanceValid(view)) return;
+        HFlowContainer? line = view.Readouts.GetNodeOrNull<HFlowContainer>(name);
+        string plain = tip ?? HintWords.Plain(words ?? "");
+        if (line != null && words != null && line.TooltipText == plain)
+        {
+            // The same words after a change of the theme take its colour; a key cap has the theme's own.
+            foreach (Label part in line.GetChildren().OfType<Label>()) part.AddThemeColorOverride("font_color", colour);
+            return;
+        }
+        if (line != null) { view.Readouts.RemoveChild(line); line.QueueFree(); }
+        if (words == null) return;
+        line = new HFlowContainer { Name = name, TooltipText = plain, MouseFilter = Control.MouseFilterEnum.Pass, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        foreach (var (text, key) in HintWords.Parts(words))
+        {
+            if (key) { line.AddChild(ChromeWidgets.KeyCap(text)); continue; }
+            Label part = ChromeWidgets.Text(text, "MicroLabel");
+            part.AddThemeColorOverride("font_color", colour);
+            line.AddChild(part);
+        }
+        view.Readouts.AddChild(line);
     }
 }

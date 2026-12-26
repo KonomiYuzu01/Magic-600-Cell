@@ -70,13 +70,18 @@ public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumb
             string line = FormattableString.Invariant($"piece {Id} · sticker {Sticker}")
                 + (Cell is int cell ? FormattableString.Invariant($" · cell {cell}") : " · off lattice");
             if (!Jumble) return line;
+            // K2 P7: on the jumbled puzzle the cell is a cap, which has a name everywhere and never a number from 0.
+            if (Cell is int cap) line = FormattableString.Invariant($"piece {Id} · sticker {Sticker} · cell {CapNaming.Cell(cap)}");
             return line + (Sample is { } sample
-                ? FormattableString.Invariant($" · sample · domain {sample.Domain} · height {sample.Height}")
-                : Awaits ? " · draft · domain pending · height pending" : "") + (Turns is { } turns ? " · " + turns.Line : "");
+                ? FormattableString.Invariant($"{(Observed ? "" : " · sample")} · domain {sample.Domain} · height {sample.Height}")
+                : Why != null ? " · domain and height " + Why : Awaits ? " · draft · domain pending · height pending" : "") + (Turns is { } turns ? " · " + turns.Line : "");
         }
     }
     // K2: whether a sample's domain and height may still come. In a live solve none does, and the line does not name them.
     public bool Awaits { get; init; } = true;
+    // K2 P7: whether the domain and the height are the open solve's, and why they are not there, or null.
+    public bool Observed { get; init; }
+    public string? Why { get; init; }
     // K2 P4-03: what the turns of the cell's cap would do now, by the host.
     public CapTurns? Turns { get; init; }
 }

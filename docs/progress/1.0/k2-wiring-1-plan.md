@@ -150,10 +150,42 @@ findings of run 1 change values and not code paths:
 history, editing a copy of a macro block by block, a macro dropped on a cell, and the comparison of the two key sets. The silent film comes after
 the three pictures, as picked. Each gets its size before that round.
 
+## The parts that no package owned, 25 December 2026
+
+The packages above were cut by back-end part, and each was counted done when its part was built. Walking one whole solve of the formal tasks
+through the window, row by row, found parts that nobody had. They are cut into small packages here and belong to this round.
+
+**First milestone: a person plays a whole orbit on the live solve, under protection, with macros of their own.** Two facts set its order. Each of
+the 1,200 turns moves stickers of every orbit, so after the first lock no live turn can be committed: the draft's keys and typed words belong to
+the milestone. And an orbit of up to 7,200 positions cannot be finished in practice without the setup search, which exists as a library that the
+host does not load.
+
+| n | Package | What it gives |
+|---|---|---|
+| 1 | hooks | The shared places, so that the others never write one file together; the rows `setup.search` and `setup.row.use` in the command table |
+| 2 | roles | The solve remembers the working orbit and two buffers; undo brings them back |
+| 3 | setup | For the place that the solver names, the ways there in a neutral order; the solver takes one. Ships only with its PrincipleRecord (ADR-D01.68) |
+| 4 | keys | The turning keys can build the draft and leave the puzzle alone |
+| 5 | rail | The orbits over the views: how far, which one is worked on, which are locked |
+| 6 | orbit | One orbit opened: what is unfinished, and its facts |
+| 7 | draft | Prepare, Core and Cleanup, each with a field to type into |
+| 8 | strip | Target, wanted piece and buffers with what stands there, and the list of ways |
+| 9 | mixed | A new solve asks: solved or mixed |
+
+**After it, in this order:** the script editor and its problems panel in the solver's start; finding a piece by its name; practice from the
+present state; the research window's live half; a checked log brought in; the list of solves and the last one at the start; locking one position;
+blocks; the check of a draft on its own; checkpoints, files of macros, the kept time of a solve; the rest of the macros and of the Jumble
+observations.
+
+**Decided by the integrator.** The two draft rows enter the command table because the accepted ADR-D01.68 asks for them; no other draft row does.
+`protection.pick.set` only draws a mark, so the window calls it "marked" and keeps "locked" for what refuses a commit. A Target that was named
+before the last commit says so and is never renewed by itself.
+
 ## Left out of this round
 
 `macro.compose`, real branches, notebook cells, `structure.find`, logs with
-Jumble on, new lessons and any new draft command. A control that is not built is not shown (owner, 25 December 2026:
+Jumble on, new lessons and any new draft
+command but the two above. A control that is not built is not shown (owner, 25 December 2026:
 [k2-picks.md](k2-picks.md)); one that is built and cannot act now says why.
 
 ## Not verified

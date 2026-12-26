@@ -59,7 +59,7 @@ The notes:
   opening and sound change with the theme (C1, C2, F4, C6, C7).
 - **Accent.** It takes the colour of the thing in hand; without one it is grey (C1.2). **Charts** have six colours of their own (C7.3).
 - **Stickers.** Bright glaze, one shallow dome each, mineral colours on black and strong ink on white, no outlines, one dark edge (C3, C4, L6.1).
-- **Marks.** Selected: raised, double edge, a soft glow. Targets are frames, wanted pieces dots. Protected: a second line inside the edge. What a filter leaves out shrinks to 80% (C5, I6.4, L4.2).
+- **Marks.** Selected: raised, double edge, a soft glow. Targets are frames, wanted pieces dots. Protected: a second line inside the edge. What a filter leaves out is faded and thin and cannot be picked ([decision](../../wiki/decisions/owner-decisions-2026-12-25-wiring-card.md), in place of the 80% of L4.2) (C5, I6.4).
 - **Light.** A main light with a fill light, one shade per cell in Global, four samples a pixel, a thin fog from the chosen cell outwards, one soft highlight per cell in Local, a thin line around each cell, bloom only for display (L1 to L8). On slow
   machines effects go in one fixed order (L8.5).
 - **Three scenes.** Solving, looking (hold), display. The tracked piece leaves its last 20 turns as arcs or watermarks (F5, L7.2). A whole solve is drawn as light (L7.3, L8.4).
@@ -67,6 +67,8 @@ The notes:
 - **Words.** The panel under the hand names itself; Alt shows all names; one switch with three steps (Quiet, Named, Full). Commands in the menu carry a small sign for their place. Names of mathematics come first and numbers behind (W1 to W9).
 - **Learning.** Sixteen levels on a main line with two branches, one large drawing table, a prepared practice copy, a review page after each part, a small remaining puzzle at the end (E1 to E4, S2).
 - **README.** The download first, one picture of the whole puzzle for dark and for light, details that open in place, a small table of measured results (G5).
+
+**After the pictures at real size** the owner took the recommended small changes of light and colours, and kept the rim light and the fog as picked: [decision](../../wiki/decisions/owner-decisions-2026-12-25-wiring-card.md).
 
 ## 4. Work and tests
 

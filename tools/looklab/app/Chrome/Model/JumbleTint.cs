@@ -181,6 +181,15 @@ public static class JumbleTint
     // when no state is bound, as after a twist to a state the samples do not hold; only no mode removes it.
     public static bool LegendKept(TintMode mode, bool shown, string line) => BorderRowKept(mode != TintMode.None, shown, line);
 
+    // Whether the legend has something in it.
+    public static bool Drawn(TintMode mode, IReadOnlyList<TintLegendEntry> entries) => entries.Any(e => e.Slot != null) || (mode == TintMode.OffLattice && entries.Count > 0);
+
+    // K2 P7: a solver's view has the legend only with something in it, or when the solver chose the mode, which then says why it
+    // draws nothing. While the next state's numbers are on their way (`waits`) a row that is shown stays, so that the view keeps
+    // its size.
+    public static bool Stands(TintMode mode, IReadOnlyList<TintLegendEntry> entries, bool chosen, bool shown, bool waits) =>
+        mode != TintMode.None && (chosen || Drawn(mode, entries) || (shown && waits));
+
     // A row on a view's border with words stays; one that is shown keeps its place blank while what it reads is still
     // asked for (a tint mode on, a cap named); a row asked for nothing goes, so only a choice changes the opening.
     public static bool BorderRowKept(bool asked, bool shown, string words) => words.Length > 0 || (shown && asked);
@@ -188,7 +197,9 @@ public static class JumbleTint
     // D02-18: the legend's line while a mode is on and the head gives no per-piece tint to draw: no pose rows are bound
     // for it (a twist or a repair reached a head the samples do not hold), or the bound pose ids are not this head's.
     // It names the mode and why nothing is drawn, so the legend is never blank while the mode still reads.
-    public static string Unavailable(TintMode mode, bool styled) => mode == TintMode.None ? ""
+    // K2 P7: in a live solve the numbers are the host's, and `why` says that they are not there yet, or that they could not be read.
+    public static string Unavailable(TintMode mode, bool styled, string? why = null) => mode == TintMode.None ? ""
+        : why != null ? Title(mode) + " · " + why
         : Title(mode) + " · not drawn at this head: " + (styled ? "its pose ids do not read" : "no pose rows are bound for it");
 
     // The legend as one line: the mode's name, then each entry with its count of pieces.
@@ -293,6 +304,11 @@ public sealed class ContactGraph
         return new ContactGraph(root.GetProperty("domains").GetInt32(), lattice.ValueKind == JsonValueKind.Number ? lattice.GetInt32() : null, edges,
             root.TryGetProperty("digest", out JsonElement digest) ? digest.GetString() ?? "" : "", sample);
     }
+
+    // K2 P7: the contact graph of the host's observation of the open solve, or null where it has none.
+    public static ContactGraph? Observed(JsonElement seen) => seen.GetProperty("contacts") is not { ValueKind: JsonValueKind.Object } contacts ? null
+        : new ContactGraph(seen.GetProperty("domains").GetArrayLength(), seen.GetProperty("lattice_domain").GetInt32(),
+            contacts.GetProperty("edges").EnumerateArray().Select(e => (e[0].GetInt32(), e[1].GetInt32(), e[2].GetBoolean(), e[3].GetBoolean())), seen.GetProperty("state_digest").GetString() ?? "");
 
     public IReadOnlyList<int> Neighbours(int domain) => adjacent[domain];
 }
