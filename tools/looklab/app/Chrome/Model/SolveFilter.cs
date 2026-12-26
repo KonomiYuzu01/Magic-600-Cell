@@ -63,6 +63,8 @@ public sealed record FilterState(string Opening, string Revision, bool Jumble, i
     public string Shown { get; init; } = "all";
     public string? Why { get; init; }
     public FilterWords? Filter { get; init; }
+    // The layer around a cell that the host has ready: its filter's ref, the cell from 0, and the steps from it.
+    public (string Predicate, int Cell, int Depth)? Layer { get; init; }
     // The numbers of what it shows, those of the marks that it leaves out among them, and what each group of them is of.
     public IReadOnlyDictionary<string, FilterPair> Pairs { get; init; } = new Dictionary<string, FilterPair>();
     public string ShownOf { get; init; } = "";
@@ -95,6 +97,7 @@ public sealed record FilterState(string Opening, string Revision, bool Jumble, i
             {
                 Applied = applied.GetProperty("state").GetString()!, Shown = shown.GetProperty("state").GetString()!,
                 Why = applied.GetProperty("message").GetString() ?? applied.GetProperty("code").GetString(),
+                Layer = all.GetProperty("layer") is { ValueKind: JsonValueKind.Object } of ? (Raw(of, "predicate")!, of.GetProperty("cell").GetInt32(), of.GetProperty("layer").GetInt32()) : null,
                 Filter = FilterWords.Read(applied.GetProperty("filter")), Pairs = pairs, ShownOf = shownOf, MarksOf = marksOf,
             };
         }
@@ -157,7 +160,7 @@ public sealed record FilterMarks(string Of, string Set, string Basis, ulong Revi
 /// <summary>The rules of the filter's panel.</summary>
 public sealed class SolveFilter
 {
-    public const int PieceCount = 177_120, OrbitCount = 35, Page = 200;
+    public const int PieceCount = 177_120, OrbitCount = 35, Layers = 16, Page = 200;
     public const string Late = "The state changed meanwhile. Count again.", Other = "These are not the pieces that were counted. Count again.",
         OnItsWay = "The picture of this state is on its way.", Earlier = "This is of an earlier state.";
 
@@ -188,7 +191,10 @@ public sealed class SolveFilter
         public (string Name, string Predicate, string Existing)? Replaces;
         public string? Problem, Done;
         public readonly SortedSet<int> Orbits = new();
-        public string Near = "", Text = "";
+        public string Near = "", Text = "", Around = "";
+        public int? Depth;
+        // The layer that was asked for, until something else is.
+        public (int Cell, int Depth)? Layer;
         public int? Told;
         public bool WasTold;
     }
@@ -212,6 +218,8 @@ public sealed class SolveFilter
     public IReadOnlyCollection<int> Orbits => s.Orbits;
     public string Near => s.Near;
     public string Text => s.Text;
+    public string Around => s.Around;
+    public int? Depth => s.Depth;
     public string? AskedText => s.AskedText;
     public bool Busy => s.Doing != Doing.Nothing;
     /// <summary>The kept count that the solver asked for, fresh or not, or null while there is none.</summary>
@@ -273,7 +281,9 @@ public sealed class SolveFilter
         if (!s.Current) return false;
         if (s.Doing == Doing.Staged)
         {
-            if (s.Now!.Draft is { Predicate: { } staged } draft) Preview(host, staged, s.Now.Revision, draft.Text); else Stop(Late);
+            FilterWords? ready = s.Layer is not { } asked ? s.Now!.Draft : s.Now!.Layer is { } made && (made.Cell, made.Depth) == asked
+                ? new FilterWords(made.Predicate, $"layer({CapNaming.Cell(asked.Cell)}, L{asked.Depth})", true) : null;
+            if (ready is { Predicate: { } staged }) Preview(host, staged, s.Now.Revision, ready.Text); else Stop(Late);
             return true;
         }
         if (s.Everything && s.Doing == Doing.Nothing)
@@ -304,13 +314,15 @@ public sealed class SolveFilter
     private void Edited()
     {
         if (s.Doing is Doing.Counting or Doing.Staging or Doing.Staged) (s.Doing, s.Job, s.Command) = (Doing.Nothing, null, null);
-        (s.Asked, s.AskedText, s.Again, s.Everything, s.Problem, s.Done) = (null, null, null, false, null, null);
+        (s.Asked, s.AskedText, s.Again, s.Everything, s.Problem, s.Done, s.Layer) = (null, null, null, false, null, null, null);
         Release();
     }
 
     public void Only(int orbit) { s.Orbits.Clear(); Choose(orbit); }
     public void Choose(int orbit) { if (!s.Orbits.Remove(orbit)) s.Orbits.Add(orbit); Edited(); }
     public void SetNear(string cell) { if (s.Near == cell) return; s.Near = cell; Edited(); }
+    public void SetAround(string cell) { if (s.Around == cell) return; s.Around = cell; Edited(); }
+    public void SetDepth(int steps) { if (s.Depth == steps) return; s.Depth = steps; Edited(); }
     public void SetText(string text) { if (s.Text == text) return; s.Text = text; Edited(); }
 
     /// <summary>The applied filter's text comes into the field.</summary>
@@ -339,6 +351,17 @@ public sealed class SolveFilter
         if (s.Orbits.Count > 0) conditions.Add("\"orbits\":[" + string.Join(",", s.Orbits.Select(orbit => orbit.ToString(CultureInfo.InvariantCulture))) + "]");
         if (cell is int near) conditions.Add("\"near\":{\"cell\":" + near.ToString(CultureInfo.InvariantCulture) + "}");
         Prepare(host, "{\"conditions\":{" + string.Join(",", conditions) + "}}", CountConditions);
+    }
+
+    /// <summary>Counts the places that are so many face steps from the cell. What stands in them is what the views show.</summary>
+    public string? NoLayer => s.Around.Trim().Length == 0 ? "Type a cell first" : s.Depth == null ? "Choose a layer" : null;
+    public void CountLayer(IFilterHost host)
+    {
+        (int? cell, string? bad) = NoLayer is { } no ? (null, no) : CapNaming.Parse(s.Around);
+        if (cell is not { } around) { s.Problem = bad; return; }
+        if (!Begin(CountLayer)) return;
+        s.Layer = (around, s.Depth!.Value);
+        Send(host, Doing.Staging, SolveFilterRows.Layer, FormattableString.Invariant($"{{\"cell\":{around},\"layer\":{s.Depth}}}"));
     }
 
     public string? NoText => s.Text.Trim().Length == 0 ? "Type an expression first" : null;
@@ -626,6 +649,6 @@ public sealed class SolveFilter
 /// <summary>The rows of the session that the panel sends.</summary>
 public static class SolveFilterRows
 {
-    public const string Open = "filter.open", Edit = "filter.edit", Preset = "filter.preset", Load = "filter.load", Save = "filter.save", Preview = "filter.preview", Apply = "filter.apply", Working = "orbit.switch";
-    public static readonly IReadOnlyList<string> All = Array.AsReadOnly(new[] { Open, Edit, Preset, Load, Save, Preview, Apply, Working });
+    public const string Open = "filter.open", Edit = "filter.edit", Preset = "filter.preset", Load = "filter.load", Save = "filter.save", Preview = "filter.preview", Apply = "filter.apply", Layer = "structure.layer", Working = "orbit.switch";
+    public static readonly IReadOnlyList<string> All = Array.AsReadOnly(new[] { Open, Edit, Preset, Load, Save, Preview, Apply, Layer, Working });
 }

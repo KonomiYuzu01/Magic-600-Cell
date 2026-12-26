@@ -17,6 +17,7 @@
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //!
 //! ## An answer
@@ -113,14 +114,15 @@ fn invalid(what: &str) -> Failure {
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
+    pub names: crate::find::Names,
     pub route: Route,
 }
 
 impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
-        let (setups, effects) = (services.setups.clone(), services.effects.clone());
-        Self { setups, effects, route: turns.route() }
+        let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
+        Self { setups, effects, names, route: turns.route() }
     }
 }
 
@@ -143,6 +145,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
         "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),

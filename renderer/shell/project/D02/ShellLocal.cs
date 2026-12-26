@@ -251,6 +251,6 @@ public static class ShellLocal
     /// drawn at an earlier one gives no cell, so Local frames the current cap until a fresh pick, never the cell the
     /// sticker left.
     /// </summary>
-    private static int? SelectedCell => ShellPick.Selection is not { } picked ? null
+    private static int? SelectedCell => ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell
         : ShellJumble.On ? picked.CellAt((ulong)ShellJumble.Feed.State.Revision) : picked.Cell;
 }

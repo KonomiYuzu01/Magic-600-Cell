@@ -11,7 +11,8 @@
 //!   from the state itself), the same two histories with their redo steps, the same whole records and the same journal;
 //!   also in Jumbling with pieces off the lattice. The two sweeps compare the live labels after each call and their
 //!   digest at the end
-//! - the tables of names: computed once and only when first needed, counted where they are computed, and their figures
+//! - the tables of names: computed once and only when first needed, counted where they are computed, and their figures;
+//!   made on another thread and taken once
 //!
 //! The tests of the limit, of the counts and of the figures make the same calls again and do not compare the layer
 //! around each of them.
@@ -1036,6 +1037,29 @@ fn find_result_bounding_preserves_neutral_order_and_counts_beyond() {
         let whole = FindResult::bounded(all[..count].to_vec(), FIND_LIMIT);
         assert_eq!((whole.matches.as_slice(), whole.beyond), (&all[..count], 0));
     }
+}
+
+/// A table that a thread made is read like the layer's own, and one that is there stays, whoever made it.
+#[test]
+fn a_table_made_elsewhere_is_taken_once() {
+    let (layer, _) = new_layer(true);
+    let [first, second] = [(); 2].map(|_| layer.names_build().expect("no table yet"));
+    assert_eq!(layer.names_table_builds(), (0, 0), "nothing is made where it is only handed out");
+    let table = std::thread::spawn(first).join().unwrap();
+    layer.take_names(table);
+    assert_eq!((layer.names_table_builds(), layer.names_build().is_none()), ((1, 0), true));
+    assert_eq!(layer.read_object("O30.C3.bad", ExpectedKind::Any).unwrap().object, Object::Piece(1000));
+    layer.take_names(second());
+    assert_eq!(layer.names_table_builds(), (1, 0), "a second table came in");
+
+    // A copy made the table meanwhile.
+    let (mut layer, mut shell) = new_layer(true);
+    let late = layer.names_build().unwrap();
+    copy_typed(&mut layer, &mut shell, Object::Piece(1000));
+    let copied = layer.names_estimated_capacity_bytes();
+    layer.take_names(late());
+    assert_eq!((layer.names_table_builds(), layer.names_estimated_capacity_bytes()), ((1, 0), copied));
+    assert!(new_layer(false).0.names_build().is_none(), "without the exact model there is nothing to make it from");
 }
 
 /// The tables are computed where they are first needed and never again; the counts are taken where they are computed.
