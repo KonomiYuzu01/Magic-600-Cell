@@ -59,33 +59,41 @@ fn load_ej8(ctx: &Context, menu: &Arc<Menu>) -> State {
     state
 }
 
-fn summarize(mut samples_ms: Vec<f64>) -> (f64, f64) {
-    samples_ms.sort_by(f64::total_cmp);
-    let n = samples_ms.len();
-    let median = if n % 2 == 1 { samples_ms[n / 2] } else { 0.5 * (samples_ms[n / 2 - 1] + samples_ms[n / 2]) };
-    let worst = samples_ms[n - 1];
-    (median, worst)
+/// A time in whole microseconds, written in milliseconds: this crate has no floating-point type (CT-KN2-05).
+struct Micros(u128);
+
+impl std::fmt::Display for Micros {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{}.{:03}", self.0 / 1000, self.0 % 1000)
+    }
 }
 
-fn time_runs(runs: usize, mut work: impl FnMut()) -> (f64, f64) {
+fn summarize(mut samples: Vec<u128>) -> (Micros, Micros) {
+    samples.sort_unstable();
+    let n = samples.len();
+    let median = if n % 2 == 1 { samples[n / 2] } else { (samples[n / 2 - 1] + samples[n / 2]) / 2 };
+    (Micros(median), Micros(samples[n - 1]))
+}
+
+fn time_runs(runs: usize, mut work: impl FnMut()) -> (Micros, Micros) {
     let mut samples = Vec::with_capacity(runs);
     for _ in 0..runs {
         let t0 = Instant::now();
         work();
-        samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        samples.push(t0.elapsed().as_micros());
     }
     summarize(samples)
 }
 
 /// Measures wall-clock milliseconds from another thread setting the stop flag to the read returning.
-fn measure_stop_to_end(runs: usize, run: impl Fn(Cancel) + Sync) -> (f64, f64) {
+fn measure_stop_to_end(runs: usize, run: impl Fn(Cancel) + Sync) -> (Micros, Micros) {
     let mut samples = Vec::with_capacity(runs);
     for i in 0..runs {
         let trigger_at = 3 + (i as u64);
         let asked = AtomicU64::new(0);
         let flag = AtomicBool::new(false);
         let (tx, rx) = mpsc::sync_channel::<()>(1);
-        let elapsed_ms = std::thread::scope(|scope| {
+        let elapsed = std::thread::scope(|scope| {
             let asked_ref = &asked;
             let flag_ref = &flag;
             let run_ref = &run;
@@ -110,9 +118,9 @@ fn measure_stop_to_end(runs: usize, run: impl Fn(Cancel) + Sync) -> (f64, f64) {
                 t
             };
             let ended = worker.join().expect("worker joined");
-            ended.saturating_duration_since(set).as_secs_f64() * 1000.0
+            ended.saturating_duration_since(set).as_micros()
         });
-        samples.push(elapsed_ms);
+        samples.push(elapsed);
     }
     summarize(samples)
 }
@@ -179,21 +187,21 @@ fn measure_state(label: &str, ctx: &Context, menu: &Arc<Menu>, state: &State) {
         let set = s.straddler_set_until(ctx, max_cap, None, Cancel::NEVER).expect("straddler_set");
         assert_eq!(set.pieces.len(), max_u);
     });
-    println!("  largest_straddler_set (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  largest_straddler_set (20 runs): median={med} ms  worst={worst} ms");
 
     let (med, worst) = time_runs(20, || {
         let ans = cuts::release_check_until(ctx, state, &letter, Some(open_cap as i64), None, Cancel::NEVER)
             .expect("release_check");
         assert_eq!(ans.get("admissible"), Some(&Value::Bool(true)));
     });
-    println!("  release_check         (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  release_check         (20 runs): median={med} ms  worst={worst} ms");
 
     let (med, worst) = time_runs(20, || {
         let mut s = state.clone();
         let ans = cuts::covers_until(ctx, &mut s, open_cap as i64, None, Cancel::NEVER).expect("covers");
         assert_eq!(ans.get("status").and_then(Value::as_str), Some("completed"));
     });
-    println!("  covers                (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  covers                (20 runs): median={med} ms  worst={worst} ms");
 
     let mut repair_pairs = 0i64;
     let mut repair_rows = 0usize;
@@ -205,24 +213,24 @@ fn measure_state(label: &str, ctx: &Context, menu: &Arc<Menu>, state: &State) {
         repair_rows = ans.get("rows").and_then(Value::as_array).map_or(0, <[Value]>::len);
     });
     println!(
-        "  repair_list_whole     ( 3 runs): median={med:.2} ms  worst={worst:.2} ms  (pairs={repair_pairs}, rows={repair_rows})"
+        "  repair_list_whole     ( 3 runs): median={med} ms  worst={worst} ms  (pairs={repair_pairs}, rows={repair_rows})"
     );
 
     let (med, worst) = measure_stop_to_end(20, |cancel| {
         let _ = cuts::repair_list_until(ctx, state, open_cap as i64, None, None, cancel, &mut |_, _| {});
     });
-    println!("  stop_to_end_repair    (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  stop_to_end_repair    (20 runs): median={med} ms  worst={worst} ms");
 
     let (med, worst) = measure_stop_to_end(20, |cancel| {
         let _ = cuts::release_check_until(ctx, state, &letter, Some(open_cap as i64), None, cancel);
     });
-    println!("  stop_to_end_release   (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  stop_to_end_release   (20 runs): median={med} ms  worst={worst} ms");
 
     let (med, worst) = measure_stop_to_end(20, |cancel| {
         let mut s = state.clone();
         let _ = s.straddler_set_until(ctx, max_cap, None, cancel);
     });
-    println!("  stop_to_end_straddler (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  stop_to_end_straddler (20 runs): median={med} ms  worst={worst} ms");
 }
 
 fn main() {
