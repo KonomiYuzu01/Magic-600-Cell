@@ -37,7 +37,6 @@ internal static partial class Program
     {
         CommandRegistry registry = CommandRegistry.FromTable(D03RunFixBTable);
         registry.AddRows(Read("data/design/command-rows-draft.json"));
-        SetupRows.AddDrafts(registry, Read("data/design/command-rows-d02.json"));
         HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
         PaletteRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
         registry.Relabel(Read("data/design/command-labels.json"));
@@ -55,7 +54,6 @@ internal static partial class Program
         registry.Relabel(Read("data/design/command-labels.json"));
         registry.AddRows(Read("data/design/command-rows-d03.json"));
         registry.AddRows(Read("data/design/command-rows-draft.json"));
-        SetupRows.AddDrafts(registry, d02);
         ResearchRows.AddDrafts(registry, d02);
         return registry;
     }

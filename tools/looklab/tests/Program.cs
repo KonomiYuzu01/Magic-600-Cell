@@ -506,6 +506,8 @@ internal static partial class Program
         tests.AddRange(K2StartTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
         tests.AddRange(K2PieceTests());
+        // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
+        tests.AddRange(K2PlacesTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

@@ -52,6 +52,10 @@ fn named(name: &str, version: u64) -> Value {
     json::object([("record", text(&format!("macro/{name}"))), ("version", number(version))])
 }
 
+fn beside() -> Beside {
+    Beside { setups: Default::default(), route: Err(not_built()) }
+}
+
 /// The value at `at`, field names separated by `.`.
 #[track_caller]
 fn get<'a>(value: &'a Value, at: &str) -> &'a Value {
@@ -204,7 +208,7 @@ impl Solve {
     /// The whole answer, as the export gives it for opening `o1`.
     #[track_caller]
     fn read(&mut self, request: &Value) -> Value {
-        stamped(answer(&mut self.layer, &request.canonical()).unwrap(), "o1")
+        stamped(answer(&mut self.layer, beside(), &request.canonical()).unwrap(), "o1")
     }
 
     #[track_caller]
@@ -539,12 +543,33 @@ fn the_facts_name_their_head_and_the_pieces_come_in_number_order() {
     assert_eq!((get(&unknown, "value.facts"), rows(&unknown, "value.pieces").len()), (&Value::Null, 0));
 }
 
+/// Never: a reading that is only prepared says something of the solve. Its answer has a reason and no value.
+#[test]
+fn a_reading_that_is_not_built_says_so_and_nothing_else() {
+    let mut solve = told();
+    let before = stood(&solve);
+    for request in [
+        r#"{"read":"solve.roles"}"#,
+        r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
+        r#"{"read":"setup.rows","for":"target"}"#,
+        r#"{"read":"input.route"}"#,
+    ] {
+        let answer = answer(&mut solve.layer, beside(), request).unwrap();
+        let refused = json::object([("code", text(code::ROW_NOT_BUILT)), ("message", text("not in this build yet"))]);
+        assert_eq!((get(&answer, "refused"), get(&answer, "value")), (&refused, &Value::Null), "{request}");
+        assert!(stood(&solve) == before, "{request} changed the solve");
+    }
+    for request in [r#"{"read":"solve.roles","orbit":3}"#, r#"{"read":"input.route","phase":"Core"}"#] {
+        assert_eq!(answer(&mut solve.layer, beside(), request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
+    }
+}
+
 /// A request of another form is no reading.
 #[test]
 fn a_request_of_another_form_answers_no_reading() {
     let mut solve = Solve::new();
     for request in ["", "[]", "{}", r#"{"read":7}"#, r#"{"read":"history"}"#, r#"{"read":"draft.phases","limit":1}"#] {
-        assert_eq!(answer(&mut solve.layer, request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
+        assert_eq!(answer(&mut solve.layer, beside(), request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
     }
 }
 
@@ -560,7 +585,7 @@ fn the_tracked_answers_are_this_modules() {
     let mut openings = |solve: &mut Solve, (opening, stands): (&str, u64), name: &str, request: &Value| -> Value {
         let (revision, moves) = (solve.layer.revision(), solve.layer.position().moves);
         let (epoch, revision) = (format!("\"epoch\":{}", revision.epoch), revision.to_json());
-        let answer = stamped(answer(&mut solve.layer, &request.canonical()).unwrap(), opening);
+        let answer = stamped(answer(&mut solve.layer, beside(), &request.canonical()).unwrap(), opening);
         let steps = json::object([("cursor", number(moves.undo)), ("length", number(moves.undo + moves.redo))]);
         let case = json::object([
             ("name", text(name)),
@@ -671,7 +696,7 @@ fn measured_pages() {
         let mut told = (Value::Null, 0);
         for _ in 0..9 {
             let start = Instant::now();
-            let answer = answer(&mut solve.layer, &request.canonical()).unwrap();
+            let answer = answer(&mut solve.layer, beside(), &request.canonical()).unwrap();
             let bytes = answer.canonical().len();
             taken.push(start.elapsed());
             told = (answer, bytes);

@@ -1858,3 +1858,56 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     run.press();
     assert_eq!(all(), after, "and not again");
 }
+
+/// Never: a row or a reading that only has its place does something. It says that it is not built, as before; the solve,
+/// its history, its records and its files stay as they are, and nothing is there for an undo.
+#[test]
+fn a_row_and_a_reading_without_their_package_say_so_and_change_nothing() {
+    let run = Run::open("places");
+    run.press();
+    let stands = || {
+        let (view, docs, jobs, receipts) = run.observed();
+        (run.state(), view, docs, jobs, field(receipts.last().unwrap(), "after"), run.reading("macro.selected"))
+    };
+    let before = stands();
+    let row = json::object([("node", int(1)), ("orbit", int(33)), ("setup", Value::Array(vec![int(2)]))]).canonical();
+    let rows = [
+        ("orbit.switch", json::object([("orbit", int(3))])),
+        ("buffer.assign", json::object([("role", string("A")), ("position", int(7))])),
+        ("protection.orbit.unlock", json::object([("orbit", int(3)), ("confirm", truth(true))])),
+        ("setup.search", args([("for", "target")])),
+        ("setup.row.use", args([("row", &row)])),
+        ("operation.cleanup.from_prepare", json::object([("draft", draft("solving/draft"))])),
+        ("input.destination.set", args([("destination", "draft")])),
+        ("operation.phase.select", args([("phase", "Core")])),
+    ];
+    for (row, args) in rows {
+        let (code, words) = run.refused(row, args);
+        assert_eq!(code, "KN5:input.row_not_built", "{row}");
+        assert_eq!(words, format!("`{row}` is not built in the headless layer"));
+        assert_eq!(stands(), before, "{row}");
+    }
+    for request in [
+        r#"{"read":"solve.roles"}"#,
+        r#"{"read":"solve.unfinished","orbit":33,"after":null,"limit":20,"at":null}"#,
+        r#"{"read":"setup.rows","for":"target"}"#,
+        r#"{"read":"input.route"}"#,
+    ] {
+        // SAFETY: a live handle and readable bytes.
+        run.ok(unsafe { m6h_solve_read(run.host, request.as_ptr(), request.len()) });
+        let answer = run.answer();
+        assert_eq!(field(&answer, "value"), Value::Null, "{request}");
+        assert_eq!(word(&answer, "refused/message"), "not in this build yet", "{request}");
+    }
+    assert_eq!(stands(), before);
+}
+
+impl Run {
+    /// The answer of a reading that takes no arguments.
+    fn reading(&self, read: &str) -> Value {
+        let request = json::object([("read", string(read))]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_solve_read(self.host, request.as_ptr(), request.len()) });
+        self.answer()
+    }
+}

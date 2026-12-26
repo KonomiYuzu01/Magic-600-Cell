@@ -31,7 +31,7 @@ DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "comm
                # LP4's rows, ADR-D01.84; owner decisions of 23 November 2026.
                "command-rows-lp4.json",
                # ADR-D02's word commit (finding D02-01; ADR-D01.12, revision 6). It is a delta of its own because the
-               # jumbling delta is pinned by the closure's P7 manifest.
+               # jumbling delta is pinned by the closure's P7 manifest. The setup slot's two rows (ADR-D01.68) are here too.
                "command-rows-d02.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
@@ -60,6 +60,9 @@ DELTA_REQUIRED_ARGUMENTS = {
     # ADR-D02's word commit: every letter with its cap, the preview's revision, the expected final pose digest and the
     # protected orbits the preview was judged under (command-rows-d02.json).
     "jumble.word.commit": {"letters", "revision", "post", "orbits", "token"},
+    # ADR-D01.68's setup slot: the place that the solver names, and the row that the solver picked.
+    "setup.search": {"for"},
+    "setup.row.use": {"row"},
     "jumble.twist.append": {"cap", "letter", "draft", "phase"},
     "jumble.survey": {"snapshot", "max_chunk"},
     "jumble.observe": {"snapshot", "fields", "scope", "max_chunk"},

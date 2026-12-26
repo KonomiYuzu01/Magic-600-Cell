@@ -78,23 +78,58 @@ internal interface IShellAdapter
     void Detach() { }
 }
 
+/// <summary>An adapter that draws a part of a live solve in a place of its own (<see cref="ShellAdapters.Place"/>).</summary>
+internal interface IPartAdapter : IShellAdapter
+{
+    /// <summary>The part's control for this frame, or null while there is nothing to draw. Asked once, before
+    /// <see cref="IShellAdapter.Attach"/>, and only of an adapter whose <see cref="IShellAdapter.Missing"/> is null.</summary>
+    Control? Part(ChromeFrame frame, CommandRegistry registry) => null;
+}
+
 /// <summary>
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
 /// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The history comes first: a
 /// row that names one of its entries is its own.
+/// The live solve's parts have theirs in ShellAdapters.Rail.cs, ShellAdapters.Strip.cs and ShellAdapters.Draft.cs.
 /// </summary>
 internal static partial class ShellAdapters
 {
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Draft };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>
     public static IShellAdapter? Owner(string command, string? argument) =>
         ShellChrome.SampleOn ? null : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
+
+    /// <summary>Puts up what the parts of a live solve hand over: the rail over the two views, and in the right column the steps of
+    /// solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
+    /// gap, no step of the layout history. Never in sample mode, whose own parts stand there.</summary>
+    public static void Place(ChromeFrame frame, CommandRegistry registry)
+    {
+        Control? part(IPartAdapter of) => of.Missing == null ? of.Part(frame, registry) : null;
+        if (part(Rail) is { } rail) frame.SetPairHead(rail);
+        Control[] parts = new[] { part(Strip), part(Draft) }.OfType<Control>().ToArray();
+        if (parts.Length == 0) return;
+        var column = new VBoxContainer { Name = "SolvingSteps" };
+        foreach (Control step in parts) column.AddChild(step);
+        frame.AddPane(SolvingSteps.Pane, "Steps", column);
+        var steps = new SolvingSteps(frame.Model);
+        frame.Model.Changed += steps.Follow;
+        // A layout as the program ships it knows no steps, so each one gets them when it is shown or reset. One that the
+        // solver edited stays as it is: there the steps may be closed.
+        void show()
+        {
+            if (frame.Model.IsOpen(SolvingSteps.Pane) || frame.WorkspaceModified) return;
+            steps.Show();
+            frame.MarkBaseline();
+        }
+        frame.WorkspaceSelected += _ => show();
+        frame.Rebuilt += show;
+    }
 
     /// <summary>Calls every adapter; one that throws is reported and never stops the shell's own work.</summary>
     public static void Each(Action<IShellAdapter> call)

@@ -834,8 +834,10 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("origins.rs", &[]),
         ("playback.rs", &playback),
         ("preview.rs", &[]),
+        ("roles.rs", &[]),
         ("run_preview.rs", &runs),
         ("scramble.rs", &[]),
+        ("setups.rs", &[]),
         ("solving.rs", &solving),
     ];
     let sources = layer_sources();

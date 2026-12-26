@@ -258,8 +258,6 @@ public sealed class ShellChrome
             drafts.AddRows(draftRows);
             registry.AddRows(draftRows);
             sampleDrafts = drafts.Order.ToArray();
-            // ADR-D01.68: the setup slot under the Target, on the sample's solving surface; its rows are ADR-D02 draft rows.
-            sampleDrafts = [.. sampleDrafts, .. SetupRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d02.json")))];
         }
         else if (live && ShellJumble.On)
         {
@@ -908,6 +906,7 @@ public sealed class ShellChrome
         if (sample == null)
         {
             frame.SetStrip(bar);
+            ShellAdapters.Place(frame, registry);
         }
         // ADR-D03 A1 (D03-P-27, D03-P-29; ADR-D01.15, ADR-D01.17): the History dock's one subscriber, in every mode. Each
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state

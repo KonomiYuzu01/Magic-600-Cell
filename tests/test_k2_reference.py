@@ -98,8 +98,9 @@ class Files(unittest.TestCase):
         for command, mark in used:
             self.assertEqual(command in TABLE.rows, mark != "D", command)
         # The five rows of the owner's third decision, and the one that has a way round (benchmark, section F).
-        self.assertEqual(drafts, {"setup.search", "setup.row.use", "jumble.cap.name", "jumble.repair.focus", "jumble.repair.stage",
-                                  "view.committed"})
+        # Two of the five, setup.search and setup.row.use, are rows of the table now and wait for their code.
+        self.assertEqual(drafts, {"jumble.cap.name", "jumble.repair.focus", "jumble.repair.stage", "view.committed"})
+        self.assertLessEqual({("setup.search", "R"), ("setup.row.use", "R")}, used)
         self.assertLessEqual(drafts, TABLE.drafts)
 
     def test_every_script_starts_on_the_given_session_folder(self):
