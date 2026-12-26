@@ -294,7 +294,7 @@ public sealed class SolveDraft : IDraftSource
         if (Off || phases.Shown is not { Prepare.Letters: { } prepare, Core.Letters: { } core, Cleanup.Letters: { } cleanup }) return null;
         int[] letters = prepare.Concat(core).Concat(cleanup).Take(word.Steps).ToArray(); var bytes = new byte[4 * letters.Length];
         for (int i = 0; i < letters.Length; i++) BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4 * i), letters[i]);
-        return letters.Length == word.Steps && Convert.ToHexStringLower(SHA256.HashData(bytes)) == word.Literal ? letters.Select(Letter).ToArray() : null;
+        return letters.Length == word.Steps && Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() == word.Literal ? letters.Select(Letter).ToArray() : null;
     }
 
     // The policy is named only while it is the one of now, and a result only for the open preview of this draft, for this policy and
