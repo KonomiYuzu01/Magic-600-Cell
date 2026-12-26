@@ -1754,9 +1754,11 @@ class SampleMode(unittest.TestCase):
         self.assertIn("_ when sample != null && sample.Handles(command) => sample.Unavailable(command, argument),", chrome)
         self.assertLess(chrome.index("_ when ShellJumble.On && ShellJumble.Drafts.Contains(command)"),
                         chrome.index("_ when sample != null && sample.Handles(command)"))
-        # The History dock and the position readout read this session's moves.
-        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history);', chrome)
-        self.assertIn("_position.Show(HistoryReadouts.Position(Moves));", chrome)
+        # K2 P4: the History dock is the host's history of the open solve, and the position is the newest receipt's. Only the
+        # sample window has a list of its own.
+        self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
+        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));', chrome)
+        self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # Look Lab builds its inspector on the shared one, with its own View fields.
         self.assertIn("inspect = LabInspect.Create(app, frame, demo);", text(ROOT / "tools" / "looklab" / "app" / "Live" / "LabFrame.cs"))
 
@@ -2554,7 +2556,7 @@ class D02Session(unittest.TestCase):
     def test_the_shell_mounts_and_routes_the_session_rows(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         # K2 P1: the timer's buttons hand the solver's click on with their row.
-        mount = chrome.index('ShellSession.Load(frame, registry, sample, history, Moves, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("session timer")));')
+        mount = chrome.index('ShellSession.Load(frame, registry, sample, history, Feed, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("session timer")));')
         self.assertLess(chrome.index("ShellDocuments.Load(frame, registry, sample);"), mount)
         self.assertLess(mount, chrome.index("ChromeErrors.Mount(frame"))
         self.assertIn("_ when ShellSession.Handles(command) => ShellSession.Unavailable(command)", chrome)
@@ -4191,8 +4193,9 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertIn("List.AddChild(row); List.MoveChild(row, 1);", update)
         self.assertEqual(update.count("Refresh();"), 2)
         chrome = text(PROJECT / "ShellChrome.cs")
-        start = chrome.index("Moves.Changed += () =>")
-        handler = chrome[start:chrome.index("};", start)]
+        start = chrome.index("void HistoryChanged()")
+        handler = chrome[start:chrome.index("\n        }\n", start)]
+        self.assertIn("if (Moves != null) Moves.Changed += HistoryChanged;", chrome)
         self.assertIn("history.Update();", handler)
         self.assertNotIn("history.Refresh();", handler)
 

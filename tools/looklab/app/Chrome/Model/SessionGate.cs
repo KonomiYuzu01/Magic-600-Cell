@@ -112,8 +112,8 @@ public sealed class SessionGate
 
     /// <summary>
     /// Sends a row once. A row that changes the session (<see cref="Changes"/>) goes only with the solver's action behind it:
-    /// the program sends none by itself. A confirmation is the solver's second action; no control asks for one yet, so
-    /// none is sent. It is for the session that the window shows.
+    /// the program sends none by itself. A confirmation goes only with the solver's second action (<see
+    /// cref="UserEvent.Confirms"/>). It is for the session that the window shows.
     /// </summary>
     public SentCall Send(string row, string args, UserEvent? asked) => Send(row, args, asked, Shown());
 
@@ -125,7 +125,7 @@ public sealed class SessionGate
     public SentCall Send(string row, string args, UserEvent? asked, string? expect)
     {
         Calls++;
-        if ((!host.Open ? SessionRows.NoSession : asked == null && Changes(row) ? SolverOnly : Confirms(args) ? NotConfirmed : null) is { } refused)
+        if ((!host.Open ? SessionRows.NoSession : asked == null && Changes(row) ? SolverOnly : Confirms(args) && asked is not { Confirms: true } ? NotConfirmed : null) is { } refused)
             return new SentCall(SentState.NotSent, Why: refused);
         if (Takes(row) && Guard?.Invoke() is { } held) return new SentCall(SentState.NotSent, Why: held);
         (bool taken, ulong job, string? why) = expect == null ? host.Invoke(row, args) : host.InvokeOn(row, args, expect);

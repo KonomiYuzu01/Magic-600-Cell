@@ -493,6 +493,8 @@ internal static partial class Program
         tests.AddRange(K2KeysTests());
         // K2 wiring package P4: the window's readings of the open solve.
         tests.AddRange(K2ReadingsTests());
+        // K2 wiring package P4: the history of the open solve.
+        tests.AddRange(K2HistoryTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

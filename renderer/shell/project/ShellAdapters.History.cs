@@ -1,0 +1,148 @@
+using System;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>K2's package P4: the history of the open solve. The host keeps it (HostLibrary.Readings.cs), and
+/// <see cref="SolveHistory"/> has the rules.</summary>
+internal interface IHistoryAdapter : IShellAdapter
+{
+    /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
+    Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window);
+}
+
+internal static partial class ShellAdapters
+{
+    public static IHistoryAdapter History { get; } = new HistoryAdapter();
+}
+
+/// <summary>Brings the receipts and one page a frame to <see cref="SolveHistory"/>, and sends what a press comes to by the one
+/// way to the session (<see cref="SessionGate"/>).</summary>
+internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
+{
+    private SolveHistory _history = new();
+    private SolveHistoryPanel? _panel;
+    private AdapterSeat? _seat;
+
+    public string? Missing => null;
+
+    public Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window)
+    {
+        _history = new SolveHistory();
+        _panel = new SolveHistoryPanel(_history, window, () => frame.Tokens, row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null)
+        {
+            Unavailable = (row, argument) => _seat is not { } seat ? SessionRows.NoSession : registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt,
+        };
+        return _panel;
+    }
+
+    public void Attach(AdapterSeat seat)
+    {
+        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero || _panel is not { } panel)
+        {
+            return;
+        }
+        _seat = seat;
+        panel.Command += Press;
+        seat.Feed.Received += Take;
+        seat.Feed.Closed += _history.Close;
+        seat.Frame.Rebuilt += panel.Refresh;
+        seat.Frame.Recoloured += panel.Refresh;
+        if (seat.Feed.Last is { } last)
+        {
+            _history.Take(last);
+        }
+        panel.Refresh();
+    }
+
+    public void Detach()
+    {
+        if (_seat is { } seat && _panel is { } panel)
+        {
+            panel.Command -= Press;
+            seat.Feed.Received -= Take;
+            seat.Feed.Closed -= _history.Close;
+            seat.Frame.Rebuilt -= panel.Refresh;
+            seat.Frame.Recoloured -= panel.Refresh;
+        }
+        _history.Close();
+        (_seat, _panel) = (null, null);
+    }
+
+    public bool Handles(string command, string? argument) => SolveHistory.Handles(command, argument);
+
+    public string? Unavailable(string command, string? argument) => _history.Why(command, argument);
+
+    /// <summary>At most one page, after the frame is submitted, and none while the dock is out of sight, a turn moves or a key
+    /// is on its way or waits for its turn: a reading ends the keys, and the list can wait.</summary>
+    public void Step(ulong adopted) => _history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+
+    /// <summary>K2 P2: the host ends the keys on their way before it answers, and one of them may open another solve. The window
+    /// goes over to it before the answer is used.</summary>
+    public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
+    {
+        if (_seat is not { Library: { } library } seat)
+        {
+            return request.Failed(SessionRows.NoSession);
+        }
+        var answer = library.SolveRead(seat.Host, request, present);
+        return seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;
+    }
+
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (command == SolveHistory.ShowRow)
+        {
+            _history.Show(argument == "layout");
+            return;
+        }
+        if (command == SolveHistory.ToggleRow)
+        {
+            _history.Toggle(argument);
+            return;
+        }
+        if (_seat is not { } seat)
+        {
+            return;
+        }
+        // The keys on their way come first: what they did is in the receipts, and the press is not for that solve.
+        if (seat.Prepare() is { } busy)
+        {
+            Say(seat, command, busy);
+            return;
+        }
+        var press = _history.Press(command, argument, this);
+        if (press.Why is { } why)
+        {
+            Say(seat, command, why);
+        }
+        else if (press.Copy is { } text)
+        {
+            DisplayServer.ClipboardSet(text);
+            seat.Frame.Say(SolveHistoryWords.Copied(press.Entry));
+        }
+        else if (press is { Row: { } row, Args: { } args })
+        {
+            var sent = seat.Send(row, args, asked is null ? null : asked with { Confirms = press.Confirms });
+            // A receipt says its own refusal.
+            if (_history.Sent(press, sent) is { } not && sent.Receipt is null)
+            {
+                Say(seat, row, not);
+            }
+        }
+    }
+
+    private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("history"));
+
+    private void Take(CommandReceipt receipt)
+    {
+        _history.Take(receipt);
+        if (SolveHistory.Jumped(receipt) is { } words)
+        {
+            _seat?.Frame.Say(words);
+        }
+    }
+
+    private static void Say(AdapterSeat seat, string row, string why) => seat.Frame.Say($"{seat.Registry.Commands[row].Label}: {RowWords.Plain(why)}", true);
+}

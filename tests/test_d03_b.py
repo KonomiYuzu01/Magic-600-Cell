@@ -660,7 +660,7 @@ class B9EarnedAgain(unittest.TestCase):
         session = text(PROJECT / "D02" / "ShellSession.cs")
         cells = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
         # The shell keeps the model's watch, which holds the call.
-        self.assertIn("if (sample?.Solve.Demo is { } demo) _ = new CompletionWatch(demo, moves, log, () => history.EarnedMarks);", session)
+        self.assertIn("if (sample?.Solve.Demo is { } demo && history != null) _ = new CompletionWatch(demo, history.Moves, log, () => history.EarnedMarks);", session)
         self.assertNotIn("log.Check(", session)
         self.assertIn("string? earnedBy = rule ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", cells)
         self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, rule ? moves.Applied : null, opening: moves.Entries.Count == 0);", cells)
@@ -1211,10 +1211,11 @@ class B16HistoryTools(unittest.TestCase):
         for arm in ("            HistoryWord.CopyRow => Solves.TryGetValue(frame, out LabSolve? copying) ? copying.CopyReason(argument) : NotInSample,\n",
                     '            "operation.preview" when HistoryWord.Names(argument) => Solves.TryGetValue(frame, out LabSolve? replaying) ? replaying.ReplayReason(argument) : NotInSample,\n'):
             self.assertIn(arm, lab)
-        # The shell's own code names no history.copy: outside sample mode the row is a draft row it does not carry out.
+        # The shell's own code reads no entry of the sample's history: outside sample mode the row is the open solve's
+        # (SolveHistory, K2 P4).
         for path in sorted(PROJECT.rglob("*.cs")):
             self.assertNotIn('"history.copy"', text(path), path.name)
-            self.assertNotIn("HistoryWord", text(path), path.name)
+            self.assertNotRegex(text(path), r"\bHistoryWord\b", path.name)
 
     def test_the_checks_are_registered_and_the_step_is_recorded(self):
         self.assertIn("(nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),", text(LAB / "tests" / "D03BTests.cs"))

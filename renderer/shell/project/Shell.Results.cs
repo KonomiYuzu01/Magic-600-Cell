@@ -61,7 +61,7 @@ public partial class Shell : ISessionHost
         }
         var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
             chrome.RunAsked, Gate.Send, Switched);
-        seat = seat with { Prepare = ((ISessionHost)this).Prepare };
+        seat = seat with { Prepare = ((ISessionHost)this).Prepare, Follow = FollowSolve };
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
     }

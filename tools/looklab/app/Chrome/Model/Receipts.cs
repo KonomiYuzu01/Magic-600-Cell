@@ -208,14 +208,14 @@ public sealed class KeyOwners
 }
 
 /// <summary>
-/// What the session's receipts say, for every control of the window: Moves (the History dock), Why (which rows can run),
-/// Console (the echo), Said (the line to say), Picture and Jobs. The host's owner gives it each answer of m6h_receipts
+/// What the session's receipts say, for every control of the window: Why (which rows can run), Console (the echo), Said (the
+/// line to say), Picture and Jobs. The history is the host's own (SolveHistory); only the sample window has Moves here. The host's owner gives it each answer of m6h_receipts
 /// and m6h_jobs; nothing else changes it.
 /// </summary>
 public sealed class SessionFeed
 {
     private readonly CommandRegistry registry;
-    private readonly Func<string> clock;
+    private readonly Func<string>? clock;
     // The journal's step that the first entry of Moves follows: a session that was reopened, or whose older receipts are
     // gone, has steps that no receipt describes. They are counted here and never drawn as entries.
     private int origin;
@@ -225,13 +225,16 @@ public sealed class SessionFeed
     private bool unread;
     public const string Unreadable = "the session's answer does not read";
 
-    public SessionFeed(CommandRegistry registry, Func<string> clock)
+    /// <summary><paramref name="clock"/> is the sample window's, whose History dock is a list of its own from the receipts.
+    /// Without it there is none.</summary>
+    public SessionFeed(CommandRegistry registry, Func<string>? clock = null)
     {
         this.registry = registry; this.clock = clock;
+        if (clock != null) Moves = new MoveHistory();
         Jobs = new SessionJobs(command => Label(command));
     }
 
-    public MoveHistory Moves { get; } = new();
+    public MoveHistory? Moves { get; }
     public SessionJobs Jobs { get; }
     /// <summary>The console's lines, for a Console panel. The jobs as tasks are Jobs.Feedback, for a Tasks panel.</summary>
     public FeedbackModel Console { get; } = new() { Kept = 100 };
@@ -352,6 +355,7 @@ public sealed class SessionFeed
         HistoryPlace at = receipt.Moves;
         bool other = receipt.Opens || receipt.Session != session; session = receipt.Session;
         if (other) { opened = receipt.EngineRevision; Jobs.Reset(); }
+        if (Moves == null) return;
         if (receipt.Opens || at.CursorBefore is not int before || at.LengthBefore is not int length) { Begin(at.Length); return; }
         if (gap || other || length != origin + Moves.Entries.Count || Shown(before) != Moves.Cursor) Begin(length, before);
         if (receipt.Changed != HistoryChange.Mechanical) return;
@@ -369,15 +373,19 @@ public sealed class SessionFeed
         }
     }
 
-    private int Shown(int cursor) => Math.Clamp(cursor - origin, 0, Moves.Entries.Count);
-    private void Begin(int length, int? cursor = null) { origin = length; Moves.Clear(); if (cursor is int at) Moves.RollTo(Shown(at)); }
+    private int Shown(int cursor) => Math.Clamp(cursor - origin, 0, Moves!.Entries.Count);
+    private void Begin(int length, int? cursor = null)
+    {
+        if (Moves == null) return;
+        origin = length; Moves.Clear(); if (cursor is int at) Moves.RollTo(Shown(at));
+    }
 
     private void Add(CommandReceipt receipt)
     {
         string[] letters = receipt.Letters.Select(letter => letter.ToString()).ToArray(); string word = string.Join(" ", letters);
         string name = letters.Length == 0 ? Label(receipt.Row) : (letters.Length == 1 ? "Twist " : "Repair ") + word;
         string by = receipt.Source is "job" or "playback" || receipt.Row?.StartsWith("tool.", StringComparison.Ordinal) == true ? "script" : "hand";
-        Moves.Record(by, name, clock(), $"{name} at revision {receipt.EngineRevision.ToString(CultureInfo.InvariantCulture)}",
+        Moves!.Record(by, name, clock!(), $"{name} at revision {receipt.EngineRevision.ToString(CultureInfo.InvariantCulture)}",
             !receipt.Moved ? Array.Empty<string>() : letters.Length == 0 ? new[] { name } : letters);
     }
 

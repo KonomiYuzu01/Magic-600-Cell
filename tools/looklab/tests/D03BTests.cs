@@ -1047,7 +1047,7 @@ internal static partial class Program
         // The shell keeps this watch, the watch follows both the sample state and the History, and the log no longer
         // reads the revision to tell completions apart.
         string cells = Read("app/Chrome/Model/SessionCells.cs");
-        Check(Repo("renderer/shell/project/D02/ShellSession.cs").Contains("if (sample?.Solve.Demo is { } demo) _ = new CompletionWatch(demo, moves, log, () => history.EarnedMarks);", StringComparison.Ordinal), "the shell keeps no watch");
+        Check(Repo("renderer/shell/project/D02/ShellSession.cs").Contains("if (sample?.Solve.Demo is { } demo && history != null) _ = new CompletionWatch(demo, history.Moves, log, () => history.EarnedMarks);", StringComparison.Ordinal), "the shell keeps no watch");
         Check(cells.Contains("demo.Changed += Look; moves.Changed += Look; Look();", StringComparison.Ordinal), "the watch does not follow the History");
         Check(!cells.Contains("kept.Revision == revision", StringComparison.Ordinal), "the log tells completions apart by the revision");
     }

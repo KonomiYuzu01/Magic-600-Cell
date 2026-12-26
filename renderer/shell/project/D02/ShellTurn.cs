@@ -177,6 +177,8 @@ public static class ShellTurn
     }
 
     private static HostLibrary.TwistRow? _armed;
+    /// <summary>K2 P4: whether a committed turn is being drawn on its way.</summary>
+    internal static bool Runs => _motion is not null;
     private static Motion? _motion;
     private static readonly List<Motion> _done = new();
     private static int _refused;

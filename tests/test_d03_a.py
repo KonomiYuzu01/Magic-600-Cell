@@ -423,7 +423,7 @@ class A7(unittest.TestCase):
         chrome = text(PROJECT / "ShellChrome.cs")
         # The shell carries the same models: one move history and one layout history, apart; the keymap the key rule
         # checks; the preview model whose settle the bar shows.
-        has(self, "var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
+        has(self, "HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
         has(self, 'Keymap.Load(Path.Combine(folder, "keymap.json"), registry)', chrome)
         has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
 
