@@ -97,6 +97,15 @@ public sealed class PinnedCards
         new("Slot", !now ? PickAgain : slot is uint stands ? stands.ToString(CultureInfo.InvariantCulture) : OffLattice),
     };
 
+    // K2 P7: and its domain and height in the open jumbled solve, whose pose row is `row`, or that they are not known yet.
+    public static IReadOnlyList<CardField> Observed(PoseStyle? style, int? row) => new CardField[]
+    {
+        new("Domain", Of(style, row, (s, r) => s.RowDomain(r).ToString(CultureInfo.InvariantCulture))),
+        new("Height", Of(style, row, (s, r) => s.RowHeight(r).ToString(CultureInfo.InvariantCulture))),
+        new("On lattice", Of(style, row, (s, r) => s.RowOnLattice(r) ? "yes" : "no")),
+    };
+    private static string Of(PoseStyle? style, int? row, Func<PoseStyle, int, string> read) => style is { } s && row is int r ? read(s, r) : LiveJumble.NotYet;
+
     public int UnpinAll()
     {
         int removed = cards.Count;

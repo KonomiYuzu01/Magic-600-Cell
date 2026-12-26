@@ -188,7 +188,7 @@ internal static partial class Program
         CapTurn[] turns = { new("J", 10380, 180), new("K", 10380, 119.99999), new("L", null, 0) };
         Equal(new CapTurns(17, 17, turns).Line, "the held cap: J turns 10,380 pieces by 180° · K turns 10,380 pieces by 120° · L does not turn now");
         Equal(new CapTurns(17, 3, new CapTurn[] { new("turn 1", 1, 72) }).Line, "turn 1 turns 1 pieces by 72° · the turn keys act on the held cap 3");
-        Equal(new PieceInspection(5, 6, 17, true, null) { Turns = new CapTurns(17, 17, turns.Take(1).ToArray()) }.Line, "piece 5 · sticker 6 · cell 17 · draft · domain pending · height pending · the held cap: J turns 10,380 pieces by 180°");
+        Equal(new PieceInspection(5, 6, 17, true, null) { Turns = new CapTurns(17, 17, turns.Take(1).ToArray()) }.Line, "piece 5 · sticker 6 · cell C18 · draft · domain pending · height pending · the held cap: J turns 10,380 pieces by 180°");
         Equal(new PieceInspection(5, 6, 17, false, null).Line, "piece 5 · sticker 6 · cell 17");
         // A plain click asks for a pick and sends no key; what it shows is read, and nothing is set by it.
         string shell = Repo(K2P4Shell + "Shell.cs"), jumble = Repo(K2P4Shell + "D02/ShellJumble.cs"), grip = Repo(K2P4Shell + "D02/ShellGrip.cs");

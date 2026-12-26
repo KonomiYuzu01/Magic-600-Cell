@@ -381,7 +381,7 @@ class TwistRowShell(unittest.TestCase):
 
     def test_a_refusal_is_kept_for_its_cap_and_revision(self):
         # B18-06: no row query (and no 177,120-byte buffer) every frame while the host refuses.
-        self.assertIn("(Cap, Row, RowRevision, _read) = (cap, row, at, (cap, revision));", self.turn)
+        self.assertIn("(Cap, Row, RowRevision, _read) = (cap, row, at, (cap, revision, ShellJumble.Locks));", self.turn)
         self.assertNotIn("_read = Code == HostLibrary.Ok", self.turn)
 
 
@@ -567,7 +567,7 @@ class D01MotionShell(unittest.TestCase):
         finish = slice_shell[slice_shell.index("private static void Finish"):slice_shell.index("public static void FocusLost")]
         self.assertLess(finish.index("_previewAt != revision"), finish.index("Model.Release()"))
         # A key that comes up with no turn under it (Shift let go before Down) leaves the turn that is being checked.
-        self.assertLess(finish.index("if (Model.Previewing is not { } preview) return;"), finish.index("Drop();"))
+        self.assertLess(finish.index("if ((Model.Previewing ?? Model.Barred) is not { } preview) return;"), finish.index("Drop();"))
         self.assertIn("chrome.CheckSliceTwist(twist, revision, out var owed)", finish)
         self.assertIn("Model.Check(revision, release, System.Environment.TickCount64);", finish)
         self.assertEqual(slice_shell.count("Model.Release()"), 1)
@@ -594,15 +594,15 @@ class ChromeOpening(unittest.TestCase):
 
     def test_the_opening_height(self):
         panes = text(CHROME / "Model" / "ViewPanes.cs")
-        self.assertIn("public const double MaxOpeningShare = .6;", panes)
-        self.assertIn("shown && width > 0 && height > 0 ? (int)Math.Floor(Math.Min(width, height * MaxOpeningShare)) : 0;", panes)
+        self.assertIn("public const double OpeningShare = .6;", panes)
+        self.assertIn(": Math.Max((int)Math.Floor(Math.Min(width, height * OpeningShare)), height - Math.Max(0, need));", panes)
 
     def test_the_slot_and_the_ground(self):
         frame = text(CHROME / "Ui" / "ChromeFrame.cs")
         self.assertIn('Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);', frame)
         self.assertIn('var scroll = new ScrollContainer { Name = "LocalScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };',
                       frame)
-        self.assertIn("int height = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen);", frame)
+        self.assertIn("int height = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need);", frame)
         self.assertIn("foreach (Rect2 open in new[] { last, lastLocal })", frame)
         self.assertIn("foreach (PaneRect piece in ViewPanes.Ground(all, holes))", frame)
         chrome = text(PROJECT / "ShellChrome.cs")

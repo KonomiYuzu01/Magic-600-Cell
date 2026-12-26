@@ -192,15 +192,20 @@ public static class JumbleChrome
 public sealed class LocalAccordion
 {
     public const string Unavailable = "unavailable";
-    // The section that a live solve fills (K2): the twist checks, whose releases are the solver's and whose answers the host's.
-    public static readonly IReadOnlyList<string> Live = new[] { "twist_check" };
+    // The sections that a live solve fills (K2): the named cap's facts, and the twist checks, whose releases are the solver's
+    // and whose answers the host's. Nothing gives a cap's covers or a repair list yet.
+    public static readonly IReadOnlyList<string> Live = new[] { "named_cap", "twist_check" };
     private readonly Dictionary<string, (int Count, string? Status)> counts =
         JumbleChrome.LocalSections.ToDictionary(s => s, _ => (0, (string?)null), StringComparer.Ordinal);
     public string? Open { get; private set; }
     public event Action? Changed;
 
-    // The sections that Local shows; a count may be set for any of them.
+    // The sections that Local has; a count may be set for any of them.
     public IReadOnlyList<string> Sections { get; }
+    // Those that it shows. In a live solve the named cap's section comes with the cap (K2 P7: a section with nothing in it takes no
+    // height), and the twist checks keep their one line.
+    public IEnumerable<string> Shown => Sections.Where(s => !Lives || s != "named_cap" || Count(s) > 0);
+    private bool Lives => ReferenceEquals(Sections, Live);
 
     public LocalAccordion(IReadOnlyList<string>? sections = null) { Sections = sections ?? JumbleChrome.LocalSections; }
 
@@ -221,6 +226,9 @@ public sealed class LocalAccordion
         Safe.Raise(Changed);
     }
 
+    // K2 P7: in a live solve "Twist check · 0" read like a result.
+    public const string NoCheckYet = "none yet";
     public string Header(string section, IReadOnlyDictionary<string, string> names) =>
-        JumbleChrome.SectionName(section, names) + " · " + (counts[section].Status ?? Count(section).ToString(CultureInfo.InvariantCulture));
+        JumbleChrome.SectionName(section, names) + " · " + (counts[section].Status
+            ?? (Lives && section == "twist_check" && Count(section) == 0 ? NoCheckYet : Count(section).ToString(CultureInfo.InvariantCulture)));
 }

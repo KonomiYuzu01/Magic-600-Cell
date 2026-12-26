@@ -64,7 +64,7 @@ internal static partial class Program
         Check(prompt.First == 0 && prompt.Highlighted == 599, "the wheel moved the highlight");
         named = 30;
         prompt.Open();
-        Equal(prompt.Rows[30].Refusal, "cap C31 is already named; F1 › jumble.cap.unname un-names it", "the named cap's row");
+        Equal(prompt.Rows[30].Refusal, "cap C31 is already named; F1 › Un-name the cap takes the name away", "the named cap's row");
         prompt.Type("C31");
         Check(prompt.Accept() == null && prompt.Said == prompt.Rows[0].Refusal, "the named cap was accepted");
         prompt.Move(1);
@@ -78,7 +78,7 @@ internal static partial class Program
         Equal(CapNaming.Hint, "click to name this cap", "the hint");
         Check(CapNaming.Refusal(0, true, null) == null && CapNaming.Refusal(150, true, 30) == null, "a cap refused while Jumble is on");
         Equal(CapNaming.Refusal(150, false, null), "Jumble is off: a cap is named only while Jumble is on", "Jumble off");
-        Equal(CapNaming.Refusal(150, true, 150), "cap C151 is already named; F1 › jumble.cap.unname un-names it", "the named cap");
+        Equal(CapNaming.Refusal(150, true, 150), "cap C151 is already named; F1 › Un-name the cap takes the name away", "the named cap");
         Equal(CapNaming.Refusal(600, true, null), CapNaming.BadCap, "a cap outside the map");
         Equal(CapNaming.Tip(null, "cap C1 · ring 1, place 1 · blocked"), "click to name this cap\ncap C1 · ring 1, place 1 · blocked", "a nameable cell's tip");
         Equal(CapNaming.Tip("Jumble is off: a cap is named only while Jumble is on", "cap C8"),

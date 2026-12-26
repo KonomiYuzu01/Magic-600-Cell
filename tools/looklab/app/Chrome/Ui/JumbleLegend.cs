@@ -83,7 +83,7 @@ public sealed partial class JumbleHost
     {
         TintMode mode = Tint;
         TintLegend = PosesFit ? JumbleTint.Legend(mode, Style!, Classes) : Array.Empty<TintLegendEntry>();
-        TintLine = PosesFit ? JumbleTint.Line(mode, TintLegend, Classes != null) : JumbleTint.Unavailable(mode, Style != null);
+        TintLine = PosesFit ? JumbleTint.Line(mode, TintLegend, Classes != null) : JumbleTint.Unavailable(mode, Style != null, NotKnown());
         Legends();
         var now = (mode, Style, Classes, PoseOf);
         if (now == drawnTint) return;

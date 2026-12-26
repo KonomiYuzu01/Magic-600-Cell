@@ -46,6 +46,17 @@ public sealed record GlobalTotals(Numeral N, Numeral OnGrip, Numeral OffGrip, Nu
             Of(heights, "n_2"), Of(heights, "n_4"), Of(heights, "n_6"), above, max);
     }
 
+    // K2 P7: the totals of the host's observation of the open solve. Seams that were not all counted give no total.
+    public static GlobalTotals Observed(JsonElement seen)
+    {
+        JsonElement heights = seen.GetProperty("heights"), bins = heights.GetProperty("bins"), seams = seen.GetProperty("seams"), sums = seams.GetProperty("totals");
+        bool whole = seams.GetProperty("status").GetString() == "complete" && sums.ValueKind == JsonValueKind.Object;
+        Numeral Seam(string key) => whole ? Of(sums, key) : Numeral.Incomplete;
+        Numeral above = Of(bins, "n_above_6");
+        return new GlobalTotals(Seam("total_n"), Seam("on_grip"), Seam("off_grip"), Numeral.Of(seen.GetProperty("domains").GetArrayLength()), Of(seen, "off_lattice"),
+            Of(bins, "n_2"), Of(bins, "n_4"), Of(bins, "n_6"), above, above.Number is 0 ? Numeral.Undefined : Of(heights, "max_above_6"));
+    }
+
     // A number in the record, or undefined where the record has none (null or absent).
     internal static Numeral Of(JsonElement element, string key) =>
         element.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number ? Numeral.Of(value.GetInt64()) : Numeral.Undefined;

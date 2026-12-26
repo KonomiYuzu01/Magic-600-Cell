@@ -992,10 +992,10 @@ public sealed class ShellChrome
             string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == "help.open" && b.Argument == null)?.Key;
             string paletteKeys = keymap.KeysFor("command.find", null);
             Func<string, string> paletteWords = words => ShellJumble.PaletteRoute(words, taken, paletteKeys);
-            if (ShellJumble.Solving) empty = CapNaming.WithoutMap(empty);
+            if (ShellJumble.Solving) empty = CapNaming.HowTo("E");
             empty = paletteWords(empty);
             var sentences = ShellJumble.Sentences(folder);
-            Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"], facts: ShellJumble.Watched);
+            Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"], samples: ShellJumble.Watched);
             Jumble.PaletteWords = paletteWords;
             // ADR-D03 D15 (ADR-D03.23): the set-kind glyphs lead the kinds of the focus-layer editor.
             if (sample != null) Jumble.FilterEditor.SetKinds = true;
@@ -1019,7 +1019,7 @@ public sealed class ShellChrome
                 // read from no preview threw in every dump, so a scripted run without a core never left its start.
                 if (preview is { } flips) RowsC.Compared = () => flips.Stage;
             }
-            var layout = ShellJumble.Layout();
+            var (layout, meets) = (ShellJumble.Layout(), ShellJumble.Meeting());
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.
             if (sample != null)
             {
@@ -1033,8 +1033,8 @@ public sealed class ShellChrome
                 host.OwnLayers(pickKeys);
                 // ADR-D01.74: the key map names the shell's own keys, as the sample's names its own.
                 if (keyMap != null && frame.HostKeys.ContainsKey("E") && registry.Commands.TryGetValue("target.current.set", out var targetRow)) keyMap.Host["E"] = targetRow.Label;
-                if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
-                if (keyMap != null && pickKeys && host.Facts)
+                if (keyMap != null && frame.HostKeys.ContainsKey("F10") && (host.Samples || !pickKeys)) keyMap.Host["F10"] = "Inactive cells";
+                if (keyMap != null && pickKeys && host.Samples)
                     foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                 // K2 P2: the head shows the other puzzle now. The pick keys, their names in the key map and Local's sections
                 // are what a window started on that puzzle has.
@@ -1042,10 +1042,15 @@ public sealed class ShellChrome
                 {
                     bool picks = !ShellLocal.Plan.Jumble;
                     host.ShowPicks(picks);
+                    // K2 P7: a live solve has layers to focus on the jumbled puzzle alone.
+                    if (keyMap != null && !host.Samples)
+                    {
+                        if (picks) keyMap.Host.Remove("F10"); else keyMap.Host["F10"] = "Inactive cells";
+                    }
                     if (keyMap != null)
                         foreach (var layer in FocusLayers.Layers)
                         {
-                            if (picks && host.Facts) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                            if (picks && host.Samples) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                             else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
                         }
                     host.SetDrawnWithoutCap(live && picks);
@@ -1078,6 +1083,9 @@ public sealed class ShellChrome
                 at = ShellJumble.Part("totals", at);
                 host.SetStyle(ShellJumble.Style());
                 at = ShellJumble.Part("style", at);
+                // K2 P7: a live solve's first facts name the model that the ring sheet and the meeting caps must be of.
+                layout ??= ShellJumble.Layout();
+                if (meets == null && (meets = ShellJumble.Meeting()) != null) host.SetMeeting(meets);
                 host.SetCapMap(layout, ShellJumble.CapMap());
                 at = ShellJumble.Part("capmap", at);
                 host.SetNu(ShellJumble.Corrections(), ShellJumble.Bound is { } nuBound ? ShellJumble.StateAfter(nuBound) : null);
@@ -1089,7 +1097,7 @@ public sealed class ShellChrome
             // B26: the ν band and the ν-corrections, from the samples' catalogue and the bound state's totals.
             host.SetNu(ShellJumble.Corrections(), ShellJumble.Bound is { } nuBound ? ShellJumble.StateAfter(nuBound) : null);
             // B9: the 80 meeting caps of a named cap.
-            host.SetMeeting(ShellJumble.Meeting());
+            host.SetMeeting(meets);
             // B10: the kept twist checks, from the cap record's release checks, on the sample jobs' tick clock.
             host.CheckSource = ShellJumble.TwistChecks;
             // B22 rest: the palette's Global chart rows switch Global's layout; its border names the chart it draws.

@@ -154,7 +154,7 @@ internal static partial class Program
         Check(JumbleTint.Unavailable(TintMode.ContactClass, false) != JumbleTint.Unavailable(TintMode.ContactClass, true), "the two reasons read the same");
         Equal(JumbleTint.Unavailable(TintMode.None, false), "", "no mode's line");
         string legend = Read("app/Chrome/Ui/JumbleLegend.cs");
-        Check(!legend.Contains("Style == null ? \"\"", StringComparison.Ordinal) && legend.Contains("JumbleTint.Unavailable(mode, Style != null)", StringComparison.Ordinal),
+        Check(!legend.Contains("Style == null ? \"\"", StringComparison.Ordinal) && legend.Contains("JumbleTint.Unavailable(mode, Style != null, NotKnown())", StringComparison.Ordinal),
             "the legend's line is blank at a head with no pose rows");
         // The legend reads what TintBytes draws: both stand on the bound pose ids.
         Check(legend.Contains("TintLegend = PosesFit ?", StringComparison.Ordinal) && legend.Contains("TintLine = PosesFit ?", StringComparison.Ordinal)

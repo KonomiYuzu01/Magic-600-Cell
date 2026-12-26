@@ -22,8 +22,11 @@
    {"at": "if (!ShellJumble.Watched) return;", "verdict": "watched", "what": "gives the foreground back, stays behind, and watches for the owner's act", "times": 2}
   ],
   "renderer/shell/project/D02/ShellCards.cs": [
-   {"at": "caps: !ShellJumble.Solving", "verdict": "left out", "what": "the words that name a cap's card"},
-   {"at": "if (ShellJumble.Solving) return PinnedCards.Followed(", "verdict": "left out", "what": "domain, height and lattice of a followed piece; its piece stays, and its cell and slot at the revision they were picked at"},
+   {"at": "when ShellJumble.Solving && !ShellJumble.Feed.State.Mode", "verdict": "live", "what": "a cap's card and the reference state are of a jumbled state"},
+   {"at": "\"card.reference.set\" when ShellJumble.Solving =>", "verdict": "live", "what": "a state whose facts are not known yet is no reference"},
+   {"at": "NumeralKind.Pending => ShellJumble.Solving", "verdict": "live", "what": "what a card says of a number that the open solve has not given yet"},
+   {"at": "if (ShellJumble.Solving) return fields;", "verdict": "left out", "what": "the three lines of the caps that a cap covers"},
+   {"at": "if (ShellJumble.Solving)", "verdict": "live", "what": "a followed piece's cell and slot at the revision they were picked at, and its domain and height in the open solve"},
    {"at": "refresh |= ShellJumble.Solving", "verdict": "live", "what": "a followed piece's card is written again when the solve stands elsewhere"}
   ],
   "renderer/shell/project/D02/ShellHopf.cs": [
@@ -35,9 +38,14 @@
    {"at": "public static bool Solving =>", "verdict": "rule", "what": "this is the solver's start"},
    {"at": "string? Asked =>", "verdict": "watched", "what": "the sample state that was asked for"},
    {"at": "private static bool Sampled(", "verdict": "watched", "what": "every file of a sample"},
+   {"at": "if (!Solving) return;", "verdict": "live", "what": "the host is asked for the facts of the open solve"},
+   {"at": "if (Solving && Reading.Show(", "verdict": "live", "what": "what was known of the state before goes when another one is shown"},
+   {"at": "return Solving ? OfModel(path, ref _sheet", "verdict": "live", "what": "the cap map's arrangement, which is the model's and no sample state's"},
+   {"at": "return Solving ? OfModel(path, ref _meets", "verdict": "live", "what": "the 80 caps that meet a cap, which are the model's too"},
    {"at": "SetStateBound(", "verdict": "live", "what": "Local draws a cap in a live solve of the jumbled puzzle"},
+   {"at": "if (value != null && Solving)", "verdict": "live", "what": "the lines that say that the facts are not there, and why the exit was refused"},
    {"at": "var data = System.Environment", "verdict": "watched", "what": "the samples' folder"},
-   {"at": "Awaits = Watched", "verdict": "left out", "what": "the words that a picked piece's domain and height are pending"},
+   {"at": "Awaits = Watched", "verdict": "live", "what": "a picked piece's domain and height are the open solve's, and not a sample's"},
    {"at": "if (!Watched) parent.AddChild(new PickWatch", "verdict": "left out", "what": "the D02 chip, the binding chip, the samples and the driver; the picks are watched in both starts"},
    {"at": "var state = System.Environment", "verdict": "watched", "what": "the D02 chip's words"},
    {"at": "M600_D02_SCRIPT", "verdict": "watched", "what": "the script that the driver plays"},
@@ -53,6 +61,10 @@
   "renderer/shell/project/D02/ShellShape.cs": [
    {"at": "M600_D02_DATA", "verdict": "look", "what": "the opening file, from the watch command's folder when it names one, else the build's own"},
    {"at": "ShellJumble.On ? Set(", "verdict": "look", "what": "the opening's shape"}
+  ],
+  "renderer/shell/project/D02/ShellSlice.cs": [
+   {"at": "Model.Press(cap, null, ShellJumble.Solving", "verdict": "live", "what": "why a cap has no turn preview, and the question which pieces cross its cut"},
+   {"at": "ShellJumble.Solving ? CutSlice.Bar(", "verdict": "live", "what": "the same reason on Local's line"}
   ],
   "renderer/shell/project/D02/ShellStart.cs": [
    {"at": "record ShellStart(", "verdict": "rule", "what": "the two halves"},
@@ -111,6 +123,9 @@
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run cannot switch its solve"},
    {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "a solve is opened with the frame only"}
   ],
+  "renderer/shell/project/ShellAdapters.Observation.cs": [
+   {"at": "if (!D02.ShellJumble.Solving", "verdict": "live", "what": "the facts of the open jumbled solve are followed"}
+  ],
   "renderer/shell/project/ShellChrome.cs": [
    {"at": "SampleOn => System", "verdict": "rule", "what": "sample mode"},
    {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},
@@ -151,8 +166,8 @@
    {"at": "frame.LayoutStepNewest", "verdict": "live", "what": "a layout change says what changed"},
    {"at": "bar.ShowCheck = ShellJumble.Watched", "verdict": "left out", "what": "the check chip, which reads unchecked without a source"},
    {"at": "ShellJumble.Attach(parent, frame, palette", "verdict": "live", "what": "the picks' strip, the Jumble host, the preview, the grip, the tint and the cards"},
-   {"at": "CapNaming.WithoutMap(empty)", "verdict": "left out", "what": "the words that send the solver to the cap map"},
-   {"at": "facts: ShellJumble.Watched", "verdict": "left out", "what": "the cap map, the Word, corrections and sample filter panels, the readout rows and three of Local's sections"},
+   {"at": "CapNaming.HowTo(\"E\")", "verdict": "live", "what": "how a cap is named, in the words of the screen"},
+   {"at": "samples: ShellJumble.Watched", "verdict": "left out", "what": "the Word, corrections and sample filter panels, the repair stage, the pick-layer keys and two of Local's sections"},
    {"at": "ShellJumble.Watched) keyMap.Seats", "verdict": "left out", "what": "the four seats in the key map"},
    {"at": "jobs.ArmsFirst = true; _stopArm = jobs;", "verdict": "live", "what": "the first Esc readies a job's stop and the second stops it"},
    {"at": "Gestures(ShellJumble.On, session, true)", "verdict": "live", "what": "what a drag does, in Global's line"},

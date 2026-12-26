@@ -45,7 +45,7 @@ public sealed partial class JumbleSurface : VBoxContainer
     {
         Accordion = accordion; this.tokens = tokens; this.names = names; this.emptyBody = emptyBody;
         Name = "JumbleLocal"; SizeFlagsHorizontal = SizeFlags.ExpandFill; SizeFlagsVertical = SizeFlags.ExpandFill;
-        sentence = ChromeWidgets.Text(emptySentence, "DimLabel"); sentence.Name = "LocalEmpty";
+        sentence = ChromeWidgets.Text(HintWords.Plain(emptySentence), "DimLabel"); sentence.Name = "LocalEmpty";
         sentence.AutowrapMode = TextServer.AutowrapMode.WordSmart; sentence.HorizontalAlignment = HorizontalAlignment.Center;
         AddChild(gap); AddChild(sentence); AddChild(sections);
         // A section's count changes in a bind too (SF3): it refreshes with the rest, once, at Release.
@@ -136,7 +136,7 @@ public sealed partial class JumbleSurface : VBoxContainer
         bool restoreRepairFocus = sections.GetNodeOrNull<RepairListControl>("LocalBody_repair_list") is { } oldList
             && oldList.Model == repair && oldList.HasFocus();
         foreach (Node child in sections.GetChildren()) { sections.RemoveChild(child); child.QueueFree(); }
-        foreach (string section in Accordion.Sections)
+        foreach (string section in Accordion.Shown)
         {
             bool open = Accordion.Open == section;
             Button header = ChromeWidgets.Tool((open ? "▾ " : "▸ ") + Accordion.Header(section, names), open ? "Close this section" : "Open this section; the open one closes", true);
@@ -189,6 +189,8 @@ public sealed partial class CapMapPanel : VBoxContainer
     // The researcher wrote formulas in the threshold field and pressed Enter (an empty field clears it).
     public event Action<string>? ThresholdTyped;
     private string? said;
+    // K2 P7: why the map of a live solve has no facts now, or null.
+    public Func<string?> Why { get; set; } = () => null;
 
     public CapMapPanel(ChromeSettings settings, Func<TokenSet> tokens, string title)
     {
@@ -236,7 +238,7 @@ public sealed partial class CapMapPanel : VBoxContainer
     public void Refresh()
     {
         TokenSet t = tokens();
-        head.Text = Map.Layout == null ? title + ": no cap layout in this build" : title + " · 20 rings of 30 caps";
+        head.Text = Why() is { } why ? title + ": " + why : Map.Layout == null ? title + ": no cap layout in this build" : title + " · 20 rings of 30 caps";
         string Word(string key) => settings.Get(key) == EntrySlot.Armed ? "armed" : "off";
         legend.Text = "contact classes · " + Word(EntrySlot.ContactClasses) + "   never hidden · " + Word(EntrySlot.NeverHidden);
         legend.AddThemeColorOverride("font_color", t.C("text.dim"));

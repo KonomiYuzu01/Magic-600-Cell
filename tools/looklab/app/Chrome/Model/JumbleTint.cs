@@ -188,7 +188,9 @@ public static class JumbleTint
     // D02-18: the legend's line while a mode is on and the head gives no per-piece tint to draw: no pose rows are bound
     // for it (a twist or a repair reached a head the samples do not hold), or the bound pose ids are not this head's.
     // It names the mode and why nothing is drawn, so the legend is never blank while the mode still reads.
-    public static string Unavailable(TintMode mode, bool styled) => mode == TintMode.None ? ""
+    // K2 P7: in a live solve the numbers are the host's, and `why` says that they are not there yet, or that they could not be read.
+    public static string Unavailable(TintMode mode, bool styled, string? why = null) => mode == TintMode.None ? ""
+        : why != null ? Title(mode) + " · " + why
         : Title(mode) + " · not drawn at this head: " + (styled ? "its pose ids do not read" : "no pose rows are bound for it");
 
     // The legend as one line: the mode's name, then each entry with its count of pieces.
@@ -293,6 +295,11 @@ public sealed class ContactGraph
         return new ContactGraph(root.GetProperty("domains").GetInt32(), lattice.ValueKind == JsonValueKind.Number ? lattice.GetInt32() : null, edges,
             root.TryGetProperty("digest", out JsonElement digest) ? digest.GetString() ?? "" : "", sample);
     }
+
+    // K2 P7: the contact graph of the host's observation of the open solve, or null where it has none.
+    public static ContactGraph? Observed(JsonElement seen) => seen.GetProperty("contacts") is not { ValueKind: JsonValueKind.Object } contacts ? null
+        : new ContactGraph(seen.GetProperty("domains").GetArrayLength(), seen.GetProperty("lattice_domain").GetInt32(),
+            contacts.GetProperty("edges").EnumerateArray().Select(e => (e[0].GetInt32(), e[1].GetInt32(), e[2].GetBoolean(), e[3].GetBoolean())), seen.GetProperty("state_digest").GetString() ?? "");
 
     public IReadOnlyList<int> Neighbours(int domain) => adjacent[domain];
 }

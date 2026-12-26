@@ -23,6 +23,8 @@ public static class ShellSlice
     private static (int Cap, int Item, ulong Revision)? _ghost;
     private static HostLibrary.TwistRow? _previewRow;
     private static ulong _previewAt;
+    // K2 P7: the solve's locks that the turn in the air and the last refusal were read under.
+    private static ulong? _locks;
     private static int _insideCount;
     private static int _code = HostLibrary.Ok;
 
@@ -81,7 +83,7 @@ public static class ShellSlice
             && key.PhysicalKeycode is Key.Up or Key.Down)
         {
             if (key.Pressed) Model.StepItem(key.PhysicalKeycode == Key.Up ? 1 : -1);
-            else if (preview && Model.Previewing != null) Finish(library, host, cap, revision);
+            else if (preview && (Model.Previewing ?? Model.Barred) != null) Finish(library, host, cap, revision);
             return true;
         }
         if (!split && !preview) return false;
@@ -104,7 +106,11 @@ public static class ShellSlice
             if (ShellTurn.Cap != cap || ShellTurn.RowRevision != revision)
                 Model.Press(cap, null, "Turn preview unavailable at this revision.");
             else if (ShellTurn.Row is not { } inside)
-                Model.Press(cap, null);
+            {
+                // K2 P7: a live solve knows more than that there is no row. Where pieces cross the cut, the release asks for them.
+                var known = ShellJumble.Known(cap, revision);
+                Model.Press(cap, null, ShellJumble.Solving ? CutSlice.Bar(known) : null, ShellJumble.Solving && known == CapClass.Blocked && Model.Item != 0);
+            }
             else if (Model.Item == 0)
                 Model.Press(cap, 0); // I_a's identity has no sweep.
             else
@@ -126,7 +132,7 @@ public static class ShellSlice
     private static void Finish(HostLibrary library, IntPtr host, int cap, ulong revision)
     {
         // The key came up with nothing under it (Shift let go before Down): the turn that is being checked stays.
-        if (Model.Previewing is not { } preview) return;
+        if ((Model.Previewing ?? Model.Barred) is not { } preview) return;
         if (preview.Cap != cap || _previewAt != revision) Drop();
         if (Model.Release() is not { } twist || ShellJumble.Host is not { } chrome) return;
         if (chrome.CheckSliceTwist(twist, revision, out var owed) is { } reason) Model.Refuse(reason, cap, revision);
@@ -184,6 +190,17 @@ public static class ShellSlice
     /// </summary>
     public static int Apply(HostLibrary library, IntPtr host, ulong revision)
     {
+        // K2 P7: other locks are another verdict on each turn of the same state, so nothing of the earlier one stays.
+        if (_locks != ShellJumble.Locks)
+        {
+            if (_locks != null)
+            {
+                Drop();
+                Model.Retire();
+                Restyle = true;
+            }
+            _locks = ShellJumble.Locks;
+        }
         Judge(library, host, revision);
         (int, ulong, bool)? inside = ShellTurn.Cap is int cap ? (cap, revision, ShellTurn.Row is not null) : null;
         if (inside != _inside)
@@ -213,7 +230,7 @@ public static class ShellSlice
         {
             _early = early;
         }
-        if (Model.Previewing is { } held && (ShellRaw.On || ShellTurn.Cap != held.Cap || _previewAt != revision))
+        if ((Model.Previewing ?? Model.Barred) is { } held && (ShellRaw.On || ShellTurn.Cap != held.Cap || _previewAt != revision))
             Drop();
         (int, int, ulong)? ghost = Model.InAir is { } shown && _previewRow is not null ? (shown.Cap, shown.Item, revision) : null;
         if (ghost != _ghost)
@@ -235,7 +252,8 @@ public static class ShellSlice
     // The acceptance run of 8 December 2026 (A10): `named` is false while Local draws its default cap and no cap is named.
     // The slice's own state dump keeps its line as it was (named by default).
     public static string? Line(int? cap, bool named = true) => cap == null ? null
-        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64);
+        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64,
+        ShellJumble.Solving ? CutSlice.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null);
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>
     public static unsafe void Style(ref HostLibrary.ViewStyle style, uint slot, float[]? palette)

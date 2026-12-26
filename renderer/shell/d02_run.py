@@ -1975,7 +1975,7 @@ def expect_cap_hover(dumps: list[dict], source: dict, state: str | None) -> list
     for index, cap in ((3, 1), (4, 1), (6, 0)):
         if dumps[index].get("named") != cap:
             problems.append(f"step {index}: cap {dumps[index].get('named')} is named, expected cap {cap}")
-    refused = "cap C2 is already named; F1 › jumble.cap.unname un-names it"
+    refused = "cap C2 is already named; F1 › Un-name the cap takes the name away"
     if refused not in texts(dumps[4], "frame"):
         problems.append(f"step 4: the status line does not say {refused!r}")
     if not cell(4).get("tooltip", "").startswith(refused + "\ncap C2 · "):
