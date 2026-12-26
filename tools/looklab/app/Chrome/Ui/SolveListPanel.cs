@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -13,6 +14,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
     private readonly Func<string?> here;
     private readonly VBoxContainer solves = new() { Name = "Solves" }, copies = new() { Name = "Copies" };
     private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), state = ChromeWidgets.Text("", "DimLabel"), copiesTitle = ChromeWidgets.Text(CopiesWord, "MicroLabel", true);
+    private readonly VBoxContainer column = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, FollowFocus = true };
     private readonly Button more, other;
     // How many entries have their row.
@@ -26,7 +28,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
         (Name, this.list, this.here, state.AutowrapMode) = (PanelName, list, here, TextServer.AutowrapMode.WordSmart);
         var body = new VBoxContainer(); Panel.AddChild(body);
         body.AddChild(title); body.AddChild(state); body.AddChild(scroll); body.AddChild(new HSeparator());
-        var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; scroll.AddChild(column);
+        scroll.AddChild(column);
         column.AddChild(solves); column.AddChild(copiesTitle); column.AddChild(copies);
         var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; body.AddChild(buttons);
         buttons.AddChild(more = Press("", list.More)); buttons.AddChild(other = Press(OtherWord, () => Safe.Raise(Other)));
@@ -58,7 +60,9 @@ public sealed partial class SolveListPanel : ChromeOverlay
         }
         (state.Text, state.Visible, copiesTitle.Visible) = (list.State ?? "", list.State != null, copies.GetChildCount() > 0);
         (more.Text, more.Visible) = ($"{MoreWord} ({list.Left})", list.Left > 0);
-        scroll.CustomMinimumSize = new Vector2(0, (Tokens().Px("control.height") + 4) * Math.Min(shown + (copiesTitle.Visible ? 1 : 0), Rows));
+        // As high as its rows really are, a row's frame included, and at most `Rows` of them.
+        float most = solves.GetChildren().Concat(copies.GetChildren()).OfType<Control>().Select(r => r.GetCombinedMinimumSize().Y).DefaultIfEmpty().Max() + 4;
+        scroll.CustomMinimumSize = new Vector2(0, Math.Min(column.GetCombinedMinimumSize().Y, most * Rows));
         if (IsOpen) first?.GrabFocus();
     }
 

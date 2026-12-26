@@ -17,7 +17,7 @@ internal static class K2DraftUi
     {
         public event Action? Changed;
         public bool Whole = true;
-        public DraftView? View => new(null, false, "Core", null, SolveDraft.Names.Select(name => new DraftPhaseView(name, name == "Core", name == "Core", "", "", null, false, false)).ToArray(), null, null, null);
+        public DraftView? View => new(null, false, "Core", null, SolveDraft.Names.Select(name => new DraftPhaseView(name, name == "Core", name == "Core", "", "", null, false, false, Array.Empty<string>())).ToArray(), null, null, null);
         public (string Text, bool Whole) Field(string phase) => (Whole ? "word[+1, -12]" : "word[+1, -12, +5 … 50,000 characters in all", Whole);
         public void Now(bool whole) { Whole = whole; Changed?.Invoke(); }
     }

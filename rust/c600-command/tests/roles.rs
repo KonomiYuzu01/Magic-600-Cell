@@ -739,9 +739,10 @@ fn the_filter_and_the_short_names_read_the_same_orbit() {
     assert_eq!(both(&f.layer), (Some(33), Some(33)));
 }
 
-/// Never: a reading for one orbit walks over the pieces of all, or holds up the thread that draws. The readings of the
-/// small O34 are held to a part of the time of one pass over the puzzle, which a busy computer slows as much. It prints
-/// what they take, and those of the large O05.
+/// Never: a reading for one orbit walks over the pieces of all, or holds up the thread that draws. The two that go to an
+/// orbit's end are held to themselves: for the small O34 they take a part of the time that they take for the large O05,
+/// and one that walked over all would take as long for either. No speed of a computer stands in that comparison. A short
+/// page, which ends early in both, is held to one pass over the puzzle. It prints what they take.
 #[test]
 fn a_reading_for_one_orbit_reads_that_orbit_alone() {
     let mut f = fixture();
@@ -753,7 +754,7 @@ fn a_reading_for_one_orbit_reads_that_orbit_alone() {
         println!("{what}: middle {:?}, longest {:?}", took[20], took[40]);
         took[20]
     };
-    for n in [34, 5] {
+    let [small, large] = [34, 5].map(|n| {
         let orbit_id = &model().1.model.orbit_id;
         let own: Vec<i64> = (0..PIECES).filter(|&p| i64::from(orbit_id[p]) == n).map(|p| p as i64).collect();
         f.done(SWITCH, orbit(n));
@@ -766,13 +767,15 @@ fn a_reading_for_one_orbit_reads_that_orbit_alone() {
         let layer = &f.layer;
         let pass = middle("one pass over the labels", &|| drop(layer.positions(&[0]).unwrap()));
         let page = |limit| layer.unfinished(n, None, limit).unwrap();
-        let readings = [
+        [
             middle(&format!("solve.roles, O{n:02}"), &|| drop(layer.roles().unwrap())),
             middle(&format!("solve.unfinished, 20 of O{n:02}"), &|| drop(page(20))),
             middle(&format!("solve.unfinished, 1000 of O{n:02}"), &|| drop(page(1000))),
-        ];
-        assert!(n != 34 || readings.iter().all(|&took| took * 2 < pass), "{readings:?}, and one pass takes {pass:?}");
-    }
+            pass,
+        ]
+    });
+    assert!(small[0] * 3 < large[0] && small[2] * 3 < large[2], "O34 {small:?}, O05 {large:?}");
+    assert!(small[1] * 2 < small[3], "20 of O34 {:?}, and one pass takes {:?}", small[1], small[3]);
 }
 
 /// Never: a session without the exact model, as one whose menu is not pinned, knows other orbits than the rest.
