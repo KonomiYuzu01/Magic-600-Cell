@@ -125,7 +125,7 @@ public sealed class StripPlaces
 public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource
 {
     public const string TargetRow = "target.current.set", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
-    public const string NotNamed = "not named", Before = "Target: named before the last commit", PressAgain = "Press again for the ways.", Turned = "The puzzle changed. " + PressAgain;
+    public const string NotNamed = "not named", Before = "Target: named in an earlier state", PressAgain = "Press again for the ways.", Turned = "The puzzle changed. " + PressAgain;
     // The host's own sentence (setups.rs), said before the press where the draft shows it.
     public const string EmptyCore = "put your macro into Core first";
 
@@ -259,7 +259,8 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
 
     public void Preview(StripWay way)
     {
-        if (Stands(PreviewRow, way)) Send(PreviewRow, $"{{\"draft\":{{\"recipe\":[{{\"kind\":\"word\",\"moves\":[{string.Join(",", way.Word.Select(Number))}]}}]}}}}");
+        // A way of no turns moves nothing: there is nothing to preview.
+        if (way.Word.Count > 0 && Stands(PreviewRow, way)) Send(PreviewRow, $"{{\"draft\":{{\"recipe\":[{{\"kind\":\"word\",\"moves\":[{string.Join(",", way.Word.Select(Number))}]}}]}}}}");
     }
 
     public void Use(StripWay way) { if (Stands(SetupSearch.Use, way)) Send(SetupSearch.Use, $"{{\"row\":{way.Row}}}"); }

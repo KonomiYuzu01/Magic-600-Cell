@@ -145,6 +145,8 @@ internal static partial class Program
         K2StripHost late = K2StripListed(); StripWay one = late.Strip.Ways!.Ways[0]; late.OnPrepare = late.Turn; late.Strip.Use(one); Equal(late.Sent.Count, 1); Equal(late.Said.Single(), "setup.row.use: " + SolveRail.Moved);
         late = K2StripListed(); late.OnPrepare = () => { late.Opening = "o2"; late.Strip.Take(late.Receipt()); }; late.Strip.Preview(one); Equal(late.Sent.Count, 1); Check(late.Said.Single().EndsWith(SessionRows.OtherSession, StringComparison.Ordinal), late.Said[0]);
         // A row that the list does not have, and the other list of the same solve.
+        // The Target stands at the base of the table: its way has no turns, so nothing is previewed; Use stays.
+        late = K2StripListed("target", host => host.Table = at => new[] { Array.Empty<int>() }); StripWay still = late.Strip.Ways!.Ways.Single(); late.Strip.Preview(still); Equal(late.Sent.Count, 1, "a way of no turns is previewed"); late.Strip.Use(still); Equal(late.Sent.Count, 2);
         late = K2StripListed(); late.Strip.Use(one with { Row = one.Row.Replace("0", "7", StringComparison.Ordinal) }); Equal(late.Sent.Count, 1, "a way that is not in the list acts");
         late.Strip.Search("wanted"); late.Frames(); late.Strip.Use(one); Equal(late.Sent.Count, 2, "a way of the other list acts"); Equal(late.Strip.Head, "3 ways to 512, where the wanted piece is");
         // What changes no role leaves the list, and it acts as it stands; it is asked for once more and not searched.
