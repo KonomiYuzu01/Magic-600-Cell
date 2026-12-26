@@ -244,11 +244,16 @@ pub struct Menu {
     pub order: String,
     /// The twists at the caps used most recently, newest first ([`Menu::for_cap`]).
     kept: Mutex<VecDeque<KeptCap>>,
+    /// Single `(cap, item)` twists built on demand ([`Menu::item_at`]), bounded by [`KEPT_ITEMS`].
+    kept_items: Mutex<VecDeque<KeptItem>>,
 }
 
 /// How many caps' twists a menu keeps (C9, 26 Nov 2026). Building a cap's twists was the largest pure cost of a twist's
 /// commit (about 5 ms for the 60-item menu); one cap's twists take about 200 KB.
 const KEPT_CAPS: usize = 32;
+
+/// How many individual `(cap, item)` twists [`Menu::item_at`] keeps: at most 256 items (~0.9 MB).
+const KEPT_ITEMS: usize = 256;
 
 /// One cap's twists with the model, frame and pole they were built from.
 struct KeptCap {
@@ -257,6 +262,16 @@ struct KeptCap {
     frame: Mat4,
     pole: Vec4,
     twists: Arc<[Twist]>,
+}
+
+/// One `(cap, item)` twist with the model, frame and pole it was built from.
+struct KeptItem {
+    cap: usize,
+    index: usize,
+    model: Vec<(String, String)>,
+    frame: Mat4,
+    pole: Vec4,
+    twist: Twist,
 }
 
 impl Menu {
@@ -320,7 +335,15 @@ impl Menu {
                 return Err("menu record identity disagrees with exact matrices".into());
             }
         }
-        Ok(Menu { name, items, keys, identity, order, kept: Mutex::new(VecDeque::new()) })
+        Ok(Menu {
+            name,
+            items,
+            keys,
+            identity,
+            order,
+            kept: Mutex::new(VecDeque::new()),
+            kept_items: Mutex::new(VecDeque::new()),
+        })
     }
 
     /// The menu's twists at cap c, in item order. The twists of the [`KEPT_CAPS`] caps used most recently are kept and
@@ -359,9 +382,81 @@ impl Menu {
         kept.truncate(KEPT_CAPS);
     }
 
+    /// One item of the menu at cap `c`, without building the cap's other items. Reuses [`Menu::for_cap`]'s cache or
+    /// the bounded [`KEPT_ITEMS`] per-item cache only when the model identity, frame and pole match, so the twist is
+    /// identical to `self.for_cap(ctx, c)?[index]`.
+    pub fn item_at(&self, ctx: &Context, c: usize, index: usize) -> Result<Twist, RecordError> {
+        if c >= POLES {
+            return Err(invalid("grip must be a pole index 0..599"));
+        }
+        let Some((_, m)) = self.items.get(index) else {
+            return Err(invalid("menu item index is out of range"));
+        };
+        let f = ctx.kplus.matrix(ctx.kplus.frame_idx[c], &ctx.model);
+        let pole = &ctx.model.poles[c];
+        if let Some(twists) = self.kept_at(c, &ctx.model.identity, f, pole) {
+            return Ok(twists[index].clone());
+        }
+        if let Some(twist) = self.kept_item_at(c, index, &ctx.model.identity, f, pole) {
+            return Ok(twist);
+        }
+        let ft = transpose(f);
+        let twist = Twist::new(ctx, c, matmul(&matmul(f, m), &ft))?;
+        self.keep_item(c, index, &ctx.model.identity, f, pole, &twist);
+        Ok(twist)
+    }
+
+    fn kept_item_at(
+        &self,
+        cap: usize,
+        index: usize,
+        model: &[(String, String)],
+        frame: &Mat4,
+        pole: &Vec4,
+    ) -> Option<Twist> {
+        let mut kept = self.kept_items.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = kept.iter().position(|k| {
+            k.cap == cap && k.index == index && k.model == model && k.frame == *frame && k.pole == *pole
+        })?;
+        let entry = kept.remove(at)?;
+        let twist = entry.twist.clone();
+        kept.push_front(entry);
+        Some(twist)
+    }
+
+    fn keep_item(
+        &self,
+        cap: usize,
+        index: usize,
+        model: &[(String, String)],
+        frame: &Mat4,
+        pole: &Vec4,
+        twist: &Twist,
+    ) {
+        let mut kept = self.kept_items.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|k| !(k.cap == cap && k.index == index));
+        kept.push_front(KeptItem {
+            cap,
+            index,
+            model: model.to_vec(),
+            frame: frame.clone(),
+            pole: pole.clone(),
+            twist: twist.clone(),
+        });
+        kept.truncate(KEPT_ITEMS);
+    }
+
+    /// The pinned index of exact rotation `matrix` at cap `c`, or `None` when it is not a member of the menu.
+    pub fn index_of_matrix(&self, ctx: &Context, c: usize, matrix: &Mat4) -> Option<usize> {
+        if c >= POLES {
+            return None;
+        }
+        let f = ctx.kplus.matrix(ctx.kplus.frame_idx[c], &ctx.model);
+        self.keys.get(&matmul(&matmul(&transpose(f), matrix), f)).copied()
+    }
+
     pub fn contains(&self, ctx: &Context, twist: &Twist) -> bool {
-        let f = ctx.kplus.matrix(ctx.kplus.frame_idx[twist.grip], &ctx.model);
-        self.keys.contains_key(&matmul(&matmul(&transpose(f), &twist.matrix), f))
+        self.index_of_matrix(ctx, twist.grip, &twist.matrix).is_some()
     }
 }
 

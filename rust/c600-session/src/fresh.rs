@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use c600_command::Error;
-use c600_digest::sha256_hex;
+use c600_digest::{hex, sha256_hex, Sha256};
 use c600_platform::legacy::{entry_metadata, handle_metadata, is_sharing_violation, EntryMetadata};
 
 use crate::command_store::SessionDisk;
@@ -37,6 +37,39 @@ use crate::store::JOURNAL;
 
 /// The files with which earlier versions marked a folder in which a creation had begun and not ended.
 const OLD_MARKS: [&str; 2] = ["unfinished", "creating"];
+
+// Moves with the folder. Only the builder that synced the parent may retire it.
+const RESTORING: &str = "restore.pending";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreState {
+    Unfinished,
+    Refused,
+    Uncertain,
+    Published,
+}
+
+/// Inspect a restore name after interruption without opening, removing or
+/// attributing it to a particular window. Replay and locking are still required.
+pub fn restore_state(dir: &Path) -> io::Result<RestoreState> {
+    if !entry(dir)?.is_some_and(|entry| entry.directory && !entry.link) {
+        return Ok(RestoreState::Refused);
+    }
+    if is_unfinished(dir)? {
+        return Ok(RestoreState::Unfinished);
+    }
+    if there(&dir.join(RESTORING))? {
+        return Ok(RestoreState::Uncertain);
+    }
+    if !there(&dir.join(JOURNAL))? {
+        return Ok(RestoreState::Refused);
+    }
+    Ok(if SessionDisk::read_only(dir).is_ok() && entry(&dir.join(LOCK))?.is_some_and(|e| e.regular) {
+        RestoreState::Published
+    } else {
+        RestoreState::Uncertain
+    })
+}
 
 /// How long a rename is tried again that another program holds up.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -319,6 +352,9 @@ struct State {
     place: PathBuf,
     folder: PathBuf,
     journal: Option<File>,
+    /// Only the two multi-member restore files stay open. Never accumulate their bytes.
+    streams: BTreeMap<String, (File, Sha256)>,
+    restoring: bool,
     /// What the attempt made; none once it ended.
     own: Option<Own>,
     /// The bytes of each file that was made, by its name in the folder: the journal's, and the digest of the others'.
@@ -361,6 +397,18 @@ fn at(folder: &Path, name: &str) -> PathBuf {
     name.split('/').fold(folder.to_owned(), |path, part| path.join(part))
 }
 
+fn file_digest(file: &mut File) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(&hash.finish()));
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
 impl State {
     fn own(&mut self) -> io::Result<&mut Own> {
         self.own.as_mut().ok_or_else(|| io::Error::new(ErrorKind::NotConnected, "the session is not being made"))
@@ -388,7 +436,11 @@ impl State {
             Ok(()) => self.own.take().and_then(|mut own| own.undo_if(&|at| self.same(at))),
             Err(e) => {
                 self.keep();
-                Some(format!("not taken back: `{}` ({e})", self.folder.display()))
+                Some(if self.restoring {
+                    format!("The unfinished restore was kept ({e})")
+                } else {
+                    format!("not taken back: `{}` ({e})", self.folder.display())
+                })
             }
         };
         stays.map_or(why.clone(), |stays| format!("{why}; {stays}"))
@@ -396,6 +448,9 @@ impl State {
 
     /// Ends the writing of the journal, which is one of the files from now on.
     fn close(&mut self) -> Option<File> {
+        for (name, (_, hash)) in std::mem::take(&mut self.streams) {
+            self.files.insert(name, hex(&hash.finish()));
+        }
         let journal = self.journal.take()?;
         self.files.insert(JOURNAL.to_owned(), sha256_hex(&self.log));
         Some(journal)
@@ -424,51 +479,69 @@ impl State {
         Ok(self.own()?.made.iter().filter(|(at, _)| at.starts_with(&folder)).cloned().collect())
     }
 
+    fn entry_name<'a>(&self, path: &'a Path) -> &'a Path {
+        if self.restoring {
+            path.strip_prefix(&self.folder).unwrap_or(path)
+        } else {
+            path
+        }
+    }
+
     /// Refuses the folder unless it holds what was made, all of it and nothing else.
     fn compare(&mut self) -> io::Result<()> {
+        if self.restoring {
+            crate::place::no_link(&self.folder)?;
+        }
         let mut made = self.made()?;
         made.remove(&self.folder);
         let mut open = vec![self.folder.clone()];
         while let Some(dir) = open.pop() {
             for found in fs::read_dir(&dir)? {
                 let at = found?.path();
-                if !made.remove(&at).ok_or_else(|| changed(&at))? {
+                if !made.remove(&at).ok_or_else(|| changed(self.entry_name(&at)))? {
                     self.same(&at)?;
                     continue;
                 }
                 let entry = entry_metadata(&at)?;
                 if entry.link || !entry.directory {
-                    return Err(changed(&at));
+                    return Err(changed(self.entry_name(&at)));
                 }
                 open.push(at);
             }
         }
-        made.keys().next().map_or(Ok(()), |gone| Err(changed(gone)))
+        made.keys().next().map_or(Ok(()), |gone| Err(changed(self.entry_name(gone))))
     }
 
     /// Refuses the file `at` unless it is the one that was made.
     fn same(&self, at: &Path) -> io::Result<()> {
+        let shown = self.entry_name(at);
         if !entry(at)?.is_some_and(|entry| entry.regular) {
-            return Err(changed(at));
+            return Err(changed(shown));
         }
         let mut file = File::open(at)?;
-        (self.rules.single)(&file).map_err(|e| io::Error::new(e.kind(), format!("`{}`: {e}", at.display())))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        (self.rules.single)(&file).map_err(|e| io::Error::new(e.kind(), format!("`{}`: {e}", shown.display())))?;
         let name = name_in(&self.folder, at);
-        let part = self.part.as_ref().is_some_and(|(part, whole)| *part == name && whole.starts_with(&bytes));
-        if part || self.files.get(&name) == Some(&sha256_hex(&bytes)) {
+        if let Some((_, whole)) = self.part.as_ref().filter(|(part, _)| *part == name) {
+            let mut bytes = Vec::new();
+            file.take(whole.len() as u64 + 1).read_to_end(&mut bytes)?;
+            return if whole.starts_with(&bytes) { Ok(()) } else { Err(changed(shown)) };
+        }
+        if self.files.get(&name) == Some(&file_digest(&mut file)?) {
             return Ok(());
         }
-        Err(changed(at))
+        Err(changed(shown))
     }
 
     /// The one rename that publishes the folder.
-    fn rename(&self) -> io::Result<()> {
+    fn rename(&mut self) -> io::Result<()> {
         step(Step::Publish, &self.place)?;
         let until = Instant::now() + PATIENCE;
         loop {
             plain(&self.place)?;
+            if self.restoring {
+                crate::place::outside(&resolved(&self.place)?, None)?;
+                self.compare()?;
+            }
             let Err(e) = fs::rename(&self.folder, &self.place) else { return Ok(()) };
             let held_up = matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy);
             if matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists) {
@@ -502,6 +575,11 @@ impl State {
                 return Err(NotOpen::Refused(self.fail(e)));
             }
             self.keep();
+            if self.restoring {
+                return Err(NotOpen::Uncertain(
+                    "Restore publication is uncertain. Check the destination before retrying.".into(),
+                ));
+            }
             return Err(NotOpen::Uncertain(format!(
                 "it is not certain that the session in `{}` was made: {e}; look there and in `{}`, nothing was removed",
                 place.display(),
@@ -510,8 +588,13 @@ impl State {
         }
         // From here on nothing takes the session back.
         self.keep();
-        barrier(place.parent().unwrap_or(&place))
-            .map_err(|e| made_but(&place, format!("its durability is not certain: {e}")))
+        barrier(place.parent().unwrap_or(&place)).map_err(|e| {
+            if self.restoring {
+                NotOpen::Published("The restore was published but folder durability is uncertain.".into())
+            } else {
+                made_but(&place, format!("its durability is not certain: {e}"))
+            }
+        })
     }
 
     fn keep(&mut self) {
@@ -585,6 +668,8 @@ impl Fresh {
             place,
             folder,
             journal: None,
+            streams: BTreeMap::new(),
+            restoring: false,
             own: Some(own),
             log: Vec::new(),
             files: BTreeMap::new(),
@@ -612,6 +697,54 @@ impl Fresh {
     /// The folder in which the session is built, for its builder alone.
     pub fn path(&self) -> PathBuf {
         lock(&self.state).folder.clone()
+    }
+
+    /// Only a pristine builder can become a restore. Its ordinary writing
+    /// capabilities are consumed by Backup::stage for the rest of its life.
+    pub(crate) fn begin_restore(&self) -> io::Result<()> {
+        use std::hash::{BuildHasher, RandomState};
+        let mut state = lock(&self.state);
+        if Arc::strong_count(&self.state) != 1
+            || state.files.len() != 1
+            || state.journal.is_some()
+            || state.made()?.len() != 2
+        {
+            return Err(taken());
+        }
+        state.restoring = true;
+        crate::place::outside(&resolved(&state.place)?, None)?;
+        state.compare()?;
+        state.file(RESTORING, &RandomState::new().hash_one(()).to_le_bytes())
+    }
+
+    pub(crate) fn piece(&self, name: &str, mut bytes: &[u8]) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        let path = state.folder.join(name);
+        if !state.streams.contains_key(name) {
+            let file = state.own()?.create(&path)?;
+            state.streams.insert(name.into(), (file, Sha256::new()));
+        }
+        let (file, hash) = state.streams.get_mut(name).unwrap();
+        step(Step::Write, &path)?;
+        while !bytes.is_empty() {
+            let n = file.write(bytes)?;
+            if n == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            hash.update(&bytes[..n]);
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_restore(&self) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        for (name, (file, _)) in &state.streams {
+            step(Step::Sync, &state.folder.join(name))?;
+            file.sync_all()?;
+        }
+        drop(state.close());
+        state.compare()
     }
 
     /// Reads the session, or the copy in its folder `name`, while it is built: only its builder can.
@@ -674,6 +807,24 @@ pub struct Built {
 }
 
 impl Built {
+    /// The parent barrier inside publish succeeded. Never remove a marker
+    /// replaced by a different builder or take back a published folder.
+    pub(crate) fn finish_restore(mut self) -> Result<Self, NotOpen> {
+        let path = self.place.join(RESTORING);
+        let finish = || {
+            let mut marker = crate::place::open(&path, self.rules.single)?;
+            if self.files.get(RESTORING) != Some(&file_digest(&mut marker)?) {
+                return Err(changed(&path));
+            }
+            fs::remove_file(&path)?;
+            barrier(&self.place)
+        };
+        finish().map_err(|_| {
+            NotOpen::Published("The restore was published but its completion could not be confirmed.".into())
+        })?;
+        self.files.remove(RESTORING);
+        Ok(self)
+    }
     /// Opens the session as every other one, and refuses it when it is not what was built: another program may have
     /// opened it first, or put something into one of its folders. A new name beside the session's own files is no
     /// change of it. Nothing in it is changed.
@@ -687,7 +838,7 @@ impl Built {
     fn compare(&self) -> io::Result<()> {
         for (name, digest) in self.files.iter().filter(|(name, _)| *name != LOCK) {
             let at = at(&self.place, name);
-            if !entry(&at)?.is_some_and(|entry| entry.regular) || sha256_hex(&fs::read(&at)?) != *digest {
+            if !entry(&at)?.is_some_and(|entry| entry.regular) || file_digest(&mut File::open(&at)?)? != *digest {
                 return Err(io::Error::other(format!("another program changed `{name}`")));
             }
         }

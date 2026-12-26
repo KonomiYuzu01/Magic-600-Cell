@@ -357,21 +357,24 @@
 //! - `jumble.repair.list` ([`REPAIR_LIST_ROW`]; BND.2, the 17 October exception; JI.12, JI.33), the repair list at a
 //!   cap the solver names ([`repair`]; CT-LB3-05's and CT-BND-17's command-layer half).
 //!   - H-08's arguments: `cap` is a `CapId`, 0 to 599, and not optional, so an invocation without one is refused with
-//!     `KN5:input.argument_form` and no job starts for an unnamed cap (BND.64). `max_chunk` is a `PositiveNat`; the
-//!     headless layer has no stream, so it bounds nothing yet and the list is delivered whole. `snapshot` is KN0.2's
-//!     `RevisionRef` and must name the current revision; a derived state reference is not built.
+//!     `KN5:input.argument_form` and no job starts for an unnamed cap (BND.64). `max_chunk` is a `PositiveNat`: the
+//!     kernel looks at that many pairs in one piece. The layer has no stream, so the list is delivered whole.
+//!     `snapshot` is KN0.2's `RevisionRef` and must name the current revision; a derived state reference is not built.
 //!   - Admission, queuing nothing on a refusal: the pinned menu (`KN5:input.row_not_built`), Jumble on
 //!     (`KN5:input.menu_word_needs_jumble_on`: the registry has no code of its own for a jumbling query with Jumble
 //!     off), the forms, the snapshot's revision (`KN5:stale.revision_changed`), in a solving session a run that is not
 //!     inside a command the solver invoked (`LG3:capability.not_granted`; the checker's repair-list exception holds the
 //!     run's cap to the one the solver named), and the exclusive lane (`KN7:busy.lane_full`).
-//!   - The job runs in the layer on the exclusive lane ([`CommandLayer::run_jobs`]) and completes as a query. Its
-//!     result is the kernel's list (`c600_jumble::observe::cuts::repair_list`) whole, with one field added,
+//!   - The job is on the exclusive lane and completes as a query. A host computes it on a worker
+//!     ([`CommandLayer::take_repair_job`], [`CommandLayer::finish_repair_job`]), beside which the solver's other jobs run;
+//!     without one [`CommandLayer::run_jobs`] runs it. While a worker computes a list, an ask of the solver's at its cap
+//!     has the same job, and one at another cap takes its place (`cancelled(superseded)`).
+//!   - Its result is the kernel's list (`c600_jumble::observe::cuts::repair_list`) whole, with one field added,
 //!     `statement`: a completed list with no rows says that no pair at its cap lowers N, as BND.2 words it, and a
 //!     cancelled or cut-off list says that it makes no claim. A blocked or closed cap is the kernel's `error` status
 //!     with no outcomes, passed on as data. The list is kept ([`CommandLayer::repair_list`]) until an action moves the
-//!     state, and a state change cancels a queued list (JI.33), which never blocks undo. Nothing chooses, ranks or
-//!     reorders a pair, and H-08's row has no key and does not repeat.
+//!     state, and a state change cancels a queued or running list (JI.33), which never blocks undo. Nothing chooses,
+//!     ranks or reorders a pair, and H-08's row has no key and does not repeat.
 //! - KN4.3's journal query ([`CommandLayer::journal`], served as the `journal` read row; LP3's C8): a page of the move
 //!   tree's events on one line, newest first, from a named event (`e<order>`) or the head toward the start
 //!   ([`journal`]). Each entry gives its kind (`start`, `commit`, `crossing`, `pose` or `exit`), a commit's
@@ -735,6 +738,7 @@ pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_RO
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::library::{LibraryMacro, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
+pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
 pub use layer::solving;
 pub use layer::{
@@ -815,6 +819,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/history.rs", include_bytes!("layer/history.rs")),
     ("c600-command/src/layer/library.rs", include_bytes!("layer/library.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
+    ("c600-command/src/layer/listing.rs", include_bytes!("layer/listing.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),

@@ -130,6 +130,7 @@ pub mod panels;
 pub mod preload;
 pub mod preview;
 pub mod programs;
+pub mod reads;
 pub mod research;
 pub mod results;
 pub mod services;
@@ -1282,6 +1283,12 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_previews(&mut self, watch: computing::Watch) {
         self.turns.as_mut().expect("an open session").watch_previews(watch);
+    }
+
+    /// [`ShellHost::watch_previews`] for the worker of the open session's Jumble reads ([`reads`]).
+    #[doc(hidden)]
+    pub fn watch_reads(&mut self, watch: reads::Watch) {
+        self.turns.as_mut().expect("an open session").watch_reads(watch);
     }
 
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the

@@ -810,6 +810,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P4: the host takes the preview of a long word to its worker and reports what came of it. The report settles the
     // preview's receipt as `run_jobs` does, and nothing commits by it.
     let computing = ["take_preview_job", "finish_preview_job"].map(|name| (name, false));
+    // K2 P7-06: the same for a repair list, which is a query.
+    let listing = ["take_repair_job", "finish_repair_job"].map(|name| (name, false));
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("computing.rs", &computing),
@@ -823,6 +825,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("history.rs", &history),
         ("library.rs", &[]),
         ("lifecycle.rs", &lifecycle),
+        ("listing.rs", &listing),
         ("names.rs", &names),
         ("notes.rs", &notes),
         ("origins.rs", &[]),

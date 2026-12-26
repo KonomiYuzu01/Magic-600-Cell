@@ -547,7 +547,8 @@ impl<S: Store> CommandLayer<S> {
             [x, y] => (x, y, identity4()),
             _ => return false,
         };
-        let (Some(twists), Some((_, list))) = (&self.twists, &self.repairs) else { return false };
+        let list = self.repairs.iter().map(|(_, list)| list).find(|list| crate::repair::complete(list));
+        let (Some(twists), Some(list)) = (&self.twists, list) else { return false };
         let at = |cap: usize| twists.menu.for_cap(&twists.context, cap).ok();
         let Some(meeting) = at(x.grip) else { return false };
         let cap = list.get("parameters").and_then(|parameters| parameters.get("cap")).and_then(Value::as_i64);

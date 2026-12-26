@@ -342,20 +342,21 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        for part in ("lifecycle", "independent_audit", "rest"):
+        for part in ("lifecycle", "independent_audit", "writes", "rest"):
             self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
 
 
 class BridgePartsTests(unittest.TestCase):
-    """The bridge's tests run in parts: together they are the whole run, and each has a shard of its own."""
+    """The bridge's tests run in parts: together they are the whole run. In a pull request each has a shard of its own;
+    a full run, which nobody waits for, may put two on one shard, where the second finds the build of the first."""
 
     def setUp(self):
         spec = importlib.util.spec_from_file_location("render_ffi", rh.ROOT / "tests/test_render_ffi.py")
         self.ffi = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.ffi)
 
-    def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
+    def test_every_part_is_a_check_with_a_time_and_a_pull_request_gives_it_a_shard(self):
         listed = [check for check in rh.CHECKS if check[0] == "tests/test_render_ffi.py"]
         self.assertEqual(sorted(check[1:] for check in listed),
                          sorted(["--part", part] for part in (*self.ffi.PARTS, self.ffi.REST)))
@@ -363,12 +364,13 @@ class BridgePartsTests(unittest.TestCase):
             self.assertIn(" ".join(check), rh.SECONDS)
             self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
         changed = rh.plan(["renderer/bridge/host/src/lib.rs"], set())[2]
-        for checks in (rh.CHECKS, changed):
-            homes = [part for part in rh.shards(checks, rh.FULL_SHARDS) if any(check in part for check in listed)]
-            self.assertEqual(len(homes), len(listed))
+        homes = [part for part in rh.shards(changed, rh.FULL_SHARDS) if any(check in part for check in listed)]
+        self.assertEqual(len(homes), len(listed))
+        whole = [check for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) for check in part if check in listed]
+        self.assertEqual(sorted(whole), sorted(listed))
 
     def test_the_parts_hold_every_test_program_once(self):
-        programs = sorted([*self.ffi.PARTS, "a_new_one", "turns"])
+        programs = sorted([*(name for names in self.ffi.PARTS.values() for name in names), "a_new_one", "turns"])
         runs = [run for part in (*self.ffi.PARTS, self.ffi.REST) for run in self.ffi.commands(part, programs)]
         named = [run[n + 1] for run in runs for n, word in enumerate(run) if word == "--test"]
         self.assertEqual(sorted(named), programs)

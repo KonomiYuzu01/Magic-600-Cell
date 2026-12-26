@@ -32,7 +32,7 @@ pub(super) struct Held {
 }
 
 /// Stops the computation when the layer lets go of its job.
-struct Stop(Arc<AtomicBool>);
+pub(super) struct Stop(pub(super) Arc<AtomicBool>);
 
 impl Drop for Stop {
     fn drop(&mut self) {
@@ -332,7 +332,7 @@ fn judge(
 }
 
 /// The set and the order of the pinned menu.
-fn pin(twists: &Twists) -> (String, String) {
+pub(super) fn pin(twists: &Twists) -> (String, String) {
     (twists.menu.identity.clone(), twists.menu.order.clone())
 }
 
@@ -513,8 +513,11 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Ends the computation whose inputs a change replaced, so that no worker goes on for a result that nobody takes.
+    /// Ends the computations whose inputs a change replaced, so that no worker goes on for a result that nobody takes.
     pub(super) fn end_outdated(&mut self) {
+        if self.jobs.iter().any(|job| matches!(&job.kind, JobKind::Listing(list) if !self.list_current(list))) {
+            self.end_list(CancelReason::ReplacedRevision);
+        }
         let outdated = |job: &Job| matches!(&job.kind, JobKind::Computing(held) if !self.basis_current(&held.basis));
         if self.jobs.iter().any(outdated) {
             self.end_computing(CancelReason::ReplacedRevision);
