@@ -185,9 +185,10 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_rust.py"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
-    # --locked --offline --workspace in renderer/bridge, in three parts that land on different shards.
+    # --locked --offline --workspace in renderer/bridge, in four parts, each on a shard of its own in a pull request.
     ["tests/test_render_ffi.py", "--part", "lifecycle"],
     ["tests/test_render_ffi.py", "--part", "independent_audit"],
+    ["tests/test_render_ffi.py", "--part", "writes"],
     ["tests/test_render_ffi.py", "--part", "rest"],
     # The renderer core's CPU self-test (S-A2, C9): Visual Studio's C++ tools and the Windows SDK's dxc build the core
     # in an ignored folder under work/build, and its self-test runs the device-free checks. It creates no D3D12 device,
@@ -686,10 +687,11 @@ SECONDS = {
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there, and the others are
-    # estimates: the whole ran over its 1100 s, after 305 s of the lifecycle tests.
+    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there. The lifecycle's time
+    # is an estimate, after 305 s of its tests. The writes (243 s and 110 s) left the rest when that ran over its 1100 s
+    # the same evening, with about 450 s of other tests.
     "tests/test_render_ffi.py --part lifecycle": 750, "tests/test_render_ffi.py --part independent_audit": 590,
-    "tests/test_render_ffi.py --part rest": 600,
+    "tests/test_render_ffi.py --part writes": 600, "tests/test_render_ffi.py --part rest": 700,
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.

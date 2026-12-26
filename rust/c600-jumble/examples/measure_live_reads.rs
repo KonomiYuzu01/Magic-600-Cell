@@ -77,20 +77,29 @@ fn load_ej8(ctx: &Context, menu: &Arc<Menu>) -> State {
     state
 }
 
-fn summarize(mut samples_ms: Vec<f64>) -> (f64, f64) {
-    samples_ms.sort_by(f64::total_cmp);
-    let n = samples_ms.len();
-    let median = if n % 2 == 1 { samples_ms[n / 2] } else { 0.5 * (samples_ms[n / 2 - 1] + samples_ms[n / 2]) };
-    let worst = samples_ms[n - 1];
-    (median, worst)
+/// A time in whole microseconds, written in milliseconds: this crate has no floating-point type (CT-KN2-05).
+#[derive(Clone, Copy)]
+struct Micros(u128);
+
+impl std::fmt::Display for Micros {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{}.{:03}", self.0 / 1000, self.0 % 1000)
+    }
 }
 
-fn time_runs(runs: usize, mut work: impl FnMut()) -> (f64, f64) {
+fn summarize(mut samples: Vec<u128>) -> (Micros, Micros) {
+    samples.sort_unstable();
+    let n = samples.len();
+    let median = if n % 2 == 1 { samples[n / 2] } else { (samples[n / 2 - 1] + samples[n / 2]) / 2 };
+    (Micros(median), Micros(samples[n - 1]))
+}
+
+fn time_runs(runs: usize, mut work: impl FnMut()) -> (Micros, Micros) {
     let mut samples = Vec::with_capacity(runs);
     for _ in 0..runs {
         let t0 = Instant::now();
         work();
-        samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        samples.push(t0.elapsed().as_micros());
     }
     summarize(samples)
 }
@@ -99,9 +108,9 @@ struct StopSpread {
     total_q: u64,
     last_trigger: u64,
     stopped: usize,
-    median_ms: f64,
-    worst_ms: f64,
-    places_ms: Vec<f64>,
+    median: Micros,
+    worst: Micros,
+    places: Vec<u128>,
 }
 
 /// Counts the read's questions first, then spreads `runs` stops evenly over the whole read (the last near its end)
@@ -118,14 +127,14 @@ fn measure_stop_to_end(runs: usize, run: impl Fn(Cancel) -> bool + Sync) -> Stop
     assert!(total_q >= 2, "read must ask at least 2 questions (got {total_q})");
     let last_trigger = if total_q > 20 { total_q - (total_q / 20).max(1) } else { total_q.saturating_sub(1).max(1) };
 
-    let mut places_ms = Vec::with_capacity(runs);
+    let mut places = Vec::with_capacity(runs);
     let mut stopped = 0usize;
     for i in 0..runs {
         let trigger_at = if runs <= 1 { 1 } else { 1 + (last_trigger - 1) * (i as u64) / ((runs - 1) as u64) };
         let asked = AtomicU64::new(0);
         let flag = AtomicBool::new(false);
         let (tx, rx) = mpsc::sync_channel::<()>(1);
-        let (elapsed_ms, did_stop) = std::thread::scope(|scope| {
+        let (elapsed, did_stop) = std::thread::scope(|scope| {
             let asked_ref = &asked;
             let flag_ref = &flag;
             let run_ref = &run;
@@ -150,22 +159,22 @@ fn measure_stop_to_end(runs: usize, run: impl Fn(Cancel) -> bool + Sync) -> Stop
                 t
             };
             let (ended, cancelled) = worker.join().expect("worker joined");
-            (ended.saturating_duration_since(set).as_secs_f64() * 1000.0, cancelled)
+            (ended.saturating_duration_since(set).as_micros(), cancelled)
         });
         if did_stop {
             stopped += 1;
         }
-        places_ms.push(elapsed_ms);
+        places.push(elapsed);
     }
-    let (median_ms, worst_ms) = summarize(places_ms.clone());
-    StopSpread { total_q, last_trigger, stopped, median_ms, worst_ms, places_ms }
+    let (median, worst) = summarize(places.clone());
+    StopSpread { total_q, last_trigger, stopped, median, worst, places }
 }
 
 fn print_stop_spread(name: &str, s: &StopSpread) {
-    let places: Vec<String> = s.places_ms.iter().map(|t| format!("{t:.2}")).collect();
+    let places: Vec<String> = s.places.iter().map(|&t| Micros(t).to_string()).collect();
     println!(
-        "  {name:<21} (20 places 1..={} of Q={}, stopped={}/20): median={:.2} ms  worst={:.2} ms",
-        s.last_trigger, s.total_q, s.stopped, s.median_ms, s.worst_ms
+        "  {name:<21} (20 places 1..={} of Q={}, stopped={}/20): median={} ms  worst={} ms",
+        s.last_trigger, s.total_q, s.stopped, s.median, s.worst
     );
     println!("    places_ms=[{}]", places.join(", "));
     let _ = std::io::stdout().flush();
@@ -240,7 +249,7 @@ fn measure_state(label: &str, ctx: &Context, menu: &Arc<Menu>, state: &State) {
         let set = s.straddler_set_until(ctx, max_cap, None, Cancel::NEVER).expect("straddler_set");
         assert_eq!(set.pieces.len(), max_u);
     });
-    println!("  largest_straddler_set (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  largest_straddler_set (20 runs): median={med} ms  worst={worst} ms");
     let _ = std::io::stdout().flush();
 
     let (med, worst) = time_runs(20, || {
@@ -248,7 +257,7 @@ fn measure_state(label: &str, ctx: &Context, menu: &Arc<Menu>, state: &State) {
             .expect("release_check");
         assert_eq!(ans.get("admissible"), Some(&Value::Bool(true)));
     });
-    println!("  release_check         (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  release_check         (20 runs): median={med} ms  worst={worst} ms");
     let _ = std::io::stdout().flush();
 
     let (med, worst) = time_runs(20, || {
@@ -256,7 +265,7 @@ fn measure_state(label: &str, ctx: &Context, menu: &Arc<Menu>, state: &State) {
         let ans = cuts::covers_until(ctx, &mut s, open_cap as i64, None, Cancel::NEVER).expect("covers");
         assert_eq!(ans.get("status").and_then(Value::as_str), Some("completed"));
     });
-    println!("  covers                (20 runs): median={med:.2} ms  worst={worst:.2} ms");
+    println!("  covers                (20 runs): median={med} ms  worst={worst} ms");
     let _ = std::io::stdout().flush();
 
     let mut repair_pairs = 0i64;
@@ -269,7 +278,7 @@ fn measure_state(label: &str, ctx: &Context, menu: &Arc<Menu>, state: &State) {
         repair_rows = ans.get("rows").and_then(Value::as_array).map_or(0, <[Value]>::len);
     });
     println!(
-        "  repair_list_whole     ( 3 runs): median={med:.2} ms  worst={worst:.2} ms  (pairs={repair_pairs}, rows={repair_rows})"
+        "  repair_list_whole     ( 3 runs): median={med} ms  worst={worst} ms  (pairs={repair_pairs}, rows={repair_rows})"
     );
     let _ = std::io::stdout().flush();
 
@@ -329,7 +338,7 @@ fn measure_rotation_resolve(menu_record: &Value) {
         let b_m = direct_m_binding(&fresh_menu, cap_m, idx);
         let t0 = Instant::now();
         let _ = rotation::resolve(&cold_ctx, Some(&fresh_menu), &b_m).expect("resolve M");
-        cold_m.push(t0.elapsed().as_secs_f64() * 1000.0);
+        cold_m.push(t0.elapsed().as_micros());
 
         let cap_c = 20 + i;
         let b_c = Binding {
@@ -340,12 +349,12 @@ fn measure_rotation_resolve(menu_record: &Value) {
         };
         let t1 = Instant::now();
         let _ = rotation::resolve(&cold_ctx, Some(&fresh_menu_h), &b_c).expect("resolve C");
-        cold_h.push(t1.elapsed().as_secs_f64() * 1000.0);
+        cold_h.push(t1.elapsed().as_micros());
     }
     let (m_med, m_worst) = summarize(cold_m);
     let (c_med, c_worst) = summarize(cold_h);
-    println!("  cold_new_cap_M (20 fresh caps): median={m_med:.3} ms  worst={m_worst:.3} ms");
-    println!("  cold_new_cap_C (20 fresh caps): median={c_med:.3} ms  worst={c_worst:.3} ms");
+    println!("  cold_new_cap_M (20 fresh caps): median={m_med} ms  worst={m_worst} ms");
+    println!("  cold_new_cap_C (20 fresh caps): median={c_med} ms  worst={c_worst} ms");
 
     // 2. 500-letter word over 500 distinct cold caps (caps 100..600; 100% cold frames and cold item cache).
     let fresh_menu_500 = Menu::from_record(&cold_ctx, menu_record).expect("fresh menu");
@@ -356,13 +365,13 @@ fn measure_rotation_resolve(menu_record: &Value) {
         let b = direct_m_binding(&fresh_menu_500, cap, idx);
         let t0 = Instant::now();
         let _ = rotation::resolve(&cold_ctx, Some(&fresh_menu_500), &b).expect("resolve M");
-        per_letter_500_new.push(t0.elapsed().as_secs_f64() * 1000.0);
+        per_letter_500_new.push(t0.elapsed().as_micros());
     }
-    let total_500_new = t_start.elapsed().as_secs_f64() * 1000.0;
+    let total_500_new = Micros(t_start.elapsed().as_micros());
     let (med_500_new, worst_500_new) = summarize(per_letter_500_new);
     println!(
-        "  word_500_distinct_caps (500 cold caps): total={total_500_new:.2} ms  avg={:.3} ms/letter  median={med_500_new:.3} ms  worst={worst_500_new:.3} ms",
-        total_500_new / 500.0
+        "  word_500_distinct_caps (500 cold caps): total={total_500_new} ms  avg={} ms/letter  median={med_500_new} ms  worst={worst_500_new} ms",
+        Micros(total_500_new.0 / 500)
     );
 
     // 3. 500-letter word from EJ4 (repeated to 500 letters, fresh Context + Menu).
@@ -376,13 +385,13 @@ fn measure_rotation_resolve(menu_record: &Value) {
         let b = direct_m_binding(&fresh_menu_ej, g, x);
         let t0 = Instant::now();
         let _ = rotation::resolve(&ej_ctx, Some(&fresh_menu_ej), &b).expect("resolve M");
-        per_letter_ej.push(t0.elapsed().as_secs_f64() * 1000.0);
+        per_letter_ej.push(t0.elapsed().as_micros());
     }
-    let total_ej = t_start.elapsed().as_secs_f64() * 1000.0;
+    let total_ej = Micros(t_start.elapsed().as_micros());
     let (med_ej, worst_ej) = summarize(per_letter_ej);
     println!(
-        "  word_500_ej4          (500 letters)   : total={total_ej:.2} ms  avg={:.3} ms/letter  median={med_ej:.3} ms  worst={worst_ej:.3} ms",
-        total_ej / 500.0
+        "  word_500_ej4          (500 letters)   : total={total_ej} ms  avg={} ms/letter  median={med_ej} ms  worst={worst_ej} ms",
+        Micros(total_ej.0 / 500)
     );
     let _ = std::io::stdout().flush();
 }
