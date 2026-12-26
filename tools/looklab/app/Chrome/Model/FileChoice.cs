@@ -34,9 +34,36 @@ public sealed class FileChoice
     private readonly Showing show;
     private readonly Action<string>? keep;
     private object? standing;
+    private bool leaving, waited;
     public string? Folder { get; private set; }
 
     public FileChoice(Showing show, string? folder = null, Action<string>? keep = null) => (this.show, Folder, this.keep) = (show, folder, keep);
+
+    // How long a dialog that is asked to close has for its answer, in steps of `later`.
+    public const int Patience = 20;
+
+    // Whether the window can go now. The engine does not end well over a dialog or its thread, so a dialog that stands is asked to
+    // close first, once (`close` says whether it was up), and `again` runs once, a step after its answer or when its time is over.
+    public bool Leaves(Action again, Func<bool> close, Action<Action> later)
+    {
+        void Wait(int left, bool asked)
+        {
+            if (left == 0)
+            {
+                (leaving, waited) = (false, standing != null);
+                again();
+                return;
+            }
+            asked = asked || standing != null && close();
+            later(() => Wait(Math.Min(left - 1, standing != null ? left : 1), asked));
+        }
+        if (!leaving && (standing == null || waited)) return true;
+        if (!leaving) { leaving = true; Wait(Patience, false); }
+        return false;
+    }
+
+    // The window goes: what a dialog still answers is for nobody. Until then it is the solver's, who may have stayed.
+    public void Drop() => (standing, waited) = (null, false);
 
     // Asks for files. Why no dialog opens, or null.
     public string? Ask(FileQuestion question, Action<IReadOnlyList<string>> chosen)
@@ -46,7 +73,7 @@ public sealed class FileChoice
         string? why = show(question, Folder, (paths, kind) =>
         {
             if (!ReferenceEquals(standing, mine)) return;
-            standing = null;
+            (standing, waited) = (null, false);
             if (paths.Count == 0) return;
             string? used = question.Ask == FileAsk.Folder ? paths[0] : Path.GetDirectoryName(paths[0]);
             if (!string.IsNullOrEmpty(used) && used != Folder) keep?.Invoke(Folder = used);
