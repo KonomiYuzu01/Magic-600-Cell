@@ -48,16 +48,11 @@ internal sealed class SolveEventsLive : ISolveReader
         _now.End();
     }
 
-    /// <summary>The window goes over to <paramref name="next"/>, or to no solve. The events so far, what waited for its picture and
-    /// whoever listened to them go with the solve that is left.</summary>
+    /// <summary>The window goes over to <paramref name="next"/>, or to no solve. Where that is another opening, the events so far, what
+    /// waited for its picture and whoever listened to them go with the solve that is left.</summary>
     public void Drop(SolveOpening next)
     {
-        var seen = _now.End();
-        _now = new SolveEvents(next.Session ?? "", next.Epoch ?? "", seen);
-        foreach (var listens in _listeners)
-        {
-            Safe.Raise(listens, _now);
-        }
+        Go(_now.After(next.Session, next.Epoch));
     }
 
     /// <summary>The answer of m6h_receipts that the feed takes next.</summary>
@@ -65,7 +60,22 @@ internal sealed class SolveEventsLive : ISolveReader
     {
         if (receipts is not null)
         {
+            Go(_now.AfterReset(receipts));
             _now.Read(receipts);
+        }
+    }
+
+    // Null: the same solve goes on.
+    private void Go(SolveEvents? next)
+    {
+        if (next is null)
+        {
+            return;
+        }
+        _now = next;
+        foreach (var listens in _listeners)
+        {
+            Safe.Raise(listens, _now);
         }
     }
 

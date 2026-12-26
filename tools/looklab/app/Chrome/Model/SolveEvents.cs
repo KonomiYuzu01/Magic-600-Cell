@@ -63,11 +63,12 @@ public sealed record SolveFacts(long Entry, string Start, bool Practice, bool? C
 }
 
 // What the stream of the next opening is told of the one before: where that solve stood, and the row whose write was uncertain there.
-public sealed record SolveSeen(string Session, string Epoch, long? Order, string? Uncertain);
+public sealed record SolveSeen(string Session, long? Order, string? Uncertain);
 
 /// <summary>
-/// The events of one opening of one solve. The window makes one at each switch and ends the one before it (<see cref="End"/>),
-/// whose listeners, waiting events and knowledge go with it; whoever listens is asked to listen to the new one (SolveEventsLive).
+/// The events of one opening of one solve. Another opening (<see cref="After"/>) and a reset (<see cref="AfterReset"/>) end them and
+/// make others: the listeners, the waiting events and the knowledge go with the earlier ones, and whoever listens is asked to listen
+/// to the new ones (SolveEventsLive).
 /// </summary>
 public sealed class SolveEvents
 {
@@ -112,8 +113,9 @@ public sealed class SolveEvents
     private readonly (string Session, string Epoch)? named;
     private readonly SolveSeen? before;
     private (string Session, string Epoch)? of, left;
-    // A reset goes on in the same opening: what came before its receipt is of the solve that it ended.
-    private bool awaitsReset, over;
+    // The number of the reset's receipt that these events begin with, or 0. What came before it is of the solve that it ended.
+    private readonly long reset;
+    private bool over;
     private long last;
     private readonly HashSet<long> missing = new();
     // The moments of the receipts that are on their way, by the receipts' numbers, and those that are known.
@@ -138,11 +140,10 @@ public sealed class SolveEvents
     private (int? Id, PreviewStatus? Status, bool Done) window;
     private int tries;
 
-    public SolveEvents(string? session = null, string? epoch = null, SolveSeen? before = null)
+    public SolveEvents(string? session = null, string? epoch = null, SolveSeen? before = null, long reset = 0)
     {
         named = session == null ? null : (session, epoch ?? "");
-        this.before = before;
-        awaitsReset = before != null && named == (before.Session, before.Epoch);
+        (this.before, this.reset) = (before, reset);
     }
 
     /// <summary>What one receipt, one job or one preview brought, all of it together, as soon as the window knows it.</summary>
@@ -219,13 +220,12 @@ public sealed class SolveEvents
             for (long number = Math.Max(last + 1, receipt.Sequence - Kept); number < receipt.Sequence; number++) missing.Add(number);
         }
         last = Math.Max(last, receipt.Sequence);
+        if (receipt.Sequence < reset) return;
         SolveEarned[] moments = told.Remove(receipt.Sequence, out SolveEarned[]? its) ? its : Array.Empty<SolveEarned>();
         SolveSeen? was = Seen();
         long? at = OrderOf(receipt);
         if ((receipt.Session, receipt.Epoch) == of) { if (lost) Lose(receipt); }
         else if (!Opens(receipt)) return;
-        if (awaitsReset && receipt.Row != ResetRow) return;
-        awaitsReset = false;
 
         // What no command explains is the solve's opening. Only a write that was uncertain when the window last saw this solve can
         // have landed by it, and it is then that command's.
@@ -277,8 +277,6 @@ public sealed class SolveEvents
     /// while the window is <paramref name="busy"/> with a turn or a key, which a reading would end.</summary>
     public void Step(ulong adopted, ISolveReader reader, bool busy)
     {
-        // The receipts up to a switch are taken in it, the reset's own among them.
-        awaitsReset = false;
         if (over || of == null) return;
         Show(adopted);
         // A reading that failed, or that the solve has outrun, is asked for again after the next receipt and never in each frame.
@@ -353,6 +351,19 @@ public sealed class SolveEvents
 
     private SolveEvent OfPreview(SolveKind kind) => Event(kind, Present, order, revision, "p" + Text((long)preview)) with { Preview = preview };
 
+    /// <summary>The events of the opening that the window goes over to, and these end; or null where they are of that one already. The
+    /// epoch names an opening, and the puzzle does not: with Jumble on or off the same solve goes on.</summary>
+    public SolveEvents? After(string? session, string? epoch) => !over && named == (session ?? "", epoch ?? "") ? null : new(session ?? "", epoch ?? "", End());
+
+    /// <summary>The events that begin with a reset, and these end; or null where <paramref name="receipts"/> have no new one of this
+    /// opening. A reset goes on in the same opening, so its receipt alone says that the solve begins anew.</summary>
+    public SolveEvents? AfterReset(string receipts)
+    {
+        if (over || named is not { } its || !receipts.Contains(ResetRow, StringComparison.Ordinal)) return null;
+        CommandReceipt? newest = CommandReceipt.Tried(() => CommandReceipt.Read(receipts).LastOrDefault(one => one is { Row: ResetRow, Outcome: CommandOutcome.Committed } && (one.Session, one.Epoch) == its));
+        return newest?.Sequence > Math.Max(last, reset) ? new(its.Session, its.Epoch, End(), newest.Sequence) : null;
+    }
+
     /// <summary>The solve is left. Nothing is told from here on, and nobody who listened is held.</summary>
     public SolveSeen? End()
     {
@@ -364,7 +375,7 @@ public sealed class SolveEvents
         return seen;
     }
 
-    private SolveSeen? Seen() => of is { } its ? new SolveSeen(its.Session, its.Epoch, order, uncertain) : before;
+    private SolveSeen? Seen() => of is { } its ? new SolveSeen(its.Session, order, uncertain) : before;
 
     // A durable event is named by its action, which has the same number in every opening of the solve; a passing one by its cause in
     // this opening.

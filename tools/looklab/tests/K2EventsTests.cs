@@ -20,6 +20,8 @@ internal static partial class Program
         ("SM02NothingIsToldTwice", SM02NothingIsToldTwice),
         ("SM02AnUncertainWriteIsToldOnceItLanded", SM02AnUncertainWriteIsToldOnceItLanded),
         ("SM02NothingCrossesASwitch", SM02NothingCrossesASwitch),
+        ("SM02JumbleIsTheSameSolve", SM02JumbleIsTheSameSolve),
+        ("SM02ASolveThatDidNotReadGoesOn", SM02ASolveThatDidNotReadGoesOn),
         ("SM02OnlyTheHostsMomentsCount", SM02OnlyTheHostsMomentsCount),
         ("SM02ALostReceiptIsNotPassedOver", SM02ALostReceiptIsNotPassedOver),
         ("SM02NothingStaysAfterASwitch", SM02NothingStaysAfterASwitch),
@@ -40,7 +42,7 @@ internal static partial class Program
         private long sequence, cursor;
         private int state, workspace;
 
-        public string Session = "", Digest = "";
+        public string Session = "", Digest = "", Mode = "jumble_off";
         public int Epoch;
         public long Order;
         public ulong Revision = 1;
@@ -49,7 +51,7 @@ internal static partial class Program
         public Action? Meanwhile;
 
         public string EpochText => Epoch.ToString(CultureInfo.InvariantCulture);
-        private object At() => new { session = Session, epoch = Epoch, identity = "600-cell-Full", mode = "jumble_off", head = "e" + Order, state, workspace, protection = 0, digest = Digest };
+        private object At() => new { session = Session, epoch = Epoch, identity = "600-cell-Full", mode = Mode, head = "e" + Order, state, workspace, protection = 0, digest = Digest };
 
         // Another opening: of another solve, or of the same one, whose actions keep their numbers.
         public void Open(string session, long order = 0)
@@ -71,6 +73,13 @@ internal static partial class Program
         {
             object before = At(); Order += steps; cursor += how == "undo" ? -steps : steps; Revision++; state++; Digest = Session + " at " + Order;
             Add(row, "mechanical", how, steps, "committed", source, job, preview, before, Earn(moment, pieces));
+        }
+
+        // Jumble on or off, by its row or by an undo or a redo over it: one step that gives the head the other mode.
+        public void Jumbles(string row, string how = "step")
+        {
+            object before = At(); Order++; cursor += how == "undo" ? -1 : 1; Revision++; Mode = Mode == "jumble_on" ? "jumble_off" : "jumble_on"; Digest = Session + " at " + Order;
+            Add(row, "mechanical", how, 1, "committed", "invoke", null, null, before, Array.Empty<object>());
         }
 
         // A command that moves no piece: a change of the workspace, or one that did not run.
@@ -116,7 +125,7 @@ internal static partial class Program
         }
     }
 
-    // The window around the stream, as SolveEventsLive and Shell.TakeReceipts drive it.
+    // The window around the stream, as SolveEventsLive, SessionLifecycle.Follows and Shell.TakeReceipts drive it.
     private sealed class K2EvWindow
     {
         private readonly List<string> told = new(), drawn = new();
@@ -125,6 +134,8 @@ internal static partial class Program
         public readonly K2EvHost Host;
         public SolveEvents Events;
         public int Learned;
+        // The opening as the window compares it, the puzzle included.
+        private (string, string, string) open;
 
         public K2EvWindow(K2EvHost host)
         {
@@ -133,17 +144,25 @@ internal static partial class Program
             Switch();
         }
 
-        public void Switch()
+        // The host's opening is not the window's, or it is reset.
+        public void Switch() { open = (Host.Session, Host.EpochText, Host.Mode); Go(Events.After(Host.Session, Host.EpochText)); Take(); }
+        // The solve that the host has did not read.
+        public void Loses() { open = default; Go(Events.After(null, null)); }
+
+        private void Go(SolveEvents? next)
         {
-            Events.Read(Host.Since(Feed.Latest));
-            Events = new SolveEvents(Host.Session, Host.EpochText, Events.End());
+            if (next == null) return;
+            Events = next;
             Events.Happened += events => { All.AddRange(events); told.AddRange(events.Select(one => one.Kind + "@" + one.Order)); };
             Events.Shown += (one, stands) => drawn.Add(one.Kind + "@" + one.Order + (stands ? "" : " gone"));
             Events.Learned += () => Learned++;
-            Take();
         }
 
-        public void Take() { string answer = Host.Since(Feed.Latest); Events.Read(answer); Feed.Take(answer); }
+        public void Take()
+        {
+            string answer = Host.Since(Feed.Latest); Go(Events.AfterReset(answer)); Events.Read(answer);
+            if (open != (Host.Session, Host.EpochText, Host.Mode)) Switch(); else Feed.Take(answer);
+        }
         // A frame that drew `adopted`, or the newest state.
         public void Frame(ulong? adopted = null, bool busy = false) { Take(); Events.Step(adopted ?? Host.Revision, Host, busy); }
         public string Told() { string all = string.Join(" ", told); told.Clear(); return all; }
@@ -230,6 +249,31 @@ internal static partial class Program
         same.Turn(); reset.Frame(); Equal(reset.Told(), "Committed@14");
         // Where the reset's receipt was taken before the switch, the next turn is still the solve's own.
         reset.Switch(); reset.Frame(); same.Turn(); reset.Frame(); Equal(reset.Told(), "Committed@15", "the first turn after a reset is lost");
+    }
+
+    // The other half of never 3: a change of the mode is a switch of the window, and the same solve all the same.
+    private static void SM02JumbleIsTheSameSolve()
+    {
+        (K2EvHost host, K2EvWindow window) = K2EvOpen(); SolveEvents one = window.Events;
+        void Is(string told, string what) { window.Frame(); string all = window.Told(); Equal(all, told, what); Equal(window.Drawn().Replace(" gone", ""), told, what + ", drawn"); Check(ReferenceEquals(window.Events, one), what + ": another stream"); Equal(window.Learned, 1, what + ": the facts are read again"); }
+        host.Turn(); host.Jumbles("jumble.on"); Is("Committed@11", "on"); host.Jumbles("session.undo", "undo"); Is("TurnedBack@13", "undo over on"); host.Jumbles("session.redo", "redo"); Is("Redone@14", "redo over on");
+        host.Turn("complete"); host.Jumbles("jumble.off"); Is("Committed@15 Solved@15", "off"); host.Jumbles("session.undo", "undo"); Is("TurnedBack@17", "undo over off"); host.Jumbles("session.redo", "redo"); Is("Redone@18", "redo over off");
+        // Each of them with something unread before it, and after it.
+        host.Did("protection.orbit.set"); host.Jumbles("jumble.on"); host.Turn(); Is("LockSet@19 Committed@21", "on, with a turn after it"); host.Turn(); host.Turn(how: "undo"); host.Jumbles("session.undo", "undo"); Is("Committed@22 TurnedBack@23 TurnedBack@24", "undo over on, with two before it");
+        host.Did("orbit.switch"); host.Jumbles("session.redo", "redo"); Is("StripChanged@25 Redone@26", "redo over on, with one before it");
+        // The facts of an opening are read once, also where the mode changes before the window has time for them; and a preview and a job go on.
+        host = new K2EvHost(); host.Open("s1", 10); window = new K2EvWindow(host); one = window.Events; window.Frame(busy: true); window.Events.Preview(K2EvPreview(5, true)); host.Jumbles("jumble.on"); window.Frame(); Equal((window.Learned, host.Asked.Count), (1, 1), "the facts wait for the next receipt"); window.Events.Preview(K2EvPreview(null, ended: 5, how: "stale")); Equal(window.Told(), "PreviewShown@10 PreviewStale@11");
+        // A reset may leave Jumbling too, and is one all the same: by its receipt, and not by what the window compares.
+        window.Drawn(); one = window.Events; host.Turn(); window.Take(); window.Told(); host.Turn("complete"); host.Jumbles("session.reset"); window.Frame(); Equal((window.Told(), window.Drawn()), ("Jumped@14", "Jumped@14"), "a reset that leaves Jumbling: an event of the solve before"); Check(!ReferenceEquals(window.Events, one), "a reset keeps who listened");
+        one = window.Events; for (int n = 0; n < 3; n++) window.Frame(); host.Turn(); window.Frame(); Equal(window.Told(), "Committed@15"); Check(ReferenceEquals(window.Events, one), "the reset is made again");
+    }
+
+    // A solve that did not read, and then the same opening of it does: what came meanwhile is its own.
+    private static void SM02ASolveThatDidNotReadGoesOn()
+    {
+        (K2EvHost host, K2EvWindow window) = K2EvOpen(); host.Turn(); window.Frame(); window.Told(); window.Drawn();
+        window.Loses(); host.Turn("colours_restored", 4); host.Jumbles("jumble.on"); host.Turn(); window.Take(); Equal(window.Told(), "Committed@12 ColoursRestored@12 Committed@14", "what came while the solve did not read");
+        window.Frame(); Equal((window.Learned, window.Told()), (2, ""), "the reading tells it again"); Equal(window.All.Select(one => one.Id).Distinct().Count(), window.All.Count, "an event is told twice");
     }
 
     // Never 4. The puzzle may be whole, and be so by the reading too: without the host's moment nothing is finished.
@@ -362,7 +406,8 @@ internal static partial class Program
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), live = Repo(K2P2Source + "SolveEventsLive.cs"); string Body(string text, string head) => text.Split(head)[1].Split("\n    }")[0];
         Check(Body(adapter, "private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)").Contains("Events.Drop(lifecycle.Open.Opening);", StringComparison.Ordinal), "a switch keeps the events of the solve before");
         Check(Regex.IsMatch(Body(adapter, "public bool Follows(string? receipts)"), @"Events\.Read\(receipts\);\s*var switched = lifecycle\.Follows\("), "the moments of the receipts are not read"); Check(Body(adapter, "private void LetGo()").Contains("Events.Detach();", StringComparison.Ordinal) && Body(live, "public void Detach()").Contains("seat.Feed.Received -= Take;", StringComparison.Ordinal), "the window's end leaves the stream at the feed");
+        Check(Body(live, "public void Drop(SolveOpening next)").Contains("Go(_now.After(next.Session, next.Epoch));", StringComparison.Ordinal) && Regex.IsMatch(Body(live, "public void Read(string? receipts)"), @"Go\(_now\.AfterReset\(receipts\)\);\s*_now\.Read\(receipts\);"), "the window has another rule of what makes new events");
         Check(adapter.Contains("    void IShellAdapter.Step(ulong adopted) => Events.Step(adopted);\n", StringComparison.Ordinal) && adapter.Split("Step(ulong ").Length == 2, "the lifecycle does more in a frame than tell the stream of it");
-        Sequence(Directory.GetFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => File.ReadAllText(file).Contains("new SolveEvents(", StringComparison.Ordinal)).Select(Path.GetFileName), new[] { "SolveEventsLive.cs" }, "another place makes events");
+        Sequence(Directory.GetFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => Regex.IsMatch(File.ReadAllText(file), @"new SolveEvents\(|SolveEvents\??\s+\w+\s*=\s*new\(|\.After(Reset)?\((next|receipts)")).Select(Path.GetFileName), new[] { "SolveEventsLive.cs" }, "another place makes events");
     }
 }
