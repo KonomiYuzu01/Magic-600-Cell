@@ -207,9 +207,18 @@ fn check_origin(origin: &Value) -> Result<()> {
             }
             3
         }
+        // What drew the word: a named rule, how many turns, and the number that it started at.
+        "scramble" => {
+            ensure(!string(origin, "generator")?.is_empty(), "scramble generator")?;
+            ensure((1..=10_000).contains(&nat(origin, "length")?), "scramble length")?;
+            nat(origin, "seed")?;
+            4
+        }
+        // A scramble is committed and undone only as a whole, so no word is a part of one.
         "part" => {
             let from = field(origin, "from")?;
-            ensure(nat(origin, "first")? < nat(origin, "of")? && string(from, "kind")? != "part", "part origin")?;
+            let whole = !matches!(string(from, "kind")?, "part" | "scramble");
+            ensure(nat(origin, "first")? < nat(origin, "of")? && whole, "part origin")?;
             check_origin(from)?;
             4
         }

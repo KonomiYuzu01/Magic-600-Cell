@@ -41,6 +41,16 @@ Full steps are signed primitive letters. Jumble steps carry the cap and exact ma
 
 Origins come from payload-bound notes, read as the program reads them. A line counts for an action only if it is whole and fits the action's order and digest. A write that failed leaves a cut line or a blank line, and the last line may lack its end; none of these is a fault by itself. An action that no line fits, or two, has no known origin. `ignored_notes` in a complete report counts the lines within the read limit that are not blank and fit no action; it is null in a failed one. A missing or unknown origin, an unrecognised row or an auxiliary record of an unknown kind gives exit 4. A note is an attribution by the producer. It cannot prove the solver saw, selected or authored anything.
 
+An origin is an object with its `kind` and exactly the fields of that kind. A field that is missing, of another type, out of its range or not of the kind gives exit 2:
+
+| `kind` | Fields |
+| --- | --- |
+| `turn`, `typed`, `repair`, `import`, `workspace` | None |
+| `macro` | `record`, the name of the macro's record; `version` |
+| `script` | `document` and `source`, the digest of the program; each may be null |
+| `scramble` | `generator`, the name of the rule that drew the word; `length`, 1 to 10,000 turns; `seed`, from 0 |
+| `part` | `first` of `of` letters; `from`, the origin of the whole word, which is no part and no scramble |
+
 A recording or the state of a playback (a `command_workspace` frame) gives an entry of the kind `recording` or `playback` with the digest of its recording. It takes no number and moves no action, note, head or history. The judge reads it whole, with the object that it names. A recording must be of this solve, and each action that it names must stand before it with the same row, command, request and letters.
 
 The solver may record again under a name that is taken. Both versions then have an entry, in physical order, and in the later one `replaces` holds the digest of the one whose place it takes; it is null in every other entry. The same recording written twice replaces nothing.

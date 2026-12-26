@@ -20,7 +20,7 @@
 //!
 //! **A scramble stays apart** from the solver's turns. It goes only into an empty draft, and while it stands nothing is
 //! added to the draft or takes its place; the solver clears its phase first. No macro is saved from it, no part of it is
-//! committed, and a recording leaves it out, as 0.4 left it out of a macro.
+//! committed or undone, and a recording leaves it out, as 0.4 left it out of a macro.
 
 use super::solving::{draft_ref, phases, SCRAMBLED};
 use super::*;
@@ -178,6 +178,15 @@ impl<S: Store> CommandLayer<S> {
             (_, false) => format!("a scramble needs an empty draft, and {named} hold turns; clear them first"),
         };
         Err(Error::new(code::NAMED_OBJECT_INVALID, detail))
+    }
+
+    /// Whether a part of the entry `entry` may be undone: not of one that a scramble made. What was left would be another
+    /// scramble, and its solve an easier one.
+    pub(crate) fn may_undo_part(&self, entry: u64) -> Result<(), Error> {
+        match self.scramble_at(entry) {
+            Some(_) => Err(form("a scramble is undone only as a whole: a part of it is another scramble")),
+            None => Ok(()),
+        }
     }
 
     /// Whether a recording leaves `invocation` out: the staging of a scramble, its preview and its commit are not the

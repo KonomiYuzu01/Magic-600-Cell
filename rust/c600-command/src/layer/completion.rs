@@ -15,8 +15,8 @@
 //!   session lasts.
 //!
 //! The journal has no field for any of this. A scramble is told from a turn by what the journal says already: the
-//! commit's literal word is that of a scramble which [`SCRAMBLE_ROW`] staged and which still stands in the draft. The
-//! first such commit on the line begins a solve. The same word committed again is a turn like another.
+//! commit's literal word is that of a scramble which [`SCRAMBLE_ROW`] staged and which still stands in the draft. Each
+//! such commit begins a solve from the state it leads to, also when the same scramble began one before.
 //!
 //! Nothing here ranks pieces, chooses one or proposes a move.
 
@@ -193,12 +193,6 @@ impl Completion {
     fn turn_over(&mut self, order: u64, after: u64, leads_out: bool) {
         self.turnovers.insert(order, Turnover { before: self.solve, after, leads_out });
         self.solve = after;
-    }
-
-    /// Whether the scramble that the action `staging` staged has begun the present solve or one before it on the line.
-    fn begun_by(&self, staging: u64) -> bool {
-        let earlier = |solve: &u64| self.turnovers.get(solve).map(|turnover| turnover.before);
-        std::iter::successors(Some(self.solve), earlier).any(|solve| self.scrambles.get(&solve) == Some(&staging))
     }
 
     /// Takes the solver's committed action `order` to the present solve's machine. A practice copy earns nothing.
@@ -450,8 +444,8 @@ impl<S: Store> CommandLayer<S> {
                     self.completion.solves.remove(order);
                     self.completion.turnovers.remove(order);
                 }
-                let staging = self.scramble_of(t);
-                match self.solve_step(t, staging) {
+                let scramble = self.keep_scramble(t);
+                match self.solve_step(t, scramble) {
                     Some(StepKind::Committed) => self.completion.turn(t.order, before, after),
                     Some(begin) => self.completion.begin(t.order, begin, after),
                     None => {
@@ -462,9 +456,6 @@ impl<S: Store> CommandLayer<S> {
                             }
                         }
                     }
-                }
-                if let Some(staging) = staging {
-                    self.completion.scrambles.insert(t.order, staging);
                 }
             }
             Tree::Undo => {
@@ -498,8 +489,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What a new action of the move history is to the solve: the beginning of another, a turn the solver committed, or
-    /// nothing. `staging` staged the scramble whose word it commits.
-    fn solve_step(&self, t: &Transaction, staging: Option<u64>) -> Option<StepKind> {
+    /// nothing. `scramble` says that it commits a standing scramble.
+    fn solve_step(&self, t: &Transaction, scramble: bool) -> Option<StepKind> {
         let word =
             matches!(t.kind, TransactionKind::Commit | TransactionKind::JumbleMove | TransactionKind::JumbleWord);
         match t.row.as_str() {
@@ -509,7 +500,7 @@ impl<S: Store> CommandLayer<S> {
             LOG_IMPORT_ROW => Some(StepKind::Import),
             PARTIAL_UNDO_ROW => None,
             JUMBLE_SCRAMBLE if word => Some(StepKind::New),
-            _ if staging.is_some_and(|staging| !self.completion.begun_by(staging)) => Some(StepKind::New),
+            _ if scramble => Some(StepKind::New),
             _ => word.then_some(StepKind::Committed),
         }
     }
@@ -519,6 +510,13 @@ impl<S: Store> CommandLayer<S> {
         let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
         let mut standing = self.origins.values().map(|origin| origin.order).filter(|_| commit);
         standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
+    }
+
+    /// Remembers the commit `t` as a scramble's when it is one, and says whether it is ([`CommandLayer::scramble_at`]).
+    pub(crate) fn keep_scramble(&mut self, t: &Transaction) -> bool {
+        let staging = self.scramble_of(t);
+        self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
+        staging.is_some()
     }
 
     /// The scramble that the commit `order` made, as the journal says it.

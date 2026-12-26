@@ -1443,6 +1443,10 @@ impl<S: Store> CommandLayer<S> {
                 if stored.row == PARTIAL_UNDO_ROW && !self.steps_back_inside(&recipe) {
                     return Err(unadmitted("a partial undo that does not step back inside the head's entry"));
                 }
+                let inside = self.head_entry().filter(|_| stored.row == PARTIAL_UNDO_ROW);
+                if inside.is_some_and(|(entry, _)| self.may_undo_part(entry).is_err()) {
+                    return Err(unadmitted("a partial undo of a scramble"));
+                }
                 // A one-key commit commits the word of a value the solver kept, as the live press does (ADR-D01.12).
                 if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe, stored.block.as_deref()) {
                     return Err(unadmitted("a one-key commit of a word that no record the solver kept holds"));
@@ -2913,7 +2917,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 self.retained_mode()?;
                 match self.head_entry() {
-                    Some((_, applied)) if applied > 0 => Ok(()),
+                    Some((entry, applied)) if applied > 0 => self.may_undo_part(entry),
                     _ => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
@@ -4382,7 +4386,7 @@ impl<S: Store> CommandLayer<S> {
     /// protected set and the policy in force (`KN2:protection.orbit_would_move`), the durable transaction and the
     /// adoption. It journals as a retained move (FP.31) whose row and request name the entry and the move, and
     /// `session.undo` undoes it as any commit; nothing earlier is rewritten. A partial undo of every move reaches the
-    /// entry's recorded start.
+    /// entry's recorded start. A scramble is undone only as a whole ([`scramble`]), so no move of it is a target.
     fn partial_undo(
         &mut self,
         caller: &Caller,
@@ -4400,6 +4404,7 @@ impl<S: Store> CommandLayer<S> {
         let Some((_, applied)) = self.head_entry().filter(|&(inside, _)| inside == entry) else {
             return refused(code::UNDO_SUPERSEDED, format!("the head is not inside entry {entry}"));
         };
+        self.may_undo_part(entry)?;
         let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         if keep >= applied {
             return refused(code::UNDO_SUPERSEDED, "the move is not an applied move of the entry");

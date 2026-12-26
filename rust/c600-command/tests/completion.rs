@@ -719,22 +719,47 @@ fn a_partial_undo_of_a_reset_goes_back_to_the_solve_before() {
     f.reopens("inside the log");
 }
 
-/// 4. Only the first commit of a staged scramble begins a solve. The same word again, while the scramble still stands in
-/// its record, is a turn like another; a commit that was undone was none.
+/// 4. Each whole execution of a standing scramble begins a solve from the state it leads to, also one that the same
+/// scramble began before: after a reset it is scrambled again, and who solves it again has earned it again.
 #[test]
-fn a_staged_scramble_begins_one_solve() {
+fn each_execution_of_a_standing_scramble_begins_a_solve() {
+    let solve = |f: &Solve| (f.layer.completion().solve, f.layer.completion().start);
+    let mut f = Solve::new();
+    f.session("session.new");
+    let word = f.stage(7, 3);
+    let first = f.scramble();
+    let turn = f.turn(&back(&word));
+    assert_eq!((solve(&f), f.moments()), ((first, SolveStart::Mixed), vec![(Complete, turn)]));
+    let reset = f.session("session.reset");
+    let again = f.scramble();
+    assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![]));
+    f.reopens("scrambled again");
+    let turn = f.turn(&back(&word));
+    assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![(Complete, turn)]));
+    f.reopens("solved again");
+
+    // The undo of the second execution goes back to the solve before it, which is the reset's, and the redo comes back.
+    f.undo();
+    f.undo();
+    assert_eq!((solve(&f), f.moments()), ((reset, SolveStart::AtHome), vec![]));
+    f.reopens("the second undone");
+    f.redo();
+    assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![(Complete, turn)]));
+    f.undo();
+    let third = f.scramble();
+    assert_eq!(solve(&f), (third, SolveStart::Mixed), "after an undo");
+
+    // The state that it leads to decides. A half-turn is its own inverse, so this scramble's second execution, on top of
+    // its first, leads home: that is no solved puzzle, and nothing after it is.
     let mut f = Solve::new();
     f.session("session.new");
     assert_eq!(f.stage(2104, 1), [1]);
-    let begun = f.scramble();
+    let first = f.scramble();
+    let home = f.scramble();
+    assert_eq!((solve(&f), f.moments()), ((home, SolveStart::AtHome), vec![]));
+    f.reopens("home by the scramble");
     f.undo();
-    let again = f.scramble();
-    assert_eq!((f.layer.completion().solve, f.layer.completion().start), (again, SolveStart::Mixed));
-    assert!(again > begun);
-    // The half-turn is its own inverse, so the scramble itself brings the puzzle home.
-    let turn = f.scramble();
-    assert_eq!((f.layer.completion().solve, f.moments()), (again, vec![(Complete, turn)]));
-    f.reopens("the scramble again");
+    assert_eq!(solve(&f), (first, SolveStart::Mixed));
 }
 
 /// 5. The facts are of the head that the reading names, or are said to be unknown.

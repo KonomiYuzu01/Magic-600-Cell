@@ -10,7 +10,7 @@ use c600_command::layer::solving;
 use c600_command::{
     code, Caller, CommandLayer, Direction, Error, HeadlessFrames, MemoryRecorder, MemoryStore, MomentKind, Provenance,
     Receipt, Secret, Shell, Status, Table, TransactionKind, JUMBLE_ON_ROW, MACRO_ADD_ROW, MACRO_SAVE_ROW,
-    RECORDING_CONVERT_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
+    PARTIAL_UNDO_ROW, RECORDING_CONVERT_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::twist::Menu;
@@ -202,15 +202,56 @@ impl Fixture {
         let reading = self.layer.completion();
         (reading.solve, reading.start)
     }
+
+    /// Requires the scramble `order` of `length` turns, where the head is, to be undone as a whole or not at all: a
+    /// press that keeps some of its turns, or none, is refused and changes nothing, and no reading offers one.
+    #[track_caller]
+    fn undone_only_whole(&mut self, order: u64, length: i64, tag: &str) {
+        let stands = |f: &Fixture| (f.layer.snapshot().digest().to_owned(), f.layer.revision().clone(), f.solve());
+        let before = stands(self);
+        for keep in [1, length - 1, 0] {
+            self.refused(PARTIAL_UNDO_ROW, part_of(order, keep), code::ARGUMENT_FORM, &["only as a whole"]);
+            assert_eq!(stands(self), before, "{tag}, keeps {keep}");
+        }
+        let why = Some(text(code::ARGUMENT_FORM));
+        assert_eq!(self.layer.availability(PARTIAL_UNDO_ROW).map_err(|error| error.code), Err(code::ARGUMENT_FORM));
+        let page = history(&self.layer);
+        let action = entry_of(&page, order).get("actions").unwrap().get("partial").unwrap().clone();
+        assert_eq!(action.get("unavailable"), why.as_ref(), "{tag}: {action:?}");
+        for keep in [None, Some(1), Some(length - 1)] {
+            let mut asked = std::collections::BTreeMap::from([
+                ("history".to_owned(), text("moves")),
+                ("at".to_owned(), page.get("reading").unwrap().clone()),
+                ("entry".to_owned(), Value::Int(order as i64)),
+                ("action".to_owned(), text("partial")),
+            ]);
+            asked.extend(keep.map(|keep| ("move".to_owned(), Value::Int(keep))));
+            let answer = self.layer.history_action(&Value::Object(asked)).unwrap();
+            assert_eq!(answer.get("unavailable"), why.as_ref(), "{tag}, asked for {keep:?}: {answer:?}");
+        }
+    }
+}
+
+/// The arguments of the partial undo that keeps the first `keep` turns of the entry `order`.
+fn part_of(order: u64, keep: i64) -> Value {
+    json::object([("entry", Value::Int(order as i64)), ("move", Value::Int(keep))])
+}
+
+fn history(layer: &CommandLayer) -> Value {
+    let request =
+        [("history", text("moves")), ("limit", Value::Int(200)), ("before", Value::Null), ("at", Value::Null)];
+    layer.history_page(&json::object(request)).unwrap()
+}
+
+fn entry_of(page: &Value, order: u64) -> &Value {
+    let entries = page.get("entries").and_then(Value::as_array).unwrap();
+    entries.iter().find(|entry| entry.get("entry") == Some(&Value::Int(order as i64))).unwrap()
 }
 
 /// What the history says of the action `order`: its row, who made it, and where its word came from.
 fn told(layer: &CommandLayer, order: u64) -> (String, String, Value) {
-    let request =
-        [("history", text("moves")), ("limit", Value::Int(200)), ("before", Value::Null), ("at", Value::Null)];
-    let page = layer.history_page(&json::object(request)).unwrap();
-    let entries = page.get("entries").and_then(Value::as_array).unwrap();
-    let entry = entries.iter().find(|entry| entry.get("entry") == Some(&Value::Int(order as i64))).unwrap();
+    let page = history(layer);
+    let entry = entry_of(&page, order);
     let field = |name: &str| entry.get(name).unwrap().clone();
     (field("row").as_str().unwrap().to_owned(), field("caller").canonical(), field("origin"))
 }
@@ -491,6 +532,68 @@ fn the_undo_of_a_scramble_and_a_second_one_lose_no_solve() {
     assert_eq!((again.completion().solve, again.position().moments), (second, earned.clone()));
     f.step(Direction::Undo);
     assert_eq!((f.solve().0, f.layer.position().moments), (begun, earned));
+}
+
+/// 5. A scramble is undone only as a whole, as it is committed: with a part of it left, its solve would be an easier one
+/// that nobody scrambled. This holds after an undo and a redo, after a restart, and without the notes.
+#[test]
+fn a_part_of_a_scramble_is_never_undone() {
+    let mut f = fixture();
+    let new = f.solve();
+    f.stage(7, 12, "Core");
+    let preview = f.preview(solving::draft_ref());
+    let order = f.execute(preview);
+    f.undone_only_whole(order, 12, "committed");
+    f.step(Direction::Undo);
+    assert_eq!(f.solve(), new);
+    f.step(Direction::Redo);
+    f.undone_only_whole(order, 12, "redone");
+    f.done(EDIT, clear("Core"));
+    f.undone_only_whole(order, 12, "its phase cleared");
+
+    let mut bare = f.layer.store().clone();
+    bare.notes.clear();
+    for (store, tag) in [(f.layer.store().clone(), "opened again"), (bare, "without the notes")] {
+        let mut again = equip(reopen(store));
+        assert_eq!(again.layer.recovery(), None, "{tag}");
+        again.undone_only_whole(order, 12, tag);
+        // The solver's own word is still taken back turn by turn, and behind it the scramble stands as before.
+        let mine = again.commit(&[8, -10]);
+        again.done(PARTIAL_UNDO_ROW, part_of(mine, 1));
+        (0..3).for_each(|_| _ = again.step(Direction::Undo)); // the partial undo, the word and the clearing
+        again.undone_only_whole(order, 12, tag);
+        again.step(Direction::Undo);
+        assert_eq!(again.solve(), new, "{tag}: undone whole");
+    }
+}
+
+/// 5. No program has written a journal in which a part of a scramble is undone, so such a journal is damaged.
+#[test]
+fn a_journal_that_undoes_a_part_of_a_scramble_is_not_replayed() {
+    // The last action takes back the last turn of the word before it, first as a word of its own.
+    let opens = |scrambled: bool| {
+        let mut f = fixture();
+        let word = f.stage(7, 3, "Core");
+        if scrambled {
+            let preview = f.preview(solving::draft_ref());
+            f.execute(preview);
+        } else {
+            f.done(EDIT, clear("Core"));
+            f.commit(&word);
+        }
+        f.commit(&[-word[2]]);
+        let mut store = f.layer.store().clone();
+        assert_eq!(reopen(store.clone()).recovery(), None, "as it was written");
+        let last = store.log.last_mut().unwrap();
+        (last.row, last.block, last.blocks) = (PARTIAL_UNDO_ROW.to_owned(), None, Vec::new());
+        store.notes.clear();
+        let again = reopen(store);
+        (again.recovery().map(|error| error.code), again.position().order)
+    };
+    let (typed, scrambled) = (opens(false), opens(true));
+    assert_eq!(typed.0, None, "a word of the solver's own");
+    assert_eq!(scrambled.0, Some(code::UNADMITTED_JOURNAL_ACTION), "the scramble");
+    assert_eq!(scrambled.1, 3, "the scramble itself stands");
 }
 
 /// 6. A scramble that would move a locked orbit is refused as any word is, and nothing moves.

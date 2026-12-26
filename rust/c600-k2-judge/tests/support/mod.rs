@@ -322,6 +322,15 @@ impl Solve {
         self.send("operation.execute", object([("preview", preview)]));
     }
 
+    /// Stages a scramble in the empty draft, commits it and gives its turns.
+    pub fn scramble(&mut self, seed: i64, length: i64) -> Vec<i64> {
+        let args = [("seed", Value::Int(seed)), ("length", Value::Int(length)), ("phase", text("Core"))];
+        self.send("session.scramble", object(args));
+        let word = self.layer.current_draft().unwrap().concat();
+        self.play_draft(c600_command::solving::draft_ref());
+        word
+    }
+
     /// Records what `work` does under `name`.
     pub fn record(&mut self, name: &str, work: impl FnOnce(&mut Self)) {
         self.send("recording.start", object([("name", text(name))]));

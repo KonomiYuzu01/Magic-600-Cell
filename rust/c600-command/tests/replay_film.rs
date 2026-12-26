@@ -21,7 +21,7 @@ use c600_command::{
     code, draft_args, identity_json, Caller, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames,
     MemoryStore, Note, Provenance, Receipt, Secret, Shell, Status, Store, Table, Transaction, TransactionKind,
     JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW,
-    RECORD_ROW, ROLLBACK_ROW,
+    RECORD_ROW, ROLLBACK_ROW, SCRAMBLE_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_jumble::codes::PIECE_WOULD_MOVE;
@@ -296,7 +296,19 @@ impl LiveSolve {
     }
 
     fn commit_recipe(&mut self, recipe: Value) {
-        let Status::Running(id) = self.ok("operation.preview", draft_args(&recipe)).status else {
+        self.commit_draft(draft_args(&recipe));
+    }
+
+    /// Commits a scramble of `length` turns and gives the last of them.
+    fn scramble(&mut self, length: i64) -> i64 {
+        let args = [("seed", Value::Int(7)), ("length", Value::Int(length)), ("phase", text("Core"))];
+        self.ok(SCRAMBLE_ROW, object(args));
+        self.commit_draft(object([("draft", c600_command::solving::draft_ref())]));
+        *self.layer.current_draft().expect("the scramble").concat().last().expect("a turn")
+    }
+
+    fn commit_draft(&mut self, args: Value) {
+        let Status::Running(id) = self.ok("operation.preview", args).status else {
             panic!("expected preview job");
         };
         assert_eq!(self.layer.run_jobs(), 1);
@@ -1980,6 +1992,23 @@ fn the_plan_refuses_what_the_program_refuses_of_retained_moves() {
     solve.reset();
     let refused = refusals_agree(&solve);
     assert!(refused > 140, "only {refused} alterations were refused");
+}
+
+/// A part of a scramble is never undone, so neither the program nor the film takes a journal in which one is.
+#[test]
+fn the_plan_refuses_a_part_of_a_scramble_undone_as_the_program_does() {
+    let mut solve = LiveSolve::new("verdicts-scramble", false);
+    let last = solve.scramble(3);
+    solve.undo();
+    solve.redo();
+    solve.commit(&[-last]);
+    let store = solve.layer.store();
+    let (genesis, mut log) = (store.genesis.clone().expect("a start"), store.log.clone());
+    assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None), "the solve itself");
+    let forged = log.last_mut().expect("the last word");
+    (forged.row, forged.block, forged.blocks) = (PARTIAL_UNDO_ROW.to_owned(), None, Vec::new());
+    let refused = Some(code::UNADMITTED_JOURNAL_ACTION);
+    assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (refused, refused));
 }
 
 #[test]

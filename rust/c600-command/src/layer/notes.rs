@@ -137,7 +137,8 @@ impl Origin {
                 first: nat("first")?,
                 of: nat("of").filter(|of| nat("first").is_some_and(|first| first < *of))?,
                 from: match Origin::from_json(value.get("from")?)? {
-                    Origin::Part { .. } => return None,
+                    // A scramble is committed and undone only as a whole.
+                    Origin::Part { .. } | Origin::Scramble(_) => return None,
                     from => Box::new(from),
                 },
             },
@@ -704,6 +705,7 @@ mod tests {
             super::script(&Value::Null, None),
             Origin::Repair,
             Origin::Import,
+            Origin::Scramble(Scramble { generator: "g".into(), length: 9, seed: 4 }),
             saved.clone().part(0, 9),
             Origin::Workspace,
         ];
@@ -716,6 +718,7 @@ mod tests {
             format!(r#"{{"digest":"{digest}","order":12,"origin":{origin},"utc":"2026-12-25T11:03:04Z","v":1}}"#)
         };
         let macro_form = r#"{"kind":"macro","record":"macro/flip","version":3}"#;
+        let scramble = r#"{"generator":"g","kind":"scramble","length":9,"seed":4}"#;
         let part = format!(r#"{{"first":2,"from":{macro_form},"kind":"part","of":9}}"#);
         let note = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(saved.clone().part(2, 9)) };
         assert_eq!(note.line(&digest).unwrap(), form(&part) + "\n");
@@ -726,7 +729,7 @@ mod tests {
         assert_eq!(long.line(&digest), None);
         assert_eq!(Note::read(long.to_json(&digest).canonical().as_bytes()), None);
         let read = |text: String| Note::read(text.as_bytes());
-        assert!(read(form(macro_form)).is_some());
+        assert!(read(form(macro_form)).is_some() && read(form(scramble)).is_some());
         for bad in [
             form(r#"{"kind":"guess"}"#),
             form(r#"{"kind":"turn","record":"macro/flip"}"#),
@@ -735,6 +738,7 @@ mod tests {
             form(r#"{"document":null,"kind":"script"}"#),
             form(&format!(r#"{{"first":9,"from":{macro_form},"kind":"part","of":9}}"#)),
             form(&format!(r#"{{"first":1,"from":{part},"kind":"part","of":3}}"#)),
+            form(&format!(r#"{{"first":1,"from":{scramble},"kind":"part","of":9}}"#)),
             form(r#""turn""#),
             form("null").replace(r#""v":1"#, r#""v":2"#),
             form("null").replace("2026", "0026"),

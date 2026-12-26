@@ -450,7 +450,7 @@ pub fn layer_row(id: &str) -> bool {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 43] = [
+const LAYER_ROWS: [&str; 44] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
