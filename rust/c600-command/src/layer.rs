@@ -538,18 +538,18 @@ impl Job {
 /// A node of the move tree: the start (node 0), a commit, a crossing, a pose move or an exit, keyed by its action
 /// order. The journal keeps the recipe or the twist and the digest, not the state.
 #[derive(Clone, Debug)]
-struct Node {
-    parent: u64,
+pub(crate) struct Node {
+    pub(crate) parent: u64,
     /// A commit's retained recipe; `None` for the start, a crossing, a pose move and an exit.
-    recipe: Option<Recipe>,
+    pub(crate) recipe: Option<Recipe>,
     /// A pose move's exact twist, or a word commit's exact twists in the order they apply (draft); empty for every
     /// other node.
-    twists: Vec<Twist>,
+    pub(crate) twists: Vec<Twist>,
     /// An exit's mark: the SHA-256 of its exit record's canonical JSON, the value an `exit_root` entry names
     /// ([`jumble::exit_root_record`]); `None` for every other node. A crossing is the node with none of the three,
     /// which is not the start. The journal query reads the node's kind from these alone ([`CommandLayer::journal`]),
     /// since an exit's change leaves `changes` with the redo stack.
-    exit: Option<String>,
+    pub(crate) exit: Option<String>,
     /// A partial undo's place (ADR-D01.15; draft): the action order of the journal entry it steps back inside and how
     /// many of that entry's literal moves stay applied; `None` for every other node.
     partial: Option<(u64, usize)>,
@@ -981,7 +981,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     store: S,
     /// The session's profile (BND.15, BND.17; draft): the host sets it when it creates the session, the journal keeps
     /// it, and no program or command changes it.
-    profile: Profile,
+    pub(crate) profile: Profile,
     /// The host saves open text independently and the journal is authoritative for exit.
     journal_exit: bool,
     /// One input only. The durable host coordinates the two locked solves
@@ -997,8 +997,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The current durable action-order number (LI.9).
     order: u64,
     /// The move tree: node 0 is the start, every other node a commit under its action order.
-    nodes: BTreeMap<u64, Node>,
-    head: u64,
+    pub(crate) nodes: BTreeMap<u64, Node>,
+    pub(crate) head: u64,
     changes: BTreeMap<u64, Change>,
     ledger: history::Ledger,
     undo: Vec<u64>,
@@ -1013,7 +1013,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// on ([`Explorer`]).
     explore: Option<Explorer>,
     /// Every epoch of the session, so no open or restart draws one again (L10).
-    epochs: BTreeSet<u64>,
+    pub(crate) epochs: BTreeSet<u64>,
     jobs_issued: u64,
     /// The range of job IDs this opening holds alone, once it needs one ([`CommandLayer::next_opening_job`]).
     opening_range: Option<u64>,
@@ -1080,7 +1080,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The host's view model (EV3.2, RPI.83). Without one, `view.open` and `view.close` are refused.
     views: Option<Box<dyn Views>>,
     /// The twist menu the host pinned (KN3.8). Without one, `twist.apply` and `jumble.on` are refused.
-    twists: Option<Twists>,
+    pub(crate) twists: Option<Twists>,
     /// The jumbling engine's value at the head while Jumble is on (draft; [`crate::jumble`]). `None` with Jumble off.
     jumbled: Option<Jumbled>,
     history: BTreeMap<u64, PreviewState>,
@@ -1112,7 +1112,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
 }
 
 impl<S: Store> CommandLayer<S> {
-    fn empty(
+    pub(crate) fn empty(
         kernel: Arc<Kernel>,
         table: Table,
         secret: Secret,
@@ -1363,7 +1363,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Replays one durable transaction at a reopen and adopts it as stored.
-    fn replay(&mut self, stored: &Transaction) -> Result<(), Error> {
+    pub(crate) fn replay(&mut self, stored: &Transaction) -> Result<(), Error> {
         let broken = |detail: &str| Error::new(code::READ_ONLY_RECOVERY, format!("{}: {detail}", stored.event));
         let unadmitted =
             |detail: &str| Error::new(code::UNADMITTED_JOURNAL_ACTION, format!("{}: {detail}", stored.event));

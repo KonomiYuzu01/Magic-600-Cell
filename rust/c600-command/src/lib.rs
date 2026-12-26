@@ -703,6 +703,7 @@ pub mod palette;
 pub mod receipt;
 pub mod recording;
 pub mod repair;
+pub mod replay;
 pub mod sets;
 pub mod shell;
 pub mod store;
@@ -837,6 +838,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/receipt.rs", include_bytes!("receipt.rs")),
     ("c600-command/src/recording.rs", include_bytes!("recording.rs")),
     ("c600-command/src/repair.rs", include_bytes!("repair.rs")),
+    ("c600-command/src/replay.rs", include_bytes!("replay.rs")),
     ("c600-command/src/sets.rs", include_bytes!("sets.rs")),
     ("c600-command/src/shell.rs", include_bytes!("shell.rs")),
     ("c600-command/src/store.rs", include_bytes!("store.rs")),
