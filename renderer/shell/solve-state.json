@@ -42,6 +42,7 @@
   "Shell.Switched > ViewDrag.Release": "ViewDrag: Carrying armed",
   "Shell.Switched > ShellMotion.Forget": "ShellMotion: Posted",
   "Shell.Switched > ShellMotion.Forget > MotionQueue.Forget": "MotionQueue: Waiting lastQueuedSeconds pending",
+  "Shell.Switched > EditorPanel.Forget": "EditorPanel: _active _shown",
   "Shell.Switched > EditorPanel.Forget > SolveRows.In": "SolveRows: of rows",
   "Shell.Switched > OverlaySession.Forget > OverlaySession.Clear": "OverlaySession: Waiting _change _crossing _marks _owed _refused _written",
   "Shell.Switched > SessionFeed.End": "SessionFeed: Last session",
@@ -111,8 +112,7 @@
   "ShellTurn.Motion": "Curve Ended FirstFrameRevision Held Phases Popped ShownMs Started Timing",
   "ShellTurn.Outline": "Moving Started",
   "SolvePicture": "presses shows",
-  "SolveQuestionSheet": "_question",
-  "SolveRuns": "runs"
+  "SolveQuestionSheet": "_question"
  },
  "window": {
   "Appearance": "Density DisplayScale HighContrast OtherCharacter ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides",
@@ -148,7 +148,8 @@
   "DockState": "Open Panels Revealed",
   "DraftLine": "settleUntil",
   "EditorLibrary": "_exports _library",
-  "EditorPanel": "_checked _dirty _editor _entry _focused _places",
+  "EditorPanel": "_checked _commands _dirty _document _editor _entries _focused _places",
+  "EditorRunKey": "_held",
   "EntrySlot": "applied",
   "ErrorLamp": "OwnPanel Problems Source bound cleared first shown",
   "ErrorLog": "clears errors file",
@@ -234,7 +235,7 @@
   "SessionCellModel": "Expanded",
   "SessionGate": "Calls",
   "SessionLifecycle": "ExitCode",
-  "SessionServices": "_given _grants _moved _seen _versions",
+  "SessionServices": "_given _grants _moved _seen",
   "SessionServices.Grant": "Folder",
   "SetupSearch": "MovesA MovesB",
   "Shell": "Gate MarkParts _area _attached _chrome _clicks _closeBegun _closing _contextMenuPress _core _editor _exitAtFirstFrame _firstShown _firstSubmitted _focused _frameSeen _gcCount _gcPause _globalProjection _globalShape _hadFocus _hopf _hopfChart _hopfChartFailed _host _hostLibrary _input _lastClick _lastPress _layout _localCap _localHidden _localOpen _localRaw _localShape _log _marks _menuPointer _modules _nodesAtBind _nodesAtShell _objectsAtShell _panSent _paned _panedRaw _panedSplit _preDrawQpc _preload _presses _size _startWords _startup _steady _surface _uiFrames _wanted panedPreview previewPanes repairPreview",

@@ -10,7 +10,10 @@
 //! - A macro's block (BND.23, BND.24, BND.32) is what the host's reader admits it by. An inline word and a phase of
 //!   typed turns take the host's own block of a word the solver wrote. A phase that is one kept word keeps that word's
 //!   block. Any other phase takes the host's block with the block of each kept word in it as a part. A replay has no
-//!   reader, so [`own_block`] reads the block's form there, and admission reads the rest at each preview.
+//!   reader, so [`own_parts`] reads the block's form there, and admission reads the rest at each preview.
+//! - Letters that spell a word that a run handed out ([`CommandLayer::run_handed_out`]) count as that kept word, in an
+//!   inline word and in a phase. The journal does not hold the list of those words, so a replay takes any block of
+//!   FP.17's form for letters alone, and any parts beside the kept words': both only name more makers than it can see.
 //! - Before this package an inline macro's block was the plain text [`MACRO_PROVENANCE`], which no reader admits. Such
 //!   a macro stays readable: its text says that the solver's own inline word was saved, which is what the host's own
 //!   block says, so the reader is asked about that block.
@@ -63,34 +66,56 @@ pub(super) struct SavedWord {
     pub provenance: String,
 }
 
-/// Whether `block` is the host's block of a word the solver wrote whose parts have the blocks `parts`, in order
-/// (BND.23, BND.24): canonical text of FP.17's nine fields, a manual word of the solver's own, with no pick and nothing
-/// declassified. The contract it names is the reader's to judge at admission.
-fn own_block(block: &str, parts: &[String]) -> bool {
-    let Ok(read) = json::parse(block.as_bytes()) else { return false };
+/// Whether `block` is canonical text of FP.17's nine fields.
+fn block_form(block: &str) -> Option<Value> {
+    let read = json::parse(block.as_bytes()).ok()?;
+    let nine = read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block"));
+    (nine && read.canonical() + "\n" == block).then_some(read)
+}
+
+/// The content digests of the parts of the host's block of a word the solver wrote (BND.23, BND.24): a manual word of the
+/// solver's own, with no pick and nothing declassified. `None` for another block. The contract it names is the reader's to
+/// judge at admission.
+fn own_parts(block: &str) -> Option<Vec<String>> {
+    let read = block_form(block)?;
     let text = |s: &str| Value::String(s.to_owned());
-    let content = |part: &String| {
-        let sha256 = Value::String(sha256_hex(part.as_bytes()));
-        json::object([("role", text("content")), ("sha256", sha256)])
-    };
     let expected = [
         ("author", text("own")),
         ("declassified", Value::Array(Vec::new())),
         ("depends", json::object([("read_state", text("no"))])),
         ("legacy", Value::Null),
-        ("parts", Value::Array(parts.iter().map(content).collect())),
         ("pick", Value::Null),
         ("producer", json::object([("kind", text("manual"))])),
         ("profile", text("none")),
     ];
-    read.canonical() + "\n" == block
-        && read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block"))
-        && expected.iter().all(|(key, value)| read.get(key) == Some(value))
+    let content = |part: &Value| {
+        let sha256 = part.get("sha256")?.as_str()?.to_owned();
+        let form = json::object([("role", text("content")), ("sha256", Value::String(sha256.clone()))]);
+        (*part == form).then_some(sha256)
+    };
+    let parts = read.get("parts")?.as_array()?.iter().map(content).collect::<Option<_>>()?;
+    expected.iter().all(|(key, value)| read.get(key) == Some(value)).then_some(parts)
 }
 
-/// Whether `block` is one an inline macro has: the host's own block, or the text from before it.
+/// Whether `block` is the host's block of a word the solver wrote whose parts have the blocks `parts`, in order.
+pub(super) fn own_block(block: &str, parts: &[String]) -> bool {
+    own_parts(block).is_some_and(|held| held.iter().eq(&digests(parts)))
+}
+
+/// Whether it lists the blocks `parts`, among others. Their order says nothing here: letters that the solver entered may
+/// name the block of a later part first, and the replay does not know whose letters they were.
+fn own_block_over(block: &str, parts: &[String]) -> bool {
+    own_parts(block).is_some_and(|held| digests(parts).iter().all(|part| held.contains(part)))
+}
+
+fn digests(blocks: &[String]) -> Vec<String> {
+    blocks.iter().map(|block| sha256_hex(block.as_bytes())).collect()
+}
+
+/// Whether `block` is one that a macro of letters has: the host's own block, the text from before it, or the block of the
+/// word that the letters spell.
 fn inline_block(block: &str) -> bool {
-    block == MACRO_PROVENANCE || own_block(block, &[])
+    block == MACRO_PROVENANCE || block_form(block).is_some()
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -203,8 +228,12 @@ impl<S: Store> CommandLayer<S> {
     /// block of the one kept word, or the host's block over several. A block the host does not give is empty text,
     /// which no reader admits.
     pub(super) fn word_block(&self, resolved: &ResolvedDraft) -> Option<String> {
-        let blocks = self.kept_blocks(resolved.reads.iter().map(|read| &*read.record));
-        match &blocks[..] {
+        self.joined(&self.kept_blocks(resolved.reads.iter().map(|read| &*read.record)))
+    }
+
+    /// The one block of a word made of words with `blocks`.
+    pub(super) fn joined(&self, blocks: &[String]) -> Option<String> {
+        match blocks {
             [] => None,
             [one] => Some(one.clone()),
             several => {
@@ -254,6 +283,7 @@ impl<S: Store> CommandLayer<S> {
         let as_written = match &blocks[..] {
             [] => inline_block(block),
             [one] if single => one == block,
+            blocks if solving::has_letters(held) => own_block_over(block, blocks),
             blocks => own_block(block, blocks),
         };
         as_written && !letters.is_empty() && letters == read.letters

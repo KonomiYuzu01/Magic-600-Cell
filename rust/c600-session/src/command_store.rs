@@ -59,7 +59,7 @@ use crate::store::{self as journal, Fate as Written};
 use crate::types::code;
 
 mod notes;
-pub use notes::NOTES;
+pub use notes::{HANDED, NOTES};
 
 /// The record format (a draft).
 pub const FORMAT: &str = "c600-command-journal-draft-1";
@@ -695,6 +695,14 @@ impl Store for JournalStore {
 
     fn notes(&mut self) -> BTreeMap<u64, Note> {
         self.inner().notes()
+    }
+
+    fn hand_out(&mut self, lines: &[u8], anew: bool) -> bool {
+        self.inner().hand_out(lines, anew)
+    }
+
+    fn handed_out(&mut self, limit: usize) -> Vec<u8> {
+        self.inner().handed_out(limit)
     }
 }
 

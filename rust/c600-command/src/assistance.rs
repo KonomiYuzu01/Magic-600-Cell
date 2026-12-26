@@ -39,6 +39,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, object, Value};
 
+use crate::store::Transaction;
+
 /// FP.17's author classes (BND.18).
 const AUTHORS: [&str; 5] = ["built_in", "own", "forked_built_in", "imported", "unknown"];
 /// FP.17's profiles.
@@ -60,6 +62,19 @@ pub struct JournalRow<'a> {
     pub event: &'a str,
     pub commit: bool,
     pub block: Option<&'a [u8]>,
+}
+
+/// The journal range of [`summary_under`] from a session's stored transactions, in order: a row for each action, with the
+/// block that its word's commit keeps ([`Transaction::block`]). A reopened session reads the same transactions, so it
+/// gives the same rows; its part blocks are [`crate::CommandLayer::blocks`]. The summary's epoch is then the stored one,
+/// [`crate::Genesis::epoch`], as every open of a session draws another for its layer (L10).
+pub fn journal_rows(transactions: &[Transaction]) -> Vec<JournalRow<'_>> {
+    let mut rows = Vec::with_capacity(transactions.len());
+    for action in transactions {
+        let block = action.block.as_ref().map(String::as_bytes);
+        rows.push(JournalRow { event: &action.event, commit: action.commits_word(), block });
+    }
+    rows
 }
 
 /// One run record the host read: the record's bytes, its program's provenance block, and the built-in tool's

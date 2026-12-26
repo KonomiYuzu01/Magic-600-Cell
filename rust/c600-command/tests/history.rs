@@ -922,9 +922,11 @@ fn record_draft(name: &str) -> Value {
 
 impl Fixture {
     /// The solver's own word under `name`, as `workspace.set` keeps it.
+    /// Keeps a word whose block reads (`c600-command/tests/commit_block.rs`) and does not say who made it.
     fn keep(&mut self, name: &str, letters: &[i64]) {
         let payload = Value::Array(letters.iter().copied().map(Value::Int).collect());
-        self.ok(RECORD_ROW, object([("record", text(name)), ("payload", payload), ("provenance", text("block"))]));
+        let block = text("{\"author\":\"unknown\"}\n");
+        self.ok(RECORD_ROW, object([("record", text(name)), ("payload", payload), ("provenance", block)]));
     }
 
     fn phase(&mut self, phase: &str, word: (&str, &str)) {

@@ -6,6 +6,10 @@
 //! is an action whose time and origin are not known, and no damage. A line is not synced: a power cut can take the last
 //! ones, and the next line then starts after a line end of its own. An opening reads at most [`NOTE_BYTES`] for each
 //! action of the journal and one more, and what stands behind is not recorded.
+//!
+//! [`HANDED`] holds the words that the session's runs handed out, by their digests, each line with the provenance block of
+//! the run ([`c600_command::CommandLayer::run_handed_out`]), so that such a word stays the script's when it comes back
+//! after a restart. It decides nothing either and is not synced. The layer writes its form and bounds it.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +19,8 @@ use super::{Inner, JournalStore};
 
 /// The file of the notes, beside the journal.
 pub const NOTES: &str = "notes";
+/// The file of the words that runs handed out, beside the journal.
+pub const HANDED: &str = "handed";
 
 /// Where the next line goes.
 pub(super) enum End {
@@ -43,6 +49,24 @@ impl JournalStore {
 }
 
 impl Inner {
+    /// Appends `lines` to [`HANDED`], or puts them in the place of what stands there.
+    pub(super) fn hand_out(&mut self, lines: &[u8], anew: bool) -> bool {
+        // A folder that is still being made takes no file from here, and no run of a program works in it.
+        if matches!(self.notes, End::Held(_)) {
+            return false;
+        }
+        let written = match anew {
+            true => self.journal.replace_beside(HANDED, lines),
+            false => self.journal.append_beside(HANDED, lines),
+        };
+        written.is_ok()
+    }
+
+    /// The first `limit` bytes of [`HANDED`]; none of a file that does not read.
+    pub(super) fn handed_out(&mut self, limit: usize) -> Vec<u8> {
+        self.journal.read_start(HANDED, limit).ok().flatten().unwrap_or_default()
+    }
+
     /// Appends the line of an action that the journal holds, and answers whether it is written.
     pub(super) fn note(&mut self, note: &Note) -> bool {
         self.settle();

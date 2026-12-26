@@ -158,8 +158,9 @@ impl HostPolicy {
     }
 
     /// The closure's modules that are shipped: those under a shipped or base-tier module's name. A module under a
-    /// shipped module's name whose bytes are not the shipped bytes is refused.
-    pub(crate) fn shipped_in(&self, closure: &Closure) -> Result<BTreeSet<String>, Refusal> {
+    /// shipped module's name whose bytes are not the shipped bytes is refused. A host asks it which part of a program is
+    /// the solver's own.
+    pub fn shipped_in(&self, closure: &Closure) -> Result<BTreeSet<String>, Refusal> {
         let tier: BTreeSet<&str> = self
             .table
             .base_tier()

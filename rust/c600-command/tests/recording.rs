@@ -84,7 +84,8 @@ fn status(name: &str) -> Value {
 
 fn block(producer: &str, profile: &str, parts: &[&str]) -> String {
     let parts = Value::Array(parts.iter().map(|part| text(part)).collect());
-    json::object([("producer", text(producer)), ("profile", text(profile)), ("parts", parts)]).canonical()
+    let block = json::object([("producer", text(producer)), ("profile", text(profile)), ("parts", parts)]);
+    block.canonical() + "\n"
 }
 
 fn manual() -> String {

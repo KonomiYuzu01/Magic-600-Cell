@@ -87,7 +87,7 @@ internal static partial class Program
         public string Name => session.Name;
         public readonly SortedDictionary<string, K2P3Doc> Docs = new(StringComparer.Ordinal);
         public readonly K2P3Disk Disk = new();
-        public readonly Dictionary<string, string> Folders = new(), Versions = new(), Absent = new(), Unplayable = new();
+        public readonly Dictionary<string, string> Folders = new(), Absent = new(), Unplayable = new();
         // The recordings of the open solve by their steps, and the folders that do not open now.
         public SortedDictionary<string, int> Recordings => recorded.TryGetValue(session.Name, out var own) ? own : recorded[session.Name] = new(StringComparer.Ordinal);
         public readonly HashSet<string> Gone = new();
@@ -208,7 +208,7 @@ internal static partial class Program
         {
             drafts[session.Name] = Docs.Where(one => one.Value.Dirty).Select(one => (one.Key, one.Value.Kind, one.Value.Bytes)).ToList();
             session = session.Next(name, cursor, length);
-            Docs.Clear(); Folders.Clear(); Versions.Clear(); Further.Clear(); live.Clear(); (job, untitled, numbers, commands, sessionFile, sessionSaved, capture, active) = (0, 0, 0, 0, null, null, null, null);
+            Docs.Clear(); Folders.Clear(); Further.Clear(); live.Clear(); (job, untitled, numbers, commands, sessionFile, sessionSaved, capture, active) = (0, 0, 0, 0, null, null, null, null);
             Begins();
             Restores(drafts.GetValueOrDefault(name));
         }
@@ -514,7 +514,6 @@ internal static partial class Program
                 Writes(id, contents); Dictionary<string, object?> told = Told(id); (told["version"], told["opening"]) = (1, Opening); return told;
             }, false);
         }
-        public (bool, string, string) ActiveModule(string module, string digest) => Give("module " + module, null, () => { Versions[module] = digest; return null; });
         public (bool, string, string) Views() => Give("views", "views", () => new
         {
             version = 1, views = new[] { "main.global", "main.local" }.Select(name => (object)new { view = name, source = (string?)null, drawn = true, status = "current" })

@@ -16,6 +16,8 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
 const SECRET: [u8; 32] = [7; 32];
+/// A block that the test reader accepts, in the canonical form that a word's commit keeps.
+const BLOCK: &str = "{}\n";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -199,7 +201,7 @@ impl Fixture {
 fn a_record_write_keeps_its_receipt_across_a_restart_and_a_reopen() {
     let mut f = fixture(true);
     let before = f.layer.revision().clone();
-    let asked = f.shell.prepare(&f.layer, RECORD_ROW, record_args("w", letters(&[1, 2]), "block")).unwrap();
+    let asked = f.shell.prepare(&f.layer, RECORD_ROW, record_args("w", letters(&[1, 2]), BLOCK)).unwrap();
     assert!(asked.token.is_none(), "a record write takes no token");
     let done = f.shell.send(&mut f.layer, asked.clone());
     let Status::Completed(Completion { kind: CompletionKind::Workspace, revision, result: None }) = &done.status else {
@@ -210,7 +212,7 @@ fn a_record_write_keeps_its_receipt_across_a_restart_and_a_reopen() {
     let puzzle = (&before.head, before.state, &before.digest, before.protection);
     assert_eq!((&after.head, after.state, &after.digest, after.protection), puzzle);
     assert_eq!(after.workspace, before.workspace + 1);
-    let value = RecordValue { payload: letters(&[1, 2]), provenance: "block".into() };
+    let value = RecordValue { payload: letters(&[1, 2]), provenance: BLOCK.into() };
     assert_eq!((f.layer.record("w"), f.layer.records()["w"].version), (Some(&value), 1));
     let log = f.layer.store().log.clone();
     assert_eq!(log.len(), 1);
@@ -220,7 +222,7 @@ fn a_record_write_keeps_its_receipt_across_a_restart_and_a_reopen() {
 
     // The retry answers the stored receipt; other content under the command ID is refused and writes nothing.
     assert_eq!(f.layer.invoke(&Caller::Shell, asked.clone()), done);
-    let other = Invocation { args: record_args("w", letters(&[3]), "block"), ..asked.clone() };
+    let other = Invocation { args: record_args("w", letters(&[3]), BLOCK), ..asked.clone() };
     assert_eq!(code_of(&f.layer.invoke(&Caller::Shell, other)), code::COMMAND_ID_REUSED);
     assert_eq!((f.layer.store().log.len(), f.layer.records()["w"].version), (1, 1));
 
@@ -244,7 +246,7 @@ fn a_record_write_keeps_its_receipt_across_a_restart_and_a_reopen() {
 #[test]
 fn a_restart_ends_a_drafts_preview_and_keeps_the_draft() {
     let mut f = fixture(true);
-    let written = f.write("w", letters(&[1, 2]), "block");
+    let written = f.write("w", letters(&[1, 2]), BLOCK);
     assert!(completed(&written));
     let value = f.layer.record("w").cloned().expect("the draft");
     let p = f.preview_with(record_draft("w"));
@@ -313,9 +315,9 @@ fn the_commit_path_answers_the_same_whatever_words_and_claims_the_workspace_hold
 
     let run = |verdict: &str, claim: i64| {
         let mut f = fixture(true);
-        assert!(completed(&f.write("verdict", text(verdict), "block")));
-        assert!(completed(&f.write("claim", Value::Int(claim), "block")));
-        assert!(completed(&f.write("w", letters(&[1, 2]), "block")));
+        assert!(completed(&f.write("verdict", text(verdict), BLOCK)));
+        assert!(completed(&f.write("claim", Value::Int(claim), BLOCK)));
+        assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK)));
         let p = f.preview_with(record_draft("w"));
         f.present(p);
         let available = f.layer.availability("operation.execute");
@@ -356,8 +358,8 @@ fn a_record_write_and_its_undo_keep_the_puzzle_the_preview_and_the_jobs() {
     f.present(p);
     let press = f.press(p);
     let start = f.layer.revision().workspace;
-    assert!(completed(&f.write("w", letters(&[3]), "block")));
-    let value = RecordValue { payload: letters(&[3]), provenance: "block".into() };
+    assert!(completed(&f.write("w", letters(&[3]), BLOCK)));
+    let value = RecordValue { payload: letters(&[3]), provenance: BLOCK.into() };
 
     for (direction, expected, version) in [(Direction::Undo, None, 2), (Direction::Redo, Some(&value), 3)] {
         let before = f.layer.revision().clone();
@@ -397,8 +399,8 @@ fn a_record_draft_previews_the_records_letters_once_the_reader_admits_them() {
     let mut f = fixture(true);
     let kept = f.preview(&word(&[5]));
     f.present(kept);
-    assert!(completed(&f.write("text", text("not letters"), "block")));
-    assert!(completed(&f.write("wide", letters(&[1 << 40]), "block")));
+    assert!(completed(&f.write("text", text("not letters"), BLOCK)));
+    assert!(completed(&f.write("wide", letters(&[1 << 40]), BLOCK)));
     assert!(completed(&f.write("theirs", letters(&[1]), "foreign")));
     let malformed =
         [json::object([("record", Value::Int(5))]), json::object([("record", text("w")), ("recipe", word(&[1]))])];
@@ -421,7 +423,7 @@ fn a_record_draft_previews_the_records_letters_once_the_reader_admits_them() {
     }
 
     // The record's word.
-    assert!(completed(&f.write("w", letters(&[1, 2]), "block")));
+    assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK)));
     let p = f.preview_with(record_draft("w"));
     let preview = f.layer.preview().expect("the record's preview").clone();
     assert_eq!(preview.id, p);
@@ -461,21 +463,21 @@ fn a_record_draft_previews_the_records_letters_once_the_reader_admits_them() {
 fn a_record_drafts_preview_goes_stale_when_its_record_changes() {
     for case in ["another value", "the same value", "undone", "edited and undone", "another record"] {
         let mut f = fixture(true);
-        assert!(completed(&f.write("w", letters(&[1, 2]), "block")));
+        assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK)));
         let p = f.preview_with(record_draft("w"));
         f.present(p);
         let press = f.press(p);
         match case {
-            "another value" => assert!(completed(&f.write("w", letters(&[2, 1]), "block"))),
-            "the same value" => assert!(completed(&f.write("w", letters(&[1, 2]), "block"))),
+            "another value" => assert!(completed(&f.write("w", letters(&[2, 1]), BLOCK))),
+            "the same value" => assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK))),
             "undone" => assert!(committed(&f.step(Direction::Undo))),
             "edited and undone" => {
-                assert!(completed(&f.write("w", letters(&[2, 1]), "block")));
+                assert!(completed(&f.write("w", letters(&[2, 1]), BLOCK)));
                 assert!(committed(&f.step(Direction::Undo)));
                 let restored = f.layer.records()["w"].clone();
                 assert_eq!((restored.value.map(|v| v.payload), restored.version), (Some(letters(&[1, 2])), 3));
             }
-            _ => assert!(completed(&f.write("v", letters(&[3]), "block"))),
+            _ => assert!(completed(&f.write("v", letters(&[3]), BLOCK))),
         }
         assert_eq!(f.layer.preview_state(p), Some(PreviewState::Presented), "{case}");
         if case == "another record" {
@@ -501,7 +503,7 @@ fn availability_and_the_commit_agree_on_li_33s_edits() {
     let edits = ["unread record", "read record", "protection", "protection undone", "commit undone"];
     for edit in edits {
         let mut f = fixture(true);
-        assert!(completed(&f.write("w", letters(&[1, 2]), "block")));
+        assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK)));
         let start = f.layer.revision().digest.clone();
         let p = f.preview_with(record_draft("w"));
         f.present(p);
@@ -509,11 +511,11 @@ fn availability_and_the_commit_agree_on_li_33s_edits() {
         let c = f.press(p);
         let expected = match edit {
             "unread record" => {
-                assert!(completed(&f.write("keymap", letters(&[9]), "block")));
+                assert!(completed(&f.write("keymap", letters(&[9]), BLOCK)));
                 None
             }
             "read record" => {
-                assert!(completed(&f.write("w", letters(&[2, 1]), "block")));
+                assert!(completed(&f.write("w", letters(&[2, 1]), BLOCK)));
                 Some(code::REVISION_CHANGED)
             }
             "protection" | "protection undone" => {
@@ -558,14 +560,14 @@ fn availability_and_the_commit_agree_on_li_33s_edits() {
 fn a_record_write_is_refused_without_its_reader_and_never_reaches_the_runtime() {
     let mut f = fixture(false);
     assert_eq!(f.layer.availability(RECORD_ROW).unwrap_err().code, code::ROW_NOT_BUILT);
-    let asked = f.shell.prepare(&f.layer, RECORD_ROW, record_args("w", letters(&[1]), "block")).unwrap();
+    let asked = f.shell.prepare(&f.layer, RECORD_ROW, record_args("w", letters(&[1]), BLOCK)).unwrap();
     f.refused(asked, code::ROW_NOT_BUILT, "no reader");
 
     let mut f = fixture(true);
     assert_eq!(f.layer.availability(RECORD_ROW), Ok(()));
     let runtime = Caller::Runtime { run: "run-1".into() };
     let epoch = f.layer.revision().epoch;
-    let args = record_args("w", letters(&[1]), "block");
+    let args = record_args("w", letters(&[1]), BLOCK);
     let theirs =
         Invocation { command: "run-1/1".into(), row: RECORD_ROW.into(), args, token: None, epoch, budget: None };
     f.refused_on(&runtime, theirs, code::NOT_GRANTED, "the runtime");
@@ -575,13 +577,13 @@ fn a_record_write_is_refused_without_its_reader_and_never_reaches_the_runtime() 
     let bad = [
         (
             "a record name that is not text",
-            json::object([("payload", letters(&[1])), ("provenance", text("block")), ("record", Value::Int(1))]),
+            json::object([("payload", letters(&[1])), ("provenance", text(BLOCK)), ("record", Value::Int(1))]),
         ),
         (
             "a block that is not text",
             json::object([("payload", letters(&[1])), ("provenance", Value::Int(1)), ("record", text("w"))]),
         ),
-        ("a missing payload", json::object([("provenance", text("block")), ("record", text("w"))])),
+        ("a missing payload", json::object([("provenance", text(BLOCK)), ("record", text("w"))])),
     ];
     for (what, args) in bad {
         let asked = f.shell.prepare(&f.layer, RECORD_ROW, args).unwrap();
@@ -706,7 +708,7 @@ fn a_token_binds_the_frame_run_that_presents_its_preview() {
 fn a_record_write_journals_its_record_and_a_commit_does_not() {
     let mut f = fixture(true);
     assert!(committed(&f.commit(&word(&[1]))));
-    assert!(completed(&f.write("w", letters(&[1]), "block")));
+    assert!(completed(&f.write("w", letters(&[1]), BLOCK)));
     assert!(committed(&f.step(Direction::Undo)));
     let log = f.layer.store().log.clone();
     let kinds: Vec<TransactionKind> = log.iter().map(|t| t.kind).collect();
@@ -743,8 +745,8 @@ fn a_record_write_journals_its_record_and_a_commit_does_not() {
 #[test]
 fn a_reopened_layer_undoes_and_redoes_record_writes_as_the_live_layer_does() {
     let mut live = fixture(true);
-    assert!(completed(&live.write("w", letters(&[1]), "block")));
-    assert!(completed(&live.write("w", letters(&[2]), "block")));
+    assert!(completed(&live.write("w", letters(&[1]), BLOCK)));
+    assert!(completed(&live.write("w", letters(&[2]), BLOCK)));
     assert!(committed(&live.step(Direction::Undo)));
     let reopened = |live: &Fixture| Fixture {
         layer: reopen(&live.layer),
@@ -765,7 +767,7 @@ fn a_reopened_layer_undoes_and_redoes_record_writes_as_the_live_layer_does() {
         assert!(committed(&between.step(direction)), "reopened {direction:?}");
         same(&between, &live, &format!("{direction:?}"));
     }
-    let value = RecordValue { payload: letters(&[1]), provenance: "block".into() };
+    let value = RecordValue { payload: letters(&[1]), provenance: BLOCK.into() };
     assert_eq!((live.layer.record("w"), live.layer.records()["w"].version), (Some(&value), 7));
 
     let mut after = reopened(&live);
@@ -786,7 +788,7 @@ fn the_shell_keeps_its_presented_preview_while_the_state_stays() {
     let mut f = fixture(true);
     let p = f.preview(&word(&[2]));
     f.present(p);
-    assert!(completed(&f.write("w", letters(&[3]), "block")));
+    assert!(completed(&f.write("w", letters(&[3]), BLOCK)));
     for direction in [Direction::Undo, Direction::Redo] {
         let state = f.layer.revision().state;
         assert!(committed(&f.step(direction)), "{direction:?}");

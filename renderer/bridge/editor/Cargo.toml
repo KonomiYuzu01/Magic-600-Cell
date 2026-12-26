@@ -1,13 +1,12 @@
-# The shell's editor library (LP4-3): the write-check-run flow of a `.6cs` macro behind a C interface that the shell's
+# The shell's editor library (LP4-3): the writing and checking of a `.6cs` macro behind a C interface that the shell's
 # C# panel (renderer/shell/project/Editor) calls. It holds the editor's document with EV1's editor services
-# (c600-editor: diagnostics and completion), the host's user modules (c600-module: an explicit check and an explicit
-# activation) and the runs of the program jobs the host's command layer queues for a language row (c600-tools'
-# bound runs, in this process or in the runtime's own process). It is a member of renderer/bridge's workspace, outside
+# (c600-editor: diagnostics and completion) and the document's modules (c600-module: an explicit check and an explicit
+# activation); the host library runs what it activated (K2 P6). It is a member of renderer/bridge's workspace, outside
 # the language workspace (rust/Cargo.toml), because its C interface needs unsafe code, which CT-RPI-01 keeps out of
 # that workspace. It uses the language crates only through their public interfaces.
 [package]
 name = "c600-shell-editor"
-description = "The product shell's write-check-run flow of a .6cs macro: editor services, module check and activation, program-job runs, behind a C interface (LP4-3, draft)"
+description = "The writing and checking of a .6cs macro for the product shell: editor services, module check and activation, behind a C interface (LP4-3, draft)"
 version = "0.0.0"
 edition = "2021"
 publish = false
@@ -23,12 +22,13 @@ c600-editor = { path = "../../../rust/c600-editor" }
 c600-kernel = { path = "../../../rust/c600-kernel" }
 c600-module = { path = "../../../rust/c600-module" }
 c600-run = { path = "../../../rust/c600-run" }
-# The runtime's child for the process route's tests (src/bin) and its stop codes.
+# The runtime's child for the tests (src/bin).
 c600-runtime = { path = "../../../rust/c600-runtime" }
 c600-tools = { path = "../../../rust/c600-tools" }
 
 [dev-dependencies]
-# The whole flow through the host's C interface over the bridge's C shim and the fake core (tests/flow.rs).
+# The whole flow through the host's C interface over the bridge's C shim and the fake core (tests/driver).
+c600-command = { path = "../../../rust/c600-command" }
 c600-display = { path = "../../../rust/c600-display" }
 c600-render = { path = "../../../rust/c600-render" }
 c600-render-ffi = { path = ".." }
