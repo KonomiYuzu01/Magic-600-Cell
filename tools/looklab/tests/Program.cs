@@ -485,6 +485,8 @@ internal static partial class Program
         tests.AddRange(K2P4WindowTests());
         // K2's packages SM-07 and SM-12: the choice of the puzzle, and the table of sound events.
         tests.AddRange(K2SmTests());
+        // K2's package SM-02: the one stream of what happened in the open solve.
+        tests.AddRange(K2EventsTests());
         // K2 package V1: the panel of the solver's own views.
         tests.AddRange(K2V1Tests());
         tests.AddRange(K2P5Tests());
