@@ -534,6 +534,7 @@ internal static partial class Program
         tests.AddRange(K2PracticeTests());
         // K2 gap package 18: the list of the user's solves.
         tests.AddRange(K2SolvesTests());
+        tests.AddRange(K2LastTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

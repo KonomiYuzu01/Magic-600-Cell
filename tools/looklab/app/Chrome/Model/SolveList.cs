@@ -30,14 +30,16 @@ public sealed class SolveFolders
     private int total;
     // The folder that the solver picked beside the list. It has its name until the next look.
     private string? picked;
+    // Why the window opened the list by itself, until the next look.
+    private string? told;
 
     public IReadOnlyList<ListedSolve> Solves => solves;
     // How many more there are.
     public int Left => total - solves.Count;
     // Why the list is not whole, or null.
     public string? Why { get; private set; }
-    // The line under the title, or null.
-    public string? State => Why ?? (waits ? Looking : solves.Count == 0 ? None : null);
+    // What stands under the title, or null.
+    public string? State => (told, Why ?? (waits ? Looking : solves.Count == 0 ? None : null)) switch { (null, var of) => of, (var over, null) => over, var (over, of) => over + "\n" + of };
     public event Action? Changed;
 
     // What the host is asked now, or null: for one page, until it is there.
@@ -45,9 +47,11 @@ public sealed class SolveFolders
 
     public void Look()
     {
-        solves.Clear(); look++; (total, picked, Why, waits) = (0, null, null, true);
+        solves.Clear(); look++; (total, picked, told, Why, waits) = (0, null, null, null, true);
         Safe.Raise(Changed);
     }
+
+    public void Tell(string why) { told = why; Safe.Raise(Changed); }
 
     public void More()
     {
@@ -83,6 +87,9 @@ public sealed class SolveFolders
         one.GetProperty("practice").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }, one.GetProperty("puzzle").GetString(),
         one.GetProperty("open").ValueKind == JsonValueKind.True, one.GetProperty("why").GetString());
 
+    // The host names a solve with 64 digits, of which the first eight tell it from the others.
+    public static string Short(string name) => Regex.Replace(name, "^([0-9a-f]{8})[0-9a-f]{56}", "$1");
+
     public static string NameOf(string folder)
     {
         string whole = folder.TrimEnd('/', '\\');
@@ -101,8 +108,7 @@ public sealed class SolveFolders
         solve.Written is { } at ? TimeZoneInfo.ConvertTimeFromUtc(at, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : null,
         solve.Puzzle switch { "jumble-off" => "Standard", "jumble-on" => "Jumbling", _ => null },
         solve.Size >= 1 << 20 ? FormattableString.Invariant($"{Math.Round(solve.Size / 1048576.0)} MB") : FormattableString.Invariant($"{Math.Ceiling(solve.Size / 1024.0)} KB"),
-        // The host names a solve with 64 digits, of which the first eight tell it from the others.
-        Regex.Replace(solve.Name, "^([0-9a-f]{8})[0-9a-f]{56}", "$1"),
+        Short(solve.Name),
         solve.Why switch
         {
             null => !solve.InUse ? null : solve.Folder == here ? "open in this window" : "open in another window",

@@ -108,6 +108,9 @@ class Starts(unittest.TestCase):
             # Only the solver's two starts gain the surfaces, and only --d02 is watched.
             self.assertEqual(start["solving"], start["start"] in ("--solve", "--session DIR"), start["start"])
             self.assertEqual(start["watched"], "--d02" in start["start"], start["start"])
+            # Only a start that names no session, and is neither measured nor watched, opens the last solve (SessionLifecycle.Step).
+            plain = not start["watched"] and not {"M600_SESSION_DIR", "M600_MEASURED", "M600_PRACTICE"} & set(given)
+            self.assertEqual((plain, start.get("last", False)), (start["start"] == "--solve",) * 2, start["start"])
 
     def test_every_use_of_the_switch_has_a_verdict(self):
         new, gone = unknown(uses(), self.table["uses"])

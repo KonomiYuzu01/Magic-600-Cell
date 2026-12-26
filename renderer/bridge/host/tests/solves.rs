@@ -3,6 +3,7 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod last;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -47,7 +48,8 @@ struct Desk {
     shim: *mut Shim,
     root: PathBuf,
     looks: i64,
-    _one: MutexGuard<'static, ()>,
+    /// `None` for a further window over the folder.
+    _one: Option<MutexGuard<'static, ()>>,
 }
 
 impl Drop for Desk {
@@ -56,14 +58,31 @@ impl Drop for Desk {
             m6h_destroy(self.host);
             drop(Box::from_raw(self.shim));
         }
-        fs::remove_dir_all(self.root.ancestors().nth(2).unwrap()).unwrap();
+        if self._one.is_some() {
+            fs::remove_dir_all(self.root.ancestors().nth(2).unwrap()).unwrap();
+        }
     }
+}
+
+/// A host with its fake core: one window of the program.
+fn window() -> (*mut ShellHost, *mut Shim) {
+    let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+    let assets = repo().join("assets");
+    let assets = assets.to_str().unwrap();
+    let mut host = ptr::null_mut();
+    assert_eq!(unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) }, M6H_OK);
+    let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    assert_eq!(unsafe { m6h_set_viewport(host, SIZE.0, SIZE.1) }, M6H_OK);
+    assert_eq!(unsafe { m6h_set_camera(host, camera.as_ptr()) }, M6H_OK);
+    (host, shim)
 }
 
 fn root() -> PathBuf {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
-        let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p18-{}", std::process::id()));
+        let own = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p18-{}", std::process::id()));
+        // A program that a test starts looks at the solves of that test.
+        let home = std::env::var_os("P18_HOME").map_or(own, PathBuf::from);
         for name in ["LOCALAPPDATA", "XDG_DATA_HOME"] {
             std::env::set_var(name, &home);
         }
@@ -83,16 +102,8 @@ impl Desk {
             fs::remove_dir_all(&root).unwrap();
         }
         fs::create_dir_all(&root).unwrap();
-        let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
-        let assets = repo().join("assets");
-        let assets = assets.to_str().unwrap();
-        let mut host = ptr::null_mut();
-        assert_eq!(unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) }, M6H_OK);
-        let desk = Desk { host, shim, root, looks: 0, _one: one };
-        let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
-        assert_eq!(unsafe { m6h_set_viewport(host, SIZE.0, SIZE.1) }, M6H_OK, "{}", desk.error());
-        assert_eq!(unsafe { m6h_set_camera(host, camera.as_ptr()) }, M6H_OK, "{}", desk.error());
-        desk
+        let (host, shim) = window();
+        Desk { host, shim, root, looks: 0, _one: Some(one) }
     }
 
     fn error(&self) -> String {

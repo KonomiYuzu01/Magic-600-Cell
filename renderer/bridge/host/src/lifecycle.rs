@@ -26,6 +26,7 @@ use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+mod last;
 mod openings;
 use openings::Ground;
 pub(crate) use openings::Openings;
@@ -610,6 +611,7 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     shell.lifecycle.active = Some(ready.place);
     shell.lifecycle.opening = Some((row.to_owned(), ready.receipt.clone()));
     shell.install_session(ready.turns, ready.head);
+    shell.note_last();
     ready.receipt
 }
 
@@ -1843,6 +1845,11 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
 /// with the words that the direct call would have answered, and a stopped one, `cancelled` with `KN7:cancelled.by_user`,
 /// once its worker let go of the folder. The receipt of a solve that was taken over is the new session's.
 ///
+/// A plain start of the program sends `session.resume` `{"last": true, menu}` as its first request, and no other window
+/// does. It opens the solve that stood open last in such a window, and answers `{last}`, its folder's name, or null and
+/// no job where the user has no solve yet. Whatever keeps it from the solve is refused with a reason that names no path;
+/// a start that ended the program is not repeated.
+///
 /// # Safety
 /// The handle is live and exclusive. The request points to len readable bytes and `out_job` is writable.
 #[no_mangle]
@@ -1863,14 +1870,21 @@ pub unsafe extern "C" fn m6h_lifecycle_start(
             let (asked, files) = parts(&value)?;
             let (row, args) = asked.ok_or_else(|| invalid("an opening needs its row"))?;
             shell.drain_keys()?;
-            admit(row, args)?;
-            if let Some(asked) = Asked::of(shell, row, args)? {
-                shell.no_opening()?;
-                out_job.write(shell.open_beside(asked, row, files.cloned()));
-            }
+            out_job.write(match args.get("last") {
+                Some(_) => shell.open_last(row, args, files.cloned())?,
+                None => begin(shell, row, args, files.cloned())?,
+            });
             Ok(())
         })
     }
+}
+
+/// The number of the opening that the row `row` begins, or 0.
+fn begin(shell: &mut ShellHost, row: &str, args: &Value, files: Option<Value>) -> Result<u64, Failure> {
+    admit(row, args)?;
+    let Some(asked) = Asked::of(shell, row, args)? else { return Ok(0) };
+    shell.no_opening()?;
+    Ok(shell.open_beside(asked, row, files))
 }
 
 /// Switches to the solve of the opening `job`, whose job waits, and answers as [`m6h_lifecycle`] does for the request

@@ -6,8 +6,9 @@ namespace Magic600.Shell;
 /// without a folder. The row itself is the lifecycle's (<see cref="SessionLifecycle"/>).</summary>
 internal interface ISolvesAdapter : IShellAdapter
 {
-    /// <summary>Opens the list, and has the host look at the solves anew.</summary>
-    void Show();
+    /// <summary>Opens the list, and has the host look at the solves anew. <paramref name="why"/> stands over them: why the window
+    /// shows the list by itself.</summary>
+    void Show(string? why = null);
 
     /// <summary>The folder of a solve by its name in the list, or null.</summary>
     string? Folder(string name);
@@ -41,7 +42,11 @@ internal sealed class SolvesAdapter : ISolvesAdapter
 
     public void Detach() => (_seat, _panel) = (null, null);
 
-    public void Show() => _panel?.Show(_seat!.Registry.Commands[SessionLifecycle.Resume].Label);
+    public void Show(string? why = null)
+    {
+        _panel?.Show(_seat!.Registry.Commands[SessionLifecycle.Resume].Label);
+        if (why != null) _solves.Tell(why);
+    }
 
     public void Step(ulong adopted)
     {
