@@ -69,6 +69,7 @@ use c600_run::provenance::{self, digest_ref, hex, Json, Pin};
 use c600_syntax::Lowered;
 
 use crate::code::{CONTRACT_MISMATCH, IR_REJECTED, MODULE_NOT_CHECKED, NOT_GRANTED, STALE_ACTIVATION_BASE};
+use crate::fork::Assembled;
 use crate::{
     approve, approve_under, load, refuse, verify, Approval, Closure, Entry, Files, Halt, HostPolicy, Identity, Outcome,
     Ready, Refusal, RunContext, RunRequest, FORM_VERSION,
@@ -216,12 +217,20 @@ impl Modules {
     /// and creates the module's candidate (EV1.11). Nothing is active after a check that was not active before it; a
     /// refusal stores nothing (EV1.7). The entries must be functions of the root module.
     pub fn check(&self, manifest: &[u8], lock: &[u8], files: &Files, entries: &[Entry]) -> Result<Candidate, Refusal> {
-        self.check_with_origin(manifest, lock, files, entries, None).map_err(|(error, _)| error)
+        self.check_with_origin(self.policy(), manifest, lock, files, entries, None).map_err(|(error, _)| error)
+    }
+
+    /// Checks a script with imports as [`Modules::check`] checks a draft, under the policy that knows the copies in it.
+    pub fn check_script(&self, script: &Assembled, entries: &[Entry]) -> Result<Candidate, Refusal> {
+        let (package, policy) = (&script.package, Some(&script.policy));
+        self.check_with_origin(policy, &package.manifest, &package.lock, &package.files, entries, script.origin)
+            .map_err(|(error, _)| error)
     }
 
     /// Also binds managed import and origin evidence, retaining the failing entry as data.
     pub(crate) fn check_with_origin<'a>(
         &self,
+        policy: Option<&HostPolicy>,
         manifest: &[u8],
         lock: &[u8],
         files: &Files,
@@ -247,7 +256,7 @@ impl Modules {
                 return Err(at_entry(refuse(CONTRACT_MISMATCH, detail)));
             }
             let (contract, checker) = (self.contract.clone(), self.checker.clone());
-            let approval = match &self.policy {
+            let approval = match policy {
                 Some(policy) => approve_under(&closure, entry.clone(), contract, checker, policy),
                 None => approve(&closure, entry.clone(), contract, checker),
             }

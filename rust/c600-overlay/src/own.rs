@@ -180,6 +180,11 @@ fn parse(file: &[u8]) -> Option<(String, Own, Option<String>)> {
 }
 
 impl Archive {
+    /// The overlay's folder, which the archive lies in.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     fn modules(&self) -> PathBuf {
         self.folder.join(MODULES)
     }

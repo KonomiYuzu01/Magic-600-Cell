@@ -59,6 +59,7 @@ use c600_ir::{Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{Kernel, ProtectedSet, ProtectionMode, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
+use c600_module::fork::{Script, Stands};
 use c600_module::{
     verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Modules, RunContext, FULL_MODEL_ID,
 };
@@ -120,6 +121,8 @@ struct Held {
     workers: Vec<Worker>,
     /// How many sessions the host began: the token of the open one, by which the panel knows a new session.
     sessions: u64,
+    /// The solver's copies in the place of shipped modules, as the overlay has them.
+    stands: Arc<Stands>,
 }
 
 /// A thread that a session's programs started. Its drop joins it, so none is ever let go.
@@ -154,6 +157,15 @@ impl Drop for Worker {
 impl Bench {
     fn lock(&self) -> MutexGuard<'_, Held> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes over what the overlay has in the place of shipped modules, at each change.
+    pub(crate) fn stand(&self, stands: Stands) {
+        self.lock().stands = Arc::new(stands);
+    }
+
+    pub(crate) fn stands(&self) -> Arc<Stands> {
+        self.lock().stands.clone()
     }
 
     fn hold(&self, stop: Option<Arc<Stop>>, thread: JoinHandle<()>) {
@@ -244,6 +256,20 @@ struct Installed {
     /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
     /// entry that may publish.
     takes: Option<String>,
+    /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
+    uses: Vec<(String, Option<String>)>,
+}
+
+impl Installed {
+    /// Why it does not run: another text of an import is in use than at its check. The solver checks it again; nothing takes
+    /// the other text for it.
+    fn outdated(&self, stands: &Stands, code: &'static str) -> Option<LayerError> {
+        // A copy that cannot be used is the text of no check.
+        let now = |place| stands.get(place).map(|stand| stand.as_ref().map_or("", |stand| &*stand.digest));
+        let (place, _) = self.uses.iter().find(|(place, then)| now(place) != then.as_deref())?;
+        let why = format!("another text of {place} is in use since {} was checked", self.module);
+        Some(LayerError::new(code, format!("{why}; check and activate it again")))
+    }
 }
 
 /// What a run started on; a change of any of these voids it.
@@ -543,8 +569,18 @@ impl Programs {
             let detail = format!("the program names the author class `{named}`, and its text is `{}`", class.name());
             return Err(differs(detail));
         }
+        // The host resolves the imports of a script itself, from the copies that it has in use.
+        let stands = self.bench.stands();
+        let script = Script::read(code).map(|script| script.assemble(class, &stands, contract(), checker()));
+        let script = script.transpose().map_err(|why| (M6H_E_HOST, format!("{}: {}", why.code, why.words)))?;
         let files = Files::new().with(field("file")?, code);
-        let verified = verify(manifest, lock, &files, &Identity::full()).map_err(refused)?;
+        let (manifest, lock, files) = script.as_ref().map_or((manifest, lock, &files), |script| {
+            (&*script.package.manifest, &*script.package.lock, &script.package.files)
+        });
+        let used = script.iter().flat_map(|script| &script.used).filter(|used| !used.pinned);
+        let uses: Vec<_> =
+            used.map(|used| (used.module.clone(), used.copy.as_ref().map(|copy| copy.1.clone()))).collect();
+        let verified = verify(manifest, lock, files, &Identity::full()).map_err(refused)?;
         let entries = entries(&verified.program, module);
         let told = bundle.get("entries").and_then(Json::as_array).unwrap_or_default();
         if !told.iter().map(Json::as_str).eq(entries.iter().map(|entry| Some(&**entry))) {
@@ -565,10 +601,19 @@ impl Programs {
             policy: Policy::interim(),
         };
         let checked: Vec<Entry> = entries.iter().map(entry).collect();
-        let candidate = self.modules.check(manifest, lock, &files, &checked).map_err(refused)?;
+        let candidate = match &script {
+            Some(script) => self.modules.check_script(script, &checked),
+            None => self.modules.check(manifest, lock, files, &checked),
+        }
+        .map_err(refused)?;
         let closure = hex(&candidate.digest);
         if closure != field("closure")? {
-            return Err(differs("the program's text is not the version that the editor activated".to_owned()));
+            if uses.is_empty() {
+                return Err(differs("the program's text is not the version that the editor activated".to_owned()));
+            }
+            let names = uses.iter().map(|(place, _)| &**place).collect::<Vec<_>>().join(" or ");
+            let why = format!("another text of {names} is in use now than at this script's check; check it again");
+            return Err(differs(why));
         }
         let expected = self.modules.active(module);
         let activation = self
@@ -587,11 +632,12 @@ impl Programs {
                 text: written.clone(),
                 came: came.clone(),
                 closure: closure.clone(),
-                source: hex(&candidate.source),
+                source: written.clone(),
                 reference: reference.clone(),
                 document: document.clone(),
                 draws,
                 takes,
+                uses: uses.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
         }
@@ -871,6 +917,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
 /// Reports the ended run to the layer, with its word when it has one. The result counts only when the layer took it.
 fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerError>) -> Result<(), String> {
     let stale = flight.basis.changed(&Basis::of(turns)?, true);
+    let stale = stale.or_else(|| flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED));
     let ran = match stale.map_or(ran, Err) {
         Ok(ran) => *ran,
         Err(error) => {
@@ -1096,6 +1143,9 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<S
     }
     let program = turns.programs.installed.get(&job.row).cloned();
     let program = program.ok_or_else(|| LayerError::new(MODULE_NOT_CHECKED, "the row's program is not installed"))?;
+    if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
+        return Err(why);
+    }
     let binding = bind_job(&turns.programs.modules, job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
     let basis = Basis::of(turns).map_err(closed)?;
@@ -1512,6 +1562,9 @@ fn stopped(cause: Cause) -> LayerError {
 /// document ([`m6h_program_text`]) and for the module's exported commands (what it exports when it has none), and makes
 /// it the module's active version. A text that is not the document's, another class, other entries, another closure
 /// digest and a program that the policy refuses answer [`M6H_E_HOST`] with the host's code and reason and change nothing.
+/// The imports of a script are resolved here again, with the copies that this host has in use, and the bundle's `manifest`
+/// and `lock` count for nothing then. Once another text of an import by name is in use, no run of the module begins until it
+/// is checked and activated again, and one in progress is void.
 /// `runtime` (UTF-8, `runtime_len` bytes; the host's `c600-runtime` binary) is the program that later runs start; an
 /// empty one leaves them without a runtime, and each then fails, since no run runs in this process. [`crate::m6h_answer`]
 /// gives `{"version", "module", "rows", "closure", "previous"}`. The session holds its programs: a new session starts

@@ -6,8 +6,10 @@ use std::sync::LazyLock;
 
 mod kept;
 mod origin;
+mod script;
 pub use kept::*;
 pub use origin::*;
+pub use script::*;
 
 use kept::within;
 
@@ -380,7 +382,7 @@ fn policy_for(doc: Document, policy: HostPolicy) -> Result<HostPolicy, Problem> 
 }
 
 fn check(request: Request, policy: HostPolicy, contract: Pin, checker: Pin) -> Result<Prepared, Problem> {
-    let Request { root, managed, active } = request;
+    let root = request.root;
     let record = root.current.record;
     let module = &record.key().module;
     let author = record.class;
@@ -407,12 +409,22 @@ fn check(request: Request, policy: HostPolicy, contract: Pin, checker: Pin) -> R
             });
         }
     }
+    let (package, origin) = assembled(request, &file)?;
+    let modules = Modules::new(Identity::full(), contract, checker, Grant::none()).with_policy(Some(policy));
+    let candidate = modules
+        .check_with_origin(modules.policy(), &package.manifest, &package.lock, &package.files, &entries, origin)
+        .map_err(|(e, entry)| Problem { code: e.code, module: module.clone(), entry: entry.map(str::to_owned) })?;
+    Ok(Prepared { modules, candidate, package, author })
+}
 
+/// The package of `request`, whose root reads as `file`, and the evidence of where its texts came from.
+fn assembled(request: Request, file: &ParsedFile) -> Result<(Materialized, Option<[u8; 32]>), Problem> {
+    let Request { root, managed, active } = request;
     let choices = active.iter().map(|a| (a.target, a.document.current.bytes)).collect();
-    let package = materialize(&file, root.current.bytes, managed, &choices)?;
+    let package = materialize(file, root.current.bytes, managed, &choices)?;
     // Closure identity covers the derived root. The check also covers the editable root,
     // managed aliases, selected origin records and every parent revision, in stable order.
-    let origin = if managed.is_empty() && author != Author::ForkedBuiltIn {
+    let origin = if managed.is_empty() && root.current.record.class != Author::ForkedBuiltIn {
         None
     } else {
         let mut aliases = BTreeMap::new();
@@ -430,11 +442,7 @@ fn check(request: Request, policy: HostPolicy, contract: Pin, checker: Pin) -> R
         let value = Json::object([("root", evidence(root)), ("imports", Json::Object(aliases))]);
         Some(sha256(&canonical(&value)))
     };
-    let modules = Modules::new(Identity::full(), contract, checker, Grant::none()).with_policy(Some(policy));
-    let candidate = modules
-        .check_with_origin(&package.manifest, &package.lock, &package.files, &entries, origin)
-        .map_err(|(e, entry)| Problem { code: e.code, module: module.clone(), entry: entry.map(str::to_owned) })?;
-    Ok(Prepared { modules, candidate, package, author })
+    Ok((package, origin))
 }
 
 /// Checks each selected fork as a standalone solving root before admitting it as a dependency.
@@ -449,9 +457,15 @@ pub fn prepare(request: Request, contract: Pin, checker: Pin) -> Result<Prepared
     {
         return Err(problem(CONTRACT_MISMATCH, module));
     }
-    let mut policy = policy_for(request.root, HostPolicy::v1())?;
+    let policy = policy_for(request.root, HostPolicy::v1())?;
+    let policy = stand_in(request, policy, &contract, &checker)?;
+    check(request, policy, contract, checker)
+}
+
+/// `policy` with every fork of `request` that takes the place of a module which its root manages, each one checked alone.
+fn stand_in(request: Request, mut policy: HostPolicy, contract: &Pin, checker: &Pin) -> Result<HostPolicy, Problem> {
     let mut targets = BTreeSet::new();
-    let mut names = BTreeSet::from([module]);
+    let mut names = BTreeSet::from([&request.root.current.record.key().module]);
     for a in request.active {
         bounded(a.target)?;
         if !targets.insert(a.target) {
@@ -472,7 +486,7 @@ pub fn prepare(request: Request, contract: Pin, checker: Pin) -> Result<Prepared
         let alone = check(standalone, policy.clone(), contract.clone(), checker.clone())?;
         within(a.target, &fork.key().module, &alone.package)?;
     }
-    check(request, policy, contract, checker)
+    Ok(policy)
 }
 
 /// Rebuilds from host-owned records and snapshots. No editor-provided policy, lock,

@@ -15,7 +15,7 @@ namespace Magic600.Shell.Editor;
 public sealed unsafe class EditorLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6e_abi_version must answer it.</summary>
-    public const uint AbiVersion = 3;
+    public const uint AbiVersion = 4;
 
     public const int Ok = 0;
     public const int InvalidArgument = 1;
@@ -41,6 +41,7 @@ public sealed unsafe class EditorLibrary : IDisposable
         "m6e_diagnose",
         "m6e_complete",
         "m6e_set_author",
+        "m6e_set_modules",
         "m6e_check",
         "m6e_activate",
         "m6e_answer",
@@ -125,6 +126,9 @@ public sealed unsafe class EditorLibrary : IDisposable
     /// <summary>Completes at <paramref name="position"/>; <see cref="Answer"/> gives the candidates.</summary>
     public int Complete(IntPtr editor, ulong position) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)_exports["m6e_complete"])(editor, position);
+
+    /// <summary>Says which copies stand in the place of built-in modules: the host's answer to <see cref="ScriptImports.Ask"/>, or empty for none.</summary>
+    public int SetModules(IntPtr editor, string stands) => WithText(editor, "m6e_set_modules", stands);
 
     /// <summary>
     /// Says who wrote the document: own (the default), forked_built_in with <paramref name="lineage"/> (a JSON array of
