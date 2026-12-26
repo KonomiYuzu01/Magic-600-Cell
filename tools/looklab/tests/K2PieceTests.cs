@@ -250,7 +250,7 @@ internal static partial class Program
     private static void K2PieceTheWorkingOrbitIsSetInOnePlace()
     {
         foreach (string? bad in new[] { null, "", "O35", "O5", "5", "next", "O-1", "None", "O 1" }) Check(SolveFilter.WorkingOrbit(bad, out int? no) != null && no == null, $"`{bad}` names an orbit");
-        for (int orbit = 0; orbit < SolveFilter.OrbitCount; orbit++) Equal((SolveFilter.WorkingOrbit(OrbitAtlas.Name(orbit), out int? named), named), ((string?)null, (int?)orbit)); Equal((SolveFilter.WorkingOrbit("none", out int? none), none), ((string?)null, (int?)null));
+        for (int orbit = 0; orbit < SolveFilter.OrbitCount; orbit++) Equal((SolveFilter.WorkingOrbit(OrbitAtlas.Name(orbit), out int? named), named), ((string?)null, (int?)orbit)); Equal((SolveFilter.WorkingOrbit("none", out int? none), none), ((string?)"it needs an orbit, O00 to O34", (int?)null));
         (K2P5Host host, SolveFilter panel) = K2P5Counted(); int[] filtered = panel.Orbits.ToArray(); panel.Work(host, 12); host.State["context"]!["working_orbit"] = 12; host.Number++; panel.Follow(host, 2);
         Equal(panel.Now!.WorkingOrbit, 12); Sequence(panel.Orbits, filtered, "the working orbit changed the focus layer's orbits"); panel.Choose(5); Equal(panel.Now.WorkingOrbit, 12); Equal(host.Told.Count, 1, "the focus layer's orbits changed the working orbit");
         panel.Work(host, null); Equal(host.Told[^1], """{"working_orbit":null}"""); panel.Forget(); Equal(panel.Now, null, "another solve still has the working orbit of the one before");
