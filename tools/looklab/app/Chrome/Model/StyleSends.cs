@@ -42,6 +42,17 @@ public static class StyleSends
                 outline[piece] = JumbleStyle.Encode(outline[piece], 0, true, OverlayInk.None, false, false).Outline;
         return outline;
     }
+
+    // K2 P5: the fill of a held send, or null for none: what the solve's filter leaves out in both views. The filter's bytes are
+    // of the pieces too, so they go ahead with the outline. Without them the first frame of each twist showed every piece.
+    public static byte[]? HeldFill(bool[]? outside, bool height)
+    {
+        if (outside == null) return null;
+        var fill = new byte[outside.Length];
+        for (int piece = 0; piece < fill.Length; piece++)
+            fill[piece] = JumbleStyle.Encode(0, 0, height, OverlayInk.None, outside[piece], outside[piece]).Fill;
+        return fill;
+    }
 }
 
 // The held send's record: the revision the last one was made for (0 before any) and the host's answer to it. A send

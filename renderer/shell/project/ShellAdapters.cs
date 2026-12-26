@@ -32,6 +32,12 @@ internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, 
     /// <summary>Answers the keys on their way and reads the receipts (<see cref="ISessionHost.Prepare"/>): why that failed, or
     /// null. A key may open another session, so a call that is meant for the open one comes directly after it.</summary>
     public Func<string?> Prepare { get; init; } = () => null;
+
+    /// <summary><see cref="Send"/> for a row whose last argument says what the solver saw (<see cref="Expect"/>).</summary>
+    public Func<string, string, UserEvent?, string?, SentCall> SendOn { get; init; } = (_, _, _, _) => new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
+
+    /// <summary>Whether a key has no answer yet. A call that writes to the session would wait for it.</summary>
+    public Func<bool> Waits { get; init; } = () => false;
 }
 
 /// <summary>
@@ -68,14 +74,14 @@ internal interface IShellAdapter
 /// <summary>
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
-/// ShellAdapters.Overlay.cs (C1, C2) and ShellAdapters.Views.cs (V1).
+/// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1) and ShellAdapters.Filters.cs (P5).
 /// </summary>
 internal static partial class ShellAdapters
 {
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { Lifecycle, Services, Research, Overlay, Views };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { Lifecycle, Services, Research, Overlay, Views, Filters };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>
