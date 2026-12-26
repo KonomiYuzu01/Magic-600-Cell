@@ -103,6 +103,13 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(settings["dotnet/project/assembly_name"], '"Magic600Shell"')
         self.assertTrue(text(SHELL / "build_shell.py").count('ASSEMBLY = ".godot/mono/temp/bin/Debug/Magic600Shell.dll"'))
 
+    def test_the_window_has_the_program_s_icon_in_every_size(self):
+        named = godot_settings(text(PROJECT / "project.godot"))["application/config/windows_native_icon"].strip('"')
+        data = (PROJECT / named.removeprefix("res://")).read_bytes()
+        count = int.from_bytes(data[4:6], "little")
+        sizes = {data[6 + 16 * at] or 256 for at in range(count)}
+        self.assertEqual((data[:4], sizes), (b"\0\0\1\0", {16, 20, 24, 32, 40, 48, 64, 128, 256}))
+
     def test_packages_come_from_the_godot_install_only(self):
         root = ET.fromstring(text(PROJECT / "nuget.config"))
         sources = root.find("packageSources")
