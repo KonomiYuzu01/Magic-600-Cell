@@ -896,6 +896,18 @@ public static class CheckChipWords
     };
 
     private static string Word(CheckResult result) => result.ToString().ToLowerInvariant();
+
+    // K2 gap package 15: the mark of the draft on the commit bar, with its colour role. It says what a check of exactly this draft
+    // said of this state, and "unchecked" for everything else.
+    public static (string Text, string Tip, string Colour) Draft(bool runs, DraftVerdict? said)
+    {
+        if (runs) return ("Draft \u00b7 checking", "The draft is checked now. Nothing is previewed or turned.", "text.dim");
+        if (said == null) return ("Draft \u00b7 unchecked", "Check what the draft would do here, without a preview", "text.dim");
+        string of = $"{said.Mode} check of {SolveHistory.Counted(said.Turns, "turn")}, for the draft, the state and the locks as they are now. ";
+        if (said.Moves.Count == 0) return ("Draft \u00b7 checked: clear", of + "No locked orbit moves.", "chip.check_mode." + said.Mode.ToString().ToLowerInvariant());
+        string names = string.Join(", ", said.Moves.Take(3).Select(OrbitAtlas.Name)) + (said.Moves.Count > 3 ? $" and {said.Moves.Count - 3} more" : "");
+        return ("Draft \u00b7 checked: moves " + names, of + (said.First is { } first ? $"Turn {first} is the first that moves a locked orbit." : "Locked orbits do not end where they were."), "state.invalid");
+    }
 }
 
 // ADR-D03 A6 (D03-P-41; ADR-D01.33): a long list builds only the rows in view. The palette builds a window of Shown rows

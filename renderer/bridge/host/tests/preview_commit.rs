@@ -25,7 +25,7 @@ use c600_shell_host::computing::{PreviewStep, SHORT_WORD};
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::effect::Rotations;
 use c600_shell_host::preview::*;
-use c600_shell_host::results::{m6h_job_result, m6h_jobs, m6h_receipts};
+use c600_shell_host::results::{m6h_job_cancel, m6h_job_result, m6h_jobs, m6h_receipts, M6H_JOB_SESSION};
 use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -1927,5 +1927,184 @@ fn the_frame_threads_longest_call_beside_a_long_preview() {
         }
         let parts: Vec<_> = names.iter().zip(times).map(|(name, times)| format!("{name} {}", times.told())).collect();
         println!("jumble {mode}, 500 letters, ms: {}", parts.join(", "));
+    }
+}
+
+// ----- K2, gap package 15: a check of the draft on its thread
+
+/// The letters of a word that no frame may wait for.
+const LONGEST: usize = 10_000;
+
+fn at_the_last_letter(step: PreviewStep) -> bool {
+    matches!(step, PreviewStep::Check(letter) if letter + 1 == LONGEST)
+}
+
+impl Run {
+    /// The draft is a word of `n` letters.
+    fn drafts(&self, n: usize) {
+        let word = letters(&Numbers(0x600C_C8EC).word(n));
+        let args = json::object([("phase", Value::String("Core".to_owned())), ("word", word)]);
+        self.invoke("operation.phase.edit", &args).expect("the draft is edited");
+    }
+
+    /// Asks for a check of the draft; the receipt of its job.
+    fn checks(&self) -> Value {
+        let revision = member(&self.receipt(), &["after"]).clone();
+        let draft = json::object([("record", Value::String("solving/draft".to_owned()))]);
+        let fields = Value::Array(vec![Value::String("net".to_owned())]);
+        let args = [("draft", draft), ("snapshot", revision), ("fields", fields), ("max_chunk", Value::Int(1_000))];
+        let receipt = self.invoke("operation.check", &json::object(args)).expect("a check");
+        assert_eq!(member(&receipt, &["status", "name"]).as_str(), Some("running"), "{}", receipt.canonical());
+        assert!(self.checking().is_some(), "the call computed the check itself");
+        receipt
+    }
+
+    /// The live check, as the window reads it: whether it runs, and its progress.
+    fn checking(&self) -> Option<(String, i64, i64)> {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_jobs(self.host) });
+        let answer = self.answer();
+        let jobs = member(&answer, &["jobs"]).as_array().expect("jobs");
+        let job = jobs.iter().find(|job| member(job, &["row"]).as_str() == Some("operation.check"))?;
+        let state = member(job, &["state"]).as_str().expect("a state").to_owned();
+        Some((state, number(job, &["progress", "done"]), number(job, &["progress", "total"])))
+    }
+
+    fn checked(&self) {
+        while self.checking().is_some() {
+            std::thread::yield_now();
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) });
+        }
+    }
+
+    /// The last receipt of the command that `sent` started: its status, code and message.
+    fn ended(&self, sent: &Value) -> [Option<String>; 3] {
+        // SAFETY: a live handle; the newest number is not asked for.
+        self.ok(unsafe { m6h_receipts(self.host, 0, ptr::null_mut()) });
+        let answer = self.answer();
+        let receipts = member(&answer, &["receipts"]).as_array().expect("receipts");
+        let of = |receipt: &&Value| member(receipt, &["command"]) == member(sent, &["command"]);
+        let receipt = receipts.iter().rev().find(of).expect("the check's receipt");
+        ["status", "code", "message"].map(|key| member(receipt, &[key]).as_str().map(str::to_owned))
+    }
+
+    fn stale(&self, sent: &Value) -> bool {
+        member(&self.result(sent), &["stale"]) == &Value::Bool(true)
+    }
+}
+
+/// Never: a frame waits for a word of 10,000 letters. The worker stands before the last letter while the window draws,
+/// reads the job and previews a word of its own, whose picture is there in the call.
+#[test]
+fn no_frame_waits_for_a_check_of_a_long_word() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let shown = run.first(false);
+    run.drafts(LONGEST);
+    let hand = Hand::on(&run, at_the_last_letter);
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.checks();
+    hand.reached.recv().expect("the worker comes to the last letter");
+    let runs = Some(("running".to_owned(), 9_000, LONGEST as i64));
+    for _ in 0..3 {
+        run.frame();
+        run.confirm();
+        assert_eq!(run.checking(), runs);
+    }
+    assert_eq!(number(&run.state(), &["preview"]) as u64, shown, "a check ended the preview");
+    let next = run.preview(long(false, SHORT_WORD));
+    assert_ne!(next, shown);
+    assert_eq!((run.checking(), run.computing()), (runs, None), "a preview ended the check");
+    hand.go();
+    run.checked();
+    let result = run.result(&sent);
+    assert_eq!(member(&result, &["type"]).as_str(), Some("check"), "{}", result.canonical());
+    assert_eq!(member(&result, &["value", "verdict"]).as_str(), Some("clear"));
+    assert_eq!((number(&result, &["value", "letters"]), run.stale(&sent)), (LONGEST as i64, false));
+    assert_eq!(number(&run.state(), &["preview"]) as u64, next, "a check that landed took the preview's place");
+
+    // Whatever it was made from: a lock and its release leave it stale, though all is as it was.
+    run.protect(&[7]);
+    assert!(run.stale(&sent), "a check outlived a lock");
+    run.protect(&[]);
+    assert!(run.stale(&sent), "a check came back with the lock's release");
+}
+
+/// A check that is stopped ends at its next letter, and a session that ends takes the thread with it.
+#[test]
+fn a_check_stops_and_ends_with_its_session() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    run.drafts(LONGEST);
+    let hand = Hand::on(&run, |step| matches!(step, PreviewStep::Check(MIDDLE)));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.checks();
+    hand.reached.recv().expect("the worker comes to the letter");
+    let mut ended = 0;
+    // SAFETY: a live handle and a writable flag.
+    run.ok(unsafe { m6h_job_cancel(run.host, M6H_JOB_SESSION, number(&sent, &["job"]) as u64, &mut ended) });
+    assert_eq!((ended, run.checking()), (1, None));
+    assert_eq!(run.ended(&sent)[0].as_deref(), Some("cancelled"));
+    hand.go();
+    hand.armed.store(true, Ordering::SeqCst);
+    run.checks();
+    hand.reached.recv().expect("the next check takes the worker over");
+    assert_eq!(run.checking().map(|(state, ..)| state).as_deref(), Some("running"));
+    // The end of a session waits for its thread, so the thread has to go on now.
+    hand.go();
+    assert_eq!(hand.left(), 0);
+    let mut pass = 0;
+    // SAFETY: a live handle and a writable flag.
+    run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
+    assert_eq!(hand.left(), 1, "the close leaves no thread");
+}
+
+/// A worker that panics fails that check alone, with the reason, and the next one is computed.
+#[test]
+fn a_check_that_panics_fails_alone() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    run.drafts(LONG);
+    let at = |step| matches!(step, PreviewStep::Check(MIDDLE));
+    let hand = Hand::with(&run, at, || panic!("the test's own panic on the worker"));
+    hand.armed.store(true, Ordering::SeqCst);
+    let sent = run.checks();
+    hand.reached.recv().expect("the worker comes to the letter");
+    hand.go();
+    run.checked();
+    let [status, code, message] = run.ended(&sent);
+    assert_eq!((status.as_deref(), code.as_deref()), (Some("failed"), Some(code::ENGINE_LOST)));
+    assert!(message.is_some_and(|message| message.contains("check's computation panicked")));
+    let sent = run.checks();
+    run.checked();
+    assert_eq!(number(&run.result(&sent), &["value", "letters"]), LONG as i64);
+}
+
+/// Not a check: how long the check of a draft takes by letters, and the frame thread's part of it. Run it alone in a
+/// release build.
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_a_check_by_letters() {
+    for n in [1, 500, LONGEST] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        run.first(false);
+        run.drafts(n);
+        let [mut press, mut longest, mut after]: [Times; 3] = Default::default();
+        for _ in 0..9 {
+            let start = std::time::Instant::now();
+            press.of(|| run.checks());
+            let mut frames = Times::default();
+            while run.checking().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                frames.of(|| run.frame());
+                run.confirm();
+            }
+            after.0.push(start.elapsed().as_secs_f64() * 1e3);
+            longest.0.push(frames.0.into_iter().fold(0.0, f64::max));
+        }
+        println!(
+            "{n} letters, ms: press {}, longest frame {}, the answer after {}",
+            press.told(),
+            longest.told(),
+            after.told()
+        );
     }
 }

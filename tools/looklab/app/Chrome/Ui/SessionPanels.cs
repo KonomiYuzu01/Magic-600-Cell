@@ -124,6 +124,8 @@ public sealed partial class CommitBar : PanelContainer
     public bool ShowCheck { get; set; }
     public Func<(CheckMode Mode, CheckResult Net, CheckResult Strict)>? Check { get; set; }
     public Button? CheckChip { get; private set; }
+    // K2 gap package 15: what a check said of the draft, or null where there is none. A preview has a verdict of its own instead.
+    public Func<(string Text, string Tip, string Colour)?>? DraftMark { get; set; }
     public event Action<string, string?>? Command;
     // Inline parameters (ADR-D01.11): the numbers of the staged statement, edited in place. The host rebuilds the
     // preview when one changes; the bar never does.
@@ -278,6 +280,15 @@ public sealed partial class CommitBar : PanelContainer
         {
             row.AddChild(SessionWidgets.Chip(Model.Working == null ? "no preview" : shownMark.Text, t.C(shownMark.Colour)));
             if (Model.Working != null) row.AddChild(StopWork(t));
+            else if (DraftMark?.Invoke() is { } mark)
+            {
+                Button draft = ChromeWidgets.Tool(mark.Text, mark.Tip); draft.Name = "DraftMark";
+                // The mark keeps its words where a check cannot be asked for: the reason follows them.
+                if (RowGate.Tip(Unavailable, SolveDraft.CheckRow, null) is { } off) { draft.Disabled = true; draft.TooltipText += '\n' + off; }
+                foreach (string part in new[] { "font_color", "font_disabled_color" }) draft.AddThemeColorOverride(part, t.C(mark.Colour));
+                draft.Pressed += () => Send(SolveDraft.CheckRow);
+                row.AddChild(draft);
+            }
             row.AddChild(refusal);
             if (LastCommit != null)
             {

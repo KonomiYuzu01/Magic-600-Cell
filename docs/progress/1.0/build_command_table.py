@@ -1247,6 +1247,10 @@ def build_table(*, base_rows=None, join=None, aliases=None, sources=None,
         changed = set()
         for part in delta if isinstance(delta, list) else [delta]:
             apply_delta(candidate, part, changed)
+        for row in candidate:
+            if row["id"] == "operation.check":  # K2, gap package 15: PrefixField's names; the row's delta is pinned.
+                row["note"] = (f"{row['note'] or ''} The names in fields are exactly first_refused_prefix, net, support, "
+                               "gains, losses and end, each at most once; an unknown name is refused.").strip()
     by_id = validate_rows(candidate, inventory_ids)
     validate_join(join, sources, by_id)
     validate_aliases(aliases, sources, by_id)
