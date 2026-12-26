@@ -39,6 +39,7 @@ file.macro.export
 file.macro.import
 file.proof.export
 file.session.backup
+file.solve.record.export
 filter.apply
 filter.edit
 filter.load

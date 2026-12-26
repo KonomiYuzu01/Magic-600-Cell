@@ -186,6 +186,7 @@ pub mod notes;
 mod origins;
 mod playback;
 pub mod preview;
+mod record_file;
 pub mod roles;
 mod run_preview;
 pub mod scramble;

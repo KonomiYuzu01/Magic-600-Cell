@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use c600_command::{
     draft_args, CommandLayer, Direction, HeadlessFrames, LogFormat, Provenance, Receipt, Secret, Shell, Status, Table,
-    EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, WHOLE_SESSION,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{object, Value};
 use c600_kernel::ProtectedSet;
@@ -277,6 +277,25 @@ fn words_stay_at_home_when_a_solve_becomes_a_log() {
     let state = c600_log::compile(&common::kernel(), &bytes);
     assert!(state.passed());
     assert_eq!(state.state().unwrap().digest(), f.layer.revision().digest);
+    // A save is a log too, and says so once. A text that the solver or an undo has taken away stays nowhere and is not
+    // counted, in a save as in an export.
+    let saved = |f: &mut Solve| {
+        let receipt = f.press(DOCUMENT_SAVE_ROW, object([("document", text(SESSION_DOCUMENT))]));
+        let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+        f.layer.document_result(&done.result.as_ref().unwrap().digest).unwrap().get("left_out").cloned()
+    };
+    assert_eq!(saved(&mut f), Some(Value::Int(3)));
+    f.done(NOTE, words(0, Some(step), ""));
+    assert_eq!(saved(&mut f), Some(Value::Int(2)));
+    f.step("session.undo", Direction::Undo);
+    f.step("session.undo", Direction::Undo);
+    let (answer, bytes) = exported(&mut f, "c.c600log", LogFormat::Log);
+    assert_eq!((answer.get("left_out"), saved(&mut f)), (Some(&Value::Int(1)), Some(Value::Int(1))));
+    assert!(!holds(&bytes, MINE));
+    f.done(NOTE, words(0, None, ""));
+    let (answer, bytes) = exported(&mut f, "d.c600log", LogFormat::Log);
+    assert_eq!((answer.get("left_out"), saved(&mut f)), (None, None));
+    assert_eq!(c600_log::read(&bytes).unwrap().workspace, Value::Null);
     // The program's own save at its exit is a log as well. The solve has the words.
     f.done(EXIT_ROW, object([]));
     assert!(!holds(&fs::read(tmp.0.join("files/live.c600log")).unwrap(), MINE));

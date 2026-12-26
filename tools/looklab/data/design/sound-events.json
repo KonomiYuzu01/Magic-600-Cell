@@ -155,6 +155,7 @@
   "jobs": [
     "file.log.export",
     "file.session.backup",
+    "file.solve.record.export",
     "file.proof.export",
     "file.certificate.export",
     "file.macro.export",

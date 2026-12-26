@@ -27,6 +27,7 @@
 //!   the other orbits.
 //! - `words` are null, or `{"text", "version", "earlier": null | {"text", "version"}}`, with an empty text for words that
 //!   were taken away. `elsewhere` has the words on steps that finish nothing now, `{"entry", "utc", "words"}`.
+//! - `file` is the name to propose for a file of the record ([`super::record_file`]).
 
 use c600_kernel::completion::moments::SolveStart;
 
@@ -64,7 +65,7 @@ impl CompletionRecordRef {
         (read.to_json() == *value).then_some(read)
     }
 
-    fn record(self) -> String {
+    pub(super) fn record(self) -> String {
         let entry = self.entry.map_or_else(String::new, |entry| format!("/{entry}"));
         format!("{SOLVE_NOTE_PREFIX}{}{entry}", self.solve)
     }
@@ -108,7 +109,7 @@ fn macro_in(origin: &Origin) -> Option<Option<&str>> {
 
 impl<S: Store> CommandLayer<S> {
     /// The words of the record `name`, their version and the text before them.
-    fn words(&self, name: &str) -> Option<Value> {
+    pub(super) fn words(&self, name: &str) -> Option<Value> {
         let held = self.records.get(name)?;
         let said = read(name, held.value.as_ref()?)?;
         let earlier = self
@@ -122,11 +123,10 @@ impl<S: Store> CommandLayer<S> {
 
     /// Refuses a solve that is not on the line and a step that no orbit of its solve is finished since, unless words
     /// stand on it: those can always be read, changed and taken away.
-    fn on_record(&self, at: CompletionRecordRef) -> Result<(), Error> {
-        let finished = self.finished_in(at.solve);
+    pub(super) fn on_record(&self, at: CompletionRecordRef) -> Result<(), Error> {
         let stands = match at.entry {
-            None => finished.is_some() || !self.worded(at.solve).is_empty(),
-            Some(entry) => entry > at.solve && finished.flatten().is_some_and(|rows| rows[1..].contains(&Some(entry))),
+            None => self.finished_in(at.solve).is_some() || !self.worded(at.solve).is_empty(),
+            Some(entry) => self.finishes(at.solve, entry),
         };
         if stands || self.words(&at.record()).is_some() {
             return Ok(());
@@ -134,8 +134,20 @@ impl<S: Store> CommandLayer<S> {
         Err(Error::new(code::REVISION_GONE, "no such solve, or no step of it that an orbit is finished since"))
     }
 
+    /// Whether an orbit of the solve `solve` stands finished since its step `entry`.
+    pub(super) fn finishes(&self, solve: u64, entry: u64) -> bool {
+        let finished = self.finished_in(solve).flatten();
+        entry > solve && finished.is_some_and(|rows| rows[1..].contains(&Some(entry)))
+    }
+
+    /// When the action `order` of the solve `solve` was made: of an import its note says nothing of the solve.
+    pub(super) fn utc_of(&self, solve: u64, order: u64) -> Option<&str> {
+        let imported = order == solve && self.completion.imports.contains(&solve);
+        self.ledger.notes.get(&order).filter(|_| !imported).map(|note| note.utc.as_str())
+    }
+
     /// The steps of the solve `solve` that have words.
-    fn worded(&self, solve: u64) -> BTreeSet<u64> {
+    pub(super) fn worded(&self, solve: u64) -> BTreeSet<u64> {
         let steps = self.records.keys().filter_map(|name| Some((name, CompletionRecordRef::of_record(name)?)));
         let own = steps.filter(|(name, at)| at.solve == solve && self.words(name).is_some());
         own.filter_map(|(_, at)| at.entry).collect()
@@ -143,7 +155,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The solver's commits that stand in the solve `solve`, each with how many of its turns stand, and whether Jumble was
     /// on in it.
-    fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
+    pub(super) fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
         let (mut commits, mut jumbled) = (BTreeMap::new(), false);
         for order in self.undo.iter().filter(|order| self.completion.solve_at(**order) == solve) {
             let Some(node) = self.nodes.get(order) else { continue };
@@ -160,7 +172,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The macros in the most of these commits, and `None` when the word of one is not known.
-    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>) -> Option<Value> {
+    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<Value> {
         let mut times: BTreeMap<String, u64> = BTreeMap::new();
         for order in commits {
             let names = match self.completion.macros.get(order) {
@@ -171,8 +183,26 @@ impl<S: Store> CommandLayer<S> {
         }
         let mut most: Vec<_> = times.into_iter().collect();
         most.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
-        let said = |(name, times): &(String, u64)| json::object([("name", text(name)), ("times", number(*times))]);
+        let said = |(name, times): &(String, u64)| match named {
+            true => json::object([("name", text(name)), ("times", number(*times))]),
+            false => json::object([("times", number(*times))]),
+        };
         Some(Value::Array(most.iter().take(MACROS).map(said).collect()))
+    }
+
+    /// What the solver did in these commits, all that the solve `solve` has after the action `after`, with the names of the
+    /// macros where they are `named`. Of an imported solve what was before the import is not known.
+    pub(super) fn work(&self, solve: u64, after: u64, made: &BTreeMap<u64, usize>, named: bool) -> [(&str, Value); 4] {
+        let known = self.finished_in(solve).is_some() && !(after == solve && self.completion.imports.contains(&solve));
+        let count = |n: usize| Some(number(n as u64));
+        let days: Option<BTreeSet<_>> = made.keys().map(|order| self.utc_of(solve, *order)?.get(..10)).collect();
+        [
+            ("days", days.and_then(|days| count(days.len()))),
+            ("turns", count(made.values().sum())),
+            ("commits", count(made.len())),
+            ("macros", self.macros_in(made.keys(), named)),
+        ]
+        .map(|(name, value)| (name, or_null(value.filter(|_| known))))
     }
 
     /// The record of the solve that the action `solve` began, as the module says. A solve that never was, or that undo has
@@ -182,11 +212,7 @@ impl<S: Store> CommandLayer<S> {
         self.on_record(CompletionRecordRef { solve, entry: None })?;
         let (kept, stands) = (&self.completion, self.finished_in(solve));
         let finished = stands.flatten();
-        let imported = kept.imports.contains(&solve);
-        let utc = |order: &u64| {
-            let note = self.ledger.notes.get(order).filter(|_| !(imported && *order == solve))?;
-            Some(note.utc.as_str())
-        };
+        let utc = |order: &u64| self.utc_of(solve, *order);
         let step = |entry: &u64, fields: Option<(&str, Value)>| {
             let words = or_null(self.words(&of(Some(*entry))));
             let own = [("entry", number(*entry)), ("utc", or_null(utc(entry).map(text))), ("words", words)];
@@ -207,11 +233,7 @@ impl<S: Store> CommandLayer<S> {
         let elsewhere = elsewhere.map(|entry| step(&entry, None)).collect();
 
         let (commits, jumbled) = self.commits_in(solve);
-        let whole = stands.is_some() && !imported;
-        let count = |n: usize| or_null(whole.then(|| number(n as u64)));
-        let days: Option<BTreeSet<_>> = commits.keys().map(|order| utc(order)?.get(..10)).collect();
-        let days = days.filter(|_| whole).map(|days| number(days.len() as u64));
-        let last = commits.keys().next_back().unwrap_or(&solve);
+        let last = utc(commits.keys().next_back().unwrap_or(&solve)).filter(|_| stands.is_some());
         let start = match kept.start_of(solve) {
             SolveStart::Mixed => text("mixed"),
             SolveStart::AtHome => text("home"),
@@ -219,24 +241,23 @@ impl<S: Store> CommandLayer<S> {
         };
         let puzzle = text(if jumbled { "jumble-on" } else { "jumble-off" });
         let steps = steps.iter().map(|(entry, orbits)| step(entry, Some(("orbits", Value::Array(orbits.clone())))));
-        Ok(json::object([
+        let read = [
             ("solve", number(solve)),
             ("puzzle", or_null(stands.map(|_| puzzle))),
             ("start", start),
             ("practice", Value::Bool(kept.practice)),
             ("first", or_null(utc(&solve).map(text))),
-            ("last", or_null(utc(last).filter(|_| stands.is_some()).map(text))),
-            ("days", or_null(days)),
-            ("turns", count(commits.values().sum())),
-            ("commits", count(commits.len())),
-            ("macros", or_null(self.macros_in(commits.keys()).filter(|_| whole))),
+            ("last", or_null(last.map(text))),
             ("complete", or_null(complete.map(Value::Bool))),
             ("entry", or_null(done.map(|entry| number(solve.max(entry))))),
             ("finished", or_null(finished.map(|_| Value::Array(steps.collect())))),
             ("unfinished", or_null(left.map(number))),
             ("words", or_null(self.words(&of(None)))),
             ("elsewhere", Value::Array(elsewhere)),
-        ]))
+            ("file", text(&super::record_file::file_name(last))),
+        ];
+        let work = self.work(solve, solve, &commits, true);
+        Ok(Value::Object(read.into_iter().chain(work).map(|(name, value)| (name.to_owned(), value)).collect()))
     }
 
     /// The check of the arguments of a row of this file, for its availability and before it is carried out.
@@ -247,6 +268,7 @@ impl<S: Store> CommandLayer<S> {
                 self.on_record(at.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "a record is {\"solve\", \"entry\"}"))?)
             }
             SOLVE_NOTE_ROW => self.said(args).map(|_| ()),
+            crate::documents::RECORD_FILE_ROW => self.filed(args).map(|_| ()),
             _ => Ok(()),
         }
     }
@@ -310,14 +332,14 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-fn number(n: u64) -> Value {
+pub(super) fn number(n: u64) -> Value {
     Value::Int(n as i64)
 }
 
-fn text(s: &str) -> Value {
+pub(super) fn text(s: &str) -> Value {
     Value::String(s.to_owned())
 }
 
-fn or_null(value: Option<Value>) -> Value {
+pub(super) fn or_null(value: Option<Value>) -> Value {
     value.unwrap_or(Value::Null)
 }

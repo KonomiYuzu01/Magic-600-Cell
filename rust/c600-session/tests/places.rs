@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     code, Caller, CancelReason, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table,
-    LOG_CHECK_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -271,6 +271,13 @@ impl Served {
         let args =
             [("destination", text(file)), ("format", text(LogFormat::Log.name())), ("history", text(WHOLE_SESSION))];
         self.shell.invoke(&mut self.layer, LOG_EXPORT_ROW, json::object(args)).unwrap()
+    }
+
+    /// The record of the session's solve as a file (K2 SM-11).
+    fn record(&mut self, file: &str) -> c600_command::Receipt {
+        let record = json::object([("entry", Value::Null), ("solve", Value::Int(0))]);
+        let args = [("destination", text(file)), ("record", record), ("words", Value::Bool(false))];
+        self.shell.invoke(&mut self.layer, RECORD_FILE_ROW, json::object(args)).unwrap()
     }
 
     /// An export to `file`, or a check of it.
@@ -1398,6 +1405,74 @@ fn r4_09_a_direct_save_does_not_hold_the_store() {
     job.join().unwrap().unwrap();
     exit.join().unwrap().unwrap();
     result.expect("exit blocked on an unrelated save").unwrap();
+}
+
+/// K2 SM-11, never: the record of a solve as a file takes the place of a file that is there without the solver's word, or a
+/// stop, a failure or a kill leaves a part of it under the chosen name or a file of its own beside it.
+#[test]
+fn a_record_file_is_whole_or_not_there() {
+    const FILE: &str = "logs/deep/x.json";
+    let disk = Disk::new("record");
+    let files = Checked { point: Point::Names, files: disk.folders.clone(), checks: Gate::default() };
+    let mut f = Served::new(files.clone());
+    let asked = |f: &mut Served| f.docs.clone().asking(|| f.record(FILE));
+    let none = |disk: &Disk| disk.holds("logs/deep", &[]);
+
+    // Stopped before it begins, it leaves nothing, and its place is free.
+    let export = asked(&mut f);
+    let Status::Running(job) = export.status else { panic!("{:?}", export.status) };
+    f.shell.invoke(&mut f.layer, "job.stop", json::object([("job", Value::Int(job as i64))])).unwrap();
+    f.layer.run_jobs();
+    assert!(matches!(f.outcome(&export), Status::Cancelled(_)));
+    none(&disk);
+
+    // A file that came to be there after the admission stays, and then one that is there when the row asks.
+    let export = asked(&mut f);
+    disk.put(FILE, b"mine");
+    let ended = f.finish(&export);
+    assert!(matches!(&ended, Status::Failed(e) if e.code == code::CONFIRMATION_REQUIRED), "{ended:?}");
+    let refused = asked(&mut f);
+    assert!(matches!(&refused.status, Status::Refused(e) if e.code == code::CONFIRMATION_REQUIRED), "{refused:?}");
+    assert!(f.layer.live_jobs().is_empty());
+    assert_eq!(disk.get(FILE), b"mine");
+
+    // The solver's word replaces it, whole and at once: until the new file has its name, the old one stands there. So it
+    // does after a kill at this point.
+    files.checks.set(At::Armed);
+    let export = f.record(FILE);
+    f.layer.run_jobs();
+    assert!(files.checks.wait(At::Stopped, true, Duration::from_secs(30)), "the thread came to the name");
+    assert_eq!(disk.get(FILE), b"mine");
+    files.checks.go();
+    assert!(matches!(f.finish(&export), Status::Completed(_)));
+    let written = disk.get(FILE);
+    let (answer, file) = (f.answer(&export), json::parse(&written).expect("a whole document"));
+    assert_eq!(file.get("format"), Some(&text("c600-solve-record")));
+    assert_eq!(
+        (answer.get("file"), answer.get("format"), answer.get("texts")),
+        (Some(&text(FILE)), Some(&text("solve-record")), Some(&Value::Int(0)))
+    );
+    assert_eq!(answer.get("sha256"), Some(&text(&c600_digest::sha256_hex(&written))));
+    disk.holds("logs/deep", &["x.json"]);
+
+    // The session's own log and a place outside the opened folders are no places for it, and nothing is made there.
+    for place in [SESSION_FILE, "../x.json", "elsewhere/x.json"] {
+        let refused = f.record(place);
+        assert!(matches!(&refused.status, Status::Refused(_)), "{place}: {:?}", refused.status);
+    }
+    drop((files, f));
+
+    // A write that fails leaves the file that was there, or none.
+    let files = Gated::new(disk.folders.clone());
+    let mut f = Served::new(files.clone());
+    files.broken.set(At::Armed);
+    let export = f.record(FILE);
+    let ended = f.finish(&export);
+    assert!(!matches!(ended, Status::Completed(_)), "{ended:?}");
+    assert_eq!(disk.get(FILE), written);
+    disk.holds("logs/deep", &["x.json"]);
+    drop((files, f));
+    disk.end();
 }
 
 /// A little more than the time that a job waits for another one's thread.

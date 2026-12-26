@@ -834,6 +834,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("origins.rs", &[]),
         ("playback.rs", &playback),
         ("preview.rs", &[]),
+        ("record_file.rs", &[]),
         ("roles.rs", &[]),
         ("run_preview.rs", &runs),
         ("scramble.rs", &[]),
