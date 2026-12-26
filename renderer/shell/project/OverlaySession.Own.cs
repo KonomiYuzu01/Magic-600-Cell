@@ -93,8 +93,20 @@ public sealed partial class OverlaySession
     public IReadOnlyList<OwnChange> NotKept => Own().Where(change => !change.Kept).ToArray();
 
     /// <summary>The same for the one question of a close. It asks where at least one of them can be kept, and names them all then:
-    /// one that cannot be kept is lost whatever the solver answers. Another solve loses none.</summary>
-    internal IReadOnlyList<Loss> Lost => NotKept is var lost && lost.Any(change => change.CanKeep) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+    /// one that cannot be kept is lost whatever the solver answers. Another solve loses none. A layout of which only a dock's
+    /// panel was opened or closed does not ask: every look at a list does that.</summary>
+    internal IReadOnlyList<Loss> Lost => NotKept is var lost && lost.Any(change => change.CanKeep && !OnlyDocks(change.Place)) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+
+    private bool OnlyDocks(string place)
+    {
+        if (!place.StartsWith("layouts.", StringComparison.Ordinal)) return false;
+        string? Panes(IReadOnlyDictionary<string, string> all)
+        {
+            if ((all.GetValueOrDefault(place) ?? LayoutOf(_shippedLayouts!, place["layouts.".Length..])) is not { } text) return null;
+            JsonNode layout = JsonNode.Parse(text)!; (layout["arrangement"] as JsonObject)?.Remove("docks"); return layout.ToJsonString();
+        }
+        return Panes(Live()) == Panes(Entries(_known));
+    }
 
     // The host names an entry that is out of use by its place, or by its number in the file.
     private IReadOnlyDictionary<string, string> LeftOut() => LeftOut(InForce!.Left, _known);

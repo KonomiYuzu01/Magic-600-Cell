@@ -80,8 +80,8 @@ Each draws now, with a meaning that holds. The art line may redraw it and keep t
   (sequence :273, :374).
 - **`mark.practice`**: cue "a tab on the view border's corner" (`design/system.json:659-663`). It draws as a chip in
   the view's mark row (`Chrome/Ui/ChromeFrame.cs:133-137`, through `shell/D02/ShellSession.cs:131`). Its glyph id
-  `mark.practice` is not in `design/icons.json`, so the chip shows the id as text (`Chrome/Ui/ChromeIcons.cs:38-39`;
-  inferred from the code, not seen in a window). D03's C4 repeats it on every free pane head
+  `mark.practice` was not in `design/icons.json`, so the chip showed the id as text (seen in the product's window on
+  26 December 2026); since then it has the glyph `flask-conical`, which the art line may replace. D03's C4 repeats it on every free pane head
   (`ChromeFrame.cs:848-850`).
 - **`mark.jumble`**: cue "a notched corner on the view border" (`design/system.json:664-668`). Its colour slot is not
   read: the mark and the top bar's mode cell take `accent.strong` (`Chrome/Ui/JumbleHost.cs:772`,

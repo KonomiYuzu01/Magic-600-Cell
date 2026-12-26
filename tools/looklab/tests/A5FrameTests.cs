@@ -46,6 +46,8 @@ internal static partial class Program
         Check(icons.Font.EndsWith("lucide.woff2", StringComparison.Ordinal) && icons.Icons.Count >= 20, "icon set");
         Equal(icons.Icons["panel.history"], new IconEntry("history", "H"));
         Check(icons.Icons.Values.Select(i => i.Glyph).Distinct().Count() == icons.Icons.Count, "two meanings share a glyph");
+        // A mark on a view without an icon would show its id as text.
+        Check(PracticeMark.BorderMarks(true, "Global").All(mark => icons.Icons.ContainsKey(mark.Glyph)), "the practice mark has no icon");
         Refuse(() => IconSet.Parse(text.Replace("\"fallback\": \"H\"", "\"fallback\": \"History\"")), "panel.history");
         Refuse(() => IconSet.Parse(text.Replace("\"font\": \"lucide-static", "\"font\": \"../lucide-static")), "icons");
         Refuse(() => IconSet.Parse(text.Replace("lucide.woff2", "lucide.ttf")), "icons");
