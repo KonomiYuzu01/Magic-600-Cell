@@ -292,3 +292,34 @@ fn the_table_loads_through_the_asset_check() {
     assert_eq!(table.frame(0, 0), Some(&[7911, 9960][..]));
     assert!(SetupTable::load(&repository().join("no-such-assets")).is_err());
 }
+
+/// The kernel's own lookup and the certified table say the same of a position: the same nodes in the same order. So a
+/// list that the product shows and one that a program reads never differ. An orbit or a position that is none is refused.
+#[test]
+fn the_kernel_names_the_table_s_nodes_for_every_position() {
+    let (kernel, table) = (kernel(), table());
+    let every: Vec<i64> = (0..PIECES as i64).collect();
+    let mut found = 0;
+    for row in kernel.positions(&kernel.solved(), &every).unwrap() {
+        let (orbit, position) = (row.orbit, row.piece);
+        if orbit < 0 {
+            assert!(kernel.setup_nodes(orbit.into(), position as i64).is_err());
+            continue;
+        }
+        let nodes = table.nodes(orbit as usize, position);
+        // The scan is of a whole orbit, so of the others only some positions are asked.
+        if matches!(orbit, 0 | 33 | 34) || position % 50 == 0 || nodes.is_empty() {
+            assert_eq!(kernel.setup_nodes(orbit.into(), position as i64).unwrap(), nodes, "{orbit} {position}");
+            found += 1;
+            assert_eq!(nodes.is_empty(), table.buffers(orbit as usize).unwrap().contains(&position));
+        }
+    }
+    assert!(found > 6_000, "{found}");
+    for (orbit, position) in
+        [(-1, 2712), (35, 2712), (i64::MAX, 2712), (33, -1), (33, 177_120), (33, i64::MIN), (34, 2712), (32, 2712)]
+    {
+        let refused = kernel.setup_nodes(orbit, position).unwrap_err();
+        assert_eq!(refused.code, c600_kernel::codes::NAMED_OBJECT_INVALID);
+        assert_eq!(refused.message, format!("no position {position} in orbit {orbit}"));
+    }
+}

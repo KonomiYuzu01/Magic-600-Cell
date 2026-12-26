@@ -16,7 +16,7 @@
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
-//! | `setup.rows` | not built yet: `setups.rs` |
+//! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //!
 //! ## An answer
 //!
@@ -38,7 +38,7 @@
 //!   gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
 //! - A phase is `{"phase", "record", "parts", "turns", "letters", "refusal", "notice"}`: its parts in order, the number of
 //!   its turns and the turns, or why it gives none. Parts or letters that are too long for an answer are null, and `notice`
-//!   says so; no part is left out of a list.
+//!   says so; no part is left out of a list. A named part with `"inverse": true` is that word played backwards.
 //! - Of `solve.completion`, `facts` are the present head's, or null when they are not known: never zero, never finished.
 //!   They are `{"complete", "colours_restored", "left", "centres": row, "orbits": [row, ...]}` with the 35 orbits in their
 //!   fixed order, and a row is `{"orbit", "solved", "pieces", "home", "moved", "turned", "off_lattice", "colours"}`:
@@ -90,11 +90,6 @@ fn number(value: u64) -> Value {
 
 fn invalid(what: &str) -> Failure {
     (M6H_E_INVALID_ARGUMENT, format!("the request {what}"))
-}
-
-/// Why a reading that has its place here has no answer: the package that builds it has not come yet.
-pub(crate) fn not_built() -> Error {
-    Error::new(code::ROW_NOT_BUILT, "not in this build yet")
 }
 
 /// What a reading asks the host for beside the layer.

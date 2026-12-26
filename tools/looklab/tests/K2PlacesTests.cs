@@ -84,10 +84,14 @@ internal static partial class Program
         // The shell's own question, as ShellChrome.cs asks it in the solver's start.
         Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("_ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,", StringComparison.Ordinal), "the shell does not refuse a sample's row");
         var palette = new PaletteModel(registry, keys, (row, _) => SampleRows.Has(row) ? RowWords.NotBuilt : null);
-        foreach (string row in SetupSearch.Ids)
+        // Every row that the table still holds: a row leaves it when the session answers for it.
+        string[] prepared = registry.Order.Where(SampleRows.Has).ToArray();
+        Check(prepared.Length > 0, "no row is prepared only, so this test proves nothing");
+        var offered = prepared.Where(row =>
         {
             var listed = palette.Rows(registry.Commands[row].Label).Where(r => r.Command == row).ToArray();
-            Check(listed.Length > 0 && listed.All(r => r.Unavailable == RowWords.NotBuilt), row + " is offered");
-        }
+            return listed.Length == 0 || listed.Any(r => r.Unavailable != RowWords.NotBuilt);
+        });
+        Equal(string.Join(", ", offered), "");
     }
 }

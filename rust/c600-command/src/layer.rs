@@ -1546,7 +1546,11 @@ impl<S: Store> CommandLayer<S> {
                 if stored.row == GRIP_REBIND_ROW || stored.row == MACRO_SAVE_ROW {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
-                if !roles::switches(&stored.row) && stored.records.iter().any(|write| reserved_by_row(&write.name)) {
+                if setups::row(&stored.row) {
+                    self.replay_setup(stored)?;
+                } else if !roles::switches(&stored.row)
+                    && stored.records.iter().any(|write| reserved_by_row(&write.name))
+                {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
                 if customisation::change_in(stored).is_err() {
