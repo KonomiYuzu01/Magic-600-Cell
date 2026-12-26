@@ -366,7 +366,7 @@ fn requests(solve: &mut Solve) -> Vec<Value> {
     let first = solve.value(&page("moves", 200, None));
     let mut requests = vec![page("moves", 3, None), page("layout", 3, None), library(2, None)];
     requests.extend(["macro.selected", "draft.phases"].map(bare));
-    requests.push(completion(3, None));
+    requests.extend([completion(3, None), record(0)]);
     for entry in rows(&first, "value.entries") {
         for name in ["undo", "redo", "rollback", "partial", "copy", "preview", "save", "branch"] {
             requests.push(action(&first, get(entry, "entry"), name));
@@ -714,6 +714,36 @@ fn a_request_of_another_form_answers_no_reading() {
     }
 }
 
+fn record(solve: u64) -> Value {
+    json::object([("read", text("solve.record")), ("solve", number(solve))])
+}
+
+/// A solve that is finished by its last step.
+fn finished() -> Solve {
+    let mut solve = Solve::new();
+    solve.commit(&[1, 2]);
+    solve.save("back", recipe(&[-2]));
+    solve.run("macro.add", json::object([("phase", text("Core")), ("macro", named("back", 1))]));
+    solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
+    solve.commit(&[-1]);
+    solve
+}
+
+/// `solve.record`: the layer's own record, whole; a solve that never was has none.
+#[test]
+fn a_record_is_that_of_the_solve_it_names() {
+    let mut solve = finished();
+    let read = solve.value(&record(0));
+    assert_eq!(get(&read, "value"), &solve.layer.solve_record(0).unwrap());
+    let steps = rows(&read, "value.finished");
+    assert_eq!((steps.len(), get(&steps[0], "entry"), rows(&steps[0], "orbits").len()), (1, &number(5), 35));
+    solve.refused(&record(3), c600_command::code::REVISION_GONE);
+    let mut other = record(0).as_object().unwrap().clone();
+    other.insert("entry".to_owned(), Value::Null);
+    solve.refused(&Value::Object(other), c600_command::code::ARGUMENT_FORM);
+    solve.refused(&bare("solve.record"), c600_command::code::ARGUMENT_FORM);
+}
+
 /// `tests/data/solve-readings.json` is what this module answers now, but for the epoch, which is random: 7 stands for it.
 /// Run with `C600_WRITE_READINGS=1` to write it anew, and run LookLab's tests on it then.
 #[cfg(debug_assertions)]
@@ -830,6 +860,8 @@ fn the_tracked_answers_are_this_modules() {
     let draft = json::object([("draft", c600_command::solving::draft_ref())]);
     solve.run("operation.cleanup.from_prepare", draft);
     case(&mut solve, "phases inverted", &bare("draft.phases"));
+
+    case(&mut finished(), "record", &record(0));
 
     let mut solve = told().reopened();
     openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));

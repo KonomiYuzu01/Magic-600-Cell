@@ -165,6 +165,7 @@ use crate::workspace::{
 };
 use library::MACRO_SELECT_ROW;
 use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
+use solve_record::COMPLETION_ROW;
 
 pub mod completion;
 pub mod computing;
@@ -189,6 +190,7 @@ pub mod roles;
 mod run_preview;
 pub mod scramble;
 pub mod setups;
+pub mod solve_record;
 pub mod solving;
 
 use computing::Held;
@@ -2781,6 +2783,7 @@ impl<S: Store> CommandLayer<S> {
         }
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
+        self.check_solve_record(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3009,7 +3012,7 @@ impl<S: Store> CommandLayer<S> {
                 self.exclusive_free()
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
-            MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW => Ok(()),
+            MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW | COMPLETION_ROW => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if setups::row(id) => self.setups_gate(id),
@@ -3159,6 +3162,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != MACRO_SAVE_ROW
             && row.id != MACRO_SELECT_ROW
             && row.id != MACRO_METADATA_ROW
+            && !solve_record::row(&row.id)
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
             && row.id != WORKSHEET_COMPARE_ROW
@@ -3360,6 +3364,10 @@ impl<S: Store> CommandLayer<S> {
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
             history::ROW => Ok((None, Status::Accepted)),
+            // The window reads the record itself ([`CommandLayer::solve_record`]).
+            COMPLETION_ROW => {
+                self.check_solve_record(COMPLETION_ROW, &invocation.args).map(|()| (None, Status::Accepted))
+            }
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
