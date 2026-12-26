@@ -80,8 +80,9 @@ internal interface ISolveHost
     (bool Taken, string Answer, string Why) Lifecycle(string request);
 }
 
-/// <summary>What a question is about: a row that waits for the solver's confirmation, or how a close ended.</summary>
-internal enum SolveAsks { Row, Ended }
+/// <summary>What a question is about: a row that waits for the solver's confirmation, how a close ended, or the mix of a new
+/// solve.</summary>
+internal enum SolveAsks { Row, Ended, Mix }
 
 /// <summary>A question to the solver: its title, its lines and its answers. The last answer is the one that changes nothing
 /// more: leaving the question gives it.</summary>
@@ -94,6 +95,9 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
     /// <summary>The puzzle that a yes makes, by the host's name of it, where the question of a new solve asks for it
     /// (<see cref="SessionLifecycle.Choose"/>), or null.</summary>
     public string? Puzzle { get; init; }
+
+    /// <summary>How that solve is mixed once it is made, or null: it starts solved.</summary>
+    public MixWish? Mix { get; init; }
 }
 
 internal enum SolveEnd { Asked, Switched, Leaves, Refused }
@@ -152,8 +156,12 @@ internal sealed class SessionLifecycle
     /// question's own button. The adapter makes that event where the press arrives; nothing here makes one.</summary>
     public const string ConfirmArgument = "confirm", QuestionInput = "session question";
     public const string ConfirmWord = "Confirm", CancelWord = "Cancel", CloseWord = "Close";
+    /// <summary>The words of a mix: its stop, and the one button of a mix that ended before it was whole.</summary>
+    public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Clear the draft";
     /// <summary>The host's names of the two puzzles of a new solve.</summary>
     public const string Standard = "jumble-off", Jumbling = "jumble-on";
+    // The row that mixes a new solve of a puzzle. A puzzle that has none here starts solved.
+    private static readonly IReadOnlyDictionary<string, string> Mixers = new Dictionary<string, string> { [Standard] = "session.scramble" };
     // The host's own refusals (lifecycle.rs) of what the window knows already, so that a row says why before it is run.
     public const string NeedsFolder = "a session folder is required", NeedsFixture = "a practice fixture is required",
         NeedsSolve = "practice requires an open solve", InPractice = "leave practice with a confirmed practice action first",
@@ -194,6 +202,11 @@ internal sealed class SessionLifecycle
     /// </summary>
     public string? Folder => host == null ? null : Runs ?? Open.Folder;
     public SolveQuestion? Question { get; private set; }
+    /// <summary>The mix of the solve that was made last, while it runs or the solver has not answered how it ended, or null. It goes
+    /// with the opening that it is for (<see cref="Adopt"/>).</summary>
+    public SolveMix? Mix { get; private set; }
+    /// <summary>What a mix asks of the window, once the frame stands.</summary>
+    public IMixHost? Mixer { get; set; }
     /// <summary>The newest recovery copy that the host made and named, or null when that is another solve's: the host makes a
     /// copy in the folder of the solve that it is of (lifecycle.rs).</summary>
     public string? Recovery => copy != null && Path.GetDirectoryName(copy) == Open.Folder ? copy : null;
@@ -220,7 +233,7 @@ internal sealed class SessionLifecycle
     {
         host = null;
         Open = OpenSolve.None;
-        (practised, copy, Named, Unread) = (null, null, null, null);
+        (practised, copy, Named, Unread, Mix) = (null, null, null, null, null);
         Decline();
     }
 
@@ -231,6 +244,7 @@ internal sealed class SessionLifecycle
         SolveOpening before = Open.Opening;
         (Open, Unread) = (now, unread);
         if (now.Opening == before && !anew) return;
+        Mix = null;
         Decline();
         Changed();
     }
@@ -273,7 +287,7 @@ internal sealed class SessionLifecycle
     /// <summary>Why a row cannot run now, or null.</summary>
     public string? Reason(string command, string? argument)
     {
-        if (choosing) return SessionServices.BusyWords;
+        if (choosing || Mix is { Live: true } && command != Exit) return SessionServices.BusyWords;
         string? given = Given(argument);
         if (given == ConfirmArgument) return Question is { Asks: SolveAsks.Row } asked && asked.Row == command ? null : SessionGate.NotConfirmed;
         return command switch
@@ -331,6 +345,17 @@ internal sealed class SessionLifecycle
     // goes.
     private SolveCall Confirmed(string command, UserEvent asked)
     {
+        (MixWish? mix, string? puzzle) = (Question!.Mix, questioned);
+        SolveCall call = Carried(command, asked);
+        if (mix == null) return call;
+        // Asked about texts or once more, the solver still wants the solve mixed. Only the solve that this very press made is.
+        if (call.End == SolveEnd.Asked) Question = Question! with { Mix = mix, Lines = Tells(command, questioned, mix) };
+        else if (call.End == SolveEnd.Switched && Mixer is { } window) Mix = new SolveMix(window, Mixers[puzzle!], mix, asked);
+        return call;
+    }
+
+    private SolveCall Carried(string command, UserEvent asked)
+    {
         (string? given, IReadOnlyList<HeldDocument> texts, SolveOpening of) = (questioned, Question!.Texts, Open.Opening);
         Decline();
         if (texts.Count == 0) return Send(command, given);
@@ -343,9 +368,9 @@ internal sealed class SessionLifecycle
     }
 
     // What the question of a row says that the row does.
-    private IReadOnlyList<string> Tells(string command, string? given) => command switch
+    private IReadOnlyList<string> Tells(string command, string? given, MixWish? mix = null) => command switch
     {
-        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard" },
+        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + mix.Words }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
@@ -365,14 +390,42 @@ internal sealed class SessionLifecycle
     private SolveCall Anew(string command, string? given, string why) =>
         Leaving(command, given) switch { null => new SolveCall(SolveEnd.Refused, Plain(why)), { End: SolveEnd.Asked } again => again with { Words = Plain(why) }, var stops => stops };
 
-    /// <summary>The solver chose the puzzle of the new solve that <paramref name="of"/> asks about. Nothing is sent: it goes into that
-    /// question, which stands in its place from then on. Null where <paramref name="of"/> does not stand any more.</summary>
-    public SolveQuestion? Choose(SolveQuestion of, string puzzle)
+    /// <summary>The solver chose the puzzle of the new solve that <paramref name="of"/> asks about, and with <paramref name="mix"/>
+    /// that it starts mixed. Nothing is sent: it goes into that question, which stands in its place from then on. Null where
+    /// <paramref name="of"/> does not stand any more. A puzzle that cannot be mixed starts solved (<see cref="NoMix"/>).</summary>
+    public SolveQuestion? Choose(SolveQuestion of, string puzzle, MixWish? mix = null)
     {
         if (!ReferenceEquals(Question, of) || of.Puzzle == null || PuzzleOf(puzzle) is not { } chosen) return null;
         questioned = chosen;
-        return Question = of with { Puzzle = chosen, Lines = Tells(New, chosen) };
+        MixWish? starts = NoMix(chosen) == null ? mix : null;
+        return Question = of with { Puzzle = chosen, Mix = starts, Lines = Tells(New, chosen, starts) };
     }
+
+    /// <summary>Why a new solve of this puzzle cannot start mixed, or null.</summary>
+    public static string? NoMix(string? puzzle) => puzzle != null && Mixers.ContainsKey(puzzle) ? null : RowWords.NotBuilt;
+
+    /// <summary>What the window asks about <see cref="Mix"/> now: its stop while it runs, and the one thing that is left to do where it
+    /// ended before it was whole. Null for a solve that is mixed whole, and without a mix. It says of the solve only what is so.
+    /// </summary>
+    public SolveQuestion? Mixing
+    {
+        get
+        {
+            if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
+            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? "The scramble still stands in the draft: " + Plain(still) : null;
+            var (title, lines, answers) = mix.At switch
+            {
+                MixAt.Mixed => ("The solve is mixed", new[] { left }, new[] { ClearWord, CloseWord }),
+                MixAt.Unknown => ("It is not known whether the solve is mixed", new[] { why }, new[] { CloseWord }),
+                MixAt.Failed or MixAt.Stopped => ("The solve is there and still solved", new[] { why, left }, new[] { MixWord, CloseWord }),
+                _ => ("Mixing", new[] { mix.Words, mix.Held }, new[] { StopWord }),
+            };
+            return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers);
+        }
+    }
+
+    /// <summary>The solver has the answer about the mix, and nothing of it is asked any more.</summary>
+    public void Unmix() => Mix = null;
 
     /// <summary>The solver left the question: nothing is sent.</summary>
     public void Decline() => (Question, questioned) = (null, null);

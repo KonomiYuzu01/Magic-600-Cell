@@ -568,7 +568,7 @@ internal static partial class Program
     private sealed class K2P3Box
     {
         private readonly K2P3Host host;
-        public string Text { get; private set; } = "starter";
+        public string Text { get; private set; } = "";
         // What the field was last given, and how often that was of another script.
         public ScriptView? View { get; private set; }
         public int Others { get; private set; }
@@ -578,7 +578,7 @@ internal static partial class Program
         public K2P3Box(K2P3Host host)
         {
             this.host = host;
-            host.Services.Field.Code = new CodeText(() => Text, Show, "starter");
+            host.Services.Field.Code = new CodeText(() => Text, Show, "");
         }
         // As EditorPanel.Show: a text that is set is a step of the history too, and the view says whether the history ends.
         private void Show(ScriptView view)

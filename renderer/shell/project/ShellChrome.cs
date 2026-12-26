@@ -229,7 +229,9 @@ public sealed class ShellChrome
         {
             if (pane.Id == ShellPreview.Pane && live && ShellJumble.On && !SampleOn) continue;
             // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
-            frame.AddPane(pane.Id, pane.Title, ChromeBody.PaneState("notdrawn", pane.Title + ": " + NotHere),
+            // The live editor stands in its own pane; sample mode puts the sample's there.
+            frame.AddPane(pane.Id, pane.Title, pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)
+                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + NotHere),
                 pane.Id == "preview" ? ViewBinding.Preview : null);
         }
         // The core draws one view, beneath the window: the Global view is an opening. The Local view is not drawn yet.

@@ -70,11 +70,12 @@ public sealed class LayoutKeeps
         string before = model.Store();
         if (!model.Apply(own)) return false;
         if (from != null) Keep(from, before, fromOwn);
-        baseline = model.Store();
-        if (Working(to) is { } kept) model.Apply(kept);
+        baseline = model.Arranged();
+        // An arrangement that was kept is not the layout's own, so it lays none (FrameModel.Apply).
+        if (Working(to) is { } kept) model.Apply(kept, false);
         else if (TakeSession(to) is { } held)
         {
-            if (model.Apply(held)) said = SessionNotice(name);
+            if (model.Apply(held, false)) said = SessionNotice(name);
             else { said = Refused(name + ": the session's layout", model.Refusal ?? "it cannot be read"); model.Apply(own); }
         }
         return true;
@@ -86,9 +87,9 @@ public sealed class LayoutKeeps
     // Save as: the arrangement in force is written under the name, and the layout the frame leaves keeps its edits.
     public string SaveAs(FrameModel model, string from, string fromOwn, string name)
     {
-        string arrangement = model.Store();
-        Keep(from, arrangement, fromOwn);
-        return Save(name, arrangement);
+        Keep(from, model.Store(), fromOwn);
+        model.Take();
+        return Save(name, model.Store());
     }
 
     // ----- the session's layout (ADR-D03.5) -----
@@ -339,6 +340,6 @@ public sealed class LayoutKeeps
     {
         var probe = new FrameModel();
         foreach (DockSide side in probe.Docks.Keys) probe.AddDockPanel(side, "probe." + side);
-        return probe.Apply(arrangement) ? null : probe.Refusal;
+        return !probe.Apply(arrangement) ? probe.Refusal : JsonNode.Parse(arrangement)!.AsObject().ContainsKey(FrameModel.ByHand) ? "the stored arrangement cannot be read: " + FrameModel.ByHand + ": unknown key" : null;
     }
 }

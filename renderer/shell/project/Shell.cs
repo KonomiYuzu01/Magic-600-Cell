@@ -49,9 +49,9 @@ namespace Magic600.Shell;
 /// fresh copy of its session, which the host reopens at the revision that counts the fixture's presses; when
 /// M600_RUNTIME names the c600-runtime binary, the host starts the language runtime's process; with the event log,
 /// <see cref="StartupLog"/> records both and the first correct frame, and when M600_EXIT_AT_FIRST_FRAME is 1 the shell
-/// quits once that frame is shown. LP4-3 (a draft): when M600_EDITOR is 1 the shell creates the editor panel
-/// (<see cref="Editor.EditorPanel"/>), the write-check-run flow of a .6cs macro over the editor library
-/// (M600_EDITOR_DLL); while its code field has the focus, the keys go on to it as well as to the session's router.
+/// quits once that frame is shown. The live editor (<see cref="Editor.EditorPanel"/>), the write-check-run flow of a .6cs
+/// macro over the editor library (M600_EDITOR_DLL), is the frame's pane `editor`, or with M600_EDITOR a panel in a window
+/// without a frame; while its code field has the focus, the keys go on to it as well as to the session's router.
 /// </remarks>
 public partial class Shell : Control
 {
@@ -112,7 +112,7 @@ public partial class Shell : Control
         }
     }
     private readonly List<IShellModule> _modules = new();
-    /// <summary>LP4-3's editor panel, one of <see cref="_modules"/> when M600_EDITOR is 1.</summary>
+    /// <summary>The live editor, one of <see cref="_modules"/> where the window has one (<see cref="EditorAdapter"/>).</summary>
     private Editor.EditorPanel? _editor;
     private StartupLog? _startup;
     /// <summary>The engine revision the session opened at (charter E3's R0).</summary>
@@ -538,14 +538,15 @@ public partial class Shell : Control
         {
             _modules.Add(new Lx2.Lx2Module(new ShellContext(window, this, _log, hostLibrary, _host)));
         }
-        if (System.Environment.GetEnvironmentVariable("M600_EDITOR") == "1")
-        {
-            _editor = new Editor.EditorPanel(new ShellContext(window, this, _log, hostLibrary, _host));
-            _modules.Add(_editor);
-        }
         if (_modules.Count > 0)
         {
             WindowHook.Install(window, _modules);
+        }
+        // After the hook: the editor reads none of the window's messages, so a window with nothing else has no hook.
+        _editor = ShellAdapters.Editor.Open(new ShellContext(window, this, _log, hostLibrary, _host), FrameFolder() is not null);
+        if (_editor is not null)
+        {
+            _modules.Add(_editor);
         }
     }
 

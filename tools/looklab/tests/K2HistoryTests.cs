@@ -317,6 +317,7 @@ internal static partial class Program
         SolveOrigin Of(string kind, string? document = null) => new(kind, null, null, document, null, null, null, null);
         Equal(SolveHistoryWords.Origin(Of("script", "corner.6cs")), "script corner.6cs"); Equal(SolveHistoryWords.Origin(Of("script")), "script"); Equal(SolveHistoryWords.Origin(Of("repair")), "repair"); Equal(SolveHistoryWords.Origin(Of("import")), "import");
         Equal(SolveHistoryWords.Origin(Of("part") with { First = 2, Of = 5, From = Of("repair") }), "first 2 of 5 turns, repair"); Equal(SolveHistoryWords.Origin(Of("workspace")), null);
+        Equal(SolveHistoryWords.Origin(Of("scramble") with { Length = 1_000, Seed = 7 }), "scramble, seed 7");
     }
 
     // There are never two histories in the program, and the window follows the host after each reading.

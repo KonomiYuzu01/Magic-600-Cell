@@ -342,7 +342,7 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        for part in ("lifecycle", "independent_audit", "writes", "rest"):
+        for part in ("lifecycle", "independent_audit", "writes", "flows", "rest"):
             self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
 

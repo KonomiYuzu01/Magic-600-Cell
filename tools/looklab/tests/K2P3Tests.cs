@@ -228,18 +228,18 @@ internal static partial class Program
     }
 
     // Items 1 and 4, P3-25: the field is open for typing only with a session and one of its scripts, and each change is the session's
-    // in the same event. Until then it shows the starter, which nobody can change.
+    // in the same event. Until then it is empty and takes nothing.
     private static void K2P3TheFieldIsAScriptOfTheSession()
     {
-        var closed = new K2P3Box(new K2P3Host(false)); Equal((closed.Text, closed.View), ("starter", new ScriptView("starter", SessionRows.NoSession, true, false)), "the field without a session");
-        var host = new K2P3Host(); var box = new K2P3Box(host); Equal((box.Text, box.View!.Unavailable), ("starter", ScriptField.NoScript), "the field without a script");
+        var closed = new K2P3Box(new K2P3Host(false)); Equal((closed.Text, closed.View), ("", new ScriptView("", SessionRows.NoSession, true, false)), "the field without a session");
+        var host = new K2P3Host(); var box = new K2P3Box(host); Equal((box.Text, box.View!.Unavailable), ("", ScriptField.NoScript), "the field without a script");
         host.Run("file.document.new", "script"); Equal((box.Text, box.Editable), ("", true), "a new script"); box.Type("typed"); Equal((host.Texts, host.Unsaved), ("typed", "Untitled script 1"), "the first change"); box.Type("typed more"); Equal((host.Docs.Count, host.Texts), (1, "typed more"), "the second");
         host.Opened("a.6cs", "one\r\ntwo\r\n"); Equal(box.Text, "one\ntwo\n", "the script the window shows"); int calls = host.Calls.Count; host.Services.Settle(); host.Services.Settle(); Equal(host.Calls.Count, calls, "a step asks the host with nothing new");
         box.Type("one\nthree\n"); Equal((host.Docs["solves/a.6cs"].Text, box.Text), ("one\r\nthree\r\n", "one\nthree\n"), "the file's line ends");
         host.Put("solves/a.6cs", "another's"); Equal(box.Text, "another's", "a change from elsewhere"); host.Show("session"); Equal((box.Text, box.Editable), ("another's", true), "the session has no text for the field");
         // Another solve has none of it, and after the session nobody has.
-        host = new K2P3Host(); box = new K2P3Box(host); host.Run("file.document.new", "script"); box.Type("mine"); host.Switch("s2"); Equal((box.Text, box.Editable), ("starter", false), "the earlier solve's text stays");
-        host.Switch("s1"); host.Show("untitled-1"); Equal((box.Text, box.Editable), ("mine", true), "the first solve's script again"); host.Feed.End(); host.Services.Settle(); Equal((box.Text, box.View!.Unavailable), ("starter", SessionRows.NoSession), "after the session");
+        host = new K2P3Host(); box = new K2P3Box(host); host.Run("file.document.new", "script"); box.Type("mine"); host.Switch("s2"); Equal((box.Text, box.Editable), ("", false), "the earlier solve's text stays");
+        host.Switch("s1"); host.Show("untitled-1"); Equal((box.Text, box.Editable), ("mine", true), "the first solve's script again"); host.Feed.End(); host.Services.Settle(); Equal((box.Text, box.View!.Unavailable), ("", SessionRows.NoSession), "after the session");
         // P3-31: the next opening shows a script of the same name, number and text at once. It is another one, and nothing that was found
         // in the first is of it.
         host = new K2P3Host(starts: _ => new[] { ("x", "solves/x.6cs") }, files: disk => disk[K2P3Path("x.6cs")] = "mine"); box = new K2P3Box(host);
@@ -290,7 +290,7 @@ internal static partial class Program
             Equal((host.Texts, texts.Contains("typed", StringComparison.Ordinal), box.Text, box.View), (texts, false, "typed", new ScriptView("typed", why + " · copy it or take the session's text", false, true)), what);
             int sent = host.Sent.Count; Equal((host.Run("file.document.new", "script"), host.Sent.Count), (box.View!.Unavailable, sent), "a row over the text, " + what);
             string? copy = null; host.Services.Field.Copy(text => copy = text); Equal((copy, box.Text, box.View.Unavailable, host.Services.Field.Held()), ("typed", "typed", why + " · copied · take the session's text", null), "a copy, " + what);
-            host.Services.Take(); Check(!box.View.Refused && (box.Text == "starter" || texts.Split('|').Contains(box.Text)), $"the session's text, {what}: {box.Text}"); Equal(host.Texts, texts, "after it, " + what);
+            host.Services.Take(); Check(!box.View.Refused && (box.Text == "" || texts.Split('|').Contains(box.Text)), $"the session's text, {what}: {box.Text}"); Equal(host.Texts, texts, "after it, " + what);
         }
         // Taken without a copy, and the next change is of what the field then shows.
         var (last, field) = K2P3Script(); last.Writes(a, "another's"); field.Type("typed"); last.Services.Take(); Equal((field.Text, field.Editable), ("another's", true), "the session's text"); field.Type("typed on it"); Equal(last.Texts, "typed on it");
@@ -733,9 +733,9 @@ internal static partial class Program
         InOrder(Body(shell, "private void SendTurn("), "a key of the history or of a macro", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord)", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)", "chord == Editor.EditorPanel.Key", "ShellAdapters.Services.Held() is { } held", "return;", ".KeyPost(");
         InOrder(Body(results, "private void AttachResults("), "the rows of the window", "ShellAdapters.Services.Follows(Gate, Losses);", "Prepare = ((ISessionHost)this).Prepare", "adapter.Attach(seat)"); InOrder(Body(adapter, "public void Follows("), "the guard", "gate.Guard = Held;");
         InOrder(Body(adapter, "ISessionHost.InvokeOn("), "a call for what the solver saw", "library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok", "_answer = library.Answer(_host);", "ServiceAnswers.IsStale(_answer)", "return (false, 0, SessionGate.Changed);", "CommandReceipt.CommandOf(_answer)"); Check(adapter.Contains("string? ISessionHost.Answer => _answer;", StringComparison.Ordinal), "the gate does not get the answer");
-        InOrder(Body(editor, "private void RunAtCaret()"), "a run at the cursor", "Held() is { } held", "return;", "SyncNow();", "Invoke("); InOrder(Body(editor, "private void Invoke(string row)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "_library.Check("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "_library.Activate(");
+        InOrder(Body(editor, "private void RunAtCaret()"), "a run at the cursor", "Held() is { } held", "return;", "SyncNow();", "Invoke("); InOrder(Body(editor, "private void Invoke(string row)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "SyncNow();", "_checks.Ask("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "_library.Activate(");
         foreach (string row in new[] { "private void Complete()", "private void Sync(string route = Typed)" }) Check(Body(editor, row).Contains("_unavailable != null", StringComparison.Ordinal), row + " reads a field that has no text to edit");
-        // P3-25, P3-31: without the services the field shows the starter and takes nothing, and what was checked goes with its script.
+        // P3-25, P3-31: without the services the field is empty and takes nothing, and what was checked goes with its script.
         InOrder(Body(adapter, "public void Edits("), "a field without the services", "field?.Show(new ScriptView(field.Empty, SessionRows.NoSession, true, false));"); InOrder(Body(editor, "private void Show(ScriptView view)"), "another text in the field", "var (sets, anew) = view.Over(_code.Text);", "if (sets)", "_code.Text = view.Text;", "if (anew)", "_dirty = true;", "_code.ClearUndoHistory();", "_code.Editable = view.Unavailable == null;", "if (view.Other)", "_checked = null;", "_diagnostics.Clear();");
         InOrder(editor, "a change is not taken when it is made", "_code.TextChanged += ShellAdapters.Services.Typed;", "ShellAdapters.Services.Edits(new CodeText("); InOrder(Repo("renderer/shell/project/D02/ShellDocuments.cs"), "another tab", "tabs.Activated += id =>", "ShellAdapters.Services.Select(id) is { } why", "ShowActive(frame, set);");
     }
