@@ -483,6 +483,8 @@ internal static partial class Program
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.
         tests.AddRange(K2P4ViewTests());
         tests.AddRange(K2P4WindowTests());
+        // K2 package V1: the panel of the solver's own views.
+        tests.AddRange(K2V1Tests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

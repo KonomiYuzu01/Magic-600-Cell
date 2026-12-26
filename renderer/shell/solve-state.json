@@ -75,6 +75,7 @@
   "OverlayAdapter.NativeHost": "_answer _error",
   "OverlaySession": "_file _followed _laid _late _told _word _wrong",
   "OwnChangesSheet": "Changes state",
+  "OwnView": "Band Drawing Focus Outside Row Run Stale Takes marked now seen",
   "PanelStates": "armedJob busy",
   "PieceFilterModel": "Preview appliedMask appliedUnavailable poses previewMask",
   "PreviewModel": "Flipped Pending Replaced Scrub shownAt",
@@ -101,6 +102,8 @@
   "ShellGrip.GripLayer": "drawn",
   "ShellJumble": "_pickInspector",
   "ShellLocal": "_sentGlobal _sentLocal",
+  "ShellOwnView": "_told",
+  "ShellOwnView.Sheet": "ends inks outlines squares",
   "ShellPick": "_asked _askedBeforeMove _askedTicket _completedTicket _hoverAt _viewMoved",
   "ShellPreview": "beforeDigest comparison digests lastCommit moved requested sent shownId sweeps turn uncheckedPrefix wordCommit",
   "ShellSession": "build revision",
@@ -112,7 +115,8 @@
   "ShellTurn.Motion": "Curve Ended FirstFrameRevision Held Phases Popped ShownMs Started Timing",
   "ShellTurn.Outline": "Moving Started",
   "SolvePicture": "presses shows",
-  "SolveQuestionSheet": "_question"
+  "SolveQuestionSheet": "_question",
+  "ViewsAdapter": "_change _picked"
  },
  "window": {
   "Appearance": "Density DisplayScale HighContrast OtherCharacter ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides",
@@ -209,6 +213,7 @@
   "OverlayAdapter": "Session _chrome _seat",
   "OverlaySession": "NoPlaces Off Order SafeMode _appearance _aside _asked _backs _known _mark _notice _open _own _registry _session _shippedKeys _shippedLayouts _shippedLook _taken _window _within _writes",
   "OwnChangesSheet": "Chosen",
+  "OwnView": "RowHeight",
   "PaletteModel": "Selection ShowAll aliases clock keymap pins uses",
   "PaneDragLayer": "Pane Reason Target Zone area own",
   "PaneNode": "A Active B Horizontal Ratio Tabs",
@@ -278,6 +283,7 @@
   "ViewFields": "defaults values",
   "ViewFrame": "Focused Open ShowLabels added fullText keyNote pickLayer status",
   "ViewLines": "Pointer TwistKeys WithSession",
+  "ViewsAdapter": "_seat",
   "WindowHook": "_modules _original _window"
  },
  "texts": {

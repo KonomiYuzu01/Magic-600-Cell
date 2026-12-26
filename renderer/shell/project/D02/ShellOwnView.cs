@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell.D02;
+
+/// <summary>
+/// The panel of the solver's own views (K2 V1): what the drawing is and what is missing from it, the drawing, what its inks
+/// mean, and the mark in focus. <see cref="OwnView"/> has the rules; this class draws them and hands it the pointer and the
+/// keys. Every control has the keyboard: Tab goes through the buttons and into the drawing.
+/// </summary>
+internal sealed partial class ShellOwnView : VBoxContainer
+{
+    private const string PanKeys = "Arrows: the next mark. Shift+arrows: mark on the way. Space: mark. Ctrl+arrows: move. Plus, Minus, 0: zoom, whole. Escape: back.\n"
+        + "Click: the mark, again for the one behind it. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";
+    private readonly OwnView _view;
+    private readonly Func<TokenSet> _tokens;
+    private readonly Label _title = ChromeWidgets.Text("", "CodeLabel", clip: true);
+    // The numbers that change with a press have a line of their own, always there: one that came and went would change the
+    // drawing's size, and with it the numbers.
+    private readonly Label _counts = ChromeWidgets.Text(" ", "MicroLabel", clip: true);
+    private readonly VBoxContainer _words = new() { Name = "OwnViewWords" };
+    private readonly HFlowContainer _legend = new() { Name = "OwnViewLegend" };
+    // Beside the chips and not among them: a line that wraps has no width of its own in a flow.
+    private readonly VBoxContainer _notes = new() { Name = "OwnViewNotes" };
+    private readonly VBoxContainer _details = new() { Name = "OwnViewDetails" };
+    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run"), _again = new("OwnViewAgain", "Run again", "Run the program that drew this once more"),
+        _with = new("OwnViewWith", "Run with marked rows", ""), _clear = new("OwnViewClear", "Clear marks", "Unmark every row"),
+        _fit = new("OwnViewFit", "Fit", "Show the whole drawing");
+    private readonly Sheet _sheet;
+    private string _told = "";
+
+    public ShellOwnView(OwnView view, Func<TokenSet> tokens, Action<bool> run, Action stop)
+    {
+        (_view, _tokens, Name) = (view, tokens, "OwnView");
+        _sheet = new Sheet(view, tokens, () => Callable.From(Tell).CallDeferred()) { TooltipText = PanKeys };
+        var buttons = new HFlowContainer { Name = "OwnViewButtons" };
+        void Add(OwnedButton button, Action pressed) { button.Pressed += pressed; buttons.AddChild(button); }
+        Add(_stop, stop); Add(_again, () => run(false)); Add(_with, () => run(true));
+        Add(_clear, () => { _view.Unmark(); _sheet.QueueRedraw(); }); Add(_fit, () => { _view.Fit(); _sheet.QueueRedraw(); });
+        foreach (Control part in new Control[] { _title, buttons, _words, _sheet, _counts, _legend, _notes, _details }) AddChild(part);
+        Refresh();
+    }
+
+    /// <summary>What the host says of the mark in focus.</summary>
+    public IReadOnlyList<string> Details
+    {
+        set { Clear(_details); foreach (string line in value) _details.AddChild(Line(line, "text")); }
+    }
+
+    /// <summary>The drawing, the run or the colours are others.</summary>
+    public void Refresh()
+    {
+        _title.Text = _view.Drawing?.Name ?? "Own view"; _title.TooltipText = _title.Text;
+        Clear(_legend); Clear(_notes);
+        if (_view.Drawing is { } drawing)
+        {
+            foreach ((string ink, string words) in drawing.Legend) _legend.AddChild(SessionWidgets.Chip("■ " + words, _tokens().C(ink)));
+            foreach (string note in drawing.Notes) _notes.AddChild(Line(note, "text.dim"));
+        }
+        _told = ""; Tell(); _sheet.Take();
+    }
+
+    // Says what is so now: after another drawing or run, and after each picture, which every press and key makes anew.
+    private void Tell()
+    {
+        IReadOnlyList<OwnView.Said> says = _view.Says(); string all = string.Join("\n", says) + _view.NoInput + _view.Busy;
+        if (all == _told) return;
+        _told = all; Clear(_words);
+        _counts.Text = _counts.TooltipText = string.Join(" ", says.Where(one => one.Kind == "count").Select(one => one.Text)) is { Length: > 0 } counts ? counts : " ";
+        foreach (OwnView.Said one in says.Where(one => one.Kind != "count"))
+        {
+            Label line = Line(one.Text, one.Kind switch { "error" => "severity.error", "cut" => "severity.warning", "stale" => "state.stale", "busy" => "state.pending", _ => "text.dim" });
+            line.TooltipText = one.More ?? ""; line.MouseFilter = MouseFilterEnum.Pass; _words.AddChild(line);
+        }
+        _stop.Disabled = !_view.Busy; _again.Disabled = _view.Busy || (_view.Row ?? _view.Run?.Row) == null;
+        _with.Disabled = _view.Busy || _view.NoInput != null; _with.TooltipText = _view.NoInput is { } no ? "Not now: " + no : "Give the program the marked rows, in the order of the marks";
+        _clear.Disabled = _view.Marked.Count == 0; _fit.Disabled = _view.Drawing == null;
+    }
+
+    private Label Line(string text, string token)
+    {
+        Label line = ChromeWidgets.Text(text, "MicroLabel"); line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        if (token != "text") line.AddThemeColorOverride("font_color", _tokens().C(token));
+        return line;
+    }
+
+    private static void Clear(Node of)
+    {
+        foreach (Node child in of.GetChildren()) { of.RemoveChild(child); child.QueueFree(); }
+    }
+
+    // The drawing itself, in one canvas item: the filled marks are one multimesh, the edges and the outlines one call each.
+    private sealed partial class Sheet : Control, IOwnKeys
+    {
+        private readonly OwnView view;
+        private readonly Func<TokenSet> tokens;
+        private readonly Action drawn;
+        private readonly MultiMesh boxes = new() { TransformFormat = MultiMesh.TransformFormatEnum.Transform2D, UseColors = true, Mesh = new QuadMesh { Size = Vector2.One } };
+        private readonly List<int> outlines = new();
+        private float[] squares = Array.Empty<float>(), ends = Array.Empty<float>();
+        private (float, float, float)[] inks = Array.Empty<(float, float, float)>();
+
+        public Sheet(OwnView view, Func<TokenSet> tokens, Action drawn)
+        {
+            (this.view, this.tokens, this.drawn, Name) = (view, tokens, drawn, "OwnViewSheet");
+            (FocusMode, MouseFilter, ClipContents) = (FocusModeEnum.All, MouseFilterEnum.Stop, true);
+            SizeFlagsVertical = SizeFlags.ExpandFill; CustomMinimumSize = new Vector2(160, 160);
+        }
+
+        // Another drawing or other colours: room for its marks, and its inks.
+        public void Take()
+        {
+            int marks = view.Drawing?.Marks.Count ?? 0;
+            if (squares.Length != marks * OwnView.Stride) { squares = new float[marks * OwnView.Stride]; boxes.InstanceCount = marks; }
+            ends = new float[4 * (view.Drawing?.Edges.Count ?? 0)];
+            inks = (view.Drawing?.Inks ?? Array.Empty<string>()).Select(ink => { Color c = tokens().C(ink); return (c.R, c.G, c.B); }).ToArray();
+            QueueRedraw();
+        }
+
+        public override void _Draw()
+        {
+            TokenSet t = tokens(); Font font = GetThemeFont("font", "MicroLabel"); int size = GetThemeFontSize("font_size", "MicroLabel");
+            view.RowHeight = Math.Ceiling(font.GetHeight(size)) + 4; view.Resize(Size.X, Size.Y);
+            int count = view.Picture(squares, inks, outlines), lines = view.Lines(ends);
+            if (lines > 0) DrawMultiline(Enumerable.Range(0, 2 * lines).Select(i => new Vector2(ends[2 * i], ends[2 * i + 1])).ToArray(), t.C("border.strong"));
+            if (count > 0) { boxes.Buffer = squares; boxes.VisibleInstanceCount = count; DrawMultimesh(boxes, null); }
+            if (view.Drawing is { Table: true } table) Rows(table, t, font, size); else Outline(outlines, t.C("text.dim"), 1);
+            if (view.Marked.Count > 0)
+            {
+                var rows = view.Marked.ToHashSet();
+                Outline(Enumerable.Range(0, view.Drawing!.Marks.Count).Where(i => rows.Contains(view.Drawing.Marks[i].Row)), t.C("state.selected"), 2);
+            }
+            if (view.Focus >= 0) Outline(new[] { view.Focus }, t.C("accent.strong"), t.Px("focus.width"));
+            if (view.Band is { } band) DrawRect(new Rect2((float)band.X, (float)band.Y, (float)(band.ToX - band.X), (float)(band.ToY - band.Y)).Abs(), t.C("accent.base"), false);
+            if (HasFocus()) DrawRect(new Rect2(Vector2.Zero, Size), t.C("accent.base"), false, t.Px("focus.width"));
+            drawn();
+        }
+
+        private void Outline(IEnumerable<int> marks, Color colour, float width)
+        {
+            var points = new List<Vector2>();
+            foreach (int mark in marks)
+            {
+                if (view.BoxOf(mark) is not { } box) continue;
+                Vector2 a = new((float)box.Left, (float)box.Top), c = new((float)box.Right, (float)box.Bottom), b = new(c.X, a.Y), d = new(a.X, c.Y);
+                points.AddRange(new[] { a, b, b, c, c, d, d, a });
+            }
+            if (points.Count > 0) DrawMultiline(points.ToArray(), colour, width);
+        }
+
+        // A cell that does not fit is shortened; its whole text is in the details of its row.
+        private void Rows(OwnDrawing table, TokenSet t, Font font, int size)
+        {
+            float wide = Size.X / Math.Max(1, table.Columns.Count), high = (float)view.RowHeight;
+            void Row(IEnumerable<string?> cells, float top, Color colour)
+            {
+                int at = 0;
+                foreach (string? cell in cells)
+                {
+                    using var text = new TextLine { Width = Math.Max(1, wide - 8), TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+                    text.AddString(cell ?? "none", font, size); text.Draw(GetCanvasItem(), new Vector2(wide * at++ + 4, top + 2), colour);
+                }
+            }
+            (int first, int last) = view.TableRows;
+            for (int i = first; i <= last; i++)
+                if (view.BoxOf(i) is { } box) Row(table.Cells[i], (float)box.Top, t.C(table.Marks[i].Hollow ? "text.dim" : "text.primary"));
+            // The head is last, over the row that is half behind it.
+            DrawRect(new Rect2(0, 0, Size.X, high), t.C("panel.background")); Row(table.Columns, 0, t.C("text.dim"));
+            DrawLine(new Vector2(0, high), new Vector2(Size.X, high), t.C("border.strong"));
+        }
+
+        public override void _GuiInput(InputEvent input)
+        {
+            bool done = true;
+            switch (input)
+            {
+                case InputEventKey { Pressed: true, AltPressed: false, MetaPressed: false } key: done = view.Key(NameOf(key), key.ShiftPressed, key.CtrlPressed); break;
+                case InputEventMouseButton { Pressed: true } press:
+                    (double x, double y) = (press.Position.X, press.Position.Y);
+                    double turn = press.ButtonIndex switch { MouseButton.WheelUp => 1, MouseButton.WheelDown => -1, _ => 0 };
+                    if (turn != 0 && view.Drawing is { Table: true }) view.Move(0, 3 * turn * view.RowHeight);
+                    else if (turn != 0) view.Zoom(turn, x, y);
+                    else if (press.ButtonIndex == MouseButton.Left && press.ShiftPressed) { GrabFocus(); view.DragBand(x, y); }
+                    else if (press.ButtonIndex == MouseButton.Left) { GrabFocus(); view.Press(x, y, press.CtrlPressed); }
+                    else done = press.ButtonIndex == MouseButton.Middle;
+                    break;
+                case InputEventMouseButton { Pressed: false, ButtonIndex: MouseButton.Left } when view.Band != null: view.EndBand(); break;
+                case InputEventMouseMotion motion when view.Band != null && motion.ButtonMask.HasFlag(MouseButtonMask.Left): view.DragBand(motion.Position.X, motion.Position.Y); break;
+                case InputEventMouseMotion motion when motion.ButtonMask.HasFlag(MouseButtonMask.Middle): view.Move(motion.Relative.X, motion.Relative.Y); break;
+                // A box whose release went elsewhere marks nothing.
+                case InputEventMouseMotion when view.Band != null: view.Key("Escape", false, false); break;
+                default: done = false; break;
+            }
+            if (!done) return;
+            QueueRedraw(); AcceptEvent();
+        }
+
+        // The key's name as OwnView.Key has it: a digit and the signs by what they write, on any keyboard and on the number pad.
+        private static string NameOf(InputEventKey key) => key.Keycode switch
+        {
+            Key.Plus or Key.Equal or Key.KpAdd => "Plus", Key.Minus or Key.KpSubtract => "Minus", Key.Key0 or Key.Kp0 => "0", _ => key.Keycode.ToString(),
+        };
+
+        public override void _Notification(int what)
+        {
+            if (what == NotificationResized || what == NotificationFocusEnter || what == NotificationFocusExit || what == NotificationThemeChanged) QueueRedraw();
+            if (what == NotificationWMWindowFocusOut && view.Band != null) { view.Key("Escape", false, false); QueueRedraw(); }
+        }
+    }
+}
