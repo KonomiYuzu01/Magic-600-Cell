@@ -695,6 +695,10 @@ impl Store for JournalStore {
         inner.note(note)
     }
 
+    fn no_note(&mut self, order: u64) {
+        self.inner().held.prefix.pending_note.take_if(|pending| *pending == order);
+    }
+
     fn notes(&mut self) -> BTreeMap<u64, Note> {
         self.inner().notes()
     }
@@ -724,6 +728,10 @@ pub struct Basis {
     revision: u64,
 }
 impl Basis {
+    /// Names the bytes and the evidence, for this opening alone.
+    pub(crate) fn name(&self) -> String {
+        format!("{}:{}:{}", self.end, c600_digest::hex(&self.digest), self.revision)
+    }
     pub(crate) fn matches(&self, reader: &HistoryReader, prefix: &Prefix) -> bool {
         self.opening.ptr_eq(&Arc::downgrade(&reader.0))
             && prefix.pending_note.is_none()

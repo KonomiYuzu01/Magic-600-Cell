@@ -351,13 +351,17 @@ impl<S: Store> CommandLayer<S> {
         Some(if fits { note } else { Note { origin: None, ..note } })
     }
 
-    /// Gives the note to the store once its action is durable and adopted. The answer changes nothing but the count.
+    /// Gives the note to the store once its action is durable and adopted. The answer changes nothing but the count. Where
+    /// there is no note, the store is told so, or a backup would wait for it for good.
     pub(super) fn write_note(&mut self) {
         match self.ledger.noting.take().filter(|note| self.store.note(note)) {
             Some(note) => {
                 self.ledger.notes.insert(note.order, note);
             }
-            None => self.ledger.unnoted += 1,
+            None => {
+                self.store.no_note(self.order);
+                self.ledger.unnoted += 1;
+            }
         }
     }
 

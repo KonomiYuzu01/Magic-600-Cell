@@ -511,7 +511,8 @@ enum JobKind {
     /// A repair list that the host took to compute it on a worker ([`listing`]).
     Listing(Box<Listing>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
-    /// invocation's arguments, which the host's document service runs, and what an export's admission took for it.
+    /// invocation's arguments, which the host's document service runs, and what an export's admission took for it. A
+    /// backup's arguments are its file and its basis ([`documents`]).
     Document {
         row: String,
         args: Value,
@@ -1294,7 +1295,7 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, None)
+        Self::open_inner(kernel, table, secret, store, None, &mut |_, _| true)
     }
 
     /// [`CommandLayer::open`] with the twist menu `menu`, read in the exact model `context`, pinned before the replay
@@ -1312,7 +1313,25 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, Some((context, menu)))
+        Self::open_with_menu_while(kernel, table, secret, store, context, menu, &mut |_, _| true)
+    }
+
+    /// [`CommandLayer::open_with_menu`], which asks `goes_on` before each transaction it replays and after the last one,
+    /// with the number replayed and the number there are. At a `false` the opening ends with [`code::BY_USER`]. The
+    /// answer decides nothing else.
+    pub fn open_with_menu_while(
+        kernel: Arc<Kernel>,
+        table: Table,
+        secret: Secret,
+        store: S,
+        context: Arc<Context>,
+        menu: Menu,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<CommandLayer<S>, Error>
+    where
+        S: Reopen,
+    {
+        Self::open_inner(kernel, table, secret, store, Some((context, menu)), goes_on)
     }
 
     fn open_inner(
@@ -1321,6 +1340,7 @@ impl<S: Store> CommandLayer<S> {
         secret: Secret,
         mut store: S,
         pin: Option<(Arc<Context>, Menu)>,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<CommandLayer<S>, Error>
     where
         S: Reopen,
@@ -1355,11 +1375,18 @@ impl<S: Store> CommandLayer<S> {
             layer.pin_menu(context, menu)?;
         }
         layer.epochs.extend(history.epochs.iter().copied());
-        for transaction in &history.transactions {
+        let (total, stopped) = (history.transactions.len(), || Error::new(code::BY_USER, "the opening was stopped"));
+        for (done, transaction) in history.transactions.iter().enumerate() {
+            if !goes_on(done, total) {
+                return Err(stopped());
+            }
             if let Err(error) = layer.replay(transaction) {
                 layer.recovery = Some(error);
                 break;
             }
+        }
+        if !goes_on(total, total) {
+            return Err(stopped());
         }
         if layer.recovery.is_none() {
             layer.recovery = history.damaged.clone();
@@ -2983,11 +3010,12 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
-    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session.
+    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
+    /// backup vouches for it.
     fn mutates(row: &Row) -> bool {
-        use crate::documents::{document_row, EXIT_ROW, LOG_IMPORT_ROW};
+        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }

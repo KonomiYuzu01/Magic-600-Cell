@@ -24,7 +24,9 @@
 
 mod common;
 use c600_command::{
-    CommandLayer, DocumentKind, Documents, Secret, Shell, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, SESSION_DOCUMENT,
+    code, BackupEnd, Caller, CancelReason, CheckedFile, CommandLayer, DocumentKind, Documents, Error, ImportPlan,
+    JobEnd, LogFormat, Receipt, Reserved, Secret, Shell, SolveMoment, Status, Table, TextsMoment, BACKUP_ROW,
+    JUMBLE_OFF_ROW, JUMBLE_ON_ROW, SESSION_DOCUMENT,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::{
@@ -35,7 +37,10 @@ use c600_session::{
     admission,
     command_store::SessionDisk,
     disk::FsDisk,
-    documents::{on_points, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments},
+    documents::{
+        backup::{Capture, Writer},
+        on_points, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments,
+    },
     persist::backup::{Backup, Fs, Phase, Publication},
     Fresh, JournalStore,
 };
@@ -44,8 +49,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        mpsc::{channel, Receiver, Sender},
+        Arc, Mutex,
     },
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 struct Temp(PathBuf);
@@ -1209,4 +1216,217 @@ fn selection_rechecks_in_the_naming_turn() {
     on_points(None);
     assert!(done.is_err());
     assert_eq!(fs::read(tmp.saves().join("recovery.json")).unwrap(), old);
+}
+
+// ----- file.session.backup over the real capture, places and writer -----
+
+/// The document service as a host gives it to the layer: its handle of the documents, and the backup over one capture.
+struct Host<D> {
+    docs: D,
+    shared: SharedDocuments,
+    /// The one folder that the solver opened, by the name of its grant.
+    folder: (String, PathBuf),
+    /// Says that the writer reads its file back, and waits for a word.
+    turn: Option<(Sender<()>, Receiver<()>)>,
+}
+
+fn texts_of(capture: &Capture) -> TextsMoment {
+    TextsMoment { journal: capture.journal(), workspace: None, documents: capture.generation() }
+}
+
+impl<D: Documents> Documents for Host<D> {
+    fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> {
+        self.docs.create(kind)
+    }
+    fn open(&mut self, file: &str) -> Result<Value, Error> {
+        self.docs.open(file)
+    }
+    fn save(&mut self, document: &str) -> Result<Value, Error> {
+        self.docs.save(document)
+    }
+    fn save_as(&mut self, document: &str, destination: &str) -> Result<Value, Error> {
+        self.docs.save_as(document, destination)
+    }
+    fn compile(&mut self, document: &str) -> Result<Value, Error> {
+        self.docs.compile(document)
+    }
+    fn close(&mut self, document: &str, discard: bool) -> Result<Value, Error> {
+        self.docs.close(document, discard)
+    }
+    fn check(&mut self, file: &str) -> Result<Value, Error> {
+        self.docs.check(file)
+    }
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        self.docs.reserve(format, destination)
+    }
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
+        self.docs.export_reserved(reserved)
+    }
+    fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
+        self.docs.import_plan(checked)
+    }
+    fn checkpoint(&mut self) -> Result<String, Error> {
+        self.docs.checkpoint()
+    }
+    fn exit(&mut self) -> Result<Value, Error> {
+        self.docs.exit()
+    }
+    fn backup_ready(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn backup_moment(&self) -> Result<TextsMoment, Error> {
+        self.shared.capture(|| None).map(|capture| texts_of(&capture))
+    }
+    fn reserve_backup(&mut self, _solve: &SolveMoment, destination: &str) -> Result<(TextsMoment, Reserved), Error> {
+        let (folder, name) = destination.split_once('/').unwrap();
+        if folder != self.folder.0 {
+            return Err(Error::new(code::NOT_GRANTED, "the folder is not open"));
+        }
+        let capture = self.shared.capture(|| None)?;
+        let writer = capture.reserve(&self.folder.1.join(name), admission::SOLVE.single)?;
+        Ok((texts_of(&capture), Reserved::new(writer)))
+    }
+    fn backup_reserved(
+        &mut self,
+        reserved: &Reserved,
+        stop: &AtomicBool,
+        decide: &mut dyn FnMut() -> bool,
+    ) -> BackupEnd {
+        let Some(writer) = reserved.take().and_then(|held| held.downcast::<Writer>().ok()) else {
+            return BackupEnd::NotPublished(Error::new(code::BY_USER, "stopped before it began"));
+        };
+        let mut told = false;
+        let progress = &mut |p: c600_session::persist::backup::Progress| {
+            if let Some((says, word)) = self.turn.as_ref().filter(|_| p.phase == Phase::Verify && !told) {
+                told = true;
+                let _ = says.send(());
+                let _ = word.recv();
+            }
+        };
+        let value = |m| json::parse(&c600_session::persist::codec::canonical(&m)).unwrap();
+        match writer.write(None, progress, stop, || decide()) {
+            Publication::NotPublished(error) => BackupEnd::NotPublished(error),
+            Publication::Published(manifest) => BackupEnd::Published(value(manifest)),
+            Publication::DurabilityUncertain(manifest, error) => BackupEnd::Uncertain(value(manifest), error),
+            Publication::Unknown(error) => BackupEnd::Unknown(error),
+        }
+    }
+}
+
+/// The row's own contract over the real parts: the reservation of its admission is the only one and is never in its own
+/// way; the file holds the moment of the admission while the solver goes on; a stop leaves the file that was there; and an
+/// action that got no note is named as one without, and stops no backup.
+#[test]
+fn the_row_backs_up_the_moment_of_its_admission_to_its_one_place() {
+    let tmp = Temp::new();
+    let mut layer = tmp.create();
+    let mut shell = Shell::new(Secret::fixed([7; 32]), "solver");
+    let (mut d, files) = docs(&tmp.solve(), layer.store());
+    d.restore().unwrap();
+    let out = tmp.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let folder = (files.grant(&out).unwrap(), out.clone());
+    let ((says, said), (go, word)) = (channel(), channel());
+    let end = Arc::new(JobEnd::default());
+    let worker = d.worker(end.clone());
+    let host = Host { docs: d.clone(), shared: d.clone(), folder: folder.clone(), turn: None };
+    layer.set_documents(Box::new(host));
+    layer
+        .set_document_worker(Box::new(Host { docs: worker, shared: d.clone(), folder, turn: Some((says, word)) }), end);
+    let id = add(&mut d, "old");
+    // A script's name, so that a Save As may ask for the same place.
+    let target = format!("{}/a.6cs", files.names()[0]);
+    let args = object([("session", text("here")), ("destination", text(&target))]);
+    let protect =
+        |orbit: i64| object([("orbits", Value::Array(vec![Value::Int(orbit)])), ("confirm", Value::Bool(true))]);
+    let mut press = |layer: &mut CommandLayer<JournalStore>, row: &str, args: Value| -> Receipt {
+        shell.invoke(layer, row, args).unwrap()
+    };
+    let layer = Mutex::new(layer);
+    let wait = |started: &Receipt| -> Status {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let mut layer = layer.lock().unwrap();
+            layer.run_jobs();
+            let status = layer.kernel_outcome(&Caller::Shell, &started.command, &started.request).status;
+            if !matches!(status, Status::Running(_)) {
+                return status;
+            }
+            drop(layer);
+            assert!(Instant::now() < end, "the backup does not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let act = |status: Status| assert!(matches!(status, Status::Completed(_)), "{status:?}");
+    act(press(&mut layer.lock().unwrap(), "protection.orbit.set", protect(1)).status);
+    layer.lock().unwrap().set_wall_clock(|| UNIX_EPOCH - Duration::from_secs(1));
+    act(press(&mut layer.lock().unwrap(), "protection.orbit.set", protect(2)).status);
+
+    let started = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone());
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+    layer.lock().unwrap().run_jobs();
+    said.recv_timeout(Duration::from_secs(60)).unwrap();
+    // It has its place, so nothing else gets it, and the solver goes on.
+    let refused = d.save_as(&id, &target).unwrap_err();
+    assert!(refused.detail.contains("in use by another"), "{refused:?}");
+    let second = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone()).status;
+    assert_eq!(second.code(), Some(code::LANE_FULL), "one at a time");
+    d.with(|s| s.edit(&id, b"new")).unwrap();
+    act(press(&mut layer.lock().unwrap(), "protection.orbit.set", protect(3)).status);
+    go.send(()).unwrap();
+    act(wait(&started));
+    let result = layer.lock().unwrap().backup_result(job).unwrap().clone();
+    assert_eq!(result.get("publication"), Some(&text("published")));
+    assert!(!layer.lock().unwrap().backup_is_current(job), "the solver went on");
+    assert_eq!(d.with(|s| s.unsaved()), 1, "a backup saves no document");
+    let (basis, manifest) = (result.get("basis").unwrap(), result.get("manifest").unwrap().get("payload").unwrap());
+    let saved = manifest.get("saved").unwrap();
+    assert_eq!((basis.get("order"), saved.get("order")), (Some(&Value::Int(2)), Some(&text("2"))));
+    assert_eq!(saved.get("protected"), Some(&Value::Array(vec![text("2")])));
+    assert_eq!(manifest.get("missing_notes"), Some(&Value::Array(vec![text("2")])));
+    let first = fs::read(out.join("a.6cs")).unwrap();
+    let (dir, k) = (tmp.0.join("back"), common::kernel());
+    fs::create_dir(&dir).unwrap();
+    Backup::new(&k, None, &Fs::default()).unpack(&out.join("a.6cs"), &dir, &mut |_| {}, &run()).unwrap();
+    let store = JournalStore::open_pending(SessionDisk::existing(&dir).unwrap().prepare()).unwrap();
+    let (back, _) = docs(&dir, &store);
+    back.restore().unwrap();
+    assert_eq!(read(&back, &id).get("contents"), Some(&text("old")));
+
+    // The place is free again. A stop leaves the file that is there, and nothing beside it.
+    let started = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone());
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+    layer.lock().unwrap().run_jobs();
+    said.recv_timeout(Duration::from_secs(60)).unwrap();
+    act(press(&mut layer.lock().unwrap(), "job.stop", object([("job", Value::Int(job as i64))])).status);
+    assert_eq!(wait(&started), Status::Cancelled(CancelReason::ByUser));
+    go.send(()).unwrap();
+
+    // The next one waits for the thread of the stopped one, and nothing follows it.
+    let started = loop {
+        let started = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone());
+        match started.status.code() {
+            Some(code::LANE_FULL) => std::thread::sleep(Duration::from_millis(1)),
+            _ => break started,
+        }
+    };
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+    assert_eq!(fs::read(out.join("a.6cs")).unwrap(), first);
+    while said.try_recv().is_err() {
+        layer.lock().unwrap().run_jobs();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    go.send(()).unwrap();
+    act(wait(&started));
+    assert!(layer.lock().unwrap().backup_is_current(job));
+    assert_ne!(fs::read(out.join("a.6cs")).unwrap(), first);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "no part of the stopped one stays");
+
+    // An action before the writer began: the backup would be of another moment than it says, so there is none.
+    let last = fs::read(out.join("a.6cs")).unwrap();
+    let started = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone());
+    act(press(&mut layer.lock().unwrap(), "protection.orbit.set", protect(1)).status);
+    let status = wait(&started);
+    assert!(matches!(&status, Status::Failed(e) if e.code == code::LANE_FULL), "{status:?}");
+    assert_eq!(fs::read(out.join("a.6cs")).unwrap(), last);
 }

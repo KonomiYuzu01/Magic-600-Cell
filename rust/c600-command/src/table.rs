@@ -450,7 +450,7 @@ pub fn layer_row(id: &str) -> bool {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 42] = [
+const LAYER_ROWS: [&str; 43] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -494,4 +494,5 @@ const LAYER_ROWS: [&str; 42] = [
     crate::documents::LOG_CHECK_ROW,
     crate::documents::LOG_IMPORT_ROW,
     crate::documents::EXIT_ROW,
+    crate::documents::BACKUP_ROW,
 ];
