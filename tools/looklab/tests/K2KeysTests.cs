@@ -413,6 +413,7 @@ internal static partial class Program
             "InputEventMouseMotion { ButtonMask: not 0 }:", "others = !routes.Dragging;", "_menuPointer |= others;", "return others;");
         foreach (string head in new[] { "private bool Turn(InputEvent input)\n    {", "private ulong? ViewAt(Vector2 point)\n    {" })
             Check(K2P4Body(shell, head).Contains("if (_menuPointer)", StringComparison.Ordinal), head + " does not ask the gate");
+        K2P4InOrder(route, "a release on something that opened over the view", "routes.Covered(up.Position)", "EndGestures();", "others = true;", "case InputEventMouseMotion");
         Check(K2P4Body(shell, "private void EndGestures()\n    {").Contains("_chrome?.Routes.EndDrag();", StringComparison.Ordinal), "a drag that was ended goes on");
         // Never: a drag moves the puzzle's state. The pointer's half sends nothing to the session.
         foreach (string call in new[] { "SendTurn", "PostKey", "Execute", "RunAsked", "_hostLibrary", "Gate" }) Check(!routes.Contains(call, StringComparison.Ordinal), "the pointer's half calls " + call);

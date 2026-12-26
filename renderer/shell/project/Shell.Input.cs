@@ -159,7 +159,11 @@ public partial class Shell
                 if (others) break;
                 if (up.ButtonIndex == MouseButton.Left && _viewDrag.Carrying) DropOnLocal(from!, up.Position);
                 // Something opened over the view while the button was down: the camera and the pan end, and it is no click.
-                else if (routes.Covered(up.Position)) EndGestures();
+                else if (routes.Covered(up.Position))
+                {
+                    EndGestures();
+                    others = true;
+                }
                 break;
             case InputEventMouseMotion { ButtonMask: not 0 }:
                 others = !routes.Dragging;
