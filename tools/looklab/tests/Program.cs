@@ -498,6 +498,8 @@ internal static partial class Program
         tests.AddRange(K2P7SliceTests());
         // K2 wiring package P4: the history of the open solve.
         tests.AddRange(K2HistoryTests());
+        // K2 wiring package P4: the macro library of the open solve and the draft.
+        tests.AddRange(K2MacroTests());
         // K2: the solver's start shows the surfaces on the live solve, and nothing of a sample.
         tests.AddRange(K2StartTests());
         int passed = 0, failed = 0, skipped = 0;

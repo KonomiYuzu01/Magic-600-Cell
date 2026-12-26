@@ -262,17 +262,19 @@ public sealed class SolveHistory
         return new SolvePress(entry, layout, told.Row, told.Confirm ? Confirmed(told.Args) : told.Args, agreedTo != null);
     }
 
+    // Why a call did not run, or null where it ran or runs on.
+    internal static string? NotRun(SentCall sent) => sent switch
+    {
+        { State: SentState.Running } or { Receipt.Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect } => null,
+        { State: SentState.NotSent } => sent.Why ?? SessionRows.NoSession,
+        { Receipt: { Outcome: not CommandOutcome.Unknown } ended } => ended.Message ?? SolveAction.NotNow,
+        _ => SessionFeed.OutcomeUnknown,
+    };
+
     // What became of the call that a press sent: the words, or null where it ran or runs on. A receipt says its own refusal.
     public string? Sent(SolvePress press, SentCall sent)
     {
-        string? why = sent switch
-        {
-            { State: SentState.Running } or { Receipt.Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect } => null,
-            { State: SentState.NotSent } => sent.Why ?? SessionRows.NoSession,
-            { Receipt: { Outcome: not CommandOutcome.Unknown } ended } => ended.Message ?? SolveAction.NotNow,
-            _ => SessionFeed.OutcomeUnknown,
-        };
-        if (RowWords.Plain(why) is not { } words) return null;
+        if (RowWords.Plain(NotRun(sent)) is not { } words) return null;
         Refused = (press.Entry, press.Layout, words);
         Safe.Raise(Changed);
         return words;
