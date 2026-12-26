@@ -115,6 +115,7 @@ class Window:
         self.process, self.handle, self.down, self.sent = None, None, [], []
         self.counted = Path()  # where the program counts its previews
         self.touched, self.shown = 0.0, None  # when the last event went in, and the last picture's pixels
+        self.record = None  # the attempt's private record (private_record.py), which hears of each start and each end
 
     def alive(self) -> None:
         code = self.process.poll()
@@ -133,7 +134,14 @@ class Window:
             self.close()
         command, environment, folder, ready = self.program()
         self.clean()
-        self.process, self.counted = self.api.start(command, environment, folder), ready.with_name("previews")
+        line = self.record and self.record.launch()
+        try:
+            self.process = self.api.start(command, environment | line.environment, folder, line.given) if line else \
+                self.api.start(command, environment, folder)
+        finally:
+            if line:
+                line.close()  # the program has it now, and nobody else
+        self.counted = ready.with_name("previews")
 
         def there() -> tuple | None:
             self.alive()
@@ -283,6 +291,8 @@ class Window:
         if code is None:
             raise Stop("program still runs", f"process {self.process.pid}")
         self.process = self.handle = None
+        if self.record:
+            self.record.exit(code)
         return {"code": code, "ended": ended}
 
 
@@ -369,11 +379,11 @@ class Api:
         self.job = Job()
         self.SetThreadDpiAwarenessContext(-4)  # pixels are pixels, on every screen
 
-    def start(self, command: list[str], environment: dict, folder: Path) -> subprocess.Popen:
-        """Starts the program inside a new job."""
+    def start(self, command: list[str], environment: dict, folder: Path, given: dict | None = None) -> subprocess.Popen:
+        """Starts the program inside a new job. `given` is what it inherits for the private record."""
         self.job = Job()
         return self.job.start(command, env=environment, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
+                              stderr=subprocess.DEVNULL, **(given or {}))
 
     def end_job(self) -> None:
         self.job.end()
