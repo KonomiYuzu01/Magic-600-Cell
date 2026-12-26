@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
@@ -6,10 +7,13 @@ namespace Magic600.Chrome;
 
 // The draft line (ADR-D01.66): the route switch on the left cap, the three phases with the active one marked, the
 // Goal slot with its own result, the check-mode chip on the right cap and the settling lamp. It draws no commit
-// control: those are the host's, on the commit bar under it.
+// control: those are the host's, on the commit bar under it. The sample's draft is one line over that bar; the draft of a live
+// solve stands in the column of the steps (Column), and both are drawn from the source that they give (IDraftSource).
 public sealed partial class DraftLine : PanelContainer
 {
-    public OperationDraft Draft { get; }
+    private readonly IDraftSource source;
+    // The demo's draft. A live solve has none, and nothing below that asks for it runs there.
+    public OperationDraft Draft => source.Sample!;
     private readonly Func<TokenSet> tokens; private readonly HBoxContainer row = new(); private double settleUntil; private Control? lamp;
     public event Action<string, string?>? Command;
     public Button RouteDraft { get; private set; } = null!;
@@ -19,10 +23,13 @@ public sealed partial class DraftLine : PanelContainer
     public bool Settling => Time.GetTicksMsec() / 1000.0 < settleUntil;
     public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase).Select(CapNaming.Beside));
 
-    public DraftLine(OperationDraft draft, Func<TokenSet> tokens)
+    public DraftLine(OperationDraft draft, Func<TokenSet> tokens) : this(new SampleDraft(draft), tokens) { }
+
+    public DraftLine(IDraftSource source, Func<TokenSet> tokens)
     {
-        Draft = draft; this.tokens = tokens; Name = "DraftLine"; ThemeTypeVariation = "BarBottom"; AddChild(row);
-        draft.Changed += () => { if (IsInstanceValid(this)) Refresh(); };
+        this.source = source; this.tokens = tokens; Name = "DraftLine";
+        if (source.Sample != null) { ThemeTypeVariation = "BarBottom"; AddChild(row); } else Column();
+        source.Changed += () => { if (IsInstanceValid(this)) Refresh(); };
         Refresh();
     }
 
@@ -32,7 +39,9 @@ public sealed partial class DraftLine : PanelContainer
 
     public void Refresh()
     {
-        TokenSet t = tokens(); foreach (Node child in row.GetChildren()) { row.RemoveChild(child); child.QueueFree(); }
+        TokenSet t = tokens();
+        if (source.Sample == null) { Follow(t); return; }
+        foreach (Node child in row.GetChildren()) { row.RemoveChild(child); child.QueueFree(); }
         CustomMinimumSize = new Vector2(0, t.Px("bar.height")); row.AddThemeConstantOverride("separation", t.Px("space.2"));
         bool draft = Draft.Route == InputRoute.Draft;
         Button Route(string word, bool on, string tip)
@@ -40,7 +49,7 @@ public sealed partial class DraftLine : PanelContainer
             var b = new Button { Text = word, ToggleMode = true, ButtonPressed = on, ThemeTypeVariation = "ToolButton", TooltipText = tip, FocusMode = FocusModeEnum.None, Name = "Route" + word };
             b.AddThemeColorOverride("font_color", t.C(on ? (word == "Draft" ? "mark.route.draft" : "mark.route.direct") : "text.dim"));
             b.AddThemeColorOverride("font_pressed_color", t.C(word == "Draft" ? "mark.route.draft" : "mark.route.direct"));
-            b.Pressed += () => Safe.Raise(Command, "input.destination.set", word.ToLowerInvariant()); row.AddChild(b); return b;
+            b.Pressed += () => Safe.Raise(Command, "input.destination.set", word == "Draft" ? "draft" : "live"); row.AddChild(b); return b;
         }
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
         var mark = new Control { CustomMinimumSize = new Vector2(t.Px("icon.small"), 0), TooltipText = "The route mark: the grip marker in Local has the same pattern" };
@@ -74,6 +83,106 @@ public sealed partial class DraftLine : PanelContainer
         CheckChip.Pressed += () => Safe.Raise(Command, "protection.policy.set", Draft.Mode == CheckMode.Net ? "strict" : "net"); row.AddChild(CheckChip);
         lamp = SessionWidgets.SettlingLamp(tokens, () => Settling, "Settling lamp: lit while the settle interval runs after a change");
         row.AddChild(lamp); row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
+    }
+
+    // ----- the draft of a live solve, in a column -----
+
+    // The controls of one phase. They are made once: what the host answers late never takes a field away from under the hand.
+    private sealed record PhaseBox(string Name, Button Head, Label Holds, HBoxContainer Tools, HBoxContainer Entry, LineEdit Field, Button Drop, Label Refused);
+    private readonly VBoxContainer column = new();
+    private readonly List<PhaseBox> boxes = new();
+    private readonly HBoxContainer offer = new();
+    private Label note = null!, offered = null!, undo = null!;
+    private Button yes = null!, no = null!;
+    private readonly List<(Button Button, string Icon)> icons = new();
+    private DraftOffer? asks;
+    private TokenSet? dressed;
+
+    private void Send(string command, string? argument) => Safe.Raise(Command, command, argument);
+
+    private static Label Words(string style)
+    {
+        Label words = ChromeWidgets.Text("", style); words.AutowrapMode = TextServer.AutowrapMode.WordSmart; words.CustomMinimumSize = new Vector2(1, 0);
+        return words;
+    }
+
+    private Button Icon(string icon, string name, string tip, string command, string? argument)
+    {
+        Button button = SessionWidgets.Tool(icon, tip, tokens(), () => Send(command, argument)); button.Name = name;
+        icons.Add((button, icon)); return button;
+    }
+
+    private void Column()
+    {
+        AddChild(column);
+        var head = new HBoxContainer { Name = "DraftRoute" }; column.AddChild(head);
+        Button Way(string word, string argument, string tip)
+        {
+            Button way = ChromeWidgets.Tool(word, tip, true, "TabButton"); way.Name = "Route" + word; way.Pressed += () => Send(SolveDraft.RouteRow, argument); head.AddChild(way); return way;
+        }
+        RouteDirect = Way("Live", "live", "Turns go to the puzzle"); RouteDraft = Way("Draft", "draft", "Turns go to the active phase, and the puzzle stays");
+        // How the phases stand has its place in this line, so that the rows below never jump for a frame.
+        note = ChromeWidgets.Text("", "DimLabel", true); note.SizeFlagsHorizontal = SizeFlags.ExpandFill; note.MouseFilter = MouseFilterEnum.Stop; head.AddChild(note);
+        CheckChip = ChromeWidgets.Tool("", ""); CheckChip.Name = "CheckChip"; CheckChip.Pressed += () => Send(SolveDraft.PolicyRow, null); head.AddChild(CheckChip);
+        column.AddChild(offer); offered = Words("AccentLabel"); offered.SizeFlagsHorizontal = SizeFlags.ExpandFill; offer.AddChild(offered);
+        yes = ChromeWidgets.Tool("", ""); yes.Name = "DraftYes"; yes.Pressed += () => Send(asks!.Row, asks.Argument); offer.AddChild(yes);
+        no = ChromeWidgets.Tool("", ""); no.Name = "DraftNo"; no.Pressed += () => Send(asks!.Row, asks.NoArgument); offer.AddChild(no);
+        foreach (string name in SolveDraft.Names) boxes.Add(Box(name));
+        undo = Words("MicroLabel"); undo.Name = "DraftUndo"; column.AddChild(undo);
+    }
+
+    private PhaseBox Box(string name)
+    {
+        var top = new HBoxContainer { Name = "Phase" + name }; column.AddChild(top);
+        Button head = ChromeWidgets.Tool(name, "", true, "TabButton"); head.Name = "Choose"; head.Alignment = HorizontalAlignment.Left; head.SizeFlagsHorizontal = SizeFlags.ExpandFill; head.ClipText = true;
+        head.Pressed += () => Send(SolveDraft.PhaseRow, SolveDraft.Opens + name); top.AddChild(head);
+        if (name == "Cleanup") top.AddChild(Icon("step.back", "FromPrepare", "Fill Cleanup with Prepare undone", SolveDraft.CleanupRow, null));
+        var tools = new HBoxContainer { Name = "Tools" }; top.AddChild(tools);
+        tools.AddChild(Icon("preview.promote", "Save", $"Save {name} as a macro", SolveDraft.SaveRow, SolveDraft.Draws + name));
+        tools.AddChild(Icon("preview.discard", "Empty", $"Empty {name}", SolveDraft.EditRow, SolveDraft.Clears + name));
+        Label holds = Words("MicroLabel"); column.AddChild(holds);
+        var entry = new HBoxContainer { Name = "Entry" }; column.AddChild(entry);
+        var field = new LineEdit { Name = "Word" + name, PlaceholderText = "word[+1, -12]", SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = "Enter replaces " + name }; entry.AddChild(field);
+        field.TextChanged += text => source.Type(name, text);
+        field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, _ => Send(SolveDraft.EditRow, SolveDraft.Enters + name));
+        entry.AddChild(Icon("step.forward", "Write", $"Write this word into {name}", SolveDraft.EditRow, SolveDraft.Enters + name));
+        Button drop = Icon("preview.discard", "Drop", "Throw the typed word away", SolveDraft.EditRow, SolveDraft.Drops + name); entry.AddChild(drop);
+        Label refused = Words("AccentLabel"); column.AddChild(refused);
+        return new(name, head, holds, tools, entry, field, drop, refused);
+    }
+
+    // The field of the phase that a key opened takes the next keys. A press of the mouse leaves them to the turns.
+    public void FocusField() { foreach (PhaseBox box in boxes) if (box.Entry.IsVisibleInTree()) box.Field.GrabFocus(); }
+
+    private static void Tell(Label label, string? text) { label.Visible = text is { Length: > 0 }; label.Text = text ?? ""; }
+
+    private void Follow(TokenSet t)
+    {
+        if (source.View is not { } now) return;
+        if (!ReferenceEquals(t, dressed)) { dressed = t; column.AddThemeConstantOverride("separation", t.Px("space.1")); foreach ((Button button, string icon) in icons) ChromeIcons.Apply(button, icon, t.Px("icon.small")); }
+        bool on = now.Off == null;
+        RouteDraft.SetPressedNoSignal(now.Drafts == true); RouteDirect.SetPressedNoSignal(now.Drafts == false); RouteDraft.Disabled = RouteDirect.Disabled = !on || now.Drafts == null;
+        RouteDraft.AddThemeColorOverride("font_pressed_color", t.C("mark.route.draft")); RouteDirect.AddThemeColorOverride("font_pressed_color", t.C("mark.route.direct"));
+        CheckChip.Visible = now.Check != null;
+        if (now.Check is { } check)
+        {
+            (CheckChip.Text, CheckChip.TooltipText) = (CheckChipWords.Text(check), CheckChipWords.Tip(check) + " Press to change the mode.");
+            CheckChip.AddThemeColorOverride("font_color", t.C(CheckChipWords.Colour(check)));
+        }
+        note.Text = note.TooltipText = now.Off ?? now.Note ?? ""; Tell(undo, now.Undo);
+        foreach ((Button button, _) in icons) button.Disabled = !on;
+        (asks, offer.Visible) = (now.Offer, now.Offer != null); offered.Text = asks?.Words ?? ""; yes.Text = asks?.Yes ?? ""; no.Text = asks?.No ?? ""; no.Visible = asks?.No != null;
+        foreach ((PhaseBox box, DraftPhaseView phase) in boxes.Zip(now.Phases))
+        {
+            box.Head.Text = (phase.Active ? "\u25b8 " : "") + phase.Name + (phase.Counts.Length > 0 ? "  " + phase.Counts : "") + (phase.Typed ? "  \u00b7 not entered" : "");
+            box.Head.TooltipText = phase.Open ? "Press: close the field" : $"Press: work in {phase.Name}"; box.Head.Disabled = !on; box.Head.SetPressedNoSignal(phase.Active);
+            box.Head.AddThemeColorOverride("font_color", t.C("draft.phase." + phase.Name.ToLowerInvariant())); box.Head.AddThemeColorOverride("font_pressed_color", t.C("accent.strong"));
+            Tell(box.Holds, phase.Holds); Tell(box.Refused, on ? phase.Refusal : null); box.Tools.Visible = on && phase.Filled; box.Entry.Visible = phase.Open; box.Drop.Visible = phase.Typed;
+            (string text, bool whole) = source.Field(phase.Name);
+            // The text is set only where it is another one: the caret stays while the solver types.
+            if (box.Field.Text != text) box.Field.Text = text;
+            box.Field.Editable = whole;
+        }
     }
 }
 

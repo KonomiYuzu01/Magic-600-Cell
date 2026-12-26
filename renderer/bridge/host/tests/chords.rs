@@ -892,3 +892,66 @@ fn every_keys_answer_says_the_route() {
         assert_eq!(run.stands().1 == before, destination == "live");
     }
 }
+
+/// The window's draft line (SolveDraft.cs) sends these texts. A typed word stands in its phase as the layer reads it, the
+/// preview and the commit are of exactly that draft, one undo takes the commit back, and the draft stays. A wrong word
+/// leaves the phase as it was, and the long word of 12,286 letters is taken whole and told by its length.
+#[test]
+fn a_typed_word_is_read_back_previewed_committed_and_undone() {
+    let run = Run::open("typed-draft");
+    let (start, _) = run.stands();
+    let edit = "operation.phase.edit";
+    let typed = |word: &str| run.row(edit, &format!(r#"{{"phase":"Core","word":{{"text":"{word}"}}}}"#));
+    let core = |field: &str| {
+        let answer = run.reading("draft.phases");
+        let phases =
+            answer.get("value").and_then(|value| value.get("phases")).and_then(Value::as_array).expect("phases");
+        phases[1].get(field).expect("a field").canonical()
+    };
+    // The window's JSON writes a plus sign by its number.
+    let [outcome, _, message] = typed(r"word[\u002B1, -12]");
+    assert_eq!((outcome.as_str(), message.as_str()), ("committed", ""));
+    assert_eq!([core("letters"), core("turns")], ["[1,-12]", "2"].map(str::to_owned));
+    assert_eq!(run.stands(), (start.clone(), [0, 1, 0]), "the puzzle stays");
+    let [outcome, _, message] = typed("word[1, x]");
+    assert_eq!((outcome.as_str(), message.is_empty()), ("refused", false));
+    assert_eq!(core("letters"), "[1,-12]", "a wrong word leaves the phase");
+
+    // A word is worked out as a job, whose receipt comes when it ends; then a frame shows it, and it can be committed.
+    let commits = |args: &str| {
+        let (row, before, mut job) = ("operation.preview", run.receipts(0).len(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        run.ok(unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while run.receipts(before).is_empty() {
+            assert!(std::time::Instant::now() < until, "the preview does not end");
+            run.settle();
+        }
+        run.show();
+        std::thread::sleep(Duration::from_millis(300));
+        let shown = run.facts().preview;
+        run.runs("operation.execute", &format!(r#"{{"preview":{shown}}}"#));
+    };
+    commits(r#"{"draft":{"record":"solving/draft"}}"#);
+    let (after, parts) = run.stands();
+    assert_eq!((run.commits(), after != start, parts), (1, true, [0, 1, 0]));
+    let digest = after.clone();
+    run.window("Ctrl+KeyZ");
+    assert_eq!(run.stands(), (start.clone(), [0, 1, 0]), "one undo takes the whole word back and leaves the draft");
+    run.settle();
+    // The same two turns, not typed, end in the same puzzle.
+    commits(r#"{"draft":{"recipe":[{"kind":"word","moves":[1,-12]}]}}"#);
+    assert_eq!(run.stands().0, digest);
+    run.window("Ctrl+KeyZ");
+
+    let long: Vec<_> = (0..12_286).map(|at| ((1 + at % 1_200) * [1, -1][at as usize % 2]).to_string()).collect();
+    let since = std::time::Instant::now();
+    let [outcome, _, message] = typed(&format!("word[{}]", long.join(",")));
+    let written = since.elapsed();
+    assert_eq!((outcome.as_str(), message.as_str()), ("committed", ""));
+    let since = std::time::Instant::now();
+    assert_eq!([core("letters"), core("turns")], ["null", "12286"].map(str::to_owned));
+    eprintln!("12,286 letters: written in {written:?}, read back twice in {:?}", since.elapsed());
+    run.runs(edit, r#"{"phase":"Core","word":{"recipe":[]}}"#);
+    assert_eq!(run.stands(), (start, [0; 3]));
+}

@@ -229,7 +229,7 @@ internal static class ShellDocuments
     private static void AskImport()
     {
         ShowImport();
-        if (!sampleOn && imports?.Asking != null && shownPane is { } pane && owner is { } frame && GodotObject.IsInstanceValid(frame)) Forward(frame, pane);
+        if (!sampleOn && imports?.Asking != null && shownPane is { } pane && owner is { } frame && GodotObject.IsInstanceValid(frame)) frame.Model.Bring(pane);
     }
 
     // K2: a script is shown by the live editor, whose pane is the layout's own. Sample mode, and a window whose editor did not open,

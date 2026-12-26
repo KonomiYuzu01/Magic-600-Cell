@@ -410,6 +410,6 @@ public static class SolveMacroWords
         if (phase.Turns == 0 && phase.Parts?.Count == 0) return "empty";
         string turns = Turns(phase.Turns ?? 0);
         return phase.Parts == null ? turns : turns + ": " + string.Join(" + ", phase.Parts.Select(part =>
-            part.Letters is { } letters ? Turns(letters.Count) : $"{part.Record!.Split('/', 2)[^1]}, version {Number(part.Version ?? 0)}"));
+            part.Letters is { } letters ? Turns(letters.Count) : $"{part.Record!.Split('/', 2)[^1]}, version {Number(part.Version ?? 0)}{(part.Inverse ? ", inverted" : "")}"));
     }
 }

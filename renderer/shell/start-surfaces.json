@@ -120,6 +120,9 @@
   "renderer/shell/project/ShellAdapters.Filters.cs": [
    {"at": "D02.ShellJumble.Solving &&", "verdict": "live", "what": "the Focus layer's button on Global, which opens the solve's own filter"}
   ],
+  "renderer/shell/project/ShellAdapters.Draft.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the draft of the open solve in the column of the steps"}
+  ],
   "renderer/shell/project/ShellAdapters.Lifecycle.cs": [
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run cannot switch its solve"},
    {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "a solve is opened with the frame only"}

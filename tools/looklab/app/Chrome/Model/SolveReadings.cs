@@ -139,8 +139,8 @@ public sealed record SolveLibraryPage(string? After, IReadOnlyList<SolveMacro> M
 // The chosen macro. Both are null where none is chosen; Gone says that the one that was chosen changed or went since.
 public sealed record SolveChoice(SolveMacro? Macro, SolveRefusal? Gone);
 
-// One part of a phase: the turns that the solver entered, or a kept word or macro at its version.
-public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long? Version);
+// One part of a phase: the turns that the solver entered, or a kept word or macro at its version. Inverse: it stands there inverted.
+public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long? Version, bool Inverse = false);
 
 // One phase of the draft. Refusal says why it gives no word; else Turns counts it. Parts or Letters are null, and Notice says
 // so, where they are too long to list.
@@ -271,7 +271,9 @@ public static class SolveRequests
     {
         JsonElement parts = p.GetProperty("parts");
         SolvePart[]? listed = parts.ValueKind == JsonValueKind.Null ? null : parts.EnumerateArray().Select(part => part.TryGetProperty("letters", out JsonElement letters)
-            ? new SolvePart(Letters(letters), null, null) : new SolvePart(null, part.GetProperty("record").GetString()!, part.GetProperty("version").GetInt64())).ToArray();
+            ? new SolvePart(Letters(letters), null, null, Inverted(part)) : new SolvePart(null, part.GetProperty("record").GetString()!, part.GetProperty("version").GetInt64(), Inverted(part))).ToArray();
+        // The host gives the field only where it is true.
+        static bool Inverted(JsonElement part) => part.TryGetProperty("inverse", out JsonElement inverse) && inverse.GetBoolean();
         var phase = new SolvePhase(p.GetProperty("phase").GetString()!, p.GetProperty("record").GetString()!, listed, Number(p, "turns"), Letters(p.GetProperty("letters")),
             Refusal(p.GetProperty("refusal")), Words(p, "notice"));
         bool whole = phase.Refusal != null || phase.Turns is { } turns && (phase.Letters?.Count ?? turns) == turns && (phase.Letters != null || phase.Notice != null);

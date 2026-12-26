@@ -13,7 +13,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2PlacesTests() => new (string, Action)[]
     {
         ("K2PlacesAPartThatHandsOverNothingLeavesNoTrace", K2PlacesAPartThatHandsOverNothingLeavesNoTrace),
-        ("K2PlacesTheStepsStandInOneColumnOverThePreview", K2PlacesTheStepsStandInOneColumnOverThePreview),
+        ("K2PlacesTheStepsStandInOneColumnBesideThePreview", K2PlacesTheStepsStandInOneColumnBesideThePreview),
         ("K2PlacesTheSampleKeepsItsRowsAndItsAnswers", K2PlacesTheSampleKeepsItsRowsAndItsAnswers),
         ("K2PlacesThePaletteSaysThatAPreparedRowIsNotBuilt", K2PlacesThePaletteSaysThatAPreparedRowIsNotBuilt),
     };
@@ -36,8 +36,9 @@ internal static partial class Program
         Equal(Regex.Matches(chrome, @"ShellAdapters\.Place\(").Count, 1); Check(!chrome.Contains("SetPairHead", StringComparison.Ordinal), "the shell fills the rail's place itself");
     }
 
-    // The pick "Right: the steps of solving from top to bottom": the column stands right of the two views, and a preview under it.
-    private static void K2PlacesTheStepsStandInOneColumnOverThePreview()
+    // The pick "Right: the steps of solving from top to bottom": the column stands right of the two views, and a preview between them and it
+    // ("The preview stands beside the steps").
+    private static void K2PlacesTheStepsStandInOneColumnBesideThePreview()
     {
         static string Tree(PaneNode node) => node.IsSplit ? (node.Horizontal ? "(" + Tree(node.A!) + " | " + Tree(node.B!) + ")" : "(" + Tree(node.A!) + " / " + Tree(node.B!) + ")") : string.Join("+", node.Tabs);
         const string pair = FrameModel.Pair;
@@ -47,14 +48,14 @@ internal static partial class Program
         plain.Drop("preview", pair, DropZone.Right); Equal(Tree(plain.Centre), "(pair | preview)");
         var model = new FrameModel(); var steps = new SolvingSteps(model); model.Changed += steps.Follow;
         steps.Show(); Equal(Tree(model.Centre), "(pair | steps)");
-        void Opens() { model.Drop("preview", pair, DropZone.Right); Equal(Tree(model.Centre), "(pair | (steps / preview))"); }
+        void Opens() { model.Drop("preview", pair, DropZone.Right); Equal(Tree(model.Centre), "(pair | (preview | steps))"); }
         Opens(); model.Close("preview"); Equal(Tree(model.Centre), "(pair | steps)"); Opens();
         // The solver moves the preview: it stays there.
         model.Drop("preview", pair, DropZone.Left); Equal(Tree(model.Centre), "((preview | pair) | steps)");
         model.Resize(model.Centre, .7); Equal(Tree(model.Centre), "((preview | pair) | steps)");
-        // Closed steps stay closed, and shown again they stand over the preview that is open.
+        // Closed steps stay closed, and shown again they stand beside the preview that is open.
         model.Close("steps"); Equal(Tree(model.Centre), "(preview | pair)");
-        steps.Show(); Equal(Tree(model.Centre), "(pair | (steps / preview))");
+        steps.Show(); Equal(Tree(model.Centre), "(pair | (preview | steps))");
         // The parts stand in the column in the order of the solve.
         K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.cs"), "the column", "{ part(Strip), part(Draft) }", "foreach (Control step in parts) column.AddChild(step);");
     }
