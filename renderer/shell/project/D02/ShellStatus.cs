@@ -99,8 +99,7 @@ internal static class ShellStatus
         }
         else
         {
-            if (table is null || library is null || lastFrame.Sequence == 0 || ShellPick.Selection is not { } picked
-                || picked.Revision != lastFrame.EngineRevision)
+            if (table is null || library is null || lastFrame.Sequence == 0 || ShellPick.NowAt(lastFrame.EngineRevision) is not { } picked)
             {
                 commandCode = HostLibrary.Unavailable;
                 return;

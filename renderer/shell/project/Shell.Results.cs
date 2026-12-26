@@ -61,7 +61,7 @@ public partial class Shell : ISessionHost
         }
         var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
             chrome.RunAsked, Gate.Send, Switched);
-        seat = seat with { Prepare = ((ISessionHost)this).Prepare, SendOn = Gate.Send, Waits = () => KeysWaiting, Follow = FollowSolve };
+        seat = seat with { Prepare = ((ISessionHost)this).Prepare, SendOn = Gate.Send, Panes = PiecePanes, Waits = () => KeysWaiting, Follow = FollowSolve };
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
     }
@@ -325,6 +325,8 @@ public partial class Shell : ISessionHost
         ShellAdapters.Overlay.Session.Forget();
         // K2 P5: the filter's picture and numbers go too, before the next solve's first frame.
         ShellAdapters.Filters.Forget();
+        // K2: no button stands beside a piece of the retired solve.
+        ShellAdapters.Piece.Forget();
         // The retired session's last receipts, the ends of its jobs among them.
         TakeReceipts();
         _posted.Clear();
