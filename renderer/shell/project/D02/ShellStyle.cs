@@ -344,6 +344,7 @@ public static class ShellStyle
             ShellPick.Selection is { } selection && selection.Piece < PieceCount ? (int)selection.Piece : null);
 
     private static readonly HeldSend _held = new();
+    private static readonly HeldFillSend _leftOut = new();
 
     /// <summary>C16: the revision the last held send was made for (0 before any), and the host's answer to it.</summary>
     public static ulong HeldFor => _held.For;
@@ -373,8 +374,9 @@ public static class ShellStyle
     private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)
     {
         var filter = Filtered?.Invoke(pending);
-        if (StyleSends.HeldFill(filter?.Outside, SentHeight) is not { } fill) return;
-        if (library.SetPieceStyle(host, pending, HostLibrary.StyleFill, fill, false) == HostLibrary.Ok) _fillSent = true;
+        bool stands = _leftOut.Send(pending, StyleSends.HeldFill(filter?.Outside, SentHeight),
+            (ahead, fill) => library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false) == HostLibrary.Ok);
+        if (stands) _fillSent = true;
     }
 
     /// <summary>The jumbled puzzle's pieces (the core's SA2_PIECES, the length of a pose index).</summary>

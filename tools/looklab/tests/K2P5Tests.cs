@@ -32,6 +32,7 @@ internal static partial class Program
         ("K2P5OnePressShowsEverything", K2P5OnePressShowsEverything),
         ("K2P5APresetAndASavedFilterAreCounted", K2P5APresetAndASavedFilterAreCounted),
         ("K2P5TheFirstFrameOfATwistIsFiltered", K2P5TheFirstFrameOfATwistIsFiltered),
+        ("K2P5AFillThatIsNoLongerWantedIsTakenBack", K2P5AFillThatIsNoLongerWantedIsTakenBack),
         ("K2P5TheWindowFollowsTheRules", K2P5TheWindowFollowsTheRules),
     };
 
@@ -419,7 +420,24 @@ internal static partial class Program
         Sequence(StyleSends.HeldFill(outside, false)!, outside.Select(one => JumbleStyle.Encode(0, 0, false, OverlayInk.None, one, one).Fill)); Check(StyleSends.HeldFill(null, false) == null, "a view without a filter is sent a fill");
         string style = Repo(K2P5Project + "D02/ShellStyle.cs"), held = K2P4Body(style, "private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)");
         Check(held.Contains("SendLeftOut(library, host, pending);", StringComparison.Ordinal), "a revision that comes is not told what the filter leaves out");
-        K2P4InOrder(K2P4Body(style, "private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)"), "the fill ahead", "Filtered?.Invoke(pending)", "StyleSends.HeldFill(", "library.SetPieceStyle(host, pending, HostLibrary.StyleFill,", "_fillSent = true;");
+        K2P4InOrder(K2P4Body(style, "private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)"), "the fill ahead", "Filtered?.Invoke(pending)", "_leftOut.Send(pending, StyleSends.HeldFill(", "library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false)", "if (stands) _fillSent = true;");
+    }
+
+    // Two quick undos: the turn's undo is handed out with the filter's fill, then the filter goes before that revision is adopted.
+    private static void K2P5AFillThatIsNoLongerWantedIsTakenBack()
+    {
+        var held = new Dictionary<ulong, byte[]?>();
+        bool takes = true;
+        bool Host(ulong revision, byte[]? fill) { if (takes) held[revision] = fill; return takes; }
+        var sends = new HeldFillSend();
+        byte[] fill = { 1, 0, 1 };
+        Check(!sends.Send(7, null, Host) && held.Count == 0, "a send with nothing to say");
+        Check(sends.Send(7, fill, Host) && ReferenceEquals(held[7], fill), "the fill does not go ahead");
+        takes = false;
+        Check(sends.Send(7, null, Host) && held[7] != null, "a refused taking back counts as done: the adopting frame would not clear it");
+        takes = true;
+        Check(!sends.Send(7, null, Host) && held[7] == null, "the fill of a filter that is gone still waits for its revision");
+        Check(!sends.Send(7, null, Host) && sends.Send(8, fill, Host) && !sends.Send(9, null, Host) && !held.ContainsKey(9), "another revision's fill is taken for this one's");
     }
 
     private static void K2P5TheWindowFollowsTheRules()

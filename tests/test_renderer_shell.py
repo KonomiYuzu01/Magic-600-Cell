@@ -2055,7 +2055,7 @@ class D02Fixtures(unittest.TestCase):
         # ADR-D03 C16: the third send goes ahead to a revision handed out but not adopted yet, and it carries no style
         # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
         # K2 P5: so does the fourth, with what the solve's own filter leaves out, which is of the pieces and of no bound state.
-        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead", "pending"])
+        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead", "ahead"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
         # One read binds. The other is K2 P2's, which binds nothing: the run row takes from it the puzzle of the solve that
         # the window's start opened.

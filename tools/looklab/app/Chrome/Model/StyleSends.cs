@@ -69,3 +69,19 @@ public sealed class HeldSend
         Code = send(pending, outline);
     }
 }
+
+// K2 P5: the fill's record beside it. The host keeps the last fill of a revision that is handed out and sets it with that
+// revision's adoption, so a fill whose filter goes before then (two quick undos) is taken back with an empty send.
+public sealed class HeldFillSend
+{
+    private ulong _for; // the revision whose fill the host keeps, 0 for none
+
+    // `send` answers whether the host took it. True while a fill of `pending` may stand there: the frame that adopts it
+    // must then send its own fill or clear this one.
+    public bool Send(ulong pending, byte[]? fill, Func<ulong, byte[]?, bool> send)
+    {
+        if (fill == null && _for != pending) return false;
+        if (send(pending, fill)) _for = fill == null ? 0 : pending;
+        return _for == pending;
+    }
+}
