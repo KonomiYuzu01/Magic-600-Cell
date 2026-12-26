@@ -57,7 +57,7 @@ public sealed class EditorPanel : IShellModule
     private readonly ItemList _palette;
     private readonly Label _status;
     /// <summary>The field, the lists, the buttons and the lines, in a column that takes the size of its place.</summary>
-    private readonly VBoxContainer _body;
+    private readonly MarginContainer _body;
     private readonly TextChecks _checks;
     private readonly HFlowContainer _offers = new() { Visible = false };
     private bool _dirty = true;
@@ -123,10 +123,13 @@ public sealed class EditorPanel : IShellModule
             throw;
         }
         _checks = new TextChecks(Read);
-        var column = _body = new VBoxContainer
+        // The margin is the frame's own (ChromeTheme), as in its other panes.
+        _body = new MarginContainer
         {
             Name = "LiveEditor", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
+        var column = new VBoxContainer();
+        _body.AddChild(column);
         column.AddChild(new Label { Text = "Macro (.6cs)" });
         column.AddChild(_offers);
         _code = new CodeEdit
@@ -193,7 +196,7 @@ public sealed class EditorPanel : IShellModule
         if (!pane)
         {
             var panel = new PanelContainer { Position = new Vector2(16, 16), Size = new Vector2(720, 860) };
-            panel.AddChild(column);
+            panel.AddChild(_body);
             Context.Root.AddChild(panel);
         }
         RefreshPalette();
@@ -217,7 +220,7 @@ public sealed class EditorPanel : IShellModule
     /// <summary>What the frame offers while no script is open: a new one, and the line that asks for a file.</summary>
     internal void Offer(Action create, Action open)
     {
-        foreach (var (text, press) in new[] { ("New", create), ("Open", open) })
+        foreach (var (text, press) in new[] { (ScriptField.NewLabel, create), (ScriptField.OpenLabel, open) })
         {
             var button = new Button { Text = text };
             button.Pressed += press;

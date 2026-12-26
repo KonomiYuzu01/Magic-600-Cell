@@ -59,7 +59,7 @@ public static class LogLayout
         if (Of(shown) is not { } value) return NoLayout;
         FrameModel probe = LayoutPreviews.CopyOf(model);
         if (!Apply(probe, value, pane)) return probe.Refusal;
-        return probe.Store() == model.Store() && !model.PairMaximised ? LayoutPreviews.Same : null;
+        return probe.Plain() == model.Plain() && !model.PairMaximised ? LayoutPreviews.Same : null;
     }
 
     public static string StepName(Document log) => "Layout of " + log.Name;

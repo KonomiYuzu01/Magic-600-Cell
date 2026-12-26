@@ -1051,7 +1051,7 @@ class D12LogCompare(unittest.TestCase):
         self.assertIn("dropped = LogCompare.Lay(frame.Model, pane, beside, zone);", handler)
         # The row is refused where the same drop would change nothing, by the same lay on a copy of the frame.
         self.assertIn("LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);", documents)
-        self.assertIn("return probe.Store() == frame.Model.Store() ? LogCompare.Already : null;", documents)
+        self.assertIn("return probe.Plain() == frame.Model.Plain() ? LogCompare.Already : null;", documents)
         model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
         self.assertIn("return SplitOf(model.Centre, pane) is not { } split || model.Resize(split, .5);", model)
         self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogCompare.StepName(shown, other), Apply); else Apply();", handler)

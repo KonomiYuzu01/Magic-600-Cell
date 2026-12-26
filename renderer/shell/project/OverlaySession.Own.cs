@@ -196,7 +196,7 @@ public sealed partial class OverlaySession
     {
         if (!probe.Apply(arrangement)) return arrangement;
         probe.SetFocusMode(false);
-        return probe.Store();
+        return probe.Arranged();
     }
 
     private static string LayoutText(string id, string name, string arrangement) =>
@@ -489,7 +489,7 @@ public sealed partial class OverlaySession
     public void Dragged()
     {
         if (_window is not { Previews: not null } window) return;
-        string arrangement = window.Model.Store();
+        string arrangement = window.Model.Plain();
         window.Feed.Console.Log(CallLine.Echo(LayoutPreviews.ApplyRow, LineArgument + (arrangement.Contains('\'') ? arrangement : arrangement.Replace('"', '\''))));
     }
 

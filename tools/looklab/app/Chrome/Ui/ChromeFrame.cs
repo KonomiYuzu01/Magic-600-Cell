@@ -485,7 +485,7 @@ public sealed partial class ChromeFrame : Control
     {
         if (!panes.Remove(id, out Pane? pane)) return;
         ChromeWidgets.Detach(pane.Content);
-        if (Model.IsOpen(id)) Model.Close(id);
+        if (Model.IsOpen(id)) Model.Itself(() => Model.Close(id));
         dirty = true;
     }
 
@@ -611,7 +611,7 @@ public sealed partial class ChromeFrame : Control
     public LayoutChangeLayer? ChangeMarks => changeMarks;
 
     private LayoutFacts LayoutFacts() =>
-        new(Workspace, WorkspaceName(Workspace), Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
+        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
 
     // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
     private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }
@@ -622,8 +622,8 @@ public sealed partial class ChromeFrame : Control
     // K2 C2: a pane that was dropped, or a divider that was let go, changed the arrangement; it is told once for each drag.
     public event Action? Dragged;
     private string? dragFrom;
-    internal void DragBegins() => dragFrom = Model.Store();
-    internal void DragEnds() { string? from = dragFrom; dragFrom = null; if (from != null && Model.Store() != from) Safe.Raise(Dragged); }
+    internal void DragBegins() => dragFrom = Model.Plain();
+    internal void DragEnds() { string? from = dragFrom; dragFrom = null; if (from != null && Model.Plain() != from) Safe.Raise(Dragged); }
     private void TellDrag(SplitContainer split) { split.DragStarted += DragBegins; split.DragEnded += DragEnds; }
 
     public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);
@@ -692,9 +692,9 @@ public sealed partial class ChromeFrame : Control
         else
         {
             if (!Model.Apply(stored)) return false;
-            baseline = Model.Store();
+            baseline = Model.Arranged();
         }
-        Workspace = id; entered = true; naming = false; dirty = true; previews?.Look();
+        Workspace = id; entered = true; naming = false; furnished = null; dirty = true; previews?.Look();
         Safe.Raise(WorkspaceSelected, id);
         return true;
     }
@@ -706,7 +706,7 @@ public sealed partial class ChromeFrame : Control
         id ??= Workspace;
         if (keeps == null) return id == Workspace && SelectWorkspace(id);
         if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return false;
-        if (id == Workspace) baseline = Model.Store();
+        if (id == Workspace) { baseline = Model.Arranged(); furnished = null; }
         naming = false; dirty = true;
         return true;
     }
@@ -734,7 +734,7 @@ public sealed partial class ChromeFrame : Control
         if (keeps == null) return "this window keeps no layouts";
         if (LayoutKeeps.NameReason(name, PresetNames) is { } reason) return reason;
         bool over = keeps.IsSaved(name!);
-        Workspace = keeps.SaveAs(Model, Workspace, baseline, name!); baseline = Model.Store(); entered = true; naming = false; dirty = true; previews?.Look();
+        Workspace = keeps.SaveAs(Model, Workspace, baseline, name!); baseline = Model.Arranged(); entered = true; naming = false; furnished = null; dirty = true; previews?.Look();
         Safe.Raise(WorkspaceSelected, Workspace);
         Say(LayoutKeeps.SavedLine(WorkspaceName(Workspace), over));
         return null;
@@ -760,8 +760,12 @@ public sealed partial class ChromeFrame : Control
     }
 
     // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
-    public bool WorkspaceModified => Model.Store() != baseline;
-    public void MarkBaseline() { baseline = Model.Store(); dirty = true; }
+    public bool WorkspaceModified => Model.Arranged() != baseline || furnished != null && !Model.IsOpen(furnished);
+    public void MarkBaseline() { baseline = Model.Arranged(); furnished = null; dirty = true; }
+    // A pane that the window stands in every layout (the steps of a live solve): once it was open in the layout in use, that
+    // layout without it is one that the solver rearranged. Reset brings it back.
+    private string? furnished;
+    public void Furnished(string pane) => furnished = pane;
 
     private static double Ratio(SplitContainer split)
     {

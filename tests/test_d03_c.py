@@ -2256,7 +2256,7 @@ class C19LayoutKeeps(unittest.TestCase):
 
     def test_one_validator_checks_a_layout_on_every_route(self):
         keeps = text(LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs")
-        self.assertIn("return probe.Apply(arrangement) ? null : probe.Refusal;", keeps)
+        self.assertIn("return !probe.Apply(arrangement) ? probe.Refusal : ", keeps)
         self.assertIn("if (ArrangementReason(arrangement) is { } reason) return reason;", keeps)          # the session's layout
         self.assertIn("if (ArrangementReason(arrangement) is { } reason) throw J.Error(name, reason);", keeps)  # a file's layout
         self.assertIn("if (!model.Apply(own)) return false;", keeps)                                       # a layout's own
@@ -2411,7 +2411,7 @@ class C20LayoutPreview(unittest.TestCase):
         # U-9: a layout that names the history view opens it again, and a pane is named in words.
         panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
         self.assertIn("else if (panel == null && named)", panel)
-        self.assertIn("if (reopens != null && !reopens()) { frame.Model.Close(HistoryViews.Pane); return; }", panel)
+        self.assertIn("if (reopens != null && !reopens()) { frame.Model.Itself(() => frame.Model.Close(HistoryViews.Pane)); return; }", panel)
         self.assertIn("() => !ShellLocal.Plan.Jumble);", text(PROJECT / "ShellChrome.cs"))
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         self.assertIn('ChromeWidgets.Empty("pane.close", PaneName(active) + PaneNotOpen);', frame)
@@ -2694,7 +2694,8 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("else if (now.Count > 5 && before.Length > 5 && now[5] != before[5] && now[2] == before[2]) "
                       "name = now[5] == Maximised ? MaximiseStep : RestoreStep;", tracker)
         frame = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
-        self.assertIn("    public bool Apply(string stored) => Apply(stored, false);\n", frame)
+        self.assertIn("    public bool Apply(string stored) => Put(stored, false, true);\n", frame)
+        self.assertIn("    public bool Apply(string stored, bool maximised) => Put(stored, maximised, false);\n", frame)
         self.assertIn("FocusMode = focus; PairMaximised = maximised;", frame)
         tests = text(LAB / "tests" / "D03CTests.cs")
         self.assertIn("(nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),", tests)
