@@ -42,7 +42,7 @@ internal static partial class Program
         ("K2P1ARunningJobIsEchoedOnceAtItsEnd", K2P1ARunningJobIsEchoedOnceAtItsEnd),
         ("K2P1TheRecoveryNeedsNoSession", K2P1TheRecoveryNeedsNoSession),
         ("K2P1AGapEmptiesTheHistoryFirst", K2P1AGapEmptiesTheHistoryFirst),
-    };
+    }.Concat(K2MixedTests());
 
     // A session as the host keeps it: the numbers of its history and its engine revision, from which each receipt is made.
     private sealed class K2P1Session
