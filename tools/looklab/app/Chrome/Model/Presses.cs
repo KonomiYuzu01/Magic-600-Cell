@@ -6,7 +6,11 @@ namespace Magic600.Chrome;
 
 /// <summary>K2 P4-02: what the solver had on the screen when they pressed: the solve, by the engine revision that it was
 /// opened at, the revision that the views drew, and the preview that a presented frame showed (0 for none).</summary>
-public readonly record struct Sight(ulong Opening, ulong Revision, ulong Preview);
+public readonly record struct Sight(ulong Opening, ulong Revision, ulong Preview)
+{
+    /// <summary>K2 P4-05: the word that the window said is being worked out (0 for none).</summary>
+    public ulong Working { get; init; }
+}
 
 /// <summary>One press of a row, with what the solver saw at it.</summary>
 public sealed record RowPress(string Row, string? Argument, Sight Seen);
@@ -55,14 +59,20 @@ public sealed class Presses
     public string? Old(RowPress press)
     {
         if (opening() != press.Seen.Opening) return SessionRows.OtherSession;
-        bool picture = OfPicture(press.Row, press.Argument), preview = OfPreview(press.Row) && press.Seen.Preview != 0;
+        bool picture = OfPicture(press.Row, press.Argument), commits = Commits(press.Row), preview = OfPreview(press.Row) && (press.Seen.Preview != 0 || press.Seen.Working != 0);
         if (!picture && !preview) return null;
         Sight now = stands();
         if (now.Opening != press.Seen.Opening) return SessionRows.OtherSession;
         if (picture && now.Revision != press.Seen.Revision) return Moved;
-        if (!preview || now.Preview == press.Seen.Preview) return null;
+        if (!preview) return null;
+        // K2 P4-05: while a word is worked out a cancel ends that work and nothing else, so it is for the work that was seen, whatever
+        // the older preview beside it is and whether a frame showed that one. A commit is refused in that time (the preview says why),
+        // and does not take what has come of the word since.
+        if (press.Seen.Working != 0) return now.Working == press.Seen.Working ? null : commits ? Replaced : HostPreview.WorkEnded;
+        if (!commits && now.Working != 0) return Replaced;
+        if (now.Preview == press.Seen.Preview) return null;
         // What a cancel would take away is gone already, which its own reason says.
-        return now.Preview != 0 ? Replaced : Commits(press.Row) ? Gone : null;
+        return now.Preview != 0 ? Replaced : commits ? Gone : null;
     }
 
     /// <summary>Why a press does nothing at the state that it meets, or null when it runs.</summary>

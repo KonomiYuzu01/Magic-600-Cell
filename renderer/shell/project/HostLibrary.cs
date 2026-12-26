@@ -188,6 +188,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         "m6h_preview_prefix_moved",
         "m6h_preview_report",
         "m6h_preview_state",
+        "m6h_preview_result",
         // K2 P1: the receipts, the jobs and the checker's record (results.rs).
         "m6h_receipts",
         "m6h_jobs",
@@ -1160,6 +1161,11 @@ public sealed unsafe partial class HostLibrary : IDisposable
     /// through <see cref="Answer"/>.</summary>
     public int PreviewState(IntPtr host) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_preview_state"])(host);
+
+    /// <summary>K2 P4: what the pending preview <paramref name="id"/> is and does, whoever made it, or <c>null</c> where another one
+    /// is pending or none; the JSON is read through <see cref="Answer"/>.</summary>
+    public int PreviewResult(IntPtr host, ulong id) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)_exports["m6h_preview_result"])(host, id);
 
     public int SliceCheck(IntPtr host, ulong revision, int cap, int item) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, uint, ulong, int>)_exports["m6h_slice_check"])(host, revision, (uint)cap, (ulong)item);

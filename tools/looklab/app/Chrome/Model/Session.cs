@@ -73,6 +73,19 @@ public sealed class PreviewModel
     public PreviewSide Side { get; private set; }
     public event Action? Changed;
     private int next = 1;
+    // K2 P4-05: why the host would not commit the preview that is shown now, or null when it would. With it the host's word
+    // stands for the settle interval, and the window's own clock says nothing. Without a host (the sample) the clock does.
+    public Func<string?>? Truth { get; set; }
+    // The long word that the host still works out. The preview beside it is an older one, and neither can be committed.
+    public WordAtWork? Working { get; private set; }
+    public void Work(WordAtWork? word) { if (word == Working) return; Working = word; Safe.Raise(Changed); }
+    // The pending preview is committed: its picture stays until the new state is drawn, and it is committed no second time.
+    public bool Done { get; private set; }
+    public void MarkDone() { if (Pending == null || Done) return; Done = true; Safe.Raise(Changed); }
+    // Why the last press about the preview did nothing, for the controls of the preview; it goes when the preview changes.
+    public string? Refused { get; private set; }
+    public event Action? Refusing;
+    public void Refuse(string? words) { if (words == Refused) return; Refused = words; Safe.Raise(Refusing); }
     // The head the session is at now. A preview built at another head is stale and never commits (ADR-D01.9).
     public Func<int>? Head { get; set; }
     // The host's check of a prefix as its own preview (ADR-D01.12), for a preview without a prefix check of its
@@ -148,7 +161,7 @@ public sealed class PreviewModel
             Head = Now, Release = Releases.Next(), Provenance = chain, Author = author, Presenter = presenter, PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
             MovedPerStep = movedPerStep ?? Array.Empty<int>(), MovedTotal = movedTotal,
         };
-        Scrub = Pending.Moves.Count;
+        Scrub = Pending.Moves.Count; Done = false; Refuse(null);
         Safe.Raise(Changed);
         return Pending;
     }
@@ -175,7 +188,7 @@ public sealed class PreviewModel
 
     public void SetScrub(int moves)
     {
-        if (Pending == null) return;
+        if (Pending == null || Done) return;
         int to = Math.Clamp(moves, 0, Pending.Moves.Count);
         if (to != Scrub) { Scrub = to; Safe.Raise(Changed); }
     }
@@ -183,6 +196,7 @@ public sealed class PreviewModel
     public void MarkStale(string reason)
     {
         if (Pending == null) return;
+        Done = false;
         Pending = Pending with { Status = PreviewStatus.Stale, Reason = reason }; Safe.Raise(Changed);
     }
 
@@ -190,11 +204,11 @@ public sealed class PreviewModel
     // the head (a commit, a Direct twist, an undo or a switch of lines).
     public void Follow()
     {
-        if (Pending is { Status: PreviewStatus.Ready } p && Head != null && p.Head != Now) MarkStale(HeadMoved);
+        if (!Done && Pending is { Status: PreviewStatus.Ready } p && Head != null && p.Head != Now) MarkStale(HeadMoved);
     }
 
     // The settle interval after the shown preview changed (ADR-D01.9) runs: a commit asked now is ignored.
-    public bool Settling(double now) => Pending != null && now - shownAt < Settle;
+    public bool Settling(double now) => Pending != null && (Truth != null ? Truth() == JustChanged : now - shownAt < Settle);
 
     // D02-01: a whole-only preview commits its whole word in one transaction, or nothing. The host answers why it cannot
     // now (its command layer has no such commit, or a protection conflict), or null when it can. Without an answer the
@@ -205,11 +219,14 @@ public sealed class PreviewModel
     // Why the pending preview cannot be committed now, or null when it can.
     public string? CommitRefusal(double now)
     {
+        if (Working is { } word) return HostPreview.AtWork(word.Letters);
         if (Pending == null) return "there is no preview";
+        if (Done) return HostPreview.Committed;
         if (Pending.Status != PreviewStatus.Ready) return Pending.Reason;
         if (Head != null && Pending.Head != Now) return HeadMoved;
         if (Scrub == 0 && !Pending.WholeOnly) return "the scrub is at the start; nothing would be committed";
-        if (Settling(now)) return JustChanged;
+        if (Truth != null) { if (Truth() is { } host) return host; }
+        else if (Settling(now)) return JustChanged;
         if (Pending.WholeOnly && (WholeCommit == null ? NoWholeCommit : WholeCommit()) is string whole) return whole;
         return null;
     }
@@ -217,7 +234,7 @@ public sealed class PreviewModel
     public bool Discard()
     {
         if (Pending == null) return false;
-        Pending = null; Scrub = 0; Replaced = false; Safe.Raise(Changed);
+        Pending = null; Scrub = 0; Replaced = Done = false; Refuse(null); Safe.Raise(Changed);
         return true;
     }
 

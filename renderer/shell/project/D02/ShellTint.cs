@@ -157,6 +157,7 @@ public static class ShellTint
         var local = host.Layers.Count > 1 ? host.Layers[1] : null;
         host.OverlayWords();
         ShellStyle.SetFocusViews(global, local, host.FocusMember, ShellStatus.Conflict);
+        ShellPreview.Hides(host, global, local);
     }
 
     /// <summary>The core's 16-entry palette with the tint's entries 3 to 14 in the theme's colours.</summary>

@@ -1839,6 +1839,24 @@ impl Turns {
         Ok(self.layer.as_deref().ok_or("the session is closed")?.preview_status())
     }
 
+    /// The pending preview `id` with everything that its word does: `{"type", "preview", "stale", "value", "effect"}`,
+    /// or null when another one is pending or none. It is read from the layer's one slot, so it is the same for a preview
+    /// that the solver asked for and for one that a run of a program made, which no receipt names.
+    pub(crate) fn preview_result(&self, id: u64) -> Result<Value, String> {
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
+        let retained = layer.preview().filter(|p| p.id == id).map(|p| (p.summary(), p.effect_json()));
+        let word = layer.word_preview().filter(|p| p.id == id).map(|p| (p.summary(), p.effect_json()));
+        Ok(retained.or(word).map_or(Value::Null, |(value, effect)| {
+            json::object([
+                ("type", Value::String("preview".to_owned())),
+                ("preview", Value::Int(id as i64)),
+                ("stale", Value::Bool(!layer.preview_fresh())),
+                ("value", value),
+                ("effect", effect),
+            ])
+        }))
+    }
+
     /// Whether the records that a result read still hold what it read.
     pub(crate) fn reads_current(&self, resolved: &ResolvedDraft) -> bool {
         self.layer.as_deref().is_some_and(|layer| layer.reads_current(resolved))

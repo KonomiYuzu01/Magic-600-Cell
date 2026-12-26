@@ -143,6 +143,8 @@ public sealed partial class CommitBar : PanelContainer
     private Label? position;
     // What the bar shows of the settle interval (ADR-D01.9): null until FollowSettle has read it for the painted bar.
     private bool? shownSettling;
+    // Why the commit is off, as the bar says it.
+    private string? shownWhy;
     private Control? lamp;
     public bool Settling => shownSettling == true;
     // The acceptance run of 8 December 2026 (A8): a click on Commit said what it committed only in the frame's notice,
@@ -154,12 +156,30 @@ public sealed partial class CommitBar : PanelContainer
     public CommitBar(PreviewModel model, Func<TokenSet> tokens)
     {
         Model = model; this.tokens = tokens; Name = "CommitBar"; ThemeTypeVariation = "BarBottom";
-        AddChild(row); model.Changed += Follow; Refresh();
+        AddChild(row); model.Changed += Follow; model.Refusing += () => ShowRefusal(refusal, model); Refresh();
     }
+
+    // K2 P4-05: what the preview is called now, and why the last press about it did nothing, where that press was made.
+    private (string Text, string Colour) Mark => PreviewWords.Of(Model);
+    private (string Text, string Colour) shownMark;
+    private Label refusal = null!;
+    internal static void ShowRefusal(Label label, PreviewModel model)
+    {
+        if (!IsInstanceValid(label)) return;
+        label.Text = label.TooltipText = model.Refused ?? ""; label.Visible = model.Refused != null;
+    }
+    internal static Label RefusalLabel(TokenSet t, PreviewModel model)
+    {
+        Label label = ChromeWidgets.Text("", "DimLabel", true); label.Name = "PreviewRefusal"; label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        label.MouseFilter = MouseFilterEnum.Pass; label.AddThemeColorOverride("font_color", t.C("severity.warning")); ShowRefusal(label, model);
+        return label;
+    }
+    // A preview that is older, committed or being worked out is called so; any other has the word of its status.
+    private (string Text, string Colour) Said(Preview p) => Model.Working != null || Model.Done ? Mark : SessionWidgets.Status[p.Status];
 
     private void Follow()
     {
-        if (painted is { WholeOnly: true } && ReferenceEquals(painted, Model.Pending))
+        if (painted is { WholeOnly: true } && ReferenceEquals(painted, Model.Pending) && shownMark == Mark)
         {
             FollowPosition();
             return;
@@ -172,7 +192,14 @@ public sealed partial class CommitBar : PanelContainer
         if (Model.Pending is not { } p || position is null) return;
         position.Text = $"{p.Source} · {Model.Scrub}/{p.Moves.Count} moves · #{p.Id}";
         Scrub?.SetValueNoSignal(Model.Scrub);
+        if (part == null || !IsInstanceValid(part)) return;
+        bool inside = Model.Scrub > 0 && Model.Scrub < p.Moves.Count && p.Status == PreviewStatus.Ready && Model.Working == null && !Model.Done;
+        part.Visible = inside; part.Text = $"First {Model.Scrub:N0} only";
     }
+
+    // K2 P4-05: a word that is not a repair can be cut at the letter that is shown. The host checks the first letters as a word
+    // of their own and shows them as a new preview, which is then committed like any other.
+    private Button? part;
 
     // ADR-D01.9, ADR-D01.66 and rev4's ADR-D01.11: while the settle interval after a new preview runs, the commit is
     // ignored, and the bar says so: the status reads settling, the lamp is lit and Commit is off with its reason. All
@@ -181,18 +208,22 @@ public sealed partial class CommitBar : PanelContainer
     {
         if (Clock == null || Model.Pending is not { WholeOnly: true } p || !IsInstanceValid(Commit)) return;
         string? refusal = Model.CommitRefusal(Clock());
-        Commit.Disabled = refusal != null;
-        Commit.TooltipText = refusal == null ? $"Commit whole repair ({CommitKeys})" : "Commit is off: " + refusal;
-        bool settling = refusal == PreviewModel.JustChanged;
-        if (shownSettling == settling) return;
-        shownSettling = settling;
+        // A key is on its way for some frames only: the bar stays as it is, and a click in that time is answered in words.
+        if (refusal == HostPreview.KeysFirst && shownSettling != null) return;
+        Commit.Disabled = refusal != null && refusal != HostPreview.KeysFirst;
+        Commit.TooltipText = PreviewWords.CommitTip(refusal, p.Source == RepairPreview.Repairs ? "repair" : "word", CommitKeys);
+        bool settling = PreviewWords.Settles(refusal);
+        if (shownSettling == settling && shownWhy == refusal) return;
+        (shownSettling, shownWhy) = (settling, refusal);
+        // What held the last press back is over.
+        if (!settling) Model.Refuse(null);
         TokenSet t = tokens();
-        (string text, string colour) = settling ? ("settling", "text.dim") : SessionWidgets.Status[p.Status];
+        (string text, string colour) = settling ? ("settling", "text.dim") : Said(p);
         if (IsInstanceValid(State))
         {
             State.Text = text; State.AddThemeColorOverride("font_color", t.C(colour));
             if (State.GetParent() is Control chip)
-                chip.TooltipText = settling ? "Settling: the preview has just changed, and the commit key is ignored until the lamp goes out" : p.Reason ?? "The preview can be committed.";
+                chip.TooltipText = settling ? "Settling: the preview has just changed, and the commit key is ignored until the lamp goes out" : refusal ?? "The preview can be committed.";
         }
         if (Commit.Disabled) Commit.RemoveThemeColorOverride("font_color"); else Commit.AddThemeColorOverride("font_color", t.C("accent.strong"));
         lamp?.QueueRedraw();
@@ -206,6 +237,9 @@ public sealed partial class CommitBar : PanelContainer
     }
 
     private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
+
+    // K2 P4-05: while a word is worked out the cancel row ends that work alone; the older preview is dropped by the next one.
+    private Button StopWork(TokenSet t) => Gate(SessionWidgets.Tool("preview.discard", "Stop working the word out (Esc); nothing else is dropped", t, () => Send("operation.preview.cancel"), "Stop"), "operation.preview.cancel");
 
     // The host's answer to the save row with no name: the name field opens for the pending preview.
     public void AskName()
@@ -236,20 +270,22 @@ public sealed partial class CommitBar : PanelContainer
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
         Preview? p = painted = Model.Pending;
         if (!ReferenceEquals(naming, p)) { naming = null; named = ""; }
-        position = null; lamp = null; shownSettling = null;
+        position = null; lamp = null; shownSettling = null; shownWhy = null; shownMark = Mark; refusal = RefusalLabel(t, Model); part = null;
         State = ChromeWidgets.Text("", "MicroLabel"); Reason = ChromeWidgets.Text("", "DimLabel", true);
         // A new preview takes the commit line's place for good.
         if (p != null) LastCommit = null;
         if (p == null)
         {
-            row.AddChild(SessionWidgets.Chip("no preview", t.C("text.dim")));
+            row.AddChild(SessionWidgets.Chip(Model.Working == null ? "no preview" : shownMark.Text, t.C(shownMark.Colour)));
+            if (Model.Working != null) row.AddChild(StopWork(t));
+            row.AddChild(refusal);
             if (LastCommit != null)
             {
                 Label done = ChromeWidgets.Text(LastCommit, "DimLabel", true); done.Name = CommittedName;
                 row.AddChild(done);
             }
             row.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
-            Commit = ChromeWidgets.Tool("Commit", "There is no preview"); Commit.Disabled = true;
+            Commit = ChromeWidgets.Tool("Commit", Model.Working is { } word ? "Commit is off: " + HostPreview.AtWork(word.Letters) : "There is no preview"); Commit.Disabled = true;
         }
         else
         {
@@ -258,9 +294,10 @@ public sealed partial class CommitBar : PanelContainer
                 lamp = SessionWidgets.SettlingLamp(tokens, () => Settling, "Settling lamp: lit while the settle interval runs after the preview changed");
                 row.AddChild(lamp);
             }
-            (string text, string colour) = SessionWidgets.Status[p.Status];
+            (string text, string colour) = Said(p);
             PanelContainer chip = SessionWidgets.Chip(text, t.C(colour), p.Reason ?? "The preview can be committed."); row.AddChild(chip);
             State = (Label)chip.GetChild(0);
+            if (Model.Working is { } word) { row.AddChild(SessionWidgets.Chip(HostPreview.WorkingOut(word.Letters), t.C("text.dim"), HostPreview.AtWork(word.Letters))); row.AddChild(StopWork(t)); }
             Label statement = ChromeWidgets.Text(p.Statement, "CodeLabel", true); statement.TooltipText = p.Statement;
             statement.SizeFlagsHorizontal = SizeFlags.ExpandFill; statement.SizeFlagsStretchRatio = 2; row.AddChild(statement);
             Parameters = InlineParameters.Find(p.Statement); row.AddChild(ParameterRow);
@@ -274,8 +311,14 @@ public sealed partial class CommitBar : PanelContainer
             }
             if (Parameters.Count > InlineParameters.Shown) ParameterRow.AddChild(ChromeWidgets.Text($"+{Parameters.Count - InlineParameters.Shown}", "DimLabel"));
             position = ChromeWidgets.Text("", "DimLabel"); row.AddChild(position);
+            if (p.WholeOnly && p.Source == RepairPreview.Repairs) row.AddChild(ChromeWidgets.Text(RepairListModel.WholeOnly, "DimLabel"));
+            else if (p.WholeOnly)
+            {
+                part = ChromeWidgets.Tool("", "Preview only the letters up to here; they are checked and shown as a word of their own before you commit them");
+                part.Pressed += () => Send(PreviewWords.BuildRow, PreviewWords.First(Model.Scrub));
+                row.AddChild(part);
+            }
             FollowPosition();
-            if (p.WholeOnly) row.AddChild(ChromeWidgets.Text(RepairListModel.WholeOnly, "DimLabel"));
             if (p.Moves.Count > 0)
             {
                 Scrub = new HSlider { MinValue = 0, MaxValue = p.Moves.Count, Step = 1, Value = Model.Scrub, CustomMinimumSize = new Vector2(t.Px("dock.width") * .5f, 0),
@@ -293,6 +336,7 @@ public sealed partial class CommitBar : PanelContainer
                 Reason.Text = p.Reason; Reason.TooltipText = p.Reason; Reason.SizeFlagsHorizontal = SizeFlags.ExpandFill;
                 Reason.AddThemeColorOverride("font_color", t.C(colour)); row.AddChild(Reason);
             }
+            row.AddChild(refusal);
             row.AddChild(Gate(SessionWidgets.Tool("preview.moves", "Open the preview view with the move strip", t, () => Send("view.preview.open")), "view.preview.open"));
             if (!p.WholeOnly && naming != null)
             {
@@ -308,7 +352,7 @@ public sealed partial class CommitBar : PanelContainer
             }
             else if (!p.WholeOnly)
                 row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
-            row.AddChild(Gate(SessionWidgets.Tool("preview.discard", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), "Discard"), "operation.preview.cancel"));
+            if (Model.Working == null) row.AddChild(Gate(SessionWidgets.Tool("preview.discard", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), "Discard"), "operation.preview.cancel"));
             string label = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : "Commit";
             Commit = SessionWidgets.Tool("preview.commit", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
                 () => Safe.Raise(Command, "operation.execute", null), label);
@@ -393,8 +437,10 @@ public sealed partial class PreviewPanel : VBoxContainer
         }
         AddChild(body);
         body.AddChild(left); body.AddChild(right);
-        model.Changed += Refresh; Refresh();
+        model.Changed += Refresh; model.Refusing += () => CommitBar.ShowRefusal(refusal, model); Refresh();
     }
+
+    private Label refusal = null!;
 
     private static Control Opening(HBoxContainer row, string side)
     {
@@ -419,13 +465,18 @@ public sealed partial class PreviewPanel : VBoxContainer
         StageStatus();
     }
 
+    // K2 P4-05: whether the drawn panes lie in the window.
+    private bool fits = true;
+    public bool Fits => fits;
+    public void SetRoom(bool room) { if (room == fits) return; fits = room; StageStatus(); }
+
     private void StageStatus()
     {
         var p = Model.Pending;
         bool ready = p?.Status == PreviewStatus.Ready;
         if (beforeOpening != null) ((Control)beforeOpening.GetParent()).Visible = ready && comparison != PreviewSide.After;
         if (afterOpening != null) ((Control)afterOpening.GetParent()).Visible = ready && comparison != PreviewSide.Before;
-        stageNote.Text = p == null ? "no preview staged" : ready
+        stageNote.Text = p == null ? "no preview staged" : ready && !fits ? PreviewWords.NoRoom : ready
             ? (Model.Scrub == 0 ? "Before twist 1" : $"Twist {Model.Scrub} of {p.Moves.Count}")
                 + (comparisonNote == null ? "" : " · " + comparisonNote)
             : p.Reason ?? "";
@@ -445,8 +496,9 @@ public sealed partial class PreviewPanel : VBoxContainer
             stageNote.Text = "no preview staged";
             return;
         }
-        (string text, string colour) = SessionWidgets.Status[p.Status];
+        (string text, string colour) = Model.Working != null || Model.Done ? PreviewWords.Of(Model) : SessionWidgets.Status[p.Status];
         head.AddChild(SessionWidgets.Chip(text, t.C(colour), p.Reason ?? ""));
+        head.AddChild(refusal = CommitBar.RefusalLabel(t, Model));
         if (Model.Replaced) head.AddChild(SessionWidgets.Chip("replaced the earlier preview", t.C("state.stale"), "The earlier preview can no longer be committed."));
         head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         if (p.Status == PreviewStatus.Ready)
@@ -474,7 +526,10 @@ public sealed partial class PreviewPanel : VBoxContainer
             stageNote.Text = p.Status == PreviewStatus.Ready
                 ? $"after move {Model.Scrub} of {p.Moves.Count}"
                 : "Nothing to draw: " + p.Reason;
-        for (int i = 0; i < p.Moves.Count; i++)
+        // K2 P4-05: a long word has hundreds of letters; the lines around the place are made, and the others are counted.
+        (int from, int to) = PreviewWords.Rows(p.Moves.Count, Model.Scrub);
+        if (from > 0) Moves.AddChild(ChromeWidgets.Text($"{from:N0} before these", "DimLabel"));
+        for (int i = from; i < to; i++)
         {
             int index = i; bool done = i < Model.Scrub, at = i == Model.Scrub - 1;
             var holder = new PanelContainer { ThemeTypeVariation = at ? "RowSelected" : "Row" }; holder.SetMeta("move", i);
@@ -497,6 +552,7 @@ public sealed partial class PreviewPanel : VBoxContainer
             };
             Moves.AddChild(holder);
         }
+        if (to < p.Moves.Count) Moves.AddChild(ChromeWidgets.Text($"{p.Moves.Count - to:N0} after these", "DimLabel"));
         if (Model.Range() is { } range && p.Status == PreviewStatus.Ready)
         {
             string summary = drawn && p.MovedTotal is int total ? $"{total:N0} pieces moved" : $"{range.Orbits} of {range.OrbitsTotal} orbits, {range.Moved:N0} of {range.Total:N0} pieces";
@@ -521,8 +577,9 @@ public sealed partial class PreviewPanel : VBoxContainer
             Label name = ChromeWidgets.Text(effect.Orbit, "", true); name.CustomMinimumSize = new Vector2(t.Px("dock.width") * .45f, 0); line.AddChild(name);
             var bar = new ProgressBar { MinValue = 0, MaxValue = effect.Total, Value = effect.Moved, ShowPercentage = false, SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ShrinkCenter, CustomMinimumSize = new Vector2(0, t.Px("space.2")) };
-            line.AddChild(bar);
-            Label count = ChromeWidgets.Text(effect.Moved == 0 ? "untouched" : $"{effect.Moved:N0} of {effect.Total:N0}", effect.Moved == 0 ? "DimLabel" : "CodeLabel");
+            // The host of a long word gives no size of an orbit, so nothing is drawn as a share of it.
+            bar.Visible = effect.Total > 0; line.AddChild(bar);
+            Label count = ChromeWidgets.Text(effect.Moved == 0 ? "untouched" : effect.Total > 0 ? $"{effect.Moved:N0} of {effect.Total:N0}" : $"{effect.Moved:N0} moved", effect.Moved == 0 ? "DimLabel" : "CodeLabel");
             if (effect.Net is int net) { count.TooltipText = $"{net:N0} pieces changed at the end"; count.MouseFilter = MouseFilterEnum.Pass; }
             count.CustomMinimumSize = new Vector2(t.Px("dock.width") * .5f, 0); count.HorizontalAlignment = HorizontalAlignment.Right; line.AddChild(count);
             Effects.AddChild(line);

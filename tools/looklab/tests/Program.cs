@@ -487,6 +487,8 @@ internal static partial class Program
         tests.AddRange(K2SmTests());
         // K2 package V1: the panel of the solver's own views.
         tests.AddRange(K2V1Tests());
+        tests.AddRange(K2P4PreviewTests());
+        tests.AddRange(K2P4AnswerTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
