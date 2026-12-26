@@ -122,6 +122,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
             return;
         }
         var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question);
+        services.Gather = ShellAdapters.Surfaces.Settle;
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>

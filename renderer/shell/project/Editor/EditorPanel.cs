@@ -157,10 +157,20 @@ public sealed class EditorPanel : IShellModule
             }
         };
         // Each rebuild of the frame takes the field out of the window and puts it back, also between two letters. The field keeps the
-        // keys through it, and the host is told only of a focus that is really gone.
+        // keys through it, and the host is told only of a focus that is really gone. From the second window it takes them along only
+        // where the solver is there: a key for the puzzle would write in it. That window may also go by itself, with the last of the text.
         _code.TreeExiting += () =>
         {
-            if (_code.HasFocus())
+            var there = ShellAdapters.Surfaces.Of(Surfaces.Editor) == SurfacePlace.Second;
+            if (there)
+            {
+                if (_code.HasImeText())
+                {
+                    _code.ApplyIme();
+                }
+                ShellAdapters.Services.Typed();
+            }
+            if (_code.HasFocus() && (!there || _code.GetWindow().HasFocus()))
             {
                 _left = true;
                 Callable.From(Return).CallDeferred();
@@ -211,13 +221,18 @@ public sealed class EditorPanel : IShellModule
         }
         RefreshPalette();
         ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
+        ShellAdapters.Surfaces.Changed += Moved;
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
     public ShellContext Context { get; }
 
-    /// <summary>Whether the code field has the keyboard focus: the shell then leaves the keys to it.</summary>
-    public bool TextFocused => _focused;
+    /// <summary>Whether the code field has the main window's keys: the shell then leaves them to it. In the second window it has only
+    /// that one's (<see cref="Typing"/>), and the main window's are the puzzle's.</summary>
+    public bool TextFocused => ShellAdapters.Surfaces.Typing(Surfaces.Editor, _focused);
+
+    /// <summary>Whether the code field has the keys of the window where it stands.</summary>
+    internal bool Typing => _focused;
 
     /// <summary>Whether the frame's pane shows the body, and whether the library is gone.</summary>
     internal bool InPane { get; }
@@ -247,7 +262,7 @@ public sealed class EditorPanel : IShellModule
     }
 
     // What the empty field says itself is not said twice.
-    private void Say(string text) => _status.Text = text == _code.PlaceholderText ? string.Empty : text;
+    internal void Say(string text) => _status.Text = text == _code.PlaceholderText ? string.Empty : text;
 
     private static Label Words() => new() { AutowrapMode = TextServer.AutowrapMode.WordSmart, Visible = false };
 
@@ -308,9 +323,12 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
-        Context.Host.SetFocus(Context.HostHandle, text ? HostLibrary.FocusEditor : HostLibrary.FocusPuzzle);
+        Context.Host.SetFocus(Context.HostHandle, TextFocused ? HostLibrary.FocusEditor : HostLibrary.FocusPuzzle);
         Follow();
     }
+
+    // The field stands in another window: the host learns whose the main window's keys are now.
+    private void Moved() => Focus(_focused);
 
     /// <summary>The caret as a scalar offset of the whole text (the library's declared units).</summary>
     private ulong Caret()
@@ -640,8 +658,9 @@ public sealed class EditorPanel : IShellModule
             : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
 
-    // K2 P3: why the panel's rows cannot run, or null: the session does not have the field's text, or the field has none of it.
-    private string? Held() => ShellAdapters.Services.Held() ?? _unavailable;
+    // K2 P3: why the panel's rows cannot run, or null: the session does not have the field's text, or the field has none of it. From the
+    // second window none of them does, whether by a button, the list or the run key.
+    private string? Held() => ShellAdapters.Surfaces.Refuses(Surfaces.Editor, CheckEntry) ?? ShellAdapters.Services.Held() ?? _unavailable;
 
     private void Check()
     {
@@ -946,6 +965,9 @@ public sealed class EditorPanel : IShellModule
 
     public void Dispose()
     {
+        // The text comes home while the session can still take it.
+        ShellAdapters.Surfaces.Put(Surfaces.Editor, null);
+        ShellAdapters.Surfaces.Changed -= Moved;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         if (_code is { } code)

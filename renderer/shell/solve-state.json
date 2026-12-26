@@ -380,6 +380,7 @@
   "StripAdapter": "_model _seat _tables _told",
   "StripCellView": "hovered",
   "StripPlaces": "orbits pieces slots",
+  "Surfaces": "Second There Window bodies due moving",
   "TextChecks": "_ended _found _next _works",
   "TimerCell": "shownSecond",
   "TokenSet": "missing",
