@@ -133,40 +133,45 @@ public sealed partial class JumbleHost
     private RelationStrip? strip;
     private OrbitRail? rail;
     private bool following;
-    // K2: whether anything gives this host the facts of a bound state (the totals, the caps' classes and records, the pose
-    // rows, the contact classes, ν). In a live solve nothing does yet, and what would show them is not there: no cap map, no
-    // Word, corrections or Focus layer editor panel, no readout rows, no tint, and of Local's sections only the twist checks.
-    // The views' own layers count the pose rows too, and no pick asks which layer is picked, so their keys are not there.
-    // The mode, the marks, the naming of a cap, the charts, the raw view, the grip and the slice are the solve's.
-    public bool Facts { get; }
+    // K2: whether the samples answer for a bound state (a watched window). In a live solve the totals, the caps' classes, the
+    // pose rows and the contact classes are the open solve's (LiveJumble), and what only a sample records is not there: no
+    // Word, corrections or Focus layer editor panel, no repair list, no covers and no straddlers of a named cap. No pick asks
+    // which layer is picked there, so the views have no pick-layer keys.
+    public bool Samples { get; }
+    // K2 P7: why the open solve's facts are not there, or null where they are or where a sample gives them.
+    public Func<string?> NotKnown { get; set; } = () => null;
+    // K2 P7: what Global's border says of those facts, and of an exit that pieces off the lattice refused, with its tooltip.
+    public Func<string?> FactsLine { get; set; } = () => null;
+    public Func<(string Words, string Pieces)?> ExitLine { get; set; } = () => null;
 
     public JumbleHost(ChromeFrame frame, IJumbleSource source, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody,
-        string unit = "seams", string above = "above 6", bool facts = true)
+        string unit = "seams", string above = "above 6", bool samples = true)
     {
-        this.frame = frame; Source = source; this.unit = unit; this.above = above; hint = emptySentence; Facts = facts;
-        Local = new LocalAccordion(facts ? null : LocalAccordion.Live);
+        this.frame = frame; Source = source; this.unit = unit; this.above = above; hint = emptySentence; Samples = samples;
+        Local = new LocalAccordion(samples ? null : LocalAccordion.Live);
         totals = GlobalTotals.Pending.Slots(unit, above);
         Entry = new EntrySlot(Settings);
         Surface = new JumbleSurface(Local, () => frame.Tokens, names, emptySentence, emptyBody);
         Surface.RepairPicked += Pick;
         Stage = new RepairStage(Ledger, () => Source.State.SessionKind == JumbleSessionKind.Solving);
-        if (facts) Surface.AddChild(new RepairStageBar(Stage, () => frame.Tokens));
+        if (samples) Surface.AddChild(new RepairStageBar(Stage, () => frame.Tokens));
         string title = names.TryGetValue("cap_map", out string? name) ? name : "Cap map";
         CapMap = new CapMapPanel(Settings, () => frame.Tokens, title);
+        if (!samples) CapMap.Why = () => Source.State.Mode ? NotKnown() : "Jumble is off";
         Jobs = new CapJobs(Naming);
         CapMap.Map.Naming = Naming;
         CapMap.Map.Refusal = Refusal;
         CapMap.Map.Picked += cap => Click(cap);
-        Prompt = new CapPromptOverlay(new CapPrompt(() => map, Refusal, facts), () => frame.Tokens, () => Naming.Named);
+        Prompt = new CapPromptOverlay(new CapPrompt(() => map, Refusal), () => frame.Tokens, () => Naming.Named);
         Prompt.Picked += cap => Click(cap);
         frame.Overlays.AddChild(Prompt);
         CapMap.ThresholdTyped += text => SetThreshold(text);
         Naming.Changed += _ => Named();
         FilterEditor = new FocusLayerEditor(() => frame.Tokens);
         NuStrip = new NuBandStrip(() => frame.Tokens);
-        if (facts)
+        frame.AddDockPanel(DockSide.Bottom, EntrySlot.CapMapPanel, title, "panel.capmap", CapMap);
+        if (samples)
         {
-            frame.AddDockPanel(DockSide.Bottom, EntrySlot.CapMapPanel, title, "panel.capmap", CapMap);
             frame.AddDockPanel(DockSide.Right, FocusLayerEditor.PanelId, "Focus layer", "layer.cycle", FilterEditor);
             frame.Rebuilt += DressFilter;
             frame.AddDockPanel(DockSide.Left, WordPanel.PanelId, "Word", "panel.history", Words);
@@ -176,7 +181,7 @@ public sealed partial class JumbleHost
         else
         {
             // They are in no tree, so nothing else lets them go.
-            frame.TreeExiting += () => { foreach (Control unshown in new Control[] { CapMap, FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown)) unshown.Free(); };
+            frame.TreeExiting += () => { foreach (Control unshown in new Control[] { FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown)) unshown.Free(); };
         }
         // The bottom dock is a chrome setting both ways: the entry opens the cap map there, and a panel the researcher
         // opens there is theirs, so Jumble off leaves it.
@@ -185,7 +190,7 @@ public sealed partial class JumbleHost
         frame.Model.Changed += () => { if (!following) Settings.Set("dock.bottom", frame.Model.Docks[DockSide.Bottom].Open); Place(); };
         source.Changed += Follow;
         frame.Rebuilt += Place;
-        frame.Rebuilt += () => { if (Facts && GodotObject.IsInstanceValid(CapMap)) CapMap.Refresh(); };
+        frame.Rebuilt += () => { if (GodotObject.IsInstanceValid(CapMap)) CapMap.Refresh(); };
         WireTint();
         WireOverlay();
         Follow(source.State);
@@ -226,7 +231,7 @@ public sealed partial class JumbleHost
     public void SetCapMap(CapLayout? layout, CapMapModel map)
     {
         this.layout = layout; this.map = map;
-        if (Facts && GodotObject.IsInstanceValid(CapMap)) CapMap.Show(layout, map);
+        if (GodotObject.IsInstanceValid(CapMap)) CapMap.Show(layout, map);
         Named();
     }
 
@@ -236,14 +241,15 @@ public sealed partial class JumbleHost
     public void SetStyle(PoseStyle? value)
     {
         Style = value;
-        if (filter == null && value != null)
+        // The solve's own filter is the host's (SolveFilter), so this editor counts a sample's pieces only.
+        if (Samples && filter == null && value != null)
         {
             filter = new PieceFilterModel(value.Rows, value.LatticeDomain, value.Domains.Count, () => Source.State.Revision, value.Digest);
             filter.Changed += SyncFilter;
             filter.AppliedChanged += FocusAppliedFilter;
         }
         else filter?.Rebind(value);
-        FilterEditor.Bind(Filter);
+        if (Samples) FilterEditor.Bind(Filter);
         Recount();
         Reclass();
     }
@@ -316,7 +322,7 @@ public sealed partial class JumbleHost
     // changed in place. ADR-D02's own views draw no pick layer, so a Jumble session passes false.
     public void OwnLayers(bool picks = false)
     {
-        if (!Facts) return;
+        picks &= Samples;
         var own = new Dictionary<string, FocusLayers>(StringComparer.Ordinal) { ["global"] = new FocusLayers(), ["local"] = new FocusLayers() };
         Layers = new[] { own["global"], own["local"] };
         void Dress()
@@ -329,10 +335,11 @@ public sealed partial class JumbleHost
                     var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : pick ? PickLayer.KeyOf(key) : "", picks: pick);
                     view.Tools.AddChild(keys); view.Tools.MoveChild(keys, 0);
                 }
+            ShowLayerKeys();
         }
         Dress();
         frame.Rebuilt += Dress;
-        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => own[frame.Local.Focused ? "local" : "global"].Cycle();
+        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) own[frame.Local.Focused ? "local" : "global"].Cycle(); };
         foreach ((string id, FocusLayers layers) in own)
             layers.Changed += () =>
             {
@@ -355,6 +362,7 @@ public sealed partial class JumbleHost
         // pick-layer keys, the mark and its words come or go.
         showPicks = on =>
         {
+            on &= Samples;
             if (on == picks) return;
             picks = on;
             pickLayers = on ? own : null;
@@ -379,6 +387,15 @@ public sealed partial class JumbleHost
     // K2 P2: whether the views carry the pick-layer keys, for a host whose session changes its puzzle: the base puzzle's
     // views do and a Jumble session's do not. A host that never called OwnLayers has none to change.
     public void ShowPicks(bool on) => showPicks(on);
+
+    // K2 P7: in a live solve only the jumbled puzzle has layers to focus, so the base puzzle's views show no key for them.
+    public bool Layered => Samples || Source.State.Mode;
+    private void ShowLayerKeys()
+    {
+        if (!GodotObject.IsInstanceValid(frame)) return;
+        foreach (ViewFrame? view in new[] { frame.Global, frame.Local })
+            if (view != null && GodotObject.IsInstanceValid(view) && view.Tools.GetNodeOrNull<LayerKeys>("LayerKeys") is { } keys) keys.Visible = Layered;
+    }
 
     // A focus row: the predicate joins every view's layers with its count; run again with the same predicate, it
     // un-focuses. The cycling key then dims or hides the rest (ADR-D01.46, ADR-D02.30).
@@ -434,7 +451,7 @@ public sealed partial class JumbleHost
     {
         int? cap = Naming.Named;
         int revision = (int)Source.State.Revision;
-        CapReadout? readout = Facts && cap is int c ? map.Readout(c) : null;
+        CapReadout? readout = cap is int c ? map.Readout(c) : null;
         string? unavailable = readout?.CertificateState == DiagnosticState.Failed ? LocalAccordion.Unavailable : null;
         if (Checks?.Cap != cap || Checks?.Revision != revision)
         {
@@ -448,7 +465,7 @@ public sealed partial class JumbleHost
         Local.SetCount("twist_check", Checks?.Entries.Count ?? 0, unavailable);
         // The bound state's results for the named cap: a binding that comes after the naming brings them.
         results = cap is int c2 && CheckSource != null ? CheckSource(c2) : new Dictionary<int, TwistCheck>();
-        Local.SetCount("named_cap", cap == null ? 0 : 1);
+        Local.SetCount("named_cap", cap == null ? 0 : 1, !Samples && cap is int shown ? CapNaming.Cell(shown) : null);
         // Cap covers: a completed answer for the named cap, or none; the inspect line starts empty.
         Covers = cap is int c3 && CoversSource != null ? CoversSource(c3) : null;
         Inspect.Hover(null);
@@ -520,11 +537,11 @@ public sealed partial class JumbleHost
     {
         if (!GodotObject.IsInstanceValid(CapMap)) return;
         IReadOnlyList<int> meets = Naming.Named is int c && meeting != null ? meeting.Of(c) : Array.Empty<int>();
-        if (Facts) CapMap.Mark(Threshold, Naming.Named, meets, refused);
+        CapMap.Mark(Threshold, Naming.Named, meets, refused);
         Place();
     }
 
-    public bool Handles(string command) => Carried.Contains(command) && (Facts || !SampleRows.Has(command) && !FilterRows.Contains(command));
+    public bool Handles(string command) => Carried.Contains(command) && (Samples || !SampleRows.Has(command) && !FilterRows.Contains(command));
 
     public string? Unavailable(string command, string? argument) => command switch
     {
@@ -558,7 +575,7 @@ public sealed partial class JumbleHost
         "jumble.seat.hold" when argument != "1" => "the samples hold seat 1's twelve checks only",
         "jumble.seat.hold" when results.Count == 0 => "the samples hold no twist checks at cap " + CapNaming.Cell(Checks!.Cap),
         "jumble.focus.straddlers" or "jumble.focus.domain" or "jumble.focus.height" when Layers.Count == 0 => "no view here takes focus layers",
-        "jumble.focus.domain" or "jumble.focus.height" when Style == null => "no state is bound",
+        "jumble.focus.domain" or "jumble.focus.height" when Style == null => NotKnown() is { } why ? "each piece's domain and height is " + why : "no state is bound",
         "jumble.focus.domain" when FocusDomain(argument) == null => "it needs the domain ID from the inspector or a number from 0 to " + (Style!.Domains.Count - 1),
         "jumble.focus.height" when Whole(argument) == null => "it needs k, as in > jumble.focus.height 4",
         JumbleTint.Row when argument != null && JumbleTint.Parse(argument) == null => "it needs a mode: none, contact, height or off-lattice; without one it steps to the next",
@@ -709,16 +726,27 @@ public sealed partial class JumbleHost
     {
         if (holding > 0) { placeDue = true; return; }
         if (!GodotObject.IsInstanceValid(frame) || frame.Global == null || frame.Local == null) return;
-        Row(frame.Global, "JumbleTotals", totals, totalsMarked, Facts && Source.State.Mode);
+        Row(frame.Global, "JumbleTotals", totals, totalsMarked, Source.State.Mode);
         Row(frame.Local, "JumbleCap", cap ?? Array.Empty<ReadoutSlot>(), capMarked, Source.State.Mode && cap != null);
         MarkCertificate();
         DefaultLine(frame.Local);
+        if (!Samples)
+        {
+            (string Words, string Pieces)? exit = Source.State.Mode ? ExitLine() : null;
+            ViewLine.Set(frame.Global, "JumbleFacts", Source.State.Mode ? FactsLine() : null, null, frame.Tokens.C("text.dim"));
+            ViewLine.Set(frame.Global, "JumbleExit", exit?.Words, exit?.Pieces, frame.Tokens.C("text.dim"));
+        }
         Legends();
-        Border(frame.Global, Source.State.Mode && CapThreshold.OnGlobalBorder(frame.Model.Docks[DockSide.Bottom].Open) && Facts);
+        Border(frame.Global, Source.State.Mode && CapThreshold.OnGlobalBorder(frame.Model.Docks[DockSide.Bottom].Open));
     }
 
     // Local's readout while it draws a cap that is not named: it says so, with the hint, which its tooltip repeats.
-    private void DefaultLine(ViewFrame view) => ViewLine.Set(view, "JumbleLocalDefault", LocalWords, hint, frame.Tokens.C("text.dim"));
+    // K2 P7: a live solve's hint names a key, which stands there as a key cap.
+    private void DefaultLine(ViewFrame view)
+    {
+        if (!Samples) { ViewLine.SetHint(view, "JumbleLocalDefault", LocalWords, frame.Tokens.C("text.dim")); return; }
+        ViewLine.Set(view, "JumbleLocalDefault", LocalWords, hint, frame.Tokens.C("text.dim"));
+    }
 
     // ADR-D02.15: while the cap map's dock is closed, the threshold field and its count stay on Global's border.
     private void Border(ViewFrame view, bool on)
@@ -815,13 +843,14 @@ public sealed partial class JumbleHost
     private void Follow(JumbleState state)
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
-        if (Facts) Entry.Follow(state);
+        Entry.Follow(state);
+        ShowLayerKeys();
         frame.SetModeCell(JumbleChrome.ModeCell(state), state.LatticeFlag
             ? "Jumble is on, and every piece's pose is on the lattice"
             : "Jumble is on, and some pieces are off the lattice: N and the solving numerals are undefined");
         // Tier 1 says what is unavailable while Jumble is on (ADR-D02.25): the named cap's line and the inspected cap's.
         Inspect.State = state;
-        if (Facts && GodotObject.IsInstanceValid(CapMap))
+        if (GodotObject.IsInstanceValid(CapMap))
         {
             bool flipped = CapMap.State.Mode != state.Mode;
             CapMap.State = state;
@@ -836,8 +865,9 @@ public sealed partial class JumbleHost
             Corrections.Model?.ClearCheck();
         }
         BandNu();
-        // K2: no binding follows a live solve's revision, so the named cap's checks and the cap that Local draws do here.
-        if (!Facts) Named();
+        // K2: a live solve's record may stay as it is while the revision moves on, so the named cap's checks and the cap that Local
+        // draws follow here.
+        if (!Samples) Named();
         Place();
         Safe.Raise(Changed);
     }

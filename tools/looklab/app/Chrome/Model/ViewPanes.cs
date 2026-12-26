@@ -108,11 +108,13 @@ public static class ViewPanes
         return pieces;
     }
 
-    // Local's drawn opening at the top of its slot (B18c): the slot's width, as tall as it is wide but at most
-    // `MaxOpeningShare` of the slot's height; none while Local has nothing to draw, so its empty sentence takes the place.
-    public const double MaxOpeningShare = .6;
-    public static int OpeningHeight(int width, int height, bool shown) =>
-        shown && width > 0 && height > 0 ? (int)Math.Floor(Math.Min(width, height * MaxOpeningShare)) : 0;
+    // Local's drawn opening at the top of its slot (B18c), above the sections, which need `need` pixels. The opening has all
+    // that they do not need (K2 P7: with Jumble off or a closed list they kept two fifths of the slot as an empty field), and
+    // at least the slot's width or `OpeningShare` of its height, the smaller; longer sections scroll. None while Local has
+    // nothing to draw, so its empty sentence takes the place.
+    public const double OpeningShare = .6;
+    public static int OpeningHeight(int width, int height, bool shown, int need) => !shown || width <= 0 || height <= 0 ? 0
+        : Math.Max((int)Math.Floor(Math.Min(width, height * OpeningShare)), height - Math.Max(0, need));
 
     // ADR-D01's Local row (view.local, L in Global): hides Local and shows it again. While hidden Local's opening is
     // closed, so the composite frame drops Local's pane and Global draws alone; the cap Local frames and the shared

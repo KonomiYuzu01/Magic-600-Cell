@@ -444,7 +444,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2P5Project + "ShellAdapters.Filters.cs"), panel = Repo(K2P5Project + "D02/ShellFilter.cs"), style = Repo(K2P5Project + "D02/ShellStyle.cs"), results = Repo(K2P5Project + "Shell.Results.cs");
         // The package is one of the shell's, a switch of the solve clears it, and a step asks by the rules alone.
-        Check(Repo(K2P5Project + "ShellAdapters.cs").Contains("Overlay, Views, Filters }", StringComparison.Ordinal), "the shell does not know the package");
+        Check(Repo(K2P5Project + "ShellAdapters.cs").Contains("Overlay, Views, Filters, ", StringComparison.Ordinal), "the shell does not know the package");
         Check(K2P4Body(results, "private void Switched(ulong revision)").Contains("ShellAdapters.Filters.Forget();", StringComparison.Ordinal), "a switch keeps the filter of the earlier solve");
         string step = K2P4Body(adapter, "public void Step(ulong adopted)"); K2P4InOrder(step, "a step", "_filter.Follow(host, adopted)", "seat.Waits()", "_filter.Select(host,");
         Check(!Regex.IsMatch(step, @"\.(Filters|FilterMask|FilterMembers|FilterPrepare|FilterContext)\("), "a step asks the host beside the rules");

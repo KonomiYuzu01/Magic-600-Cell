@@ -66,7 +66,7 @@ public static class ShellTint
             return;
         }
         ContactGraph? contact = null;
-        (int[] Poses, string Digest)? poses = null;
+        (IReadOnlyList<int> Poses, string Digest)? poses = null;
         try
         {
             contact = ShellJumble.Contact();

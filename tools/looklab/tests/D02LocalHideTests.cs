@@ -16,7 +16,7 @@ internal static partial class Program
         hide.Toggle();
         Check(hide.Hidden && changed == 1, "the row hides Local");
         Check(!ViewPanes.LocalOpen(true, hide.Hidden), "a hidden Local's opening is closed on a framed cap");
-        Equal(ViewPanes.OpeningHeight(400, 900, ViewPanes.LocalOpen(true, hide.Hidden)), 0);
+        Equal(ViewPanes.OpeningHeight(400, 900, ViewPanes.LocalOpen(true, hide.Hidden), 0), 0);
         Check(!hide.Set(true) && changed == 1, "hiding twice changes nothing");
         var openings = new[]
         {

@@ -85,21 +85,31 @@ public sealed class CapMapModel
         JsonElement root = document.RootElement;
         bool complete = root.TryGetProperty("complete", out JsonElement c) && c.ValueKind == JsonValueKind.True;
         var map = Pending(capRecord);
-        long? Number(JsonElement row, string key) => row.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : null;
-        foreach (JsonElement row in root.GetProperty("rows").EnumerateArray())
-        {
-            int cap = row.GetProperty("cap").GetInt32();
-            if (cap < 0 || cap >= CapLayout.Caps) throw new FormatException("a rim row names no cap: " + cap);
-            string status = row.TryGetProperty("status", out JsonElement s) && s.ValueKind == JsonValueKind.String ? s.GetString()! : "";
-            if (!complete || status is not ("blocked" or "admissible")) continue;
-            if (status == "blocked") { map.classes[cap] = CapClass.Blocked; continue; }
-            if (Number(row, "N_c") is not long n) continue;
-            bool atFloor = row.TryGetProperty("at_floor", out JsonElement f) && f.ValueKind == JsonValueKind.True;
-            map.classes[cap] = n == 0 ? CapClass.Closed : atFloor ? CapClass.AtFloor : CapClass.AboveFloor;
-            map.nc[cap] = n; map.fc[cap] = Number(row, "F_c");
-            map.inC[cap] = Number(row, "In_c"); map.outC[cap] = Number(row, "Out_c"); map.aC[cap] = Number(row, "A_c");
-        }
+        foreach (JsonElement row in root.GetProperty("rows").EnumerateArray()) map.Put(row, row, complete, "N_c", "F_c", "In_c", "Out_c", "A_c");
         return map;
+    }
+
+    // K2 P7: the caps of the host's observation of the open solve. A cap that the exact check left undecided has no numbers
+    // there and is pending here.
+    public static CapMapModel Observed(JsonElement caps)
+    {
+        var map = Pending();
+        foreach (JsonElement row in caps.EnumerateArray()) map.Put(row, row.GetProperty("rim"), true, "n", "floor", "inside", "outside", "aligned");
+        return map;
+    }
+
+    private void Put(JsonElement row, JsonElement rim, bool complete, string n, string floor, string inside, string outside, string aligned)
+    {
+        int cap = row.GetProperty("cap").GetInt32();
+        if (cap < 0 || cap >= CapLayout.Caps) throw new FormatException("a rim row names no cap: " + cap);
+        string status = row.TryGetProperty("status", out JsonElement s) && s.ValueKind == JsonValueKind.String ? s.GetString()! : "";
+        if (!complete || status is not ("blocked" or "admissible")) return;
+        if (status == "blocked") { classes[cap] = CapClass.Blocked; return; }
+        long? Number(string key) => rim.ValueKind == JsonValueKind.Object && rim.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : null;
+        if (Number(n) is not long count) return;
+        bool atFloor = rim.TryGetProperty("at_floor", out JsonElement f) && f.ValueKind == JsonValueKind.True;
+        classes[cap] = count == 0 ? CapClass.Closed : atFloor ? CapClass.AtFloor : CapClass.AboveFloor;
+        (nc[cap], fc[cap], inC[cap], outC[cap], aC[cap]) = (count, Number(floor), Number(inside), Number(outside), Number(aligned));
     }
 
     public CapClass Class(int cap) => classes[cap];

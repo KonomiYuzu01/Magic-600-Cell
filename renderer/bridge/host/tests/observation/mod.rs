@@ -857,3 +857,57 @@ fn measure_the_pump_beside_the_observation_of_a_deep_state() {
     drop(run);
     let _ = std::fs::remove_dir_all(session.parent().and_then(Path::parent).expect("the made folder"));
 }
+
+/// The window (LiveJumble.cs) reads these answers, and its tests run without a host. So this one keeps them in
+/// `tools/looklab/tests/host_observation_answers.json`, which K2P7LiveTests.cs reads, and nobody writes that file by hand.
+/// After a change of an answer this command writes it anew:
+///
+/// `C600_WRITE_ANSWERS=1 cargo test --manifest-path renderer/bridge/Cargo.toml -p c600-shell-host --test results kept_for`
+///
+/// What belongs to one run is in one form: the epoch, the session, the opening and the counter. An observation that a case
+/// before it has too stands as that case's name.
+#[test]
+fn the_answers_are_those_kept_for_the_windows_tests() {
+    const FILE: &str = "tools/looklab/tests/host_observation_answers.json";
+    let mut kept: Vec<(&str, Value)> = Vec::new();
+    let mut keep = |name: &'static str, answer: Value| {
+        let Value::Object(mut fields) = answer else { panic!("an answer is an object") };
+        fields.insert("counter".to_owned(), int(kept.len() as i64 + 1));
+        if let Some(Value::Object(key)) = fields.get_mut("key") {
+            key.insert("epoch".to_owned(), int(1));
+            key.insert("session".to_owned(), string("one session"));
+            key.insert("opening".to_owned(), string("o1"));
+        }
+        let same = kept.iter().find(|(_, had)| had.get("observation") == fields.get("observation"));
+        if let Some((had, _)) = same.filter(|_| fields.get("observation") != Some(&Value::Null)) {
+            fields.insert("observation".to_owned(), string(had));
+        }
+        kept.push((name, Value::Object(fields)));
+    };
+    keep("off", observation(&Run::empty("kept-off"), M6H_NONE));
+
+    let run = Run::empty("kept-turned");
+    let (worker, _) = watch(&run, true);
+    begin(&run, jumbled(&run, &run.folder, 3), Path::new(&run.folder));
+    keep("pending", observation(&run, M6H_NONE));
+    worker.hold(false);
+    keep("complete", settled(&run, M6H_NONE));
+    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![int(0)]))]));
+    run.settle();
+    keep("locked", observation(&run, M6H_NONE));
+
+    let run = Run::empty("kept-undecided");
+    host(&run).observation.budget = Some(1);
+    begin(&run, jumbled(&run, &run.folder, 3), Path::new(&run.folder));
+    keep("incomplete", settled(&run, M6H_NONE));
+
+    let line = |(name, case): &(&str, Value)| format!("  {}: {}", string(name).canonical(), case.canonical());
+    let now = format!("{{\n{}\n}}\n", kept.iter().map(line).collect::<Vec<_>>().join(",\n"));
+    let file = checkout().join(FILE);
+    if std::env::var_os("C600_WRITE_ANSWERS").is_some() {
+        std::fs::write(&file, now).expect("the answers are written");
+        return;
+    }
+    let was = std::fs::read_to_string(&file).unwrap_or_default().replace('\r', "");
+    assert!(was == now, "the host answers otherwise than {FILE}: write it anew (the command stands above) and run the window's tests");
+}

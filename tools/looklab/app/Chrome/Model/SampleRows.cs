@@ -10,13 +10,10 @@ public static class SampleRows
 {
     private static readonly HashSet<string> Ids = new(StringComparer.Ordinal)
     {
-        // The cap map, its entry, the contact classes and the rows that count a bound state's pieces.
-        "jumble.capmap.threshold.set", "jumble.capmap.threshold.clear", EntrySlot.Id, JumbleTint.Row,
-        "jumble.focus.straddlers", "jumble.focus.domain", "jumble.focus.height",
+        // The pieces that cross a named cap's cut: the host names them for a turn that the solver tried, and for no named cap.
+        "jumble.focus.straddlers",
         // The recorded repair lists, corrections and twist checks of a cap.
         "jumble.repair.focus", "jumble.repair.stage", "jumble.corrections.mark", "jumble.corrections.check", "jumble.seat.hold",
-        // A cap's card and the reference state read a recorded cap. A piece's card reads the solver's own picks.
-        "card.pin", "card.reference.set", "card.reference.clear",
         "setup.search", "setup.row.use", "status.sample.show",
         // The core loop on the sample's blocks and its rail, and the Draft's radial.
         "script.bar", "target.block.next", "block.add_current", "block.remove", "protection.position.protect", "protection.position.release",

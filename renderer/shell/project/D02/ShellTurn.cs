@@ -13,7 +13,8 @@ namespace Magic600.Shell.D02;
 /// </summary>
 public static class ShellTurn
 {
-    private static (int Cap, ulong Revision)? _read;
+    // K2 P7: a row holds for its cap, its revision and the solve's locks: a turn that would move a locked piece has none.
+    private static (int Cap, ulong Revision, ulong? Locks)? _read;
 
     /// <summary>The cap Local draws (the named cap, else the default), or null with no state bound.</summary>
     public static int? Cap { get; private set; }
@@ -41,23 +42,23 @@ public static class ShellTurn
             (Cap, Row, _read) = (null, null, null);
             return;
         }
-        if (_read is { } read && read.Cap == cap && read.Revision == revision)
+        if (_read == (cap, revision, ShellJumble.Locks))
         {
             return;
         }
         // LF1: the row read for this revision before its adoption is the same row; a twist reads its row once.
-        if (_pendingRead is { } early && early.Cap == cap && PendingRevision == revision)
+        if (_pendingRead is { } early && early.Cap == cap && early.Locks == ShellJumble.Locks && PendingRevision == revision)
         {
-            (Cap, Row, RowRevision, Code, _read) = (cap, PendingRow, revision, HostLibrary.Ok, (cap, revision));
+            (Cap, Row, RowRevision, Code, _read) = (cap, PendingRow, revision, HostLibrary.Ok, (cap, revision, ShellJumble.Locks));
             return;
         }
         Code = library.TwistTransform(host, (uint)cap, 1, out var row, out var at);
-        (Cap, Row, RowRevision, _read) = (cap, row, at, (cap, revision));
+        (Cap, Row, RowRevision, _read) = (cap, row, at, (cap, revision, ShellJumble.Locks));
     }
 
     // ---- LF1: the pending revision's inside layer (checkpoint C3/C4's F1 for the slice channel). ----
 
-    private static (int Cap, ulong Pending)? _pendingRead;
+    private static (int Cap, ulong Pending, ulong? Locks)? _pendingRead;
 
     /// <summary>LF1: the row of item 1's twist at the cap Local draws, read at the head a committed press handed out
     /// (null when the twist is not admissible there).</summary>
@@ -79,12 +80,12 @@ public static class ShellTurn
             (_pendingRead, PendingRow, PendingRevision) = (null, null, 0);
             return;
         }
-        if (_pendingRead is { } read && read.Cap == cap && read.Pending == pending)
+        if (_pendingRead == (cap, pending, ShellJumble.Locks))
         {
             return;
         }
         var code = library.TwistTransform(host, (uint)cap, 1, out var row, out var at);
-        (PendingRow, PendingRevision, _pendingRead) = code == HostLibrary.Ok ? (row, at, (cap, pending)) : (null, 0UL, (cap, pending));
+        (PendingRow, PendingRevision, _pendingRead) = code == HostLibrary.Ok ? (row, at, (cap, pending, ShellJumble.Locks)) : (null, 0UL, (cap, pending, ShellJumble.Locks));
     }
 
     /// <summary>LF1: the inside layer of <see cref="PendingRow"/> for its revision (cleared there when the twist is not

@@ -2160,17 +2160,18 @@ class D02Host(unittest.TestCase):
         block = chrome[start:chrome.index("\n        }\n", start)]
         self.assertEqual(chrome.count("new JumbleHost("), 1)
         self.assertIn('Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], '
-                      'sentences["totals.above"], facts: ShellJumble.Watched);', block)
+                      'sentences["totals.above"], samples: ShellJumble.Watched);', block)
         # B7: Global's totals follow the binding, pending while nothing is bound; B8: the cap map follows it too.
         changed = block[block.index("ShellJumble.BindingChanged += () =>"):block.index("};", block.index("ShellJumble.BindingChanged += () =>"))]
         self.assertIn("host.SetTotals(ShellJumble.Totals());", changed)
         self.assertIn("host.SetCapMap(layout, ShellJumble.CapMap());", changed)
         self.assertEqual(block.count("host.SetCapMap(layout, ShellJumble.CapMap());"), 2)
-        self.assertIn("var layout = ShellJumble.Layout();", block)
+        self.assertIn("var (layout, meets) = (ShellJumble.Layout(), ShellJumble.Meeting());", block)
         self.assertIn("frame.SetMainViews(global, Jumble.Surface);", block)
         # The feed adopts only what m6h_state_digest answered at a newly shown revision.
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
-        self.assertIn("Feed.Adopt(JumbleFeed.Read(digests, revision));", jumble)
+        self.assertIn("JumbleState next = JumbleFeed.Read(digests, revision);", jumble)
+        self.assertIn("Feed.Adopt(next);", jumble)
         # An answer that does not read, or a failed call, unbinds and keeps the numerals undefined (checkpoint C1).
         self.assertIn("Feed.Adopt(Feed.State with { LatticeFlag = false, Revision = revision });", jumble)
         self.assertEqual(jumble.count("Feed.Adopt("), 2)
@@ -2277,7 +2278,7 @@ class D02NameCap(unittest.TestCase):
         self.assertIn("_ when Jumble != null && Jumble.Handles(command) => Jumble.Unavailable(command, argument),", chrome)
         self.assertLess(chrome.index("Jumble.Handles(command) => Jumble.Unavailable"), chrome.index("ShellJumble.Drafts.Contains(command)"))
         self.assertIn("case var jumble when Jumble != null && Jumble.Handles(jumble): Jumble.Execute(command, argument); break;", chrome)
-        self.assertIn("host.SetMeeting(ShellJumble.Meeting());", chrome)
+        self.assertIn("host.SetMeeting(meets);", chrome)
         host = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
         for row in ("jumble.cap.name", "jumble.cap.unname", "jumble.capmap.threshold.set", "jumble.capmap.threshold.clear"):
             self.assertIn(f'"{row}"', host)
@@ -2393,7 +2394,7 @@ class D02CapHover(unittest.TestCase):
         self.assertIn("CapNaming.Tip(Refusal?.Invoke(cap), Describe(cap))", cells)
 
     def test_the_refusal_names_the_palettes_key_in_sample_mode(self):
-        """B32's leftover: in sample mode the key map holds F1, so the refusal's "F1 › jumble.cap.unname" is routed to
+        """B32's leftover: in sample mode the key map holds F1, so the refusal's "F1 › Un-name the cap" is routed to
         the palette's own key as Local's hint is (ShellJumble.PaletteRoute); outside sample mode it keeps F1."""
         host = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
         self.assertIn("public Func<string, string>? PaletteWords { get; set; }", host)
@@ -2404,7 +2405,7 @@ class D02CapHover(unittest.TestCase):
         self.assertIn("Jumble.PaletteWords = paletteWords;", chrome)
         route = text(PROJECT / "D02" / "ShellJumble.cs")
         self.assertIn('words.Replace(taken + " ›", key + " ›")', route)
-        self.assertIn("F1 › jumble.cap.unname", text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "CapThreshold.cs"))
+        self.assertIn("F1 › Un-name the cap", text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "CapThreshold.cs"))
 
     def test_the_cap_hover_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -2416,7 +2417,7 @@ class D02CapHover(unittest.TestCase):
             (kind, value), = step.items()
             written.append({"wait_ms": f"wait {value} ms", "cap_hover": f"cap hover {value}", "cap_click": f"cap click {value}"}[kind])
         self.assertEqual(["start"] + written, run.CAP_HOVER_STEPS)
-        refused = "cap C2 is already named; F1 › jumble.cap.unname un-names it"
+        refused = "cap C2 is already named; F1 › Un-name the cap takes the name away"
         panel = "panel:jumble.cap_map"
 
         def dumps(cursor="PointingHand", said=True, tip=run.HINT):
@@ -4172,7 +4173,7 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertEqual(bind.count("_host?.Hold();"), 3)  # Bind, Unknown and, at a switch of the solve (K2 P2), Unbind
         self.assertEqual(bind.count("_host?.Release()"), 3)
         self.assertIn('Timed("flush", () => _host?.Release());', bind)
-        self.assertLess(bind.index("_host?.Hold();"), bind.index("Feed.Adopt(JumbleFeed.Read(digests, revision));"))
+        self.assertLess(bind.index("_host?.Hold();"), bind.index("Feed.Adopt(next);"))
         self.assertIn('return Kept(path, text => text, "record");', jumble)
         host = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
         place = host[host.index("    private void Place()"):]

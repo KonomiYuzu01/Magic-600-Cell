@@ -30,4 +30,24 @@ public static class ViewLine
         line.Text = words; line.TooltipText = tip ?? "";
         line.AddThemeColorOverride("font_color", colour);
     }
+
+    // K2 P7: a line that names keys (HintWords): its words, and each key as a key cap, wrapping as the readouts do.
+    public static void SetHint(ViewFrame view, string name, string? words, Color colour)
+    {
+        if (!GodotObject.IsInstanceValid(view)) return;
+        HFlowContainer? line = view.Readouts.GetNodeOrNull<HFlowContainer>(name);
+        string plain = HintWords.Plain(words ?? "");
+        if (line != null && words != null && line.TooltipText == plain) return;
+        if (line != null) { view.Readouts.RemoveChild(line); line.QueueFree(); }
+        if (words == null) return;
+        line = new HFlowContainer { Name = name, TooltipText = plain, MouseFilter = Control.MouseFilterEnum.Pass, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        foreach (var (text, key) in HintWords.Parts(words))
+        {
+            if (key) { line.AddChild(ChromeWidgets.KeyCap(text)); continue; }
+            Label part = ChromeWidgets.Text(text, "MicroLabel");
+            part.AddThemeColorOverride("font_color", colour);
+            line.AddChild(part);
+        }
+        view.Readouts.AddChild(line);
+    }
 }
