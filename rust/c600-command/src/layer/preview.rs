@@ -631,6 +631,9 @@ impl<S: Store> CommandLayer<S> {
         if matches!(slot, Slot::Word(preview) if preview.whole) {
             return form("a repair commits only as a whole: a part of it does not repair the pieces".to_owned());
         }
+        if matches!(slot.origin, Some(Origin::Scramble(_))) {
+            return form("a scramble commits only as a whole: a part of it is another scramble".to_owned());
+        }
         let letters = match slot {
             Slot::Retained(preview) => self.kernel.letters(&preview.recipe)?,
             Slot::Word(_) => Vec::new(),

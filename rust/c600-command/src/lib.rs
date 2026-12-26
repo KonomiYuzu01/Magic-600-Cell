@@ -745,6 +745,7 @@ pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::library::{LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
 pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
+pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
 pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
@@ -832,6 +833,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
+    ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),

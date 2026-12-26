@@ -31,6 +31,12 @@
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
 //!
+//! ## A scramble in an answer
+//!
+//! The answer to `session.scramble` that staged one has it as `"scramble": {"generator", "length", "phase", "seed"}`: the
+//! rule that drew the turns, how many there are, the phase of the draft that holds them, and the seed that gives them
+//! again. They are the program's choice where the row had `null`.
+//!
 //! ## An expectation
 //!
 //! A window sends a row with what it shows ([`m6h_invoke_on`]), and the row runs only while that is so: `{"opening"}` for most
@@ -60,7 +66,9 @@ use c600_command::documents::{
     DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
-use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
+use c600_command::{
+    CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table, SCRAMBLE_ROW,
+};
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -881,6 +889,14 @@ pub(super) unsafe fn invoke(
             let mut answer = stamped(receipt.to_json(), &shell.opening);
             if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
                 fields.insert("document".to_owned(), document.clone());
+            }
+            if row == SCRAMBLE_ROW && matches!(receipt.status, Status::Completed(_)) {
+                let staged = shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.staged_scramble());
+                if let (Value::Object(fields), Some((phase, made))) = (&mut answer, staged) {
+                    let Value::Object(mut made) = made.to_json() else { unreachable!("a scramble is an object") };
+                    made.insert("phase".to_owned(), Value::String(phase.to_owned()));
+                    fields.insert("scramble".to_owned(), Value::Object(made));
+                }
             }
             let exists = |e: &Error| asks && e.code == c600_command::code::CONFIRMATION_REQUIRED;
             if let (Value::Object(fields), Status::Refused(error)) = (&mut answer, &receipt.status) {

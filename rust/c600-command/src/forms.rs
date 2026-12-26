@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use c600_kernel::json::Value;
 
+use crate::layer::scramble::SCRAMBLE_ROW;
 use crate::receipt::{code, Error, Revision};
 use crate::table::Row;
 
@@ -138,7 +139,12 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   [`crate::customisation`].
 /// - A type whose form the layer does not know yet passes unchecked.
 /// - A malformed argument is refused with `KN5:input.argument_form`.
+///
+/// `session.scramble` reads its own arguments, where `null` is what the solver leaves open ([`crate::layer::scramble`]).
 pub(crate) fn check_forms(row: &Row, args: &BTreeMap<String, Value>) -> Result<(), Error> {
+    if row.id == SCRAMBLE_ROW {
+        return Ok(());
+    }
     for (name, ty, value) in typed(row, args) {
         if form(ty, value) == Some(false) {
             return Err(Error::new(code::ARGUMENT_FORM, format!("`{name}` is not a {ty}")));

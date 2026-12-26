@@ -398,7 +398,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Reads an invocation of the shell's channel into a step before it is dispatched (EV4.10, EV4.11, PS1.30); `None`
     /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
-    /// selection is no step of the work either: it changes no record, and the step that adds the macro names it.
+    /// selection is no step of the work either: it changes no record, and the step that adds the macro names it. Nor is a
+    /// scramble ([`CommandLayer::scrambles`]).
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -407,7 +408,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> Option<RecordedStep> {
         self.rec.capture.as_ref()?;
         let unrecorded = recording_row(&invocation.row) || invocation.row == super::library::MACRO_SELECT_ROW;
-        if !matches!(caller, Caller::Shell) || unrecorded {
+        if !matches!(caller, Caller::Shell) || unrecorded || self.scrambles(invocation) {
             return None;
         }
         let row = self.table.row(&invocation.row)?;
