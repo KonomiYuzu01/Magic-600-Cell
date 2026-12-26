@@ -19,7 +19,8 @@ public sealed class ContextMenuSet
         Pick = new(pick with { Entries = Array.AsReadOnly(pick.Entries.Concat(view.Entries).ToArray()) }, pick.Entries.Count);
     }
 
-    public static ContextMenuSet Parse(string json, CommandRegistry registry)
+    // `left` names the rows that this window cannot answer (K2, SampleRows): no menu holds one.
+    public static ContextMenuSet Parse(string json, CommandRegistry registry, Func<string, bool>? left = null)
     {
         using JsonDocument document = J.Parse(json);
         JsonElement root = document.RootElement;
@@ -43,6 +44,7 @@ public sealed class ContextMenuSet
                 if (!row.TryGetProperty("command", out JsonElement id)) throw J.Error(target, "missing command");
                 string command = J.String(id, target);
                 if (!registry.Commands.ContainsKey(command)) throw J.Error(target, "unknown command " + command);
+                if (left?.Invoke(command) == true) continue;
                 string? argument = row.TryGetProperty("argument", out JsonElement a) ? J.String(a, target) : null;
                 string? label = row.TryGetProperty("label", out JsonElement l) ? J.String(l, target) : null;
                 entries.Add(new RadialEntry(command, argument, label));

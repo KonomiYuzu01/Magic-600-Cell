@@ -86,6 +86,17 @@ public sealed class PinnedCards
     }
 
     // ADR-D03.34: one action removes all. The reference state stays. Returns how many cards went.
+    // K2: the card of a piece that is followed in a live solve. Its place is known from a pick only, and only at the revision that
+    // the pick was made at (now): after a turn the piece may stand elsewhere, so the card asks for another pick and never repeats
+    // the old place.
+    public const string PickAgain = "pick it again", OffLattice = "off the lattice";
+    public static IReadOnlyList<CardField> Followed(int piece, bool now, int? cell, uint? slot) => new CardField[]
+    {
+        new("Piece", piece.ToString(CultureInfo.InvariantCulture)),
+        new("Cell", !now ? PickAgain : cell is int at ? CapNaming.Cell(at) : OffLattice),
+        new("Slot", !now ? PickAgain : slot is uint stands ? stands.ToString(CultureInfo.InvariantCulture) : OffLattice),
+    };
+
     public int UnpinAll()
     {
         int removed = cards.Count;

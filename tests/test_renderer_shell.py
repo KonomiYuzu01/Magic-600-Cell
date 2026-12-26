@@ -1527,7 +1527,9 @@ class D02Launch(unittest.TestCase):
         self.assertLess(chrome.index("new CommandPalette("), chrome.index("ShellJumble.Attach(parent, frame, palette, () => cards?.ObservePicks());"))
         self.assertIn("_ when ShellJumble.On && ShellJumble.Drafts.Contains(command) => ShellJumble.DraftReason,", chrome)
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
-        self.assertIn('System.Environment.GetEnvironmentVariable("M600_D02") == "1"', jumble)
+        # K2: --d02 or the solver's start (tests/test_k2_start.py has the starts, LookLab the rule).
+        self.assertIn("private static readonly ShellStart Start = ShellStart.Of(System.Environment.GetEnvironmentVariable);", jumble)
+        self.assertIn('bool watched = On("M600_D02");', text(PROJECT / "D02" / "ShellStart.cs"))
         # Relabel refuses a label for an unknown command: every label names a table row or a D02 draft row.
         design = ROOT / "tools" / "looklab" / "data" / "design"
         known = {row["id"] for row in json.loads((ROOT / "docs/progress/1.0/command-table.json").read_text(
@@ -2158,7 +2160,7 @@ class D02Host(unittest.TestCase):
         block = chrome[start:chrome.index("\n        }\n", start)]
         self.assertEqual(chrome.count("new JumbleHost("), 1)
         self.assertIn('Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], '
-                      'sentences["totals.above"]);', block)
+                      'sentences["totals.above"], facts: ShellJumble.Watched);', block)
         # B7: Global's totals follow the binding, pending while nothing is bound; B8: the cap map follows it too.
         changed = block[block.index("ShellJumble.BindingChanged += () =>"):block.index("};", block.index("ShellJumble.BindingChanged += () =>"))]
         self.assertIn("host.SetTotals(ShellJumble.Totals());", changed)

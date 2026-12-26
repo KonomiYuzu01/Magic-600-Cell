@@ -1,0 +1,166 @@
+{
+ "format": "magic600-start-surfaces-1",
+ "read_with": "tests/test_k2_start.py",
+ "starts": [
+  {"start": "--solve", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true},
+  {"start": "--session DIR", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true},
+  {"start": "(none)", "variables": {"M600_MEASURED": "1"}, "watched": false, "solving": false},
+  {"start": "--frame", "variables": {"M600_CHROME": "1", "M600_MEASURED": "1"}, "watched": false, "solving": false},
+  {"start": "--frame --sample", "variables": {"M600_CHROME": "1", "M600_MEASURED": "1", "M600_SAMPLE": "1"}, "watched": false, "solving": false},
+  {"start": "--cold-start", "variables": {"M600_MEASURED": "1"}, "watched": false, "solving": false},
+  {"start": "--lx4", "variables": {"M600_MEASURED": "1"}, "watched": false, "solving": false},
+  {"start": "--frame --d02", "variables": {"M600_CHROME": "1", "M600_D02": "1", "M600_MEASURED": "1"}, "watched": true, "solving": false},
+  {"start": "--frame --d02 --d02-state", "variables": {"M600_CHROME": "1", "M600_D02": "1", "M600_MEASURED": "1"}, "asks": ["M600_D02_FOREGROUND", "M600_D02_STATE"], "watched": true, "solving": false},
+  {"start": "--solve --d02", "variables": {"M600_CHROME": "1", "M600_D02": "1"}, "watched": true, "solving": false}
+ ],
+ "uses": {
+  "renderer/shell/project/CoreSurface.cs": [
+   {"at": "M600_D02_GATE", "verdict": "watched", "what": "the frame-rate gate's own setting; the launcher gives it to no solve"}
+  ],
+  "renderer/shell/project/D02/D02Window.cs": [
+   {"at": "M600_D02_FOREGROUND", "verdict": "watched", "what": "the window that had the foreground before the launch"},
+   {"at": "if (!ShellJumble.Watched) return;", "verdict": "watched", "what": "gives the foreground back, stays behind, and watches for the owner's act", "times": 2}
+  ],
+  "renderer/shell/project/D02/ShellCards.cs": [
+   {"at": "caps: !ShellJumble.Solving", "verdict": "left out", "what": "the words that name a cap's card"},
+   {"at": "if (ShellJumble.Solving) return PinnedCards.Followed(", "verdict": "left out", "what": "domain, height and lattice of a followed piece; its piece stays, and its cell and slot at the revision they were picked at"},
+   {"at": "refresh |= ShellJumble.Solving", "verdict": "live", "what": "a followed piece's card is written again when the solve stands elsewhere"}
+  ],
+  "renderer/shell/project/D02/ShellHopf.cs": [
+   {"at": "M600_D02_DATA", "verdict": "look", "what": "the chart's ring file, from the watch command's folder when it names one, else the build's own"}
+  ],
+  "renderer/shell/project/D02/ShellJumble.cs": [
+   {"at": "public static bool On =>", "verdict": "rule", "what": "the surfaces are on"},
+   {"at": "public static bool Watched =>", "verdict": "rule", "what": "this start watches a sample"},
+   {"at": "public static bool Solving =>", "verdict": "rule", "what": "this is the solver's start"},
+   {"at": "string? Asked =>", "verdict": "watched", "what": "the sample state that was asked for"},
+   {"at": "private static bool Sampled(", "verdict": "watched", "what": "every file of a sample"},
+   {"at": "SetStateBound(", "verdict": "live", "what": "Local draws a cap in a live solve of the jumbled puzzle"},
+   {"at": "var data = System.Environment", "verdict": "watched", "what": "the samples' folder"},
+   {"at": "Awaits = Watched", "verdict": "left out", "what": "the words that a picked piece's domain and height are pending"},
+   {"at": "if (!Watched) parent.AddChild(new PickWatch", "verdict": "left out", "what": "the D02 chip, the binding chip, the samples and the driver; the picks are watched in both starts"},
+   {"at": "var state = System.Environment", "verdict": "watched", "what": "the D02 chip's words"},
+   {"at": "M600_D02_SCRIPT", "verdict": "watched", "what": "the script that the driver plays"},
+   {"at": "else if (Solving && Host?.Refusal(cell)", "verdict": "live", "what": "the Target key says why it names no cap"}
+  ],
+  "renderer/shell/project/D02/ShellLocal.cs": [
+   {"at": "M600_D02_DATA", "verdict": "look", "what": "Local's shape file, from the watch command's folder when it names one, else the build's own"},
+   {"at": "ShellJumble.On ? picked.CellAt(", "verdict": "live", "what": "the cell of the picked piece at the shown revision"}
+  ],
+  "renderer/shell/project/D02/ShellResearch.cs": [
+   {"at": "M600_D02_DATA", "verdict": "sample", "what": "the research pane's sample, from the watch command's folder when it names one, else the build's own"}
+  ],
+  "renderer/shell/project/D02/ShellShape.cs": [
+   {"at": "M600_D02_DATA", "verdict": "look", "what": "the opening file, from the watch command's folder when it names one, else the build's own"},
+   {"at": "ShellJumble.On ? Set(", "verdict": "look", "what": "the opening's shape"}
+  ],
+  "renderer/shell/project/D02/ShellStart.cs": [
+   {"at": "record ShellStart(", "verdict": "rule", "what": "the two halves"},
+   {"at": "public bool Surfaces", "verdict": "rule", "what": "either half"},
+   {"at": "bool On(string name)", "verdict": "rule", "what": "a variable that is 1"},
+   {"at": "watched = On(\"M600_D02\")", "verdict": "rule", "what": "--d02"},
+   {"at": "return new(watched", "verdict": "rule", "what": "the solver's start"}
+  ],
+  "renderer/shell/project/D02/ShellStatus.cs": [
+   {"at": "M600_D02_SCRIPT", "verdict": "watched", "what": "collects the drawn patterns for the script's dump"}
+  ],
+  "renderer/shell/project/D02/ShellStyle.cs": [
+   {"at": "M600_D02_CORE_SIMULATION", "verdict": "watched", "what": "the colour simulation in the core, a gate's comparison"}
+  ],
+  "renderer/shell/project/D03/ShellRows.cs": [
+   {"at": "private static bool On => ShellJumble.On", "verdict": "live", "what": "the rows of ADR-D03's five tracks; those that read a sample are in SampleRows"}
+  ],
+  "renderer/shell/project/D03/ViewLines.cs": [
+   {"at": "ZoomOf(", "verdict": "live", "what": "the zoom in the view's line"}
+  ],
+  "renderer/shell/project/Shell.Input.cs": [
+   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
+  ],
+  "renderer/shell/project/Shell.cs": [
+   {"at": "if (D02.ShellJumble.On) D02.D02Window.Settle();", "verdict": "watched", "what": "D02Window asks for the watched start itself"},
+   {"at": "_chrome.Sample is { } sample && D02.ShellJumble.On", "verdict": "sample", "what": "sample mode's hooks into the shell"},
+   {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "the frame's folder, in every start with the frame"},
+   {"at": "D02.ShellHopf.Kind(D02.ShellShape.OpeningPath())", "verdict": "look", "what": "the chart that Global opens on"},
+   {"at": "D02.ShellMotion.TryQueue(input, SendTurn)", "verdict": "live", "what": "a turn's key waits for the motion before it"},
+   {"at": "if (D02.ShellJumble.On && !key.Echo)", "verdict": "live", "what": "a turn's key lets a held grip go"},
+   {"at": "FollowViewDrag(@event)", "verdict": "live", "what": "dragging a piece or a view"},
+   {"at": "(Turn(@event) | Pan(@event))", "verdict": "live", "what": "turning and panning by hand"},
+   {"at": "if (D02.ShellJumble.On && _session && !menuPointer)", "verdict": "live", "what": "pick, hover and the context menu"},
+   {"at": "D02.ShellJumble.Zoom.Follow(@event, ViewAt)", "verdict": "live", "what": "the wheel's zoom"},
+   {"at": "private bool Sliced(", "verdict": "live", "what": "the cut slice's keys"},
+   {"at": "NotificationWMCloseRequest) && D02.ShellJumble.On", "verdict": "live", "what": "the motion ends when the window loses the focus"},
+   {"at": "if (!D02.ShellJumble.On || !_session) return;", "verdict": "live", "what": "a held grip and slice end when the window loses the focus"},
+   {"at": "!D02.ShellGrip.Model.Ready) return;", "verdict": "live", "what": "the grip's keys and pointer"},
+   {"at": "!D02.ShellLocal.Plan.Jumble || !_session", "verdict": "live", "what": "the grip, wired to the session of the jumbled puzzle"},
+   {"at": "D02.ShellHopf.TakeRequest()", "verdict": "live", "what": "a chart that the solver asked for"},
+   {"at": "(_camera.Dirty || turning.Dirty)", "verdict": "live", "what": "the turned camera is sent"},
+   {"at": "D02.ShellPick.Step(library, _host)", "verdict": "live", "what": "the pick is read back"},
+   {"at": "_adoptedRevision != _boundRevision", "verdict": "live", "what": "the facts of each shown revision, from the host's digest"},
+   {"at": "D02.ShellGrip.Disconnect();", "verdict": "live", "what": "the grip lets the session go"},
+   {"at": "var frame = _chrome.Frame;", "verdict": "live", "what": "the name under the pointer, the panes' marks and the views' lines"},
+   {"at": "hostLibrary.BindPreviewCore(_host, core);", "verdict": "live", "what": "the core that draws the preview"},
+   {"at": "OpenLocal(hostLibrary);", "verdict": "look", "what": "Local, in its own shape"},
+   {"at": "_paned.Global.Size : _size", "verdict": "live", "what": "each view's zoom and pan"},
+   {"at": "D02.ShellStyle.Apply(", "verdict": "live", "what": "the piece styles: selection, hover, preview marks, the solve's filter, the protection patterns and the cut"},
+   {"at": "D02.ShellScene.Apply(", "verdict": "live", "what": "the scene's look and the sticker colours"}
+  ],
+  "renderer/shell/project/ShellAdapters.Filters.cs": [
+   {"at": "D02.ShellJumble.Solving &&", "verdict": "live", "what": "the Focus layer's button on Global, which opens the solve's own filter"}
+  ],
+  "renderer/shell/project/ShellAdapters.Lifecycle.cs": [
+   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run cannot switch its solve"},
+   {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "a solve is opened with the frame only"}
+  ],
+  "renderer/shell/project/ShellChrome.cs": [
+   {"at": "SampleOn => System", "verdict": "rule", "what": "sample mode"},
+   {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},
+   {"at": "StatusPatterns.AddCommandLabels(iconRows)", "verdict": "live", "what": "the icons of the pattern rows"},
+   {"at": "ShellMotion.ApplyRawClip", "verdict": "live", "what": "the raw view's clip moves with its motion"},
+   {"at": "LocalDrawn = live && ShellJumble.On", "verdict": "live", "what": "Local is a drawn view"},
+   {"at": "ChromeErrors.FileNames = ShellJumble.On", "verdict": "live", "what": "a failure names its file without the path"},
+   {"at": "PanelStates.TwoAxes", "verdict": "live", "what": "a panel can be stale and busy at once"},
+   {"at": "PaneDrags = ShellJumble.On", "verdict": "live", "what": "a free pane is dragged by its tab"},
+   {"at": "frame.Keeps = new LayoutKeeps()", "verdict": "live", "what": "each layout keeps its arrangement; the reset row"},
+   {"at": "frame.Previews = new LayoutPreviews", "verdict": "live", "what": "a prepared layout is shown as a preview"},
+   {"at": "EarnedMarks = ShellJumble.On", "verdict": "live", "what": "a completion's mark on the entry that earned it"},
+   {"at": "if (ShellJumble.On) var presetFile", "verdict": "live", "what": "the tuning panel"},
+   {"at": "pane.Id == ShellPreview.Pane", "verdict": "live", "what": "the preview's pane is the preview's own"},
+   {"at": "if (ShellJumble.On) ShellJumble.AddRows(registry, folder);", "verdict": "live", "what": "the draft rows are registered"},
+   {"at": "else if (live && ShellJumble.On)", "verdict": "live", "what": "the preview's rows"},
+   {"at": "RowsA.KeyOverlay), registry, keymap)", "verdict": "live", "what": "ADR-D03's keys over the default ones"},
+   {"at": "keymap = keymap.Without(SampleRows.Has)", "verdict": "left out", "what": "keys and radial entries of a sample's rows"},
+   {"at": "var contextMenus = ShellJumble.On", "verdict": "live", "what": "the context menus, without a sample's rows"},
+   {"at": "findLadder: ShellJumble.On", "verdict": "live", "what": "the Learn ladder"},
+   {"at": "SampleRows.Has(command) => NotHere", "verdict": "left out", "what": "the rows that only a sample carries out"},
+   {"at": "command == RadialEdits.Row) => null", "verdict": "live", "what": "a radial menu's own row"},
+   {"at": "ThemeRows.Row when ShellJumble.On", "verdict": "live", "what": "themes by name"},
+   {"at": "\"density.preset.set\" when ShellJumble.On", "verdict": "live", "what": "the density row without an argument"},
+   {"at": "ShellJumble.Drafts.Contains(command) => ShellJumble.DraftReason", "verdict": "live", "what": "a draft row that nobody answers says so"},
+   {"at": "commands.Leaves = row", "verdict": "left out", "what": "draft rows that nobody answers, from the palette's list"},
+   {"at": "RowsA.OpenRadial = menu", "verdict": "live", "what": "the grip frame's radial"},
+   {"at": "startLadder.StartDisclosure", "verdict": "live", "what": "the keys of passed levels read quiet"},
+   {"at": "ShellStatus.Load(frame, folder)", "verdict": "live", "what": "the protection patterns, from the solver's marks"},
+   {"at": "ShellJumble.On) ShellGrip.CancelGesture()", "verdict": "live", "what": "a row lets a held grip go"},
+   {"at": "if (ShellJumble.On && sample != null) FeedbackModel jobs", "verdict": "sample", "what": "sample mode's jobs"},
+   {"at": "if (ShellJumble.On && sample != null) palette.RadialTargets", "verdict": "sample", "what": "the radial editor on the sample's store"},
+   {"at": "appearance.StartTheme = startTheme", "verdict": "live", "what": "the palette's settings"},
+   {"at": "learnPane.Command += Execute", "verdict": "live", "what": "the Learn pane's buttons"},
+   {"at": "bool spoke = frame.Said != said;", "verdict": "live", "what": "a key says what it ran"},
+   {"at": "KeySets.LayoutPart(keySets, ShellJumble.On)", "verdict": "live", "what": "the layout history keeps the key set"},
+   {"at": "KeySets.Restores(keySets, ShellJumble.On, v)", "verdict": "live", "what": "and brings it back"},
+   {"at": "frame.LayoutStepNewest", "verdict": "live", "what": "a layout change says what changed"},
+   {"at": "bar.ShowCheck = ShellJumble.Watched", "verdict": "left out", "what": "the check chip, which reads unchecked without a source"},
+   {"at": "ShellJumble.Attach(parent, frame, palette", "verdict": "live", "what": "the picks' strip, the Jumble host, the preview, the grip, the tint and the cards"},
+   {"at": "CapNaming.WithoutMap(empty)", "verdict": "left out", "what": "the words that send the solver to the cap map"},
+   {"at": "facts: ShellJumble.Watched", "verdict": "left out", "what": "the cap map, the Word, corrections and sample filter panels, the readout rows and three of Local's sections"},
+   {"at": "ShellJumble.Watched) keyMap.Seats", "verdict": "left out", "what": "the four seats in the key map"},
+   {"at": "jobs.ArmsFirst = true; _stopArm = jobs;", "verdict": "live", "what": "the first Esc readies a job's stop and the second stops it"},
+   {"at": "Gestures(ShellJumble.On, session, true)", "verdict": "live", "what": "what a drag does, in Global's line"},
+   {"at": "Gestures(ShellJumble.On, session, false)", "verdict": "live", "what": "what a drag does, in Local's line"}
+  ],
+  "tools/looklab/app/Live/SampleMount.cs": [
+   {"at": "\"M600_D02_DATA\"", "verdict": "sample", "what": "the samples' folder"},
+   {"at": "\"M600_D02\") == \"1\"", "verdict": "sample", "what": "sample mode leaves the state to the watched start"}
+  ]
+ }
+}

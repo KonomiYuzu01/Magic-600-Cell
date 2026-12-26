@@ -140,6 +140,16 @@ public sealed class Keymap
 
     private Keymap(List<Binding> bindings, SortedDictionary<string, RadialMenu> radials) { Bindings = bindings; Radials = radials; }
 
+    // The same keys without the rows that a window cannot answer (K2, SampleRows): neither a key nor an entry of a radial
+    // menu offers one. A menu with fewer than the two entries it needs goes with its keys.
+    public Keymap Without(Func<string, bool> left)
+    {
+        var radials = new SortedDictionary<string, RadialMenu>(StringComparer.Ordinal);
+        foreach (var (id, menu) in Radials)
+            if (menu.Entries.Where(e => !left(e.Command)).ToArray() is { Length: >= 2 } kept) radials.Add(id, kept.Length == menu.Entries.Count ? menu : menu with { Entries = Array.AsReadOnly(kept) });
+        return new Keymap(Bindings.Where(b => !left(b.Command) && (!Radials.ContainsKey(b.Command) || radials.ContainsKey(b.Command))).ToList(), radials);
+    }
+
     public static string KeyName(bool ctrl, bool alt, bool shift, string key) =>
         (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + key;
 
@@ -320,6 +330,9 @@ public sealed class PaletteModel
         this.registry = registry; this.keymap = keymap; this.unavailable = unavailable;
     }
 
+    // K2: a host leaves out of the list what it has nothing to answer with. A row that is typed whole still says so.
+    public Func<PaletteRow, bool>? Leaves { get; set; }
+
     // K2 P4-02: why a row that the list shows cannot run now. The list keeps the reason of the moment in which it was made.
     public string? Why(PaletteRow row) => unavailable(row.Command, row.Argument);
 
@@ -388,6 +401,7 @@ public sealed class PaletteModel
         // aliases, and its id only in id form; a query that is one row's whole label or id lists that row alone. The
         // match only filters (ADR-D01.18, ADR-D01.4 item 6): the order is the solver's own use, then the list's own.
         string[] terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (Leaves is { } leaves) rows.RemoveAll(row => leaves(row));
         return Exactly(rows, terms).Where(row => Matches(row, terms)).Select((row, index) => (row, index))
             .OrderByDescending(x => x.row.Pinned)
             .ThenBy(x => Settings != null && SettingsList.IsRow(x.row) ? 1 : 0)

@@ -160,6 +160,9 @@ public sealed class CapNaming
     public const string Form = "C###";
     public static string Ask(string sentence) => sentence.Replace("{cap}", Form, StringComparison.Ordinal);
 
+    // The same sentence where no cap map is shown (K2): the palette's way alone.
+    public static string WithoutMap(string sentence) => sentence.Replace("click a numbered cap on the cap map, or ", "", StringComparison.Ordinal);
+
     // A script statement on the screen. The statement is language and keeps the cap's ID; the cell stands beside it
     // (notation.md, conflict 9). A statement that names no cap stands alone.
     public static string Beside(string statement) =>

@@ -77,12 +77,14 @@ ships, and nothing of the solver's customisations is read or written. Shift held
 `launch.json` records the flag. The customisations' own folder is not the launcher's: the shell takes `M600_OVERLAY_DIR`
 where the caller sets it, else a folder of the user zone.
 
-ADR-D02's build (B4): `--d02` (with `--frame` only) adds `M600_D02=1`, which turns the frame's D02 surfaces on, and
+ADR-D02's build (B4): `--d02` (with `--frame` only) adds `M600_D02=1`, which turns the frame's D02 surfaces on, as the
+solver's two starts do on the live solve (D02/ShellStart.cs, start-surfaces.json). With it they read a sample, and it
 starts the shell for watching: never on top and never taking the foreground (the owner, 26 November 2026). The process
 gets STARTUPINFO with SW_SHOWNOACTIVATE, and `M600_D02_FOREGROUND` names the window that had the foreground just before
 the launch, so that the shell hands the foreground straight back to it if Godot activates its own window at creation
 (Godot 4.7's show_window does so whenever Windows lets it, for example after 200 s without owner input). Without
-`--d02` nothing of this applies, so the measured C9 runs are unchanged. `--d02-state ID` names the sample state the
+`--d02` no sample is read and the window is an ordinary one, and a run that is measured has no surface, so the C9 runs
+are unchanged. `--d02-state ID` names the sample state the
 surfaces read (`M600_D02_STATE`). `--d02-fixture DIR` runs on a D02 session fixture (B5: a folder with `fixture.json`
 and `session/`) instead of the build's own; `--d02-script FILE` makes the shell play a D02 script and quit
 (`M600_D02_SCRIPT`). Neither is part of the build: `launch.json` records only the SHA-256 of the fixture's

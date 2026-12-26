@@ -11,8 +11,8 @@ using Magic600.Chrome;
 namespace Magic600.Shell.D02;
 
 /// <summary>
-/// ADR-D02's surfaces in the product shell (build step B4), all behind M600_D02=1 so that the measured C9 runs are
-/// unchanged. It registers the D02 draft rows after the command table (tools/looklab/data/design/command-rows-d02.json,
+/// ADR-D02's surfaces in the product shell (build step B4), on in a watched start and in the solver's two starts
+/// (<see cref="ShellStart"/>), so that the measured C9 runs are unchanged. It registers the D02 draft rows after the command table (tools/looklab/data/design/command-rows-d02.json,
 /// staged as design/), shows the table's Jumble rows by their display names, marks the draft rows in the palette, and
 /// adds a driver node that keeps the owner's window rule, answers the watch command and plays a D02 script. B5 binds
 /// a sample state to the session by the head's two pose-array digests (<see cref="Bind"/>), never by its name.
@@ -26,9 +26,14 @@ public static class ShellJumble
     // The sample states by their pose-array digests ("<pose ids>/<lattice>"), in the index's order.
     private static readonly Dictionary<string, List<string>> Samples = new(StringComparer.Ordinal);
 
-    /// <summary>D02's switch, the launch's --d02 (M600_D02=1), and not the puzzle (finding F4): ADR-D03 keeps the name
-    /// in part 1 (framework section 11, item 9).</summary>
-    public static bool On => System.Environment.GetEnvironmentVariable("M600_D02") == "1";
+    private static readonly ShellStart Start = ShellStart.Of(System.Environment.GetEnvironmentVariable);
+    /// <summary>D02's switch, the launch's --d02 (M600_D02=1) or the solver's start, and not the puzzle (finding F4): ADR-D03
+    /// keeps the name in part 1 (framework section 11, item 9).</summary>
+    public static bool On => Start.Surfaces;
+    /// <summary>K2: this start watches a sample, the launch's --d02 (M600_D02=1): its states, its script, its window rule.</summary>
+    public static bool Watched => Start.Watched;
+    /// <summary>K2: this is the solver's start. What a surface would read from a sample is not there.</summary>
+    public static bool Solving => Start.Solving;
     public static IReadOnlyCollection<string> Drafts => DraftIds;
     /// <summary>The sample state the launch asked for (M600_D02_STATE), or null.</summary>
     public static string? Asked => System.Environment.GetEnvironmentVariable("M600_D02_STATE") is { Length: > 0 } named ? named : null;
@@ -141,6 +146,9 @@ public static class ShellJumble
     // here is immutable); LoadSamples clears them. A binding that changes at a twist re-read them on the frame thread.
     private static readonly Dictionary<string, object?> Reads = new();
 
+    // K2: the one way to a sample's file. A live solve reads none, so whatever stands on one has nothing to show there.
+    private static bool Sampled(string path) => Watched && File.Exists(path);
+
     private static T? Kept<T>(string path, Func<string, T> read, string tag = "") where T : class
     {
         var key = tag + "|" + path;
@@ -148,7 +156,7 @@ public static class ShellJumble
         {
             return (T?)kept;
         }
-        var value = File.Exists(path) ? read(File.ReadAllText(path)) : null;
+        var value = Sampled(path) ? read(File.ReadAllText(path)) : null;
         Reads[key] = value;
         return value;
     }
@@ -160,7 +168,7 @@ public static class ShellJumble
     public static CapLayout? Layout()
     {
         var path = Path.Combine(JumbleFolder(), "cap-layout.json");
-        return File.Exists(path) ? CapLayout.Read(File.ReadAllText(path)) : null;
+        return Sampled(path) ? CapLayout.Read(File.ReadAllText(path)) : null;
     }
 
     /// <summary>
@@ -185,8 +193,9 @@ public static class ShellJumble
         set
         {
             _host = value;
-            // Local is never empty: the host draws the default cap while a state is bound (owner, 26 November 2026).
-            value?.SetStateBound(() => Bound != null);
+            // Local is never empty: the host draws the default cap while a state is bound (owner, 26 November 2026), and in a
+            // live solve of the jumbled puzzle always.
+            value?.SetStateBound(() => Bound != null || (Solving && Feed.State.Mode));
             if (value != null && SeedWord() is { } word)
             {
                 // D02-10: the log tab's levels read the seed atlas in orbit-id order until a rail gives its own.
@@ -208,7 +217,7 @@ public static class ShellJumble
     public static WordTree? SeedWord()
     {
         var path = Path.Combine(JumbleFolder(), "seed7001-words.json");
-        return File.Exists(path) ? WordTree.Read(File.ReadAllText(path)) : null;
+        return Sampled(path) ? WordTree.Read(File.ReadAllText(path)) : null;
     }
 
     /// <summary>B25: a sample state's N, lattice and ν row from its totals, or null without them.</summary>
@@ -228,7 +237,7 @@ public static class ShellJumble
     public static OrbitAtlas? SeedAtlas()
     {
         var path = Path.Combine(ProjectSettings.GlobalizePath("res://sample-root"), "assets", "seed_atlas.json");
-        return File.Exists(path) ? OrbitAtlas.Parse(File.ReadAllText(path)) : null;
+        return Sampled(path) ? OrbitAtlas.Parse(File.ReadAllText(path)) : null;
     }
 
     /// <summary>A named cap's twelve release checks (B10) from the bound sample's record of the cap; none without one.</summary>
@@ -239,7 +248,7 @@ public static class ShellJumble
             return new Dictionary<int, TwistCheck>();
         }
         var path = Path.Combine(JumbleFolder(), state, "cap-" + cap + ".json");
-        return File.Exists(path) ? TwistCheck.FromRecord(File.ReadAllText(path)) : new Dictionary<int, TwistCheck>();
+        return Sampled(path) ? TwistCheck.FromRecord(File.ReadAllText(path)) : new Dictionary<int, TwistCheck>();
     }
 
     /// <summary>A named cap's raw record in the bound sample (cap-&lt;id&gt;.json), or null without one.</summary>
@@ -321,7 +330,7 @@ public static class ShellJumble
     public static MeetingCaps? Meeting()
     {
         var path = Path.Combine(JumbleFolder(), "meeting-caps.json");
-        return File.Exists(path) ? MeetingCaps.Read(File.ReadAllText(path)) : null;
+        return Sampled(path) ? MeetingCaps.Read(File.ReadAllText(path)) : null;
     }
 
     /// <summary>
@@ -487,7 +496,7 @@ public static class ShellJumble
         }
         // K2 P4-03: a pick chooses a cap and turns nothing. What the cap's turns would do is the host's word.
         inspector.SelectPiece(new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, Feed.State.Mode, sample)
-            { Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
+            { Awaits = Watched, Turns = picked.Cell is int cell ? ShellGrip.TurnsOf(cell) : null });
     }
 
     /// <summary>ADR-D01.67: the Target key names the cell of the current selection.</summary>
@@ -500,6 +509,11 @@ public static class ShellJumble
         else if (picked.Cell is not int cell)
         {
             frame.Say("The picked piece is off the lattice and has no cell.", true);
+        }
+        // K2: the base puzzle names no cap, and a cap is named once. The solver's key says so.
+        else if (Solving && Host?.Refusal(cell) is { } why)
+        {
+            frame.Say(why, true);
         }
         else if (Host?.Name(cell) == true)
         {
@@ -520,7 +534,7 @@ public static class ShellJumble
         registry.Relabel(File.ReadAllText(Path.Combine(folder, "command-labels.json")));
     }
 
-    /// <summary>Marks the draft rows in the palette, shows that D02 is on, and adds the driver.</summary>
+    /// <summary>Marks the draft rows in the palette, and in a watched start shows that D02 is on and adds the driver.</summary>
     public static void Attach(Control parent, ChromeFrame frame, CommandPalette palette, Action observePicks)
     {
         palette.DraftRows.UnionWith(DraftIds);
@@ -542,6 +556,11 @@ public static class ShellJumble
             };
             // ADR-D01.67: the command table's Set Target row already has E in the key map.
             frame.HostKeys["E"] = () => NamePickedTarget(frame);
+        }
+        if (!Watched)
+        {
+            parent.AddChild(new PickWatch(observePicks));
+            return;
         }
         var state = System.Environment.GetEnvironmentVariable("M600_D02_STATE") is { Length: > 0 } named ? named : "no state";
         var chip = SessionWidgets.Chip(frame, "D02 · " + state, "accent.strong",
@@ -1851,4 +1870,11 @@ internal sealed partial class D02Driver : Node
         ShellMotion.DumpRawClip(json);
         json.WriteEndObject();
     }
+}
+
+/// <summary>K2: what the driver does for the solver's start too: it looks at the picks in each frame, since a second click on
+/// the same piece raises no event.</summary>
+internal sealed partial class PickWatch(Action observePicks) : Node
+{
+    public override void _Process(double delta) => observePicks();
 }

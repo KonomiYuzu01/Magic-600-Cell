@@ -631,7 +631,7 @@ class B12(unittest.TestCase):
     def test_the_chip_reads_unchecked_where_no_check_ran(self):
         # A5 of part 1 built it: the frame-mode bar shows the chip, and without a check source it reads unchecked.
         chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn("bar.ShowCheck = ShellJumble.On;", chrome)
+        self.assertIn("bar.ShowCheck = ShellJumble.Watched;", chrome)
         self.assertNotIn("bar.Check = ", chrome)
         self.assertIn("CheckChipWords.None", text(CHROME / "Ui" / "SessionPanels.cs"))
 
