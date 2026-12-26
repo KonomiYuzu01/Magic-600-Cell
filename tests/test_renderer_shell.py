@@ -4280,7 +4280,7 @@ class OverlayShellTests(unittest.TestCase):
         rust_exports = re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_overlay_[a-z_]+)\(', module)
         self.assertEqual(rust_exports, [
             "m6h_overlay_open", "m6h_overlay_state", "m6h_overlay_shown", "m6h_overlay_lay",
-            "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit",
+            "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit", "m6h_overlay_copies",
         ])
         self.assertEqual(csharp_list("OverlayExports", "HostLibrary.Overlay.cs"), rust_exports)
         partial = text(PROJECT / "HostLibrary.Overlay.cs")
@@ -4292,6 +4292,7 @@ class OverlayShellTests(unittest.TestCase):
             ("public int OverlayPreview(IntPtr host, string request, out ulong id)", "m6h_overlay_preview"),
             ("public int OverlayUndo(IntPtr host, out ulong id)", "m6h_overlay_undo"),
             ("public int OverlayCommit(IntPtr host, ulong id)", "m6h_overlay_commit"),
+            ("public int OverlayCopies(IntPtr host, string request)", "m6h_overlay_copies"),
         ):
             self.assertIn(method, partial)
             self.assertIn(f'"{export}"', partial)

@@ -463,7 +463,7 @@ fn the_lay_answer_matches_the_window_document_shape() {
     let dropped = dropped.as_array().unwrap();
     assert_eq!(dropped.len(), 1);
     assert_eq!(field(&dropped[0], "place"), string("tools[0]"));
-    assert_eq!(field(&dropped[0], "code"), string("not-built"));
+    assert_eq!(field(&dropped[0], "code"), string("does-not-fit"));
 
     // A description that breaks its format is the window's fault, and the overlay stays as it was laid.
     // SAFETY: a live handle and readable bytes.
@@ -3387,5 +3387,632 @@ mod orders {
             exercise("agc10-full", HISTORY, &settings, Some(cut));
         }
         eprintln!("9 orders with an extra reopen in {:?}", start.elapsed());
+    }
+}
+
+/// K2's package C3b: the solver's own copies of shipped modules, from the list to the confirmed change and back.
+mod copies {
+    use super::*;
+    use c600_overlay::{Archive, Came, Record, Tool, IDENTITY, MODULES};
+    use c600_shell_host::programs::m6h_program_text;
+    use c600_shell_host::services::{m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
+
+    /// A right that `words` has not, beside its own export.
+    const PEEK: &str = "export fn peek() -> Int effects [snapshot] { return read_snapshot<Int>(\"probe\"); }\n";
+    const PROPOSE: &str =
+        "export fn offered(t: Target) -> Text effects [preview] { return receipt_id(propose(word[1], t)); }\n";
+
+    fn word(value: &Value, at: &str) -> String {
+        field(value, at).as_str().unwrap_or_else(|| panic!("no word at `{at}` in {}", value.canonical())).to_owned()
+    }
+
+    fn list(value: &Value, at: &str) -> Vec<Value> {
+        field(value, at).as_array().unwrap().to_vec()
+    }
+
+    /// `text` with a power that multiplies from the other side.
+    fn turned(text: &str) -> String {
+        let next = text.replace("concat(w, power(w, exact_add(n, -1)))", "concat(power(w, exact_add(n, -1)), w)");
+        assert_ne!(next, text);
+        next
+    }
+
+    /// Every file under `folder`, by its path in it; the locks are not among them.
+    fn tree(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let (mut all, mut next) = (BTreeMap::new(), vec![folder.to_owned()]);
+        while let Some(at) = next.pop() {
+            for entry in std::fs::read_dir(at).into_iter().flatten().map(Result::unwrap) {
+                match entry.path().is_dir() {
+                    true => next.push(entry.path()),
+                    false if entry.path().extension().is_some_and(|kind| kind == "lock") => {}
+                    false => drop(all.insert(entry.path(), std::fs::read(entry.path()).unwrap())),
+                }
+            }
+        }
+        all
+    }
+
+    fn start(name: &str) -> Run {
+        let run = Run::create(name, &checkout().join("assets"));
+        run.open(0);
+        run.lay();
+        run
+    }
+
+    /// A start over `folder`, with the overlay not opened yet.
+    fn over(name: &str, folder: &Path) -> Run {
+        let mut run = Run::create(name, &checkout().join("assets"));
+        run.folder = folder.to_owned();
+        run
+    }
+
+    impl Run {
+        fn ask_copies(&self, request: &Value) -> Result<Value, String> {
+            let request = request.canonical();
+            // SAFETY: a live handle and readable bytes.
+            match unsafe { m6h_overlay_copies(self.host, request.as_ptr(), request.len()) } {
+                M6H_OK => Ok(self.answer()),
+                _ => Err(self.error()),
+            }
+        }
+
+        /// Asks `what` of the module or the copy `of`, with the text `text`.
+        fn of(&self, what: &str, of: &Value, text: Option<&str>) -> Result<Value, String> {
+            let mut request = vec![("do", string(what)), ("module", field(of, "module"))];
+            request.extend(of.get("digest").map(|digest| ("digest", digest.clone())));
+            request.extend(text.map(|text| ("text", string(text))));
+            self.ask_copies(&Value::Object(request.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()))
+        }
+
+        fn copy(&self, module: &str) -> Value {
+            self.of("copy", &json::object([("module", string(module))]), None).unwrap_or_else(|why| panic!("{why}"))
+        }
+
+        fn list(&self) -> Value {
+            self.ask_copies(&json::object([("do", string("list"))])).unwrap_or_else(|why| panic!("{why}"))
+        }
+
+        /// The copy named `name` in the list.
+        fn listed_copy(&self, name: &str) -> Value {
+            let copies = list(&self.list(), "copies");
+            copies.iter().find(|one| word(one, "name") == name).unwrap_or_else(|| panic!("no {name}")).clone()
+        }
+
+        /// Why the entry for `place` is not in use; none when its copy stands in.
+        fn entry(&self, place: &str) -> Option<String> {
+            let entries = list(&self.list(), "entries");
+            let entry = entries.iter().find(|one| word(one, "replaces") == place).expect("an entry").clone();
+            match field(&entry, "in_use") {
+                Value::Bool(true) => None,
+                _ => Some(word(&entry, "reason")),
+            }
+        }
+
+        /// The preview of `copy` in the place of `place`.
+        fn place(&self, place: &str, copy: &Value) -> Result<u64, String> {
+            let fields =
+                [("replaces", string(place)), ("module", field(copy, "module")), ("digest", field(copy, "digest"))];
+            let (code, id) = self.preview(&json::object([("tool", json::object(fields))]).canonical());
+            if code == M6H_OK {
+                Ok(id)
+            } else {
+                Err(self.error())
+            }
+        }
+
+        fn put(&self, place: &str, copy: &Value) {
+            let id = self.place(place, copy).unwrap_or_else(|why| panic!("{why}"));
+            self.ok(self.commit(id));
+        }
+
+        /// The class that the host gives a text that came by `route`.
+        fn class(&self, text: &str, route: &str) -> String {
+            let digest = sha256_hex(text.as_bytes());
+            // SAFETY: a live handle and readable bytes.
+            self.ok(unsafe {
+                m6h_program_text(self.host, digest.as_ptr(), digest.len(), route.as_ptr(), route.len(), ptr::null(), 0)
+            });
+            word(&self.answer(), "author")
+        }
+
+        /// Writes down that `text` came as `came`, as a save of its script does.
+        fn noted(&self, text: &str, came: Came) {
+            let mut record = Record::new(&self.user());
+            record.note(&sha256_hex(text.as_bytes()), &came);
+            record.end().unwrap().join().unwrap();
+        }
+
+        /// The solver changed the text of `copy` to `text` and saved the script; the copy that is then kept.
+        fn kept(&self, copy: &Value, text: &str) -> Value {
+            let origin = sha256_hex(word(&self.of("text", copy, None).unwrap(), "text").as_bytes());
+            self.noted(text, Came::Forked { origin, lineage: vec![word(copy, "replaces")] });
+            self.of("keep", copy, Some(text)).unwrap_or_else(|why| panic!("{why}"))
+        }
+
+        /// What a command on the open script `id` is checked against.
+        fn mark(&self, id: &str) -> String {
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_documents(self.host) });
+            let all = self.answer();
+            let script = list(&all, "documents").into_iter().find(|one| word(one, "document") == id).unwrap();
+            let mark = ["document", "number", "edit", "sha256", "file"].map(|key| (key, field(&script, key)));
+            json::object([("opening", field(&all, "opening")), ("document", json::object(mark))]).canonical()
+        }
+
+        /// A new empty script of the session.
+        fn script(&self) -> String {
+            let (row, args, mut job) = ("file.document.new", r#"{"kind":"script"}"#, 0);
+            // SAFETY: a live handle, readable bytes and a writable job.
+            self.ok(unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+            word(&self.answer(), "document/document")
+        }
+
+        fn edit(&self, id: &str, text: &str) {
+            let expect = self.mark(id);
+            // SAFETY: a live handle and readable bytes; `read` gives the buffer its size.
+            read(|buffer, size, out| unsafe {
+                let (at, len) = (expect.as_ptr(), expect.len());
+                m6h_edit_document_on(self.host, at, len, text.as_ptr(), text.len(), buffer, size, out)
+            });
+        }
+
+        /// Saves the script `id` as `name` in the folder of documents.
+        fn save_as(&self, id: &str, name: &str) {
+            let docs = self.folder.join("docs");
+            std::fs::create_dir_all(&docs).unwrap();
+            let docs = path(&docs).to_owned();
+            // SAFETY: a live handle and readable bytes.
+            self.ok(unsafe { m6h_open_folder(self.host, docs.as_ptr(), docs.len()) });
+            let to = format!("{}/{name}", word(&self.answer(), "folder"));
+            let args = json::object([("document", string(id)), ("destination", string(&to))]).canonical();
+            let (row, expect, mut job) = ("file.document.save_as", self.mark(id), 0);
+            // SAFETY: a live handle, readable bytes and a writable job.
+            self.ok(unsafe {
+                let (at, len) = (expect.as_ptr(), expect.len());
+                m6h_invoke_on(self.host, at, len, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job)
+            });
+            let saved = |file: &Path| file.is_file();
+            for _ in 0..2000 {
+                if saved(&self.folder.join("docs").join(name)) {
+                    return self.settle();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                self.settle();
+            }
+            panic!("{name} is not saved");
+        }
+
+        fn archive(&self) -> Archive {
+            Store::open(&self.user(), false).archive().unwrap()
+        }
+
+        fn module_file(&self, copy: &Value) -> PathBuf {
+            self.user().join(MODULES).join(format!("{}.txt", word(copy, "digest")))
+        }
+    }
+
+    // Must never 1: a copy stands in without the confirmed step, after a change of its text or of the shipped module, or in
+    // safe mode.
+
+    #[test]
+    fn a_copy_stands_in_only_after_its_confirmed_step() {
+        let run = start("c3b-confirm");
+        let before = word(&run.state(), "digest");
+        let copy = run.copy("words");
+        let none = |run: &Run| {
+            assert_eq!(list(&run.list(), "entries"), []);
+            assert_eq!(word(&run.state(), "digest"), before);
+            assert!(run.file().is_none());
+        };
+        none(&run);
+        assert_eq!(field(&run.listed_copy(&word(&copy, "digest")), "in_use"), Value::Bool(false));
+        let id = run.place("words", &copy).unwrap();
+        let shown = word(&run.answer(), "digest");
+        let changes = run.listed("changes");
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!((&*changes[0].0, field(&changes[0].1, "after/digest")), ("tools.words", field(&copy, "digest")));
+        none(&run);
+        run.ok(run.commit(id));
+        assert_eq!((run.entry("words"), word(&run.state(), "digest")), (None, shown));
+        assert_eq!(field(&run.listed_copy(&word(&copy, "digest")), "in_use"), Value::Bool(true));
+
+        // Another text of the copy is another module: the confirmed one stands until the next step.
+        let next = run.kept(&copy, &turned(&word(&copy, "text")));
+        assert_ne!(field(&next, "digest"), field(&copy, "digest"));
+        assert_eq!(field(&run.listed_copy(&word(&next, "digest")), "in_use"), Value::Bool(false));
+        assert_eq!(field(&run.listed_copy(&word(&copy, "digest")), "in_use"), Value::Bool(true));
+        run.put("words", &next);
+        assert_eq!(field(&run.listed_copy(&word(&next, "digest")), "in_use"), Value::Bool(true));
+    }
+
+    #[test]
+    fn a_text_that_changed_on_the_disk_does_not_stand_in() {
+        let run = start("c3b-changed");
+        let copy = run.copy("words");
+        run.put("words", &copy);
+        let (file, whole) = (run.module_file(&copy), std::fs::read(run.module_file(&copy)).unwrap());
+        std::fs::write(&file, turned(std::str::from_utf8(&whole).unwrap())).unwrap();
+        let why = run.entry("words").expect("the shipped module stands");
+        assert!(why.contains("damaged") && why.contains("words stays the built-in module"), "{why}");
+        // A preview that was made before the file changed is not carried out after it.
+        std::fs::write(&file, &whole).unwrap();
+        assert_eq!(run.entry("words"), None);
+        let mut changed = Overlay::parse(&run.file().unwrap()).unwrap();
+        changed.theme.density = Some("compact".into());
+        let id = run.prepared(&changed.text());
+        let entry = run.file();
+        std::fs::write(&file, b"cut").unwrap();
+        assert_ne!(run.commit(id), M6H_OK);
+        assert_eq!(run.file(), entry);
+    }
+
+    /// A copy of `words` as the program wrote it when `words` had another text.
+    fn of_an_earlier_version(run: &Run, copy: &Value) -> Tool {
+        let (module, digest) = (word(copy, "module"), word(copy, "digest"));
+        let mut line = run.archive().line(&module, &digest).unwrap();
+        let shipped = sha256_hex(c600_module::fork::catalogue()["words"].source);
+        line[0].record = line[0].record.replace(&shipped, &sha256_hex(b"the words of an earlier version"));
+        let digest = run.archive().keep(&line).unwrap().digest;
+        Tool { replaces: "words".into(), module, digest }
+    }
+
+    #[test]
+    fn a_copy_of_an_earlier_shipped_text_waits_for_a_new_step() {
+        let run = start("c3b-update");
+        let copy = run.copy("words");
+        let old = of_an_earlier_version(&run, &copy);
+        // The step that confirmed it was made with the program before.
+        let mut store = Store::open(&run.user(), false);
+        store.commit(store.prepare(Overlay { tools: vec![old.clone()], ..Overlay::default() }).unwrap()).unwrap();
+        let folder = run.folder.clone();
+        drop(run);
+        let run = Run::again(&folder, 0);
+        run.ok(run.session());
+        let why = run.entry("words").expect("the shipped module stands");
+        assert!(why.contains("words") && why.contains("version") && why.contains("built-in"), "{why}");
+        let old = json::object([("module", string(&old.module)), ("digest", string(&old.digest))]);
+        let listed = run.listed_copy(&word(&old, "digest"));
+        assert_eq!((word(&listed, "state"), field(&listed, "outdated")), ("whole".into(), Value::Bool(true)));
+        assert!(run.place("words", &old).is_err());
+        // Its text is there, and one that is checked against the words of now takes its place with a step of its own.
+        let text = word(&run.of("text", &old, None).unwrap(), "text");
+        assert_eq!(text, word(&copy, "text"));
+        let new = run.of("keep", &old, Some(&text)).unwrap();
+        assert_eq!(field(&new, "digest"), field(&copy, "digest"), "the record is the one of a copy that is made now");
+        assert!(run.entry("words").is_some());
+        run.put("words", &new);
+        assert_eq!(run.entry("words"), None);
+    }
+
+    #[test]
+    fn safe_mode_uses_reads_and_writes_no_copy() {
+        let run = start("c3b-safe");
+        let copy = run.copy("words");
+        run.put("words", &copy);
+        let folder = run.folder.clone();
+        drop(run);
+        // A copy that would be told of if it was read.
+        std::fs::write(folder.join("user").join(MODULES).join(IDENTITY), b"{").unwrap();
+        let before = tree(&folder.join("user"));
+        let run = Run::again(&folder, 1);
+        let shown = run.list();
+        assert_eq!((list(&shown, "entries"), list(&shown, "copies")), (vec![], vec![]));
+        assert_eq!(field(&shown, "safe_mode"), Value::Bool(true));
+        assert!(list(&shown, "modules").contains(&string("words")));
+        assert!(list(&shown, "told")[0].as_str().unwrap().contains("safe mode"), "{}", shown.canonical());
+        let text = word(&copy, "text");
+        for (what, text) in [("copy", None), ("text", None), ("check", None), ("keep", Some(&*text))] {
+            let why = run.of(what, &copy, text).unwrap_err();
+            assert!(why.contains("safe mode"), "{what}: {why}");
+        }
+        assert!(run.place("words", &copy).unwrap_err().contains("safe mode"));
+        assert_eq!(tree(&folder.join("user")), before);
+    }
+
+    /// A whole overlay file is the other way into a preview: it brings no copy in that does not hold.
+    #[test]
+    fn a_whole_file_brings_no_copy_that_does_not_fit() {
+        let run = start("c3b-whole");
+        let copy = run.copy("words");
+        let old = of_an_earlier_version(&run, &copy);
+        for tool in
+            [old.clone(), Tool { digest: "0".repeat(64), ..old.clone() }, Tool { replaces: "trees".into(), ..old }]
+        {
+            let place = tool.replaces.clone();
+            let file = Overlay { tools: vec![tool], ..Overlay::default() };
+            run.refused(&file.text(), &format!("{place} stays the built-in module"));
+        }
+        let good = Tool { replaces: "words".into(), module: word(&copy, "module"), digest: word(&copy, "digest") };
+        run.apply(&Overlay { tools: vec![good], ..Overlay::default() }.text(), None).unwrap();
+        assert_eq!(run.entry("words"), None);
+        // One that is there already does not stop another change when it fails later.
+        std::fs::remove_file(run.module_file(&copy)).unwrap();
+        let mut file = Overlay::parse(&run.file().unwrap()).unwrap();
+        file.theme.density = Some("compact".into());
+        run.apply(&file.text(), None).unwrap();
+        assert!(run.entry("words").unwrap().contains("missing"));
+    }
+
+    // Must never 2: a broken, damaged or foreign copy keeps the program from starting, or silently disappears.
+
+    #[test]
+    fn damaged_and_foreign_copies_are_told_and_stop_nothing() {
+        let run = start("c3b-damaged");
+        let (good, bad) = (run.copy("words"), run.copy("trees"));
+        run.put("words", &good);
+        run.put("trees", &bad);
+        let other = start("c3b-foreign");
+        let foreign = other.kept(&other.copy("words"), &turned(&word(&good, "text")));
+        std::fs::copy(other.module_file(&foreign), run.module_file(&foreign)).unwrap();
+        let (folder, damaged) = (run.folder.clone(), run.module_file(&bad));
+        drop(run);
+        std::fs::write(&damaged, b"\xff\x00 half a file").unwrap();
+        let aside = folder.join("user").join(MODULES).join(format!("{}.set-aside-1.json", "a".repeat(64)));
+        std::fs::write(&aside, b"what was damaged before").unwrap();
+
+        let run = Run::again(&folder, 0);
+        run.ok(run.session());
+        assert_eq!(run.entry("words"), None, "the whole one is in use");
+        assert!(run.entry("trees").unwrap().contains("damaged"));
+        for (name, state, why) in [
+            (word(&good, "digest"), "whole", None),
+            (word(&bad, "digest"), "damaged", Some("does not match its digest")),
+            (word(&foreign, "digest"), "damaged", Some("another folder")),
+            (aside.file_name().unwrap().to_str().unwrap().to_owned(), "set-aside", Some("damaged")),
+        ] {
+            let one = run.listed_copy(&name);
+            assert_eq!(word(&one, "state"), state, "{name}");
+            match why {
+                None => assert_eq!(field(&one, "reason"), Value::Null),
+                Some(why) => assert!(word(&one, "reason").contains(why), "{}", one.canonical()),
+            }
+        }
+        assert!(run.place("words", &foreign).unwrap_err().contains("another folder"));
+        // Only a file that was set aside goes, and only by its name.
+        let remove = |name: &str| run.ask_copies(&json::object([("do", string("remove")), ("name", string(name))]));
+        assert!(remove(&word(&good, "digest")).unwrap_err().contains("stays"));
+        remove(aside.file_name().unwrap().to_str().unwrap()).unwrap();
+        assert!(!aside.exists() && run.module_file(&good).exists());
+        // Back to the shipped module, for one whose copy is damaged and for all.
+        run.apply(r#"{"shipped": "trees"}"#, None).unwrap();
+        assert_eq!(list(&run.list(), "entries").len(), 1);
+        run.apply(r#"{"shipped": null}"#, None).unwrap();
+        assert_eq!(list(&run.list(), "entries"), []);
+        run.refused(r#"{"shipped": null}"#, "built-in");
+    }
+
+    #[test]
+    fn a_lost_name_of_the_archive_is_made_again_and_told_at_the_start() {
+        let run = start("c3b-mend");
+        let copy = run.copy("words");
+        run.put("words", &copy);
+        let folder = run.folder.clone();
+        drop(run);
+        let identity = folder.join("user").join(MODULES).join(IDENTITY);
+        std::fs::write(&identity, b"{").unwrap();
+        let run = over("c3b-mend-again", &folder);
+        let line = word(&run.open(0), "line");
+        assert!(line.contains(IDENTITY) && line.contains("made again"), "{line}");
+        assert_eq!(field(&run.state(), "line"), Value::Null, "once");
+        run.lay();
+        assert_eq!(run.entry("words"), None);
+        drop(run);
+        // Nothing tells whose the modules are when every one is damaged: the program starts and says it.
+        std::fs::write(&identity, b"{").unwrap();
+        for file in std::fs::read_dir(identity.parent().unwrap()).unwrap().map(|file| file.unwrap().path()) {
+            if file.extension().is_some_and(|kind| kind == "txt") {
+                std::fs::write(file, b"cut").unwrap();
+            }
+        }
+        let run = over("c3b-mend-third", &folder);
+        let line = word(&run.open(0), "line");
+        assert!(line.contains("every module") && line.contains("damaged"), "{line}");
+        run.lay();
+        run.ok(run.session());
+        assert!(run.entry("words").is_some());
+    }
+
+    // Must never 3: a copy gains a right, or its origin says what the host did not record.
+
+    #[test]
+    fn a_copy_gets_no_right_of_its_own() {
+        let run = start("c3b-rights");
+        let copy = run.copy("words");
+        let text = word(&copy, "text");
+        for (more, why) in [(PEEK, "peek of"), (PROPOSE, "offered of"), ("export fn", "language check")] {
+            let next = format!("{text}\n{more}");
+            let verdict = run.of("check", &copy, Some(&next)).unwrap();
+            assert_eq!(field(&verdict, "fits"), Value::Bool(false));
+            assert!(word(&verdict, "reason").contains(why), "{}", verdict.canonical());
+            run.noted(&next, Came::Forked { origin: sha256_hex(text.as_bytes()), lineage: vec!["words".into()] });
+            assert!(run.of("keep", &copy, Some(&next)).unwrap_err().contains(why));
+        }
+        // One that lies in the archive all the same is not taken, neither by its name nor at a start.
+        let mut line = run.archive().line(&word(&copy, "module"), &word(&copy, "digest")).unwrap();
+        let source = format!("{text}\n{PEEK}");
+        line[0].record = line[0].record.replace(&sha256_hex(text.as_bytes()), &sha256_hex(source.as_bytes()));
+        line[0].text = source;
+        let digest = run.archive().keep(&line).unwrap().digest;
+        let boast = json::object([("module", field(&copy, "module")), ("digest", string(&digest))]);
+        assert!(run.place("words", &boast).unwrap_err().contains("reads probe, which words does not"));
+        let mut store = Store::open(&run.user(), false);
+        let tool = Tool { replaces: "words".into(), module: word(&copy, "module"), digest };
+        store.commit(store.prepare(Overlay { tools: vec![tool], ..Overlay::default() }).unwrap()).unwrap();
+        run.state();
+        assert!(run.entry("words").unwrap().contains("reads probe"));
+        // No module that the policy keeps is copied.
+        for module in ["linalg", "research_search", "jumble_checker", "absent"] {
+            let of = json::object([("module", string(module))]);
+            assert!(run.of("copy", &of, None).unwrap_err().contains(module));
+            assert!(!list(&run.list(), "modules").contains(&string(module)));
+        }
+    }
+
+    #[test]
+    fn the_origin_is_the_host_s_record_and_not_the_caller_s() {
+        let run = start("c3b-origin");
+        let copy = run.copy("words");
+        let text = word(&copy, "text");
+        // The host knows the text that it gave, by its digest alone.
+        assert_eq!(run.class(&text, "opened"), "forked_built_in");
+        assert_eq!(list(&run.answer(), "lineage"), [string("words")]);
+        assert_eq!(run.class(&turned(&text), "typed"), "forked_built_in");
+        let origin = sha256_hex(text.as_bytes());
+        let next = |n: usize| format!("{text}# {n}\n");
+        for (n, came, why) in [
+            (1, Some(Came::Imported { origin: origin.clone() }), "imported"),
+            (2, Some(Came::Own), "your own"),
+            (3, Some(Came::Unknown), "not known"),
+            (4, Some(Came::Forked { origin: origin.clone(), lineage: vec!["trees".into()] }), "copy of trees"),
+            (5, None, "save"),
+        ] {
+            came.into_iter().for_each(|came| run.noted(&next(n), came));
+            let refused = run.of("keep", &copy, Some(&next(n))).unwrap_err();
+            assert!(refused.contains(why), "{n}: {refused}");
+        }
+        // A text under another name is no text of this copy, and a caller names no origin.
+        let renamed = text.replace(&word(&copy, "module"), "mine");
+        run.noted(&renamed, Came::Forked { origin, lineage: vec!["words".into()] });
+        assert!(run.of("keep", &copy, Some(&renamed)).unwrap_err().contains("mine"));
+        let claim = json::object([("do", string("copy")), ("module", string("words")), ("lineage", string("words"))]);
+        assert!(run.ask_copies(&claim).is_err());
+        assert_eq!(list(&run.list(), "copies").len(), 1, "nothing of these was kept");
+        // A copy of a copy has its whole line.
+        let second = run.of("copy", &copy, None).unwrap();
+        assert_ne!(field(&second, "module"), field(&copy, "module"));
+        let line = list(&run.listed_copy(&word(&second, "digest")), "line");
+        assert_eq!(line, [field(&copy, "module"), string("words")]);
+        assert_eq!(run.class(&word(&second, "text"), "opened"), "forked_built_in");
+        assert_eq!(list(&run.answer(), "lineage"), line);
+    }
+
+    // Must never 4: an undo, a crash between two writes or two windows lose the solver's text.
+
+    #[test]
+    fn an_undo_keeps_the_text_and_says_what_it_leaves_out() {
+        let run = start("c3b-undo");
+        let copy = run.copy("words");
+        run.put("words", &copy);
+        let next = run.kept(&copy, &turned(&word(&copy, "text")));
+        run.put("words", &next);
+        let back = |run: &Run| {
+            let (code, id) = run.undo();
+            run.ok(code);
+            id
+        };
+        run.ok(run.commit(back(&run)));
+        assert_eq!(field(&run.listed_copy(&word(&copy, "digest")), "in_use"), Value::Bool(true));
+        assert_eq!(word(&run.of("text", &next, None).unwrap(), "text"), turned(&word(&copy, "text")));
+        // The way back to a version whose copy is gone says it before the solver confirms.
+        run.put("words", &next);
+        std::fs::remove_file(run.module_file(&copy)).unwrap();
+        let id = back(&run);
+        let left = run.listed("dropped");
+        assert_eq!((left.len(), &*left[0].0), (1, "tools.words"), "{left:?}");
+        assert!(word(&left[0].1, "message").contains("missing"), "{left:?}");
+        run.ok(run.commit(id));
+        assert_eq!(list(&run.list(), "entries"), []);
+        assert_eq!(word(&run.of("text", &next, None).unwrap(), "text"), turned(&word(&copy, "text")));
+    }
+
+    #[test]
+    fn a_stop_between_two_writes_leaves_the_text_or_the_state_before() {
+        // The archive cannot be written: nothing is there of the copy, and nothing else changed.
+        let run = Run::create("c3b-stop", &checkout().join("assets"));
+        std::fs::create_dir_all(run.user()).unwrap();
+        std::fs::write(run.user().join(MODULES), b"a file in the way").unwrap();
+        run.open(0);
+        run.lay();
+        let words = json::object([("module", string("words"))]);
+        assert!(run.of("copy", &words, None).is_err());
+        assert!(run.file().is_none());
+        std::fs::remove_file(run.user().join(MODULES)).unwrap();
+        // The same when the write itself is refused, since nothing tells whose the modules there are: no copy is answered
+        // that is not there.
+        let damaged = run.user().join(MODULES).join(format!("{}.txt", "a".repeat(64)));
+        std::fs::create_dir(run.user().join(MODULES)).unwrap();
+        std::fs::write(&damaged, b"cut").unwrap();
+        let before = tree(&run.user().join(MODULES));
+        let refused = run.of("copy", &words, None).unwrap_err();
+        assert!(refused.contains("words_2 was not kept"), "{refused}");
+        assert_eq!(tree(&run.user().join(MODULES)), before);
+        std::fs::remove_file(&damaged).unwrap();
+        // The program stops after the copy was kept, and again before its entry is written.
+        let copy = run.copy("words");
+        let id = run.place("words", &copy).unwrap();
+        run.commit_failing(id, Some(WriteStep::PublishOverlay)).unwrap_err();
+        let folder = run.folder.clone();
+        drop(run);
+        let run = Run::again(&folder, 0);
+        assert_eq!(list(&run.list(), "entries"), []);
+        assert_eq!(word(&run.of("text", &copy, None).unwrap(), "text"), word(&copy, "text"));
+        run.put("words", &copy);
+        assert_eq!(run.entry("words"), None);
+    }
+
+    #[test]
+    fn two_windows_keep_both_texts() {
+        let one = start("c3b-windows");
+        let two = Run::again(&one.folder, 0);
+        let copy = one.copy("words");
+        let (first, second) = (turned(&word(&copy, "text")), format!("{}# two\n", word(&copy, "text")));
+        let (a, b) = (one.kept(&copy, &first), two.kept(&copy, &second));
+        let (id, stale) = (one.place("words", &a).unwrap(), two.place("words", &b).unwrap());
+        one.ok(one.commit(id));
+        assert_ne!(two.commit(stale), M6H_OK, "the other window changed the customisations since");
+        for run in [&one, &two] {
+            for (copy, text) in [(&a, &first), (&b, &second)] {
+                assert_eq!(&word(&run.of("text", copy, None).unwrap(), "text"), text);
+            }
+            assert_eq!(field(&run.listed_copy(&word(&a, "digest")), "in_use"), Value::Bool(true));
+        }
+        // Each window names a new copy by what lies in the archive.
+        assert_ne!(field(&two.copy("words"), "module"), field(&copy, "module"));
+    }
+
+    // Must never 5: a copy of a built-in tool does more than prepare a preview.
+
+    #[test]
+    fn a_copy_of_a_tool_stays_a_tool_of_the_base_tier() {
+        let run = start("c3b-boundary");
+        for module in list(&run.list(), "modules") {
+            let copy = run.copy(module.as_str().unwrap());
+            let (place, text) = (word(&copy, "replaces"), word(&copy, "text"));
+            let verdict = run.of("check", &copy, None).unwrap();
+            assert_eq!(
+                (field(&verdict, "fits"), field(&verdict, "reason")),
+                (Value::Bool(true), Value::Null),
+                "{place}"
+            );
+            // No shipped module that may be copied prepares a preview, so no copy does; and none runs as the built-in tool.
+            let more = run.of("check", &copy, Some(&format!("{text}\n{PROPOSE}"))).unwrap();
+            assert!(word(&more, "reason").contains("preview"), "{}", more.canonical());
+            assert_eq!(run.class(&text, "opened"), "forked_built_in", "{place}");
+        }
+    }
+
+    // The whole way of the window: the copy in a script of the session, changed, saved and put in its place.
+
+    #[test]
+    fn a_copy_goes_through_a_script_of_the_session() {
+        let run = start("c3b-script");
+        run.ok(run.session());
+        let copy = run.copy("words");
+        let text = word(&copy, "text");
+        let script = run.script();
+        run.edit(&script, &text);
+        assert_eq!(run.class(&text, "opened"), "forked_built_in");
+        let next = turned(&text);
+        run.edit(&script, &next);
+        assert_eq!(run.class(&next, "typed"), "forked_built_in");
+        assert!(
+            run.of("keep", &copy, Some(&next)).unwrap_err().contains("save"),
+            "whose it is is not written down yet"
+        );
+        run.save_as(&script, "words.6cs");
+        let kept = run.of("keep", &copy, Some(&next)).unwrap();
+        run.put("words", &kept);
+        assert_eq!(run.entry("words"), None);
+        assert_eq!(word(&run.of("text", &kept, None).unwrap(), "text"), next);
     }
 }

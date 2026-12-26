@@ -19,6 +19,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_overlay_preview",
         "m6h_overlay_undo",
         "m6h_overlay_commit",
+        "m6h_overlay_copies",
     };
 
     /// <summary>The name of the first missing overlay export, or null when every one is resolved.</summary>
@@ -76,6 +77,25 @@ public sealed unsafe partial class HostLibrary
             return Unavailable;
         }
         var bytes = Encoding.UTF8.GetBytes(product);
+        fixed (byte* ptr = bytes)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)fn)(
+                host, bytes.Length == 0 ? null : ptr, (nuint)bytes.Length);
+        }
+    }
+
+    /// <summary>
+    /// Answers one <paramref name="request"/> about the solver's own copies of shipped modules in <see cref="Answer"/>:
+    /// <c>list</c>, <c>copy</c>, <c>text</c>, <c>check</c>, <c>keep</c> or <c>remove</c>. None of them puts a copy in use:
+    /// <see cref="OverlayPreview"/> takes <c>{"tool": {"replaces", "module", "digest"}}</c> and <c>{"shipped": name or null}</c>.
+    /// </summary>
+    public int OverlayCopies(IntPtr host, string request)
+    {
+        if (!_exports.TryGetValue("m6h_overlay_copies", out var fn))
+        {
+            return Unavailable;
+        }
+        var bytes = Encoding.UTF8.GetBytes(request);
         fixed (byte* ptr = bytes)
         {
             return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)fn)(
