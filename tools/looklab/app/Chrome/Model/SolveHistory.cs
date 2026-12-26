@@ -196,8 +196,13 @@ public sealed class SolveHistory
     // ----- what can be done with an entry -----
 
     // What the page says of an action for an entry, or null where it does not have the entry. Entry 0 is the start.
-    private static SolveAction? Hint(SolveHistoryPage page, long entry, string action) => entry == 0 ? action == "rollback" ? page.Start : null
-        : page.Entries.FirstOrDefault(one => one.Entry == entry)?.Actions.GetValueOrDefault(action);
+    // A jump that stopped goes on to its entry also while that stands on a page that is not read yet: the host says how.
+    private static SolveAction? Hint(SolveHistoryPage page, long entry, string action)
+    {
+        if (entry == 0) return action == "rollback" ? page.Start : null;
+        if (page.Entries.FirstOrDefault(one => one.Entry == entry) is { } row) return row.Actions.GetValueOrDefault(action);
+        return action == "rollback" && page.Rollback is { } left && left.Target == entry ? left.Resume : null;
+    }
 
     // The steps of a rollback as the host gives them, or null. The window never counts them.
     public long? Steps(long entry) => Moves.Shown is { } page ? Hint(page, entry, "rollback")?.Steps : null;
