@@ -2319,12 +2319,14 @@ fn a_caller_gets_what_it_got_before() {
         let name = ours && field.ends_with("/session") && before.get(field) == Some(&"\"c9-shell\"");
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
+        // SM-04: a receipt tells the moments of a finished puzzle that its command earned.
         let told = [
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),
             ("/opening", "<varies>"),
             ("/document", "null"),
+            ("/moments", "[]"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
         // The rows that the program serves grow with every package, and none of those that it served may go.

@@ -165,6 +165,7 @@ use crate::workspace::{
 };
 use library::MACRO_SELECT_ROW;
 
+pub mod completion;
 pub mod computing;
 mod documents;
 mod earlier;
@@ -690,6 +691,9 @@ pub struct Position {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
+    /// Every moment the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
+    /// are the ones the command earned.
+    pub moments: Vec<completion::Moment>,
 }
 
 /// A live job (K2 P1, draft; [`CommandLayer::live_jobs`]): its ID, the command and request that started it, its row, and
@@ -1001,6 +1005,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     head: u64,
     changes: BTreeMap<u64, Change>,
     ledger: history::Ledger,
+    /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
+    completion: completion::Completion,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// ADR-D01.14's layout history: the undo and redo stacks of the completions whose row's undo class is `layout`
@@ -1126,6 +1132,7 @@ impl<S: Store> CommandLayer<S> {
         let full_witnessed = initial.model_id() == solved.model_id() && initial.digest() == solved.digest();
         let values = ValueStore::new(revision.epoch);
         let ledger = history::Ledger::at(&initial);
+        let completion = completion::Completion::at(&kernel, &initial);
         let start = Node {
             parent: 0,
             recipe: None,
@@ -1155,6 +1162,7 @@ impl<S: Store> CommandLayer<S> {
             head: 0,
             changes: BTreeMap::new(),
             ledger,
+            completion,
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -2242,6 +2250,7 @@ impl<S: Store> CommandLayer<S> {
             order: self.order,
             moves: of(History::Moves),
             layout: of(History::Layout),
+            moments: self.earned(),
         }
     }
 
@@ -4158,6 +4167,7 @@ impl<S: Store> CommandLayer<S> {
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
+        self.follow_completion(&transaction, &tree);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {

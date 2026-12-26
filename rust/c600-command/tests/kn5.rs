@@ -816,6 +816,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let library = [("fault_replace_record", true)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
+        ("completion.rs", &[]),
         ("computing.rs", &computing),
         ("documents.rs", &documents),
         ("earlier.rs", &earlier),

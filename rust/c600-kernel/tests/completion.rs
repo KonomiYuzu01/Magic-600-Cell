@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use c600_kernel::archive::{self, Zip};
 use c600_kernel::completion::moments::{
@@ -588,6 +588,24 @@ fn rule_7_quick_tracker_matches_full_scan_after_turns_macros_and_refusals() {
             }
             equal(&tracker, &state, "a turn and its inverse");
         }
+    }
+}
+
+/// A tracker that shares its kernel follows from state to state, however far apart they are, and equals the full scan
+/// at each: no turn, a turn back, solved, the colours restored, and a mixed state again.
+#[test]
+fn a_shared_tracker_follows_to_any_state() {
+    let k = kernel();
+    let shared = Arc::new(Kernel::load(&repository().join("assets")).unwrap());
+    let mixed = derived(&k.solved(), &random_letters(0xC600_7779, 40));
+    let turned = derived(&mixed, &[17]);
+    let states = [&turned, &turned, &mixed, &k.solved(), &colour_restored_3_cycle_state(), &k.solved(), &turned];
+    let mut tracker = completion::CompletionTracker::shared(shared, &mixed).unwrap();
+    for (index, state) in states.into_iter().enumerate() {
+        tracker.follow(state).unwrap();
+        assert_eq!(tracker.labels(), state.labels(), "{index}: labels");
+        assert_eq!(tracker.facts(), completion::facts(k, state).unwrap(), "{index}: facts");
+        assert_eq!(tracker.left_pieces(), completion::left_pieces(k, state).unwrap(), "{index}: left");
     }
 }
 

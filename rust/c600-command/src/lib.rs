@@ -740,6 +740,7 @@ pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::library::{LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
 pub use layer::listing::{BuiltRepairList, RepairListJob};
@@ -812,6 +813,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/layout.rs", include_bytes!("keys/layout.rs")),
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
+    ("c600-command/src/layer/completion.rs", include_bytes!("layer/completion.rs")),
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
     ("c600-command/src/layer/earlier.rs", include_bytes!("layer/earlier.rs")),

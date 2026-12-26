@@ -50,6 +50,9 @@
 //!
 //! Whether a legal word exchanges three look-alikes and nothing else is shown here for orbit `33` alone.
 
+use std::ops::Deref;
+use std::sync::Arc;
+
 use crate::model::{self, Model, CELL_STICKERS, ORBITS, PIECES, SLOTS};
 use crate::{codes, engine, Effect, Kernel, Refusal, Snapshot};
 
@@ -58,6 +61,9 @@ const FLAG_HOME: u8 = 1 << 0;
 const FLAG_POS_WRONG: u8 = 1 << 1;
 const FLAG_TURNED: u8 = 1 << 2;
 const FLAG_COLOUR_HOME: u8 = 1 << 3;
+
+/// How many slots [`CompletionTracker::follow`] compares at once.
+const FOLLOWED: usize = 512;
 
 /// Per-orbit completion counts (`orbit == -1` is the 600 fixed cell centres; `0..=34` are the 35 moving orbits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,10 +272,28 @@ pub fn left_pieces_from_labels(kernel: &Kernel, labels: &[i32]) -> Result<Vec<Le
     scan_left_pieces(&kernel.model, labels)
 }
 
+/// The kernel a tracker reads: borrowed, or shared, so that the kernel's holder can keep a tracker beside it.
+#[derive(Clone)]
+enum Held<'k> {
+    Borrowed(&'k Kernel),
+    Shared(Arc<Kernel>),
+}
+
+impl Deref for Held<'_> {
+    type Target = Kernel;
+
+    fn deref(&self) -> &Kernel {
+        match self {
+            Held::Borrowed(kernel) => kernel,
+            Held::Shared(kernel) => kernel,
+        }
+    }
+}
+
 /// Incremental completion tracker that updates only the pieces whose stickers moved on each turn, producing the
 /// exact same answers as a full scan.
 pub struct CompletionTracker<'k> {
-    kernel: &'k Kernel,
+    kernel: Held<'k>,
     labels: Vec<i32>,
     now: Vec<i32>,
     piece_flags: Vec<u8>,
@@ -300,7 +324,7 @@ impl<'k> CompletionTracker<'k> {
             totals.colour_home += 1;
         }
         CompletionTracker {
-            kernel,
+            kernel: Held::Borrowed(kernel),
             labels,
             now,
             piece_flags,
@@ -321,6 +345,16 @@ impl<'k> CompletionTracker<'k> {
 
     /// Starts a tracker from a validated label array.
     pub fn from_labels(kernel: &'k Kernel, labels: &[i32]) -> Result<CompletionTracker<'k>, Refusal> {
+        CompletionTracker::held(Held::Borrowed(kernel), labels)
+    }
+
+    /// Starts a tracker from `state` that shares the kernel, so that whoever holds the kernel can keep it.
+    pub fn shared(kernel: Arc<Kernel>, state: &Snapshot) -> Result<CompletionTracker<'static>, Refusal> {
+        kernel.same_model(state.model_id())?;
+        CompletionTracker::held(Held::Shared(kernel), state.labels())
+    }
+
+    fn held(kernel: Held<'k>, labels: &[i32]) -> Result<CompletionTracker<'k>, Refusal> {
         let model = &kernel.model;
         let now = invert_labels(labels)?;
         let mut piece_flags = vec![0u8; PIECES];
@@ -353,7 +387,8 @@ impl<'k> CompletionTracker<'k> {
         if !model::valid_primitive(letter) {
             return Err(Refusal::new(codes::RECIPE_SHAPE, engine::BAD_PRIMITIVE));
         }
-        let (source, destination) = self.kernel.model.pairs(letter as i32);
+        let kernel = self.kernel.clone();
+        let (source, destination) = kernel.model.pairs(letter as i32);
         self.apply_pairs(source, destination)
     }
 
@@ -366,6 +401,33 @@ impl<'k> CompletionTracker<'k> {
         if source.len() != destination.len() {
             return Err(invalid_labels("Move source and destination lengths differ"));
         }
+        self.scratch.clear();
+        self.scratch.extend(source.iter().map(|&s| self.labels[s as usize]));
+        self.put(destination)
+    }
+
+    /// Follows to `state`, whichever way it was reached, updating only the pieces whose stickers stand elsewhere there.
+    /// After a refusal the tracker is of no state: drop it.
+    pub fn follow(&mut self, state: &Snapshot) -> Result<(), Refusal> {
+        self.kernel.same_model(state.model_id())?;
+        self.scratch.clear();
+        let mut changed = Vec::new();
+        for (at, (old, new)) in self.labels.chunks(FOLLOWED).zip(state.labels().chunks(FOLLOWED)).enumerate() {
+            if old == new {
+                continue;
+            }
+            for (slot, (old, &new)) in old.iter().zip(new).enumerate() {
+                if *old != new {
+                    changed.push((at * FOLLOWED + slot) as i32);
+                    self.scratch.push(new);
+                }
+            }
+        }
+        self.put(&changed)
+    }
+
+    /// Puts the labels in `scratch` into the slots `destination`, which hold the same labels in another order.
+    fn put(&mut self, destination: &[i32]) -> Result<(), Refusal> {
         let model = &self.kernel.model;
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
@@ -373,9 +435,6 @@ impl<'k> CompletionTracker<'k> {
             self.generation = 1;
         }
         let gen_tag = self.generation;
-
-        self.scratch.clear();
-        self.scratch.extend(source.iter().map(|&s| self.labels[s as usize]));
         self.touched.clear();
 
         for (&d, &label) in destination.iter().zip(self.scratch.iter()) {

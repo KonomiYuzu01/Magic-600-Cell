@@ -1786,3 +1786,75 @@ fn a_reading_of_the_solve_changes_nothing_and_a_closed_one_has_none() {
     assert_eq!(ask(page), M6H_E_SESSION);
     assert!(!run.error().is_empty());
 }
+
+/// K2 SM-04: the turn that finishes the puzzle says so on its own receipt and on no other: also when the next turn comes
+/// before any frame, when only the reopening tells that its write landed, and after further reopenings.
+#[test]
+fn a_finished_puzzle_is_told_once_on_its_receipt() {
+    let run = Run::open("finished");
+    let file = format!("{}/a.c600log", run.docs());
+    let told = |receipt: &Value| field(receipt, "moments").as_array().expect("a list").to_vec();
+    let all = || run.receipts().iter().flat_map(told).collect::<Vec<_>>();
+    let complete = || {
+        let request = r#"{"after":null,"at":null,"limit":0,"read":"solve.completion"}"#;
+        // SAFETY: a live handle and readable bytes.
+        run.ok(unsafe { m6h_solve_read(run.host, request.as_ptr(), request.len()) });
+        let answer = run.answer();
+        assert_eq!(field(&answer, "revision/digest"), run.state());
+        (field(&answer, "value/facts/complete") == truth(true), field(&answer, "value/moments"))
+    };
+    // The same key turns the same cap by the same rotation, so a few presses more bring everything home.
+    let key = || {
+        let (chord, mut key) = ("KeyJ", M6hKey::default());
+        // SAFETY: a live handle, readable bytes and a writable row.
+        unsafe {
+            let code = m6h_key_down(run.host, chord.as_ptr(), chord.len(), 0, &mut key);
+            m6h_key_up(run.host, chord.as_ptr(), chord.len());
+            code
+        }
+    };
+    run.press();
+    run.done("file.log.export", args([("history", "session"), ("format", "c600log"), ("destination", &file)]));
+    let import = || {
+        let checked = run.done("file.log.check", args([("file", &file)]));
+        let sha256 = word(&run.result(&checked), "sha256");
+        let checked = args([("file", &file), ("sha256", &sha256)]);
+        run.done("file.log.import", json::object([("checked", checked), ("confirm", Value::Bool(true))]));
+    };
+    run.press();
+    import();
+    let mut turns = 0;
+    while !complete().0 {
+        assert!(all().is_empty() && turns < 5);
+        run.ok(key());
+        turns += 1;
+    }
+    // Nothing was shown since, and another turn overtakes the one that finished it.
+    run.ok(key());
+    run.settle();
+    let receipts = run.receipts();
+    let last: Vec<_> = receipts.iter().rev().take(2).map(told).collect();
+    let entry = field(&receipts[receipts.len() - 2], "after/head");
+    assert_eq!((last[0].len(), last[1].len(), all().len()), (0, 1, 1));
+    assert_eq!((word(&last[1][0], "moment"), field(&last[1][0], "left")), ("complete".to_owned(), int(0)));
+    assert_eq!(string(&format!("e{}", field(&last[1][0], "entry").as_i64().unwrap())), entry);
+    assert_eq!(complete().1, Value::Array(last[1].clone()));
+
+    // The write of the last turn lands, and the store does not say so.
+    import();
+    for _ in 1..turns {
+        run.press();
+    }
+    let before = all();
+    c600_session::command_store::fail_journal_sync(1, true);
+    key();
+    run.settle();
+    assert_eq!(all(), before, "nothing is told while the write is uncertain");
+    run.reopen(|| ());
+    assert_eq!(all().len(), before.len() + 1);
+    assert_eq!(told(run.receipts().last().unwrap()), complete().1.as_array().unwrap());
+    let after = all();
+    run.reopen(|| ());
+    run.press();
+    assert_eq!(all(), after, "and not again");
+}
