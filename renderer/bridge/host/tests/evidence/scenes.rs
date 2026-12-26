@@ -1,0 +1,681 @@
+//! What the recorded program does: the scenes, over the C interface that the shell calls.
+
+use super::common::support::SIZE;
+use super::common::{functions, Shim};
+use super::*;
+use c600_command::digest;
+use c600_render::FakeCore;
+use c600_session::disk::{Disk, FsDisk};
+use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
+use c600_shell_host::preload::load_exact;
+use c600_shell_host::research::{m6h_research_open, m6h_research_palette};
+use c600_shell_host::results::*;
+use c600_shell_host::turns::{Opening, Puzzle, Turns};
+use c600_shell_host::*;
+use c600_tools::tool::named_word_block;
+use std::ffi::OsStr;
+use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Arc;
+use std::{io, ptr};
+
+const VARIABLE: &str = "M600_EVIDENCE";
+
+pub fn play(name: &str, root: &Path) {
+    let input = io::stdin().as_raw_handle() as usize;
+    // Only a recorded scene has a pipe there; the name says so to the program alone, as a driver does.
+    if std::env::var_os(RECORDED).is_some() {
+        std::env::set_var(VARIABLE, format!("7 {input}"));
+    }
+    match name {
+        "commands" => commands(root),
+        "rollback" => rollback(root),
+        "playback" => playback(root),
+        "openings" => openings(root),
+        "panics" => panics(root),
+        "views" => views(),
+        "research" => research(root),
+        "made" => made(root),
+        "silent" => silent(root),
+        "turns" => turns(root),
+        other => panic!("no scene {other}"),
+    }
+}
+
+fn say(value: &Value) {
+    println!("\n{SAYS}{}", value.canonical());
+}
+
+fn text(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
+fn path(path: &Path) -> String {
+    path.to_str().expect("a UTF-8 path").to_owned()
+}
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn menu() -> String {
+    path(&checkout().join("research/jumbling/fixtures/wj-I_a.json"))
+}
+
+fn args<const N: usize>(fields: [(&str, &str); N]) -> Value {
+    json::object(fields.map(|(name, value)| (name, text(value))))
+}
+
+fn hint(order: i64, target: i64) -> Value {
+    json::object([("hint", json::object([("order", Value::Int(order)), ("target", Value::Int(target))]))])
+}
+
+struct Run {
+    host: *mut ShellHost,
+    shim: *mut Shim,
+}
+
+impl Run {
+    fn new() -> Run {
+        let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+        let (assets, mut host) = (path(&checkout().join("assets")), ptr::null_mut());
+        // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
+        let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+        assert_eq!(code, M6H_OK);
+        assert!(std::env::var_os(VARIABLE).is_none(), "a child would inherit the variable");
+        let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let run = Run { host, shim };
+        // SAFETY: a live handle and 16 readable floats.
+        unsafe {
+            run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
+            run.ok(m6h_set_camera(host, camera.as_ptr()));
+        }
+        run
+    }
+
+    fn open(&self, folder: &Path, puzzle: u32) {
+        let (folder, menu) = (path(folder), menu());
+        let (at, none) = ((folder.as_ptr(), folder.len()), ptr::null());
+        // SAFETY: a live handle and readable bytes.
+        let open = unsafe {
+            m6h_open_session(self.host, puzzle, at.0, at.1, menu.as_ptr(), menu.len(), none, 0, ptr::null_mut())
+        };
+        self.ok(open);
+        self.settle();
+    }
+
+    fn read(&self, call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
+        let mut size = 0;
+        call(ptr::null_mut(), 0, &mut size);
+        let mut bytes = vec![0; size as usize];
+        assert_eq!(call(bytes.as_mut_ptr(), size, &mut size), M6H_OK);
+        bytes.pop();
+        String::from_utf8(bytes).expect("UTF-8")
+    }
+
+    fn error(&self) -> String {
+        // SAFETY: a live handle; `read` gives the buffer its size.
+        self.read(|buffer, size, out| unsafe { m6h_last_error(self.host, buffer, size, out) })
+    }
+
+    fn answer(&self) -> Value {
+        // SAFETY: a live handle; `read` gives the buffer its size.
+        let answer = self.read(|buffer, size, out| unsafe { m6h_answer(self.host, buffer, size, out) });
+        json::parse(answer.as_bytes()).expect("the answer is JSON")
+    }
+
+    fn ok(&self, code: i32) {
+        assert_eq!(code, M6H_OK, "{}", self.error());
+    }
+
+    fn pump(&self) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_pump(self.host) });
+    }
+
+    fn settle(&self) {
+        for _ in 0..2 {
+            // SAFETY: the host uses the shim only inside its calls.
+            unsafe { &mut *self.shim }.fake.complete();
+            self.pump();
+        }
+    }
+
+    fn key(&self, chord: &str) {
+        // SAFETY: a live handle and readable bytes.
+        unsafe {
+            self.ok(m6h_key_down(self.host, chord.as_ptr(), chord.len(), 0, ptr::null_mut()));
+            self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
+        }
+    }
+
+    /// Sends a row; the job that it started, or 0.
+    fn invoke(&self, row: &str, args: Value) -> u64 {
+        let (args, mut job) = (args.canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        let sent = unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) };
+        say(&if sent == M6H_OK { self.answer() } else { text(&self.error()) });
+        job
+    }
+
+    fn tool(&self) {
+        let (none, m, go, label) = (ptr::null(), "m", "go", "Private label");
+        let (m, go, label) = ((m.as_ptr(), m.len()), (go.as_ptr(), go.len()), (label.as_ptr(), label.len()));
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_register_row(self.host, m.0, m.1, go.0, go.1, label.0, label.1, none, 0) });
+    }
+
+    fn start(&self) -> u64 {
+        let (job, mut taken) = (self.invoke("tool.m.go", json::object([])), 0);
+        // SAFETY: a live handle and a writable job.
+        self.ok(unsafe { m6h_take_job(self.host, &mut taken) });
+        assert!(job != 0 && taken == job);
+        job
+    }
+
+    fn finish(&self, job: u64, value: &str) {
+        let none = ptr::null();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_finish_job(self.host, job, value.as_ptr(), value.len(), none, 0, none, 0) });
+        say(&self.answer());
+    }
+
+    fn cancel(&self, owner: u32, job: u64) {
+        let mut cancelled = 9;
+        // SAFETY: a live handle and a writable flag.
+        self.ok(unsafe { m6h_job_cancel(self.host, owner, job, &mut cancelled) });
+        assert_eq!(cancelled, 1);
+    }
+
+    /// Reads the receipts twice, as a caller that lost an answer does, and says them once.
+    fn receipts(&self) -> Vec<Value> {
+        let all = || {
+            // SAFETY: a live handle; the number is not asked for.
+            self.ok(unsafe { m6h_receipts(self.host, 0, ptr::null_mut()) });
+            at(&self.answer(), "receipts").as_array().expect("a list").to_vec()
+        };
+        assert_eq!(all(), all());
+        all()
+    }
+
+    fn say_receipts(&self) {
+        self.receipts().iter().for_each(say);
+    }
+
+    fn close(&self) {
+        let mut pass = 0;
+        // SAFETY: a live handle and a writable flag.
+        self.ok(unsafe { m6h_close_session(self.host, 0, &mut pass) });
+        // SAFETY: a live handle; `read` gives the buffer its size.
+        let check = self.read(|buffer, size, out| unsafe { m6h_check(self.host, buffer, size, out) });
+        say(&json::parse(check.as_bytes()).expect("the check is JSON"));
+    }
+
+    /// A row of the lifecycle by the direct call.
+    fn row(&self, row: &str, args: Value) {
+        let request = json::object([("row", text(row)), ("args", args)]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_lifecycle(self.host, request.as_ptr(), request.len()) });
+    }
+
+    /// A further host, which is there before the one `before` it ends.
+    fn after(before: Run) -> Run {
+        let run = Run::new();
+        drop(before);
+        run
+    }
+
+    fn resume(&self, folder: &Path) {
+        self.row("session.resume", args([("session", &path(folder)), ("menu", &menu())]));
+        self.settle();
+    }
+
+    /// Opens the solve in `folder` on the worker; the opening's number.
+    fn beside(&self, folder: &Path) -> i64 {
+        let args = args([("session", &path(folder)), ("menu", &menu())]);
+        let (request, mut job) = (json::object([("row", text("session.resume")), ("args", args)]).canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable number.
+        self.ok(unsafe { m6h_lifecycle_start(self.host, request.as_ptr(), request.len(), &mut job) });
+        say(&json::object([("opening", Value::Int(job as i64))]));
+        job as i64
+    }
+
+    /// Waits until the opening `job` stands, or is gone.
+    fn stands(&self, job: i64) {
+        loop {
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_jobs(self.host) });
+            let jobs = self.answer();
+            let jobs = at(&jobs, "jobs").as_array().expect("a list");
+            let mine = jobs.iter().find(|row| at(row, "job") == &Value::Int(job));
+            if mine.is_none_or(|row| word(row, "state") == "waiting") {
+                return;
+            }
+            self.pump();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Whether the opening `job` has its receipt.
+    fn ended(&self, job: i64) -> bool {
+        self.receipts().iter().any(|receipt| at(receipt, "job") == &Value::Int(job))
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let begun = Instant::now();
+        // SAFETY: the handle is not used again; the shim outlives it.
+        unsafe {
+            m6h_destroy(self.host);
+            drop(Box::from_raw(self.shim));
+        }
+        if std::env::var(SCENE).as_deref() == Ok("silent") {
+            say(&json::object([("destroy", Value::Int(begun.elapsed().as_millis() as i64))]));
+        }
+    }
+}
+
+fn commands(root: &Path) {
+    let (run, other) = (Run::new(), Run::new());
+    other.open(&root.join("b"), M6H_PUZZLE_JUMBLE_OFF);
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_ON);
+    other.key("KeyJ");
+    // Two turns before one draw.
+    run.key("KeyJ");
+    run.key("KeyK");
+    run.settle();
+    run.invoke("session.undo", hint(3, 3));
+    run.invoke("session.undo", hint(9, 9));
+    run.invoke("no.such.row", args([("name", "private words")]));
+    let orbits = Value::Array(vec![Value::Int(0)]);
+    run.invoke("protection.orbit.set", json::object([("orbits", orbits)]));
+    run.key("KeyJ");
+    let slot = json::object([("cap", Value::Int(3)), ("frame", text("f0"))]);
+    let expected = text(&digest(&Value::Null));
+    let map = [("anchor", Value::Int(17)), ("expected_map", expected), ("map", Value::Array(vec![slot]))];
+    run.invoke("grip.rebind", json::object(map));
+    run.tool();
+    run.finish(run.start(), "42");
+    run.cancel(M6H_JOB_SESSION, run.start());
+    // The close ends this one.
+    run.start();
+    run.close();
+    other.close();
+    drop(other);
+    run.say_receipts();
+    // One host has both solves, one after the other.
+    let run = Run::after(run);
+    run.resume(&root.join("a"));
+    run.key("KeyJ");
+    run.resume(&root.join("b"));
+    for chord in ["KeyJ", "KeyK"] {
+        let mut ticket = 0;
+        // SAFETY: a live handle, readable bytes and a writable ticket.
+        run.ok(unsafe { m6h_key_post(run.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
+        // SAFETY: a live handle and readable bytes.
+        run.ok(unsafe { m6h_key_up(run.host, chord.as_ptr(), chord.len()) });
+    }
+    run.key("KeyJ");
+    run.tool();
+    run.say_receipts();
+    // The destroy finds this one.
+    run.start();
+}
+
+/// A disk that takes `left` more appends, and that then can not cut what it wrote of one if it is `torn`.
+struct Flaky {
+    inner: FsDisk,
+    left: Arc<AtomicI64>,
+    torn: Arc<AtomicBool>,
+}
+
+impl Disk for Flaky {
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if self.left.fetch_sub(1, Ordering::SeqCst) <= 0 {
+            return Err(io::Error::other("the disk is full"));
+        }
+        self.inner.append(name, bytes)
+    }
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.inner.create(name, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        if self.torn.load(Ordering::SeqCst) {
+            return Err(io::Error::other("the disk is gone"));
+        }
+        self.inner.truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.inner.sync(name)
+    }
+    fn lock(&mut self) -> io::Result<()> {
+        self.inner.lock()
+    }
+}
+
+fn rollback(root: &Path) {
+    let run = Run::new();
+    let (folder, menu, assets) = (root.join("a"), menu(), checkout().join("assets"));
+    let (left, torn) = (Arc::new(AtomicI64::new(i64::MAX)), Arc::new(AtomicBool::new(false)));
+    // SAFETY: a live handle, used on this thread only and between calls.
+    let host = unsafe { &mut *run.host };
+    let gate = host.gate().expect("the kernel check");
+    let inner = FsDisk::new(&folder).expect("the folder");
+    let opening = Opening {
+        kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
+        exact: Box::new(|| load_exact(&assets)),
+        folder: &folder,
+        menu_file: Path::new(&menu),
+        overlay: None,
+        gate: &gate,
+        disk: Some(Box::new(Flaky { inner, left: left.clone(), torn: torn.clone() })),
+    };
+    let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
+    host.start_session(turns, &folder).expect("it opens");
+    run.settle();
+    (0..3).for_each(|_| run.key("KeyJ"));
+    left.store(1, Ordering::SeqCst);
+    run.invoke("session.rollback", hint(3, 0));
+    left.store(0, Ordering::SeqCst);
+    torn.store(true, Ordering::SeqCst);
+    run.key("KeyJ");
+    left.store(i64::MAX, Ordering::SeqCst);
+    run.key("KeyJ");
+    run.say_receipts();
+}
+
+fn playback(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    run.invoke("recording.start", args([("name", "private name")]));
+    let block = String::from_utf8(named_word_block()).expect("a block is text");
+    for letter in [1, 2] {
+        let payload = Value::Array(vec![Value::Int(letter)]);
+        let record = [("payload", payload), ("provenance", text(&block)), ("record", text("private record"))];
+        run.invoke("workspace.set", json::object(record));
+    }
+    run.invoke("recording.stop", args([("recording", "private name")]));
+    run.invoke("recording.play", args([("recording", "private name")]));
+    let mut waits = 0;
+    while !run.receipts().iter().any(|receipt| at(receipt, "row").as_str() == Some("recording.play")) {
+        run.settle();
+        waits += 1;
+        assert!(waits < 10_000, "the playback does not end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    run.say_receipts();
+    run.close();
+}
+
+fn until(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn openings(root: &Path) {
+    let run = Run::new();
+    let [a, b] = ["a", "b"].map(|name| root.join(name));
+    for folder in [&a, &b] {
+        let maker = Run::new();
+        maker.open(folder, M6H_PUZZLE_JUMBLE_OFF);
+        maker.key("KeyJ");
+    }
+    run.resume(&b);
+    // Taken over.
+    let job = run.beside(&a);
+    run.stands(job);
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_lifecycle_take(run.host, job as u64) });
+    run.key("KeyJ");
+    // Stopped, once it stands.
+    let job = run.beside(&b);
+    run.stands(job);
+    run.cancel(M6H_JOB_OPENING, job as u64);
+    assert!(run.ended(job));
+    // Its thread is lost, or it stands still until the host ends.
+    let (lost, stopped) = (AtomicBool::new(true), AtomicBool::new(false));
+    // SAFETY: a live handle between two calls.
+    unsafe { &mut *run.host }.watch_openings(Arc::new(move |step| match step {
+        OpeningStep::Done if lost.swap(false, Ordering::SeqCst) => panic!("on purpose"),
+        OpeningStep::Stopping => stopped.store(true, Ordering::SeqCst),
+        OpeningStep::Reading if !lost.load(Ordering::SeqCst) => until(&stopped),
+        _ => {}
+    }));
+    let job = run.beside(&b);
+    run.stands(job);
+    assert!(run.ended(job));
+    run.say_receipts();
+    run.beside(&b);
+}
+
+fn panics(root: &Path) {
+    let (run, stopped) = (Run::new(), AtomicBool::new(false));
+    // SAFETY: a live handle between two calls.
+    unsafe { &mut *run.host }.watch_openings(Arc::new(move |step| match step {
+        OpeningStep::Stopping if !stopped.swap(true, Ordering::SeqCst) => panic!("on purpose"),
+        OpeningStep::Reading => until(&stopped),
+        _ => {}
+    }));
+    let job = run.beside(&root.join("nowhere"));
+    // SAFETY: a live handle and a writable flag.
+    let code = unsafe { m6h_job_cancel(run.host, M6H_JOB_OPENING, job as u64, &mut 0) };
+    say(&json::object([("code", Value::Int(i64::from(code)))]));
+    assert_eq!(code, M6H_E_POISONED);
+}
+
+fn views() {
+    let run = Run::new();
+    let program = env!("CARGO_BIN_EXE_c600-shell-runtime");
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_load_runtime(run.host, program.as_ptr(), program.len()) });
+    let runs = |entry: &str| {
+        let source = "edition \"6cs-1\";\nmodule m requires [];\n\nfn spin(n: Nat, top: Nat) -> Nat effects [] {\n    \
+                      return match exact_less(n, top) {\n        true => exact_add(spin(exact_add(n, 1), top), \
+                      spin(exact_add(n, 1), top));\n        _ => 0;\n    };\n}\n\nexport fn forever() -> Nat \
+                      effects [] {\n    return spin(0, 64);\n}\n\nexport fn one() -> Nat effects [] {\n    \
+                      return 1;\n}\n";
+        let mut ticket = 0;
+        // SAFETY: a live handle, readable bytes and a writable ticket.
+        run.ok(unsafe {
+            m6h_run_view(run.host, source.as_ptr(), source.len(), entry.as_ptr(), entry.len(), &mut ticket)
+        });
+        ticket
+    };
+    let ends = || loop {
+        run.settle();
+        // SAFETY: a live handle.
+        run.ok(unsafe { m6h_jobs(run.host) });
+        if at(&run.answer(), "jobs").as_array().expect("a list").is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    runs("one");
+    ends();
+    run.cancel(M6H_JOB_VIEW, runs("forever"));
+    ends();
+    runs("forever");
+    runs("one");
+    ends();
+    runs("forever");
+}
+
+/// A research session is no solve, and what is sent to it has no row.
+fn research(root: &Path) {
+    let run = Run::new();
+    let folder = path(&root.join("research"));
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_research_open(run.host, folder.as_ptr(), folder.len(), 0) });
+    // SAFETY: a live handle.
+    while unsafe { m6h_research_palette(run.host) } != M6H_OK {
+        run.pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Two solves by the row that makes one, the second beside the first, and a practice copy after one that fails.
+fn made(root: &Path) {
+    let run = Run::new();
+    for (folder, puzzle) in [("a", "jumble-on"), ("b", "jumble-off")] {
+        let session = [("session", text(&path(&root.join(folder)))), ("menu", text(&menu()))];
+        let [session, menu] = session;
+        run.row("session.new", json::object([session, menu, ("puzzle", text(puzzle)), ("confirm", Value::Bool(true))]));
+        run.settle();
+        run.key("KeyJ");
+    }
+    let (fixture, menu, assets) = (root.join("fixture"), menu(), checkout().join("assets"));
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).expect("the model"));
+    c600_shell_host::fixture::write_word(kernel, &assets, Path::new(&menu), &fixture, &[[0, 1]]).expect("a fixture");
+    for (folder, file) in [("none", "no.json"), ("c", "fixture.json")] {
+        let [session, file] = [root.join(folder), fixture.join(file)].map(|file| text(&path(&file)));
+        let args = [("session", session), ("fixture", file), ("confirm", Value::Bool(true))];
+        let request = json::object([("row", text("session.practice")), ("args", json::object(args))]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { m6h_lifecycle(run.host, request.as_ptr(), request.len()) };
+        assert_eq!(code == M6H_OK, folder == "c", "{}", run.error());
+    }
+    run.settle();
+    run.key("KeyJ");
+    run.say_receipts();
+}
+
+fn silent(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    // The rows of these fill the pipe, and then the queue.
+    for _ in 0..9000 {
+        let mut job = 0;
+        let row = "no.such.row";
+        // SAFETY: a live handle, readable bytes and a writable job.
+        unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), ptr::null(), 0, &mut job) };
+    }
+}
+
+/// How long a turn takes, for the measurement: the median and the slowest of the calls, in microseconds.
+fn turns(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    let mut times: Vec<_> = (0..400)
+        .map(|_| {
+            let begun = Instant::now();
+            run.key("KeyJ");
+            let time = begun.elapsed().as_nanos() as i64;
+            run.settle();
+            time
+        })
+        .collect();
+    times.sort_unstable();
+    let of = |part: usize| Value::Int(times[times.len() * part / 100]);
+    say(&json::object([("median", of(50)), ("p95", of(95)), ("p99", of(99))]));
+}
+
+/// What a scene said, without what differs from one run to the next: every digest and the epochs, which are drawn at
+/// random. The folder of the scene is its own too.
+pub fn plain(said: &Value, root: &Path) -> String {
+    let root = Value::String(path(root)).canonical();
+    let said = said.canonical().replace(root.trim_matches('"'), "ROOT");
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    let mut plain = String::new();
+    for part in said.split_inclusive(|c| !hex(c)) {
+        let digits = part.trim_end_matches(|c| !hex(c));
+        plain += if digits.len() >= 16 { "DIGEST" } else { digits };
+        plain += &part[digits.len()..];
+    }
+    plain
+}
+
+/// The files below `root`, by their names; the drawn ones without them.
+pub fn files(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("a folder") {
+            let entry = entry.expect("an entry").path();
+            found.push(plain(&text(&path(entry.strip_prefix(root).expect("below"))), root));
+            if entry.is_dir() {
+                folders.push(entry);
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Runs the judge over the record `lines` as a driver would write it down, and the closed journals of `folders`:
+/// whether it confirms, and its words.
+pub fn judged(judge: &OsStr, lines: &[Value], root: &Path, folders: &[&str]) -> (bool, String) {
+    let (last, rows) = lines.split_last().expect("a record");
+    let nonce = text(&sha256_hex(b"nonce"));
+    let digest = |name: &str| text(&sha256_hex(name.as_bytes()));
+    let names = ["attempt", "build", "fixture"].map(|name| (name, digest(name)));
+    let [attempt, build, fixture] = names;
+    let header = json::object([attempt, build, fixture, ("format", text("c600-k2-evidence-1")), ("unit", text("M4"))]);
+    let clock = |row: Option<&Value>| at(row.expect("a row"), "at").clone();
+    let own = |kind: &str, seq: i64, clock: Value, name: &str, value: Value| {
+        let place = [("from", text("driver")), ("kind", text(kind)), ("launch", Value::Int(1))];
+        let [from, kind, launch] = place;
+        json::object([from, kind, launch, ("seq", Value::Int(seq)), ("at", clock), (name, value)])
+    };
+    let mut bodies = vec![own("launch", 1, clock(rows.first()), "nonce", nonce.clone())];
+    let mut host = Vec::new();
+    for row in rows {
+        let mut fields = row.as_object().expect("a body").clone();
+        fields.insert("launch".to_owned(), Value::Int(1));
+        host.push(Value::Object(fields));
+    }
+    let last_of = |body: &Value| text(&sha256_hex(body.canonical().as_bytes()));
+    let exit = own("exit", 2, clock(rows.last()), "code", Value::Int(0));
+    let kept = |rows: usize, last: &Value| json::object([("rows", Value::Int(rows as i64)), ("last", last_of(last))]);
+    let producers = json::object([("driver", kept(2, &exit)), ("host", kept(host.len(), host.last().expect("a row")))]);
+    bodies.extend(host);
+    bodies.push(exit);
+    let (mut stream, mut before) = (header.canonical() + "\n", sha256_hex(header.canonical().as_bytes()));
+    for (n, body) in bodies.iter().enumerate() {
+        let line = [("body", body.clone()), ("n", Value::Int(n as i64 + 1)), ("prev", text(&before))];
+        let line = json::object(line).canonical();
+        before = sha256_hex(line.as_bytes());
+        stream += &(line + "\n");
+    }
+    let launch = json::object([
+        ("nonce", nonce),
+        ("exit", Value::Int(0)),
+        ("rows", Value::Int(bodies.len() as i64)),
+        ("last", text(&before)),
+        ("producers", producers),
+        ("works", at(last, "works").clone()),
+    ]);
+    let seals = folders.iter().map(|folder| {
+        let bytes = std::fs::read(root.join(folder).join("journal")).expect("a journal");
+        let frames = frames(&bytes);
+        let txs: Vec<_> = frames.iter().filter_map(|(_, frame)| frame.get("transaction")).collect();
+        let start = at(&frames[0].1, "start");
+        json::object([
+            ("last", txs.last().map_or(start, |tx| at(tx, "post")).clone()),
+            ("length", Value::Int(txs.len() as i64)),
+            ("frames", Value::Int(frames.len() as i64)),
+            ("genesis", text(&frames[0].0)),
+            ("journal", text(&sha256_hex(&bytes))),
+            ("start", Value::Int(0)),
+        ])
+    });
+    let ends = json::object([
+        ("format", text("c600-k2-ends-1")),
+        ("header", header),
+        ("launches", Value::Array(vec![launch])),
+        ("solves", Value::Array(seals.collect())),
+    ]);
+    let (one, two) = (root.join("stream"), root.join("ends"));
+    std::fs::write(&one, stream).expect("the stream");
+    std::fs::write(&two, ends.canonical()).expect("the ends");
+    let mut program = Command::new(judge);
+    program.arg("evidence").arg(&one).arg("--ends").arg(&two);
+    program.args(folders.iter().map(|folder| root.join(folder)));
+    let answer = program.output().expect("the judge runs");
+    let words = [answer.stdout, answer.stderr].concat();
+    (answer.status.success(), String::from_utf8_lossy(&words).into_owned())
+}
