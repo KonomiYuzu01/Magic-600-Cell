@@ -126,7 +126,7 @@ internal static partial class Program
         Equal(Shown(turned with { Slots = null }, 100), "Piece=77|Cell=off the lattice|Slot=off the lattice|Home=no");
         // Until the answer comes the card says nothing of the place, neither the old one nor a home, and asks for no pick.
         Equal(string.Join("|", PinnedCards.Awaited(77).Select(field => field.Label + "=" + field.Value)), "Piece=77|Cell=…|Slot=…|Home=…");
-        K2P4InOrder(Repo(K2P4Shell + "D02/ShellCards.cs"), "the card", "? PinnedCards.Followed(stands, (int?)pick?.Sticker)", ": pick?.Revision != revision() && !ShellPick.Places.Refused(piece) ? PinnedCards.Awaited(piece)", ": PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);");
+        K2P4InOrder(Repo(K2P4Shell + "D02/ShellCards.cs"), "the card", "? PinnedCards.Followed(stands, (int?)pick?.Sticker)", ": pick?.Revision != revision() && !refused(piece) ? PinnedCards.Awaited(piece)", ": PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);");
     }
 
     private static readonly PieceBox K2PiecePane = new(0, 0, 800, 600);
