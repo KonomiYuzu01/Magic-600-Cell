@@ -34,8 +34,13 @@ impl Copy {
             .output()
             .unwrap();
         assert_eq!(before, tree(&self.folder), "evidence changed");
-        let report = json::parse(&fs::read(&out).unwrap()).unwrap();
+        let written = fs::read_to_string(&out).unwrap();
+        let report = json::parse(written.as_bytes()).unwrap();
         fs::remove_file(out).unwrap();
+        // Neither may name a folder of the machine, and the copy's own is one.
+        let private = self.root.file_name().unwrap().to_str().unwrap();
+        assert!(!written.contains(private), "a folder in the report");
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(private), "a folder on stderr");
         assert_eq!(result.status.code(), Some(exit), "{}", String::from_utf8_lossy(&result.stderr));
         assert_eq!(v(&report, "exit"), &Value::Int(exit as i64));
         if exit == 0 {
@@ -45,6 +50,7 @@ impl Copy {
                 if row.get("number").is_some() {
                     actions += 1;
                     assert_eq!(v(row, "number"), &Value::Int(actions));
+                    assert_eq!(v(row, "caller"), &text("shell"));
                     assert_eq!(v(row, "before"), v(row, "recorded_before"));
                     assert_eq!(v(row, "after"), v(row, "recorded_after"));
                 }
@@ -288,6 +294,321 @@ fn no_output_inside_the_copy_or_over_an_existing_file() {
     assert_eq!(expect.canonical(), fs::read_to_string(path).unwrap());
     let exit = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge")).arg("replay").arg(&copy.folder).output().unwrap();
     assert_eq!(exit.status.code(), Some(4));
+}
+
+/// Rewrites action `order` of a closed copy, with its frame and its note as whole as the product would write them.
+fn forge(copy: &Copy, order: i64, edit: impl Fn(&mut Value)) {
+    let (path, notes) = (copy.folder.join("journal"), copy.folder.join("notes"));
+    let (mut frames, mut lines) = (Vec::new(), fs::read_to_string(&notes).unwrap());
+    for payload in scan(&fs::read(&path).unwrap()).payloads {
+        let mut record = json::parse(&payload).unwrap();
+        if record.get("transaction").is_some_and(|tx| v(tx, "order") == &Value::Int(order)) {
+            edit(change(&mut record, "transaction"));
+            let digest = c600_digest::sha256_hex;
+            lines = lines.replace(&digest(&payload), &digest(record.canonical().as_bytes()));
+        }
+        frames.extend(frame(record.canonical().as_bytes()));
+    }
+    fs::write(path, frames).unwrap();
+    fs::write(notes, lines).unwrap();
+}
+
+/// Judges the copy with action `order` rewritten, puts the copy back, and gives what the judge says is wrong.
+fn forged(copy: &Copy, expect: &Value, order: i64, edit: impl Fn(&mut Value)) -> String {
+    let whole = ["journal", "notes"].map(|name| (copy.folder.join(name), fs::read(copy.folder.join(name)).unwrap()));
+    forge(copy, order, edit);
+    let report = copy.judge(expect, 2);
+    whole.iter().for_each(|(path, bytes)| fs::write(path, bytes).unwrap());
+    v(&report, "first_difference").canonical()
+}
+
+/// A line counts for the judge exactly when it counts for the product. A line that fits nothing is no contradiction,
+/// and an action without a line of its own is one whose origin nobody knows.
+#[test]
+fn a_note_counts_when_it_counts_for_the_product() {
+    let write = |copy: &Copy, last: bool, landed: fn(usize) -> usize| {
+        let mut s = Solve::new(&copy.folder);
+        s.word(&[1]);
+        s.fail_note(landed);
+        s.word(&[2]);
+        if !last {
+            s.word(&[3]);
+        }
+        s.close()
+    };
+    let faults: [(&str, fn(usize) -> usize, i32); 4] =
+        [("landed", |n| n, 0), ("without-its-end", |n| n - 1, 0), ("cut", |_| 40, 4), ("nothing", |_| 0, 4)];
+    for (name, landed, exit) in faults {
+        for last in [false, true] {
+            let copy = Copy::new(&format!("note-{name}-{last}"));
+            let expect = write(&copy, last, landed);
+            let all = if last { vec![1, 2] } else { vec![1, 2, 3] };
+            assert_eq!(known(&copy.folder) == all, exit == 0, "{name}");
+            let report = copy.judge(&expect, exit);
+            assert_eq!(exit == 4, v(&report, "first_difference").canonical().contains("origin of action 2"), "{name}");
+        }
+    }
+
+    let copy = Copy::new("notes");
+    let expect = write(&copy, false, |n| n);
+    let notes = copy.folder.join("notes");
+    let text = fs::read_to_string(&notes).unwrap();
+    let lines: Vec<_> = text.split_inclusive('\n').filter(|line| line.len() > 1).collect();
+    let [a, b, c] = lines[..] else { panic!("{text}") };
+    let foreign = b.replace(&b[11..75], &"0".repeat(64));
+    let (loose, late) = (b.replace(",", ", "), b.replace("\"utc\":\"2", "\"utc\":\"3"));
+    let long = "x".repeat(5000) + "\n";
+    for (name, bytes, ignored) in [
+        ("whole", [a, b, c].concat(), Some(0)),
+        ("the line of a frame that the journal lost", [a, &foreign, b, c].concat(), Some(1)),
+        ("such a line at the end", [a, b, c, &foreign].concat(), Some(1)),
+        ("no line at all", [a, "\n[]\nnull\n", b, &long, c].concat(), Some(3)),
+        ("another order", [c, a, b].concat(), Some(0)),
+        ("a missing line", [a, c].concat(), None),
+        ("a missing last line", [a, b].concat(), None),
+        ("a foreign line alone", [a, &foreign, c].concat(), None),
+        ("a line in another form", [a, &loose, c].concat(), None),
+        ("a doubled line", [a, b, b, c].concat(), None),
+        ("a doubled last line", [a, b, c, c].concat(), None),
+        ("two lines for one action", [a, b, c, &late].concat(), None),
+        ("a line behind what the product reads", [a, b, &"x".repeat(4 * 4096), "\n", c].concat(), None),
+    ] {
+        fs::write(&notes, bytes).unwrap();
+        assert_eq!(known(&copy.folder) == [1, 2, 3], ignored.is_some(), "{name}");
+        let report = copy.judge(&expect, if ignored.is_some() { 0 } else { 4 });
+        if let Some(n) = ignored {
+            assert_eq!(v(&report, "ignored_notes"), &Value::Int(n), "{name}");
+        }
+    }
+}
+
+/// The product's texts name the folder in the first and the last case. The judge gives their codes ([`Copy::judge`] looks for
+/// the folder in every report and on every stderr).
+#[test]
+fn no_error_names_a_folder_of_the_machine() {
+    let mut copy = Copy::new("private");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[1]);
+    let expect = s.close();
+    let refused = |copy: &Copy, code: &str| {
+        let said = v(&copy.judge(&expect, 2), "first_difference").canonical();
+        assert!(said.contains(code), "{said}");
+    };
+    let inner = copy.folder.join("old");
+    fs::create_dir_all(inner.join("research")).unwrap();
+    fs::write(inner.join("research/session"), "").unwrap();
+    refused(&copy, "LG3:capability.grant_mismatch");
+    fs::remove_dir_all(inner).unwrap();
+    let start = fs::read_dir(copy.folder.join("objects")).unwrap().next().unwrap().unwrap().path();
+    let labels = fs::read(&start).unwrap();
+    fs::write(&start, "").unwrap();
+    refused(&copy, "PS1:input.persistence_format");
+    fs::write(&start, labels).unwrap();
+    copy.judge(&expect, 0);
+    let unfinished = copy.root.join(".closed.1-1.new");
+    fs::create_dir(&unfinished).unwrap();
+    fs::rename(&copy.folder, unfinished.join("closed")).unwrap();
+    copy.folder = unfinished.join("closed");
+    refused(&copy, "PS1:input.persistence_format");
+}
+
+#[test]
+fn a_reset_ends_at_solved_and_a_start_is_the_first_action() {
+    let copy = Copy::new("reset");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[1, 2, -3]);
+    s.reset(); // 2
+    s.word(&[5]);
+    s.reset(); // 4: back to 2
+    s.reset(); // 5: at solved, a record
+    s.step("session.undo");
+    s.step("session.undo");
+    s.step("session.redo"); // 8
+    s.word(&[7]);
+    s.cross("jumble.on");
+    s.pose(9);
+    s.reset(); // 12: at the solved poses
+    s.reset(); // 13
+    s.cross("jumble.off");
+    s.word(&[4]); // 15
+    s.set("sample", "value"); // 16
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    for (order, kind) in [(2, "reset"), (4, "reset"), (5, "record"), (12, "reset"), (13, "record")] {
+        assert_eq!(v(a[order - 1], "row"), &text("session.reset"));
+        assert_eq!(v(a[order - 1], "kind"), &text(kind));
+    }
+    let (reset, yes) = (|tx: &mut Value| *change(tx, "row") = text("session.reset"), Value::Bool(true));
+    // Two words and a record, each said to be a confirmed reset, but none ends at solved.
+    for order in [9, 15, 16] {
+        let said = forged(&copy, &expect, order, |tx| {
+            reset(tx);
+            *change(tx, "confirm") = yes.clone();
+        });
+        assert!(said.contains("reset"), "{said}");
+    }
+    let no = |tx: &mut Value| *change(tx, "confirm") = Value::Bool(false);
+    assert!(forged(&copy, &expect, 2, no).contains("confirm"));
+    assert!(forged(&copy, &expect, 5, no).contains("confirm"));
+    for row in ["session.new", "session.practice"] {
+        let said = forged(&copy, &expect, 5, |tx| *change(tx, "row") = text(row));
+        assert!(said.contains("start"), "{said}");
+    }
+}
+
+#[test]
+fn each_action_is_the_shells() {
+    let copy = Copy::new("caller");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[1]);
+    s.set("sample", "value");
+    s.send("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(2)]))]));
+    s.send("protection.policy.set", object([("policy", text("strict")), ("confirm", Value::Bool(true))]));
+    s.layout();
+    s.step("layout.undo");
+    let expect = s.close();
+    copy.judge(&expect, 0);
+    for order in 1..=6 {
+        let run = |tx: &mut Value| *change(tx, "caller") = object([("runtime", text("run-1"))]);
+        assert!(forged(&copy, &expect, order, run).contains("shell"), "action {order}");
+    }
+}
+
+#[test]
+fn no_command_gesture_or_epoch_comes_twice() {
+    let copy = Copy::new("twice");
+    let mut s = Solve::new(&copy.folder);
+    for i in 1..=4 {
+        s.word(&[i]);
+    }
+    s.rollback(1, false); // 5 to 7, back
+    s.rollback(2, false); // 8, forward
+    let mut s = s.reopen();
+    s.word(&[-9]); // 9
+    let s = s.reopen();
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let command = |order: usize| v(actions(&report)[order - 1], "command").as_str().unwrap().to_owned();
+    let gesture = |order: usize| command(order).split_once('#').unwrap().0.to_owned();
+    assert_ne!(gesture(5), gesture(8));
+    for (order, name) in [
+        (9, command(1)),          // a command's
+        (9, command(7)),          // a step's
+        (8, gesture(5) + "#1/1"), // an earlier gesture's, with another count
+        (8, command(2) + "#1/1"), // a gesture under the name of a command
+    ] {
+        let said = forged(&copy, &expect, order, |tx| *change(tx, "command") = text(&name));
+        assert!(said.contains("twice"), "{said}");
+    }
+
+    let path = copy.folder.join("journal");
+    let mut payloads = scan(&fs::read(&path).unwrap()).payloads;
+    let first = v(&json::parse(&payloads[0]).unwrap(), "epoch").clone();
+    let mut last = json::parse(payloads.last().unwrap()).unwrap();
+    assert_eq!(v(&last, "record"), &text("command_epoch"));
+    *change(&mut last, "epoch") = first;
+    *payloads.last_mut().unwrap() = last.canonical().into_bytes();
+    fs::write(&path, payloads.iter().flat_map(|p| frame(p)).collect::<Vec<_>>()).unwrap();
+    assert!(v(&copy.judge(&expect, 2), "first_difference").canonical().contains("epoch"));
+}
+
+/// `twist.apply` keeps the exact rotation of its menu item, so a solve with a single turn needs the menu's identity.
+#[test]
+fn a_turn_needs_the_menu_of_the_expectation() {
+    let copy = Copy::new("menu");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[1]);
+    s.turn(2);
+    let expect = s.close();
+    copy.judge(&expect, 0);
+    let mut absent = expect.clone();
+    let Value::Object(fields) = &mut absent else { panic!() };
+    fields.remove("jumble");
+    let report = copy.judge(&absent, 4);
+    assert_eq!(v(&report, "actions"), &Value::Int(2));
+    assert!(v(&report, "first_difference").canonical().contains("jumble"));
+}
+
+/// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before.
+#[test]
+fn writes_cut_the_other_history_and_undo_to_the_value_before() {
+    let copy = Copy::new("writes");
+    let mut s = Solve::new(&copy.folder);
+    let policy = |name: &str| object([("policy", text(name)), ("confirm", Value::Bool(true))]);
+    s.set("sample", "a");
+    s.send("protection.policy.set", policy("strict"));
+    s.layout();
+    s.set("sample", "b");
+    s.step("layout.undo");
+    s.set("theme", "mine"); // 6: the layout's redo goes
+    s.send("protection.policy.set", policy("net"));
+    s.word(&[1]);
+    for _ in 0..3 {
+        s.step("session.undo");
+    }
+    s.layout(); // 12: the redo of 6 goes, those of 7 and 8 stay
+    let hints = [c600_command::Direction::Undo, c600_command::Direction::Redo];
+    let left = hints.map(|d| s.layer.undo_hint(d).unwrap().target as i64);
+    let mut s = s.reopen();
+    for _ in 0..4 {
+        s.step("session.undo"); // 4, 2 and 1, and nothing else
+        if s.layer.undo_hint(hints[0]).is_none() {
+            break;
+        }
+    }
+    s.step("session.redo");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    let stack = |order: usize, name: &str| v(a[order - 1], name).clone();
+    assert_eq!(stack(5, "layout"), object([("undo", Value::Null), ("redo", Value::Int(3))]));
+    assert_eq!(stack(6, "layout"), object([("undo", Value::Null), ("redo", Value::Null)]));
+    assert_eq!(stack(11, "moves"), object([("undo", Value::Int(4)), ("redo", Value::Int(6))]));
+    let [undo, redo] = left.map(Value::Int);
+    assert_eq!(redo, Value::Int(7));
+    assert_eq!(stack(12, "moves"), object([("undo", undo), ("redo", redo)]));
+}
+
+#[test]
+fn stretches_of_a_long_solve() {
+    let copy = Copy::new("long");
+    let mut s = Solve::new(&copy.folder);
+    s.stretch(0);
+    s.episode(0, true);
+    let mut s = s.reopen();
+    s.stretch(1);
+    s.episode(1, false);
+    s.step("session.undo"); // out of the second episode's exit
+    s.cross("jumble.off");
+    s.word(&[8, 9]);
+    s.cross("jumble.on");
+    s.pose(10);
+    s.cross("jumble.off");
+    let report = copy.judge(&s.close(), 0);
+    let macros = actions(&report).iter().filter(|a| v(v(a, "origin"), "kind") == &text("macro")).count();
+    assert_eq!(macros, 2);
+}
+
+/// The long solve of the README's table: `K2_STRETCHES` stretches, and an episode of Jumble after each `K2_EPISODES`.
+#[test]
+#[ignore = "release workload generation, run separately from the measured processes"]
+fn release_long() {
+    let root = PathBuf::from(std::env::var_os("K2_MEASURE_DIR").unwrap());
+    fs::create_dir_all(&root).unwrap();
+    let [stretches, episodes] =
+        ["K2_STRETCHES", "K2_EPISODES"].map(|name| std::env::var(name).unwrap().parse::<i64>().unwrap());
+    let name = format!("long-{stretches}-{episodes}");
+    let mut s = Solve::new(&root.join(&name));
+    for i in 0..stretches {
+        s.stretch(i);
+        if i % episodes == episodes - 1 {
+            s.episode(i, i + 1 == episodes);
+        }
+        if i % 50 == 49 {
+            s = s.reopen();
+        }
+    }
+    fs::write(root.join(format!("{name}.json")), s.close().canonical()).unwrap();
 }
 
 #[test]
