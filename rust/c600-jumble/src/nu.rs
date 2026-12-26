@@ -46,7 +46,7 @@ use c600_kernel::exact::{F2, F5};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{archive, Refusal};
 
-use crate::levels::{self, Base, Partial, ReachKind, NU_LEN};
+use crate::levels::{Base, Labelled, Partial, ReachKind, Reachability, NU_LEN};
 use crate::model::{NP, NS};
 use crate::state::{EngineError, State};
 use crate::Context;
@@ -568,13 +568,17 @@ impl Tables {
 /// off the lattice and with [`PIECES_COLLIDE`] when two pieces of a raw table share a chamber. It makes no claim about
 /// reachability.
 pub fn value(ctx: &Context, state: &State) -> Result<Partial<NuVector>, EngineError> {
-    if state.off_lattice_count() > 0 {
+    value_of(ctx, &Labelled::new(state))
+}
+
+fn value_of(ctx: &Context, labelled: &Labelled) -> Result<Partial<NuVector>, EngineError> {
+    if labelled.state.off_lattice_count() > 0 {
         return Ok(Partial::Undefined(OFF_LATTICE.into()));
     }
-    let labels = match levels::labels(ctx, state)? {
+    let labels = match labelled.labels(ctx)? {
         Partial::Total(labels) => labels,
         Partial::Partial { .. } => return Ok(Partial::Undefined(PIECES_COLLIDE.into())),
-        Partial::Undefined(reason) => return Ok(Partial::Undefined(reason)),
+        Partial::Undefined(reason) => return Ok(Partial::Undefined(reason.clone())),
     };
     let t = tables(ctx)?;
     Ok(Partial::Total(t.of_labels(ctx, &labels.labels).map_err(EngineError)?))
@@ -621,7 +625,16 @@ pub fn nu(ctx: &Context, base: Base) -> Result<Result<Partial<NuVector>, Refusal
         Base::Snapshot(snapshot) => (snapshot.state(), snapshot.reachability()),
         Base::Derived(derived) => (derived.state(), derived.reachability()),
     };
-    let result = value(ctx, state)?;
+    nu_of(ctx, &Labelled::new(state), claim)
+}
+
+/// [`nu`] of a state with the claim `claim`, whose labels the caller reads too.
+pub fn nu_of(
+    ctx: &Context,
+    labelled: &Labelled,
+    claim: &Reachability,
+) -> Result<Result<Partial<NuVector>, Refusal>, EngineError> {
+    let (state, result) = (labelled.state, value_of(ctx, labelled)?);
     let menu = state.menu().map(|menu| menu.identity.as_str());
     Ok(decide(result, menu, claim.kind(), claim.at(), || state.digest(ctx)))
 }

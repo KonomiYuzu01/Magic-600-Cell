@@ -390,12 +390,14 @@ fn the_library_lists_each_macro_with_its_version_and_the_selection() {
     let word = Value::Array(vec![letters(&[17, 12])]);
     f.write(MACRO_SAVE_ROW, save("a", json::object([("menu", word)])));
     let listed = f.layer.macro_library();
-    let row = |m: &c600_command::LibraryMacro| (m.name.clone(), m.reference.to_json(), m.alphabet, m.length);
+    let said = |m: &c600_command::LibraryMacro| m.word.clone().unwrap();
+    let row =
+        |m: &c600_command::LibraryMacro| (m.name.clone(), m.reference.to_json(), said(m).alphabet, said(m).length);
     assert_eq!(
         listed.iter().map(row).collect::<Vec<_>>(),
         [("a".to_owned(), revision("a", 1), Alphabet::Menu, 1), ("b".to_owned(), revision("b", 2), Alphabet::Full, 3)]
     );
-    assert_eq!(listed[1].literal, literal_digest(Alphabet::Full, &[4, 5, 6]));
+    assert_eq!(said(&listed[1]).literal, literal_digest(Alphabet::Full, &[4, 5, 6]));
 
     f.call(SELECT, select(listed[1].reference.to_json()));
     assert_eq!(f.layer.selected_macro(), Some(Ok(listed[1].clone())));
@@ -411,6 +413,75 @@ fn the_library_lists_each_macro_with_its_version_and_the_selection() {
     f.step(Direction::Redo);
     assert_eq!(f.layer.selected_macro().unwrap().unwrap().reference.version, 6, "the same content again");
     assert!(reopened(f.layer.store().clone()).layer.selected_macro().is_none());
+}
+
+/// No macro disappears from the library, and none looks usable that `macro.add` refuses: one whose turns are not the ones
+/// its digest names, one of an older version's contracts, one that is no macro at all, one of the twist menu and one whose
+/// block the reader does not know. The reason is the one that `macro.add` gives.
+#[cfg(debug_assertions)]
+#[test]
+fn a_macro_that_cannot_be_used_is_listed_with_the_reason() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("good", recipe(&[1, 2])));
+    f.write(MACRO_SAVE_ROW, save("menu", json::object([("menu", Value::Array(vec![letters(&[17, 12])]))])));
+    let good = f.layer.record("macro/good").unwrap().clone();
+    let with = |field: &str, value: Value| {
+        let Value::Object(mut fields) = good.payload.clone() else { unreachable!() };
+        fields.insert(field.to_owned(), value);
+        RecordValue { payload: Value::Object(fields), provenance: good.provenance.clone() }
+    };
+    let old = ["relation", "trace", "word"].map(|key| (key, text("word-key/0")));
+    let unknown = RecordValue { provenance: "from elsewhere".to_owned(), ..good.clone() };
+    for (name, value) in [
+        ("damaged", with("letters", letters(&[1, 3]))),
+        ("empty", with("letters", Value::Null)),
+        ("foreign", unknown),
+        ("old", with("keys", json::object(old))),
+    ] {
+        f.layer.fault_replace_record(&format!("macro/{name}"), value);
+    }
+    let listed = f.layer.macro_library();
+    let names: Vec<_> = listed.iter().map(|m| (&*m.name, m.word.is_some(), m.refusal.is_none())).collect();
+    let expected = [
+        ("damaged", false, false),
+        ("empty", false, false),
+        ("foreign", true, false),
+        ("good", true, true),
+        ("menu", true, false),
+        ("old", false, false),
+    ];
+    assert_eq!(names, expected);
+    for m in listed.iter().filter(|m| m.refusal.is_some()) {
+        let refusal = m.refusal.clone().unwrap();
+        assert!(!refusal.detail.is_empty(), "{m:?}");
+        assert_eq!(f.refused(ADD, add("Core", m.reference.to_json()), refusal.code), refusal, "{}", m.name);
+    }
+    let reason = |name: &str| listed.iter().find(|m| m.name == name).unwrap().refusal.clone().unwrap().detail;
+    assert!(reason("damaged").contains("damaged") && reason("old").contains("another version"));
+    assert_ne!(reason("empty"), reason("damaged"));
+
+    // Pages of the library hold the same macros, each once.
+    let (mut paged, mut after) = (Vec::new(), None::<String>);
+    loop {
+        let page: Vec<_> = f.layer.macro_library_after(after.as_deref()).take(4).collect();
+        let Some(last) = page.last() else { break };
+        after = Some(last.reference.record.clone());
+        paged.extend(page);
+    }
+    assert_eq!(paged, listed);
+}
+
+/// A phase whose record does not read says so, and is no empty phase.
+#[cfg(debug_assertions)]
+#[test]
+fn a_damaged_phase_is_no_empty_one() {
+    let mut f = fixture();
+    let phase = |f: &Fixture, at: usize| f.layer.draft_phases()[at].word.clone();
+    assert_eq!(phase(&f, 1), Ok(Vec::new()));
+    let damaged = RecordValue { payload: json::object([("parts", text("lost"))]), provenance: "lost".to_owned() };
+    f.layer.fault_replace_record(CORE, damaged);
+    assert_eq!(phase(&f, 1).unwrap_err().code, code::NAMED_OBJECT_INVALID);
+    assert_eq!(phase(&f, 0), Ok(Vec::new()));
 }
 
 /// A preview that reads a saved phase still names a program's word in it, as a preview of the phase does (OV-5).

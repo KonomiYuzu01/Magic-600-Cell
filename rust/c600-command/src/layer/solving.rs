@@ -452,10 +452,13 @@ impl<S: Store> CommandLayer<S> {
     /// a changed source stops.
     pub fn draft_phases(&self) -> [DraftPhase; 3] {
         PHASES.map(|(phase, record)| {
-            let parts = self.record(record).and_then(parts).unwrap_or_default().to_vec();
-            let mode = self.retained_mode();
-            let word = mode.and_then(|()| self.read_phase(&parts, Some(&mut Vec::new())));
-            DraftPhase { phase, record, parts, word }
+            let held = self.record(record).map(|value| parts(value).ok_or_else(|| invalid("invalid phase")));
+            let read = held.unwrap_or(Ok(&[]));
+            let word = self.retained_mode().and_then(|()| {
+                let items = read.as_ref().map_err(Error::clone)?;
+                self.read_phase(items, Some(&mut Vec::new()))
+            });
+            DraftPhase { phase, record, parts: read.unwrap_or_default().to_vec(), word }
         })
     }
 

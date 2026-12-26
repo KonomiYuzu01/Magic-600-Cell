@@ -487,10 +487,15 @@ internal static partial class Program
         tests.AddRange(K2SmTests());
         // K2 package V1: the panel of the solver's own views.
         tests.AddRange(K2V1Tests());
+        tests.AddRange(K2P5Tests());
         tests.AddRange(K2P4PreviewTests());
         tests.AddRange(K2P4AnswerTests());
         // K2 wiring package P2: keys and pointer as the owner picked them.
         tests.AddRange(K2KeysTests());
+        // K2 wiring package P4: the window's readings of the open solve.
+        tests.AddRange(K2ReadingsTests());
+        // K2 wiring package P7: the cut slice that was let go, until its check.
+        tests.AddRange(K2P7SliceTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

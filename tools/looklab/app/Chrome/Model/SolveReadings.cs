@@ -1,0 +1,272 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Magic600.Chrome;
+
+// K2 wiring package P4: the window's readings of the open solve, which the host makes (renderer/bridge/host/src/readings.rs,
+// version 1): the pages of its histories, what may be done with an entry, the macro library, the chosen macro and the
+// draft's phases. This file writes the requests and reads the answers. It draws nothing and calls no host. The window makes
+// no list of its own from receipts.
+
+// The moment that a reading is of: the opening of the solve, which the host gives none twice, and the revision there. Two
+// readings with the same moment tell the same solve in the same state. The present one is the newest receipt's
+// (CommandReceipt.Moment): the opening of a solve gives a receipt too.
+public sealed record SolveMoment(string Opening, string Session, long Epoch, string Identity, string Mode, string Head, long State, long Workspace, long Protection, string Digest)
+{
+    // The moment of the opening at a revision as the host writes one, or null where the text is none.
+    public static SolveMoment? Of(string opening, string revision) => CommandReceipt.Tried(() =>
+    {
+        using JsonDocument document = J.Parse(revision);
+        return Of(opening, document.RootElement);
+    });
+
+    internal static SolveMoment Of(string opening, JsonElement r)
+    {
+        if (string.IsNullOrEmpty(opening)) throw J.Error("opening", "a revision is of an opening");
+        string Text(string field) => r.GetProperty(field).GetString() ?? throw J.Error(field, "a text is missing");
+        long Number(string field) => r.GetProperty(field).GetInt64();
+        return new(opening, Text("session"), Number("epoch"), Text("identity"), Text("mode"), Text("head"), Number("state"), Number("workspace"), Number("protection"), Text("digest"));
+    }
+}
+
+// Why the host, or this file, gives something not: the code and the words for the screen.
+public sealed record SolveRefusal(string Code, string Why);
+
+// What the host told, or why it told nothing. Only SolveTold has a value, so a reading that failed can never be taken for an
+// empty list.
+public abstract record SolveAnswer<T> where T : class;
+public sealed record SolveTold<T>(SolveMoment Of, T Value) : SolveAnswer<T> where T : class;
+public sealed record SolveUntold<T>(SolveRefusal Reason) : SolveAnswer<T> where T : class;
+
+// One request and the reader of its answer.
+public sealed record SolveRequest<T>(string Json, Func<JsonElement, T> Value) where T : class
+{
+    // What the answer says of the solve that stands at the present moment. An answer to another request, of another version or
+    // of another opening, epoch or revision is refused, and so is one of which any part does not read.
+    public SolveAnswer<T> Read(string answer, SolveMoment present) => CommandReceipt.Tried<SolveAnswer<T>>(() =>
+    {
+        using JsonDocument document = J.Parse(answer);
+        JsonElement root = document.RootElement;
+        CommandReceipt.Checked(root, "reading");
+        if (!JsonNode.DeepEquals(JsonNode.Parse(root.GetProperty("request").GetRawText()), JsonNode.Parse(Json)))
+            return Untold(SolveRequests.Foreign, SolveRequests.OfAnother);
+        SolveMoment of = SolveMoment.Of(root.GetProperty("opening").GetString()!, root.GetProperty("revision"));
+        if (of != present) return Untold(SolveRequests.Stale, SolveRequests.Changed);
+        JsonElement value = root.GetProperty("value");
+        if (SolveRequests.Refusal(root.GetProperty("refused")) is { } refusal) return new SolveUntold<T>(refusal);
+        return value.ValueKind == JsonValueKind.Object ? new SolveTold<T>(of, Value(root)) : null;
+    }) ?? Untold(SolveRequests.Unread, SessionFeed.Unreadable);
+
+    // The call itself failed and gave no answer; why is the host's reason, if it has one.
+    public SolveAnswer<T> Failed(string? why) => Untold(SolveRequests.Unread, RowWords.Plain(string.IsNullOrWhiteSpace(why) ? null : why) ?? SessionFeed.Unreadable);
+
+    private static SolveUntold<T> Untold(string code, string why) => new(new SolveRefusal(code, why));
+}
+
+// What may be done, or why it cannot be (Refusal). Row and Args are what the window sends for it, Args as JSON text; Confirm
+// says that the solver is asked first and that the args then have "confirm": true. A page only says whether a word can be
+// copied or previewed; Recipe, and the row's args, come with the answer of SolveRequests.Action.
+public sealed record SolveAction(string? Row, string? Args, bool Confirm, string? Recipe, SolveRefusal? Refusal)
+{
+    // The layer's hints give a code alone where they have no sentence. These are its words; another code keeps the last one.
+    internal static readonly IReadOnlyDictionary<string, string> Words = new Dictionary<string, string>
+    {
+        ["KN5:stale.undo_superseded"] = "not possible from where the solve stands now",
+        ["KN5:input.retained_tool_needs_jumble_off"] = "it needs Jumble off",
+        ["KN2:protection.orbit_would_move"] = "it would move a protected orbit",
+        ["KN5:capability.commits_paused"] = ExploreState.CommitRefusal,
+        ["KN5:busy.commit_in_flight"] = "another step is still being saved",
+        ["KN5:unknown_outcome.read_only_recovery"] = "the solve can only be read now",
+    };
+    public const string NotNow = "not possible now";
+
+    public bool Can => Refusal == null;
+
+    internal static SolveRefusal Hint(string reason) => Regex.IsMatch(reason, @"\A[A-Z]+[0-9]+:[a-z_]+\.[a-z_]+\z", RegexOptions.CultureInvariant)
+        ? new(reason, Words.GetValueOrDefault(reason, NotNow)) : new("", RowWords.Plain(reason) ?? NotNow);
+}
+
+// Where the word or the change of an entry came from: turn, typed, macro, script, repair, import, part or workspace, each
+// with the fields of its kind.
+public sealed record SolveOrigin(string Kind, string? Record, long? Version, string? Document, string? Source, long? First, long? Of, SolveOrigin? From);
+public sealed record SolvePlace(long Entry, long Applied);
+public sealed record SolveWitness(string? Literal, string Before, string After);
+
+// One entry of a history. Entry is its stable number, by which alone something is asked of it (SolveRequests.Action); its
+// place in the list says nothing. State: applied, undone, not_undoable, or how it ended, with the entry EndedBy.
+public sealed record SolveEntry(long Entry, string Class, string? Row, string State, long? EndedBy, long Letters, string? Utc, SolveOrigin? Origin,
+    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice);
+
+// A rollback that the last step belongs to: Landed of Of steps are done, and Resume goes on with it.
+public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, SolveAction? Resume);
+
+// One page of a history, the newest entry first. At is the entry that the head stands at, 0 for the start; Reading and Next
+// ask for the page after it, and Next is null on the last one; Before is the Next that this page was asked for with. Unrecorded
+// says that times are missing because their notes could not be written.
+public sealed record SolveHistoryPage(bool Layout, long? Before, IReadOnlyList<SolveEntry> Entries, long? Next, long At, SolvePlace? Inside, SolveAction Undo, SolveAction Redo, SolveAction? Start,
+    SolveRollback? Rollback, string? Unrecorded, string Reading)
+{
+    // This page with the one that was asked for after it; null for any other page, so that a list skips and repeats nothing.
+    public SolveHistoryPage? With(SolveHistoryPage later) => later.Layout == Layout && later.Reading == Reading && Next != null && later.Before == Next
+        ? this with { Entries = Entries.Concat(later.Entries).ToArray(), Next = later.Next } : null;
+}
+
+public sealed record SolveWord(string Alphabet, long Length, string Literal);
+
+// A macro of the library. Reference is what macro.select and macro.add take, as JSON text. Word is null where the record gives
+// no macro, and Refusal says why the draft does not take it now; one without a word always has a refusal.
+public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal);
+
+// One page of the library, in the order of the names. After is the Next that it was asked for with.
+public sealed record SolveLibraryPage(string? After, IReadOnlyList<SolveMacro> Macros, string? Next, string Reading)
+{
+    public SolveLibraryPage? With(SolveLibraryPage later) => later.Reading == Reading && Next != null && later.After == Next
+        ? this with { Macros = Macros.Concat(later.Macros).ToArray(), Next = later.Next } : null;
+}
+
+// The chosen macro. Both are null where none is chosen; Gone says that the one that was chosen changed or went since.
+public sealed record SolveChoice(SolveMacro? Macro, SolveRefusal? Gone);
+
+// One part of a phase: the turns that the solver entered, or a kept word or macro at its version.
+public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long? Version);
+
+// One phase of the draft. Refusal says why it gives no word; else Turns counts it. Parts or Letters are null, and Notice says
+// so, where they are too long to list.
+public sealed record SolvePhase(string Phase, string Record, IReadOnlyList<SolvePart>? Parts, long? Turns, IReadOnlyList<int>? Letters, SolveRefusal? Refusal, string? Notice);
+public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup);
+
+// The requests, each with the reader of its value. Every field that an answer must have is asked for: one that is missing makes
+// the whole answer unread.
+public static class SolveRequests
+{
+    public const int PageLimit = 200;
+    public const string Stale = "KN5:stale.revision_changed", Foreign = "foreign", Unread = "unread";
+    public const string Changed = "the solve changed after this was read", OfAnother = "the answer is to another request";
+
+    // A page of the move history or the layout history; after a page, the one that goes on behind it.
+    public static SolveRequest<SolveHistoryPage> History(bool layout, int limit = PageLimit, SolveHistoryPage? after = null)
+    {
+        string history = layout ? "layout" : "moves", from = after == null ? "null" : Text(after.Next ?? throw new ArgumentException("that page is the last one", nameof(after)));
+        return new($"{{\"read\":\"history.page\",\"history\":\"{history}\",\"limit\":{Text(limit)},\"before\":{from},\"at\":{after?.Reading ?? "null"}}}", root =>
+        {
+            JsonElement page = root.GetProperty("value"), head = page.GetProperty("head");
+            SolveEntry[] entries = page.GetProperty("entries").EnumerateArray().Select(Entry).ToArray();
+            long? next = Number(page, "next"), before = after?.Next;
+            foreach (SolveEntry entry in entries)
+            {
+                if (entry.Entry <= 0 || entry.Entry >= before) throw J.Error("entries", "an entry stands twice or out of its order");
+                before = entry.Entry;
+            }
+            if (next != null && (entries.Length == 0 || next != before)) throw J.Error("next", "the cursor is not the last entry");
+            long at = head.GetProperty("entry").GetInt64();
+            if (at != 0 && entries.Length == 0) throw J.Error("entries", "the head stands at an entry and the page has none");
+            return new SolveHistoryPage(layout, after?.Next, entries, next, at, layout ? null : Place(head.GetProperty("inside")),
+                Action(head.GetProperty("undo")), Action(head.GetProperty("redo")), layout ? null : Action(head.GetProperty("start")), Rollback(page.GetProperty("rollback")),
+                page.GetProperty("unrecorded") is { ValueKind: JsonValueKind.Object } left ? left.GetProperty("notice").GetString() : null, root.GetProperty("reading").GetRawText());
+        });
+    }
+
+    // What "undo", "redo", "rollback", "partial", "copy", "preview", "save" or "branch" is for the entry of that page. Entry 0 is
+    // the start, for a rollback only. keep is how many turns of the entry a partial undo leaves.
+    public static SolveRequest<SolveAction> Action(SolveHistoryPage page, long entry, string action, long? keep = null) => new(
+        $"{{\"read\":\"history.action\",\"history\":\"{(page.Layout ? "layout" : "moves")}\",\"at\":{page.Reading},\"entry\":{Text(entry)},\"action\":{JsonSerializer.Serialize(action)}{(keep is { } turns ? ",\"move\":" + Text(turns) : "")}}}",
+        root => Action(root.GetProperty("value")));
+
+    public static SolveRequest<SolveLibraryPage> Library(int limit = PageLimit, SolveLibraryPage? after = null)
+    {
+        string from = after == null ? "null" : JsonSerializer.Serialize(after.Next ?? throw new ArgumentException("that page is the last one", nameof(after)));
+        return new($"{{\"read\":\"macro.library\",\"limit\":{Text(limit)},\"after\":{from},\"at\":{after?.Reading ?? "null"}}}", root =>
+        {
+            JsonElement page = root.GetProperty("value");
+            SolveMacro[] macros = page.GetProperty("macros").EnumerateArray().Select(Macro).ToArray();
+            string? next = Words(page, "next");
+            if (macros.Select(macro => macro.Record).Append(after?.Next).Distinct().Count() != macros.Length + 1) throw J.Error("macros", "a macro stands twice");
+            if (next != null && (macros.Length == 0 || macros[^1].Record != next)) throw J.Error("next", "the cursor is not the last macro");
+            return new SolveLibraryPage(after?.Next, macros, next, root.GetProperty("reading").GetRawText());
+        });
+    }
+
+    public static readonly SolveRequest<SolveChoice> Selected = new("{\"read\":\"macro.selected\"}", root =>
+    {
+        JsonElement value = root.GetProperty("value"), macro = value.GetProperty("macro");
+        return new SolveChoice(macro.ValueKind == JsonValueKind.Null ? null : Macro(macro), Refusal(value.GetProperty("refusal")));
+    });
+
+    public static readonly SolveRequest<SolvePhases> Phases = new("{\"read\":\"draft.phases\"}", root =>
+    {
+        SolvePhase[] phases = root.GetProperty("value").GetProperty("phases").EnumerateArray().Select(Phase).ToArray();
+        if (!phases.Select(phase => phase.Phase).SequenceEqual(new[] { "Prepare", "Core", "Cleanup" })) throw J.Error("phases", "the draft has three phases");
+        return new SolvePhases(phases[0], phases[1], phases[2]);
+    });
+
+    internal static SolveRefusal? Refusal(JsonElement of)
+    {
+        if (of.ValueKind == JsonValueKind.Null) return null;
+        return new(of.GetProperty("code").GetString()!, RowWords.Plain(of.GetProperty("message").GetString()) ?? throw J.Error("message", "a reason is missing"));
+    }
+
+    private static string Text(long value) => value.ToString(CultureInfo.InvariantCulture);
+    private static string? Words(JsonElement of, string field) => of.GetProperty(field) is { ValueKind: not JsonValueKind.Null } text ? text.GetString() : null;
+    private static long? Number(JsonElement of, string field) => of.GetProperty(field) is { ValueKind: not JsonValueKind.Null } number ? number.GetInt64() : null;
+    private static string? Notice(JsonElement of) => of.TryGetProperty("notice", out JsonElement notice) ? notice.GetString() : null;
+    private static IReadOnlyList<int>? Letters(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null : of.EnumerateArray().Select(letter => letter.GetInt32()).ToArray();
+    private static SolvePlace? Place(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null : new(of.GetProperty("entry").GetInt64(), of.GetProperty("applied").GetInt64());
+
+    private static SolveAction Action(JsonElement of)
+    {
+        string? Raw(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetRawText() : null;
+        if (of.TryGetProperty("unavailable", out JsonElement why)) return new(null, null, false, null, SolveAction.Hint(why.GetString()!));
+        string? row = of.TryGetProperty("row", out JsonElement named) ? named.GetString() : null, recipe = Raw("recipe");
+        // A page's hint for a word names its entry, and the answer has the word itself.
+        if (row == null && recipe == null && Raw("entry") == null) throw J.Error("action", "it neither can be done nor says why");
+        return new(row, Raw("args"), of.TryGetProperty("confirm", out JsonElement confirm) && confirm.GetBoolean(), recipe, null);
+    }
+
+    private static SolveOrigin? Origin(JsonElement of)
+    {
+        if (of.ValueKind == JsonValueKind.Null) return null;
+        string? Given(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetString() : null;
+        long? Count(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetInt64() : null;
+        return new(of.GetProperty("kind").GetString()!, Given("record"), Count("version"), Given("document"), Given("source"), Count("first"), Count("of"),
+            of.TryGetProperty("from", out JsonElement from) ? Origin(from) : null);
+    }
+
+    private static SolveEntry Entry(JsonElement e)
+    {
+        JsonElement witness = e.GetProperty("witness");
+        var actions = e.GetProperty("actions").EnumerateObject().ToDictionary(action => action.Name, action => Action(action.Value));
+        return new(e.GetProperty("entry").GetInt64(), e.GetProperty("class").GetString()!, Words(e, "row"), e.GetProperty("state").GetString()!, Number(e, "ended_by"), e.GetProperty("letters").GetInt64(),
+            Words(e, "utc"), Origin(e.GetProperty("origin")),
+            witness.ValueKind == JsonValueKind.Null ? null : new(Words(witness, "literal"), witness.GetProperty("pre").GetString()!, witness.GetProperty("post").GetString()!),
+            Place(e.GetProperty("partial")), actions, Notice(e));
+    }
+
+    private static SolveRollback? Rollback(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null
+        : new(of.GetProperty("order").GetInt64(), Words(of, "gesture"), of.GetProperty("direction").GetString()!, of.GetProperty("landed").GetInt64(), of.GetProperty("of").GetInt64(),
+            of.GetProperty("resume") is { ValueKind: JsonValueKind.Object } resume ? Action(resume) : null);
+
+    private static SolveMacro Macro(JsonElement m)
+    {
+        JsonElement reference = m.GetProperty("reference"), word = m.GetProperty("word");
+        SolveRefusal? refusal = Refusal(m.GetProperty("refusal"));
+        if (word.ValueKind == JsonValueKind.Null && refusal == null) throw J.Error("macros", "a macro without a word says why");
+        return new(reference.GetProperty("record").GetString()!, reference.GetProperty("version").GetInt64(), m.GetProperty("name").GetString()!, reference.GetRawText(),
+            word.ValueKind == JsonValueKind.Null ? null : new(word.GetProperty("alphabet").GetString()!, word.GetProperty("length").GetInt64(), word.GetProperty("literal").GetString()!), refusal);
+    }
+
+    private static SolvePhase Phase(JsonElement p)
+    {
+        JsonElement parts = p.GetProperty("parts");
+        SolvePart[]? listed = parts.ValueKind == JsonValueKind.Null ? null : parts.EnumerateArray().Select(part => part.TryGetProperty("letters", out JsonElement letters)
+            ? new SolvePart(Letters(letters), null, null) : new SolvePart(null, part.GetProperty("record").GetString()!, part.GetProperty("version").GetInt64())).ToArray();
+        var phase = new SolvePhase(p.GetProperty("phase").GetString()!, p.GetProperty("record").GetString()!, listed, Number(p, "turns"), Letters(p.GetProperty("letters")),
+            Refusal(p.GetProperty("refusal")), Words(p, "notice"));
+        bool whole = phase.Refusal != null || phase.Turns is { } turns && (phase.Letters?.Count ?? turns) == turns && (phase.Letters != null || phase.Notice != null);
+        return whole && (listed != null || phase.Notice != null) ? phase : throw J.Error("phases", "a phase is not whole and does not say so");
+    }
+}

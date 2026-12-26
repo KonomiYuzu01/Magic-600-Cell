@@ -168,7 +168,7 @@ class ShellProject(unittest.TestCase):
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
         for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
-                                     "Observation": "observation", "Views": "own_views"}.items():
+                                     "Observation": "observation", "Views": "own_views", "Readings": "readings"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial = text(PROJECT / f"HostLibrary.{package}.cs")
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
@@ -2054,7 +2054,8 @@ class D02Fixtures(unittest.TestCase):
         self.assertIn("bool stateStyle = JumbleStyle.BoundFor(bound, revision);", style)
         # ADR-D03 C16: the third send goes ahead to a revision handed out but not adopted yet, and it carries no style
         # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
-        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead"])
+        # K2 P5: so does the fourth, with what the solve's own filter leaves out, which is of the pieces and of no bound state.
+        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead", "ahead"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
         # One read binds. The other is K2 P2's, which binds nothing: the run row takes from it the puzzle of the solve that
         # the window's start opened.

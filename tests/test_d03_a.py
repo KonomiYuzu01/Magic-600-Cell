@@ -579,7 +579,8 @@ class FixEscapeDoesOneThing(unittest.TestCase):
     def test_one_escape_closes_the_topmost_transient_or_cancels(self):
         """Reduced run, defect 3: one Escape unpinned the key map and also cancelled the latest task, because the unpin sat
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
-        Escape does one thing: an open overlay, then the pinned key map, then the tuning panel's live change, then the preview
+        Escape does one thing: an open overlay, then the pinned key map, then the tuning panel's live change, then the
+        slice that was let go and is being checked (K2 P7), then the preview
         (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then cancel
         (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
         shell = text(PROJECT / "ShellChrome.cs")
@@ -588,9 +589,9 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         self.assertTrue(steps[0].startswith("if (frame.OpenOverlay is { } open) open.Close();"), steps)
         self.assertTrue(all(step.startswith("else if (") for step in steps[1:]), steps)
         self.assertEqual(steps[1], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Shown.Pinned", "Tuning.Escape()", "_preview is { Pending: true }", "CancelLatest()",
+        order = ["frame.OpenOverlay", "Shown.Pinned", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(7)))
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(8)))
 
 
 class FixTypedHint(unittest.TestCase):

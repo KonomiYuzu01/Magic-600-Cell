@@ -1,0 +1,505 @@
+//! The readings over a real layer in memory: the full kernel, the pinned I_a menu and the product's provenance reader.
+//! `tests/data/solve-readings.json` holds answers of this module, which LookLab's K2Readings tests read, so that the two
+//! sides cannot drift apart. Source evidence: no display, no journal on a disk and no Windows evidence. The C interface is
+//! in `tests/services.rs`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use c600_command::{Direction, HeadlessFrames, MemoryStore, Secret, Shell, Status, Table};
+use c600_jumble::twist::Menu;
+use c600_jumble::Context as Exact;
+use c600_kernel::Kernel;
+use c600_tools::workspace;
+
+use super::*;
+
+const SECRET: [u8; 32] = [7; 32];
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn model() -> &'static (Arc<Kernel>, Arc<Exact>, Value) {
+    static MODEL: OnceLock<(Arc<Kernel>, Arc<Exact>, Value)> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let record = std::fs::read(checkout().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let menu = json::parse(&record).unwrap().get("menu").unwrap().clone();
+        let exact = crate::preload::load_exact(&checkout().join("assets")).unwrap();
+        (Arc::new(Kernel::load(&checkout().join("assets")).unwrap()), exact, menu)
+    })
+}
+
+fn noon() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_798_196_584)
+}
+
+fn list(values: impl IntoIterator<Item = Value>) -> Value {
+    Value::Array(values.into_iter().collect())
+}
+
+fn letters(moves: &[i64]) -> Value {
+    list(moves.iter().copied().map(Value::Int))
+}
+
+fn recipe(moves: &[i64]) -> Value {
+    json::object([("recipe", list([json::object([("kind", text("word")), ("moves", letters(moves))])]))])
+}
+
+fn named(name: &str, version: u64) -> Value {
+    json::object([("record", text(&format!("macro/{name}"))), ("version", number(version))])
+}
+
+/// The value at `at`, field names separated by `.`.
+#[track_caller]
+fn get<'a>(value: &'a Value, at: &str) -> &'a Value {
+    at.split('.').fold(value, |value, key| {
+        value.get(key).unwrap_or_else(|| panic!("no `{key}` of `{at}` in {}", value.canonical()))
+    })
+}
+
+#[track_caller]
+fn rows<'a>(value: &'a Value, at: &str) -> &'a [Value] {
+    get(value, at).as_array().unwrap()
+}
+
+fn page(history: &str, limit: u64, after: Option<&Value>) -> Value {
+    let (before, at) = after
+        .map_or((Value::Null, Value::Null), |page| (get(page, "value.next").clone(), get(page, "reading").clone()));
+    json::object([
+        ("read", text("history.page")),
+        ("history", text(history)),
+        ("limit", number(limit)),
+        ("before", before),
+        ("at", at),
+    ])
+}
+
+fn action(page: &Value, entry: &Value, action: &str) -> Value {
+    json::object([
+        ("read", text("history.action")),
+        ("history", get(page, "value.history").clone()),
+        ("at", get(page, "reading").clone()),
+        ("entry", entry.clone()),
+        ("action", text(action)),
+    ])
+}
+
+fn library(limit: u64, after: Option<&Value>) -> Value {
+    let (after, at) = after
+        .map_or((Value::Null, Value::Null), |page| (get(page, "value.next").clone(), get(page, "reading").clone()));
+    json::object([("read", text("macro.library")), ("limit", number(limit)), ("after", after), ("at", at)])
+}
+
+fn bare(read: &str) -> Value {
+    json::object([("read", text(read))])
+}
+
+struct Solve {
+    layer: CommandLayer,
+    shell: Shell,
+    frames: HeadlessFrames,
+}
+
+impl Solve {
+    fn new() -> Solve {
+        let (kernel, exact, menu) = model();
+        let (start, protected) = (kernel.solved(), kernel.protected_set(&[]).unwrap());
+        let (table, store) = (Table::h08().with_drafts(), MemoryStore::default());
+        let mut layer =
+            CommandLayer::new(kernel.clone(), table, Secret::fixed(SECRET), store, "solve", start, protected);
+        layer.pin_menu(exact.clone(), Menu::from_record(exact, menu).unwrap()).unwrap();
+        Solve::over(layer)
+    }
+
+    /// The same solve opened again: another epoch.
+    fn reopened(&self) -> Solve {
+        let ((kernel, exact, menu), store) = (model(), self.layer.store().clone());
+        let (table, menu) = (Table::h08().with_drafts(), Menu::from_record(exact, menu).unwrap());
+        let layer =
+            CommandLayer::open_with_menu(kernel.clone(), table, Secret::fixed(SECRET), store, exact.clone(), menu)
+                .unwrap();
+        assert_eq!(layer.recovery(), None);
+        Solve::over(layer)
+    }
+
+    fn over(mut layer: CommandLayer) -> Solve {
+        workspace::install(&mut layer);
+        layer.set_wall_clock(noon);
+        Solve { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
+    }
+
+    #[track_caller]
+    fn run(&mut self, row: &str, args: Value) -> Status {
+        let status = self.shell.invoke(&mut self.layer, row, args).unwrap().status;
+        assert_eq!(status.code(), None, "{row}: {status:?}");
+        status
+    }
+
+    fn commit(&mut self, moves: &[i64]) {
+        self.preview(json::object([("draft", recipe(moves))]));
+    }
+
+    fn preview(&mut self, args: Value) {
+        let Status::Running(id) = self.run("operation.preview", args) else { panic!("no preview") };
+        assert_eq!(self.layer.run_jobs(), 1);
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        self.run("operation.execute", json::object([("preview", number(id))]));
+    }
+
+    fn save(&mut self, name: &str, word: Value) {
+        self.run("macro.save", json::object([("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)]));
+    }
+
+    fn select(&mut self, name: &str, version: u64) {
+        self.run("macro.select", json::object([("macro", named(name, version))]));
+    }
+
+    fn back(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Undo).unwrap();
+        self.run("session.undo", json::object([("hint", hint.to_json())]));
+    }
+
+    /// The whole answer, as the export gives it for opening `o1`.
+    #[track_caller]
+    fn read(&mut self, request: &Value) -> Value {
+        stamped(answer(&mut self.layer, &request.canonical()).unwrap(), "o1")
+    }
+
+    #[track_caller]
+    fn value(&mut self, request: &Value) -> Value {
+        let answer = self.read(request);
+        assert_eq!(get(&answer, "refused"), &Value::Null, "{}", answer.canonical());
+        answer
+    }
+
+    #[track_caller]
+    fn refused(&mut self, request: &Value, code: &str) {
+        let answer = self.read(request);
+        assert_eq!(get(&answer, "refused.code"), &text(code));
+        assert!(!get(&answer, "refused.message").as_str().unwrap().is_empty());
+        assert_eq!(get(&answer, "value"), &Value::Null, "a reading that failed has no value");
+    }
+}
+
+/// A solve with each kind of thing that the readings tell: turns, an undone word, macros of both alphabets, a draft of
+/// typed turns and a macro, and a macro that is chosen.
+fn told() -> Solve {
+    let mut solve = Solve::new();
+    solve.commit(&[1]);
+    solve.commit(&[2, 3, -4]);
+    solve.save("cycle", recipe(&[3, -7, 12]));
+    solve.save("cycle", recipe(&[3, -7, 12, 5]));
+    solve.save("turns of the menu", json::object([("menu", list([letters(&[17, 12])]))]));
+    let typed = json::object([("text", text("word[1, -2]"))]);
+    solve.run("operation.phase.edit", json::object([("phase", text("Prepare")), ("word", typed)]));
+    solve.run("macro.add", json::object([("phase", text("Core")), ("macro", named("cycle", 2))]));
+    solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
+    solve.commit(&[9, 10]);
+    solve.back();
+    solve.select("cycle", 2);
+    solve
+}
+
+/// What a reading must leave as it was: the revision, the position in both histories, the journal and its notes, the
+/// epochs, the records, the jobs, the previews and the generation, which a token's or a lane's admission advances.
+fn stood(solve: &Solve) -> String {
+    let (layer, store) = (&solve.layer, solve.layer.store());
+    let preview = layer.preview().map(|preview| preview.id);
+    format!(
+        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{preview:?}\n{:?}\n{}\n{:?}",
+        layer.position(),
+        store.log,
+        store.notes,
+        store.handed,
+        store.epochs,
+        layer.records(),
+        layer.live_jobs(),
+        layer.generation(),
+        layer.selected_macro(),
+    )
+}
+
+/// The requests that `solve` answers, one for each reading and one for each action that an entry can have.
+fn requests(solve: &mut Solve) -> Vec<Value> {
+    let first = solve.value(&page("moves", 200, None));
+    let mut requests = vec![page("moves", 3, None), page("layout", 3, None), library(2, None)];
+    requests.extend(["macro.selected", "draft.phases"].map(bare));
+    for entry in rows(&first, "value.entries") {
+        for name in ["undo", "redo", "rollback", "partial", "copy", "preview", "save", "branch"] {
+            requests.push(action(&first, get(entry, "entry"), name));
+        }
+    }
+    requests
+}
+
+/// No reading writes, starts, mints or moves anything, whatever it answers.
+#[test]
+fn a_reading_changes_nothing() {
+    let mut solve = told();
+    let before = stood(&solve);
+    let requests = requests(&mut solve);
+    assert!(requests.len() > 40);
+    for request in &requests {
+        solve.value(request);
+        assert!(stood(&solve) == before, "{} changed the solve", request.canonical());
+    }
+    let stale = json::object([("read", text("macro.library")), ("limit", number(0))]);
+    solve.refused(&stale, code::ARGUMENT_FORM);
+    assert!(stood(&solve) == before);
+}
+
+/// Every answer names the opening, the session, the epoch and the revision that it is of, and the request that it answers.
+/// After a turn it is another revision, and after a reopen another epoch.
+#[test]
+fn every_answer_names_the_solve_that_it_is_of() {
+    let mut solve = told();
+    let mut earlier = Vec::new();
+    for request in requests(&mut solve) {
+        let answer = solve.read(&request);
+        assert_eq!(get(&answer, "request"), &request);
+        assert_eq!(get(&answer, "read"), get(&request, "read"));
+        assert_eq!(get(&answer, "opening"), &text("o1"));
+        assert_eq!(get(&answer, "revision"), &solve.layer.revision().to_json());
+        assert_eq!(get(&answer, "reading"), &solve.layer.reading());
+        earlier.push(answer);
+    }
+    solve.commit(&[5]);
+    let again =
+        |solve: &mut Solve| [page("moves", 3, None), library(2, None), bare("draft.phases")].map(|r| solve.read(&r));
+    for answer in again(&mut solve) {
+        assert!(earlier.iter().all(|old| get(old, "revision") != get(&answer, "revision")));
+        assert!(earlier.iter().all(|old| get(old, "reading") != get(&answer, "reading")));
+    }
+    let now = solve.layer.revision().epoch;
+    for answer in again(&mut solve.reopened()) {
+        assert_ne!(get(&answer, "revision.epoch"), &number(now));
+    }
+}
+
+/// The pages of a list hold every row once, in order, whatever their size; a page that was asked for before an action, or
+/// in the opening before, is refused in words and never goes on.
+#[test]
+fn pages_skip_and_repeat_nothing_and_go_on_over_no_change() {
+    let mut solve = told();
+    for i in 0..23 {
+        solve.save(&format!("m{i:02}"), recipe(&[1 + i]));
+    }
+    type Next = fn(u64, Option<&Value>) -> Value;
+    let lists: [(Next, &str, &str); 2] =
+        [(|limit, after| page("moves", limit, after), "value.entries", "entry"), (library, "value.macros", "name")];
+    for (request, at, key) in lists {
+        let keys = |answer: &Value| rows(answer, at).iter().map(|row| get(row, key).clone()).collect::<Vec<_>>();
+        let whole = solve.value(&request(200, None));
+        assert_eq!(get(&whole, "value.next"), &Value::Null);
+        let whole = keys(&whole);
+        for limit in [1, 7, 24, whole.len() as u64] {
+            let mut part = solve.value(&request(limit, None));
+            let mut all = keys(&part);
+            while get(&part, "value.next") != &Value::Null {
+                part = solve.value(&request(limit, Some(&part)));
+                assert!((1..=limit as usize).contains(&rows(&part, at).len()));
+                all.extend(keys(&part));
+            }
+            assert_eq!(all, whole, "pages of {limit}");
+        }
+        let first = solve.value(&request(7, None));
+        solve.refused(&request(0, None), code::ARGUMENT_FORM);
+        solve.refused(&request(201, None), code::ARGUMENT_FORM);
+        solve.reopened().refused(&request(7, Some(&first)), code::REVISION_CHANGED);
+        solve.commit(&[8]);
+        solve.refused(&request(7, Some(&first)), code::REVISION_CHANGED);
+    }
+    // A cursor that no page gave starts nowhere.
+    let mut other = solve.value(&library(7, None));
+    let Value::Object(fields) = &mut other else { unreachable!() };
+    fields.insert("value".to_owned(), json::object([("next", text("macro/none"))]));
+    solve.refused(&library(7, Some(&other)), code::REVISION_GONE);
+}
+
+/// A page of long names ends at its bytes, not at its limit, and the next one goes on behind it.
+#[test]
+fn a_page_of_the_library_is_bounded_in_bytes() {
+    let mut solve = Solve::new();
+    for i in 0..30 {
+        solve.save(&format!("{i:02}{}", "\u{1f9e9}\"".repeat(500)), recipe(&[1 + i]));
+    }
+    let (mut count, mut pages, mut after) = (0, 0, None::<Value>);
+    loop {
+        let part = solve.value(&library(200, after.as_ref()));
+        assert!(get(&part, "value").canonical().len() <= PAGE_BYTES);
+        (count, pages) = (count + rows(&part, "value.macros").len(), pages + 1);
+        if get(&part, "value.next") == &Value::Null {
+            break;
+        }
+        after = Some(part);
+    }
+    assert!(count == 30 && pages > 2, "{count} macros in {pages} pages");
+}
+
+/// An action is asked for by the entry's stable number, never by its place in the list, and an entry that cannot do it says
+/// why in the layer's word. A number that is no entry is refused.
+#[test]
+fn an_action_names_its_entry_and_says_why_it_cannot_be_done() {
+    let mut solve = told();
+    let first = solve.value(&page("moves", 200, None));
+    let entries = rows(&first, "value.entries");
+    let undone = entries.iter().find(|entry| get(entry, "state") == &text("undone")).unwrap();
+    let redo = solve.value(&action(&first, get(undone, "entry"), "redo"));
+    assert_eq!(get(&redo, "value.args.hint.target"), get(undone, "entry"));
+    for entry in entries {
+        for name in ["undo", "redo", "rollback", "partial"] {
+            let told = solve.value(&action(&first, get(entry, "entry"), name));
+            assert_eq!(get(&told, "value"), get(entry, &format!("actions.{name}")), "the page says the same");
+            let unavailable = get(&told, "value").get("unavailable").and_then(Value::as_str);
+            assert!(unavailable.is_none_or(|why| !why.is_empty()));
+            assert!(unavailable.is_some() || get(&told, "value").get("row").is_some());
+        }
+    }
+    solve.refused(&action(&first, &number(999), "undo"), code::REVISION_GONE);
+}
+
+/// A phase that is too long for an answer says so, and its turns are still counted; the other phases are whole.
+#[test]
+fn a_long_phase_is_told_as_long_and_not_as_empty() {
+    let mut solve = Solve::new();
+    let long: Vec<i64> = (0..20_000).map(|i| 1 + i % 1_200).collect();
+    let phase = |name: &str, word: Value| json::object([("phase", text(name)), ("word", word)]);
+    solve.run("operation.phase.edit", phase("Core", recipe(&long)));
+    solve.run("operation.phase.edit", phase("Cleanup", recipe(&[4])));
+    let told = solve.value(&bare("draft.phases"));
+    assert!(told.canonical().len() < PAGE_BYTES);
+    let [prepare, core, cleanup] = rows(&told, "value.phases") else { panic!("three phases") };
+    assert_eq!([get(core, "parts"), get(core, "letters")], [&Value::Null; 2]);
+    assert_eq!((get(core, "turns"), get(core, "notice")), (&number(20_000), &text(LONG_PHASE)));
+    assert_eq!((get(cleanup, "letters"), get(cleanup, "notice")), (&letters(&[4]), &Value::Null));
+    assert_eq!((get(prepare, "turns"), get(prepare, "parts")), (&number(0), &list([])));
+}
+
+/// A request of another form is no reading.
+#[test]
+fn a_request_of_another_form_answers_no_reading() {
+    let mut solve = Solve::new();
+    for request in ["", "[]", "{}", r#"{"read":7}"#, r#"{"read":"history"}"#, r#"{"read":"draft.phases","limit":1}"#] {
+        assert_eq!(answer(&mut solve.layer, request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
+    }
+}
+
+/// `tests/data/solve-readings.json` is what this module answers now, but for the epoch, which is random: 7 stands for it.
+/// Run with `C600_WRITE_READINGS=1` to write it anew, and run LookLab's tests on it then.
+#[cfg(debug_assertions)]
+#[test]
+fn the_tracked_answers_are_this_modules() {
+    use c600_command::RecordValue;
+    let mut solve = told();
+    let epoch = solve.layer.revision().epoch;
+    let mut cases: Vec<String> = Vec::new();
+    let mut case = |solve: &mut Solve, name: &str, request: &Value| -> Value {
+        let (revision, answer) = (solve.layer.revision().to_json(), solve.read(request));
+        let case = json::object([
+            ("name", text(name)),
+            ("request", request.clone()),
+            ("revision", revision),
+            ("answer", answer.clone()),
+        ]);
+        cases.push(case.canonical().replace(&format!("\"epoch\":{epoch}"), "\"epoch\":7"));
+        answer
+    };
+    let first = case(&mut solve, "history first", &page("moves", 4, None));
+    case(&mut solve, "history next", &page("moves", 4, Some(&first)));
+    case(&mut solve, "history layout", &page("layout", 4, None));
+    let entry = |at: usize| get(&rows(&first, "value.entries")[at], "entry").clone();
+    case(&mut solve, "action redo", &action(&first, &entry(0), "redo"));
+    case(&mut solve, "action undo", &action(&first, &entry(1), "undo"));
+    case(&mut solve, "action copy", &action(&first, &entry(1), "copy"));
+    case(&mut solve, "action preview", &action(&first, &entry(1), "preview"));
+    case(&mut solve, "action save", &action(&first, &entry(1), "save"));
+    case(&mut solve, "selected", &bare("macro.selected"));
+    case(&mut solve, "phases", &bare("draft.phases"));
+
+    let good = solve.layer.record("macro/cycle").unwrap().clone();
+    let with = |field: &str, value: Value| {
+        let mut fields = good.payload.as_object().unwrap().clone();
+        fields.insert(field.to_owned(), value);
+        RecordValue { payload: Value::Object(fields), provenance: good.provenance.clone() }
+    };
+    let old = ["relation", "trace", "word"].map(|key| (key, text("word-key/0")));
+    solve.layer.fault_replace_record("macro/damaged", with("letters", letters(&[1])));
+    solve.layer.fault_replace_record("macro/old", with("keys", json::object(old)));
+    let part = case(&mut solve, "library first", &library(3, None));
+    case(&mut solve, "library next", &library(3, Some(&part)));
+
+    // The macro that the draft and the choice name is another one now.
+    solve.save("cycle", recipe(&[1]));
+    case(&mut solve, "selected changed", &bare("macro.selected"));
+    case(&mut solve, "phases changed", &bare("draft.phases"));
+    case(&mut solve, "history stale", &page("moves", 4, Some(&first)));
+    case(&mut solve, "library stale", &library(3, Some(&part)));
+    let mut fresh = Solve::new();
+    let epoch = fresh.layer.revision().epoch;
+    for (name, request) in [
+        ("history empty", page("moves", 4, None)),
+        ("library empty", library(3, None)),
+        ("selected none", bare("macro.selected")),
+        ("phases empty", bare("draft.phases")),
+    ] {
+        case(&mut fresh, name, &request);
+    }
+    let cases = cases.join(",\n").replace(&format!("\"epoch\":{epoch}"), "\"epoch\":7");
+    let made = format!("{{\"format\":\"magic600-solve-readings/1\",\"cases\":[\n{cases}\n]}}\n");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/solve-readings.json");
+    if std::env::var_os("C600_WRITE_READINGS").is_some() {
+        std::fs::write(&path, &made).unwrap();
+    }
+    let kept = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+    let differs = kept.lines().zip(made.lines()).find(|(kept, made)| kept != made);
+    assert!(kept == made, "{} is not what the host answers now: {differs:?}", path.display());
+}
+
+/// One page of a history of 10,000 actions, and the library of 1,000 macros, as the frame thread reads them.
+#[test]
+#[ignore = "long lists, measured by hand"]
+fn measured_pages() {
+    let mut solve = Solve::new();
+    for i in 0..10_000 {
+        solve.commit(&[1 + i % 1_200]);
+    }
+    let time = |solve: &mut Solve, name: &str, request: &Value| {
+        let mut taken: Vec<Duration> = Vec::new();
+        let mut told = (Value::Null, 0);
+        for _ in 0..9 {
+            let start = Instant::now();
+            let answer = answer(&mut solve.layer, &request.canonical()).unwrap();
+            let bytes = answer.canonical().len();
+            taken.push(start.elapsed());
+            told = (answer, bytes);
+        }
+        taken.sort();
+        let count = ["value.entries", "value.macros"].iter().find_map(|at| {
+            at.split('.').try_fold(&told.0, |value, key| value.get(key))?.as_array().map(<[Value]>::len)
+        });
+        println!("{name}: {count:?} rows, {} bytes, median {:?}, longest {:?}", told.1, taken[4], taken[8]);
+        told.0
+    };
+    for limit in [50, 200] {
+        let mut part = time(&mut solve, &format!("history, first {limit}"), &page("moves", limit, None));
+        for _ in 0..(5_000 / limit) {
+            part = solve.value(&page("moves", limit, Some(&part)));
+        }
+        time(&mut solve, &format!("history, middle {limit}"), &page("moves", limit, Some(&part)));
+    }
+    for (kind, length) in [("short", 24), ("long", 1_000)] {
+        for i in 0..1_000 {
+            let word: Vec<i64> = (0..length).map(|k| 1 + (i * 7 + k * 131) % 1_200).collect();
+            solve.save(&format!("m{i:04}"), recipe(&word));
+        }
+        for limit in [50, 200] {
+            let part = time(&mut solve, &format!("library {kind}, first {limit}"), &library(limit, None));
+            time(&mut solve, &format!("library {kind}, second {limit}"), &library(limit, Some(&part)));
+        }
+        let start = Instant::now();
+        assert_eq!(solve.layer.macro_library().len(), 1_000);
+        println!("library {kind}, all 1,000 macros at once: {:?}", start.elapsed());
+    }
+}

@@ -15,8 +15,10 @@
 //! The pose table is kept canonical after every commit (identity first, then by exact key), so equal configurations
 //! have equal tables, and the digest covers the exact pose of every moved piece.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use c600_kernel::json::{self, Value};
 use num_traits::ToPrimitive;
@@ -333,6 +335,33 @@ impl StraddlerSet {
 
 type Anchors = Arc<Vec<(usize, Vec<u32>)>>;
 
+/// What this thread has done so far, for the tests that count it: what a session's opening costs is judged by these
+/// counts and not by a clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Pose digests computed ([`State::digest`]).
+    pub digests: u64,
+    /// Twists applied one at a time ([`State::apply`]).
+    pub turns: u64,
+    /// Letters given to a literal digest ([`crate::levels::word_digest`]).
+    pub hashed: u64,
+}
+
+thread_local! {
+    static WORK: Cell<Work> = const { Cell::new(Work { digests: 0, turns: 0, hashed: 0 }) };
+}
+
+/// [`Work`] of this thread so far.
+pub fn work() -> Work {
+    WORK.with(Cell::get)
+}
+
+pub(crate) fn count(done: impl FnOnce(&mut Work)) {
+    let mut work = work();
+    done(&mut work);
+    WORK.with(|w| w.set(work));
+}
+
 /// Saved `State` cache fields so a multi-step read can leave caches unchanged on cancellation.
 pub(crate) struct CacheSnapshot {
     groups: Option<Arc<Vec<(u32, Vec<u32>)>>>,
@@ -350,6 +379,8 @@ pub struct State {
     groups: Option<Arc<Vec<(u32, Vec<u32>)>>>,
     /// Anchor splits by pose id, valid until the next change.
     anchors: HashMap<u32, Anchors>,
+    /// The digest once it was asked, valid until the next change.
+    digest: OnceLock<String>,
 }
 
 fn eval(ev: &Evaluator, v: &VForm, cl: &mut Classification, budget: Option<u64>) -> Class {
@@ -370,7 +401,24 @@ impl State {
             lookup: HashMap::from([(identity, 0)]),
             groups: None,
             anchors: HashMap::new(),
+            digest: OnceLock::new(),
         }
+    }
+
+    /// The configuration whose piece p has the lattice pose `poses[p]`, one K⁺ index for each piece, with the canonical
+    /// table that [`State::apply`] leaves.
+    pub(crate) fn of_lattice(menu: Option<Arc<Menu>>, poses: &[u16]) -> State {
+        let mut id_of = vec![0u32; ORDER];
+        poses.iter().for_each(|&k| id_of[k as usize] = 1);
+        id_of[0] = 0;
+        let mut state = State::new(menu);
+        for k in 1..ORDER {
+            if id_of[k] != 0 {
+                id_of[k] = state.intern(Pose::K(k as u16));
+            }
+        }
+        state.pose_id = poses.iter().map(|&k| id_of[k as usize]).collect();
+        state
     }
 
     pub fn menu(&self) -> Option<&Menu> {
@@ -456,6 +504,7 @@ impl State {
     fn invalidate(&mut self) {
         self.groups = None;
         self.anchors.clear();
+        self.digest = OnceLock::new();
     }
 
     /// The off-lattice pose groups: ascending pose id, members ascending. Checks `cancel` every 4,096 pieces when
@@ -762,6 +811,7 @@ impl State {
 
     /// Replaces g_A by g g_A for the inside pieces and makes the table canonical.
     fn commit(&mut self, ctx: &Context, twist: &Twist, inside: &[u32]) {
+        count(|w| w.turns += 1);
         let mut uniq: Vec<u32> = inside.iter().map(|&p| self.pose_id[p as usize]).collect();
         uniq.sort_unstable();
         uniq.dedup();
@@ -809,20 +859,26 @@ impl State {
     }
 
     /// The canonical digest: SHA-256 over the spaced JSON matrix and the sorted little-endian member IDs of every moved
-    /// pose group, in key order. Equal configurations have equal digests.
+    /// pose group, in key order. Equal configurations have equal digests. It is computed when it is first asked and kept
+    /// until the state changes.
     pub fn digest(&self, ctx: &Context) -> String {
+        self.digest.get_or_init(|| self.compute_digest(ctx)).clone()
+    }
+
+    fn compute_digest(&self, ctx: &Context) -> String {
+        count(|w| w.digests += 1);
         let mut members: Vec<Vec<u32>> = vec![Vec::new(); self.poses.len()];
         for (p, &id) in self.pose_id.iter().enumerate() {
             if id != 0 {
                 members[id as usize].push(p as u32);
             }
         }
-        let mut items: Vec<(String, &[u32])> = members
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| !m.is_empty())
-            .map(|(id, m)| (matrix_spaced(self.pose_matrix(ctx, id as u32)), m.as_slice()))
-            .collect();
+        let key = |id: usize| match &self.poses[id] {
+            Pose::K(k) => Cow::Borrowed(ctx.kplus.text(*k, &ctx.model)),
+            Pose::M(m) => Cow::Owned(matrix_spaced(m)),
+        };
+        let groups = members.iter().enumerate().filter(|(_, m)| !m.is_empty());
+        let mut items: Vec<(Cow<str>, &[u32])> = groups.map(|(id, m)| (key(id), m.as_slice())).collect();
         items.sort();
         let mut bytes = Vec::new();
         for (key, m) in items {

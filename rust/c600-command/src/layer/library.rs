@@ -18,6 +18,8 @@
 //!   a macro stays readable: its text says that the solver's own inline word was saved, which is what the host's own
 //!   block says, so the reader is asked about that block.
 
+use std::ops::Bound;
+
 use super::*;
 
 /// H-08's row that marks a macro of the library.
@@ -47,11 +49,22 @@ impl MacroRevisionRef {
     }
 }
 
-/// A macro as the window lists it: the reference the rows take, and what the record says of the word.
+/// A macro as the window lists it: the reference the rows take, what the record says of the word, and whether the draft
+/// takes it. A record that cannot be read or used is listed too, with the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryMacro {
     pub reference: MacroRevisionRef,
+    /// The name that the record has.
     pub name: String,
+    /// `None` for a record that gives no macro.
+    pub word: Option<LibraryWord>,
+    /// What `macro.add` answers for this macro now, whatever the draft holds; `None` when the draft takes it.
+    pub refusal: Option<Error>,
+}
+
+/// What a macro's record says of its word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryWord {
     pub alphabet: Alphabet,
     /// The number of literal letters.
     pub length: u64,
@@ -118,22 +131,39 @@ fn inline_block(block: &str) -> bool {
     block == MACRO_PROVENANCE || block_form(block).is_some()
 }
 
+fn read_macro(value: &RecordValue) -> Result<Macro, Error> {
+    Macro::read(&value.payload).map_err(|why| Error::new(code::NAMED_OBJECT_INVALID, why))
+}
+
 impl<S: Store> CommandLayer<S> {
-    /// Every macro of the library in name order, those of the other puzzle included.
+    /// Every macro of the library in name order: those of the other puzzle and those that cannot be used included.
     pub fn macro_library(&self) -> Vec<LibraryMacro> {
-        let records = self.records.keys().filter(|name| name.starts_with(MACRO_PREFIX));
-        records.filter_map(|name| self.library_macro(name)).collect()
+        self.macro_library_after(None).collect()
+    }
+
+    /// The macros after the record `after`, or all of them, each read when it is taken, so that a host lists a long library
+    /// in pages.
+    pub fn macro_library_after<'a>(&'a self, after: Option<&str>) -> impl Iterator<Item = LibraryMacro> + 'a {
+        let from = Bound::Excluded(after.unwrap_or(MACRO_PREFIX));
+        let records = self.records.range::<str, _>((from, Bound::Unbounded)).map(|(name, _)| name);
+        records.take_while(|name| name.starts_with(MACRO_PREFIX)).filter_map(|name| self.library_macro(name))
     }
 
     fn library_macro(&self, record: &str) -> Option<LibraryMacro> {
         let held = self.records.get(record)?;
-        let read = Macro::from_payload(&held.value.as_ref()?.payload)?;
+        let value = held.value.as_ref()?;
+        let read = read_macro(value);
+        let taken = read.as_ref().map_err(Error::clone).and_then(|read| self.takes_macro(read, value, true));
         Some(LibraryMacro {
             reference: MacroRevisionRef { record: record.to_owned(), version: held.version },
-            name: read.name,
-            alphabet: read.alphabet,
-            length: read.length,
-            literal: read.literal,
+            name: record.strip_prefix(MACRO_PREFIX)?.to_owned(),
+            word: read.ok().map(|read| LibraryWord {
+                alphabet: read.alphabet,
+                length: read.length,
+                literal: read.literal,
+            }),
+            // Turning Jumble off helps only a macro that nothing else keeps out.
+            refusal: taken.and_then(|()| self.retained_mode()).err(),
         })
     }
 
@@ -182,8 +212,13 @@ impl<S: Store> CommandLayer<S> {
     /// The turns of the macro in `value` for the draft, which is a word of the retained puzzle's own turns. With
     /// `admit`, the host's reader must admit the macro as it must a kept record's word (KN5.26).
     pub(super) fn macro_turns(&self, value: &RecordValue, admit: bool) -> Result<Vec<i64>, Error> {
-        let read = Macro::from_payload(&value.payload)
-            .ok_or_else(|| Error::new(code::NAMED_OBJECT_INVALID, "the record holds no macro"))?;
+        let read = read_macro(value)?;
+        self.takes_macro(&read, value, admit)?;
+        Ok(read.letters)
+    }
+
+    /// Whether the draft takes the macro `read` of the record `value`, as [`CommandLayer::macro_turns`] says.
+    fn takes_macro(&self, read: &Macro, value: &RecordValue, admit: bool) -> Result<(), Error> {
         if read.alphabet != Alphabet::Full {
             let detail = format!("`{}` is a word of the twist menu, which plays with Jumble on", read.name);
             return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
@@ -201,7 +236,16 @@ impl<S: Store> CommandLayer<S> {
             };
             reader.admit_kept(block.as_bytes(), &self.blocks)?;
         }
-        Ok(read.letters)
+        Ok(())
+    }
+
+    /// Puts `value` into the record `name` with no action and no check, as a damaged session would hold it: no journal that
+    /// opens gives one. A test hook, in the same builds as [`CommandLayer::hold_commit_lane`].
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn fault_replace_record(&mut self, name: &str, value: RecordValue) {
+        let version = self.records.get(name).map_or(0, |held| held.version) + 1;
+        self.records.insert(name.to_owned(), WorkspaceRecord { version, value: Some(value) });
     }
 
     /// The block of an inline macro: the host's own, or [`MACRO_PROVENANCE`] while the host gives none.

@@ -21,7 +21,7 @@
 //! the retained state; the journal keeps the exit's record ([`exit_record`]), not the poses, and a reopen replays the
 //! journal to the exit and checks the checkpoint again.
 
-use c600_jumble::levels::{self, Base, Derivation, Derived, Partial, NU_LEN};
+use c600_jumble::levels::{self, Base, Derivation, Derived, Labelled, Partial, WordDigest, NU_LEN};
 use c600_jumble::nu;
 use c600_jumble::state::EngineError;
 use c600_jumble::twist::Twist;
@@ -286,7 +286,7 @@ pub(crate) fn replay_poses(twists: &Twists, word: &[Twist]) -> Result<(Derived, 
 pub(crate) fn exit_record(
     identity: &IdentityBlock,
     episode: &str,
-    journal: &[Twist],
+    journal: &WordDigest,
     poses: &str,
     labels: &str,
     nu_source: &str,
@@ -302,7 +302,7 @@ pub(crate) fn exit_record(
         ("program", text(nu::CERTIFICATE_PROGRAM_SHA256)),
     ]);
     let derivation =
-        json::object([("letters", Value::Int(journal.len() as i64)), ("word", text(&levels::word_digest(journal)))]);
+        json::object([("letters", Value::Int(journal.letters() as i64)), ("word", text(&journal.digest()))]);
     json::object([
         ("certificate", certificate),
         ("episode", text(episode)),
@@ -343,15 +343,17 @@ pub(crate) fn exit_reads(value: &Value) -> bool {
         && named("contract_revision")
 }
 
-/// An exit at A5's label checkpoint: the retained state at the exit's labels and the exit's record.
+/// An exit at A5's label checkpoint: the retained state at the exit's labels, the exit's record and the digest of the
+/// journal that the record names, which a later exit's journal goes on from.
 pub(crate) struct Exit {
     pub(crate) state: Snapshot,
     pub(crate) record: Value,
+    pub(crate) journal: WordDigest,
 }
 
 /// A5's exit from `value`, the head's value with Jumble on, ending the episode that the entry `episode` began (ONE.54,
-/// JI.25, JI.27; draft). `journal` is the jumbling journal from solved to the head, along which the head's value is
-/// derived, so its reachability claim is witnessed at its own poses.
+/// JI.25, JI.27; draft). `journal` is the digest of the jumbling journal from solved to the head, along which the
+/// head's value is derived, so its reachability claim is witnessed at its own poses.
 ///
 /// A5's label checkpoint (`levels::label_checkpoint`) decides. ν comes from the identity labels or a retained witness
 /// where they show it, and otherwise from the ν row (`c600_jumble::nu::nu`). A piece off the lattice is
@@ -365,16 +367,17 @@ pub(crate) fn exit(
     kernel: &Kernel,
     value: &Derived,
     episode: &str,
-    journal: &[Twist],
+    journal: WordDigest,
 ) -> Result<Exit, Error> {
     let ctx = &*twists.context;
     let mismatch = |detail: &str| Error::new(code::STATE_HASH_MISMATCH, detail);
     let engine = |error: EngineError| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-    let checkpoint = |shown: Option<&[i64]>| levels::label_checkpoint(ctx, value.state(), value.reachability(), shown);
+    let labelled = Labelled::new(value.state());
+    let checkpoint = |shown: Option<&[i64]>| levels::label_checkpoint_of(ctx, &labelled, value.reachability(), shown);
     let mut verdict = checkpoint(None).map_err(engine)?;
     if matches!(verdict, levels::Verdict::Unknown(_)) {
         // Neither the identity labels nor a retained witness show ν here: the ν row computes it.
-        if let Partial::Total(row) = nu::nu(ctx, Base::Derived(value)).map_err(engine)?? {
+        if let Partial::Total(row) = nu::nu_of(ctx, &labelled, value.reachability()).map_err(engine)?? {
             verdict = checkpoint(Some(&row.values()[..])).map_err(engine)?;
         }
     }
@@ -386,7 +389,7 @@ pub(crate) fn exit(
             return Err(Error::new(code::JUMBLE_OFF_NOT_SHOWN_REACHABLE, detail));
         }
     };
-    let labels = match levels::labels(ctx, value.state()).map_err(engine)? {
+    let labels = match labelled.labels(ctx).map_err(engine)? {
         Partial::Total(labels) => labels,
         _ => return Err(mismatch("a label checkpoint's labels are not total")),
     };
@@ -396,15 +399,15 @@ pub(crate) fn exit(
     if !in_order || evidence.get("labels_digest").and_then(Value::as_str) != Some(digest.as_str()) {
         return Err(mismatch("the checkpoint's labels are not the labels of its poses"));
     }
-    let state = kernel.state_from_labels(labels.labels).filter(|state| state.digest() == digest);
+    let state = kernel.state_from_labels(labels.labels.clone()).filter(|state| state.digest() == digest);
     let state = state.ok_or_else(|| mismatch("the checkpoint's labels are not a state of 600-cell-Full"))?;
     let text = |key: &str| evidence.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
     let (poses, source, contract) = (text("pose_digest"), text("nu_source"), text("contract_revision"));
-    let record = exit_record(value.identity(), episode, journal, &poses, &digest, &source, &contract);
+    let record = exit_record(value.identity(), episode, &journal, &poses, &digest, &source, &contract);
     if !exit_reads(&record) {
         return Err(mismatch("the checkpoint's evidence does not form an exit record"));
     }
-    Ok(Exit { state, record })
+    Ok(Exit { state, record, journal })
 }
 
 /// The refusal for a label checkpoint's no (A5, JI.27): the fact only, with no correction.
@@ -495,7 +498,8 @@ mod tests {
     #[test]
     fn an_exit_record_reads_and_no_other_form_does() {
         let digest = "0123456789abcdef".repeat(4);
-        let record = exit_record(&block(Puzzle::Jumbling), "e7", &[], &digest, &digest, "supplied", "contract");
+        let record =
+            exit_record(&block(Puzzle::Jumbling), "e7", &WordDigest::of(&[]), &digest, &digest, "supplied", "contract");
         assert!(exit_reads(&record), "{}", record.canonical());
         assert!(!crossing_reads(&record));
         let entry = entry_record(&block(Puzzle::Jumbling), &[1, -2]);
@@ -531,7 +535,7 @@ mod tests {
     fn an_exit_root_record_reads_and_no_other_form_does() {
         let jumbling = block(Puzzle::Jumbling);
         let digest = "0123456789abcdef".repeat(4);
-        let exit = exit_record(&jumbling, "e7", &[], &digest, &digest, "supplied", "contract");
+        let exit = exit_record(&jumbling, "e7", &WordDigest::of(&[]), &digest, &digest, "supplied", "contract");
         let record = exit_root_record(&jumbling, &exit, "e9", &[1, -2, 1]);
         assert!(crossing_reads(&record) && !exit_reads(&record), "{}", record.canonical());
         assert_eq!(record.get("exit").and_then(Value::as_str), Some(crate::receipt::digest(&exit).as_str()));

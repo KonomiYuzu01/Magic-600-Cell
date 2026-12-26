@@ -132,6 +132,7 @@ pub mod panels;
 pub mod preload;
 pub mod preview;
 pub mod programs;
+pub mod readings;
 pub mod reads;
 pub mod research;
 pub mod results;
@@ -2257,7 +2258,12 @@ pub unsafe extern "C" fn m6h_twist_transform(
     }
 }
 
-/// Returns the selected menu item's exact release check in the answer, at the adopted head only.
+/// The exact release check of menu item `item` at cap `cap`, at the adopted head `revision` only. It waits for nothing: a
+/// worker computes the check ([`reads`]), and until it is known the answer is `{"status":"pending"}`, so the caller asks
+/// again in the next frame. The first question about another turn or another head starts its check and stops the one before.
+/// Then the answer is the kernel's (`c600_jumble::observe::cuts::release_check`): the turn is allowed only when `admissible`
+/// is true, and a blocked one has every piece that crosses its cut in `blocked_by`. A check that failed answers
+/// [`M6H_E_SESSION`] once, and the next question starts it again. While a key batch holds the session, the answer is pending.
 ///
 /// # Safety
 /// The handle is live and exclusively owned.
@@ -2265,11 +2271,15 @@ pub unsafe extern "C" fn m6h_twist_transform(
 pub unsafe extern "C" fn m6h_slice_check(handle: *mut ShellHost, revision: u64, cap: u32, item: u64) -> i32 {
     unsafe {
         with_host(handle, |shell| {
-            shell.settle_keys(true)?;
-            if revision != shell.revision || revision != shell.assigned {
-                return Err((M6H_E_UNAVAILABLE, "the slice preview's revision is no longer current".to_owned()));
+            let mut check = None;
+            if shell.settle_keys(false)? {
+                if revision != shell.revision || revision != shell.assigned {
+                    return Err((M6H_E_UNAVAILABLE, "the slice preview's revision is no longer current".to_owned()));
+                }
+                let turns = shell.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
+                check = turns.release_check(cap, item).map_err(|e| (M6H_E_SESSION, e))?;
             }
-            shell.answer = shell.turns_read()?.release_check(cap, item).map_err(|e| (M6H_E_SESSION, e))?.canonical();
+            shell.answer = check.unwrap_or_else(|| "{\"status\":\"pending\"}".to_owned());
             Ok(())
         })
     }

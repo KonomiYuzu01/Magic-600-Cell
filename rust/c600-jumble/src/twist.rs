@@ -458,6 +458,16 @@ impl Menu {
     pub fn contains(&self, ctx: &Context, twist: &Twist) -> bool {
         self.index_of_matrix(ctx, twist.grip, &twist.matrix).is_some()
     }
+
+    /// [`Menu::contains`] for the exact rotation of the K⁺ element k at cap c: with the cap's frame f in K⁺, fᵀgf is the
+    /// matrix of an element too, so none is multiplied.
+    pub fn contains_element(&self, ctx: &Context, c: usize, k: u16) -> bool {
+        let kp = &ctx.kplus;
+        c < POLES && {
+            let f = kp.frame_idx[c];
+            self.keys.contains_key(kp.matrix(kp.compose(kp.compose(kp.inv[f as usize], k), f), &ctx.model))
+        }
+    }
 }
 
 /// The exact rotation of a K⁺ element as a twist at grip c, when it fixes n_c.

@@ -179,8 +179,14 @@ fn a_slice_checks_the_selected_item_without_committing() {
     // SAFETY: the live handle is exclusively used by this test.
     unsafe {
         assert_eq!(m6h_slice_check(run.host, revision + 1, cap, item), M6H_E_UNAVAILABLE);
-        run.ok(m6h_slice_check(run.host, revision, cap, item));
-        let checked = run.answer();
+        let checked = loop {
+            run.ok(m6h_slice_check(run.host, revision, cap, item));
+            let answer = run.answer();
+            if answer.get("status").and_then(Value::as_str) != Some("pending") {
+                break answer;
+            }
+            std::thread::yield_now();
+        };
         assert_eq!(checked.get("letter_cap"), Some(&Value::Int(i64::from(cap))));
         assert_eq!(checked.get("applied_letters"), Some(&Value::Int(1)));
         assert!(checked.get("rim_after").and_then(|r| r.get("N_c")).and_then(Value::as_i64).is_some());

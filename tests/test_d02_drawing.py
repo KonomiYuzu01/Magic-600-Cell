@@ -566,7 +566,10 @@ class D01MotionShell(unittest.TestCase):
         self.assertNotIn("Model.Release()", follow)
         finish = slice_shell[slice_shell.index("private static void Finish"):slice_shell.index("public static void FocusLost")]
         self.assertLess(finish.index("_previewAt != revision"), finish.index("Model.Release()"))
-        self.assertIn("chrome.CheckSliceTwist(twist, revision", finish)
+        # A key that comes up with no turn under it (Shift let go before Down) leaves the turn that is being checked.
+        self.assertLess(finish.index("if (Model.Previewing is not { } preview) return;"), finish.index("Drop();"))
+        self.assertIn("chrome.CheckSliceTwist(twist, revision, out var owed)", finish)
+        self.assertIn("Model.Check(revision, release, System.Environment.TickCount64);", finish)
         self.assertEqual(slice_shell.count("Model.Release()"), 1)
         self.assertNotIn("InputEventMouse", slice_shell)
         self.assertIn("Model.SetShell(max);", slice_shell)

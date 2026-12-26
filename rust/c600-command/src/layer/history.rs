@@ -203,7 +203,10 @@ impl<S: Store> CommandLayer<S> {
         Some(Gesture { order: t.order, name: gesture.into(), direction, landed, of, target })
     }
 
-    fn reading(&self) -> Value {
+    /// Where the session stands, as every page of a list names it: its name, the epoch, the newest action and the
+    /// generation ([`CommandLayer::generation`]). A list that goes on after a page gives it back
+    /// ([`CommandLayer::check_reading`]).
+    pub fn reading(&self) -> Value {
         // Session occurs twice in the header. Keep a distinct key for an
         // oversized ID so its digest can never alias a literal session name.
         let session = text(&self.revision.session);
@@ -220,7 +223,8 @@ impl<S: Store> CommandLayer<S> {
         ])
     }
 
-    fn check_reading(&self, at: &Value) -> Result<(), Error> {
+    /// Refuses a reading `at` that is not the present one, so that no list goes on over a change.
+    pub fn check_reading(&self, at: &Value) -> Result<(), Error> {
         if at.as_object().is_none_or(|fields| fields.len() != 4)
             || at.get("session").or_else(|| at.get("session_digest")).and_then(Value::as_str).is_none()
             || natural(at, "generation").is_none()
@@ -230,7 +234,7 @@ impl<S: Store> CommandLayer<S> {
             return Err(form());
         }
         if *at != self.reading() {
-            return Err(Error::new(code::REVISION_CHANGED, "the history reading changed"));
+            return Err(Error::new(code::REVISION_CHANGED, "the solve changed after this was read"));
         }
         Ok(())
     }

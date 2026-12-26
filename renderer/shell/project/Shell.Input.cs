@@ -37,7 +37,7 @@ internal sealed class WindowInput
     private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
 
     /// <summary>Whether Esc closes something that lies nearer than the preview.</summary>
-    internal bool BeforePreview => EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _tuning() is { InView: true, Model.Pending: true });
+    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _tuning() is { InView: true, Model.Pending: true });
 
     /// <summary>Where the keyboard is now.</summary>
     internal InputPlace Place()
