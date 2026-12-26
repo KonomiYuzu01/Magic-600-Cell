@@ -1178,7 +1178,7 @@
     "keep",
     "redesign"
    ],
-   "note": "Also checks the solver-supplied menu word at the current snapshot, with optional unit and cap; returns all EH-25 fields and chronological prefix coverage. A false step flag is data, not execution refusal. JI.11, JI.32.",
+   "note": "Also checks the solver-supplied menu word at the current snapshot, with optional unit and cap; returns all EH-25 fields and chronological prefix coverage. A false step flag is data, not execution refusal. JI.11, JI.32. The names in fields are exactly first_refused_prefix, net, support, gains, losses and end, each at most once; an unknown name is refused.",
    "lane": "exclusive",
    "arguments": {
     "draft": "ResolvedDraftRef|WordRef",

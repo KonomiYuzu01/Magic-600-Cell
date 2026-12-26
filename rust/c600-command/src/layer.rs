@@ -111,6 +111,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -167,6 +168,7 @@ use library::MACRO_SELECT_ROW;
 use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
+pub mod check;
 pub mod completion;
 pub mod computing;
 mod documents;
@@ -193,6 +195,7 @@ pub mod setups;
 pub mod solve_record;
 pub mod solving;
 
+use check::{Check, CHECK_ROW};
 use computing::Held;
 use listing::Listing;
 pub use names::{
@@ -517,6 +520,8 @@ enum JobKind {
     },
     /// A repair list that the host took to compute it on a worker ([`listing`]).
     Listing(Box<Listing>),
+    /// `operation.check`'s job, which waits or which a worker computes ([`check`]).
+    Check(Box<Check>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
     /// invocation's arguments, which the host's document service runs, and what an export's admission took for it. A
     /// backup's arguments are its file and its basis ([`documents`]).
@@ -940,6 +945,62 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     Ok(args)
 }
 
+/// What a preview's summary reports of a derivation from `base`, and its gains and losses ([`CommandLayer::analyse`]).
+fn analysis(
+    kernel: &Kernel,
+    base: &Snapshot,
+    end: Option<&Snapshot>,
+    effect: &Effect,
+    protection: &Protection,
+) -> Result<Value, Error> {
+    let (gains, losses) = gains_and_losses(kernel, base, effect)?;
+    let verdict = match protection.verdict {
+        Verdict::Clear => "clear",
+        Verdict::Moves => "moves",
+    };
+    let positions = |list: Vec<i64>| Value::Array(list.into_iter().map(Value::Int).collect());
+    Ok(json::object([
+        ("literal", Value::String(effect.expansion_sha256.clone())),
+        ("base", Value::String(base.digest().to_owned())),
+        ("end", end.map_or(Value::Null, |s| Value::String(s.digest().to_owned()))),
+        ("net_sha256", Value::String(effect.net_sha256.clone())),
+        ("net_moved_stickers", Value::Int(effect.moved_stickers() as i64)),
+        ("net_moved_pieces", Value::Int(effect.moved_pieces as i64)),
+        ("primitive_count", Value::Int(effect.primitive_count as i64)),
+        ("support", rows_json(&effect.support)),
+        ("conflicts", rows_json(&protection.conflicts)),
+        ("verdict", Value::String(verdict.into())),
+        ("mode", Value::String(policy_name(protection.mode).to_owned())),
+        ("first_refused_prefix", protection.first_refused_prefix.map_or(Value::Null, |n| Value::Int(n as i64))),
+        ("gains", positions(gains)),
+        ("losses", positions(losses)),
+    ]))
+}
+
+/// LB2's gains and losses of `effect` applied to `base` (0.4's exact gains and losses; draft): the positions,
+/// each named by its home piece as KN2.4's `positions` row names it, in increasing order, whose home piece is not
+/// solved in `base` and is solved after the effect (gains), and the reverse (losses). A position is finished when
+/// every sticker of its home piece is in its home slot ([`PiecePosition::solved`]), on all labels, whatever a
+/// filter shows (LB2.2).
+fn gains_and_losses(kernel: &Kernel, base: &Snapshot, effect: &Effect) -> Result<(Vec<i64>, Vec<i64>), Error> {
+    let labels = base.labels();
+    let mut end = labels.to_vec();
+    for (&source, &destination) in effect.source().iter().zip(effect.destination()) {
+        end[destination as usize] = labels[source as usize];
+    }
+    let all: Vec<i64> = (0..c600_kernel::PIECES as i64).collect();
+    let (mut gains, mut losses) = (Vec::new(), Vec::new());
+    for piece in kernel.positions(base, &all)? {
+        let after = piece.home.iter().all(|&slot| end[slot as usize] == slot);
+        match (piece.solved(), after) {
+            (false, true) => gains.push(piece.piece as i64),
+            (true, false) => losses.push(piece.piece as i64),
+            _ => {}
+        }
+    }
+    Ok((gains, losses))
+}
+
 pub(crate) fn kernel_error(error: c600_kernel::Error) -> Error {
     match error {
         c600_kernel::Error::Refusal(refusal) => refusal.into(),
@@ -1093,6 +1154,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The newest complete list of `jumble.repair.list`, by its job, and after it a newer job's answer without rows, of a
     /// blocked or a closed cap (draft). They are transient: a reopen keeps none.
     repairs: Vec<(u64, Value)>,
+    /// The newest check's job, its answer and what it was made from ([`check`]). It is transient: a reopen keeps none.
+    checked: Option<(u64, Value, computing::Basis)>,
     /// The host's provenance reader (PS1.16, KN5.26). Without one, record writes are refused, and so are record
     /// previews and comparisons in a solving session.
     provenance: Option<Box<dyn Provenance>>,
@@ -1206,6 +1269,7 @@ impl<S: Store> CommandLayer<S> {
             filter_state: filters::FilterState::default(),
             comparison: None,
             repairs: Vec::new(),
+            checked: None,
             blocks: BTreeMap::new(),
             provenance: None,
             views: None,
@@ -2323,11 +2387,14 @@ impl<S: Store> CommandLayer<S> {
                 JobKind::Program(program) => program.row.as_str(),
                 JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
                 JobKind::Repair { .. } | JobKind::Listing(_) => REPAIR_LIST_ROW,
+                JobKind::Check(_) => CHECK_ROW,
                 JobKind::Document { row, .. } => row.as_str(),
             };
-            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_));
+            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_))
+                || matches!(&job.kind, JobKind::Check(check) if check.job.is_none());
             let progress = match &job.kind {
                 JobKind::Listing(list) => list.progress(),
+                JobKind::Check(check) => Some((check.turned.load(Ordering::Relaxed), check.letters as u64)),
                 _ => None,
             };
             LiveJob { progress, ..live(job.id, (job.scope.clone(), job.command.clone()), row, running) }
@@ -2880,6 +2947,7 @@ impl<S: Store> CommandLayer<S> {
             "app.exit" if self.journal_only_exit(row) => self.lifecycle_gate(row),
             // Each mode has its drafts, so the mode is the draft's to meet ([`CommandLayer::draft_mode`]).
             "operation.preview" => self.exclusive_free(),
+            CHECK_ROW => self.check_gate(),
             "operation.execute" => {
                 if self.commit_held {
                     return Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"));
@@ -3061,9 +3129,9 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether the exclusive lane takes a job of the solver's. A preview or a repair list that a worker computes holds it
     /// against runs alone: the solver's next one takes its place, and their other jobs run beside it ([`computing`],
-    /// [`listing`]).
+    /// [`listing`]). So does a [`check`].
     fn exclusive_free(&self) -> Result<(), Error> {
-        let elsewhere = |job: &Job| matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_));
+        let elsewhere = |job: &Job| matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_));
         let holds = |job: &Job| job.lane == Lane::Exclusive && !elsewhere(job);
         match self.jobs.iter().any(holds) {
             true => Err(Error::new(code::LANE_FULL, "the exclusive lane holds a job")),
@@ -3076,6 +3144,7 @@ impl<S: Store> CommandLayer<S> {
         let computed = self.jobs.iter().find_map(|job| match job.kind {
             JobKind::Computing(_) => Some("the exclusive lane holds a preview that is still computed"),
             JobKind::Listing(_) => Some("the exclusive lane holds a repair list that is still computed"),
+            JobKind::Check(_) => Some("the exclusive lane holds a check that is still computed"),
             _ => None,
         });
         match computed {
@@ -3163,6 +3232,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != MACRO_SAVE_ROW
             && row.id != MACRO_SELECT_ROW
             && row.id != MACRO_METADATA_ROW
+            && row.id != CHECK_ROW
             && !solve_record::row(&row.id)
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
@@ -3362,6 +3432,7 @@ impl<S: Store> CommandLayer<S> {
             JUMBLE_TWIST_ROW => self.twist_menu(caller, invocation, request, &row),
             JUMBLE_WORD_ROW => self.word_commit(caller, invocation, request, &row),
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
+            CHECK_ROW => self.admit_check(invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
             history::ROW => Ok((None, Status::Accepted)),
@@ -3510,21 +3581,7 @@ impl<S: Store> CommandLayer<S> {
             let (recipe, origin) = (self.kernel.recipe(recipe)?, self.entered(caller));
             (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared, block: None })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
-            let (recipe, resolved) = if name == solving::DRAFT {
-                self.resolve_solving_draft(draft)?
-            } else {
-                let resolved = self.resolve_record(draft, name)?;
-                (self.kernel.word(&resolved.letters)?, resolved)
-            };
-            // The records say nothing of a word that the solver typed into a phase after a run handed it out.
-            let again = self.typed_again().filter(|_| name == solving::DRAFT);
-            let origin = self.around_ways(&resolved, |word| match &again {
-                Some((origin, _)) => origin.clone(),
-                None => self.record_origin(caller, word),
-            });
-            let block = again.map(|(_, block)| block);
-            let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
-            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block })
+            self.record_draft(caller, draft, name)?
         } else if let Some(reference) = only("macro") {
             let (recipe, resolved) = self.resolve_macro(caller, draft, reference)?;
             let origin = notes::Entered::Known(self.around_ways(&resolved, |word| self.record_origin(caller, word)));
@@ -3535,6 +3592,26 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::ARGUMENT_FORM, detail);
         };
         self.preview_job(caller, invocation, JobKind::Preview { recipe, drafted, caller: caller.clone() })
+    }
+
+    /// The word of `draft`, `{"record": name}`, and what its preview or its check is made from.
+    fn record_draft(&self, caller: &Caller, draft: &Value, name: &str) -> Result<(Recipe, Drafted), Error> {
+        let (recipe, resolved) = if name == solving::DRAFT {
+            self.resolve_solving_draft(draft)?
+        } else {
+            let resolved = self.resolve_record(draft, name)?;
+            (self.kernel.word(&resolved.letters)?, resolved)
+        };
+        // The records say nothing of a word that the solver typed into a phase after a run handed it out.
+        let again = self.typed_again().filter(|_| name == solving::DRAFT);
+        let origin = self.around_ways(&resolved, |word| match &again {
+            Some((origin, _)) => origin.clone(),
+            None => self.record_origin(caller, word),
+        });
+        let block = again.map(|(_, block)| block);
+        let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
+        let prepared = matches!(caller, Caller::Runtime { .. });
+        Ok((recipe, Drafted { digest, resolved, origin, whole: None, prepared, block }))
     }
 
     /// Queues a preview's job on the exclusive lane. The solver's preview takes the place of one that a worker still
@@ -3735,10 +3812,16 @@ impl<S: Store> CommandLayer<S> {
     pub fn run_jobs(&mut self) -> usize {
         self.reconcile_documents();
         let mut ran = 0;
+        if let Some(job) = self.take_check_job() {
+            self.finish_check_job(job.run(&mut |_| {}));
+            ran += 1;
+        }
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
-                JobKind::Program(_) | JobKind::Computing(_) | JobKind::Listing(_) => keep.push_back(job),
+                JobKind::Program(_) | JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_) => {
+                    keep.push_back(job)
+                }
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -5803,16 +5886,7 @@ impl<S: Store> CommandLayer<S> {
         self.jumble_mode(REPAIR_LIST_ROW)?;
         let args = invocation.args.as_object().expect("the dispatch checked that the arguments are an object");
         let (cap, chunk) = repair::named_cap(args)?;
-        let snapshot = args.get("snapshot").expect("the dispatch checked that the row's arguments are named");
-        let row = self.known(REPAIR_LIST_ROW)?;
-        let as_revision = Row { arguments: [("snapshot".to_owned(), "RevisionRef".to_owned())].into(), ..row.clone() };
-        if let Err(error) = forms::check_forms(&as_revision, args) {
-            let detail = "`snapshot` names a revision, KN0.2's RevisionRef; a derived state is not built here";
-            return Err(Error::new(error.code, detail));
-        }
-        if *snapshot != self.revision.to_json() {
-            return refused(code::REVISION_CHANGED, "`snapshot` names a revision that is not current");
-        }
+        self.snapshot_is_now(REPAIR_LIST_ROW, args)?;
         if let Caller::Runtime { run } = caller {
             if self.profile == Profile::Solving && !self.inside_solver_command(run) {
                 let detail = format!("run `{run}` is not inside a command the solver invoked (BND.64)");
@@ -5831,10 +5905,23 @@ impl<S: Store> CommandLayer<S> {
         Ok((Some(id), Status::Running(id)))
     }
 
+    /// Whether the `snapshot` of `row`'s arguments names the current revision, the only state that `row` reads (draft).
+    fn snapshot_is_now(&self, row: &str, args: &BTreeMap<String, Value>) -> Result<(), Error> {
+        let arguments = [("snapshot".to_owned(), "RevisionRef".to_owned())].into();
+        if let Err(error) = forms::check_forms(&Row { arguments, ..self.known(row)?.clone() }, args) {
+            let detail = "`snapshot` names a revision, KN0.2's RevisionRef; a derived state is not built here";
+            return Err(Error::new(error.code, detail));
+        }
+        if args.get("snapshot") != Some(&self.revision.to_json()) {
+            return Err(Error::new(code::REVISION_CHANGED, "`snapshot` names a revision that is not current"));
+        }
+        Ok(())
+    }
+
     /// The exact analysis of `letters` as one complete operation from the head under the protection and policy in
     /// force (LB2.2, LB2.3; draft): what a preview's summary reports (its literal word, net map, support, conflicts,
     /// verdict, mode and first refused prefix, and the end state's digest, `null` when protection refuses it) and LB2's
-    /// gains and losses ([`CommandLayer::gains_and_losses`]), which are reported also when protection refuses it.
+    /// gains and losses ([`gains_and_losses`]), which are reported also when protection refuses it.
     fn analyse(&self, letters: &[i64]) -> Result<Value, Error> {
         let recipe = self.kernel.word(letters)?;
         let base = &self.current;
@@ -5842,52 +5929,7 @@ impl<S: Store> CommandLayer<S> {
             Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
             Derivation::Refused(r) => (None, r.effect, r.protection),
         };
-        let (gains, losses) = self.gains_and_losses(base, &effect)?;
-        let verdict = match protection.verdict {
-            Verdict::Clear => "clear",
-            Verdict::Moves => "moves",
-        };
-        let positions = |list: Vec<i64>| Value::Array(list.into_iter().map(Value::Int).collect());
-        Ok(json::object([
-            ("literal", Value::String(effect.expansion_sha256.clone())),
-            ("base", Value::String(base.digest().to_owned())),
-            ("end", end.as_ref().map_or(Value::Null, |s| Value::String(s.digest().to_owned()))),
-            ("net_sha256", Value::String(effect.net_sha256.clone())),
-            ("net_moved_stickers", Value::Int(effect.moved_stickers() as i64)),
-            ("net_moved_pieces", Value::Int(effect.moved_pieces as i64)),
-            ("primitive_count", Value::Int(effect.primitive_count as i64)),
-            ("support", rows_json(&effect.support)),
-            ("conflicts", rows_json(&protection.conflicts)),
-            ("verdict", Value::String(verdict.into())),
-            ("mode", Value::String(policy_name(protection.mode).to_owned())),
-            ("first_refused_prefix", protection.first_refused_prefix.map_or(Value::Null, |n| Value::Int(n as i64))),
-            ("gains", positions(gains)),
-            ("losses", positions(losses)),
-        ]))
-    }
-
-    /// LB2's gains and losses of `effect` applied to `base` (0.4's exact gains and losses; draft): the positions,
-    /// each named by its home piece as KN2.4's `positions` row names it, in increasing order, whose home piece is not
-    /// solved in `base` and is solved after the effect (gains), and the reverse (losses). A position is finished when
-    /// every sticker of its home piece is in its home slot ([`PiecePosition::solved`]), on all labels, whatever a
-    /// filter shows (LB2.2).
-    fn gains_and_losses(&self, base: &Snapshot, effect: &Effect) -> Result<(Vec<i64>, Vec<i64>), Error> {
-        let labels = base.labels();
-        let mut end = labels.to_vec();
-        for (&source, &destination) in effect.source().iter().zip(effect.destination()) {
-            end[destination as usize] = labels[source as usize];
-        }
-        let all: Vec<i64> = (0..c600_kernel::PIECES as i64).collect();
-        let (mut gains, mut losses) = (Vec::new(), Vec::new());
-        for piece in self.kernel.positions(base, &all)? {
-            let after = piece.home.iter().all(|&slot| end[slot as usize] == slot);
-            match (piece.solved(), after) {
-                (false, true) => gains.push(piece.piece as i64),
-                (true, false) => losses.push(piece.piece as i64),
-                _ => {}
-            }
-        }
-        Ok((gains, losses))
+        analysis(&self.kernel, base, end.as_ref(), &effect, &protection)
     }
 
     // ----- jumble.on -----

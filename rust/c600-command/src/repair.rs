@@ -27,8 +27,13 @@ pub(crate) fn named_cap(args: &BTreeMap<String, Value>) -> Result<(i64, usize), 
         Some(Value::Int(cap)) if (0..CAPS).contains(cap) => *cap,
         _ => return Err(Error::new(code::ARGUMENT_FORM, "`cap` is a CapId, an integer from 0 to 599")),
     };
+    Ok((cap, chunk(args)?))
+}
+
+/// The `max_chunk` of `args`: how much a job looks at in one piece.
+pub(crate) fn chunk(args: &BTreeMap<String, Value>) -> Result<usize, Error> {
     match args.get("max_chunk") {
-        Some(Value::Int(n)) if *n >= 1 => Ok((cap, usize::try_from(*n).unwrap_or(usize::MAX))),
+        Some(Value::Int(n)) if *n >= 1 => Ok(usize::try_from(*n).unwrap_or(usize::MAX)),
         _ => Err(Error::new(code::ARGUMENT_FORM, "`max_chunk` is a PositiveNat, an integer of at least 1")),
     }
 }
