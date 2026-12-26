@@ -46,7 +46,7 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
 /// it is the document's own file, and another program or another window wrote it since; a yes then goes as a Save As to it.</summary>
 internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format, bool Changed = false)
 {
-    public string Words => Changed ? $"`{File}` changed on disk since this document read or saved it." : $"`{File}` is there already.";
+    public string Words => Changed ? $"{File} changed on disk since this document read or saved it." : $"{File} is there already.";
 }
 
 /// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Mark: the state that the
