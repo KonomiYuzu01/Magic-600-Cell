@@ -83,7 +83,7 @@ public sealed partial class JumbleHost
     {
         TintMode mode = Tint;
         TintLegend = PosesFit ? JumbleTint.Legend(mode, Style!, Classes) : Array.Empty<TintLegendEntry>();
-        TintLine = PosesFit ? JumbleTint.Line(mode, TintLegend, Classes != null) : JumbleTint.Unavailable(mode, Style != null);
+        TintLine = PosesFit ? JumbleTint.Line(mode, TintLegend, Classes != null) : JumbleTint.Unavailable(mode, Style != null, NoNumbers());
         Legends();
         var now = (mode, Style, Classes, PoseOf);
         if (now == drawnTint) return;
@@ -161,15 +161,17 @@ public sealed partial class JumbleHost
             if (layers.Focused == JumbleFocus.Domain && layers.Inactive == InactiveMode.Normal) layers.Cycle();
     }
 
-    // The legend row on Global's and Local's borders while a mode is on; Local draws the same tint for its cap.
+    // The legend row on Global's and Local's borders while a mode is on; Local draws the same tint for its cap. A solver's start
+    // has it on Global alone (JumbleTint.Stands).
     private void Legends()
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
-        foreach (ViewFrame? view in new[] { frame.Global, frame.Local })
+        foreach (ViewFrame? view in Samples ? new[] { frame.Global, frame.Local } : new[] { frame.Global })
         {
             if (view == null || !GodotObject.IsInstanceValid(view)) continue;
             TintLegendRow? row = view.Readouts.GetNodeOrNull<TintLegendRow>(TintLegendRow.NodeName);
-            if (!JumbleTint.LegendKept(Tint, row != null, TintLine))
+            if (Samples ? !JumbleTint.LegendKept(Tint, row != null, TintLine)
+                : !JumbleTint.Stands(Tint, TintLegend, Settings.Get(JumbleTint.ModeKey) != null, row != null, NoNumbers() != null))
             {
                 if (row != null) { view.Readouts.RemoveChild(row); row.QueueFree(); }
                 continue;
@@ -203,7 +205,7 @@ public sealed partial class TintLegendRow : HFlowContainer
     public void Show(TintMode mode, IReadOnlyList<TintLegendEntry> entries, string line)
     {
         Line = line; TooltipText = line;
-        bool drawn = entries.Any(e => e.Slot != null) || (mode == TintMode.OffLattice && entries.Count > 0);
+        bool drawn = JumbleTint.Drawn(mode, entries);
         // SF5 (27 Nov 2026): a row with no entries drawn (D02-18: a head with no pose rows now says so in words) keeps
         // the height it had, so the view's opening keeps its size at a twist; a row with entries lays out again from
         // its parts.

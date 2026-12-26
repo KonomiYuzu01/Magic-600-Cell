@@ -91,7 +91,7 @@ internal static partial class Program
         Equal(prompt.Rows[0].Label.Split(" · ")[0], "cap C1", "prompt row 0");
         Equal(prompt.Rows[57].Label.Split(" · ")[0], "cap C58", "prompt row 57");
         Equal(prompt.Rows[599].Label.Split(" · ")[0], "cap C600", "prompt row 599");
-        Equal(prompt.Rows[57].Refusal, "cap C58 is already named; F1 › jumble.cap.unname un-names it", "prompt already-named refusal");
+        Equal(prompt.Rows[57].Refusal, "cap C58 is already named; F1 › Un-name the cap takes the name away", "prompt already-named refusal");
         prompt.Type("C58");
         Check(prompt.Rows.Select(r => r.Cap).SequenceEqual(new[] { 57 }.Concat(Enumerable.Range(579, 10))), "prompt C58 narrowing");
         prompt.Type("58");

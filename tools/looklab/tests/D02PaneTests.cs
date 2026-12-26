@@ -90,7 +90,7 @@ internal static partial class Program
         Check(ViewPanes.Ground(all, new[] { GlobalOpening.Rect }).Sum(p => (long)p.Width * p.Height) == 1280L * 720 - 560L * 470, "one opening's ground");
         Check(ViewPanes.Ground(all, new[] { new PaneRect(1200, 600, 200, 200) }).Sum(p => (long)p.Width * p.Height) == 1280L * 720 - 80L * 120, "a clipped opening's ground");
         // Local's opening: a square of the slot's width, at most 60% of its height, and none while nothing is drawn.
-        Check(ViewPanes.OpeningHeight(300, 700, true) == 300 && ViewPanes.OpeningHeight(300, 400, true) == 240 && ViewPanes.OpeningHeight(300, 700, false) == 0,
-            "the opening heights are " + ViewPanes.OpeningHeight(300, 700, true) + ", " + ViewPanes.OpeningHeight(300, 400, true));
+        Check(ViewPanes.OpeningHeight(300, 700, true, 700) == 300 && ViewPanes.OpeningHeight(300, 400, true, 400) == 240 && ViewPanes.OpeningHeight(300, 700, false, 700) == 0,
+            "the opening heights are " + ViewPanes.OpeningHeight(300, 700, true, 700) + ", " + ViewPanes.OpeningHeight(300, 400, true, 400));
     }
 }

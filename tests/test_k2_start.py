@@ -147,7 +147,11 @@ class NeverInASolve(unittest.TestCase):
         self.assertIn(gate, switch)
         self.assertEqual(switch.count("File.Exists("), 1, "a sample file is read past the gate")
         # Whoever reads a file reads it from the design folder, through the gate, or while the samples load.
-        for line in switch.splitlines():
+        # K2 P7: the ring sheet and the meeting caps are the model's own, read in a solve only for the model that the host names.
+        model = self.body(switch, "private static T? OfModel<T>(")
+        self.assertIn("ModelFiles.Fits(file, File.ReadAllText(Path.Combine(assets, \"manifest.json\")), Live.Model) ? read(file) : null;", model)
+        self.assertEqual(sorted(re.findall(r"Solving \? OfModel\(path, ref (\w+), (\w+)\.Read\)", switch)), [("_meets", "MeetingCaps"), ("_sheet", "CapLayout")])
+        for line in switch.replace(model, "").splitlines():
             if "File.ReadAllText(" in line and "Sampled(path)" not in line:
                 self.assertRegex(line, r"Path\.Combine\((folder|folder, id), \"(jumble-words|command-rows-d02|command-labels|states|state)\.json\"\)")
         attach = self.body(switch, "public static void Attach(")

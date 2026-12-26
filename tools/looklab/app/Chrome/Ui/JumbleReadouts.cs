@@ -70,6 +70,8 @@ public sealed partial class ReadoutRow : HFlowContainer
             if (slot.Unit is { } unit)
             {
                 Label word = ChromeWidgets.Text(unit, "MicroLabel"); word.AddThemeColorOverride("font_color", t.C("text.dim")); group.AddChild(word);
+                // The number stands at the right of its slot, so the unit keeps clear of it.
+                word.HorizontalAlignment = HorizontalAlignment.Right; word.CustomMinimumSize = new Vector2(Width(word, unit) + t.Px("space.1"), 0);
             }
             if (i < slots.Count - 1) group.AddChild(new VSeparator());
         }

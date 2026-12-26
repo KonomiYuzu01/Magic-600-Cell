@@ -555,7 +555,7 @@ class StatusLineHover(unittest.TestCase):
         self.assertIn("string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());", frame)
         self.assertIn("Global.Hovered = Local.Hovered = () => HoverName?.Invoke();", frame)
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn("? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;", shell)
+        self.assertIn("? new Magic600.Chrome.PieceInspection(hover.Piece, hover.Sticker, hover.Cell, D02.ShellJumble.Feed.State.Mode, null) { Awaits = false }.Line : null;", shell)
         self.assertIn("D02.ShellPick.Changed += refresh;", shell)
         self.assertIn("frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;", shell)
         self.assertIn('views["status_lines"]', text(PROJECT / "D03" / "RowsC.cs"))
