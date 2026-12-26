@@ -125,7 +125,9 @@ public static class ShellSlice
 
     private static void Finish(HostLibrary library, IntPtr host, int cap, ulong revision)
     {
-        if (Model.Previewing?.Cap != cap || _previewAt != revision) Drop();
+        // The key came up with nothing under it (Shift let go before Down): the turn that is being checked stays.
+        if (Model.Previewing is not { } preview) return;
+        if (preview.Cap != cap || _previewAt != revision) Drop();
         if (Model.Release() is not { } twist || ShellJumble.Host is not { } chrome) return;
         if (chrome.CheckSliceTwist(twist, revision, out var owed) is { } reason) Model.Refuse(reason, cap, revision);
         else if (owed is { } release)
