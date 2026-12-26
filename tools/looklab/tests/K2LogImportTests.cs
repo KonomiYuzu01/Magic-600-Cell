@@ -341,8 +341,9 @@ internal static partial class Program
     // Never 6: the host gives the step its own kind, and nothing in the window judges the state that came in.
     private static void K2LogAnImportEarnsNoFinish()
     {
-        K2LogHost host = K2LogAsked(); var heard = new List<string>(); using var sounds = new ReceiptSounds(host.Feed, SmTable(), () => false);
+        K2LogHost host = K2LogAsked(); var heard = new List<string>(); var stream = new SolveEvents(); host.Feed.Received += stream.Take; using var sounds = new ReceiptSounds(stream, SmTable(), () => false);
         sounds.Happened += step => heard.AddRange(step.Events); host.Run(K2LogRow, "confirm", K2LogBar);
+        Check(heard.Count > 0, "the import was not heard at all");
         Check(!heard.Contains(SoundTable.Solved) && !heard.Contains(SoundTable.Orbit), "an import sounds like a finish: " + string.Join(" ", heard));
         foreach (string file in new[] { "SessionServices.cs", "ShellAdapters.Services.cs", "D02/ShellDocuments.cs" })
             foreach (string word in new[] { "solve.completion", "solve.finished", "SoundTable", "Celebrat" }) Check(!Repo("renderer/shell/project/" + file).Contains(word, StringComparison.Ordinal), $"{file} judges a finish: {word}");
