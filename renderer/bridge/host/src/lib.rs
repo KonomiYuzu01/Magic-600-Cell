@@ -127,6 +127,7 @@ mod keys;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
+pub mod own_views;
 pub mod panels;
 pub mod preload;
 pub mod preview;

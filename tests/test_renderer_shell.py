@@ -167,8 +167,9 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package in ["Services", "Filters", "Lifecycle", "Research", "Overlay", "Observation"]:
-            module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{package.lower()}.rs")
+        for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+                                     "Observation": "observation", "Views": "own_views"}.items():
+            module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial = text(PROJECT / f"HostLibrary.{package}.cs")
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
             self.assertEqual(csharp_list(f"{package}Exports", f"HostLibrary.{package}.cs"),
