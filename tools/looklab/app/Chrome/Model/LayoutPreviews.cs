@@ -115,7 +115,7 @@ public sealed class LayoutPreviews : IDisposable
     {
         FrameModel probe = Copy();
         if (!probe.Apply(value)) return probe.Refusal;
-        if (probe.Store() == model.Store() && changes.Count == 0 && layout == null) return Same;
+        if (probe.Plain() == model.Plain() && changes.Count == 0 && layout == null) return Same;
         (Current, beside) = (new LayoutPreview(id, name, source, value, Revision), (changes.ToArray(), overlay));
         Safe.Raise(Changed);
         return null;

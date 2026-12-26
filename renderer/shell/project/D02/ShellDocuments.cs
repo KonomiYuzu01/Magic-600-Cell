@@ -249,7 +249,10 @@ internal static class ShellDocuments
         if (applied) frame.Say(LogLayout.UsedLine(shown)); else frame.Say(frame.Model.Refusal ?? LogLayout.NoLayout, true);
     }
 
-    private static void ShowActive(ChromeFrame frame, DocumentSet set)
+    // The window shows the document that is active: none of its panes comes or goes by the solver's hand.
+    private static void ShowActive(ChromeFrame frame, DocumentSet set) => frame.Model.Itself(() => Show(frame, set));
+
+    private static void Show(ChromeFrame frame, DocumentSet set)
     {
         Document document = set.Active;
         // ADR-D03 D10: a question about another log, or about other bytes of this one, closes.
@@ -269,7 +272,7 @@ internal static class ShellDocuments
         if (pane == EditorPlace.Pane)
         {
             // The editor has the text already (ScriptField); its pane only comes forward.
-            Forward(frame, pane);
+            frame.Model.Bring(pane);
             return;
         }
         DocumentBody body = BodyOf(pane);
@@ -281,13 +284,7 @@ internal static class ShellDocuments
         // carries no chip (rev6), and a script is an editor pane, no view of a state.
         // ADR-D03 D16: the chip is the checked version's; the file on disk shown in its place carries none.
         frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.ShowsDisk ? null : document.Binding));
-        Forward(frame, pane);
-    }
-
-    private static void Forward(ChromeFrame frame, string pane)
-    {
-        if (!frame.Model.IsOpen(pane)) frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right);
-        else frame.Model.Activate(pane);
+        frame.Model.Bring(pane);
     }
 
     private static DocumentBody BodyOf(string pane)
@@ -324,7 +321,7 @@ internal static class ShellDocuments
         if (!Comparing(frame, set) || other!.Id != compared) return null;
         FrameModel probe = LayoutPreviews.CopyOf(frame.Model);
         LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);
-        return probe.Store() == frame.Model.Store() ? LogCompare.Already : null;
+        return probe.Plain() == frame.Model.Plain() ? LogCompare.Already : null;
     }
 
     /// <summary>
@@ -350,12 +347,12 @@ internal static class ShellDocuments
         frame.AddPane(pane, other.Name, body, ViewBinding.Of(other.Binding));
         string? before = compared is { } old && old != other.Id ? "document:" + old : null;
         bool dropped = false;
-        void Apply()
+        void Apply() => frame.Model.Itself(() =>
         {
             // A log compared before gives its place to this one, in the same step.
             if (before != null && frame.Model.IsOpen(before)) frame.Model.Close(before);
             dropped = LogCompare.Lay(frame.Model, pane, beside, zone);
-        }
+        });
         if (D03.RowsC.LayoutStep is { } step) step(LogCompare.StepName(shown, other), Apply); else Apply();
         if (!dropped)
         {
@@ -384,7 +381,7 @@ internal static class ShellDocuments
         string pane = "document:" + old;
         if (frame.Model.IsOpen(pane))
         {
-            void Close() => frame.Model.Close(pane);
+            void Close() => frame.Model.Itself(() => frame.Model.Close(pane));
             if (D03.RowsC.LayoutStep is { } step) step(LogCompare.EndStep, Close); else Close();
         }
         ShowCompare();

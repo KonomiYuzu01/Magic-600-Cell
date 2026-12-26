@@ -2548,7 +2548,9 @@ class D02Documents(unittest.TestCase):
         self.assertIn("ShellDocuments.Execute(frame, command, argument);", chrome)
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("frame.SetDocumentRow(tabs);", documents)
-        self.assertIn("frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right)", documents)
+        # A document's pane comes and goes by the window, never as if the solver had rearranged the layout.
+        self.assertIn("frame.Model.Bring(pane);", documents)
+        self.assertIn("else Drop(pane, Pair, DropZone.Right); });", text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Frame.cs"))
         self.assertIn("ShellDocuments.Dump(json);", text(PROJECT / "D02" / "ShellJumble.cs"))
 
     def test_the_services_exports_are_called_with_the_hosts_arguments(self):

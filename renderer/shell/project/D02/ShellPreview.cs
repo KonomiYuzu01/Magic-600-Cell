@@ -337,8 +337,7 @@ namespace Magic600.Shell.D02
 
         private void Open()
         {
-            if (!frame.Model.IsOpen(Pane)) frame.Model.Drop(Pane, FrameModel.Pair, DropZone.Right);
-            else frame.Model.Activate(Pane);
+            frame.Model.Bring(Pane);
             if (frame.Model.OnlyPairShown)
             {
                 frame.Model.SetFocusMode(false);

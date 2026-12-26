@@ -93,7 +93,7 @@ public sealed partial class HistoryViewPanel : VBoxContainer
             if (panel != null && !named) Close();
             else if (panel == null && named)
             {
-                if (reopens != null && !reopens()) { frame.Model.Close(HistoryViews.Pane); return; }
+                if (reopens != null && !reopens()) { frame.Model.Itself(() => frame.Model.Close(HistoryViews.Pane)); return; }
                 ViewBinding opens = HistoryViews.Binding(history.Moves, history.Selected);
                 opening = true;
                 try { Hold(opens); } finally { opening = false; }

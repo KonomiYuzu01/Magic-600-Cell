@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -15,6 +16,7 @@ internal static partial class Program
     {
         K2EditorALongTextHoldsNoFrame, K2EditorWhatIsFoundIsOfTheShownText, K2EditorOneCheckAtATime, K2EditorAFailedReadIsSaid, K2EditorTheEndWaitsForTheCheck,
         K2EditorStandsInOnePlace, K2EditorAScriptHasOnePane, K2EditorTheMissingFileIsNamed, K2EditorOpensEmpty, K2EditorTypedTextStays, K2EditorTheWindowsOwnPart,
+        K2EditorAShownScriptIsNoRearrangement, K2EditorNoPaneOfTheWindowsIsLostWork, K2EditorTheSolversHandIsTold, K2EditorTheWindowSaysWhatIsItsOwn,
     }.Select(run => (run.Method.Name, run));
 
     // The library's work on a text, which stands still until it may go on.
@@ -138,6 +140,97 @@ internal static partial class Program
         host.Refuses = "the disk is full"; host.Run("file.document.save", null); Equal((box.Text, box.Editable, host.Doc("solves/a.6cs").Text), ("typed", true, "typed"), "after a refused save"); host.Refuses = null;
         host.Show("session"); host.Services.Field.Bind(true); Equal(box.Text, "typed", "while the session is shown"); host.Show("solves/a.6cs"); Equal(box.Text, "typed", "the script again");
         host.Switch("s2"); host.Switch("s1"); Check(host.Set.Documents.All(document => document.Kind != DocumentKind.Script) || host.Doc("solves/a.6cs").Text == "typed", "a switch of the solve changed the text");
+    }
+
+    // ----- whose change of the layout it is (Frame.cs, "whose change it is") -----
+
+    // A window with the question of its close: what it would name, or nothing.
+    private static (K2C1Window Window, FrameModel Model, Func<string> Asks) K2EditorOpened()
+    {
+        var window = new K2C1Window(new K2C1Host(), keySteps: false); var docs = new K2P3Host();
+        return (window, window.Model, () => { window.Tracker.Record(); return docs.Leaves(window.Overlay.Lost.ToArray()); });
+    }
+
+    private const string K2EditorSolve = "Layout Solve: panes rearranged";
+    private static string K2EditorTree(PaneNode node) => node.IsSplit ? "(" + K2EditorTree(node.A!) + (node.Horizontal ? " | " : " / ") + K2EditorTree(node.B!) + ")" : string.Join("+", node.Tabs);
+
+    // The restored script comes forward in Solve at the opening. The solver picks Script and closes: they rearranged nothing.
+    private static void K2EditorAShownScriptIsNoRearrangement()
+    {
+        var (window, model, asks) = K2EditorOpened(); model.Bring("editor"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the restored script"); Equal(asks(), "", "a restored script at the opening");
+        window.Pick("script"); Equal(asks(), "", "a restored script, and the layout Script picked"); Sequence(window.Own, Array.Empty<string>(), "the own changes: " + string.Join("; ", window.Own));
+        // Its tab shows it, there and where the window brought it; it still stands where the solver left it.
+        model.Bring("editor"); model.Activate("editor"); Equal(asks(), "", "a script that is shown by its tab in Script"); window.Pick("solve"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the script in Solve again");
+        model.Activate("editor"); Equal(asks(), "", "a script that is shown by its tab in Solve"); model.Close("editor"); Equal((K2EditorTree(model.Centre), asks()), ("pair", ""), "a script that is closed by its tab");
+    }
+
+    // The same for a log, the preview and the steps of solving with the draft: opened, moved and taken away by the window, also in a
+    // layout that has a place for the pane, which keeps it.
+    private static void K2EditorNoPaneOfTheWindowsIsLostWork()
+    {
+        foreach (string pane in new[] { "document:a.m6", SolvingSteps.Preview })
+        {
+            var (window, model, asks) = K2EditorOpened(); model.Bring(pane); Equal(asks(), "", pane + " opens"); model.Itself(() => model.Close(pane)); Equal((K2EditorTree(model.Centre), asks()), ("pair", ""), pane + " goes");
+        }
+        // One log in the place of another.
+        var (_, log, logs) = K2EditorOpened(); log.Bring("document:a.m6"); log.Itself(() => { log.Close("document:a.m6"); log.Bring("document:b.m6"); }); Equal((K2EditorTree(log.Centre), logs()), ("(pair | document:b.m6)", ""), "another log");
+        // Analyse has a place for the preview: a preview that ends takes the pane, and the layout has its place all the same.
+        var (at, own, ends) = K2EditorOpened(); at.Pick("analyse"); own.Bring(SolvingSteps.Preview); own.Itself(() => own.Close(SolvingSteps.Preview)); Check(!own.IsOpen(SolvingSteps.Preview), "the preview stays"); Equal(ends(), "", "a preview that ends in Analyse");
+        own.Bring(SolvingSteps.Preview); Equal(ends(), "", "the next preview in Analyse"); at.Pick("solve"); Equal(ends(), "", "Analyse, left");
+        // The steps stand in each layout, and a preview goes under them.
+        var (all, model2, steps) = K2EditorOpened(); var column = new SolvingSteps(model2); model2.Changed += column.Follow; column.Show(); model2.Bring(SolvingSteps.Preview);
+        Equal((K2EditorTree(model2.Centre), steps()), ("(pair | (steps / preview))", ""), "the steps with a preview"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
+        model2.Itself(() => model2.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model2.Centre), steps()), ("(pair | steps)", ""), "the steps alone");
+    }
+
+    // What the solver's own hand does is told as before, beside a pane of the window's and with it. Only the hand's part is written.
+    private static void K2EditorTheSolversHandIsTold()
+    {
+        var (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.Arrange(.7); Equal(asks(), K2EditorSolve, "the views' divider beside a restored script");
+        window.Keep(); Equal((asks(), K2EditorTree(model.Centre), model.PairRatio), ("", "(pair | editor)", .7), "after Keep: " + window.Notice); Check(!window.Host.File.Text.Contains("editor", StringComparison.Ordinal), "the file has the window's pane: " + window.Host.File.Text);
+        model.Close("editor"); Equal(asks(), "", "the script closed after Keep"); window.Arrange(.5); Equal(asks().StartsWith("Layout Solve: ", StringComparison.Ordinal), true, "a change after Keep");
+        // The window's pane in the solver's hand is the solver's: dragged, moved by the keys, or its divider.
+        foreach (Action<FrameModel> hand in new Action<FrameModel>[] { of => of.Drop("editor", FrameModel.Pair, DropZone.Left), of => of.MoveToEdge("editor", DropZone.Bottom), of => of.Resize(of.Centre, .45) })
+        {
+            (window, model, asks) = K2EditorOpened(); model.Bring("editor"); hand(model); Equal(asks(), K2EditorSolve, "the hand on the script's pane: " + K2EditorTree(model.Centre));
+            // The window shows it again: it stays where the solver put it, and is theirs.
+            string put = K2EditorTree(model.Centre); model.Bring("editor"); Equal((K2EditorTree(model.Centre), asks()), (put, K2EditorSolve), "shown again"); model.Close("editor"); Equal(asks(), "", "closed again, nothing is left of it");
+        }
+        // A pane that the hand closes in the layout that has it of its own is a rearrangement, whoever showed it last. So is a pane dropped on the window's.
+        (window, model, asks) = K2EditorOpened(); window.Pick("script"); model.Bring("editor"); model.Close("editor"); Equal(asks(), "Layout Script: panes rearranged", "the editor's pane closed in Script");
+        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); model.Drop("canvas", "editor", DropZone.Tab); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor+canvas)", K2EditorSolve), "a pane dropped on the script's");
+        // A log that the solver moved and the window takes away leaves nothing to keep.
+        (window, model, asks) = K2EditorOpened(); model.Bring("document:a.m6"); model.Drop("document:a.m6", FrameModel.Pair, DropZone.Bottom); Equal(asks(), K2EditorSolve, "a moved log"); model.Itself(() => model.Close("document:a.m6")); Equal(asks(), "", "a moved log that is gone");
+        // The same beside the steps, which stand in every layout: the hand on the log takes the log alone, the hand on the steps' own divider the steps.
+        (window, model, asks) = K2EditorOpened(); new SolvingSteps(model).Show(); model.Bring("document:a.m6"); Equal(K2EditorTree(model.Centre), "((pair | document:a.m6) | steps)", "a log beside the steps");
+        model.Resize(model.Centre.A!, .45); Equal(asks(), K2EditorSolve, "the log's divider"); model.Itself(() => model.Close("document:a.m6")); Equal((K2EditorTree(model.Centre), asks()), ("(pair | steps)", ""), "the log is gone, and its divider with it");
+        model.Bring("document:a.m6"); model.Resize(model.Centre, .7); model.Itself(() => model.Close("document:a.m6")); Equal(asks(), K2EditorSolve, "the steps' divider"); window.Keep(); Equal(asks(), "", "kept: " + window.Notice);
+        (window, model, asks) = K2EditorOpened(); new SolvingSteps(model).Show(); model.MoveToEdge(FrameModel.Pair, DropZone.Right); Equal((K2EditorTree(model.Centre), asks()), ("(steps | pair)", K2EditorSolve), "the views moved to the other side of the steps");
+        // A layout's file has one arrangement, whoever made it.
+        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); Check(LayoutKeeps.ArrangementReason(model.Plain()) == null && LayoutKeeps.ArrangementReason(model.Arranged()) == null && LayoutKeeps.ArrangementReason(model.Store()) != null, "a file with two arrangements is read");
+        // The layout history has both: its undo takes back the solver's step and leaves the script the window's.
+        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.Tracker.Record(); window.Arrange(.7); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor)", ""), "the undo of the solver's step"); window.Press(K2C1Redo); Equal(asks(), K2EditorSolve, "its redo");
+        // "Save as" takes what is shown, with the script's pane.
+        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.SaveAs("Mine"); window.Pick("solve"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the layout that Save as left"); window.Pick("user:Mine"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the saved layout");
+        Equal(asks(), "Layout Mine: new", "a saved layout beside the one it was made of");
+    }
+
+    // The window's own parts say so, each in the one way: nobody in the shell opens, shows or takes a pane as if the solver had.
+    private static void K2EditorTheWindowSaysWhatIsItsOwn()
+    {
+        const string project = "renderer/shell/project"; int shown = 0;
+        foreach (string file in Directory.GetFiles(Path.Combine(Root, project), "*.cs", SearchOption.AllDirectories).Where(file => !Path.GetRelativePath(Path.Combine(Root, project), file).Split('/', '\\').Any(part => part.StartsWith('.') || part is "obj" or "bin")))
+        {
+            // What a function of the window's own does (Itself) is its own as a whole.
+            string text = string.Join("\n", File.ReadAllText(file).Replace("\r\n", "\n").Split('\n').Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal))); shown += Regex.Matches(text, @"\b[Mm]odel\.(?:Itself|Bring)\(").Count;
+            text = Regex.Replace(text, @"[Mm]odel\.Itself\(\(\) =>\n\s*\{.*?\n\s*\}\);", "", RegexOptions.Singleline);
+            if (text.Contains("=> frame.Model.Itself(() => Show(frame, set));", StringComparison.Ordinal)) text = Regex.Replace(text, @"\n    private static void Show\(.*?\n    \}\n", "", RegexOptions.Singleline);
+            foreach (string line in text.Split('\n')) Check(!Regex.IsMatch(line, @"(?:\b[Ff]rame\.Model|(?<![.\w])model)\.(?:Drop|Activate|Close|MoveToEdge)\(") || line.Contains("odel.Itself(", StringComparison.Ordinal), Path.GetFileName(file) + " changes the layout as if the solver had: " + line.Trim());
+        }
+        Check(shown >= 6, "the window's own changes are said in " + shown + " places");
+        // A pane whose content is gone goes by the window, on the one way there is; and what the frame tells as rearranged is the hand's part.
+        string frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"); Check(frame.Contains("if (Model.IsOpen(id)) Model.Itself(() => Model.Close(id));", StringComparison.Ordinal), "RemovePane is the solver's");
+        Check(frame.Contains("public bool WorkspaceModified => Model.Arranged() != baseline", StringComparison.Ordinal) && !Regex.IsMatch(frame, @"baseline = Model\.(?!Arranged\(\))"), "the frame measures the window's own part");
     }
 
     // What only Godot runs: read from the source.
