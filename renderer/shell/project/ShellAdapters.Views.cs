@@ -17,14 +17,15 @@ internal static partial class ShellAdapters
 }
 
 /// <summary>Script panel 1 shows the drawing. Each frame asks the host for one number, and only another number is read
-/// further: no frame waits for a program or its layout, which the host makes on the run's own thread.</summary>
+/// further (<see cref="OwnView.Follow"/>): no frame waits for a program or its layout, which the host makes on the run's own
+/// thread.</summary>
 internal sealed class ViewsAdapter : IViewsAdapter
 {
     private const string Panel = "slot.1";
     private readonly OwnView _view = new();
     private AdapterSeat? _seat;
     private D02.ShellOwnView? _panel;
-    private ulong _change;
+    private Asked? _host;
     // The mark whose details are on the panel.
     private (ulong Generation, int Mark) _picked = (0, -1);
 
@@ -37,6 +38,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
             return;
         }
         _seat = seat;
+        _host = new Asked(seat.Library, seat.Host);
         _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop);
         seat.Frame.SetContent(Panel, _panel);
         seat.Frame.Recoloured += _panel.Refresh;
@@ -49,51 +51,20 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             seat.Frame.Recoloured -= panel.Refresh;
         }
-        (_seat, _panel, _change, _picked) = (null, null, 0, (0, -1));
+        (_seat, _panel, _host, _picked) = (null, null, null, (0, -1));
     }
 
     public void Step(ulong adopted)
     {
-        if (_seat is not { Library: { } library } seat || _panel is not { } panel)
+        if (_seat is not { Library: { } library } seat || _panel is not { } panel || _host is not { } host)
         {
             return;
         }
-        var now = _change;
-        if (library.OwnViewStatus(seat.Host, ref now) != HostLibrary.Ok)
+        if (_view.Follow(host))
         {
-            // A host that answers no more: nothing of it is shown as the present.
-            Nothing(panel);
-            return;
-        }
-        Pick(library, seat, panel);
-        if (now == _change)
-        {
-            return;
-        }
-        var code = library.OwnViewRead(seat.Host);
-        if (code == HostLibrary.Unavailable)
-        {
-            // Keys hold the session: the next frame asks again.
-            return;
-        }
-        _change = now;
-        if (code != HostLibrary.Ok)
-        {
-            Nothing(panel);
-            return;
-        }
-        _view.Read(library.Answer(seat.Host), generation =>
-            library.OwnViewDrawing(seat.Host, generation) == HostLibrary.Ok ? library.Answer(seat.Host) : null);
-        panel.Refresh();
-    }
-
-    private void Nothing(D02.ShellOwnView panel)
-    {
-        if (_view.Drawing != null || _view.Run != null)
-        {
-            _view.Forget();
             panel.Refresh();
         }
+        Pick(library, seat, panel);
     }
 
     // The details follow the focus. While keys hold the session the host cannot say them, and the next frame asks again.
@@ -121,17 +92,26 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _picked = at;
     }
 
-    // Runs the program that drew once more, with the marked rows or without: the solver pressed the panel's button. The rows
-    // are given directly before the run, and forgotten when no run came of it.
+    // Runs the program that drew once more, with the marked rows or without: the solver pressed the panel's button. What it
+    // runs is OwnView.Again, asked of the host as it is after the keys on their way. The rows are given directly before the
+    // run, and forgotten when no run came of it.
     private void Run(bool marked)
     {
-        if (_seat is not { Library: { } library } seat || (_view.Row ?? _view.Run?.Row) is not { } row)
+        if (_seat is not { Library: { } library } seat || _panel is not { } panel || _host is not { } host)
         {
             return;
         }
         if (seat.Prepare() is { } busy)
         {
             seat.Frame.Say(busy, true);
+            return;
+        }
+        if (_view.Follow(host))
+        {
+            panel.Refresh();
+        }
+        if (_view.Again is not { } row)
+        {
             return;
         }
         if (((marked ? _view.NoInput : null) ?? ShellAdapters.Services.Held()) is { } no)
@@ -162,5 +142,25 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             seat.Feed.Jobs.Stop(job);
         }
+    }
+
+    // The host's answers about the solver's own views, as the panel's rules ask for them.
+    private sealed class Asked : IOwnViewHost
+    {
+        private readonly HostLibrary _library;
+        private readonly IntPtr _handle;
+
+        public Asked(HostLibrary library, IntPtr handle) => (_library, _handle) = (library, handle);
+
+        public bool Status(ref ulong change) => _library.OwnViewStatus(_handle, ref change) == HostLibrary.Ok;
+
+        public (string? Answer, bool Later) Read()
+        {
+            var code = _library.OwnViewRead(_handle);
+            return (code == HostLibrary.Ok ? _library.Answer(_handle) : null, code == HostLibrary.Unavailable);
+        }
+
+        public string? Drawing(ulong generation) =>
+            _library.OwnViewDrawing(_handle, generation) == HostLibrary.Ok ? _library.Answer(_handle) : null;
     }
 }

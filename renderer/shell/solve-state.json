@@ -75,7 +75,7 @@
   "OverlayAdapter.NativeHost": "_answer _error",
   "OverlaySession": "_file _followed _laid _late _told _word _wrong",
   "OwnChangesSheet": "Changes state",
-  "OwnView": "Band Drawing Focus Outside Row Run Stale Takes marked now seen",
+  "OwnView": "Band Drawing Focus Outside Row Run Stale Takes change marked now seen",
   "PanelStates": "armedJob busy",
   "PieceFilterModel": "Preview appliedMask appliedUnavailable poses previewMask",
   "PreviewModel": "Flipped Pending Replaced Scrub shownAt",
@@ -116,7 +116,7 @@
   "ShellTurn.Outline": "Moving Started",
   "SolvePicture": "presses shows",
   "SolveQuestionSheet": "_question",
-  "ViewsAdapter": "_change _picked"
+  "ViewsAdapter": "_picked"
  },
  "window": {
   "Appearance": "Density DisplayScale HighContrast OtherCharacter ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides",
@@ -283,7 +283,7 @@
   "ViewFields": "defaults values",
   "ViewFrame": "Focused Open ShowLabels added fullText keyNote pickLayer status",
   "ViewLines": "Pointer TwistKeys WithSession",
-  "ViewsAdapter": "_seat",
+  "ViewsAdapter": "_host _seat",
   "WindowHook": "_modules _original _window"
  },
  "texts": {

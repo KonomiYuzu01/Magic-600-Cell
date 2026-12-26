@@ -26,7 +26,7 @@ internal sealed partial class ShellOwnView : VBoxContainer
     // Beside the chips and not among them: a line that wraps has no width of its own in a flow.
     private readonly VBoxContainer _notes = new() { Name = "OwnViewNotes" };
     private readonly VBoxContainer _details = new() { Name = "OwnViewDetails" };
-    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run"), _again = new("OwnViewAgain", "Run again", "Run the program that drew this once more"),
+    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run"), _again = new("OwnViewAgain", "Run again", ""),
         _with = new("OwnViewWith", "Run with marked rows", ""), _clear = new("OwnViewClear", "Clear marks", "Unmark every row"),
         _fit = new("OwnViewFit", "Fit", "Show the whole drawing");
     private readonly Sheet _sheet;
@@ -66,7 +66,7 @@ internal sealed partial class ShellOwnView : VBoxContainer
     // Says what is so now: after another drawing or run, and after each picture, which every press and key makes anew.
     private void Tell()
     {
-        IReadOnlyList<OwnView.Said> says = _view.Says(); string all = string.Join("\n", says) + _view.NoInput + _view.Busy;
+        IReadOnlyList<OwnView.Said> says = _view.Says(); string all = string.Join("\n", says) + _view.NoInput + _view.Busy + _view.Again;
         if (all == _told) return;
         _told = all; Clear(_words);
         _counts.Text = _counts.TooltipText = string.Join(" ", says.Where(one => one.Kind == "count").Select(one => one.Text)) is { Length: > 0 } counts ? counts : " ";
@@ -75,8 +75,9 @@ internal sealed partial class ShellOwnView : VBoxContainer
             Label line = Line(one.Text, one.Kind switch { "error" => "severity.error", "cut" => "severity.warning", "stale" => "state.stale", "busy" => "state.pending", _ => "text.dim" });
             line.TooltipText = one.More ?? ""; line.MouseFilter = MouseFilterEnum.Pass; _words.AddChild(line);
         }
-        _stop.Disabled = !_view.Busy; _again.Disabled = _view.Busy || (_view.Row ?? _view.Run?.Row) == null;
-        _with.Disabled = _view.Busy || _view.NoInput != null; _with.TooltipText = _view.NoInput is { } no ? "Not now: " + no : "Give the program the marked rows, in the order of the marks";
+        _stop.Disabled = !_view.Busy; _again.Disabled = _view.Again == null;
+        _again.TooltipText = _view.Again is { } row ? "Run " + OwnView.Name(row) + " once more" : "No program that draws is there to run again";
+        _with.Disabled = _view.Again == null || _view.NoInput != null; _with.TooltipText = _view.NoInput is { } no ? "Not now: " + no : "Give the program the marked rows, in the order of the marks";
         _clear.Disabled = _view.Marked.Count == 0; _fit.Disabled = _view.Drawing == null;
     }
 

@@ -19,7 +19,7 @@
 //! No call waits. While a key batch holds the session, [`m6h_own_view_status`] leaves the panel's number as it was, and the
 //! other calls answer [`crate::M6H_E_UNAVAILABLE`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use c600_command::receipt::Revision;
@@ -72,6 +72,8 @@ pub(crate) struct Easel {
 pub(crate) struct Pad {
     sketch: Option<Sketch>,
     again: bool,
+    /// Set with the first drawing, for the frame thread.
+    published: Arc<AtomicBool>,
 }
 
 /// A published record as the run gave it, with the place in the program that published it.
@@ -82,14 +84,19 @@ struct Sketch {
 }
 
 impl Pad {
-    /// Whether `value` is a drawing: a record without the `op` that every change of the shell has.
+    /// A pad that sets `published` with the first drawing that it is given.
+    pub(crate) fn new(published: Arc<AtomicBool>) -> Pad {
+        Pad { published, ..Pad::default() }
+    }
+
+    /// Whether `value` is a drawing.
     pub(crate) fn takes(value: &Value) -> bool {
         let Value::Record(record) = value else { return false };
-        let named = |name: &str| record.fields().iter().any(|(field, _)| field.as_str() == name);
-        named("layout") && !named("op")
+        is_drawing(record.fields().iter().map(|(field, _)| field.as_str()))
     }
 
     pub(crate) fn keep(&mut self, value: &Value, bytes: &[u8], site: Option<&Operation>) -> Result<(), &'static str> {
+        self.published.store(true, Ordering::SeqCst);
         if self.sketch.is_some() {
             self.again = true;
             return Err(HOST_EXHAUSTED);
@@ -263,6 +270,35 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
     ])
 }
 
+/// Whether a published record with these fields is a drawing: it has a layout, and not the `op` that every change of the
+/// shell has.
+pub(crate) fn is_drawing<'a>(mut fields: impl Iterator<Item = &'a str> + Clone) -> bool {
+    fields.clone().any(|field| field == "layout") && !fields.any(|field| field == "op")
+}
+
+/// What a run is for the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Nothing: its program is not known to draw, so it gives a word, a value or changes of the shell.
+    Other,
+    /// Its program draws, and there is no drawing of this run: it goes on, it was stopped, it failed, or it did something
+    /// else this time.
+    Draws,
+    /// It drew the drawing that the panel showed from its end on.
+    Drew,
+}
+
+impl Part {
+    /// `view` in the answers: null, `none` or `drawn`.
+    pub(crate) fn answer(self) -> Json {
+        match self {
+            Part::Other => Json::Null,
+            Part::Draws => text("none"),
+            Part::Drew => text("drawn"),
+        }
+    }
+}
+
 /// The drawing that the panel shows.
 struct Shown {
     generation: u64,
@@ -309,6 +345,11 @@ impl OwnViews {
 
     pub(crate) fn easel(&self) -> Option<Easel> {
         self.easel.clone()
+    }
+
+    /// Whether the drawing that is shown is of `row`.
+    pub(crate) fn shows(&self, row: &str) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.row == row)
     }
 
     /// The panel has something new to read.
@@ -365,7 +406,7 @@ impl OwnViews {
         drawn: Option<Drawn>,
     ) {
         let Some(drawn) = drawn else {
-            if self.shown.as_ref().is_some_and(|shown| shown.row == row) {
+            if self.shows(&row) {
                 self.clear();
             }
             return;
@@ -559,8 +600,8 @@ pub unsafe extern "C" fn m6h_own_view_status(handle: *mut ShellHost, change: *mu
 
 /// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing"}`.
 ///
-/// - `run` is the newest run of a program, as [`crate::programs::m6h_program_result`] has it, with `draws`: whether its
-///   program can draw. Null before the first.
+/// - `run` is the newest run of a program, as [`crate::programs::m6h_program_result`] has it; its `view` says what
+///   the run is for the panel. Null before the first.
 /// - `drawing` is `{"generation", "row", "stale", "takes"}` or null: the number that names the drawing, the row that ran,
 ///   why the drawing is out of date or null, and the name of the parameter that takes marked rows or null.
 ///

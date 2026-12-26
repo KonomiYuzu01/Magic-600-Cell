@@ -54,7 +54,7 @@ use c600_command::{
     JOURNAL_ROW, POLICY_ROW,
 };
 use c600_digest::{hex, sha256_hex};
-use c600_ir::{FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_ir::{Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{Kernel, ProtectedSet, ProtectionMode, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
@@ -78,7 +78,7 @@ use c600_tools::process::{stage_name, Cause};
 use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
-use crate::own_views::{Drawn, Easel, Maker, OwnViews, Pad};
+use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
 use crate::turns::{row_id, Turns};
 use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
@@ -235,9 +235,11 @@ struct Installed {
     reference: String,
     /// The id of the open script that its text came from, when one held it at the activation.
     document: Option<String>,
-    /// Whether the entry may publish to the view, and the name of its one parameter when that takes the rows that the
-    /// solver marked in its drawing: a `List<Nat>`.
+    /// Whether the entry is known to draw: its text publishes a drawing, or a run of it has published one. An entry that
+    /// arranges the shell publishes too, and is none.
     draws: bool,
+    /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
+    /// entry that may publish.
     takes: Option<String>,
 }
 
@@ -299,6 +301,8 @@ struct Flight {
     /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
     over: bool,
     messages: Receiver<Message>,
+    /// Whether the run has published a drawing, whatever became of it.
+    published: Arc<AtomicBool>,
     stop: Arc<Stop>,
     bench: Bench,
 }
@@ -357,6 +361,7 @@ struct Run {
     row: String,
     status: &'static str,
     error: Option<LayerError>,
+    part: Part,
 }
 
 /// Where a result stands on its way to the puzzle.
@@ -597,7 +602,7 @@ impl Programs {
         Ok((answer, reference))
     }
 
-    /// The newest run, with whether its program may draw.
+    /// The newest run, with what it is for the panel of the solver's own views.
     pub(crate) fn run_answer(&self) -> Json {
         self.run.as_ref().map_or(Json::Null, |run| {
             let (code, detail) = words(run.error.as_ref());
@@ -605,7 +610,7 @@ impl Programs {
                 ("job", Json::Int(run.job as i64)),
                 ("row", text(run.row.clone())),
                 ("status", text(run.status)),
-                ("draws", Json::Bool(self.installed.get(&run.row).is_some_and(|program| program.draws))),
+                ("view", run.part.answer()),
                 ("code", code),
                 ("detail", detail),
             ])
@@ -624,13 +629,46 @@ impl Programs {
         ])
     }
 
-    fn ended(&mut self, flight: &Flight, status: &'static str, error: Option<LayerError>) {
-        let row = row_id(&flight.program.module, &flight.program.entry);
-        if let (Some(error), "failed") = (&error, status) {
-            self.views.failed(&row, error);
+    /// What a run of `row` that begins now is for the panel. A run of the row whose drawing is shown is the panel's also
+    /// when a new text of it says nothing of a drawing: its end takes that drawing away.
+    fn part(&self, row: &str) -> Part {
+        let draws = self.installed.get(row).is_some_and(|program| program.draws) || self.views.shows(row);
+        if draws {
+            Part::Draws
+        } else {
+            Part::Other
+        }
+    }
+
+    /// Takes note of a drawing that the run `flight` has published: from then on the run and its program are ones that draw.
+    fn learn(&mut self, flight: &Flight) {
+        if !flight.published.load(Ordering::SeqCst) {
+            return;
+        }
+        let Installed { module, entry, closure, .. } = &flight.program;
+        if let Some(program) = self.installed.get_mut(&row_id(module, entry)).filter(|now| now.closure == *closure) {
+            program.draws = true;
+        }
+        if let Some(run) = self.run.as_mut().filter(|run| run.job == flight.job && run.part == Part::Other) {
+            run.part = Part::Draws;
+            self.views.changed();
+        }
+    }
+
+    /// The run `flight` ended, with the drawing `drawn` or without one.
+    fn ended(&mut self, flight: &Flight, status: &'static str, error: Option<LayerError>, drawn: Option<Drawn>) {
+        self.learn(flight);
+        let Installed { module, entry, closure, takes, .. } = &flight.program;
+        let row = row_id(module, entry);
+        let begun = self.run.as_ref().filter(|run| run.job == flight.job).map_or(Part::Other, |run| run.part);
+        let part = if drawn.is_some() { Part::Drew } else { begun };
+        match (&error, status) {
+            (_, "completed") => self.views.completed(row.clone(), closure, takes.as_deref(), &flight.basis, drawn),
+            (Some(error), "failed") => self.views.failed(&row, error),
+            _ => {}
         }
         self.views.changed();
-        self.run = Some(Run { job: flight.job, row, status, error });
+        self.run = Some(Run { job: flight.job, row, status, error, part });
     }
 }
 
@@ -701,8 +739,8 @@ fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
     }
 }
 
-/// Which functions of `module` may publish to the view, by name, each with the name of its one parameter when that is a
-/// `List<Nat>`.
+/// Which functions of `module` may publish to the view, by name, each with whether its text publishes a drawing and with
+/// the name of its one parameter when that is a `List<Nat>`.
 fn drawing(program: &c600_ir::Program, module: &str) -> BTreeMap<String, (bool, Option<String>)> {
     let Ok(report) = c600_check::check(program) else { return BTreeMap::new() };
     let functions = program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
@@ -715,9 +753,30 @@ fn drawing(program: &c600_ir::Program, module: &str) -> BTreeMap<String, (bool, 
                 [one] if list(&one.ty.ty) && !one.ty.display => Some(one.name.clone()),
                 _ => None,
             };
-            (f.name.clone(), (true, takes))
+            (f.name.clone(), (publishes_drawing(program, &report, module, &f.name), takes))
         })
         .collect()
+}
+
+/// Whether `function` of `module`, or a function that it may call, publishes a drawing that is written out in the call. A
+/// record that comes there by a name is not looked for: the first run says it ([`Programs::learn`]).
+fn publishes_drawing(program: &c600_ir::Program, report: &c600_check::Report, module: &str, function: &str) -> bool {
+    fn written(of: &Expr) -> bool {
+        let drawing = |value: &Expr| matches!(value, Expr::Record(fields) if is_drawing(fields.iter().map(|(name, _)| name.as_str())));
+        matches!(of, Expr::PublishView { value } if drawing(value)) || of.children().into_iter().any(written)
+    }
+    let (mut seen, mut todo) = (BTreeSet::new(), vec![(module.to_owned(), function.to_owned())]);
+    while let Some(next) = todo.pop() {
+        let mut functions = program.modules.iter().filter(|m| m.name == next.0).flat_map(|m| &m.functions);
+        if functions.any(|f| f.name == next.1 && written(&f.body)) {
+            return true;
+        }
+        let reaches = report.summary(&next.0, &next.1).map(|summary| summary.reaches.clone()).unwrap_or_default();
+        if seen.insert(next) {
+            todo.extend(reaches.into_iter().filter(|reached| !seen.contains(reached)));
+        }
+    }
+    false
 }
 
 /// Brings the session's programs up to date: takes the end of the run in progress, follows the last result to its commit
@@ -743,6 +802,7 @@ fn cancelled() -> LayerError {
 /// Looks at the run `flight`, and gives it back while it goes on. Its end is reported to the layer exactly once, also when
 /// the layer ended the job meanwhile: a newer job of the same row waits for that report (LI.23).
 fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, String> {
+    turns.programs.learn(&flight);
     if !flight.over && !turns.live_jobs().iter().any(|job| job.job == flight.job) {
         // The layer ended the job (`job.stop`, a commit, an undo, a newer job of its row).
         flight.over = true;
@@ -755,7 +815,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
             }
             _ => ("cancelled", None),
         };
-        turns.programs.ended(&flight, status, error);
+        turns.programs.ended(&flight, status, error, None);
     }
     loop {
         let ran = match flight.messages.try_recv() {
@@ -795,7 +855,7 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
         Ok(ran) => *ran,
         Err(error) => {
             turns.finish_job(flight.job, Err(error.clone()));
-            turns.programs.ended(&flight, failure(&error), Some(error));
+            turns.programs.ended(&flight, failure(&error), Some(error), None);
             return Ok(());
         }
     };
@@ -823,13 +883,10 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
         _ => (turns.report(flight.job, Ok(JobOutput::of(value))), None),
     };
     if let Some(Status::Failed(error)) = receipt.map(|receipt| receipt.status) {
-        turns.programs.ended(&flight, failure(&error), Some(error));
+        turns.programs.ended(&flight, failure(&error), Some(error), None);
         return Ok(());
     }
-    turns.programs.ended(&flight, "completed", None);
-    let Installed { closure, takes, .. } = &flight.program;
-    let row = row_id(&flight.program.module, &flight.program.entry);
-    turns.programs.views.completed(row, closure, takes.as_deref(), &flight.basis, ran.drawn);
+    turns.programs.ended(&flight, "completed", None, ran.drawn);
     // The panel shows the output from now on, whether its word is a preview or not.
     for (block, words) in ran.handed {
         turns.layer()?.run_handed_out(words, &block, name.clone());
@@ -959,7 +1016,8 @@ fn start(turns: &mut Turns) -> Result<(), String> {
     // The layer says which job is next, and that one runs, with its own request.
     let Some(job) = take(turns, true) else { return Ok(()) };
     let request = turns.live_jobs().into_iter().find(|row| row.job == job.job).map(|row| row.request);
-    let (row, started) = (job.row.clone(), launch(turns, &job, request.unwrap_or_default()));
+    let (row, part) = (job.row.clone(), turns.programs.part(&job.row));
+    let started = launch(turns, &job, request.unwrap_or_default());
     let (status, error) = match started {
         Ok(flight) => {
             turns.programs.flight = Some(flight);
@@ -972,7 +1030,7 @@ fn start(turns: &mut Turns) -> Result<(), String> {
         }
     };
     turns.programs.views.changed();
-    turns.programs.run = Some(Run { job: job.job, row, status, error });
+    turns.programs.run = Some(Run { job: job.job, row, status, error, part });
     Ok(())
 }
 
@@ -1023,24 +1081,27 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
         protected: layer.protected().clone(),
         policy: layer.policy(),
     };
-    let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
-    let given = Given { program: path.clone(), gate: turns.gate().clone() };
     let args = match &program.takes {
         Some(_) => vec![turns.programs.views.input(job.job, &program.closure, &basis)?],
         None => Vec::new(),
     };
+    // Nothing refuses the run from here on: a refused one leaves the idle runtime to the next.
+    let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
+    let given = Given { program: path.clone(), gate: turns.gate().clone() };
     let easel = turns.programs.views.easel();
     let run = ModuleRun::of_job(job, args, Identity::full());
     let (outbox, messages) = mpsc::channel();
     let stop = Arc::new(Stop::default());
     stop.lock().halter = Some(runtime.halter());
     let (halt, budget) = (stop.clone(), job.budget);
+    let published = Arc::new(AtomicBool::new(false));
+    let pad = Pad::new(published.clone());
     let bench = turns.programs.bench.clone();
     let past = bench.past();
     let work = move || {
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref())
+            execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref(), pad)
         }))
         .unwrap_or_else(|_| Err(LayerError::new(RUNTIME_LOST, "the run panicked")));
         // Under the lock: a stop meets the run either before its end, and then the runtime ends here, or after its
@@ -1062,7 +1123,7 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
     bench.hold(Some(stop.clone()), thread);
     bench.ran(&program.text, &program.came, program.document.as_deref(), turns.services());
     let (job, command) = (job.job, job.command.clone());
-    Ok(Flight { job, command, request, program, basis, path, launch, over: false, messages, stop, bench })
+    Ok(Flight { job, command, request, program, basis, path, launch, over: false, messages, published, stop, bench })
 }
 
 /// How a run is stopped from outside its thread.
@@ -1263,11 +1324,11 @@ fn execute(
     stop: &Stop,
     frame: &Sender<Message>,
     easel: Option<&Easel>,
+    pad: Pad,
 ) -> Result<Ran, LayerError> {
     let mut layer = copied.layer()?;
     let bridge = Bridge::new(&mut layer, &run.run).with_budget(budget);
-    let (changes, pad) = (Collector::default(), Pad::default());
-    let mut desk = Desk { bridge, changes, pad, copied, frame, stop, proposed: false };
+    let mut desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
     if stop.asked() {
@@ -1531,9 +1592,10 @@ pub unsafe extern "C" fn m6h_program_text(
 /// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
 /// that another session's answer never has, and `run` and `result` are null before the first.
 ///
-/// - `run` is `{"job", "row", "status", "draws", "code", "detail"}`: `running`, `completed`, `failed`, `cancelled` or `void` (the
+/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running`, `completed`, `failed`, `cancelled` or `void` (the
 ///   document, session, mode, state, protection or profile changed while it ran), with the code and reason of a failed or
-///   void one; `draws` says whether its program may draw a view.
+///   void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
+///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
 ///   "parts", "output", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
 ///   digests of the version that ran, the word's provenance block and its parts' digests, and how far the word came.

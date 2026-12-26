@@ -7,7 +7,8 @@
 //! 4. a frame that waits for a run or for its layout;
 //! 5. marks that stay after a reset, another session or the loss of the run's process;
 //! 6. a view that changes the puzzle or stages a preview;
-//! 7. marked rows that reach another run than the one they were given to, or one of an older drawing.
+//! 7. marked rows that reach another run than the one they were given to, or one of an older drawing;
+//! 8. a run of another kind of program that passes for one that draws: a word, a value, changes of the shell.
 //!
 //! The runs are the runtime's own process; the keys are synthetic and the frames a fake core's, so nothing here is Windows,
 //! input or GPU evidence.
@@ -85,6 +86,27 @@ export command draw() -> Unit effects [view] {
 }
 "#;
 
+/// A program that returns a word, and has nothing to do with a view.
+const WORD: &str = r#"edition "6cs-1";
+module other requires [];
+
+export command shown() -> Word effects [] {
+    return word[1, 3];
+}
+"#;
+
+/// The call in `DRAW` that publishes its record.
+fn publication() -> &'static str {
+    let from = DRAW.find("publish_view(").unwrap();
+    &DRAW[from..from + DRAW[from..].find("});").unwrap() + 2]
+}
+
+/// The module of `DRAW` with another `body`, and `more` before its command.
+fn plot(more: &str, effects: &str, body: &str) -> String {
+    let head = "edition \"6cs-1\";\nmodule plot requires [];\n\n";
+    format!("{head}{more}export command draw() -> Unit effects [{effects}] {{\n    {body}\n}}\n")
+}
+
 /// `DRAW`, but it also returns a word.
 fn returning() -> String {
     let source = DRAW.replace("draw() -> Unit", "draw() -> Word");
@@ -157,6 +179,14 @@ fn mark(host: &Host, generation: u64, rows: &[u32]) -> Result<(), String> {
     } else {
         Err(host.error())
     }
+}
+
+/// What the newest run is for the panel. The editor's answer and the panel's have the same run.
+fn part(host: &Host) -> Option<String> {
+    let (run, _) = host.programs();
+    assert_eq!(read_view(host).get("run"), Some(&run));
+    let part = run.get("view").unwrap_or_else(|| panic!("no word on the view: {}", run.canonical()));
+    part.as_str().map(str::to_owned)
 }
 
 /// Runs the drawing program to its end: the run.
@@ -339,6 +369,109 @@ fn a_run_that_draws_does_nothing_else() {
         assert_eq!(host.commit(), M6H_PRESS_NONE, "{why}: no preview");
         assert_eq!(host.digest(), state, "{why}");
     }
+}
+
+/// Rule 8: a run says what it is for the panel: it drew the drawing, or it is of a program that draws and there is none of
+/// it, or it is not the panel's at all. The program's own text says so before its first run, or else the first drawing does.
+#[test]
+fn a_run_says_what_it_is_for_the_panel() {
+    let (host, editor) = (Host::open("part"), Editor::new());
+    install(&host, &editor, DRAW);
+    install(&host, &editor, WORD);
+    let _ = host.register("other", "shown", "shown", "");
+    let other = || {
+        host.invoke("tool.other.shown");
+        assert_eq!(part(&host), None, "a word is being computed");
+        assert_eq!(field(&host.ran().0, "status"), "completed");
+        assert_eq!(part(&host), None, "a word was computed");
+    };
+    other();
+    shows_nothing(&host, "a word is no drawing");
+    let (_, job) = host.invoke(ROW);
+    assert_eq!(part(&host).as_deref(), Some("none"), "there is no drawing yet");
+    assert!(host.cancel(job));
+    assert_eq!(field(&host.ran().0, "status"), "cancelled");
+    assert_eq!(part(&host).as_deref(), Some("none"), "it was stopped");
+    let made = draw(&host);
+    assert_eq!(part(&host).as_deref(), Some("drawn"));
+    other();
+    assert_eq!(generation(&host), made, "the drawing stays beside a run of another program");
+    // The text names the record first and publishes the name.
+    let named = plot("", "view", &format!("let done = {};\n    return done;", publication()));
+    let named = named.replace("let done = publish_view(record {", "let picture = record {");
+    let named = named.replace("});\n    return done;", "};\n    return publish_view(picture);");
+    install(&host, &editor, &plot("", "view", "return ();"));
+    run(&host);
+    shows_nothing(&host, "a run of the row without a drawing");
+    install(&host, &editor, &named.replace("layout = \"xy\"", "layout = \"pie\""));
+    host.invoke(ROW);
+    assert_eq!(part(&host), None, "its text does not say yet that it draws");
+    assert_eq!(field(&host.ran().0, "status"), "failed");
+    assert_eq!(part(&host).as_deref(), Some("none"), "it published a drawing, which was refused");
+    let (_, job) = host.invoke(ROW);
+    assert_eq!(part(&host).as_deref(), Some("none"), "it is known from its first drawing on");
+    assert!(host.cancel(job));
+    host.ran();
+    install(&host, &editor, &named);
+    draw(&host);
+    assert_eq!(part(&host).as_deref(), Some("drawn"));
+    install(&host, &editor, &DRAW.replace("layout = \"xy\"", "layout = \"pie\""));
+    assert_eq!(field(&run(&host), "status"), "failed");
+    assert_eq!(part(&host).as_deref(), Some("none"), "it was to draw");
+}
+
+/// Rule 8: a program that arranges the shell publishes to the same place, and one that may draw can propose a word instead.
+#[test]
+fn a_run_that_drew_nothing_does_not_say_it_drew() {
+    let (host, editor) = (Host::open("kinds"), Editor::new());
+    let change = r#"publish_view(record { direction = "side", op = "pair", share_permille = 500, version = 1 })"#;
+    let either = |first: &str, second: &str| {
+        format!("return match exact_less(1, 0) {{\n        true => {first};\n        _ => {second};\n    }};")
+    };
+    for (body, ended, staged) in [
+        (format!("return {change};"), "completed", true),
+        (either(change, "()"), "completed", false),
+        ("return publish_view(\"not a change\");".to_owned(), "failed", false),
+    ] {
+        install(&host, &editor, &plot("", "view", &body));
+        host.invoke(ROW);
+        assert_eq!(part(&host), None, "it runs: {body}");
+        let (run, result) = host.ran();
+        assert_eq!(field(&run, "status"), ended, "{}", run.canonical());
+        assert_eq!(part(&host), None, "{body}");
+        let changes = result.get("customisation").is_some_and(|changes| *changes != Value::Null);
+        assert_eq!(changes, staged, "{}", result.canonical());
+    }
+    install(&host, &editor, DRAW);
+    draw(&host);
+    let offer = "fn offer() -> Unit effects [preview] {\n    let r = propose(word[1, 3], target(\"operation.preview\"));\n    return ();\n}\n\n";
+    install(&host, &editor, &plot(offer, "preview, view", &either(publication(), "offer()")));
+    host.invoke(ROW);
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "preview"), "{}", run.canonical());
+    assert_eq!(part(&host).as_deref(), Some("none"), "it gave a word this time, and no drawing");
+    shows_nothing(&host, "the drawing before it is of another version");
+}
+
+/// A run that is refused for its marked rows never began, so the program's process goes on to the next run: its binary is
+/// gone by then, and no other process could start.
+#[test]
+fn a_refused_run_keeps_the_process() {
+    let (host, editor) = (Host::open("warm"), Editor::new());
+    let binary = Path::new(&fresh("own-view-runtime")).join("c600-runtime.exe");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::copy(RUNTIME, &binary).unwrap();
+    let (document, program) = editor.program(MARKED);
+    host.text(&document);
+    assert_eq!(host.set_program_at(&program, binary.to_str().unwrap()), M6H_OK, "{}", host.error());
+    let _ = host.register("plot", "draw", "draw", "");
+    let made = draw(&host);
+    std::fs::rename(&binary, binary.with_extension("old")).unwrap();
+    mark(&host, made, &[1]).unwrap();
+    assert_eq!(host.press("KeyJ").press, M6H_PRESS_COMMITTED);
+    let refused = run(&host);
+    assert!(field(&refused, "detail").contains("the state changed"), "{}", refused.canonical());
+    draw(&host);
 }
 
 /// Rule 4: while a program computes and while its drawing is built, no call of a frame waits for it; and a stop ends it and

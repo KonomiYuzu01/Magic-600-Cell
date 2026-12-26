@@ -18,6 +18,9 @@ internal static partial class Program
         ("K2V1APressIsOfThePictureOnTheScreen", K2V1APressIsOfThePictureOnTheScreen),
         ("K2V1MarksBehindOthersAreReached", K2V1MarksBehindOthersAreReached),
         ("K2V1AnOlderDrawingSaysSo", K2V1AnOlderDrawingSaysSo),
+        ("K2V1RunAgainIsOfTheDrawing", K2V1RunAgainIsOfTheDrawing),
+        ("K2V1AnotherProgramIsNotThePanels", K2V1AnotherProgramIsNotThePanels),
+        ("K2V1AHostThatComesBackIsReadAgain", K2V1AHostThatComesBackIsReadAgain),
         ("K2V1NothingMissingGoesUnsaid", K2V1NothingMissingGoesUnsaid),
         ("K2V1NothingStaysBehind", K2V1NothingStaysBehind),
         ("K2V1MarkedRowsAreOfOneDrawing", K2V1MarkedRowsAreOfOneDrawing),
@@ -43,10 +46,10 @@ internal static partial class Program
         return $$"""{"version":1,"module":"plot","entry":"draw","author":"own","layout":"{{layout}}","sheet":[1200,800],"cell":{{cell}},"rows":{{(layout == "table" ? cells.Split("],[").Length : all.Length)}},"marks":[{{string.Join(",", all)}}],"edges":[{{edges}}],"columns":{{(layout == "table" ? "[\"name\",\"x\"]" : "null")}},"cells":[{{cells}}],"unplaced_rows":[{{rows}}],"unplaced_edges":[{{loose}}],"coverage":{{coverage}},"legend":{{legend}}}""";
     }
 
-    private static string K2V1State(int generation, string? stale = null, string? takes = null, string status = "completed", string? detail = null, string row = "tool.plot.draw", bool draws = true)
+    private static string K2V1State(int generation, string? stale = null, string? takes = null, string status = "completed", string? detail = null, string row = "tool.plot.draw", string? view = "")
     {
         static string S(string? text) => text == null ? "null" : $"\"{text}\"";
-        return $$"""{"version":1,"change":5,"run":{"job":7,"row":"{{row}}","status":"{{status}}","draws":{{(draws ? "true" : "false")}},"code":null,"detail":{{S(detail)}}},"drawing":{{(generation == 0 ? "null" : $$"""{"generation":{{generation}},"row":"{{row}}","stale":{{S(stale)}},"takes":{{S(takes)}}}""")}}}""";
+        return $$"""{"version":1,"change":5,"run":{"job":7,"row":"{{row}}","status":"{{status}}","view":{{S(view == "" ? (status == "completed" ? "drawn" : "none") : view)}},"code":null,"detail":{{S(detail)}}},"drawing":{{(generation == 0 ? "null" : $$"""{"generation":{{generation}},"row":"tool.plot.draw","stale":{{S(stale)}},"takes":{{S(takes)}}}""")}}}""";
     }
 
     // One drawing on a panel of 600 by 400, drawn once: a part of the sheet is as many pixels as it has halves.
@@ -142,8 +145,70 @@ internal static partial class Program
         view.Read(K2V1State(0, null, null, "failed", "no such column"), _ => answer);
         Equal(K2V1Said(view, "error"), "plot.draw drew nothing: no such column"); Equal(K2V1Said(view, "empty"), "");
         // A run that draws nothing is not this panel's.
-        view.Read(K2V1State(0, null, null, "failed", "no", draws: false), _ => answer);
+        view.Read(K2V1State(0, null, null, "failed", "no", view: null), _ => answer);
         Equal(K2V1Said(view, "error"), ""); Check(K2V1Said(view, "empty").StartsWith("Nothing is drawn."), "an empty panel says so");
+    }
+
+    // "Run again" runs the program whose drawing is shown, or else the one that was to draw, and never another one.
+    private static void K2V1RunAgainIsOfTheDrawing()
+    {
+        string answer = K2V1Answer(new[] { K2V1Mark(0, .5, .5) }); const string plot = "tool.plot.draw", other = "tool.other.shown";
+        foreach ((int drawing, string status, string? view, string row, string? again, string order) in new (int, string, string?, string, string?, string)[]
+        {
+            (0, "completed", null, other, null, "a word macro ran, and nothing is drawn"), (0, "running", null, other, null, "a long word macro is at work, and nothing is drawn"),
+            (0, "failed", null, other, null, "a word macro failed"), (0, "completed", null, plot, null, "a program arranged the shell"),
+            (1, "completed", null, other, plot, "a word macro ran after the drawing"), (1, "running", null, other, plot, "a word macro runs beside the drawing"),
+            (1, "failed", "none", "tool.second.draw", plot, "another drawing program failed beside the drawing"),
+            (0, "failed", "none", plot, plot, "the drawing program failed"), (0, "cancelled", "none", plot, plot, "it was stopped"), (0, "void", "none", plot, plot, "the state changed under it"),
+            (0, "completed", "none", plot, null, "it proposed a word this time, and another run would open that preview again"),
+            (0, "completed", "drawn", plot, plot, "a reset took its drawing away"), (0, "running", "none", plot, null, "it is running"), (1, "running", "none", plot, null, "it is running again"),
+        })
+        {
+            OwnView panel = new(); panel.Read(K2V1State(drawing, null, null, status, "why", row, view), _ => answer);
+            Equal(panel.Again, again, order);
+        }
+    }
+
+    // A run that the host does not call the panel's is neither said nor stoppable there; one that drew nothing says so.
+    private static void K2V1AnotherProgramIsNotThePanels()
+    {
+        string answer = K2V1Answer(new[] { K2V1Mark(0, .5, .5) }); OwnView view = K2V1View(answer);
+        string before = string.Join("|", view.Says());
+        foreach (string status in new[] { "running", "completed", "failed", "void", "cancelled" })
+        {
+            view.Read(K2V1State(1, null, null, status, "why", "tool.customise.studio", null), _ => answer);
+            Equal(string.Join("|", view.Says()), before, status); Equal(view.Busy, false, status);
+        }
+        view.Read(K2V1State(0, null, null, "completed", null, view: "none"), _ => answer);
+        Equal(K2V1Said(view, "info"), "plot.draw drew nothing this time."); Equal(K2V1Said(view, "empty"), "");
+    }
+
+    private sealed class K2V1Host : IOwnViewHost
+    {
+        public ulong Number = 5; public bool Answers = true, Keys, Refuses; public string State = K2V1State(1); public string Calls = "";
+        public bool Status(ref ulong change) { Calls += "s"; if (Answers) change = Number; return Answers; }
+        public (string? Answer, bool Later) Read() { Calls += "r"; return (Keys || Refuses ? null : State, Keys); }
+        public string? Drawing(ulong generation) { Calls += "d"; return K2V1Answer(new[] { K2V1Mark(0, .5, .5) }); }
+    }
+
+    // A frame asks one number. A host that did not answer once is read again when it does, also with the number of before.
+    private static void K2V1AHostThatComesBackIsReadAgain()
+    {
+        var host = new K2V1Host(); var view = new OwnView();
+        Check(view.Follow(host) && view.Drawing != null, "the first answer"); Equal(host.Calls, "srd");
+        Check(!view.Follow(host) && !view.Follow(host), "nothing is new"); Equal(host.Calls, "srdss", "a frame without a change asks one number");
+        host.Number = 6; host.Keys = true;
+        Check(!view.Follow(host) && view.Drawing != null, "keys hold the session"); host.Keys = false;
+        Check(view.Follow(host), "it is read once they let go");
+        foreach (bool refuses in new[] { false, true })
+        {
+            if (refuses) { host.Refuses = true; host.Number++; } else host.Answers = false;
+            Check(view.Follow(host) && view.Drawing == null && view.Run == null, "a host that does not answer shows nothing");
+            Check(!view.Follow(host), "it is empty already");
+            (host.Answers, host.Refuses) = (true, false);
+            Check(view.Follow(host) && view.Drawing != null, "the host is back with the number of before, and the panel stays empty");
+        }
+        view.Forget(); Check(view.Follow(host) && view.Drawing != null, "a panel that forgot reads again");
     }
 
     private static void K2V1NothingMissingGoesUnsaid()
@@ -263,14 +328,18 @@ internal static partial class Program
     {
         string Source(string name) => File.ReadAllText(Path.Combine(Root, "renderer/shell/project", name)).Replace("\r\n", "\n");
         string adapter = Source("ShellAdapters.Views.cs"), panel = Source("D02/ShellOwnView.cs");
-        K2P4InOrder(K2P4Body(adapter, "public void Step(ulong adopted)"), "a frame", "OwnViewStatus", "== _change", "return;", "OwnViewRead");
+        K2P4InOrder(K2P4Body(adapter, "public void Step(ulong adopted)"), "a frame", "_view.Follow(", "panel.Refresh()");
+        // What the button runs is the model's one answer, asked after the host's newest one.
+        K2P4InOrder(K2P4Body(adapter, "private void Run(bool marked)"), "a press", "seat.Prepare()", "_view.Follow(", "_view.Again", "OwnViewInput");
+        Check(!(adapter + panel).Contains("Run?.Row") && !(adapter + panel).Contains("_view.Row"), "the window has its own idea of what runs again");
+        Check(Source("Editor/EditorPanel.cs").Contains("run.GetProperty(\"view\").GetString() == \"drawn\""), "the editor says of a run that drew nothing that it drew");
         Check(!(adapter + panel).Contains("Thread") && !(adapter + panel).Contains(".Wait("), "the window waits");
         // One way to a run, with the solver's own action behind it and the row that drew: nothing here names another row.
         Equal((adapter + panel).Split(".Send(").Length, 2, "the ways to a run");
         K2P4InOrder(K2P4Body(adapter, "private void Run(bool marked)"), "a run", "OwnViewInput", "seat.Send(row, \"{}\", UserEvent.Click(", "sent.State != SentState.Running", "OwnViewInput");
         foreach (string word in new[] { "operation.", "history.", "macro." }) Check(!(adapter + panel).Contains('"' + word), "the panel names a row of the session: " + word);
         Check(!panel.Contains("AddChild(new ColorRect") && panel.Contains("DrawMultimesh("), "the boxes are drawn in one mesh");
-        K2P4InOrder(K2P4Body(adapter, "public void Detach()"), "the end", "_view.Forget()", "= (null, null, 0");
+        K2P4InOrder(K2P4Body(adapter, "public void Detach()"), "the end", "_view.Forget()", "= (null, null, null");
     }
 
     // The processor's share of a picture of 10,000 boxes. The graphics card's share is not in it: this is no frame-rate result.

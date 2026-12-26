@@ -589,12 +589,12 @@ public sealed class EditorPanel : IShellModule
             Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));
             return;
         }
-        if (run.GetProperty("draws").GetBoolean())
+        var word = result.GetProperty("word");
+        if (run.GetProperty("view").GetString() == "drawn")
         {
             Say("the program drew its view: Script panel 1 shows it");
             return;
         }
-        var word = result.GetProperty("word");
         if (word.ValueKind != JsonValueKind.Array)
         {
             Say($"the macro returned {result.GetProperty("output").GetString()?.Trim()}");

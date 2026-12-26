@@ -104,8 +104,21 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
     internal static string Count(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
 }
 
-/// <summary>The newest run of a program, as m6h_own_view_read has it.</summary>
-public sealed record OwnRun(ulong Job, string Row, string Status, bool Draws, string? Code, string? Detail);
+/// <summary>The newest run of a program, as m6h_own_view_read has it. <paramref name="View"/> is what the host says that it is
+/// for the panel: "drawn" when it drew the drawing, "none" when its program draws and there is no drawing of this run, and
+/// null when it is another program's and the panel says and does nothing about it.</summary>
+public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail);
+
+/// <summary>What the panel asks of the host each frame. No call waits.</summary>
+public interface IOwnViewHost
+{
+    /// <summary>The number of the last change; it stays as it is while keys hold the session. False: the host does not answer.</summary>
+    bool Status(ref ulong change);
+    /// <summary>The newest run and what is shown, or null when the host refuses it; <c>Later</c> while keys hold the session.</summary>
+    (string? Answer, bool Later) Read();
+    /// <summary>A drawing, or null when it is no longer shown.</summary>
+    string? Drawing(ulong generation);
+}
 
 /// <summary>What the panel shows, and where. It holds for one session: the host's answer replaces it, and a drawing that the
 /// host no longer shows leaves nothing behind.</summary>
@@ -136,9 +149,34 @@ public sealed class OwnView
     public double RowHeight { get; set; } = 20;
 
     private readonly List<int> marked = new();
+    // The number of the host's answer that is shown, 0 for none.
+    private ulong change;
     private Place now = new(1, 0, 0, 0, 0);
     // What the last picture was made of: the presses are of this one.
     private (ulong Generation, Place Place) seen;
+
+    /// <summary>Follows the host, once a frame: one number is asked, and only another number is read further. True when there is
+    /// something new to show.</summary>
+    public bool Follow(IOwnViewHost host)
+    {
+        ulong number = change;
+        if (!host.Status(ref number)) return Lose();
+        if (number == change) return false;
+        (string? answer, bool later) = host.Read();
+        if (later) return false;
+        change = number;
+        if (answer == null) return Lose();
+        Read(answer, host.Drawing);
+        return true;
+    }
+
+    // A host that does not answer: nothing of it is shown as the present.
+    private bool Lose()
+    {
+        bool had = Drawing != null || Run != null;
+        Forget();
+        return had;
+    }
 
     /// <summary>Takes the answer of m6h_own_view_read. <paramref name="drawing"/> gives a drawing's own answer, or null when the
     /// host shows it no longer. A new drawing of the same program keeps the place and none of the marked rows.</summary>
@@ -148,7 +186,7 @@ public sealed class OwnView
         JsonElement run = document.RootElement.GetProperty("run"), shown = document.RootElement.GetProperty("drawing");
         static string? Text(JsonElement of, string name) => of.GetProperty(name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
         Run = run.ValueKind == JsonValueKind.Null ? null : new OwnRun(run.GetProperty("job").GetUInt64(), Text(run, "row")!, Text(run, "status")!,
-            run.GetProperty("draws").GetBoolean(), Text(run, "code"), Text(run, "detail"));
+            Text(run, "view"), Text(run, "code"), Text(run, "detail"));
         if (shown.ValueKind == JsonValueKind.Null) { Clear(); return; }
         ulong generation = shown.GetProperty("generation").GetUInt64(); string row = Text(shown, "row")!;
         if (Drawing?.Generation != generation)
@@ -168,8 +206,8 @@ public sealed class OwnView
         marked.Clear();
     }
 
-    /// <summary>The session or the host is gone: nothing of it stays.</summary>
-    public void Forget() { Clear(); Run = null; seen = default; Fit(); }
+    /// <summary>The session or the host is gone: nothing of it stays, and its next answer is read whatever its number.</summary>
+    public void Forget() { Clear(); Run = null; seen = default; change = 0; Fit(); }
 
     // ---- where things stand
 
@@ -385,19 +423,28 @@ public sealed class OwnView
     public string? NoInput => Drawing == null ? "nothing is drawn" : Takes == null ? "the program takes no marked rows: it needs one parameter of the type List<Nat>"
         : Stale != null ? "the drawing is out of date: run it again first" : marked.Count == 0 ? "no row is marked" : null;
 
-    public bool Busy => Run is { Status: "running", Draws: true };
+    public bool Busy => Run is { Status: "running", View: not null };
+
+    /// <summary>The row that "Run again" runs, the one place that decides it, or null: the program whose drawing is shown, or
+    /// with none the newest run's when that was to draw and gave nothing else. Never another program's, and none while one
+    /// that draws is at work.</summary>
+    public string? Again => Busy ? null : Row ?? (Run is { View: "drawn" } or { View: "none", Status: not "completed" } ? Run.Row : null);
+
+    /// <summary>A row's program in words.</summary>
+    public static string Name(string row) => row.StartsWith("tool.", StringComparison.Ordinal) ? row[5..] : row;
 
     /// <summary>What the panel says now, the most urgent first. Nothing that is missing from the picture goes unsaid.</summary>
     public IReadOnlyList<Said> Says()
     {
         var said = new List<Said>();
         static string S(int n, string one, string many) => OwnDrawing.Count(n) + " " + (n == 1 ? one : many);
-        if (Run is { Draws: true } run)
+        if (Run is { View: not null } run)
         {
-            string name = run.Row.StartsWith("tool.", StringComparison.Ordinal) ? run.Row[5..] : run.Row;
+            string name = Name(run.Row);
             if (run.Status == "running") said.Add(new("busy", name + " is running" + (Drawing == null ? "." : "; this is the drawing before it.")));
             else if (run.Status == "failed") said.Add(new("error", $"{name} drew nothing: {run.Detail}", run.Code));
             else if (run.Status == "void") said.Add(new("error", $"{name} drew nothing that holds: {run.Detail}", run.Code));
+            else if (run is { Status: "completed", View: "none" }) said.Add(new("info", name + " drew nothing this time."));
             else if (run.Status == "cancelled") said.Add(new("info", name + " was stopped" + (Drawing == null ? "." : "; this is the drawing before it.")));
         }
         if (Drawing is not { } drawing)
