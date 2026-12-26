@@ -59,6 +59,13 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The open script that the field shows as the session has it, or null (<see cref="ScriptField.Shows"/>).</summary>
     Document? Shows { get; }
 
+    /// <summary>A new script with a text that the host gave (<see cref="ScriptField.Fresh"/>): null, or why there is none.</summary>
+    string? Fresh(string text);
+
+    /// <summary>Saves the field's script as the rows do, where it is not saved. <paramref name="then"/> gets null once it is, or why it
+    /// is not; it is not called after a file dialog that the solver left.</summary>
+    void Save(Action<string?> then);
+
     /// <summary>What the solver chose for a text that the session refused.</summary>
     void Copy();
     void Take();
@@ -137,7 +144,9 @@ internal sealed class ServicesAdapter : IServicesAdapter
         ShellAdapters.Lifecycle.Texts(null);
     }
 
-    public void Execute(string command, string? argument, UserEvent? asked)
+    public void Execute(string command, string? argument, UserEvent? asked) => Execute(command, argument, asked, () => { });
+
+    private void Execute(string command, string? argument, UserEvent? asked, Action done)
     {
         if (_services is not { } services)
         {
@@ -162,6 +171,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
                 {
                     chosen(paths[0]);
                     Ran(services, command);
+                    done();
                 }
             });
             if (why != null)
@@ -172,6 +182,34 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
         services.Run(command, argument, asked);
         Ran(services, command);
+        done();
+    }
+
+    public string? Fresh(string text)
+    {
+        if (_services is not { } services)
+        {
+            return SessionRows.NoSession;
+        }
+        var why = services.Field.Fresh(text, UserEvent.Click("modules"));
+        Ran(services, "file.document.new");
+        return why;
+    }
+
+    public void Save(Action<string?> then)
+    {
+        if (_services is not { } services || Shows is not { Held: { } script })
+        {
+            then(SessionRows.NoSession);
+            return;
+        }
+        void Ends() => then(services.Unsaved.Any(script.Is) ? "the script is not saved" : null);
+        if (services.Unsaved.Any(script.Is))
+        {
+            Execute(script.File == null ? SaveAsRow : "file.document.save", null, UserEvent.Click("editor"), Ends);
+            return;
+        }
+        Ends();
     }
 
     private void Ran(SessionServices services, string command)

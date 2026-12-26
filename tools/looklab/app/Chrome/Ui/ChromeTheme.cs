@@ -222,6 +222,11 @@ public static class ChromeTheme
             theme.SetStylebox("selected_focus", type, Box(t, "selection.background", null, "radius.control", 0));
             theme.SetStylebox("cursor", type, new StyleBoxEmpty()); theme.SetStylebox("cursor_unfocused", type, new StyleBoxEmpty());
             theme.SetStylebox("hovered", type, Box(t, "control.hover", null, "radius.control", 0));
+            // K2 gap 26w: a row that is selected and under the pointer has a box and a colour of its own. Without them the engine drew
+            // white words on a half-clear white, which nobody reads on a light panel; so with the words of a row under the pointer.
+            foreach (string box in new[] { "hovered_selected", "hovered_selected_focus" }) theme.SetStylebox(box, type, Box(t, "selection.background", null, "radius.control", 0));
+            theme.SetColor("font_hovered_selected_color", type, t.C("selection.text"));
+            foreach (string colour in new[] { "font_hovered_color", "font_hovered_dimmed_color" }) theme.SetColor(colour, type, text);
             theme.SetColor("font_color", type, text); theme.SetColor("font_selected_color", type, t.C("selection.text"));
             theme.SetColor("guide_color", type, t.C("separator", .5f));
             theme.SetConstant("v_separation", type, Math.Max(0, t.Px("row.height") - (int)t.TypeSize("ui", "body") - s2));

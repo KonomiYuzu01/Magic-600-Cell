@@ -65,11 +65,25 @@ impl Desk {
         Desk { host, editor: Editor::new(), name: name.to_owned(), user }
     }
 
-    fn ask(&self, request: &Value) -> Value {
+    fn call(&self, request: &Value) -> Value {
         let request = request.canonical();
         // SAFETY: a live handle and readable bytes.
         self.host.ok(unsafe { m6h_overlay_copies(self.host.host, request.as_ptr(), request.len()) }, &request);
         self.host.answer()
+    }
+
+    /// The answer to `request`, which the host works out beside the frame.
+    fn ask(&self, request: &Value) -> Value {
+        let number = self.call(request).get("number").cloned();
+        for _ in 0..20_000 {
+            let taken = self.call(&json::object([("do", text("take"))]));
+            if taken.get("number") == number.as_ref() {
+                assert_eq!(taken.get("refused"), Some(&Value::Null), "{}", request.canonical());
+                return taken.get("answer").unwrap().clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no answer to {}", request.canonical());
     }
 
     /// The overlay's one confirmed change for `request`.
@@ -124,7 +138,7 @@ impl Desk {
 
     /// The host's answer of what stands in for the shipped modules, for the editor's library.
     fn stands(&self) -> String {
-        self.ask(&json::object([("do", text("stands"))])).canonical()
+        self.call(&json::object([("do", text("stands"))])).canonical()
     }
 
     fn hand(&self, stands: &str) -> i32 {
@@ -500,18 +514,23 @@ fn a_wrong_import_is_said_at_its_place() {
     assert_eq!((at, column), (6, 14), "{why}");
     assert!(why.contains("powers"), "{why}");
 
-    // A copy that was confirmed and is damaged since: the shipped module is not taken in silence.
+    // A copy that was confirmed and is damaged since: the text that was confirmed is used until a list finds the damage, and
+    // the shipped module is not taken in silence then.
     let copy = desk.once();
     desk.put("words", &copy);
     desk.install(&caller());
     let file = std::path::Path::new(&desk.user).join("modules").join(format!("{}.txt", field(&copy, "digest")));
     let bytes = std::fs::read(&file).unwrap();
     std::fs::write(&file, b"torn").unwrap();
+    let list = json::object([("do", text("list"))]);
+    assert!(desk.check(&caller()).is_ok());
+    desk.ask(&list);
     let refused = desk.check(&caller()).unwrap_err();
     assert!(refused.contains("your own copy in the place of words cannot be used"), "{refused}");
     assert_eq!(desk.told(&caller()).0, 3);
     assert!(desk.refused(NAMED).contains("check and activate it again"));
     std::fs::write(&file, bytes).unwrap();
+    desk.ask(&list);
     assert!(desk.check(&caller()).is_ok());
 }
 

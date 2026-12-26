@@ -219,8 +219,8 @@ impl Prepared {
     }
 }
 
-/// The overlay of one run of the program.
-#[derive(Debug)]
+/// The overlay of one run of the program. A clone looks at the file for itself.
+#[derive(Clone, Debug)]
 pub struct Store {
     folder: PathBuf,
     found: Found,
@@ -340,7 +340,7 @@ impl Store {
     pub fn archive(&self) -> Result<Archive, String> {
         match self.found {
             Found::SafeMode => Err("safe mode does not read your own modules".to_owned()),
-            _ => Ok(Archive { folder: self.folder.clone() }),
+            _ => Ok(Archive::of(&self.folder)),
         }
     }
 
