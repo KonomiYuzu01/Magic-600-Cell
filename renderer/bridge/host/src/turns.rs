@@ -45,13 +45,14 @@
 //!   (`CommandLayer::register_overlay_with`), with its key bound in the one checked key map the router and the shell
 //!   share (LP4-8), which the palette reads (`Shell::read_palette`). The solver invokes it from the palette
 //!   ([`Turns::invoke`], the shell's `Shell::invoke`) or by its key (the router), and the host takes its program job
-//!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]); the run itself is the editor library's
-//!   (`renderer/bridge/editor`), which binds the job to the module's active version. The run serves no row, so it prepares no preview: the solver puts its word
-//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter in the editor),
-//!   which the host builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to
-//!   the layer ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Enter, in the editor
-//!   Ctrl+Shift+Enter), whose token the shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A
-//!   text field's focus ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
+//!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]). [`crate::programs`] runs the job of a program that the
+//!   editor activated, on the version that is active here, and its word becomes the pending preview inside the command
+//!   that started the run (`Turns::finish_run`, ADR-D01.58), which commits nothing. The view shows it as it shows the
+//!   preview of a draft ([`Turns::set_draft`], `operation.preview`: Ctrl+Enter in the editor); the confirmed frames that
+//!   show it are reported to the layer ([`Turns::present`]), and the solver commits it with `operation.execute`
+//!   (Ctrl+Enter, in the editor Ctrl+Shift+Enter), whose token the shell mints from the press, and undoes it with
+//!   `session.undo` (Ctrl+KeyZ). A text field's focus ([`Turns::set_focus`]) keeps the keys it takes, a commit chord
+//!   among them (DT-M1 C4).
 //!
 //! - ADR-D02 B5 (a draft): [`Turns::twist_letter`] commits any item of the pinned menu at any cap as
 //!   `jumble.twist.menu` through the shell's route, with the arguments a twist key gives, so that a session fixture's
@@ -69,8 +70,8 @@ use c600_command::keys::{OnScreen, Place, Pressed, Resolution};
 use c600_command::receipt::{code, Revision};
 use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
-    Receipt, Registration, Reopen, ResolvedDraft, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
-    TWIST_ROW,
+    Receipt, Registration, Reopen, ResolvedDraft, RunEnd, RunWord, Secret, Shell, Status, Table, JUMBLE_ON_ROW,
+    JUMBLE_TWIST_ROW, TWIST_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
@@ -94,9 +95,14 @@ use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
 use crate::preview::effect::{Session, Whole};
+use crate::programs::{self, Programs};
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
+
+mod counts;
+
+use counts::Counts;
 
 /// The layer's and the shell's token secret until the lifecycle package gives one ([`lifecycle::secret`]): a fixed draft
 /// value, as LX-2's sessions use.
@@ -262,7 +268,9 @@ pub struct Turns {
     /// The menu record, read again for the reopen and the replay (a `Menu` is not `Clone`).
     record: Value,
     folder: PathBuf,
-    layer: Option<CommandLayer<JournalStore>>,
+    /// Boxed: a session is moved by value where it is opened, handed over and sent to the key worker, and the layer is most
+    /// of it. Unboxed, an opening alone took more than the megabyte that a Windows main thread has.
+    layer: Option<Box<CommandLayer<JournalStore>>>,
     shell: Shell,
     router: Router,
     /// The pinned menu's two digests, which a menu letter names ([`Turns::twist_letter`]).
@@ -297,6 +305,8 @@ pub struct Turns {
     /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
     steps: Option<Vec<Step>>,
     services: Services,
+    pub(crate) programs: Programs,
+    counts: Counts,
     /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
     computing: Computing,
 }
@@ -586,7 +596,7 @@ pub(super) fn head_digest(layer: &CommandLayer<JournalStore>) -> String {
 
 /// A new session's layer at the solved state, with the twist menu pinned, and what it was made with.
 struct Begun {
-    layer: CommandLayer<JournalStore>,
+    layer: Box<CommandLayer<JournalStore>>,
     exact: Arc<Exact>,
     record: Value,
     pin: MenuPin,
@@ -607,7 +617,9 @@ impl Begun {
         let secret = secret(folder)?;
         let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let (solved, none) = (kernel.solved(), ProtectedSet::none());
-        let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret.clone(), store, session, solved, none);
+        let table = Table::h08();
+        let mut layer =
+            Box::new(CommandLayer::new(kernel.clone(), table, secret.clone(), store, session, solved, none));
         recovered(&layer)?;
         layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
         Ok(Begun { layer, exact, record, pin, secret })
@@ -786,7 +798,7 @@ impl Turns {
             }
             let turns =
                 Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || JournalStore::open(Box::new(disk)))?;
-            recovered(turns.layer.as_ref().ok_or("the session is closed")?)?;
+            recovered(turns.layer.as_deref().ok_or("the session is closed")?)?;
             Ok(turns)
         };
         let mut turns = open().map_err(|why| built.not_open(why).to_string())?;
@@ -817,7 +829,7 @@ impl Turns {
         let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
         turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
-            let layer = turns.layer.as_mut().ok_or("the session is closed")?;
+            let layer = turns.layer.as_deref_mut().ok_or("the session is closed")?;
             enter(&mut turns.shell, layer)?;
             turns.at = layer.position();
         }
@@ -911,6 +923,7 @@ impl Turns {
         let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
+                .map(Box::new)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
@@ -923,11 +936,12 @@ impl Turns {
         &self.gate
     }
 
-    /// The session over an opened layer, with the services installed ([`services::install`]).
+    /// The session over an opened layer, with the services installed ([`services::install`]). The layer is boxed where it
+    /// is made: it is large, and a session opens on the window's first thread, whose stack is 1 MiB.
     fn with(
         place: &SessionPlace<'_>,
         gate: overlay::Gate,
-        mut layer: CommandLayer<JournalStore>,
+        mut layer: Box<CommandLayer<JournalStore>>,
         record: Value,
         pin: MenuPin,
         specs: Vec<BindingSpec>,
@@ -939,6 +953,8 @@ impl Turns {
         shell.apply_keymap(router.keymap().clone());
         let services =
             Refusal::optional(services::install(&mut layer, place)).map_err(|refusal| refusal.to_string())?;
+        // The runs' blocks go to the reader that the session's layer admits words with.
+        let programs = Programs::over(services.as_ref().and_then(Services::reader));
         Ok(Turns {
             kernel: place.kernel.clone(),
             exact: place.exact.clone(),
@@ -966,6 +982,8 @@ impl Turns {
             reported: None,
             steps: None,
             services: services.unwrap_or_default(),
+            programs,
+            counts: Counts::default(),
             computing: Computing::default(),
         })
     }
@@ -975,7 +993,7 @@ impl Turns {
     }
 
     pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {
-        self.layer.as_mut().ok_or_else(|| "the session is closed".to_owned())
+        self.layer.as_deref_mut().ok_or_else(|| "the session is closed".to_owned())
     }
 
     /// The session's puzzle.
@@ -1008,7 +1026,7 @@ impl Turns {
     ) -> Result<Press, String> {
         self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
-        let layer = self.layer.as_mut().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
         let place = pressed.place;
         let bound = match self.shell.keymap().resolve_at(place, &[chord], self.shell.destination, layer.table()) {
@@ -1084,7 +1102,7 @@ impl Turns {
     /// dispatched, the commands whose jobs ended, and a change that none of them explains. The last step that moved the
     /// mechanical state carries the head the display adopts. Whether that state moved is the answer.
     fn reconcile(&mut self, sent: Option<Sent>) -> bool {
-        let Some(layer) = self.layer.as_ref() else { return false };
+        let Some(layer) = self.layer.as_deref() else { return false };
         let now = layer.position();
         let start = std::mem::replace(&mut self.at, now.clone());
         let played: Vec<_> = layer.played().iter().filter(|child| child.number > self.played).cloned().collect();
@@ -1101,6 +1119,7 @@ impl Turns {
                 }
                 answer => {
                     let document = self.services.concerned(layer, &row, &args, &answer);
+                    self.keep_texts(&row, &answer, document.as_ref());
                     let mut step = Step::of(source, row, args, &answer, at, after.clone());
                     step.document = document;
                     step.input = input;
@@ -1123,6 +1142,7 @@ impl Turns {
                 at = child.after.clone();
                 let answer = Ok(receipt);
                 let document = self.services.concerned(layer, &child.row, &child.args, &answer);
+                self.keep_texts(&child.row, &answer, document.as_ref());
                 let step = Step::of(Source::Playback, child.row, child.args, &answer, child.before, child.after);
                 steps.push(Step { document, ..step });
             }
@@ -1164,10 +1184,25 @@ impl Turns {
         moved(&start.revision, &now.revision)
     }
 
+    /// Tells the host of a script that a completed row opened, saved, kept with the session or closed.
+    fn keep_texts(&self, row: &str, answer: &Result<Receipt, LayerError>, document: Option<&Value>) {
+        if let (Ok(Receipt { status: Status::Completed(_), .. }), Some(document)) = (answer, document) {
+            self.programs.bench().kept(row, document, &self.services);
+        }
+    }
+
+    /// The session begins in the host that holds `bench`. The texts of the solver's own solves belong to the account
+    /// (`account`); a measured run and a practice copy have theirs in their own folder, apart from the solver's.
+    pub(crate) fn begin(&mut self, bench: &programs::Bench, account: bool) {
+        self.follow();
+        self.programs.begin(bench, (!account).then_some(&*self.folder));
+        bench.came_back(&self.services.scripts());
+    }
+
     /// The host has this session from now on: its services are whole ([`services::accept`]), and its steps are kept for the
     /// host, which takes them with [`Turns::take_steps`].
     pub(crate) fn follow(&mut self) {
-        if let Some(layer) = self.layer.as_mut() {
+        if let Some(layer) = self.layer.as_deref_mut() {
             services::accept(&mut self.services, layer);
         }
         self.steps.get_or_insert_default();
@@ -1185,7 +1220,7 @@ impl Turns {
 
     /// The layer's live jobs (`CommandLayer::live_jobs`).
     pub(crate) fn live_jobs(&self) -> Vec<JobRow> {
-        let jobs = self.layer.as_ref().map(CommandLayer::live_jobs).unwrap_or_default();
+        let jobs = self.layer.as_deref().map(CommandLayer::live_jobs).unwrap_or_default();
         jobs.into_iter()
             .map(|job| JobRow {
                 owner: M6H_JOB_SESSION,
@@ -1203,7 +1238,7 @@ impl Turns {
     pub(crate) fn end(&mut self) -> Vec<Step> {
         self.reconcile(None);
         let mut steps = self.take_steps();
-        if let Some(layer) = self.layer.as_mut() {
+        if let Some(layer) = self.layer.as_deref_mut() {
             layer.end_document_jobs();
         }
         self.services.end();
@@ -1274,14 +1309,14 @@ impl Turns {
     /// Routes a key-up.
     pub fn key_up(&mut self, chord: &str) -> Result<(), String> {
         let chord = Chord::parse(chord).ok_or_else(|| format!("`{chord}` is not a chord"))?;
-        let layer = self.layer.as_mut().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
         self.router.key(&mut self.shell, layer, KeyEvent::Up(chord.key));
         Ok(())
     }
 
     /// The window lost the keyboard focus: the router releases its held keys.
     pub fn focus_lost(&mut self) -> Result<(), String> {
-        let layer = self.layer.as_mut().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
         self.router.key(&mut self.shell, layer, KeyEvent::FocusLost);
         Ok(())
     }
@@ -1315,13 +1350,13 @@ impl Turns {
 
     /// The command layer's revision (KN0.2's `RevisionRef`), as a row's `revision` argument names it.
     pub fn revision_ref(&self) -> Result<Value, String> {
-        Ok(self.layer.as_ref().ok_or("the session is closed")?.revision().to_json())
+        Ok(self.layer.as_deref().ok_or("the session is closed")?.revision().to_json())
     }
 
     fn build_grip(&self, cap: usize) -> Result<Grip, String> {
         let menu = self
             .layer
-            .as_ref()
+            .as_deref()
             .and_then(CommandLayer::jumbled)
             .and_then(|jumbled| jumbled.state().menu())
             .ok_or("Grip frames need Jumble")?;
@@ -1362,7 +1397,7 @@ impl Turns {
 
     /// The exact mapping and the press summary shared with the product shell.
     pub fn grip_report(&mut self) -> Result<Value, String> {
-        let layer = self.layer.as_ref().ok_or("The session is closed")?;
+        let layer = self.layer.as_deref().ok_or("The session is closed")?;
         if self.grip.is_none() {
             let grip = self.build_grip(CAP as usize)?;
             grip.at(0)?;
@@ -1460,7 +1495,7 @@ impl Turns {
 
     /// The head a twist row is read at. Copy its poses only when a row actually needs to be built.
     fn row_head(&self) -> Result<(RowHead, &State), String> {
-        let layer = self.layer.as_ref().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
         let orbits = layer.protected().orbits().to_vec();
         let jumbled = layer.jumbled().ok_or_else(|| "the head has no poses".to_owned())?;
         Ok(((layer.revision().clone(), orbits), jumbled.state()))
@@ -1532,7 +1567,7 @@ impl Turns {
         if let Some(menu) = &self.menu {
             return Ok(menu.clone());
         }
-        let held = self.layer.as_ref().and_then(CommandLayer::jumbled).and_then(|jumbled| jumbled.state().menu_arc());
+        let held = self.layer.as_deref().and_then(CommandLayer::jumbled).and_then(|jumbled| jumbled.state().menu_arc());
         let menu = match held {
             Some(menu) if menu.identity == self.pin.set && menu.order == self.pin.order => menu,
             _ => Arc::new(menu(&self.exact, &self.record)?),
@@ -1584,12 +1619,12 @@ impl Turns {
     // ----- LP4-3's write-check-run flow (a draft)
 
     /// Registers the entry `entry` of user module `module` as a language overlay row (KN5.3, EV4.1): row [`row_id`], a
-    /// `query` row with no argument, with `label` and no grant (`Registration::labelled`). With `chord` (the checked
-    /// key map's form, such as `Ctrl+Shift+KeyR`), the one key map the router and the shell share binds the row in the
-    /// global routing class, so the palette shows the key. A chord that is not one, that the map binds already or that
-    /// the map refuses under a declared layout (EV4.7), and a row the layer refuses (`KN5:input.overlay_row_conflict`
-    /// for a second registration), change nothing. The registration is not journaled: a reopen registers again. The
-    /// answer is the row's ID.
+    /// `query` row with no argument, since a run commits nothing (ADR-D01.58), with `label` and no grant
+    /// (`Registration::labelled`). With `chord` (the checked key map's form, such as `Ctrl+Shift+KeyR`), the one key map
+    /// the router and the shell share binds the row in the global routing class, so the palette shows the key. A chord
+    /// that is not one, that the map binds already or that the map refuses under a declared layout (EV4.7), and a row
+    /// the layer refuses (`KN5:input.overlay_row_conflict` for a second registration), change nothing. The registration
+    /// is not journaled: a reopen registers again. The answer is the row's ID.
     pub fn register_row(
         &mut self,
         module: &str,
@@ -1609,7 +1644,7 @@ impl Turns {
             bound = Some(specs);
         }
         let overlay = Overlay { module: module.to_owned(), entry: entry.to_owned() };
-        let layer = self.layer.as_mut().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
         layer
             .register_overlay_with(&row, Kind::Query, &[], overlay, Registration::labelled(label))
             .map_err(|error| format!("{}: {}", error.code, error.detail))?;
@@ -1631,7 +1666,7 @@ impl Turns {
     /// or the typed reason it is unavailable. The shell reads it once per revision and generation; reading it starts
     /// no program and changes nothing.
     pub fn palette(&mut self) -> Result<Value, String> {
-        let layer = self.layer.as_ref().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
         let palette = self.shell.read_palette(layer);
         let entries = palette.entries().iter().map(|entry| {
             let keys = entry.keys.iter().map(|key| Value::String(key.clone())).collect();
@@ -1661,7 +1696,7 @@ impl Turns {
 
     /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
     pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
-        let layer = self.layer.as_mut().ok_or("the session is closed")?;
+        let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
         let answer = self.shell.invoke(layer, row, args.clone());
         let row = row.to_owned();
         self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone() }));
@@ -1684,9 +1719,11 @@ impl Turns {
     }
 
     /// Takes the next program job the layer admitted (a language row's), as the host takes it before it runs the job's
-    /// entry. While the host holds it, the run is inside the command that invoked it (ONE.34).
+    /// entry. While the host holds it, the run is inside the command that invoked it (ONE.34). A job of a program that is
+    /// installed here is not handed out, nor is the count of a filter that the solver typed: the host runs them
+    /// ([`programs`], [`counts`]).
     pub fn take_job(&mut self) -> Option<ProgramJob> {
-        self.layer.as_mut()?.take_program_job()
+        programs::take(self, false)
     }
 
     /// Reports the program job `job`: the entry's returned value, or the error that ended its run. The answer is the
@@ -1697,12 +1734,21 @@ impl Turns {
     }
 
     /// Reports one ended program job and reconciles, so that no other command's change becomes this one's.
-    fn report(&mut self, job: u64, result: Result<JobOutput, LayerError>) -> Option<Receipt> {
-        let layer = self.layer.as_mut()?;
+    pub(crate) fn report(&mut self, job: u64, result: Result<JobOutput, LayerError>) -> Option<Receipt> {
+        let layer = self.layer.as_deref_mut()?;
         self.reported = result.as_ref().ok().map(|output| (job, output.value.clone()));
         let receipt = layer.finish_program_job_with(job, result);
         self.reconcile(None);
         receipt
+    }
+
+    /// Reports one ended run with its word, which the layer previews or refuses (`CommandLayer::finish_run`).
+    pub(crate) fn finish_run(&mut self, job: u64, value: Value, word: RunWord) -> Option<RunEnd> {
+        let layer = self.layer.as_deref_mut()?;
+        self.reported = Some((job, value.clone()));
+        let end = layer.finish_run(job, value, word);
+        self.reconcile(None);
+        end
     }
 
     /// Sets the editor's draft, the word reference `operation.preview`'s key in the editor (Ctrl+Enter) reads
@@ -1712,21 +1758,24 @@ impl Turns {
     }
 
     /// Reports the program jobs that the services finished ([`services::run_jobs`]), one by one, then runs the jobs that
-    /// the layer runs itself, such as a word preview's build or a playback's next steps; another program job stays for
-    /// [`Turns::take_job`]. Once a host follows the session, the preview of a long word goes to a worker and lands in a
-    /// later call ([`crate::computing`]); before that, as for a headless caller, it is built here.
+    /// the layer runs itself, such as a word preview's build or a playback's next steps, the counts of typed filters and
+    /// the runs of installed programs; another program job stays for [`Turns::take_job`]. Once a host follows the session,
+    /// the preview of a long word goes to a worker and lands in a later call ([`crate::computing`]); before that, as for a
+    /// headless caller, it is built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
-        let Some(layer) = self.layer.as_mut() else { return Ok(()) };
+        let Some(layer) = self.layer.as_deref_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
         for (job, result) in finished.unwrap_or_default() {
             self.report(job, result);
         }
-        if let Some(layer) = self.layer.as_mut() {
+        if let Some(layer) = self.layer.as_deref_mut() {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
             }
             layer.run_jobs();
         }
+        self.run_counts();
+        programs::run_jobs(self)?;
         self.reconcile(None);
         self.sync_mode()
     }
@@ -1739,7 +1788,7 @@ impl Turns {
     /// The pending preview while it is fresh, built and not yet ended (`ready` or `presented`) at the layer's state
     /// revision: what the host's view shows.
     pub fn pending(&self) -> Option<Pending> {
-        let layer = self.layer.as_ref()?;
+        let layer = self.layer.as_deref()?;
         let state = layer.revision().state;
         layer
             .pending_preview()
@@ -1758,7 +1807,7 @@ impl Turns {
 
     /// What the pending preview's drawing is read from; `None` once the session is closed.
     pub(crate) fn session(&self) -> Option<Session<'_>> {
-        Some(Session { kernel: &self.kernel, exact: &self.exact, layer: self.layer.as_ref()? })
+        Some(Session { kernel: &self.kernel, exact: &self.exact, layer: self.layer.as_deref()? })
     }
 
     /// The picture of the pending preview `id` that its worker made, once.
@@ -1777,12 +1826,12 @@ impl Turns {
 
     /// `CommandLayer::preview_status`.
     pub(crate) fn preview_status(&self) -> Result<Value, String> {
-        Ok(self.layer.as_ref().ok_or("the session is closed")?.preview_status())
+        Ok(self.layer.as_deref().ok_or("the session is closed")?.preview_status())
     }
 
     /// Whether the records that a result read still hold what it read.
     pub(crate) fn reads_current(&self, resolved: &ResolvedDraft) -> bool {
-        self.layer.as_ref().is_some_and(|layer| layer.reads_current(resolved))
+        self.layer.as_deref().is_some_and(|layer| layer.reads_current(resolved))
     }
 
     /// Previews the repair `letters`, which is built here ([`crate::computing::SHORT_WORD`]); the preview's number, or why
@@ -1816,7 +1865,7 @@ impl Turns {
 
     /// RM.26's report that no presentation can be confirmed now, such as after a lost device.
     pub(crate) fn presentation_unavailable(&mut self) {
-        if let Some(layer) = self.layer.as_mut() {
+        if let Some(layer) = self.layer.as_deref_mut() {
             self.shell.presentation_unavailable(layer);
         }
     }
@@ -1826,7 +1875,7 @@ impl Turns {
     /// when there is none. A frame that does not present that preview ends its presentation; the layer's refusal of it
     /// is the answer.
     pub fn present(&mut self, frame: &PresentedFrame) -> Result<Option<u64>, LayerError> {
-        let Some(layer) = self.layer.as_mut() else { return Ok(None) };
+        let Some(layer) = self.layer.as_deref_mut() else { return Ok(None) };
         let shown = frame.preview.as_ref().map(|shown| shown.id);
         let pending = layer.pending_preview().map(|preview| preview.id);
         let bound = self.shell.presented().map(|binding| binding.id);
@@ -1913,6 +1962,7 @@ impl Turns {
             self.exact.clone(),
             pinned,
         )
+        .map(Box::new)
         .map_err(|error| format!("the reopen: {error:?}"))?;
         recovered(&layer)?;
         Ok(head_digest(&layer))

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
-use c600_check::{Grant, Policy};
+use c600_check::{AuthorClass, Grant, Policy};
 use c600_digest::sha256;
 use c600_module::code::{MODULE_NOT_CHECKED, NOT_GRANTED, STALE_ACTIVATION_BASE};
 use c600_module::{
@@ -21,7 +21,7 @@ use c600_module::{
 use c600_run::interp::RowTariff;
 use c600_run::provenance::{hex, Author, Pin, Profile};
 use c600_run::value::Value;
-use c600_runtime::{run_bound_in_process, BoundJob, Ended, JobOptions, Stage};
+use c600_runtime::{run_bound_in_process, BoundJob, Ended, EntryPolicy, JobOptions, Stage};
 
 use support::{assert_same_end, output, ran, runtime, Session, WIDE};
 
@@ -173,6 +173,59 @@ fn ct_ev1_08_a_bound_job_carries_one_version() {
     built_in.activate_module("m", None, c.digest, c.reference).unwrap();
     let refused = BoundJob::new(&built_in.bind("m", "go").unwrap(), vec![], JobOptions::new(WIDE)).unwrap_err();
     assert_eq!(refused.stage, Stage::Admit);
+}
+
+/// OV-5 across the process: a tool that prepares a preview, approved in the solving profile as the solver's own under
+/// policy table version 1, runs in the child as in process and its word reaches the host; the same bytes sent as an
+/// imported tool's are refused by the child itself, with the class's reason.
+#[test]
+fn an_own_proposer_approved_under_version_1_runs_in_the_child() {
+    let body = "export command go() -> Text effects [preview] {\n    \
+                return receipt_id(propose(word[1, 3], target(\"operation.preview\")));\n}\n";
+    let root = module("m", &[], body);
+    let manifest = Manifest {
+        module: "m".into(),
+        edition: EDITION.into(),
+        source: sha256(root.as_bytes()),
+        dependencies: vec![],
+        capabilities: vec![],
+        boundary: None,
+        principle: None,
+        supports: vec![Identity::full()],
+    }
+    .bytes();
+    let files = Files::new().with("src/root.6cs", root.as_bytes());
+    let lock = resolve(&manifest, &files).unwrap_or_else(|r| panic!("{r:?}")).bytes();
+    let modules = modules();
+    let solving = |author| [Entry { author, profile: Profile::Solving, ..entry("go") }];
+    let refused = modules.check(&manifest, &lock, &files, &solving(Author::Imported)).unwrap_err();
+    let c = modules.check(&manifest, &lock, &files, &solving(Author::Own)).unwrap_or_else(|r| panic!("{r:?}"));
+    modules.activate_module("m", None, c.digest, c.reference).unwrap();
+    let own = job(&modules, "go");
+    let policy = own.job().options.policy.clone().expect("the approval's policy");
+    assert_eq!((policy.class, &*policy.identity), (AuthorClass::Own, HostPolicy::v1().identity()));
+
+    let mut runtime = runtime();
+    let (mut here, mut there) = (session(), session());
+    let reference = run_bound_in_process(&own, &mut here, None);
+    let child = runtime.run_bound(&own, &mut there, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
+    assert_same_end(&reference, &child);
+    assert_eq!(ran(&child).summary.code, None, "{child:?}");
+    // The host got the one proposal, its word and its target, from the child as from the reference.
+    let proposed = vec![(vec![1, 3], "operation.preview".to_owned())];
+    assert_eq!((&here.proposals, &there.proposals), (&proposed, &proposed));
+
+    let mut imported = own.job().clone();
+    imported.options.policy = Some(EntryPolicy { class: AuthorClass::Imported, ..policy });
+    let mut guest = session();
+    match runtime.run(&imported, &mut guest, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr)) {
+        Ended::Refused(r) => {
+            assert_eq!((r.stage, r.codes), (Stage::Admit, vec![NOT_GRANTED.to_string()]));
+            assert!(r.detail.contains(&refused.detail), "{} / {}", r.detail, refused.detail);
+        }
+        ended => panic!("the child ran an imported proposer: {ended:?}"),
+    }
+    assert!(guest.proposals.is_empty(), "a refused run proposes nothing");
 }
 
 /// EV1.11 and the vector `old-run-survives-activation` on the child: R, bound to A, is suspended in the child at its

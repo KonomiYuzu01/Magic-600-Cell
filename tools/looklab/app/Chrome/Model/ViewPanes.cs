@@ -113,7 +113,7 @@ public static class ViewPanes
     // ADR-D01's Local row (view.local, L in Global): hides Local and shows it again. While hidden Local's opening is
     // closed, so the composite frame drops Local's pane and Global draws alone; the cap Local frames and the shared
     // camera are untouched, so Local returns on its cap and linked to Global's rotation.
-    public const string LocalRow = "view.local";
+    public const string LocalRow = "view.local", NotDrawn = "this build does not draw Local";
     public static bool LocalOpen(bool capFramed, bool hidden) => capFramed && !hidden;
     public static IReadOnlyList<PaneSpec> Shown(IReadOnlyList<PaneSpec> openings, bool localHidden) =>
         localHidden ? openings.Where(o => o.View != "Local").ToArray() : openings;

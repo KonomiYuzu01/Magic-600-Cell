@@ -297,7 +297,7 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(set(rust_codes), set(names))
         for rust, name in names.items():
             self.assertEqual(csharp_codes.get(name), rust_codes[rust], rust)
-        for group in ("UNITS", "RUN"):
+        for group in ("UNITS",):
             with self.subTest(group=group):
                 rust_values = dict(re.findall(rf"pub const M6E_{group}_([A-Z0-9]+): u32 = (\d+);", source))
                 prefix = group.title()
@@ -335,13 +335,37 @@ class ShellProject(unittest.TestCase):
         key = re.search(r'public const string Key = "([A-Za-z+]+)";', panel)
         self.assertTrue(key)
         self.assertNotIn(f'"{key.group(1)}"', text(ROOT / "rust" / "c600-command" / "src" / "keys" / "keymap.rs"))
-        # A run commits nothing: the panel invokes rows only through the palette route, routes no key itself, and its
-        # run's word only becomes the draft, which the solver previews by key.
+        # The host checks the activated program again and runs it, so it gets it before its first row (SetProgram), and it is
+        # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
+        # checks for the author class that the host answers.
+        self.assertEqual(panel.count(".SetProgram("), 1)
+        self.assertLess(activate.index("_library.Activate("), activate.index("Context.Host.SetProgram("))
+        self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
+        changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
+        self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
+        self.assertIn("_code.TextChanged += Changed;", panel)
+        sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
+        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, _document, route, string.Empty)"),
+                        sync.index("_library.SetAuthor(_editor, "))
+        show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
+        self.assertIn("Sync(Opened);", show)
+        self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)
+        self.assertNotIn("Typed", show)
+        texts = text(ROOT / "renderer" / "bridge" / "host" / "src" / "programs" / "texts.rs")
+        for route in re.search(r'private const string Typed = "(\w+)", Opened = "(\w+)";', panel).groups():
+            self.assertRegex(texts, rf'"{route}" => |route == "{route}"')
+        # The solver reads whose the script is and what the host says once of its record; a field without a script says neither.
+        self.assertIn("Tell(_whose, ScriptField.Whose(author));", sync)
+        self.assertIn('told.RootElement.GetProperty("notice").GetString() is { } notice', sync)
+        self.assertIn("Tell(_record, notice);", sync)
+        self.assertIn("Tell(_whose, null);", show)
+        # A run commits nothing: the panel invokes rows only through the palette route and routes no key itself. The host
+        # runs the program and makes its word the open preview, which the solver commits by key.
         for absent in ("KeyDown(", "operation.execute", "operation.preview\"", "Invoke(Context.HostHandle, \"operation"):
             self.assertNotIn(absent, panel)
-        self.assertEqual(panel.count("SetDraftWord("), 1)
+        self.assertEqual(panel.count("SetDraftWord("), 0)
         pump = panel[panel.index("private void Pump()"):panel.index("private void Shown(")]
-        for needle in ("host.TakeJob(", "_library.Run(", "_library.RunPoll(", "host.FinishJob("):
+        for needle in ("host.TakeJob(", "host.FinishJob(", "host.ProgramResult("):
             self.assertIn(needle, pump)
         # The code field's focus is the editor's, whose own preview and commit keys act there (ADR-D03.32).
         self.assertIn("_code.FocusEntered += () => Focus(true);", panel)
@@ -549,7 +573,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("KeyChord.Code(key.PhysicalKeycode)", shell)
         # P4-02: the facts of a press are taken when the key goes down, before the motion queue can hold it back, and the
         # key is posted with them.
-        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc)"):shell.index("private void SendTurn(")]
+        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null)"):shell.index("private void SendTurn(")]
         self.assertLess(turn.index("library.KeyFacts(_host, out facts)"), turn.index("D02.ShellMotion.TryQueue(input, SendTurn)"))
         self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket)", shell)
         self.assertEqual(shell.count("library.KeyPost("), 1)
@@ -2798,9 +2822,11 @@ class D02Repair(unittest.TestCase):
         preview = text(PROJECT / "D02" / "ShellPreview.cs")
         self.assertNotIn("jumble.twist.menu", preview)
         self.assertNotIn("PreviewArgs(", preview)
-        self.assertEqual(preview.count("library.Invoke("), 1)
-        self.assertIn("library.Invoke(host, WordCommit.Row, args, out _)", preview)
-        self.assertIn("string? error = CommitWord(preview.CommitArgs());", preview)
+        # K2 P4-02: the call goes through the session's gate, with the solver's action behind it, and by no other way.
+        self.assertEqual(preview.count("library.Invoke("), 0)
+        self.assertEqual(preview.count("send(WordCommit.Row, "), 1)
+        self.assertIn("return WordCommit.Refused(send(WordCommit.Row, args, asked));", preview)
+        self.assertIn("string? error = CommitWord(preview.CommitArgs(), asked);", preview)
         self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
         self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
         self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)
@@ -4297,8 +4323,8 @@ class OverlayShellTests(unittest.TestCase):
         # The preview sheet's button and the chip are the frame's own controls, so their rows carry the solver's action.
         self.assertIn('frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));', text(PROJECT / "ShellChrome.cs"))
         # A run that asks for a customisation is prepared, and is never taken for a word of twists.
-        shown = self.between("Editor/EditorPanel.cs", "private void Shown(JsonElement run)", 'run.GetProperty("word")')
-        self.in_order(shown, 'run.TryGetProperty("customisation", out var changes)', "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
+        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'result.GetProperty("word")')
+        self.in_order(shown, "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
 
     def test_a_layout_is_confirmed_by_a_picture_of_the_built_frame(self):
         # When it is confirmed is K2C2LayoutIsConfirmedOnceItIsShown's; here is what tells the window of a picture.

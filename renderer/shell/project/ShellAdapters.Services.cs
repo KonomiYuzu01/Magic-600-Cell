@@ -59,9 +59,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>Sends a row of the editor's list for the session that the window shows.</summary>
     SentCall Invoke(string row);
 
-    /// <summary>The solver activated a version of a module of their own: <paramref name="digest"/> is the closure that
-    /// m6e_activate took. A recording names it with each step of the module.</summary>
-    void Activated(string module, string digest);
+    /// <summary>The host took a version of a module of the solver's own (m6h_set_program). It names the version with each step
+    /// of the module that a recording takes.</summary>
+    void Activated();
 }
 
 internal static partial class ShellAdapters
@@ -257,7 +257,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     public SentCall Invoke(string row) =>
         _gate?.Send(row, "{}", UserEvent.Click("editor list")) ?? new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
 
-    public void Activated(string module, string digest) => _services?.Activated(module, digest);
+    public void Activated() => _services?.Activated();
 
     private static void Show(SessionServices services, bool forward)
     {
@@ -293,9 +293,6 @@ internal sealed class ServicesAdapter : IServicesAdapter
             var code = _library.EditDocumentOn(_host, expect, contents, out var answer);
             return Done("m6h_edit_document_on", code) with { Answer = answer };
         }
-
-        public (bool Taken, string Answer, string Why) ActiveModule(string module, string digest) =>
-            Done("m6h_active_module", _library.ActiveModule(_host, module, digest));
 
         public (bool Taken, string Answer, string Why) Views() => Take("m6h_views", _library.Views(_host));
 

@@ -182,6 +182,7 @@ pub mod notes;
 mod origins;
 mod playback;
 pub mod preview;
+mod run_preview;
 pub mod solving;
 
 use computing::Held;
@@ -192,6 +193,7 @@ pub use names::{
 pub use notes::Origin;
 use preview::{Drafted, Ends, Slot, WordDraft};
 pub use preview::{PreviewHead, WordPreview, PREVIEW};
+pub use run_preview::{run_is_stale, RunEnd, RunWord};
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
 pub const MODE: &str = "jumble_off";
@@ -345,6 +347,9 @@ pub struct Preview {
     pub protection: Protection,
     /// The protected orbits it was judged under.
     pub protected: Vec<usize>,
+    /// The provenance block of a run's word ([`CommandLayer::finish_run`]), which no record holds; `None` for every other
+    /// preview, whose block, if any, is its records' ([`CommandLayer::commit_block`]). A part has its whole's.
+    pub block: Option<String>,
 }
 
 fn rows_json(rows: &[SupportRow]) -> Value {
@@ -857,7 +862,8 @@ fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
     }
 }
 
-/// Whether a stored transaction agrees with its replay: every field the replay recomputes, the epoch aside.
+/// Whether a stored transaction agrees with its replay: every field the replay recomputes, the epoch aside. A replay
+/// recomputes no block: the host's reader checked it before the write (PS1.16).
 fn agrees(planned: &Transaction, stored: &Transaction) -> bool {
     let epochless = |revision: &Revision| Revision { epoch: 0, ..revision.clone() };
     planned.kind == stored.kind
@@ -1342,6 +1348,7 @@ impl<S: Store> CommandLayer<S> {
             layer.recovery = history.damaged.clone();
         }
         layer.ledger.notes = layer.store.notes();
+        layer.recall_handed_out();
         layer.next_epoch();
         Ok(layer)
     }
@@ -1392,7 +1399,7 @@ impl<S: Store> CommandLayer<S> {
                     return Err(unadmitted("a partial undo that does not step back inside the head's entry"));
                 }
                 // A one-key commit commits the word of a value the solver kept, as the live press does (ADR-D01.12).
-                if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe) {
+                if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe, stored.block.as_deref()) {
                     return Err(unadmitted("a one-key commit of a word that no record the solver kept holds"));
                 }
                 match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
@@ -3389,8 +3396,10 @@ impl<S: Store> CommandLayer<S> {
         let prepared = matches!(caller, Caller::Runtime { .. });
         let only = |key: &str| draft.get(key).filter(|_| draft.as_object().is_some_and(|o| o.len() == 1));
         let (recipe, drafted) = if let Some(recipe) = only("recipe") {
+            // Letters that the solver enters need no admission, whoever made the word first (BND.13, BND.84): when the preview
+            // lands, the block says whose it is, in its label, the journal and the assistance.
             let (recipe, origin) = (self.kernel.recipe(recipe)?, self.entered(caller));
-            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared })
+            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared, block: None })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             let (recipe, resolved) = if name == solving::DRAFT {
                 self.resolve_solving_draft(draft)?
@@ -3398,8 +3407,13 @@ impl<S: Store> CommandLayer<S> {
                 let resolved = self.resolve_record(draft, name)?;
                 (self.kernel.word(&resolved.letters)?, resolved)
             };
-            let origin = notes::Entered::Known(self.record_origin(caller, &resolved));
-            (recipe, Drafted { digest: resolved.digest(), resolved: Some(resolved), origin, whole: None, prepared })
+            // The records say nothing of a word that the solver typed into a phase after a run handed it out.
+            let (origin, block) = match self.typed_again().filter(|_| name == solving::DRAFT) {
+                Some((origin, block)) => (origin, Some(block)),
+                None => (self.record_origin(caller, &resolved), None),
+            };
+            let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
+            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block })
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
@@ -3429,13 +3443,14 @@ impl<S: Store> CommandLayer<S> {
         value.is_some_and(|value| self.kept.contains(&(name.to_owned(), digest(&value.to_json()))))
     }
 
-    /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept: the only
-    /// commit the live press makes (ADR-D01.12).
-    fn kept_word(&self, recipe: &Recipe) -> bool {
+    /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept, and its
+    /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
+    fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
-            let letters = record.value.as_ref().and_then(RecordValue::operation);
-            let word = letters.and_then(|letters| self.kernel.word(&letters).ok());
-            self.kept_now(name) && word.is_some_and(|word| word == *recipe)
+            let value = record.value.as_ref();
+            let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
+            let origin = block.is_none() || block == value.map(|value| value.provenance.as_str());
+            self.kept_now(name) && origin && word.is_some_and(|word| word == *recipe)
         })
     }
 
@@ -3502,12 +3517,18 @@ impl<S: Store> CommandLayer<S> {
 
     /// The label of the word that `read` gave, and every program that had a part in it ([`CommandLayer::tools_of`]).
     fn record_source(&self, read: &RecordRead) -> Option<(Value, Vec<Value>)> {
-        let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
         let record = self.records.get(&read.record);
         if RecordRead::of(&read.record, record) != *read {
-            return Some((label("", &BTreeMap::new())?, Vec::new()));
+            let unknown = crate::assistance::label(&[], &BTreeMap::new());
+            return Some((json::parse(unknown.as_bytes()).ok()?, Vec::new()));
         }
-        let block = record.and_then(|r| r.value.as_ref())?.provenance.as_str();
+        self.block_source(&record.and_then(|r| r.value.as_ref())?.provenance)
+    }
+
+    /// The same of a word with `block`: a record's, a run's own ([`CommandLayer::finish_run`]) or the one that a word handed
+    /// out again was made with. `None` for a word that no program had a part in.
+    fn block_source(&self, block: &str) -> Option<(Value, Vec<Value>)> {
+        let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
         let parsed = json::parse(block.as_bytes()).ok()?;
         let picked = parsed.get("pick").is_some_and(|pick| *pick != Value::Null);
         // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that producer,
@@ -3759,8 +3780,9 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::TOKEN_MISMATCH, format!("preview {id} is a menu word's"));
         };
         let end = self.recheck(p, Some(&bound.deps))?;
-        let (recipe, literal) = (p.recipe.clone(), p.literal.clone());
-        let adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        let (recipe, literal, block) = (p.recipe.clone(), p.literal.clone(), self.commit_block(p)?);
+        let mut adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        adoption.transaction.block = block;
         self.transact(adoption)
     }
 
@@ -3859,13 +3881,15 @@ impl<S: Store> CommandLayer<S> {
             effect,
             protection,
             protected: self.protected.orbits().to_vec(),
+            block: None,
         };
         self.hold(Slot::Retained(Box::new(preview)));
         self.generation += 1;
         let p = self.preview().expect("the slot holds the preview just built");
         let end = self.recheck(p, None)?;
-        let (recipe, literal) = (p.recipe.clone(), p.literal.clone());
-        let adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        let (recipe, literal, block) = (p.recipe.clone(), p.literal.clone(), self.commit_block(p)?);
+        let mut adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        adoption.transaction.block = block;
         self.transact(adoption)
     }
 
@@ -3930,6 +3954,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4015,16 +4040,17 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
-    /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
-    /// holds for the blocks the action writes ([`Provenance::parts`]), behind the blocks that the session keeps too, that
-    /// the session does not keep yet, in the order of their digests. An undo or redo writes values whose parts were kept
-    /// when they were first written.
+    /// The part blocks a record write, a workspace row's completion or a word's commit keeps (CT-BND-27; draft): those
+    /// the host's reader holds for the blocks the action writes ([`Provenance::parts`]), behind the blocks that the
+    /// session keeps too, that the session does not keep yet, in the order of their digests. An undo or redo writes
+    /// values whose parts were kept when they were first written.
     fn parts_to_keep(&self, transaction: &Transaction) -> Vec<String> {
-        if !matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
+        if matches!(transaction.kind, TransactionKind::Undo | TransactionKind::Redo) {
             return Vec::new();
         }
         let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
-        let mut new = self.parts_of(&written.map(|value| value.provenance.as_str()).collect::<Vec<_>>());
+        let written = written.map(|value| &value.provenance).chain(&transaction.block);
+        let mut new = self.parts_of(&written.map(String::as_str).collect::<Vec<_>>());
         new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
@@ -4438,6 +4464,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4850,6 +4877,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4913,6 +4941,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4984,6 +5013,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget,
         };
@@ -5191,6 +5221,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -5254,7 +5285,7 @@ impl<S: Store> CommandLayer<S> {
     ///
     /// A phase of the draft, `word: {"record": "solving/draft/<phase>"}` (P4-04; draft), is saved as the turns it holds
     /// now, refused as a preview of it is ([`library`]). An inline word's block is the host's own block of a word the
-    /// solver wrote.
+    /// solver wrote, or the one of the word that a run handed out ([`CommandLayer::run_handed_out`]).
     fn save_macro(
         &mut self,
         caller: &Caller,
@@ -5320,7 +5351,12 @@ impl<S: Store> CommandLayer<S> {
             source,
             keys: alphabet.contracts(),
         };
-        let provenance = provenance.unwrap_or_else(|| self.inline_macro_block());
+        let made = || match alphabet {
+            // A run's word that comes back as letters keeps its block (BND.32).
+            Alphabet::Full => self.handed_out(&saved.letters).map(|maker| maker.block.clone()),
+            Alphabet::Menu => None,
+        };
+        let provenance = provenance.or_else(made).unwrap_or_else(|| self.inline_macro_block());
         let value = RecordValue { payload: saved.to_payload(), provenance };
         let adoption = self.plan_record(meta, macro_record(name), value);
         self.transact(adoption)
@@ -5838,6 +5874,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: Some(entry.record.clone()),
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -6006,6 +6043,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: Some(exit.record.clone()),
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -6272,6 +6310,7 @@ impl<S: Store> CommandLayer<S> {
             rotation,
             rotations,
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };

@@ -35,9 +35,18 @@ const TOOL: &str = "tool.propose";
 /// The pinned I_a menu's set and order digests.
 const SET: &str = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
 const ORDER: &str = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
-const MANUAL: &str = r#"{"author":"own","producer":{"kind":"manual"}}"#;
-const IMPORTED: &str = r#"{"author":"imported","producer":{"kind":"import"}}"#;
-const PROGRAM: &str = r#"{"author":"imported","producer":{"kind":"program","module":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"entry":"run"},"profile":"solving","parts":[],"declassified":[]}"#;
+// Each block has the form that a commit's journal record keeps: canonical JSON with its line feed.
+const MANUAL: &str = "{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n";
+const IMPORTED: &str = "{\"author\":\"imported\",\"producer\":{\"kind\":\"import\"}}\n";
+const UNSAID: &str = "{\"author\":\"unknown\"}\n";
+const PROGRAM: &str = concat!(
+    r#"{"author":"imported","declassified":[],"parts":[],"producer":{"entry":"run","kind":"program","module":{"sha256":""#,
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    r#""}},"profile":"solving"}"#,
+    "\n"
+);
+/// The digest of the source that [`PROGRAM`] names.
+const SOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -524,8 +533,8 @@ fn a_part_of_a_programs_word_keeps_its_label_and_its_records() {
     let record = json::object([("record", text("tool/word"))]);
     let whole = f.preview(record.clone());
     let label = f.layer.preview().unwrap().source.clone().expect("the program's label");
-    // Which script it was is known from K2's package P6 on.
-    let origin = r#"{"document":null,"kind":"script","source":null}"#;
+    // The script is the program that the record's block names. No host said which document holds it.
+    let origin = format!(r#"{{"document":null,"kind":"script","source":"{SOURCE}"}}"#);
     assert_eq!(f.layer.preview().unwrap().origin.as_ref().unwrap().to_json().canonical(), origin);
     let first = f.preview(part(whole, 4));
     let part_of = f.layer.preview().unwrap().clone();
@@ -669,9 +678,9 @@ fn the_note_of_each_word_says_the_origin_that_its_preview_said() {
     f.keep("mine", &[2, 3], MANUAL); // 1
     f.keep("old", &[4, 5, 6], IMPORTED); // 2
     f.keep("tool/word", &[7, 8], PROGRAM); // 3
-    f.keep("some", &[9, 10], "a block that does not read"); // 4
+    f.keep("some", &[9, 10], UNSAID); // 4
     let record = |name: &str| json::object([("record", text(name))]);
-    let script = || Origin::Script { document: None, source: None };
+    let script = || Origin::Script { document: None, source: Some(SOURCE.to_owned()) };
     let mut expected = vec![Some(Origin::Workspace); 4];
     let commit = |f: &mut Fixture, row: &str, draft: Value, cut: Option<i64>, origin: Option<Origin>| {
         let mut id = f.preview(draft);

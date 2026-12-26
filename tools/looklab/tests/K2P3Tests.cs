@@ -17,8 +17,8 @@ internal static partial class Program
     {
         K2P3TheWindowShowsTheSessionsOwnDocuments, K2P3AFileIsNamedByItsFolder, K2P3EachRowSendsWhatTheTableTakes, K2P3AnAbsentServiceGivesTheHostsReason,
         K2P3AJobIsAwaitedAndNotWaitedFor, K2P3AJobThatEndsAtOnceIsTaken, K2P3ACancelledJobLeavesNoAnswer, K2P3AnAnswerForOtherBytesIsDropped,
-        K2P3AnAnswerOfAnEarlierSessionIsDropped, K2P3AnAnswerOfAnotherFolderIsDropped, K2P3UnsavedTextIsKnown, K2P3ANewSessionGetsItsFoldersAndVersionsAgain,
-        K2P3TheRecorderIsTheSessions, K2P3AFurtherViewCanBeClosed, K2P3TheFieldIsAScriptOfTheSession, K2P3ARowTakesTheFieldsTextAlong,
+        K2P3AnAnswerOfAnEarlierSessionIsDropped, K2P3AnAnswerOfAnotherFolderIsDropped, K2P3UnsavedTextIsKnown, K2P3ANewSessionGetsItsFoldersAgain,
+        K2P3TheRecorderIsTheSessions, K2P3AFurtherViewCanBeClosed, K2P3TheFieldIsAScriptOfTheSession, K2P3TheFieldSaysWhoseItsScriptIs, K2P3ARowTakesTheFieldsTextAlong,
         K2P3AChangeIsOfTheTextThatWasShown, K2P3AnEditNeedsItsOwnAnswer, K2P3ARefusedTextStopsWhatWouldLeaveIt, K2P3UnreadableIsNotThePreviousScript,
         K2P3ARowIsForWhatTheSolverSaw, K2P3OneFileIsOneDocument, K2P3AnUnknownDocumentIsRefusedByName, K2P3AFoldersNameStaysWithItsFolder,
         K2P3AClosedDocumentTakesItsPaneWithIt, K2P3ACheckSpeaksOfTheFileAsItWasRead, K2P3ARecordingsNameIsData, K2P3AResultNamesItsDocument,
@@ -196,13 +196,13 @@ internal static partial class Program
         host.Run("file.document.close", "discard"); Equal(host.Unsaved, "");
     }
 
-    // The folders the solver opened and the modules' versions belong to a session: each opening gets them again.
-    private static void K2P3ANewSessionGetsItsFoldersAndVersionsAgain()
+    // The folders the solver opened belong to a session: each opening gets them again. A module's version comes with its program,
+    // which the solver activates anew.
+    private static void K2P3ANewSessionGetsItsFoldersAgain()
     {
         var host = new K2P3Host(); host.Opened("a.6cs", "one"); host.Run("file.document.open", host.File("b.6cs", "two", K2P3Other));
-        host.Services.Activated("mine", new string('a', 64)); host.Services.Activated("mine", new string('b', 64));
         host.Switch("s2");
-        Equal((host.Folders["solves"], host.Folders["solves-2"], host.Versions["mine"]), (K2P3Folder, K2P3Other, new string('b', 64)), "the folders' names and the active version");
+        Equal((host.Folders["solves"], host.Folders["solves-2"]), (K2P3Folder, K2P3Other), "the folders' names");
         Equal(host.Tabs, "Session", "a document came with its folder"); Equal(host.Run("file.document.open", "solves-2/b.6cs"), null); Equal(host.Set.Active.Text, "two");
     }
 
@@ -244,6 +244,20 @@ internal static partial class Program
         // in the first is of it.
         host = new K2P3Host(starts: _ => new[] { ("x", "solves/x.6cs") }, files: disk => disk[K2P3Path("x.6cs")] = "mine"); box = new K2P3Box(host);
         foreach (string solve in new[] { "s2", "s2" }) { int others = box.Others; host.Switch(solve); Equal((box.Text, box.Editable, box.Others), ("mine", true, others + 1), "the script of the next opening is the earlier one"); }
+    }
+
+    // BND.18 to BND.21: the window says in plain words whose a script is and what the solver can do.
+    private static void K2P3TheFieldSaysWhoseItsScriptIs()
+    {
+        Equal((ScriptField.Whose("own"), ScriptField.Whose("forked_built_in")), (null, null), "a script whose runs prepare previews");
+        // Every other class, one that this window does not know included, says that no preview comes and what the solver can do.
+        foreach (string? author in new[] { "imported", "unknown", "built_in", "", null })
+        {
+            string words = ScriptField.Whose(author) ?? throw new Exception("no word of the class " + author);
+            Check(words.Contains("copy its text into a new script", StringComparison.Ordinal), author + " does not name the way out");
+            Check(words.Contains(author == "imported" ? "another program changed it" : "Nobody can say", StringComparison.Ordinal), author + " does not say why");
+        }
+        Check(ScriptField.Whose("imported")!.Contains("prepare no preview", StringComparison.Ordinal), "an import does not say what its runs do");
     }
 
     // P3-04: the engine tells of a change at the end of the step. A row that comes before that acts on the text that the field shows.
@@ -719,8 +733,8 @@ internal static partial class Program
         InOrder(Body(shell, "private void SendTurn("), "a key of the history or of a macro", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord)", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)", "chord == Editor.EditorPanel.Key", "ShellAdapters.Services.Held() is { } held", "return;", ".KeyPost(");
         InOrder(Body(results, "private void AttachResults("), "the rows of the window", "ShellAdapters.Services.Follows(Gate, Losses);", "Prepare = ((ISessionHost)this).Prepare", "adapter.Attach(seat)"); InOrder(Body(adapter, "public void Follows("), "the guard", "gate.Guard = Held;");
         InOrder(Body(adapter, "ISessionHost.InvokeOn("), "a call for what the solver saw", "library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok", "_answer = library.Answer(_host);", "ServiceAnswers.IsStale(_answer)", "return (false, 0, SessionGate.Changed);", "CommandReceipt.CommandOf(_answer)"); Check(adapter.Contains("string? ISessionHost.Answer => _answer;", StringComparison.Ordinal), "the gate does not get the answer");
-        InOrder(Body(editor, "private void Invoke(int index)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "_library.Check("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "_library.Activate(");
-        foreach (string row in new[] { "private void Complete()", "private void Sync()" }) Check(Body(editor, row).Contains("_unavailable != null", StringComparison.Ordinal), row + " reads a field that has no text to edit");
+        InOrder(Body(editor, "private void RunAtCaret()"), "a run at the cursor", "Held() is { } held", "return;", "SyncNow();", "Invoke("); InOrder(Body(editor, "private void Invoke(string row)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "_library.Check("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "_library.Activate(");
+        foreach (string row in new[] { "private void Complete()", "private void Sync(string route = Typed)" }) Check(Body(editor, row).Contains("_unavailable != null", StringComparison.Ordinal), row + " reads a field that has no text to edit");
         // P3-25, P3-31: without the services the field shows the starter and takes nothing, and what was checked goes with its script.
         InOrder(Body(adapter, "public void Edits("), "a field without the services", "field?.Show(new ScriptView(field.Empty, SessionRows.NoSession, true, false));"); InOrder(Body(editor, "private void Show(ScriptView view)"), "another text in the field", "var (sets, anew) = view.Over(_code.Text);", "if (sets)", "_code.Text = view.Text;", "if (anew)", "_dirty = true;", "_code.ClearUndoHistory();", "_code.Editable = view.Unavailable == null;", "if (view.Other)", "_checked = null;", "_diagnostics.Clear();");
         InOrder(editor, "a change is not taken when it is made", "_code.TextChanged += ShellAdapters.Services.Typed;", "ShellAdapters.Services.Edits(new CodeText("); InOrder(Repo("renderer/shell/project/D02/ShellDocuments.cs"), "another tab", "tabs.Activated += id =>", "ShellAdapters.Services.Select(id) is { } why", "ShowActive(frame, set);");
@@ -745,19 +759,22 @@ internal static partial class Program
 
     private static void K2P3TheHostIsCalledInOnePlace()
     {
-        string[] calls = { "_library.Services(_host)", "_library.OpenFolder(_host", "_library.Documents(_host)", "_library.Document(_host", "_library.EditDocumentOn(_host", "_library.ActiveModule(_host", "_library.Views(_host)", "_library.JobResult(_host", "ibrary.InvokeOn(_host" };
+        string[] calls = { "_library.Services(_host)", "_library.OpenFolder(_host", "_library.Documents(_host)", "_library.Document(_host", "_library.EditDocumentOn(_host", "_library.Views(_host)", "_library.JobResult(_host", "ibrary.InvokeOn(_host" };
         foreach (string file in Directory.EnumerateFiles(Path.Combine(Root, "renderer", "shell", "project"), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
         {
             string text = File.ReadAllText(file), name = Path.GetFileName(file); bool adapter = name == "ShellAdapters.Services.cs";
             foreach (string call in calls) Equal(Regex.Matches(text, Regex.Escape(call)).Count, adapter ? 1 : 0, name + " " + call);
+            // The host says the active version itself when it takes a program.
+            Check(!text.Contains("ibrary.ActiveModule(", StringComparison.Ordinal), name + " says a module's version beside m6h_set_program");
             if (name is not "HostLibrary.Services.cs" and not "ShellAdapters.Services.cs") Check(!Regex.IsMatch(text, "\"m6h_(services|open_folder|documents|document|edit_document_on|invoke_on|active_module|views)\""), name + " names an export of the services");
         }
-        // P3-11: an edit has an answer of its own, and the active version none. Neither reads another call's.
+        // P3-11: an edit has an answer of its own, and reads no other call's.
         string host = Repo("renderer/shell/project/ShellAdapters.Services.cs").Split("private sealed class ServiceHost")[1].Split("\n}\n")[0]; Equal(Regex.Matches(host, @"_library\.Answer\(").Count, 1, "the places that read an answer");
-        foreach (string call in new[] { "m6h_edit_document_on", "m6h_active_module" }) Check(host.Contains("Done(\"" + call + "\"", StringComparison.Ordinal), call + " reads an answer that it does not give");
+        Check(host.Contains("Done(\"m6h_edit_document_on\"", StringComparison.Ordinal), "m6h_edit_document_on reads an answer that it does not give");
         Check(!host.Split("Done(string call, int code)")[1].Split("\n        }\n")[0].Contains("_library.Answer(", StringComparison.Ordinal), "a call without an answer reads one");
         string activate = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Activate()")[1].Split("\n    }\n")[0];
-        Check(activate.IndexOf("_library.Activate(", StringComparison.Ordinal) < activate.IndexOf("ShellAdapters.Services.Activated(candidate.Module, candidate.Candidate);", StringComparison.Ordinal), "the active version does not reach the session");
+        int At(string call) { int at = activate.IndexOf(call, StringComparison.Ordinal); Check(at >= 0, "Activate has no " + call); return at; }
+        Check(At("_library.Activate(") < At("Context.Host.SetProgram(") && At("Context.Host.SetProgram(") < At("ShellAdapters.Services.Activated();"), "the services are not read again after the host took the version");
     }
 
     // Item 1: the sample's store and compiler are made for the sample's set alone, and the sample keeps them.

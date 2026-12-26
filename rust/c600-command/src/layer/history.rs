@@ -47,6 +47,9 @@ struct Entry {
     witness: Option<Witness>,
     undoable: bool,
     ended: Option<(&'static str, u64)>,
+    /// The provenance block of its journal record. A partial undo has none: its turns step back over an earlier word, and
+    /// no program gave them.
+    block: Option<String>,
 }
 
 struct Witness {
@@ -88,6 +91,24 @@ impl Ledger {
     /// Where the head stood after entry `order` of either history; `None` for a number that is no entry.
     pub(super) fn head_after(&self, order: u64) -> Option<u64> {
         self.moves.get(&order).or_else(|| self.layout.get(&order)).map(|entry| entry.head)
+    }
+
+    /// The provenance block of move entry `order`.
+    pub(super) fn block(&self, order: u64) -> Option<&str> {
+        self.moves.get(&order)?.block.as_deref()
+    }
+
+    /// The literal digests of the words that a program made and an entry of the moves committed, each with its maker, the
+    /// newest first.
+    pub(super) fn programs_words(&self) -> Vec<(String, notes::Maker)> {
+        let made = |(order, entry): (&u64, &Entry)| {
+            let (block, witness) = (entry.block.clone()?, entry.witness.as_ref()?);
+            let origin = self.notes.get(order).and_then(|note| note.origin.as_ref());
+            let document = origin.and_then(notes::Origin::document).map(str::to_owned);
+            Some((witness.literal.clone(), notes::Maker { block, document }))
+        };
+        let made = self.moves.iter().rev().filter_map(made).filter(|(_, maker)| notes::by_program(&maker.block));
+        made.take(notes::PROPOSED).collect()
     }
 
     fn entries(&self, history: History) -> &BTreeMap<u64, Entry> {
@@ -158,6 +179,7 @@ impl<S: Store> CommandLayer<S> {
             witness,
             undoable: change.is_some(),
             ended: None,
+            block: t.block.clone(),
         };
         self.ledger.entries_mut(history).insert(t.order, entry);
     }
@@ -354,7 +376,7 @@ impl<S: Store> CommandLayer<S> {
             None => "undone",
         };
         let note = self.ledger.notes.get(&order);
-        let origin = note.and_then(|note| note.origin.as_ref());
+        let origin = self.origin_at(order);
         let node = self.nodes.get(&order);
         let letters = node.map_or(0, |n| n.recipe.as_ref().map_or(n.twists.len(), Recipe::primitive_count));
         let event = text(&format!("e{order}"));
@@ -385,7 +407,7 @@ impl<S: Store> CommandLayer<S> {
             ("row", text(&entry.row)),
             ("caller", entry.caller.to_json()),
             ("utc", note.map_or(Value::Null, |note| text(&note.utc))),
-            ("origin", origin.map_or(Value::Null, notes::Origin::to_json)),
+            ("origin", origin.as_ref().map_or(Value::Null, notes::Origin::to_json)),
             ("aids", text("not recorded")),
             ("state", text(state)),
             ("ended_by", entry.ended.map_or(Value::Null, |(_, by)| number(by))),
@@ -404,7 +426,8 @@ impl<S: Store> CommandLayer<S> {
     /// to one letter back. Copy returns the recorded recipe directly. Preview
     /// returns only a draft, never a token or permission to execute it.
     /// A word handed out from an entry that is not known to be the solver's
-    /// own is remembered, so that its next commit is not noted as typed.
+    /// own is remembered with the entry's provenance block, so that its next
+    /// commit is not noted as typed and a program's word stays the program's.
     ///
     /// The shell sends only row and args. If confirm is true, it must first
     /// ask the solver, then add confirm:true to args before minting a token.
@@ -439,9 +462,15 @@ impl<S: Store> CommandLayer<S> {
             "partial" => self.partial_action(order, keep),
             "copy" | "preview" => {
                 let word = self.word_action(order, action == "preview", true);
-                if !matches!(self.origin_at(order), Some(notes::Origin::Turn | notes::Origin::Typed)) {
+                let origin = self.origin_at(order);
+                if !matches!(origin, Some(notes::Origin::Turn | notes::Origin::Typed)) {
+                    // A partial undo has no block of its own: its turns are some of the word that it steps back in.
+                    let whole = self.nodes.get(&order).and_then(|node| node.partial).map_or(order, |(whole, _)| whole);
+                    let block = self.ledger.block(whole).map(str::to_owned);
+                    let document = origin.as_ref().and_then(notes::Origin::document).map(str::to_owned);
                     // A copy is the draft itself; a preview has it in its arguments.
-                    self.propose(word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word));
+                    let draft = word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word);
+                    self.propose(draft, block, document);
                 }
                 word
             }
