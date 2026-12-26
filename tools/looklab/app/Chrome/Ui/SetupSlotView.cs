@@ -13,7 +13,7 @@ namespace Magic600.Chrome;
 public sealed partial class SetupSlotView : VBoxContainer
 {
     // At most this much of the rows shows at once, about four rows of two lines; the rest scroll.
-    private const int ShownRows = 4, RowHeight = 26, RowsShown = ShownRows * RowHeight * 2;
+    internal const int ShownRows = 4, RowHeight = 26, RowsShown = ShownRows * RowHeight * 2;
     public const string RowLineName = "SetupRowLine";
     public SetupSearch Search { get; }
     // A button asks for its command: (command, argument).
@@ -129,5 +129,83 @@ public sealed partial class SetupSlotView : VBoxContainer
         Set(declaration, Search.Tool.Line());
         coverage.AddThemeColorOverride("font_color", t.C("text.dim"));
         declaration.AddThemeColorOverride("font_color", t.C("text.dim"));
+    }
+}
+
+// K2 gap package 8: the ways under the Target of an open solve, for the Target or for the place where the wanted piece is
+// (ISetupSource). The solver's press asks for them. They stand as the host gave them: the turns and their number, with no
+// number of the line, no mark and none chosen. A press on a line previews this way alone, and Use puts it around Core. From
+// the first press on the list has one room, whatever is in it, so nothing under it moves with the length of a list.
+public sealed partial class SetupWaysView : VBoxContainer
+{
+    public const string ScrollName = "WaysScroll", ReasonName = "WaysReason", UseName = "WayUse";
+    // The host's sentence of what a list covers has this many lines of the column.
+    private const int CoverLines = 5;
+    private readonly ISetupSource source; private readonly Func<TokenSet> tokens;
+    private readonly Label head, reason, covers;
+    private readonly VBoxContainer rows = new() { Name = "Ways", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly ScrollContainer scroll = new() { Name = ScrollName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+    private readonly List<Button> uses = new();
+    private StripWays? drawn;
+
+    public SetupWaysView(ISetupSource source, Func<TokenSet> tokens)
+    {
+        this.source = source; this.tokens = tokens; Name = "SetupWays";
+        AddThemeConstantOverride("separation", 1);
+        var buttons = new HFlowContainer { Name = "WaysButtons" }; AddChild(buttons);
+        foreach ((string name, string text, string tip) in new[] { (SolveStrip.ToTarget, "Ways", "Ways to the Target that keep A and B"), (SolveStrip.ToWanted, "From where the piece is", "Ways to the place where the wanted piece is now") })
+        {
+            Button search = ChromeWidgets.Tool(text, tip); search.Name = "Ways_" + name; search.Pressed += () => source.Search(name); buttons.AddChild(search);
+        }
+        head = ChromeWidgets.Text("", "MicroLabel", true); AddChild(head);
+        reason = Wrapped("", "MicroLabel"); reason.Name = ReasonName;
+        var room = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; room.AddChild(reason); room.AddChild(rows); scroll.AddChild(room);
+        scroll.CustomMinimumSize = new Vector2(0, SetupSlotView.RowsShown); AddChild(scroll);
+        covers = Wrapped("", "MicroLabel"); AddChild(covers); covers.CustomMinimumSize = new Vector2(1, CoverLines * covers.GetLineHeight());
+        Refresh();
+    }
+
+    private static Label Wrapped(string text, string variation)
+    {
+        Label line = ChromeWidgets.Text(text, variation); line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.CustomMinimumSize = new Vector2(1, 0);
+        return line;
+    }
+
+    public void Refresh()
+    {
+        StripWays? list = source.Ways; string? why = source.NoUse;
+        head.Visible = scroll.Visible = covers.Visible = source.Opened;
+        head.Text = head.TooltipText = source.Head ?? " "; reason.Text = source.Reason ?? ""; reason.Visible = source.Reason != null; covers.Text = list?.Covers ?? "";
+        // The same list stays as it is drawn, with its place in the scroll.
+        if (list == null || !list.Same(drawn))
+        {
+            foreach (Node child in rows.GetChildren()) { rows.RemoveChild(child); child.QueueFree(); }
+            uses.Clear(); scroll.ScrollVertical = 0;
+            foreach (StripWay way in list?.Ways ?? Array.Empty<StripWay>())
+            {
+                var row = new HBoxContainer(); rows.AddChild(row);
+                row.AddChild(new WayLine(Wrapped(way.Text, "ReadoutLabel"), tokens, () => source.Preview(way)));
+                row.AddChild(ChromeWidgets.Text(SolveHistory.Counted(way.Word.Count, "turn"), "MicroLabel"));
+                Button use = ChromeWidgets.Tool("Use", ""); use.Name = UseName; use.SizeFlagsVertical = SizeFlags.ShrinkCenter; use.Pressed += () => source.Use(way); row.AddChild(use); uses.Add(use);
+            }
+        }
+        drawn = list;
+        foreach (Button use in uses) { use.Disabled = why != null; use.TooltipText = why ?? "Around your Core: this way into Cleanup, the way undone into Prepare"; }
+    }
+
+    // The turns of one way. The whole line takes the press, and wraps in the column's width.
+    private sealed partial class WayLine : PanelContainer
+    {
+        private readonly Func<TokenSet> tokens; private readonly Action pressed; private bool hovered;
+
+        public WayLine(Label turns, Func<TokenSet> tokens, Action pressed)
+        {
+            this.tokens = tokens; this.pressed = pressed; Name = "WayLine"; SizeFlagsHorizontal = SizeFlags.ExpandFill; TooltipText = "Preview this way alone";
+            AddThemeStyleboxOverride("panel", new StyleBoxEmpty()); turns.MouseFilter = MouseFilterEnum.Ignore; AddChild(turns);
+            MouseEntered += () => { hovered = true; QueueRedraw(); }; MouseExited += () => { hovered = false; QueueRedraw(); };
+        }
+
+        public override void _Draw() { if (hovered) DrawRect(new Rect2(Vector2.Zero, Size).Grow(-1), tokens().C("strip.link"), false, 1); }
+        public override void _GuiInput(InputEvent @event) { if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { AcceptEvent(); pressed(); } }
     }
 }
