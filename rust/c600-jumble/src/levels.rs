@@ -951,7 +951,7 @@ impl Projection {
 fn sticker_slots(ctx: &Context, t: &Tables, state: &State) -> Result<Vec<Option<u32>>, EngineError> {
     let mut dest = vec![None; NS];
     for p in 0..NP {
-        let Some(k) = state.pose_of(p).kidx() else { continue };
+        let Some(k) = state.kidx_of(p) else { continue };
         t.place(ctx, p, k, |s, d| dest[s as usize] = Some(d))?;
     }
     Ok(dest)
@@ -1005,7 +1005,7 @@ pub fn positions(ctx: &Context, state: &State) -> Result<Partial<Positions>, Eng
     let mut chamber = vec![None; NP];
     let mut claims = vec![0u8; NP];
     for (p, slot) in chamber.iter_mut().enumerate() {
-        if let Some(k) = state.pose_of(p).kidx() {
+        if let Some(k) = state.kidx_of(p) {
             let c = t.image(ctx, p, k);
             claims[c as usize] = claims[c as usize].saturating_add(1);
             *slot = Some(c);
@@ -1137,7 +1137,7 @@ pub fn displaced_centres(ctx: &Context, state: &State) -> Result<Vec<u32>, Engin
     let t = tables(ctx)?;
     let mut out = Vec::new();
     for &(piece, pole) in t.centres() {
-        let k = state.pose_of(piece as usize).kidx().ok_or_else(|| engine("a centre piece is off the lattice"))?;
+        let k = state.kidx_of(piece as usize).ok_or_else(|| engine("a centre piece is off the lattice"))?;
         if ctx.kplus.perms[k as usize][pole as usize] != pole {
             out.push(piece);
         }
@@ -2200,13 +2200,12 @@ pub fn derive_flat(
 /// A shorter word is applied letter by letter: finding every piece's chamber costs about as much as five letters.
 const WHOLE_WORD: usize = 8;
 
-/// The state that `twists` reach from `start` with no guard, applied whole, or `None` when the word must go through
-/// [`State::apply`] letter by letter: a short word, a piece off the lattice, two pieces in one chamber, or a letter that
-/// is not the exact rotation of a K⁺ element about its own pole, or not in the menu. Otherwise every letter is
-/// admissible, since a lattice piece is never cut: the pieces a letter turns are those in the chambers of its cap
-/// (KN1.7's position), it carries each of these chambers onto another, and composes their pieces' poses. So a letter
-/// costs its cap's pieces and not the whole table, and the value is the one that [`State::apply`] reaches.
-fn lattice_word(ctx: &Context, start: &State, twists: &[Twist]) -> Option<State> {
+/// Applies the longest leading lattice prefix of `twists` from `start` with no guard, returning the state after that
+/// prefix and its length, or `None` when the prefix is shorter than [`WHOLE_WORD`] or `start` has a piece off the
+/// lattice or two pieces in one chamber. Every letter of the prefix is an exact K⁺ rotation about its own pole in the
+/// menu, so every letter is admissible and costs its cap's pieces rather than the whole table; later turns in `twists`
+/// may leave the lattice and run through [`State::apply`] starting from the returned state.
+fn lattice_prefix(ctx: &Context, start: &State, twists: &[Twist]) -> Option<(State, usize)> {
     let kp = &ctx.kplus;
     let element = |twist: &Twist| {
         let (c, k) = (twist.grip, twist.kidx?);
@@ -2216,11 +2215,17 @@ fn lattice_word(ctx: &Context, start: &State, twists: &[Twist]) -> Option<State>
             && start.menu().is_none_or(|menu| menu.contains_element(ctx, c, k));
         turns.then_some((c, k))
     };
-    if twists.len() < WHOLE_WORD {
+    let mut letters = Vec::new();
+    for twist in twists {
+        match element(twist) {
+            Some(pair) => letters.push(pair),
+            None => break,
+        }
+    }
+    if letters.len() < WHOLE_WORD {
         return None;
     }
-    let letters: Vec<(usize, u16)> = twists.iter().map(element).collect::<Option<_>>()?;
-    let mut poses: Vec<u16> = (0..NP).map(|p| start.pose_of(p).kidx()).collect::<Option<_>>()?;
+    let mut poses: Vec<u16> = (0..NP).map(|p| start.kidx_of(p)).collect::<Option<_>>()?;
     let t = tables(ctx).ok()?;
     // The piece in each chamber.
     let mut piece_at = vec![u32::MAX; NP];
@@ -2229,6 +2234,7 @@ fn lattice_word(ctx: &Context, start: &State, twists: &[Twist]) -> Option<State>
             return None;
         }
     }
+    let prefix_len = letters.len();
     let mut carried = Vec::new();
     for (c, k) in letters {
         let after = kp.products(k);
@@ -2244,7 +2250,11 @@ fn lattice_word(ctx: &Context, start: &State, twists: &[Twist]) -> Option<State>
             piece_at[chamber as usize] = piece;
         }
     }
-    Some(State::of_lattice(start.menu_arc(), &poses))
+    let mut slots = vec![0u32; NP];
+    for (ch, &piece) in piece_at.iter().enumerate() {
+        slots[piece as usize] = ch as u32;
+    }
+    Some((State::of_lattice(ctx, start.menu_arc(), &poses, &slots), prefix_len))
 }
 
 /// [`derive`], whose derived value's claim is the base's carried along the word flat ([`derive_flat`]) when `flat`.
@@ -2303,12 +2313,11 @@ fn derive_claimed(
 
     let strict = mode == ProtectionMode::Strict;
     let guard: &[u32] = if strict { &protected } else { &[] };
-    let whole = if guard.is_empty() { lattice_word(ctx, start, twists) } else { None };
-    let letters = if whole.is_some() { &[] } else { twists };
-    let mut state = whole.unwrap_or_else(|| start.clone());
-    for (index, twist) in letters.iter().enumerate() {
-        let prefix = index as u64 + 1;
-        let outcome = state.apply(ctx, twist, None, guard)?;
+    let (mut state, prefix_len) =
+        if guard.is_empty() { lattice_prefix(ctx, start, twists) } else { None }.unwrap_or_else(|| (start.clone(), 0));
+    for (offset, twist) in twists[prefix_len..].iter().enumerate() {
+        let prefix = (prefix_len + offset) as u64 + 1;
+        let outcome = state.apply_keeping_anchors(ctx, twist, guard)?;
         match outcome.status {
             Status::Admissible => {}
             Status::Protected => {
@@ -2318,8 +2327,8 @@ fn derive_claimed(
                     .pieces
                     .iter()
                     .map(|&p| {
-                        let from = state.pose_of(p as usize);
-                        moved_piece(p, from, &turned(ctx, twist, from))
+                        let from = state.piece_pose(ctx, p as usize);
+                        moved_piece(p, &from, &turned(ctx, twist, &from))
                     })
                     .collect();
                 let refusal = Refusal {
@@ -2359,14 +2368,19 @@ fn derive_claimed(
     }
 
     // Net judges the end of the whole word; under Strict no prefix moved a protected piece, so none has moved.
-    let moved: Vec<u32> =
-        protected.iter().copied().filter(|&p| state.pose_of(p as usize) != start.pose_of(p as usize)).collect();
+    let moved: Vec<u32> = protected
+        .iter()
+        .copied()
+        .filter(|&p| !state.piece_pose_eq(ctx, p as usize, start, p as usize))
+        .collect();
     if let Some(&first) = moved.first() {
         if strict {
             return Err(engine("a word that passed Strict changed a protected piece's pose"));
         }
-        let certificates =
-            moved.iter().map(|&p| moved_piece(p, start.pose_of(p as usize), state.pose_of(p as usize))).collect();
+        let certificates = moved
+            .iter()
+            .map(|&p| moved_piece(p, &start.piece_pose(ctx, p as usize), &state.piece_pose(ctx, p as usize)))
+            .collect();
         let refusal = Refusal {
             code: crate::codes::PIECE_WOULD_MOVE,
             message: format!("The word would change the pose of protected piece {first}"),
@@ -2382,6 +2396,7 @@ fn derive_claimed(
         return refused(None, Status::Protected, refusal, certificates, protection);
     }
 
+    state.clear_caches();
     let reached = state.digest(ctx);
     let reach = if flat {
         claim.then_flat(twists, &reached).ok_or_else(|| engine("a flat claim does not carry along its word"))?

@@ -44,7 +44,7 @@ use c600_kernel::completion::moments::StateFacts;
 
 use crate::levels;
 use crate::model::NP;
-use crate::state::{EngineError, Pose, State};
+use crate::state::{EngineError, State};
 use crate::Context;
 
 const ORBITS: usize = 35;
@@ -153,11 +153,11 @@ impl Kept {
 }
 
 /// Verifies that no two pieces occupy the same chamber on a lattice state (`off_lattice == 0`).
-fn lattice_collision_free(ctx: &Context, pose_ids: &[u32], pose_k: &[Option<u16>]) -> Result<bool, EngineError> {
+fn lattice_collision_free(ctx: &Context, state: &State) -> Result<bool, EngineError> {
     let tables = levels::tables(ctx)?;
     let mut occupied = vec![false; NP];
-    for (p, &pid) in pose_ids.iter().enumerate() {
-        let Some(k) = pose_k[pid as usize] else {
+    for p in 0..NP {
+        let Some(k) = state.kidx_of(p) else {
             return Ok(false);
         };
         let chamber = if k == 0 { p } else { tables.image(ctx, p, k) as usize };
@@ -170,25 +170,18 @@ fn lattice_collision_free(ctx: &Context, pose_ids: &[u32], pose_k: &[Option<u16>
 
 /// Exact completion facts for a jumbling [`State`].
 pub fn facts(ctx: &Context, state: &State) -> Result<CompletionFacts, EngineError> {
-    let poses = state.poses();
-    let pose_ids = state.pose_ids();
-    if pose_ids.len() != NP {
-        return Err(EngineError(format!("state holds {} pieces, expected {NP}", pose_ids.len())));
-    }
-    let pose_k: Vec<Option<u16>> = poses.iter().map(Pose::kidx).collect();
-
     let mut orbits = empty_orbits();
     let mut totals = CompletionTotals::default();
     let orbit_id = &ctx.model.orbit_id;
 
-    for (p, &pid) in pose_ids.iter().enumerate() {
+    for p in 0..NP {
         let orbit_idx = (orbit_id[p] + 1) as usize;
         let row = &mut orbits[orbit_idx];
         row.pieces += 1;
         totals.pieces += 1;
 
-        match pose_k.get(pid as usize).copied() {
-            Some(Some(k)) => {
+        match state.kidx_of(p) {
+            Some(k) => {
                 let kept = Kept::of(ctx, p, k);
                 let (home, turned) = (kept.home(), kept.chamber && !kept.cells);
                 row.home += usize::from(home);
@@ -200,11 +193,10 @@ pub fn facts(ctx: &Context, state: &State) -> Result<CompletionFacts, EngineErro
                 row.colour_home += usize::from(kept.cells);
                 totals.colour_home += usize::from(kept.cells);
             }
-            Some(None) => {
+            None => {
                 row.off_lattice += 1;
                 totals.off_lattice += 1;
             }
-            None => return Err(EngineError(format!("piece {p} names pose {pid} out of range"))),
         }
     }
 
@@ -214,7 +206,7 @@ pub fn facts(ctx: &Context, state: &State) -> Result<CompletionFacts, EngineErro
         if complete {
             true
         } else {
-            lattice_collision_free(ctx, pose_ids, &pose_k)?
+            lattice_collision_free(ctx, state)?
         }
     } else {
         false
@@ -232,19 +224,11 @@ pub fn facts(ctx: &Context, state: &State) -> Result<CompletionFacts, EngineErro
 
 /// Lists every piece that is not home, in ascending piece order. Built only when asked.
 pub fn left_pieces(ctx: &Context, state: &State) -> Result<Vec<LeftPiece>, EngineError> {
-    let pose_ids = state.pose_ids();
-    if pose_ids.len() != NP {
-        return Err(EngineError(format!("state holds {} pieces, expected {NP}", pose_ids.len())));
-    }
-    let pose_k: Vec<Option<u16>> = state.poses().iter().map(Pose::kidx).collect();
     let mut tables = None;
     let mut out = Vec::new();
 
-    for (p, &pid) in pose_ids.iter().enumerate() {
-        let Some(&k) = pose_k.get(pid as usize) else {
-            return Err(EngineError(format!("piece {p} names pose {pid} out of range")));
-        };
-        let (stands, issue) = match k {
+    for p in 0..NP {
+        let (stands, issue) = match state.kidx_of(p) {
             None => (None, PieceIssue::OffLattice),
             Some(k) => {
                 let kept = Kept::of(ctx, p, k);

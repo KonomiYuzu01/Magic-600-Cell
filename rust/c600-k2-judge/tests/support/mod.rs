@@ -488,7 +488,7 @@ impl Solve {
         3
     }
 
-    fn jumble_word(&mut self, word: Vec<(Value, Value)>) {
+    pub fn jumble_word(&mut self, word: Vec<(Value, Value)>) {
         let letters = word.into_iter().map(|(cap, letter)| object([("cap", cap), ("letter", letter)]));
         let letters = Value::Array(letters.collect());
         let preview = self.preview(object([("draft", object([("letters", letters.clone())]))]));
@@ -502,6 +502,14 @@ impl Solve {
                 ("revision", self.layer.revision().to_json()),
             ]),
         );
+    }
+
+    pub fn jumble_binding(&self, cap: usize, item: usize) -> (Value, Value) {
+        self.binding(cap, item)
+    }
+
+    pub fn jumble_item(&self, m: i64) -> (Value, Value) {
+        self.item(m)
     }
 
     // Seal from the live producer, before any test damages the closed copy.

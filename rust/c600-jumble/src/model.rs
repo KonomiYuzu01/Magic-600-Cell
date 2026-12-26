@@ -26,7 +26,7 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::eval::{int_q5_iv, iv_pullback, Iv4, IvMat, SmallMat};
-use crate::q5::{dot, sign5, Mat4, Vec4, Q5};
+use crate::q5::{dot, sign5, sign5_small, Mat4, Vec4, Q5};
 
 /// Pieces, cell centres included.
 pub const NP: usize = 177_120;
@@ -493,6 +493,33 @@ impl Model {
         let mut inside = [false; POLES];
         for &c in sig {
             inside[c as usize] = true;
+        }
+        let lim = 1u128 << 85;
+        let fits = |x: &BigInt| x.to_i128().filter(|v| v.unsigned_abs() < lim);
+        if let Some((fa, fb, fe)) = (|| {
+            Some((
+                [fits(&form.a[0])?, fits(&form.a[1])?, fits(&form.a[2])?, fits(&form.a[3])?],
+                [fits(&form.b[0])?, fits(&form.b[1])?, fits(&form.b[2])?, fits(&form.b[3])?],
+                fits(e)?,
+            ))
+        })() {
+            let (k0, k1, k2) = (KAPPA_FORM.0 as i128, KAPPA_FORM.1 as i128, KAPPA_FORM.2 as i128);
+            for q in 0..POLES {
+                let (mut p1, mut p2) = (0i128, 0i128);
+                for j in 0..4 {
+                    let (n1, n2) = (self.n1[q][j] as i128, self.n2[q][j] as i128);
+                    p1 += fa[j] * n1 + 5 * fb[j] * n2;
+                    p2 += fb[j] * n1 + fa[j] * n2;
+                }
+                if sign5_small(p1 - fe * 24, p2 - fe * 8) > 0 {
+                    return false;
+                }
+                let s = sign5_small(k2 * p1 - fe * 2 * k0, k2 * p2 - fe * 2 * k1);
+                if (inside[q] && s < 0) || (!inside[q] && s > 0) {
+                    return false;
+                }
+            }
+            return true;
         }
         let (k0, k1, k2) = (BigInt::from(KAPPA_FORM.0), BigInt::from(KAPPA_FORM.1), BigInt::from(KAPPA_FORM.2));
         for q in 0..POLES {

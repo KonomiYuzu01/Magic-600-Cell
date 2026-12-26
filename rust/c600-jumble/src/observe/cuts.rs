@@ -657,7 +657,7 @@ fn cap_cells_direct_until(
     mark: &mut MarkBuf,
     cancel: Cancel,
 ) -> Result<(Vec<([Vec4; 4], Option<[Iv4; 4]>)>, Vec<(u32, u32, u8)>), Halt> {
-    let (poses, piece_pose) = (state.poses(), state.pose_ids());
+    let (cosets, coset_meta, coset_id, _k_id, slot) = state.coset_entries();
     let (kp, model, ix) = (&ctx.kplus, &ctx.model, &t.cell_index);
     let poles = &model.poles;
     let f_c = kp.frame_idx[c] as usize;
@@ -666,94 +666,88 @@ fn cap_cells_direct_until(
     let mut dom_near: Vec<([Vec4; 4], Option<[Iv4; 4]>)> = vec![(near_c, Some(near_c_iv))];
     let mut pole_of_dom: Vec<usize> = vec![c];
     let mut by_near: HashMap<[Vec4; 4], (u16, usize)> = HashMap::new();
-    let mut dom_of_pose: Vec<u16> = vec![u16::MAX; poses.len()];
-    let mut kpart_of_pose: Vec<u16> = vec![0u16; poses.len()];
-    for (pid, pose) in poses.iter().enumerate() {
+    let mut dom_of_coset: Vec<u16> = vec![u16::MAX; cosets.len()];
+    let mut kpart_of_coset: Vec<u16> = vec![0u16; cosets.len()];
+    dom_of_coset[0] = 0;
+    for (uid, h) in cosets.iter().enumerate().skip(1) {
         cancel.check()?;
-        match pose {
-            Pose::K(k) => {
-                dom_of_pose[pid] = 0;
-                kpart_of_pose[pid] = *k;
+        let m = h.as_deref().expect("off-lattice coset");
+        let meta = coset_meta[uid].as_deref();
+        let g_iv = meta.and_then(|x| x.iv.as_ref());
+        let g_small = meta.and_then(|x| x.small.as_ref());
+        let Some(ep) = model.pole_of_pullback(m, g_iv, g_small, c) else {
+            continue;
+        };
+        let fe = kp.frame_idx[ep] as usize;
+        let near_poles: [usize; 4] = std::array::from_fn(|j| kp.perms[fe][ix.near0[j] as usize] as usize);
+        let near: [Vec4; 4] = std::array::from_fn(|j| {
+            let np = near_poles[j];
+            g_small
+                .and_then(|sm| small_matvec_pole(sm, &model.n1[np], &model.n2[np]))
+                .unwrap_or_else(|| matvec(m, &poles[np]))
+        });
+        let mut key = near.clone();
+        key.sort_by(cmp_triples);
+        if let Some(&(d, rep_e)) = by_near.get(&key) {
+            let rep_near = &dom_near[d as usize].0;
+            let j1 = rep_near
+                .iter()
+                .position(|v| *v == near[0])
+                .ok_or("active coset near-set disagrees on first pole")?;
+            let j2 = rep_near
+                .iter()
+                .position(|v| *v == near[1])
+                .ok_or("active coset near-set disagrees on second pole")?;
+            let s_pos = ix.pair[j1][j2];
+            if s_pos >= kp.stab0.len() {
+                return Err("active coset near-set mapped two nearest poles to one".into());
             }
-            Pose::M(m) => {
-                let meta = state.pose_meta(pid as u32);
-                let g_iv = meta.and_then(|x| x.iv.as_ref());
-                let g_small = meta.and_then(|x| x.small.as_ref());
-                let Some(ep) = model.pole_of_pullback(m, g_iv, g_small, c) else {
-                    continue;
-                };
-                let fe = kp.frame_idx[ep] as usize;
-                let near_poles: [usize; 4] = std::array::from_fn(|j| kp.perms[fe][ix.near0[j] as usize] as usize);
-                let near: [Vec4; 4] = std::array::from_fn(|j| {
-                    let np = near_poles[j];
-                    g_small
-                        .and_then(|sm| small_matvec_pole(sm, &model.n1[np], &model.n2[np]))
-                        .unwrap_or_else(|| matvec(m, &poles[np]))
-                });
-                let mut key = near.clone();
-                key.sort_by(cmp_triples);
-                if let Some(&(d, rep_e)) = by_near.get(&key) {
-                    let rep_near = &dom_near[d as usize].0;
-                    let j1 = rep_near
-                        .iter()
-                        .position(|v| *v == near[0])
-                        .ok_or("active coset near-set disagrees on first pole")?;
-                    let j2 = rep_near
-                        .iter()
-                        .position(|v| *v == near[1])
-                        .ok_or("active coset near-set disagrees on second pole")?;
-                    let s_pos = ix.pair[j1][j2];
-                    if s_pos >= kp.stab0.len() {
-                        return Err("active coset near-set mapped two nearest poles to one".into());
-                    }
-                    let s = kp.stab0[s_pos];
-                    let k = kp.compose(kp.frame_idx[rep_e], kp.compose(s, kp.inv[fe]));
-                    dom_of_pose[pid] = d;
-                    kpart_of_pose[pid] = k;
-                } else {
-                    let d = u16::try_from(dom_near.len()).map_err(|_| "active domain count exceeds u16")?;
-                    let near_iv = g_iv.and_then(|iv| {
-                        let a = iv_matvec(iv, &model.pole_iv[near_poles[0]])?;
-                        let b = iv_matvec(iv, &model.pole_iv[near_poles[1]])?;
-                        let c2 = iv_matvec(iv, &model.pole_iv[near_poles[2]])?;
-                        let d2 = iv_matvec(iv, &model.pole_iv[near_poles[3]])?;
-                        Some([a, b, c2, d2])
-                    });
-                    dom_of_pose[pid] = d;
-                    kpart_of_pose[pid] = 0;
-                    dom_near.push((near, near_iv));
-                    pole_of_dom.push(ep);
-                    by_near.insert(key, (d, ep));
-                }
-            }
+            let s = kp.stab0[s_pos];
+            let k = kp.compose(kp.frame_idx[rep_e], kp.compose(s, kp.inv[fe]));
+            dom_of_coset[uid] = d;
+            kpart_of_coset[uid] = k;
+        } else {
+            let d = u16::try_from(dom_near.len()).map_err(|_| "active domain count exceeds u16")?;
+            let near_iv = g_iv.and_then(|iv| {
+                let a = iv_matvec(iv, &model.pole_iv[near_poles[0]])?;
+                let b = iv_matvec(iv, &model.pole_iv[near_poles[1]])?;
+                let c2 = iv_matvec(iv, &model.pole_iv[near_poles[2]])?;
+                let d2 = iv_matvec(iv, &model.pole_iv[near_poles[3]])?;
+                Some([a, b, c2, d2])
+            });
+            dom_of_coset[uid] = d;
+            kpart_of_coset[uid] = 0;
+            dom_near.push((near, near_iv));
+            pole_of_dom.push(ep);
+            by_near.insert(key, (d, ep));
         }
     }
-    let mut e_orig_of_pose: Vec<u16> = vec![u16::MAX; poses.len()];
-    for pid in 0..poses.len() {
-        let d = dom_of_pose[pid];
+    let mut e_orig_of_coset: Vec<u16> = vec![u16::MAX; cosets.len()];
+    for uid in 0..cosets.len() {
+        let d = dom_of_coset[uid];
         if d != u16::MAX {
-            let k = kpart_of_pose[pid];
-            e_orig_of_pose[pid] = kp.perms[kp.inv[k as usize] as usize][pole_of_dom[d as usize]];
+            let k = kpart_of_coset[uid];
+            e_orig_of_coset[uid] = kp.perms[kp.inv[k as usize] as usize][pole_of_dom[d as usize]];
         }
     }
     let mut active_chambers: Vec<Vec<u32>> = vec![Vec::new(); dom_near.len()];
     let mut has_lattice = false;
-    for (p, &pid) in piece_pose.iter().enumerate() {
+    for (p, (&uid, &sp)) in coset_id.iter().zip(slot).enumerate() {
         if p % CHECKED == 0 {
             cancel.check()?;
         }
-        let e_orig = e_orig_of_pose[pid as usize];
+        let e_orig = e_orig_of_coset[uid as usize];
         if e_orig != u16::MAX {
-            let d = dom_of_pose[pid as usize];
+            let d = dom_of_coset[uid as usize];
             if d == 0 {
                 has_lattice = true;
             }
-            if ((t.touch_bits[p][e_orig as usize / 64] >> (e_orig % 64)) & 1) != 0 {
-                let k = kpart_of_pose[pid as usize];
+            if ((t.touch_bits[sp as usize][e_orig as usize / 64] >> (e_orig % 64)) & 1) != 0 {
+                let k = kpart_of_coset[uid as usize];
                 let q = if k == 0 {
-                    p as u32
+                    sp
                 } else {
-                    let (o, tr) = ctx.regions.rep_of(p);
+                    let (o, tr) = ctx.regions.rep_of(sp as usize);
                     t.piece_of[o * ORDER + kp.compose(k, tr) as usize]
                 };
                 active_chambers[d as usize].push(q);
