@@ -163,10 +163,9 @@
   {
    "id": "4",
    "command": "setup.search",
-   "mark": "D",
+   "mark": "R",
    "needs": "P5",
-   "arguments": {},
-   "undo": "none",
+   "arguments": {"for": {"value": "target"}},
    "gives": {"rows": "List<SetupRow>"},
    "expect": {
     "outcome": "done",
@@ -207,10 +206,9 @@
   {
    "id": "5c",
    "command": "setup.row.use",
-   "mark": "D",
+   "mark": "R",
    "needs": "P5",
    "arguments": {"row": {"from": "4.rows", "pick": "K"}},
-   "undo": "workspace",
    "gives": {"draft": "ResolvedDraftRef"},
    "expect": {
     "outcome": "done",

@@ -228,7 +228,6 @@ internal static partial class Program
         Check(ladder.Level("LV8")!.Fixture == null && ladder.Try("LV8") && ladder.OpenFixture == null, "Try on LV8 opens a fixture");
 
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
-        SetupRows.AddDrafts(registry, File.ReadAllText(FileAt("data/design/command-rows-d02.json")));
         const string star = "Three-cycle on roles";
         foreach ((string typed, string command, string? argument) in new (string, string, string?)[]
         {

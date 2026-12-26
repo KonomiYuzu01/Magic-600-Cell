@@ -154,7 +154,7 @@ internal static partial class Program
     }
 
     // ADR-D01.68 mounted: the slot sits under the Target cell of the strip, the sample's solving surface carries the
-    // rows and the row alone, and the shell registers the draft rows and lets them run with D02 on.
+    // rows and the row alone, and the shell takes the rows from the command table and lets the sample run them.
     private static void D02PortSetupMounted()
     {
         string strip = Read("app/Chrome/Ui/SolvingSurface.cs");
@@ -166,11 +166,10 @@ internal static partial class Program
         Check(Read("app/Live/SampleMount.cs").Contains("Solve.PreviewSetup(argument.Substring(SetupSearch.PreviewArgument.Length))", StringComparison.Ordinal), "the shell's sample does not preview a row alone");
         string shell = System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "renderer/shell/project/ShellChrome.cs"));
         int run = shell.IndexOf("_ when sample != null && SetupSearch.Ids.Contains(command)", StringComparison.Ordinal), drafts = shell.IndexOf("_ when ShellJumble.On && ShellJumble.Drafts.Contains(command)", StringComparison.Ordinal);
-        Check(run >= 0 && run < drafts && shell.Contains("SetupRows.AddDrafts(registry,", StringComparison.Ordinal), "the shell does not register or run the setup rows");
-        CommandRegistry registry = LabRegistry(); string rows = Read("data/design/command-rows-d02.json");
-        IReadOnlyList<string> added = SetupRows.AddDrafts(registry, rows);
-        Check(added.SequenceEqual(SetupSearch.Ids) && added.All(registry.Commands.ContainsKey) && registry.Commands[SetupSearch.Search].Kind == "query" && registry.Commands[SetupSearch.Use].Kind != "commit", "the setup draft rows");
-        int before = registry.Order.Count; SetupRows.AddDrafts(registry, rows);
-        Check(registry.Order.Count == before, "registering the setup rows twice repeats them");
+        Check(run >= 0 && run < drafts, "the shell does not run the setup rows on the sample");
+        // Both are rows of the command table, so the sample has them from there, as the solver's start does.
+        CommandRegistry registry = LabRegistry();
+        Check(SetupSearch.Ids.All(registry.Commands.ContainsKey) && registry.Commands[SetupSearch.Search].Kind == "query" && registry.Commands[SetupSearch.Use].Kind == "workspace", "the setup rows are not in the table");
+        Check(!Read("data/design/command-rows-d02.json").Contains("\"setup.", StringComparison.Ordinal), "a setup row is still a draft row");
     }
 }

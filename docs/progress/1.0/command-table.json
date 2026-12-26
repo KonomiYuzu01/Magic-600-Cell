@@ -8851,6 +8851,54 @@
    },
    "slot_map": "preserve",
    "decisions": []
+  },
+  {
+   "id": "setup.search",
+   "label": "Setup search",
+   "kind": "query",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "solve"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Runs the built-in setup search for a target the solver names (ADR-D01.68; LB1.5's one solving-side exception): the Target, or with the argument wanted the Wanted piece's present place. The alphabet excludes the caps that move the buffers. Rows come in a neutral order with their lengths; a completed result carries its coverage (revision 6, J-7). The tool ships only with its BoundaryClass and PrincipleRecord.",
+   "source": "ADR-D01.68 (the setup slot)",
+   "arguments": {
+    "for": "target|wanted"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "setup.row.use",
+   "label": "Use setup row",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "workspace",
+   "contexts": [
+    "solve"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Fills Prepare and Cleanup around the macro the solver placed in Core with the picked setup row and its inverse, as one draft change; never a whole placement (ADR-D01.68). Argument: the row. The row alone is previewed with operation.preview setup:<row>.",
+   "source": "ADR-D01.68 (the setup slot)",
+   "arguments": {
+    "row": "SetupRow"
+   },
+   "slot_map": "preserve",
+   "decisions": []
   }
  ],
  "services": [

@@ -343,6 +343,12 @@ impl Grant {
         self.reads.get(name).map(|held| held.sha256.as_str())
     }
 
+    /// The names that the file granted under `name` lists, when it is a corpus manifest: the names that the members of
+    /// its import are granted under.
+    pub fn lists(&self, name: &str) -> Option<Vec<String>> {
+        c600_archive::import::listed_names(&self.reads.get(name)?.bytes)
+    }
+
     /// The bytes of a granted file with this SHA-256, if the grant holds one.
     pub fn by_digest(&self, sha256: &str) -> Option<&[u8]> {
         self.reads.values().find(|held| held.sha256 == sha256).map(|held| held.bytes.as_slice())

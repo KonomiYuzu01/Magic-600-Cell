@@ -29,11 +29,13 @@ internal sealed class ShellCards
         frame.Rebuilt += _panel.Refresh;
         frame.Recoloured += _panel.Refresh;
         ShellPick.Changed += ObservePicks;
+        ShellPick.PlacesChanged += _panel.Refresh;
         // The host and ShellTint have already subscribed, so the map, style and pose ids are ready here.
         ShellJumble.BindingChanged += Bind;
         frame.TreeExiting += () =>
         {
             ShellPick.Changed -= ObservePicks;
+            ShellPick.PlacesChanged -= _panel.Refresh;
             ShellJumble.BindingChanged -= Bind;
             if (_shown == this) _shown = null;
         };
@@ -42,6 +44,9 @@ internal sealed class ShellCards
     }
 
     private static ShellCards? _shown;
+
+    /// <summary>K2: the pieces that the cards follow.</summary>
+    internal static IEnumerable<int> Followed => _shown?._cards.Cards.Where(c => c.Kind == PinnedCardKind.TrackedPiece).Select(c => c.Subject) ?? [];
 
     /// <summary>K2 P2: another solve is open. The pinned cards, the reference state and the places of the picked pieces were
     /// the earlier one's; the cap on the cards is the solver's setting and stays.</summary>
@@ -60,7 +65,10 @@ internal sealed class ShellCards
 
     // A typed cell name names a cap (C1 to C600); a piece is numbered 0 to 177,119. Without one, the selection names it.
     private int? PickedCap(string? argument) => string.IsNullOrWhiteSpace(argument) ? Picked : CapNaming.Typed(argument);
-    private int? Picked => ShellPick.Selection?.Cell ?? _host.Naming.Named;
+    // K2: in a live solve that is the cell where the selected piece is now. While nothing says it, or off the lattice, there is none, and
+    // no cap that was named before stands in for it.
+    private int? Picked => !ShellJumble.Solving ? ShellPick.Selection?.Cell ?? _host.Naming.Named
+        : ShellPick.Selection == null ? _host.Naming.Named : ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision)?.Cell;
     private int? PickedPiece(string? argument) => Typed(argument, ShellStyle.PieceCount)
         ?? (ShellPick.Selection is { } pick ? (int)pick.Piece : null);
 
@@ -135,7 +143,7 @@ internal sealed class ShellCards
         var caps = new Dictionary<int, IReadOnlyList<CardField>>();
         IReadOnlyList<CardField> Cap(int key) => caps.TryGetValue(key, out var fields) ? fields : caps[key] = ReadCap(map, key);
         return new Reader(ShellJumble.Bound ?? "Current", Cap, _host.Style, _host.PoseOf, _locations, () => (ulong)ShellJumble.Feed.State.Revision,
-            () => ShellJumble.Feed.State.Mode);
+            () => ShellJumble.Feed.State.Mode, ShellPick.Places.Of, ShellPick.Places.Refused);
     }
 
     private IReadOnlyList<CardField> ReadCap(CapMapModel map, int cap)
@@ -161,7 +169,8 @@ internal sealed class ShellCards
         : string.Join(" ", caps.Select(CapNaming.Cell));
 
     private sealed class Reader(string name, Func<int, IReadOnlyList<CardField>> cap, PoseStyle? style,
-        IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations, Func<ulong> revision, Func<bool> jumbled) : ICardReader
+        IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations, Func<ulong> revision, Func<bool> jumbled,
+        Func<int, PiecePlace?> placed, Func<int, bool> refused) : ICardReader
     {
         public string Name => name;
 
@@ -172,7 +181,10 @@ internal sealed class ShellCards
             var savedCaps = Enumerable.Range(0, CapLayout.Caps).Select(cap).ToArray();
             ulong savedAt = revision();
             bool saved = jumbled();
-            return new Reader(savedName, key => savedCaps[key], style, poses?.ToArray(), new Dictionary<int, ShellPick.Picked>(locations), () => savedAt, () => saved);
+            // The places of now go with the next turn, so the saved state keeps those that it had. A piece that had none then gets none.
+            var places = ShellPick.Places.Known;
+            return new Reader(savedName, key => savedCaps[key], style, poses?.ToArray(), new Dictionary<int, ShellPick.Picked>(locations), () => savedAt, () => saved,
+                places.GetValueOrDefault, _ => true);
         }
 
         public IReadOnlyList<CardField> Read(PinnedCard card)
@@ -181,10 +193,12 @@ internal sealed class ShellCards
             if (card.Kind == PinnedCardKind.Card) return cap(piece);
             locations.TryGetValue(piece, out var pick);
             int? row = style != null && poses != null && piece < poses.Count ? poses[piece] : null;
-            // K2: in a live solve a place that was picked before the last turn is no place of now.
+            // K2: in a live solve the host says where the piece is; a place that was picked before the last turn is no place of now.
             if (ShellJumble.Solving)
             {
-                var place = PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
+                var place = placed(piece) is { } stands && stands.Revision == revision() ? PinnedCards.Followed(stands, (int?)pick?.Sticker)
+                    : pick?.Revision != revision() && !refused(piece) ? PinnedCards.Awaited(piece)
+                    : PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
                 return jumbled() ? place.Concat(PinnedCards.Observed(style, row)).ToArray() : place;
             }
             return new CardField[]

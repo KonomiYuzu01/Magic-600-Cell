@@ -124,6 +124,7 @@ pub struct Services {
     versions: Versions,
     documents: Option<(Folders, SharedDocuments)>,
     views: Option<SessionViews>,
+    pub(crate) setups: crate::setups::Setups,
     /// Why a service is absent, by its name in [`NAMES`].
     absent: BTreeMap<&'static str, Error>,
 }
@@ -555,7 +556,7 @@ palette.alias explore.set view.preview.open view.pin view.compare.wipe history.d
 session.undo.partial operation.preview.commit session.rollback research.archive.inventory research.claims
 research.check.report evidence.word research.runs research.obligations research.archive.import research.check.run
 research.run.reproduce research.bundle.export research.obligation.export file.document.new file.document.open
-jumble.word.commit";
+jumble.word.commit setup.search setup.row.use";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {
@@ -895,7 +896,9 @@ pub(super) unsafe fn invoke(
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
             let receipt = match asking {
                 Some(docs) => docs.asking(|| turns.invoke(row, args)),
-                None => turns.invoke(row, args),
+                None => crate::setups::invoke(turns, row, &args)
+                    .or_else(|| crate::route::invoke(turns, row, &args))
+                    .unwrap_or_else(|| turns.invoke(row, args)),
             };
             shell.reconcile();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;

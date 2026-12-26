@@ -50,13 +50,15 @@ public sealed class CorePlaces
     // S-B SPEC section 3 pin: SHA-256 of the 433 x 4 little-endian float32 shrink anchors (the core's `centers`).
     public const string AnchorSha256 = "0b6ead284d3f62719e3e6ec893d6c199d49698d246a59164bc362446e39faca6";
     public static readonly IReadOnlyList<string> Files = new[] { "mesh.json", "mesh_vertices.f32", "cell_frames.f32", "slot_piece.u32", "model.npz" };
-    private readonly double[] anchors, frames, normal;
+    private readonly double[] anchors, frames, normal, vertices;
+    private readonly int[] offsets;
     private readonly double radius;
     private readonly int[][] orbitPieces;
     private readonly int[] firstSlot;
 
-    private CorePlaces(double[] anchors, double[] frames, double[] normal, double radius, int[] slotPiece, int[] orbitIds)
+    private CorePlaces(double[] anchors, double[] frames, double[] normal, double radius, int[] slotPiece, int[] orbitIds, int[] offsets, double[] vertices)
     {
+        this.offsets = offsets; this.vertices = vertices;
         this.anchors = anchors; this.frames = frames; this.normal = normal; this.radius = radius;
         firstSlot = Enumerable.Repeat(-1, orbitIds.Length).ToArray();
         for (int slot = 0; slot < slotPiece.Length; slot++) if (firstSlot[slotPiece[slot]] < 0) firstSlot[slotPiece[slot]] = slot;
@@ -85,7 +87,7 @@ public sealed class CorePlaces
         double[] normal = root.GetProperty("normal").EnumerateArray().Select(x => x.GetDouble()).ToArray();
         double radius = root.GetProperty("normal_length").GetDouble();
         if (offsets.Length != StickersPerCell + 1 || offsets[^1] != BaseVertices || normal.Length != 4 || !(radius > 0)) throw new InvalidDataException("mesh.json: not the full model");
-        double[] anchors = ShrinkAnchors(offsets, Floats(Read("mesh_vertices.f32"), BaseVertices * 4, "mesh_vertices.f32"));
+        double[] vertices = Floats(Read("mesh_vertices.f32"), BaseVertices * 4, "mesh_vertices.f32"), anchors = ShrinkAnchors(offsets, vertices);
         double[] frames = Floats(Read("cell_frames.f32"), Cells * 16, "cell_frames.f32");
         byte[] pieceBytes = Read("slot_piece.u32");
         if (pieceBytes.Length != Slots * 4) throw new InvalidDataException("slot_piece.u32: invalid length");
@@ -95,7 +97,7 @@ public sealed class CorePlaces
             uint piece = BinaryPrimitives.ReadUInt32LittleEndian(pieceBytes.AsSpan(slot * 4, 4));
             slotPiece[slot] = piece < Pieces ? (int)piece : throw new InvalidDataException("slot_piece.u32: invalid piece");
         }
-        return new CorePlaces(anchors, frames, normal, radius, slotPiece, OrbitIds(Read("model.npz")));
+        return new CorePlaces(anchors, frames, normal, radius, slotPiece, OrbitIds(Read("model.npz")), offsets, vertices);
     }
 
     private static double[] Floats(byte[] bytes, int count, string name)
@@ -242,6 +244,25 @@ public sealed class CorePlaces
     }
 
     private static (double X, double Y)? In(SeenPoint point) => point.Placed ? (point.X, point.Y) : null;
+
+    // K2: the corners of a slot's sticker as a view draws them, with both shrinks (geometry.hlsl, homePoint). None while the view
+    // does not draw the sticker's anchor, and a corner without a projection is left out.
+    public IEnumerable<SeenPoint> Corners(int slot, CoreView view)
+    {
+        int cell = slot / StickersPerCell, local = slot % StickersPerCell;
+        if (Look(slot, view).Point.Kind == PlaceKind.None) yield break;
+        double[] anchor = Framed(cell, Enumerable.Range(local * 4, 4).Select(i => anchors[i] / radius).ToArray());
+        for (int vertex = offsets[local]; vertex < offsets[local + 1]; vertex++)
+        {
+            var drawn = new double[4];
+            for (int i = 0; i < 4; i++)
+            {
+                double centre = anchors[local * 4 + i];
+                drawn[i] = (normal[i] + view.CellShrink * (centre - normal[i] + view.StickerShrink * (vertices[vertex * 4 + i] - centre))) / radius;
+            }
+            if (Look(cell, Framed(cell, drawn), anchor, view).Point is { Kind: not PlaceKind.None } point) yield return point;
+        }
+    }
 
     // The anchors' projection for a view the host describes (null: the view is not drawn).
     public Func<int, int, (double X, double Y)?> Projector(Func<CoreView?> view) =>

@@ -119,8 +119,6 @@ internal static class LabFrame
         var registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(root, "docs/progress/1.0/command-table.json")));
         // The record's draft rows (replay a kept branch, the preview's sides) join the table at its freeze.
         registry.AddRows(File.ReadAllText(Path.Combine(folder, "command-rows-draft.json")));
-        // The setup slot's draft rows (ADR-D01.68), from ADR-D02's draft file.
-        SetupRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d02.json")));
         // The History dock's copy row (ADR-D03 B16), from ADR-D03's draft file.
         HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));
         // The palette's "Show all" switch (ADR-D03 A22), from the same file.

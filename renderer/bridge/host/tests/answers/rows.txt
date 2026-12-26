@@ -160,6 +160,8 @@ session.timer.stop
 session.undo
 session.undo.partial
 set.save
+setup.row.use
+setup.search
 solve.open
 structure.adjacency
 structure.compare

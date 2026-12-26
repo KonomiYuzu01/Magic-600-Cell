@@ -183,8 +183,10 @@ pub mod notes;
 mod origins;
 mod playback;
 pub mod preview;
+pub mod roles;
 mod run_preview;
 pub mod scramble;
+mod setups;
 pub mod solving;
 
 use computing::Held;
@@ -900,6 +902,11 @@ fn agrees(planned: &Transaction, stored: &Transaction) -> bool {
 
 fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>, Status), Error> {
     Err(Error::new(code, detail))
+}
+
+/// The refusal of a row that nothing here carries out.
+fn not_built(id: &str) -> Error {
+    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not built in the headless layer"))
 }
 
 /// The argument checks an invocation makes before its row's own: the arguments are an object, a confirmable row's
@@ -2759,6 +2766,8 @@ impl<S: Store> CommandLayer<S> {
         if solving::row(&row.id) {
             self.solving_value(&row.id, args)?;
         }
+        self.check_role(&row.id, args)?;
+        self.check_setup(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -2840,8 +2849,7 @@ impl<S: Store> CommandLayer<S> {
         if self.paused(row) {
             return Err(Error::new(code::COMMITS_PAUSED, "the explore state pauses commits (ADR-D01.39)"));
         }
-        self.native_gates(row)?
-            .ok_or_else(|| Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id)))
+        self.native_gates(row)?.ok_or_else(|| not_built(&row.id))
     }
 
     /// None means no native handler. A handler awaiting a host service
@@ -2983,6 +2991,8 @@ impl<S: Store> CommandLayer<S> {
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW | MACRO_SELECT_ROW => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
+            id if roles::row(id) => self.roles_gate(id),
+            id if setups::row(id) => self.setups_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
             RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
@@ -3123,6 +3133,8 @@ impl<S: Store> CommandLayer<S> {
             && row.id != POLICY_ROW
             && row.id != RECORD_ROW
             && !solving::row(&row.id)
+            && !roles::row(&row.id)
+            && !setups::row(&row.id)
             && row.id != GRIP_REBIND_ROW
             && row.id != MACRO_SAVE_ROW
             && row.id != MACRO_SELECT_ROW
@@ -3309,6 +3321,8 @@ impl<S: Store> CommandLayer<S> {
             POLICY_ROW => self.set_policy(caller, invocation, request),
             RECORD_ROW => self.write_record(caller, invocation, request),
             id if solving::row(id) => self.write_solving(caller, invocation, request),
+            id if roles::row(id) => self.write_role(caller, invocation, request),
+            id if setups::row(id) => self.write_setup(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
             MACRO_SELECT_ROW => self.select_macro(&args["macro"]),
@@ -3357,7 +3371,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 self.admit_program(caller, invocation, &row, inputs, plan)
             }
-            _ => refused(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id)),
+            _ => Err(not_built(&row.id)),
         }
     }
 
@@ -6758,6 +6772,9 @@ fn reserved_name(name: &str) -> Result<(), Error> {
     if solving::reserved(name) {
         return Err(Error::new(code::ARGUMENT_FORM, "only the solving rows write the current target and draft"));
     }
+    if roles::reserved(name) {
+        return Err(Error::new(code::ARGUMENT_FORM, "only the role rows write the working orbit and the buffers"));
+    }
     if name.starts_with(OVERLAY_PREFIX) {
         let detail = format!("a name under `{OVERLAY_PREFIX}` is reserved; only a confirmed customisation writes it");
         return Err(Error::new(code::ARGUMENT_FORM, detail));
@@ -6782,7 +6799,10 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
     if solving::reserved(name) {
-        return solving::row(&transaction.row);
+        return solving::row(&transaction.row) || setups::row(&transaction.row);
+    }
+    if roles::reserved(name) {
+        return roles::row(&transaction.row);
     }
     let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
     match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
@@ -6794,7 +6814,7 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
-    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name)
+    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name) || roles::reserved(name)
 }
 
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of
@@ -6811,6 +6831,9 @@ fn reserved_write(
 ) -> Result<(), String> {
     if solving::reserved(name) || solving::row(&stored.row) {
         return layer.replay_solving(stored, name, value);
+    }
+    if roles::judges(&stored.row, name) {
+        return layer.replay_role(stored, name, value);
     }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;

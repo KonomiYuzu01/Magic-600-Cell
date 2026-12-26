@@ -35,6 +35,27 @@ public static class ShellPick
     /// <summary>The selection, or none.</summary>
     public static Picked? Selection { get; private set; }
 
+    /// <summary>K2: where the host says that the selected piece and the followed ones are in the picture that is shown.</summary>
+    public static Magic600.Chrome.PiecePlaces Places { get; } = new();
+
+    /// <summary>K2: raised when a place came or went (<see cref="Places"/>).</summary>
+    public static event Action? PlacesChanged;
+
+    /// <summary>K2: the selected sticker where it is at <paramref name="revision"/>: as it was picked there, or as the host says
+    /// since a turn. None while neither says it: a place of another revision is never given.</summary>
+    public static Picked? NowAt(ulong revision) => Selection is not { } picked ? null
+        : picked.Revision == revision ? picked
+        : Places.Of((int)picked.Piece) is { } place && place.Revision == revision
+            ? picked with { Slot = (uint?)place.SlotOf((int)picked.Sticker), Lattice = place.Lattice, Revision = revision } : null;
+
+    /// <summary>K2: once a step, asks the host for the places that the window lacks (<see cref="Magic600.Chrome.PiecePlaces.Follow"/>).</summary>
+    public static void Follow(ulong adopted, bool busy, Func<ulong, int[], string?> ask)
+    {
+        var wanted = new List<int>(ShellCards.Followed);
+        if (Selection is { } picked) wanted.Insert(0, (int)picked.Piece);
+        if (Places.Follow(adopted, wanted, busy, ask)) PlacesChanged?.Invoke();
+    }
+
     /// <summary>The hovered sticker, or none.</summary>
     public static Picked? Hover { get; private set; }
 
@@ -108,6 +129,7 @@ public static class ShellPick
         {
             Pending[i] = Pending[i] with { Take = null, Retired = true };
         }
+        Places.Clear();
         Point(null);
         _pickedHoverAt = null;
         Clear();

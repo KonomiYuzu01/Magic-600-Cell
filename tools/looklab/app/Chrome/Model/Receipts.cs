@@ -477,6 +477,8 @@ public sealed class SessionJobs
     public event Action<SessionJob>? Stopping;
     /// <summary>How a view job that is over ended, by the host's record of it (<see cref="OfView"/>); null when it has none.</summary>
     public Func<ulong, TaskState?>? ViewEnd { get; set; }
+    /// <summary>The same of a research job, by its session's status: an opening and a file leave no result in the list.</summary>
+    public Func<ulong, TaskState?>? ResearchEnd { get; set; }
     private readonly Func<string, string> label;
     private readonly Dictionary<(string Owner, ulong Job), int> tasks = new();
     // What the host said of a job's end before the list left the job out: a session job's receipt, and a stop it confirmed.
@@ -540,7 +542,7 @@ public sealed class SessionJobs
                 CommandOutcome.Cancelled => TaskState.Cancelled, _ => TaskState.Unknown,
             };
         if (Results.Any(r => (r.Owner, r.Job) == key)) return TaskState.Ok;
-        return (key.Owner == "view" ? ViewEnd?.Invoke(key.Job) : null) ?? (stopped.Contains(key) ? TaskState.Cancelled : TaskState.Unknown);
+        return (key.Owner == "view" ? ViewEnd?.Invoke(key.Job) : key.Owner == "research" ? ResearchEnd?.Invoke(key.Job) : null) ?? (stopped.Contains(key) ? TaskState.Cancelled : TaskState.Unknown);
     }
 
     // The session is over: its jobs with it. Another session gives their numbers again, so nothing said of them stays. The

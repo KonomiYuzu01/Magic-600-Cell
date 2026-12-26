@@ -336,7 +336,7 @@ internal static partial class Program
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
             "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show", "view.local.plan.default", "view.preset.radial", "view.committed", "view.compare.flip", "pane.move",
-            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply" }, "the D03 draft rows differ");
+            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply", "appearance.piece_buttons.set" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -1455,7 +1455,7 @@ internal static partial class Program
         Appearance look = TuningLook();
         IReadOnlyList<Setting> plain = SettingsList.Of(look);
         Sequence(plain.Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
-            "appearance.rewards", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
+            "appearance.rewards", "appearance.buttons", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
         Check(plain.All(s => !s.Differs), "a new appearance has a setting that differs: " + string.Join(", ", plain.Where(s => s.Differs).Select(s => s.Id)));
         Check(plain.All(s => s.Panel == SettingsList.AppearancePanel), "without the tuning panel the Appearance panel holds every control");
         Equal(plain.First(s => s.Id == "tuning.knob.tone").Control, "toneKnob", "the knob's control in the Appearance panel");
@@ -1467,12 +1467,12 @@ internal static partial class Program
 
         // Each control's change shows as its setting's difference, with the default kept.
         look.SetDensity(look.System.Densities.First(d => d != look.System.ShippedDensity)); look.SetDisplayScale(1.25); look.HighContrast = true; look.OtherCharacter = true;
-        look.SetSceneLook(ThemeFamily.SceneLooks[1]); look.Rewards = false; look.ReducedMotion = true;
+        look.SetSceneLook(ThemeFamily.SceneLooks[1]); look.Rewards = false; look.PieceButtons = false; look.ReducedMotion = true;
         Knob tone = look.Family.Knobs["tone"]; look.SetKnob("tone", tone.Default == tone.Max ? tone.Min : tone.Max);
         if (look.Themes.Count > 1) look.SetTheme(look.Themes[1].Id);
         IReadOnlyList<Setting> changed = SettingsList.Of(look);
         Sequence(changed.Where(s => s.Differs).Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character",
-            "appearance.scene", "appearance.rewards", "motion.reduced" }.Skip(look.Themes.Count > 1 ? 0 : 1), "what differs after the changes");
+            "appearance.scene", "appearance.rewards", "appearance.buttons", "motion.reduced" }.Skip(look.Themes.Count > 1 ? 0 : 1), "what differs after the changes");
         Setting scale = changed.First(s => s.Id == "appearance.scale");
         Equal(scale.Line, "Display scale: 1.25x", "the scale's line"); Equal(scale.Default, "1.00x", "the scale's default");
         Equal(scale.DefaultLine, "Changed. Default: 1.00x", "the mark's tooltip"); Equal(changed.First(s => s.Id == "tuning.knob.accentHue").DefaultLine, "At its default", "an unchanged knob");
@@ -1537,7 +1537,7 @@ internal static partial class Program
         var palette = new PaletteModel(registry, keys, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
         IReadOnlyList<PaletteRow> all = palette.Rows("");
         int first = all.ToList().FindIndex(SettingsList.IsRow);
-        Equal(all.Count - first, 13, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
+        Equal(all.Count - first, 14, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
         Check(all.Take(first).Any(r => r.Command == SettingsList.Row && r.Argument == null && r.Unavailable == SettingsList.NeedsSetting), "the row itself, without a setting, is not listed as unavailable");
         Sequence(all.Skip(first).Take(3).Select(r => r.Label + " | " + r.Location), new[] { "Theme: " + look.Family.Name + " | Settings: Appearance", "Density: " + SettingsList.Title(look.Density) + " | Settings: Appearance",
             "Display scale: 1.00x | Settings: Appearance" }, "a settings row's label and location");
@@ -1546,7 +1546,7 @@ internal static partial class Program
         // The search: a label, a value, an area, the group's name and "changed".
         Sequence(palette.Rows("density").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "appearance.density" }, "found by its label");
         Sequence(palette.Rows("motion").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "motion.reduced" }, "found by its area");
-        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 13, "found by the group's name");
+        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 14, "found by the group's name");
         Equal(palette.Rows("tuning").Count(SettingsList.IsRow), 5, "the tuning knobs");
         Equal(palette.Rows("changed").Count(SettingsList.IsRow), 0, "nothing is changed yet");
         look.SetDisplayScale(1.5); look.ReducedMotion = true;

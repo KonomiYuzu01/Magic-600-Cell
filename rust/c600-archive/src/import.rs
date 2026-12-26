@@ -854,6 +854,27 @@ fn compare(check: &'static str, against: &str, expected: &str, actual: &str) -> 
     }
 }
 
+/// The names that the corpus manifest `bytes` lists, by which [`import_archive`] pairs the granted files with its
+/// entries; none when `bytes` are no corpus manifest within the archive's limits. Nothing is imported or checked.
+pub fn listed_names(bytes: &[u8]) -> Option<Vec<String>> {
+    let (limits, format) = (Limits::research_archive(), CORPUS_MANIFEST_FORMAT.as_bytes());
+    // Any granted file may come here, so one that does not even hold the format's word is not parsed.
+    if bytes.len() > limits.max_manifest_bytes || !bytes.windows(format.len()).any(|word| word == format) {
+        return None;
+    }
+    let manifest = parse(bytes).ok()?;
+    if manifest.get("format").and_then(Value::as_str) != Some(CORPUS_MANIFEST_FORMAT) {
+        return None;
+    }
+    let mut names = Vec::new();
+    for list in ["records", "auxiliary_corpus"] {
+        for entry in manifest.get(list)?.as_array()? {
+            names.push(need_text(entry, "path").ok()?);
+        }
+    }
+    (names.len() <= limits.max_members).then_some(names)
+}
+
 fn opt(v: &Option<String>) -> &str {
     v.as_deref().unwrap_or("")
 }

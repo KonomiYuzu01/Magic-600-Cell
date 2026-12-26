@@ -1,0 +1,68 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace Magic600.Chrome;
+
+// K2: the four buttons beside the selected piece (PieceButtons has the rules). They take the left press on themselves and nothing
+// else of the pointer, never the keyboard, and the room between them belongs to the view.
+public sealed partial class PieceButtonsUi : HBoxContainer
+{
+    private readonly PieceButtons model; private readonly Func<TokenSet> tokens; private readonly Func<PieceButton, int, string?> why;
+    private readonly Dictionary<PieceButton, Button> buttons = new();
+
+    // `why` is why a button's row cannot run now, or null. `act` runs it, or says why not.
+    public PieceButtonsUi(PieceButtons model, Func<TokenSet> tokens, Func<PieceButton, int, string?> why, Action<PieceButton, int> act)
+    {
+        (this.model, this.tokens, this.why) = (model, tokens, why);
+        (Name, Visible, MouseFilter) = ("PieceButtons", false, MouseFilterEnum.Ignore);
+        AddThemeConstantOverride("separation", 2);
+        foreach (var (id, _, icon, words) in PieceButtons.All)
+        {
+            PieceButton own = id;
+            Button button = buttons[own] = ChromeWidgets.Tool("", words, false, "");
+            button.Name = "Piece" + own; button.ButtonMask = MouseButtonMask.Left;
+            button.ButtonDown += () => model.Down(own);
+            // Godot says the press before the release, and says the release also where the press ended elsewhere.
+            button.Pressed += () => { if (model.Up(own) is { } piece) act(own, piece); Refresh(); };
+            button.ButtonUp += model.LetGo;
+            button.MouseEntered += Refresh;
+            AddChild(button);
+        }
+        Dress();
+    }
+
+    // Whether one of the buttons lies under a point of the window.
+    public bool Has(Vector2 at) => Visible && buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at));
+
+    // The room that the buttons need.
+    public Vector2 Room => GetCombinedMinimumSize();
+
+    // Puts the buttons where the model has them, or away.
+    public void Show(PieceBox? box)
+    {
+        if (box is { } at) { Position = new Vector2((float)at.X, (float)at.Y); Size = Room; Refresh(); }
+        Visible = box != null;
+    }
+
+    // The icons and colours of the theme.
+    public void Dress()
+    {
+        foreach (var (id, _, icon, _) in PieceButtons.All) ChromeIcons.Apply(buttons[id], icon, tokens().Px("icon.small"));
+        Refresh();
+    }
+
+    // A button whose row cannot run now is shown off and stays there; its tip says why, and so does a press.
+    public void Refresh()
+    {
+        if (model.For is not { } piece) return;
+        foreach (var (id, _, _, words) in PieceButtons.All)
+        {
+            string? not = why(id, piece.Piece); Button button = buttons[id];
+            button.TooltipText = not == null ? words : words + ". Unavailable: " + not;
+            foreach (string colour in new[] { "font_color", "font_hover_color", "font_pressed_color" })
+                if (not == null) button.RemoveThemeColorOverride(colour); else button.AddThemeColorOverride(colour, tokens().C("text.off"));
+        }
+    }
+}

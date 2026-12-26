@@ -131,6 +131,7 @@ pub mod observation;
 pub mod overlay;
 pub mod own_views;
 pub mod panels;
+pub mod place;
 pub mod preload;
 pub mod preview;
 pub mod programs;
@@ -138,7 +139,10 @@ pub mod readings;
 pub mod reads;
 pub mod research;
 pub mod results;
+mod roles;
+mod route;
 pub mod services;
+mod setups;
 pub mod turns;
 pub mod view;
 use c600_run::meter::Amounts;
@@ -474,6 +478,8 @@ pub struct ShellHost {
     openings: lifecycle::Openings,
     pub research: research::Research,
     pub observation: observation::Observation,
+    /// K2: what the read of a piece's place keeps ([`place`]).
+    places: place::Places,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -693,6 +699,7 @@ impl ShellHost {
             openings: lifecycle::Openings::default(),
             research: research::Research::default(),
             observation: observation::Observation::default(),
+            places: place::Places::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),

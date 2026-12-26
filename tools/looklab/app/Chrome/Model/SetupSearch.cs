@@ -311,17 +311,3 @@ public static class PaletteRows
 {
     public static void AddDrafts(CommandRegistry registry, string d03Rows) => HistoryRows.Take(registry, d03Rows, PaletteSelection.ShowAllRow);
 }
-
-public static class SetupRows
-{
-    public static IReadOnlyList<string> AddDrafts(CommandRegistry registry, string d02Rows)
-    {
-        using JsonDocument d = J.Parse(d02Rows);
-        JsonElement[] rows = d.RootElement.GetProperty("commands").EnumerateArray().Where(r => SetupSearch.Ids.Contains(J.Text(r, "id"))).ToArray();
-        foreach (string row in SetupSearch.Ids)
-            if (!rows.Any(r => J.Text(r, "id") == row)) throw J.Error(row, "a setup draft row missing from command-rows-d02.json");
-        JsonElement[] missing = rows.Where(r => !registry.Commands.ContainsKey(J.Text(r, "id"))).ToArray();
-        if (missing.Length > 0) registry.AddRows(JsonSerializer.Serialize(new { commands = missing }));
-        return SetupSearch.Ids;
-    }
-}

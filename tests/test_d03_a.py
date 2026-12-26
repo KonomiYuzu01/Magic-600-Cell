@@ -821,7 +821,7 @@ class A14(unittest.TestCase):
     """Part 2, A14 (ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10): the core loop's remaining keys, in the two view
     contexts, on sample data. Shift+E steps the Target through the active block's members, C and Shift+C add the piece
     at the Target to the active block and remove it, X and Shift+X protect and release the position at the Target. S
-    stays unbound until setup.search has a command row."""
+    stays unbound until setup.search is built: its row is in the command table, and S is a seat of the turning keys."""
 
     KEYS = {"Shift+E": "target.block.next", "C": "block.add_current", "Shift+C": "block.remove",
             "X": "protection.position.protect", "Shift+X": "protection.position.release"}
@@ -841,7 +841,11 @@ class A14(unittest.TestCase):
             self.assertNotIn((key, "global"), bound)
         self.assertEqual([b for b in base["bindings"] + over["bindings"] if b["key"].split("+")[-1] == "S"], [])
         table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
-        self.assertNotIn("setup.search", table, "setup.search has a row now: bind S (ADR-D03.30)")
+        self.assertLessEqual({"setup.search", "setup.row.use"}, table)
+        # Who binds S for setup.search (ADR-D03.30) settles it with the fourth seat (ADR-D02.42) first.
+        self.assertIn("S", {seat["key"] for seat in base["seats"]["held"]})
+        for keys in [base, over, *(json.loads(text(path)) for path in sorted((design / "keymaps").glob("*.json")))]:
+            self.assertNotRegex(json.dumps(keys), r"setup\.(search|row\.use)")
 
     def test_the_step_is_the_one_request_and_the_other_rows_are_the_tables(self):
         design = LAB / "data" / "design"

@@ -516,10 +516,10 @@ class CommandTableTests(unittest.TestCase):
         # plus LP5's 11 research panel rows of command-rows-research.json (owner, 23 November 2026, item 3.1): six
         # queries, three file rows and two workspace rows; then LP4's six document rows in command-rows-lp4.json
         # (ADR-D01.84): two app, three file and one query row; then ADR-D02's commit row, jumble.word.commit, in
-        # command-rows-d02.json.
-        self.assertEqual(len(self.table["commands"]), 216)
-        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (85, 47, 20))
-        self.assertEqual((counts["query"], counts["file"], counts["app"]), (45, 12, 7))
+        # command-rows-d02.json, and there too the setup slot's query and workspace row (ADR-D01.68).
+        self.assertEqual(len(self.table["commands"]), 218)
+        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (86, 47, 20))
+        self.assertEqual((counts["query"], counts["file"], counts["app"]), (46, 12, 7))
         for name in ("twist.apply", "jumble.twist.menu"):
             row = self.by_id[name]
             self.assertEqual(row["preview"], "none")
@@ -957,9 +957,10 @@ class CommandTableTests(unittest.TestCase):
 
     def test_d02_word_commit_row(self):
         # ADR-D02 finding D02-01 and ADR-D01.12 (revision 6): the word the solver picked commits whole, as one journal
-        # transaction on the solver's action, with every recheck before any write. It is the last delta's only row.
+        # transaction on the solver's action, with every recheck before any write. It is the last delta's only commit.
         self.assertEqual(builder.DELTA_FILES[-1], "command-rows-d02.json")
-        self.assertEqual(([r["id"] for r in self.d02["add"]], self.d02["amend"]), (["jumble.word.commit"], []))
+        self.assertEqual(([r["id"] for r in self.d02["add"]], self.d02["amend"]),
+                         (["jumble.word.commit", "setup.search", "setup.row.use"], []))
         row, menu = self.by_id["jumble.word.commit"], self.by_id["jumble.twist.menu"]
         self.assertEqual((row["kind"], row["lane"], row["preview"], row["undo"], row["job"], row["repeat"]),
                          ("commit", "commit", "none", "journal", False, False))
@@ -972,6 +973,24 @@ class CommandTableTests(unittest.TestCase):
             self.assertIn(words, row["source"])
         for words in ("one journal transaction", "jumble_word", "changes nothing", "never picks, ranks or completes"):
             self.assertIn(words, row["note"])
+
+    def test_setup_rows(self):
+        # ADR-D01.68: a search answers for the place that the solver names, and a row goes into the draft as one change
+        # that the workspace's undo takes back. Neither commits or runs anything, and neither brings a key.
+        search, use = self.by_id["setup.search"], self.by_id["setup.row.use"]
+        for row, kind, undo, arguments in ((search, "query", "none", {"for": "target|wanted"}),
+                                           (use, "workspace", "workspace", {"row": "SetupRow"})):
+            with self.subTest(row=row["id"]):
+                self.assertEqual((row["kind"], row["lane"], row["preview"], row["undo"], row["job"], row["repeat"]),
+                                 (kind, "none", "none", undo, False, False))
+                self.assertEqual((row["gates"], row["contexts"], row["arguments"]), ([], ["solve"], arguments))
+                self.assertEqual((row["inventory"], row["disposition"], row["key_0_4"], row["decisions"]),
+                                 ([], [], None, []))
+                self.assertIn("ADR-D01.68", row["source"])
+        for words in ("target the solver names", "neutral order", "coverage"):
+            self.assertIn(words, search["note"])
+        for words in ("one draft change", "never a whole placement"):
+            self.assertIn(words, use["note"])
 
     def test_markdown_describes_the_final_table_and_layer_path(self):
         text = (HERE / "command-table.md").read_text(encoding="utf-8")

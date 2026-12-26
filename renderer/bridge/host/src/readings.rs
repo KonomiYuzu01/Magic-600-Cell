@@ -14,6 +14,7 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
+//! | `solve.roles`, `solve.unfinished`, `setup.rows`, `input.route` | not built yet: `roles.rs`, `setups.rs`, `route.rs` |
 //!
 //! ## An answer
 //!
@@ -58,6 +59,7 @@ use c600_kernel::json::{self, Value};
 
 use crate::results::moment_json;
 use crate::services::stamped;
+use crate::turns::Turns;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 #[cfg(test)]
@@ -87,9 +89,26 @@ fn invalid(what: &str) -> Failure {
     (M6H_E_INVALID_ARGUMENT, format!("the request {what}"))
 }
 
+/// Why a reading that has its place here has no answer: the package that builds it has not come yet.
+pub(crate) fn not_built() -> Error {
+    Error::new(code::ROW_NOT_BUILT, "not in this build yet")
+}
+
+/// What a reading asks the host for beside the layer.
+pub(crate) struct Beside {
+    pub setups: crate::setups::Setups,
+    pub route: Result<Value, Error>,
+}
+
+impl Beside {
+    fn of(turns: &mut Turns) -> Self {
+        Self { setups: turns.services().setups.clone(), route: crate::route::route(turns) }
+    }
+}
+
 /// The answer of `request` in `layer`, but for the opening, which the host knows. The layer is only mutable because a word
 /// that `history.action` hands out is remembered as the layer's own ([`CommandLayer::history_action`]).
-pub fn answer<S: Store>(layer: &mut CommandLayer<S>, request: &str) -> Result<Value, Failure> {
+pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, request: &str) -> Result<Value, Failure> {
     let request = json::parse(request.as_bytes()).map_err(|_| invalid("is not JSON"))?;
     let mut fields = request.as_object().cloned().ok_or_else(|| invalid("is not an object"))?;
     let read = fields.remove("read").and_then(|read| read.as_str().map(str::to_owned));
@@ -103,7 +122,11 @@ pub fn answer<S: Store>(layer: &mut CommandLayer<S>, request: &str) -> Result<Va
         "solve.completion" => completion(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer)),
         "draft.phases" if bare => Ok(phases(layer)),
-        "macro.selected" | "draft.phases" => return Err(invalid("takes no arguments")),
+        "solve.roles" if bare => crate::roles::roles(layer),
+        "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
+        "input.route" if bare => beside.route,
+        "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
         _ => return Err(invalid("names an unknown reading")),
     };
     let (refused, value) = match value {
@@ -294,8 +317,10 @@ pub unsafe extern "C" fn m6h_solve_read(handle: *mut ShellHost, request: *const 
     unsafe {
         with_host(handle, |shell| {
             let request = utf8(request, request_len, "request")?;
-            let layer = shell.turns_read()?.layer().map_err(|error| (M6H_E_SESSION, error))?;
-            let answer = answer(layer, request)?;
+            let turns = shell.turns_read()?;
+            let beside = Beside::of(turns);
+            let layer = turns.layer().map_err(|error| (M6H_E_SESSION, error))?;
+            let answer = answer(layer, beside, request)?;
             shell.answer = stamped(answer, &shell.opening).canonical();
             Ok(())
         })

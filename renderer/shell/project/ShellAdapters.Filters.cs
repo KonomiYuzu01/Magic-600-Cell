@@ -14,8 +14,8 @@ internal interface IFiltersAdapter : IShellAdapter
     /// <summary>Another solve is open, or none: no picture and no number of the earlier one stays.</summary>
     void Forget();
 
-    /// <summary>The working orbit is another one, or none. The filter's own orbits stay as they are. No control of this window
-    /// sets a working orbit yet; the one that will calls this.</summary>
+    /// <summary>The solver sets the working orbit, or none: the panel's choice and the row orbit.switch call this, and so does any
+    /// other control that sets it. The filter's own orbits stay as they are.</summary>
     void WorkingOrbit(int? orbit);
 }
 
@@ -49,7 +49,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
         _seat = seat;
         _host = new Asked(seat);
-        _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")));
+        _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")), WorkingOrbit);
         var dock = new VBoxContainer { Name = "FocusLayerDock" };
         dock.AddChild(_panel);
         // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is. It counts a sample's pieces, so
@@ -113,7 +113,12 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    public void WorkingOrbit(int? orbit) => Pressed(host => _filter.Work(host, orbit), UserEvent.Click("working orbit"));
+    public void WorkingOrbit(int? orbit) => Pressed(host =>
+    {
+        _filter.Work(host, orbit);
+        // What the host has now is what the panel says, in this frame already.
+        _filter.Follow(host, _adopted);
+    }, UserEvent.Click("working orbit"));
 
     // The solver pressed something. It meets the state after the keys on their way, and a count that this state retired is not
     // the one that was pressed any more.
@@ -230,6 +235,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         SolveFilterRows.Edit => _filter.NoEdit,
         SolveFilterRows.Preset => Preset(argument) is { Not: { } not } ? not : null,
         SolveFilterRows.Load => _filter.NoLoad(argument),
+        SolveFilterRows.Working => SolveFilter.WorkingOrbit(argument, out _),
         SolveFilterRows.Save => _filter.NoSave ?? (string.IsNullOrWhiteSpace(argument) ? "it needs a name" : null),
         SolveFilterRows.Preview => argument is { Length: > 0 } || _filter.NoText == null || _filter.NoConditions == null ? null : "it needs an expression, as in O30 & unsolved",
         // What is applied is the count that the solver sees.
@@ -241,6 +247,16 @@ internal sealed class FiltersAdapter : IFiltersAdapter
     {
         if (_seat is not { } seat || _panel is not { } panel)
         {
+            return;
+        }
+        // The working orbit is no focus layer: its row opens no panel, and says what it set.
+        if (command == SolveFilterRows.Working)
+        {
+            if (SolveFilter.WorkingOrbit(argument, out var orbit) is null)
+            {
+                WorkingOrbit(orbit);
+                if (_filter.Now is { } now && now.WorkingOrbit == orbit) seat.Frame.Say("Working orbit " + (orbit is int id ? OrbitAtlas.Name(id) : "none"));
+            }
             return;
         }
         switch (command)

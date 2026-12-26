@@ -1,7 +1,7 @@
 //! `import_archive` and `export_check_bundle` on small synthetic archives. The corpus halves of these tests run in
 //! `tests/test_lp5_archive.py` over the Git-blob manifest; these show each check and refusal on bytes built here.
 
-use c600_archive::import::{CheckResult, OccurrenceOutcome, Recognition, INVALID_FORMAT};
+use c600_archive::import::{listed_names, CheckResult, OccurrenceOutcome, Recognition, INVALID_FORMAT};
 use c600_archive::{
     export_check_bundle, import_archive, import_archive_until, Discrimination, Discriminator, GrantedFile,
     GrantedFiles, ImportReport, ImportTable, ImportTableRef, Limits, LimitsRef, CANCELLED, DIGEST_MISMATCH, FORMAT,
@@ -586,4 +586,20 @@ fn a_stop_ends_the_import_wherever_it_asks() {
     assert!(
         more(fixture().record("b/scan.json", &format!(r#"{{"format":"t3p-scan/1","rows":[{rows}]}}"#), false)) >= 500
     );
+}
+
+#[test]
+fn a_manifest_says_the_names_that_its_import_pairs() {
+    let fixture = stage_fixture().auxiliary("a/README.md", b"one").auxiliary("b/README.md", b"two");
+    let manifest = fixture.granted().manifest.bytes;
+    let mut names = listed_names(&manifest).unwrap();
+    names.sort();
+    assert_eq!(names, run(fixture.granted()).members.iter().map(|m| m.name.clone()).collect::<Vec<_>>());
+    assert!(names.contains(&"a/README.md".to_string()) && names.contains(&"b/README.md".to_string()));
+    // No other file lists names: a record, a manifest of one stage, a cut one, and one that only speaks of the format.
+    let stage = fixture.granted().members.into_iter().find(|file| file.name == STAGE).unwrap().bytes;
+    let speaks = br#"{"format":"notes/1","about":"ps1.38-git-manifest/1","records":[],"auxiliary_corpus":[]}"#;
+    for other in [RUN.as_bytes(), &stage, &manifest[..manifest.len() - 1], speaks, b""] {
+        assert_eq!(listed_names(other), None);
+    }
 }

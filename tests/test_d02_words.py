@@ -76,9 +76,9 @@ PLAIN_WORDS = {
     "marks", "mode", "model", "name", "need", "needs", "neighbour", "neighbours", "no", "none", "not", "numbered", "of", "on", "one",
     "only", "or", "output", "pairs", "palette", "part", "pass", "pin", "pinned", "predicted", "preset", "radius", "raw", "read",
     "re-executed", "record", "reference", "refuse", "refused", "replayed", "reproduced", "research", "revert", "reviewed",
-    "ring", "rings", "row", "run", "save", "scene", "search", "set", "sheet", "shell", "simulation", "slice", "slot", "slots", "solving",
+    "ring", "rings", "row", "run", "save", "scene", "set", "sheet", "shell", "simulation", "slice", "slot", "slots", "solving",
     "split", "stage", "start", "state", "step", "swap", "the", "this", "tint", "to", "tried", "try", "tuning", "turn",
-    "un-name", "unavailable", "unpin", "use", "uses", "whole", "within", "selector", "columns", "wrap",
+    "un-name", "unavailable", "unpin", "uses", "whole", "within", "selector", "columns", "wrap",
 }
 
 TOKEN = re.compile(r"[\w]+(?:[-'’][\w]+)*")

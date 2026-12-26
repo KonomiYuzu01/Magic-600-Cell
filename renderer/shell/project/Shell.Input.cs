@@ -101,7 +101,10 @@ internal sealed class WindowInput
     {
         var over = _frame.OverlayAt(down.Position);
         var onMap = KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * down.Position);
-        if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
+        // K2: a left press on a button beside the piece is that button's, and the view that was chosen stays chosen.
+        var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);
+        if (beside) drawn = null;
+        else if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
         else if (!IsMenu(over)) Views.End();
         var on = over != null ? (IsMenu(over) ? PressOn.Menu : PressOn.Dialog) : drawn != null && !onMap ? PressOn.View : PressOn.Panel;
         var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
@@ -113,6 +116,9 @@ internal sealed class WindowInput
 
     /// <summary>Whether the button that is down went down in a view.</summary>
     internal bool Dragging => _routes.Dragging;
+
+    /// <summary>K2: whether a button beside the selected piece lies there.</summary>
+    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at);
 
     /// <summary>Whether an overlay has the pointer there.</summary>
     internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null;
@@ -167,6 +173,11 @@ public partial class Shell
                 break;
             case InputEventMouseMotion { ButtonMask: not 0 }:
                 others = !routes.Dragging;
+                break;
+            case InputEventMouseMotion move:
+                // The piece under such a button is not the one that the pointer is on.
+                others = routes.Besides(move.Position);
+                if (others) D02.ShellPick.Point(null);
                 break;
         }
         _menuPointer |= others;

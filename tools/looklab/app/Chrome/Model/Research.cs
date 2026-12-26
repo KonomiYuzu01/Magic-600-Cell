@@ -165,6 +165,8 @@ public static class ResearchWords
     public const string CopyNote = "Solving previews refuse it";
     public const string ReadOnly = "read-only";
     public const string Stale = "stale: the session changed since this answer; choose the tab to ask again";
+    // K2, gap 16: the same of the live session, whose pane has a control that reads again.
+    public const string Earlier = "made for an earlier state";
     public static string Holds(string scope) => "holds within " + scope;
     public static string Fails(string scope) => "fails within " + scope;
     public static string Differs(long k) => "differs at byte " + k.ToString(CultureInfo.InvariantCulture);
@@ -363,7 +365,12 @@ public sealed record ResearchLine(ResearchLineKind Kind, string Text, string? Re
 
 // A control of a line: its words and the row it invokes. A control that takes text (a name, a declared field) appends
 // it to Argument. A control with a reason (Why) is drawn unavailable, its reason shown.
-public sealed record ResearchControl(string Label, string Row, string? Argument, bool TakesText = false, string? Why = null);
+// Value and Hint are what a text field holds and asks for (the live check's form).
+public sealed record ResearchControl(string Label, string Row, string? Argument, bool TakesText = false, string? Why = null)
+{
+    public string? Value { get; init; }
+    public string? Hint { get; init; }
+}
 
 // A copy or a save: its row, the object's reference and digest, the origin Research, its note and the evidence class
 // of the answers it came from (C5-11: a copy of the synthetic sample says so). A save also names the granted file the
@@ -371,7 +378,9 @@ public sealed record ResearchControl(string Label, string Row, string? Argument,
 public sealed record ResearchTransfer(string Row, string Ref, string Digest, Origin Origin, string Note, string Evidence,
     string? Destination = null, string? Written = null, string? Text = null);
 
-public sealed class ResearchModel
+// The sample's model, and the base of the live one (LiveResearch, ResearchReadings.cs), which asks a session that answers
+// later: what differs there is virtual here, and what only the sample has is shown only while the model is not Live.
+public class ResearchModel
 {
     public const string RecordRef = "research.record/", PartRef = "research.part/", ClaimRef = "research.claim/";
     // B29: a run is named as LP5 records it (research.run/<run>); an obligation by its claim group.
@@ -411,6 +420,11 @@ public sealed class ResearchModel
         foreach (var (_, row) in ResearchRows.Tabs) Ask(row);
     }
 
+    // The live model: nothing is asked here, and there is no source that answers at once.
+    protected ResearchModel(Action<string>? copyText) { Source = null!; Evidence = ""; this.copyText = copyText; }
+
+    public virtual bool Live => false;
+
     public static ResearchModel FromSample(string text)
     {
         var sample = new SampleResearchSource(text);
@@ -422,16 +436,28 @@ public sealed class ResearchModel
     // --- reading the answers ---------------------------------------------------------------------------------------
 
     // Asks a tab's row again (Records also reads the records' text); its answer is then current at the head.
-    private void Ask(string row)
+    protected virtual void Ask(string row)
     {
+        if (row == ResearchRows.Records) Records = ReadRecords(Answer(row, Source.Inventory()), Answer(ResearchRows.RecordRead, Source.RecordText()));
+        else Put(row, Answer(row, row == ResearchRows.Claims ? Source.Claims() : row == ResearchRows.Runs ? Source.Runs() : Source.Obligations()));
+        asked[row] = head;
+    }
+
+    // Takes a list's answer. The live inventory has no text beside it, and null before the first import; a live run carries
+    // its last reproduction.
+    protected void Put(string row, JsonElement answer)
+    {
+        JsonElement[] rows = answer.ValueKind == JsonValueKind.Null ? Array.Empty<JsonElement>() : answer.GetProperty("rows").EnumerateArray().ToArray();
         switch (row)
         {
-            case ResearchRows.Records: Records = ReadRecords(Answer(row, Source.Inventory()), Answer(ResearchRows.RecordRead, Source.RecordText())); break;
-            case ResearchRows.Claims: Claims = Answer(row, Source.Claims()).GetProperty("rows").EnumerateArray().Select(ReadClaim).ToArray(); break;
-            case ResearchRows.Runs: Runs = Answer(row, Source.Runs()).GetProperty("rows").EnumerateArray().Select(ReadRun).ToArray(); break;
-            case ResearchRows.Obligations: Obligations = Answer(row, Source.Obligations()).GetProperty("rows").EnumerateArray().Select(ReadObligation).ToArray(); break;
+            case ResearchRows.Records: Records = rows.Select(r => ReadRecord(r, (J.Text(r, "role"), "", 0, Array.Empty<ResearchPart>()))).ToArray(); break;
+            case ResearchRows.Claims: Claims = rows.Select(ReadClaim).ToArray(); break;
+            case ResearchRows.Runs:
+                Runs = rows.Select(ReadRun).ToArray();
+                if (Live) foreach (JsonElement run in rows.Where(r => r.GetProperty("reproduction").ValueKind == JsonValueKind.Object)) reproductions[J.Text(run, "run")] = ReproductionOf(run.GetProperty("reproduction"));
+                break;
+            case ResearchRows.Obligations: Obligations = rows.Select(ReadObligation).ToArray(); break;
         }
-        asked[row] = head;
         if (row is ResearchRows.Claims or ResearchRows.Runs) Safe.Raise(DiagnosticsChanged);
     }
 
@@ -462,11 +488,16 @@ public sealed class ResearchModel
         {
             string name = J.Text(row, "name");
             if (!own.TryGetValue(name, out var t)) throw J.Error(name, "the record's text is not in research.record.read's answer");
-            JsonElement stage = row.GetProperty("stage");
-            records.Add(new ResearchRecord(name, J.Text(row, "role"), stage.ValueKind == JsonValueKind.Null ? null : stage.GetInt32(), J.Text(row, "sha256"),
-                row.GetProperty("bytes").GetInt64(), J.Text(row, "integrity"), t.Family, t.Finding, t.Twists, t.Parts));
+            records.Add(ReadRecord(row, t));
         }
         return records;
+    }
+
+    private static ResearchRecord ReadRecord(JsonElement row, (string Family, string Finding, long Twists, IReadOnlyList<ResearchPart> Parts) t)
+    {
+        JsonElement stage = row.GetProperty("stage");
+        return new ResearchRecord(J.Text(row, "name"), J.Text(row, "role"), stage.ValueKind == JsonValueKind.Null ? null : stage.GetInt32(), J.Text(row, "sha256"),
+            row.GetProperty("bytes").GetInt64(), J.Text(row, "integrity"), t.Family, t.Finding, t.Twists, t.Parts);
     }
 
     private static ResearchClaim ReadClaim(JsonElement row)
@@ -615,11 +646,15 @@ public sealed class ResearchModel
 
     // The session changed (a commit, an undo, a redo): every answer asked before is stale until it is asked again.
     // A run's pinned input is a fact of what ran, not an answer, so it never turns stale.
-    public void Committed() { head++; Raise(); }
+    public virtual void Committed() { head++; Raise(); }
 
-    public bool IsStale(string row) => asked.TryGetValue(row, out long at) && at != head;
+    public virtual bool IsStale(string row) => asked.TryGetValue(row, out long at) && at != head;
 
-    public string AnswerLine() => IsStale(ResearchRows.RowOf(Tab)) ? ResearchWords.Stale : "current";
+    public virtual string AnswerLine() => IsStale(ResearchRows.RowOf(Tab)) ? ResearchWords.Stale : "current";
+
+    // The pane's head, and what an empty list says.
+    public virtual string HeadLine() => $"{CountsLine()} · evidence: {Evidence} · {AnswerLine()}";
+    public virtual string Nothing => "Nothing to show.";
 
     // --- B29: a run's declaration, its start and its reproduction (ADR-D02.4, .45, .46, .50, .52) ---------------------
 
@@ -627,19 +662,27 @@ public sealed class ResearchModel
     // depth, or the budget. A seed outside the pool, or a field that is no positive number, is refused.
     public (bool Done, string Words) Declare(string? argument)
     {
-        if (ResearchRows.ParseField(argument) is not { } parsed) return (false, "declare seed=<7401 to 7499>, depth=<twists> or budget=<steps>");
-        var (field, value) = parsed;
-        if (value <= 0 || value > int.MaxValue && field != "budget") return (false, $"{field} takes a positive whole number");
-        if (field == "seed" && !SeedPool.Contains((int)value)) return (false, SeedPool.Words(value));
+        if (Undeclared(argument) is { } why) return (false, why);
+        Take(argument!); Hold(null, argument![..(argument!.IndexOf('=') + 1)], null);
+        Tab = ResearchTab.Runs; Ask(ResearchRows.Runs);
+        Raise();
+        return (true, "declared " + DeclaredLine());
+    }
+
+    private static string? Undeclared(string? argument) =>
+        ResearchRows.ParseField(argument) is not var (field, value) ? "declare seed=<7401 to 7499>, depth=<twists> or budget=<steps>"
+        : value <= 0 || value > int.MaxValue && field != "budget" ? $"{field} takes a positive whole number"
+        : field == "seed" && !SeedPool.Contains((int)value) ? SeedPool.Words(value) : null;
+
+    private void Take(string argument)
+    {
+        var (field, value) = ResearchRows.ParseField(argument)!.Value;
         Declared = field switch
         {
             "seed" => Declared with { Seed = (int)value },
             "depth" => Declared with { Depth = (int)value },
             _ => Declared with { Budget = new RunBudget(value) },
         };
-        Tab = ResearchTab.Runs; Ask(ResearchRows.Runs);
-        Raise();
-        return (true, "declared " + DeclaredLine());
     }
 
     public string DeclaredLine() =>
@@ -651,9 +694,10 @@ public sealed class ResearchModel
         });
 
     // Why the next run cannot start, or null: it needs its budget declared first, then a seed and a depth.
-    public string? StartRefusal() => Declared.Budget == null ? ResearchWords.NoBudget
+    public string? StartRefusal() => ResearchRows.Fields.Select(f => Typed(null, f + "=") is { } text && text.Trim().Length > 0 ? Undeclared(f + "=" + text) : null).FirstOrDefault(why => why != null)
+        ?? (Declared.Budget == null ? ResearchWords.NoBudget
         : Declared.Seed == null ? "declare a seed of the pool before the run starts"
-        : Declared.Depth == null ? "declare a depth before the run starts" : null;
+        : Declared.Depth == null ? "declare a depth before the run starts" : null);
 
     // Starts the declared run through research.run.start. The run records its budget; one that reached it is
     // budget-stopped ("not found within budget"), never a verdict. Nothing is committed: History shows no run.
@@ -739,6 +783,7 @@ public sealed class ResearchModel
     {
         if (!reference.StartsWith(RecordRef, StringComparison.Ordinal) && !reference.StartsWith(PartRef, StringComparison.Ordinal) || !Known(reference)) return false;
         if (string.IsNullOrWhiteSpace(name)) names.Remove(reference); else names[reference] = name.Trim();
+        Hold(reference, ResearchRows.NameArgument(reference, ""), null);
         Raise();
         return true;
     }
@@ -756,6 +801,7 @@ public sealed class ResearchModel
             row = PartLine(record, PartAt(record, path)!, path, false);
         }
         string text = row.Verdict is { Length: > 0 } verdict ? row.Text + "\n" + verdict : row.Text;
+        if (Live && IsStale(ResearchRows.RowOf(TabOfRef(reference)))) text += "\n" + ResearchWords.Earlier;
         copyText?.Invoke(text);
         return Carry(new ResearchTransfer(ResearchRows.Copy, reference, Digest(reference), Origin.Research, ResearchWords.CopyNote, Evidence, Text: text));
     }
@@ -788,7 +834,7 @@ public sealed class ResearchModel
 
     public string TransferLine() => Transfer is not { } t ? ""
         : (t.Row == ResearchRows.Copy ? "copied " + Shown(t.Ref) : $"saved {Shown(t.Ref)} to {t.Destination} · sha256 {t.Written}")
-            + $" · origin {t.Origin} · evidence {t.Evidence} · {t.Note}";
+            + $" · origin {t.Origin}{(Live ? "" : " · evidence " + t.Evidence)} · {t.Note}";
 
     // A record's digest is its bytes' SHA-256; a part's is its record's; a claim group's is its statement's id.
     // A run's is its run digest (LP5's research.run/<run>); an obligation's its statement's id.
@@ -811,14 +857,33 @@ public sealed class ResearchModel
     public static IReadOnlyList<ResearchControl> TabControls() =>
         ResearchRows.Tabs.Select(t => new ResearchControl(t.Tab.ToString(), t.Row, null)).ToArray();
 
+    // What stands in the boxes of the pane's forms, by the object and the control's argument. It is the value: the pane may
+    // make a box anew at any time, and what the form sends is what stands there. A box that nobody typed in has the control's.
+    private readonly Dictionary<string, string> texts = new(StringComparer.Ordinal);
+    protected string? Typed(string? reference, string argument) => texts.GetValueOrDefault(reference + " " + argument);
+    protected void Hold(string? reference, string argument, string? text) { if (text == null) texts.Remove(reference + " " + argument); else texts[reference + " " + argument] = text; }
+    public string Text(ResearchLine line, ResearchControl control) => Typed(line.Ref, control.Argument!) ?? control.Value ?? "";
+
+    public void Type(ResearchLine line, ResearchControl control, string text)
+    {
+        Hold(line.Ref, control.Argument!, text);
+        if (control.Row != ResearchRows.Declare) return;
+        // The box declares its field, or nothing: the earlier value does not stand behind a text that names none.
+        Declared = control.Argument switch { "seed=" => Declared with { Seed = null }, "depth=" => Declared with { Depth = null }, _ => Declared with { Budget = null } };
+        if (Undeclared(control.Argument + text) == null) Take(control.Argument + text);
+    }
+
+    private static string? Number(long? value) => value?.ToString(CultureInfo.InvariantCulture);
+
     // The controls a line carries; the pane draws exactly these and nothing else that acts.
-    public IReadOnlyList<ResearchControl> Controls(ResearchLine line)
+    public virtual IReadOnlyList<ResearchControl> Controls(ResearchLine line)
     {
         if (line.Kind == ResearchLineKind.Declare)
             return new[]
             {
-                new ResearchControl("Seed", ResearchRows.Declare, "seed=", true), new ResearchControl("Depth", ResearchRows.Declare, "depth=", true),
-                new ResearchControl("Budget", ResearchRows.Declare, "budget=", true), new ResearchControl("Start", ResearchRows.Start, null, Why: StartRefusal()),
+                new ResearchControl("Seed", ResearchRows.Declare, "seed=", true) { Value = Number(Declared.Seed), Hint = "7401 to 7499" },
+                new ResearchControl("Depth", ResearchRows.Declare, "depth=", true) { Value = Number(Declared.Depth), Hint = "twists" },
+                new ResearchControl("Budget", ResearchRows.Declare, "budget=", true) { Value = Number(Declared.Budget?.Steps), Hint = "steps" }, new ResearchControl("Start", ResearchRows.Start, null, Why: StartRefusal()),
             };
         if (line.Ref is not { } reference) return Array.Empty<ResearchControl>();
         if (line.Kind == ResearchLineKind.Actions && reference.StartsWith(RunRef, StringComparison.Ordinal))
@@ -840,7 +905,7 @@ public sealed class ResearchModel
             case ResearchLineKind.Actions:
                 var controls = new List<ResearchControl>();
                 if (!reference.StartsWith(ClaimRef, StringComparison.Ordinal))
-                    controls.Add(new ResearchControl("Name", ResearchRows.Name, ResearchRows.NameArgument(reference, ""), true));
+                    controls.Add(new ResearchControl("Name", ResearchRows.Name, ResearchRows.NameArgument(reference, ""), true) { Value = names.GetValueOrDefault(reference), Hint = "Your name for it" });
                 controls.Add(new ResearchControl("Copy", ResearchRows.Copy, reference));
                 if (RecordOf(reference) is { } record) controls.Add(new ResearchControl("Save", ResearchRows.Save, Ref(record)));
                 else if (ClaimOf(reference) is { } claim && Records.FirstOrDefault(r => r.Name == claim.Path) is { } source)
@@ -865,7 +930,7 @@ public sealed class ResearchModel
     };
 
     // Carries out a row the pane handles; the words say what it did, or why it did nothing.
-    public (bool Done, string Words) Execute(string row, string? argument)
+    public virtual (bool Done, string Words) Execute(string row, string? argument)
     {
         if (!Handles(row, argument)) return (false, "not a research row");
         if (ResearchRows.TabOf(row) is { } tab) { Select(tab); return (true, "Research: " + tab); }
@@ -989,15 +1054,20 @@ public sealed class ResearchModel
             case ResearchTab.Runs: RunLines(lines); break;
             case ResearchTab.Obligations: ObligationLines(lines); break;
         }
+        After(lines, tab);
         return lines;
     }
+
+    // What the live model adds under an open object, before its controls, and after a list.
+    protected virtual void Below(List<ResearchLine> lines, string reference) { }
+    protected virtual void After(List<ResearchLine> lines, ResearchTab tab) { }
 
     // B29: the declaration, then this session's runs as they started, then research.runs' runs by stage and family.
     private void RunLines(List<ResearchLine> lines)
     {
-        lines.Add(new ResearchLine(ResearchLineKind.Note, "A run's budget is declared before it starts; a run that reaches it stops as cut off, never a verdict. " + ResearchWords.NotInHistory + "."));
-        lines.Add(new ResearchLine(ResearchLineKind.Note, SeedPool.Line));
-        lines.Add(new ResearchLine(ResearchLineKind.Declare, "next run: " + DeclaredLine(), Verdict: StartRefusal() ?? "ready to start"));
+        if (!Live) lines.Add(new ResearchLine(ResearchLineKind.Note, "A run's budget is declared before it starts; a run that reaches it stops as cut off, never a verdict. " + ResearchWords.NotInHistory + "."));
+        if (!Live) lines.Add(new ResearchLine(ResearchLineKind.Note, SeedPool.Line));
+        if (!Live) lines.Add(new ResearchLine(ResearchLineKind.Declare, "next run: " + DeclaredLine(), Verdict: StartRefusal() ?? "ready to start"));
         if (started.Count > 0)
         {
             lines.Add(new ResearchLine(ResearchLineKind.Stage, "This session · " + Many(started.Count, "run")));
@@ -1044,10 +1114,11 @@ public sealed class ResearchModel
             lines.Add(new ResearchLine(ResearchLineKind.Detail, check.Checker, reference, 1, Status: check.State));
         foreach (string line in PinnedLines(run.Run)) lines.Add(new ResearchLine(ResearchLineKind.Detail, line, reference, 1));
         lines.Add(new ResearchLine(ResearchLineKind.Detail, reproductions.TryGetValue(run.Run, out ResearchVerdict? again)
-            ? ReproductionLine(again) : "not reproduced yet: Reproduce asks " + ResearchRows.Reproduce, reference, 1,
+            ? ReproductionLine(again) : Live ? "not reproduced yet" : "not reproduced yet: Reproduce asks " + ResearchRows.Reproduce, reference, 1,
             Status: again?.CheckState ?? DiagnosticState.Pending));
-        lines.Add(new ResearchLine(ResearchLineKind.Detail, $"Open derived state in a free view (captioned \"{ResearchWords.DerivedCaption}\"), Step the checker: "
+        if (!Live) lines.Add(new ResearchLine(ResearchLineKind.Detail, $"Open derived state in a free view (captioned \"{ResearchWords.DerivedCaption}\"), Step the checker: "
             + Unavailable(ResearchRows.RunView, reference), reference, 1));
+        Below(lines, reference);
         lines.Add(new ResearchLine(ResearchLineKind.Actions, "", reference, 1));
     }
 
@@ -1076,8 +1147,9 @@ public sealed class ResearchModel
                 foreach (string missing in obligation.Missing) lines.Add(new ResearchLine(ResearchLineKind.Detail, "missing: " + missing, reference, 1));
                 if (obligation.Label != null) lines.Add(new ResearchLine(ResearchLineKind.Detail, "label: " + obligation.Label, reference, 1));
                 lines.Add(new ResearchLine(ResearchLineKind.Detail, "statement " + Short(obligation.Statement), reference, 1));
-                foreach (string export in obligation.Exports.DefaultIfEmpty("exports: none; " + ResearchRows.ExportObligation + " writes one"))
+                foreach (string export in obligation.Exports.DefaultIfEmpty(Live ? "exports: none" : "exports: none; " + ResearchRows.ExportObligation + " writes one"))
                     lines.Add(new ResearchLine(ResearchLineKind.Detail, export, reference, 1));
+                Below(lines, reference);
                 lines.Add(new ResearchLine(ResearchLineKind.Actions, "", reference, 1));
             }
         }
@@ -1108,7 +1180,9 @@ public sealed class ResearchModel
                 foreach (string line in ResearchWords.Expanded(claim.Verdict)) lines.Add(new ResearchLine(ResearchLineKind.Detail, line, reference, 1));
                 if (claim.Label != null) lines.Add(new ResearchLine(ResearchLineKind.Detail, "label: " + claim.Label, reference, 1));
                 lines.Add(new ResearchLine(ResearchLineKind.Detail, $"checked as {claim.CheckedAs ?? "none"} · data {claim.DataStatus} · statement {claim.Statement[..Math.Min(12, claim.Statement.Length)]}", reference, 1));
-                if (claim.Run != null) foreach (string line in PinnedLines(claim.Run)) lines.Add(new ResearchLine(ResearchLineKind.Detail, line, reference, 1));
+                // The live session may not have read its runs yet.
+                if (claim.Run != null && RunOf(RunRef + claim.Run) != null) foreach (string line in PinnedLines(claim.Run)) lines.Add(new ResearchLine(ResearchLineKind.Detail, line, reference, 1));
+                Below(lines, reference);
                 lines.Add(new ResearchLine(ResearchLineKind.Actions, "", reference, 1));
             }
         }
@@ -1129,10 +1203,10 @@ public sealed class ResearchModel
             {
                 string reference = Ref(record);
                 bool open = Open != null && (Open == reference || Open.StartsWith(PartRef + record.Name + "@", StringComparison.Ordinal));
-                string info = $"{record.Twists.ToString("N0", CultureInfo.InvariantCulture)} twists · {record.Parts.Count} parts · {record.Bytes.ToString("N0", CultureInfo.InvariantCulture)} bytes · integrity {record.Integrity}";
+                string info = (Live ? "" : $"{record.Twists.ToString("N0", CultureInfo.InvariantCulture)} twists · {record.Parts.Count} parts · ") + $"{record.Bytes.ToString("N0", CultureInfo.InvariantCulture)} bytes · integrity {record.Integrity}";
                 lines.Add(new ResearchLine(ResearchLineKind.Row, (open ? "▾ " : "▸ ") + Shown(record), reference, 0, info));
                 if (!open) continue;
-                lines.Add(new ResearchLine(ResearchLineKind.Finding, record.Finding, reference, 1));
+                if (!Live) lines.Add(new ResearchLine(ResearchLineKind.Finding, record.Finding, reference, 1));
                 int[] unfolded = Open!.StartsWith(PartRef, StringComparison.Ordinal) ? PathOf(Open) : Array.Empty<int>();
                 PartLines(lines, record, record.Parts, Array.Empty<int>(), unfolded);
                 lines.Add(new ResearchLine(ResearchLineKind.Detail, "sha256 " + record.Sha256, reference, 1));
@@ -1161,5 +1235,5 @@ public sealed class ResearchModel
 
     public static long Length(IReadOnlyList<ResearchPart> parts) => parts.Sum(p => p.Length);
 
-    private void Raise() => Safe.Raise(Changed);
+    protected void Raise() => Safe.Raise(Changed);
 }

@@ -31,6 +31,7 @@ internal sealed partial class ShellFilter : VBoxContainer
     private readonly SolveFilter _filter;
     private readonly Func<TokenSet> _tokens;
     private readonly Action<Action<IFilterHost>> _press;
+    private readonly OwnedChoice _orbit = new("FilterWorkingOrbit", "");
     private readonly ScrollContainer _scroll = new() { Name = "FilterScroll", FollowFocus = true, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly VBoxContainer _rows = new() { Name = "FilterRows" };
     private readonly Label _applied = Line("FilterApplied", "CodeLabel"), _state = Line("FilterState"), _working = Line("FilterWorking"), _counted = Line("FilterCounted", "CodeLabel"),
@@ -48,7 +49,7 @@ internal sealed partial class ShellFilter : VBoxContainer
     // The count that the Apply button stands at, as it was drawn last: a press applies this one or nothing.
     private string? _drawn;
 
-    public ShellFilter(SolveFilter filter, Func<TokenSet> tokens, Action<Action<IFilterHost>> press)
+    public ShellFilter(SolveFilter filter, Func<TokenSet> tokens, Action<Action<IFilterHost>> press, Action<int?> work)
     {
         (_filter, _tokens, _press, Name) = (filter, tokens, press, "SolveFilter");
         (SizeFlagsVertical, SizeFlagsHorizontal) = (SizeFlags.ExpandFill, SizeFlags.ExpandFill);
@@ -58,10 +59,15 @@ internal sealed partial class ShellFilter : VBoxContainer
         // What is applied: its text, its numbers, and what shows although it is left out.
         Add(_applied, _state, Numbers("applied", "work", "reference", "left_out"), Numbers("applied", "protected", "preview", "blocked", "selected"), Row(_all, _edit), new HSeparator());
         // The ways to another one.
-        Add(_presets, _orbits, _working, Row(_near, _count), Row(_saved, _load), _text, new HSeparator());
+        Add(_presets, _orbits, Row(_working, _orbit), Row(_near, _count), Row(_saved, _load), _text, new HSeparator());
         // What was counted.
         Add(_counted, Numbers("count", "visible", "added", "removed", "matched", "work", "reference_only", "mandatory_overlays"), Row(_apply, _again), _said, Row(_name, _save), _question, Row(_replace, _keep), new HSeparator());
         Add(_listed, _names, _more);
+        // "None" first, then the orbits by number: no orbit is put forward.
+        _orbit.AddItem("none");
+        for (int orbit = 0; orbit < SolveFilter.OrbitCount; orbit++) _orbit.AddItem(OrbitAtlas.Name(orbit));
+        _working.SizeFlagsHorizontal = SizeFlags.ShrinkBegin; _working.AutowrapMode = TextServer.AutowrapMode.Off;
+        _orbit.ItemSelected += at => work(at > 0 ? (int)at - 1 : null);
         _all.Pressed += () => _press(_filter.Everything);
         _edit.Pressed += () => { _filter.Edit(); Refresh(); _text.GrabFocus(); };
         _count.Pressed += () => _press(_filter.CountConditions);
@@ -125,7 +131,8 @@ internal sealed partial class ShellFilter : VBoxContainer
         Can(_all, closed ?? _filter.NoEverything, "Count and apply the focus layer of every piece"); Can(_edit, _filter.NoEdit, "Write the applied focus layer into the line below");
         Presets(now?.Presets ?? Array.Empty<string>(), closed ?? _filter.NoPreset);
         _orbits.Show(_filter.Orbits);
-        Say(_working, WorkingWord + " " + (now?.WorkingOrbit is int orbit ? OrbitAtlas.Name(orbit) : "none"), "text.dim");
+        Say(_working, WorkingWord, "text.dim"); _orbit.Select(now?.WorkingOrbit is int orbit ? orbit + 1 : 0);
+        Can(_orbit, closed, "The orbit that you work on. The focus layer's orbits stay");
         if (_near.Text != _filter.Near) _near.Text = _filter.Near;
         if (now == null && _name.Text.Length > 0) _name.Text = "";
         if (_text.Text != _filter.Text) _text.Text = _filter.Text;
@@ -166,7 +173,7 @@ internal sealed partial class ShellFilter : VBoxContainer
     }
 
     // A control that is off says why.
-    private static void Can(OwnedButton button, string? not, string tip)
+    private static void Can(BaseButton button, string? not, string tip)
     {
         button.Disabled = not != null; button.TooltipText = not ?? tip;
     }
