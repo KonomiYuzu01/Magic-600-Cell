@@ -115,6 +115,32 @@ impl Index {
         orders[..orders.partition_point(|&o| o < order)].last().copied()
     }
 
+    /// The action whose write gave the record `name` its version `version`, which every write advances. An undo gives
+    /// back what the write before wrote, so that one is the action.
+    pub fn write(&mut self, name: &str, version: u64) -> Result<Option<u64>> {
+        let at = version.checked_sub(1).and_then(|n| self.written.get(name)?.get(n as usize)).copied();
+        at.map_or(Ok(None), |at| self.source(name, at))
+    }
+
+    /// The action whose write gave the record `name` the value that stands before `order`.
+    pub fn standing(&mut self, name: &str, order: u64) -> Result<Option<u64>> {
+        self.before(name, order).map_or(Ok(None), |at| self.source(name, at))
+    }
+
+    fn source(&mut self, name: &str, mut at: u64) -> Result<Option<u64>> {
+        loop {
+            let tx = self.action(at)?;
+            match string(&tx, "kind")? {
+                "redo" => return Ok(Some(nat(&tx, "target")?)),
+                "undo" => match self.before(name, nat(&tx, "target")?) {
+                    Some(earlier) => at = earlier,
+                    None => return Ok(None),
+                },
+                _ => return Ok(Some(at)),
+            }
+        }
+    }
+
     fn gesture(&mut self, tx: &Value, epoch: u64) -> Result<Value> {
         let last = self.rollback.take();
         ensure(self.used.insert(string(tx, "command")?.into()), "a command ID that comes twice")?;
