@@ -451,11 +451,24 @@ impl Menu {
         if c >= POLES {
             return None;
         }
-        let f = ctx.kplus.matrix(ctx.kplus.frame_idx[c], &ctx.model);
-        self.keys.get(&matmul(&matmul(&transpose(f), matrix), f)).copied()
+        let f_idx = ctx.kplus.frame_idx[c];
+        let conj = crate::eval::SmallMat::from_mat4(matrix)
+            .and_then(|sm| crate::eval::small_conj_int_mat(ctx.kplus.int_matrix(f_idx, &ctx.model), &sm))
+            .unwrap_or_else(|| {
+                let f = ctx.kplus.matrix(f_idx, &ctx.model);
+                matmul(&matmul(&transpose(f), matrix), f)
+            });
+        self.keys.get(&conj).copied()
     }
 
     pub fn contains(&self, ctx: &Context, twist: &Twist) -> bool {
+        if let Some(k) = twist.kidx {
+            if self.contains_element(ctx, twist.grip, k)
+                && *twist.matrix == *ctx.kplus.matrix(k, &ctx.model)
+            {
+                return true;
+            }
+        }
         self.index_of_matrix(ctx, twist.grip, &twist.matrix).is_some()
     }
 

@@ -32,7 +32,9 @@ DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "comm
                "command-rows-lp4.json",
                # ADR-D02's word commit (finding D02-01; ADR-D01.12, revision 6). It is a delta of its own because the
                # jumbling delta is pinned by the closure's P7 manifest. The setup slot's two rows (ADR-D01.68) are here too.
-               "command-rows-d02.json")
+               "command-rows-d02.json",
+               # K2: the program's own settings of sound and of the small marks (SM-01, SM-12; owner, 25 December 2026).
+               "command-rows-28a.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
 UNDO_ROWS = {"session.undo", "session.redo"}
@@ -63,6 +65,9 @@ DELTA_REQUIRED_ARGUMENTS = {
     # ADR-D01.68's setup slot: the place that the solver names, and the row that the solver picked.
     "setup.search": {"for"},
     "setup.row.use": {"row"},
+    # K2: the program's own settings. The level belongs to all sound together, and without one it stays (command-rows-28a.json).
+    "sound.set": {"cue", "on"},
+    "reward.set": {"occasion", "on"},
     "jumble.twist.append": {"cap", "letter", "draft", "phase"},
     "jumble.survey": {"snapshot", "max_chunk"},
     "jumble.observe": {"snapshot", "fields", "scope", "max_chunk"},

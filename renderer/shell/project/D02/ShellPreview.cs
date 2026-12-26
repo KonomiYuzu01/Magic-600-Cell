@@ -257,7 +257,7 @@ namespace Magic600.Shell.D02
             digests = Array.Empty<string>(); sweeps = Array.Empty<bool>();
             wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));
             beforeDigest = HeadDigest();
-            preview.Take(word);
+            preview.Take(word, ShellAdapters.Draft.Steps(word));
         }
 
         /// <summary>Another solve is open: the preview and the word at work go with theirs, and this one is told nothing.</summary>
@@ -509,7 +509,7 @@ namespace Magic600.Shell.D02
                 if ((view == frame.Global ? hidden.Global : hidden.Local) is { } missing)
                 {
                     var note = SessionWidgets.Chip(missing, frame.Tokens.C("severity.warning"), missing);
-                    note.Name = "PreviewHidden";
+                    note.Name = "PreviewHidden"; ChromeWidgets.Shorten(note, frame.Tokens.Px("dock.width") / 2);
                     view.Tools.AddChild(note); marks.Add(note);
                 }
                 if (overlay == null) continue;

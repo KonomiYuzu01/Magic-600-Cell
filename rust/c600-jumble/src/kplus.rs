@@ -5,7 +5,7 @@
 //! up. An element's exact matrix is the linear map sending four independent basis poles to their images.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -13,7 +13,7 @@ use num_traits::{One, ToPrimitive};
 
 use crate::eval::{int_mat_to_iv, IvMat};
 use crate::model::{Model, ModelError, POLES};
-use crate::q5::{dot, identity4, matmul, matrix_spaced, rank, solve, Mat4, Q5};
+use crate::q5::{dot, identity4, matmul, matrix_spaced, rank, solve, Mat4, Vec4, Q5};
 
 pub const ORDER: usize = 7200;
 
@@ -29,6 +29,41 @@ pub struct IntMat {
     pub d: i64,
 }
 
+/// Shared lazy table of exact K⁺ matrices (`Mat4` and `IntMat`), cloneable by `Arc` into `State`.
+pub(crate) struct KMatSource {
+    poles: Vec<Vec4>,
+    basis_images: Vec<[u16; 4]>,
+    binv: Mat4,
+    matrices: Vec<OnceLock<Mat4>>,
+    int_matrices: Vec<OnceLock<IntMat>>,
+}
+
+impl KMatSource {
+    pub(crate) fn matrix(&self, i: u16) -> &Mat4 {
+        self.matrices[i as usize].get_or_init(|| {
+            let img = self.basis_images[i as usize];
+            let t: Mat4 = std::array::from_fn(|r| std::array::from_fn(|b| self.poles[img[b] as usize][r].clone()));
+            matmul(&t, &self.binv)
+        })
+    }
+
+    pub(crate) fn int_matrix(&self, i: u16) -> &IntMat {
+        self.int_matrices[i as usize].get_or_init(|| {
+            let m = self.matrix(i);
+            let mut d = BigInt::one();
+            for row in m {
+                for x in row {
+                    d = d.lcm(x.d());
+                }
+            }
+            let small = |x: BigInt| x.to_i64().expect("K+ matrix entries are small");
+            let g1 = std::array::from_fn(|r| std::array::from_fn(|c| small(m[r][c].a() * (&d / m[r][c].d()))));
+            let g2 = std::array::from_fn(|r| std::array::from_fn(|c| small(m[r][c].b() * (&d / m[r][c].d()))));
+            IntMat { g1, g2, d: small(d) }
+        })
+    }
+}
+
 pub struct KPlus {
     pub basis: [usize; 4],
     pub perms: Vec<Vec<u16>>,
@@ -38,9 +73,7 @@ pub struct KPlus {
     pub gen_idx: Vec<u16>,
     /// The 12 elements fixing pole 0, in increasing index order.
     pub stab0: Vec<u16>,
-    binv: Mat4,
-    matrices: Vec<OnceLock<Mat4>>,
-    int_matrices: Vec<OnceLock<IntMat>>,
+    mats: Arc<KMatSource>,
     int_mat_ivs: Vec<OnceLock<Option<IvMat>>>,
     texts: Vec<OnceLock<String>>,
     products: Vec<OnceLock<Box<[u16]>>>,
@@ -108,6 +141,19 @@ impl KPlus {
         let mut sorted_keys: Vec<(u64, u16)> =
             perms.iter().enumerate().map(|(i, p)| (key_of(images(p)), i as u16)).collect();
         sorted_keys.sort_unstable();
+        let b: Vec<Vec<Q5>> = (0..4).map(|r| basis.iter().map(|&p| model.poles[p][r].clone()).collect()).collect();
+        let ident: Vec<Vec<Q5>> =
+            (0..4).map(|r| (0..4).map(|c| if r == c { Q5::one() } else { Q5::zero() }).collect()).collect();
+        let binv = solve(&b, &ident).ok_or_else(|| fail("the basis poles are dependent"))?;
+        let binv: Mat4 = std::array::from_fn(|r| std::array::from_fn(|c| binv[r][c].clone()));
+        let basis_images: Vec<[u16; 4]> = perms.iter().map(|p| images(p)).collect();
+        let mats = Arc::new(KMatSource {
+            poles: model.poles.clone(),
+            basis_images,
+            binv,
+            matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
+            int_matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
+        });
         let mut kp = KPlus {
             basis,
             perms,
@@ -116,9 +162,7 @@ impl KPlus {
             frame_idx: Vec::new(),
             gen_idx: Vec::new(),
             stab0: Vec::new(),
-            binv: identity4(),
-            matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
-            int_matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
+            mats,
             int_mat_ivs: (0..ORDER).map(|_| OnceLock::new()).collect(),
             texts: (0..ORDER).map(|_| OnceLock::new()).collect(),
             products: (0..ORDER).map(|_| OnceLock::new()).collect(),
@@ -146,11 +190,6 @@ impl KPlus {
         if kp.stab0.len() != 12 {
             return Err(fail("the stabiliser of pole 0 does not have 12 elements"));
         }
-        let b: Vec<Vec<Q5>> = (0..4).map(|r| basis.iter().map(|&p| model.poles[p][r].clone()).collect()).collect();
-        let ident: Vec<Vec<Q5>> =
-            (0..4).map(|r| (0..4).map(|c| if r == c { Q5::one() } else { Q5::zero() }).collect()).collect();
-        let binv = solve(&b, &ident).ok_or_else(|| fail("the basis poles are dependent"))?;
-        kp.binv = std::array::from_fn(|r| std::array::from_fn(|c| binv[r][c].clone()));
         Ok(kp)
     }
 
@@ -181,36 +220,24 @@ impl KPlus {
         self.products[i as usize].get_or_init(|| (0..ORDER as u16).map(|j| self.compose(i, j)).collect())
     }
 
+    /// Shared exact K⁺ matrix table for `State` lazy pose materialisation.
+    pub(crate) fn mats(&self) -> Arc<KMatSource> {
+        self.mats.clone()
+    }
+
     /// The exact matrix of element i.
-    pub fn matrix(&self, i: u16, model: &Model) -> &Mat4 {
-        self.matrices[i as usize].get_or_init(|| {
-            let perm = &self.perms[i as usize];
-            let t: Mat4 =
-                std::array::from_fn(|r| std::array::from_fn(|b| model.poles[perm[self.basis[b]] as usize][r].clone()));
-            matmul(&t, &self.binv)
-        })
+    pub fn matrix(&self, i: u16, _model: &Model) -> &Mat4 {
+        self.mats.matrix(i)
     }
 
     /// The spaced JSON text of element i's matrix ([`matrix_spaced`]), its key in a state's digest.
-    pub fn text(&self, i: u16, model: &Model) -> &str {
-        self.texts[i as usize].get_or_init(|| matrix_spaced(self.matrix(i, model)))
+    pub fn text(&self, i: u16, _model: &Model) -> &str {
+        self.texts[i as usize].get_or_init(|| matrix_spaced(self.mats.matrix(i)))
     }
 
     /// The integer form (G1 + G2√5)/D of element i's matrix.
-    pub fn int_matrix(&self, i: u16, model: &Model) -> &IntMat {
-        self.int_matrices[i as usize].get_or_init(|| {
-            let m = self.matrix(i, model);
-            let mut d = BigInt::one();
-            for row in m {
-                for x in row {
-                    d = d.lcm(x.d());
-                }
-            }
-            let small = |x: BigInt| x.to_i64().expect("K+ matrix entries are small");
-            let g1 = std::array::from_fn(|r| std::array::from_fn(|c| small(m[r][c].a() * (&d / m[r][c].d()))));
-            let g2 = std::array::from_fn(|r| std::array::from_fn(|c| small(m[r][c].b() * (&d / m[r][c].d()))));
-            IntMat { g1, g2, d: small(d) }
-        })
+    pub fn int_matrix(&self, i: u16, _model: &Model) -> &IntMat {
+        self.mats.int_matrix(i)
     }
 
     /// Proven 2^40 interval form of element i's matrix.

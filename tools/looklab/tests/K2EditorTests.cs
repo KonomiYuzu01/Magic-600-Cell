@@ -177,9 +177,9 @@ internal static partial class Program
         // Analyse has a place for the preview: a preview that ends takes the pane, and the layout has its place all the same.
         var (at, own, ends) = K2EditorOpened(); at.Pick("analyse"); own.Bring(SolvingSteps.Preview); own.Itself(() => own.Close(SolvingSteps.Preview)); Check(!own.IsOpen(SolvingSteps.Preview), "the preview stays"); Equal(ends(), "", "a preview that ends in Analyse");
         own.Bring(SolvingSteps.Preview); Equal(ends(), "", "the next preview in Analyse"); at.Pick("solve"); Equal(ends(), "", "Analyse, left");
-        // The steps stand in each layout, and a preview goes under them.
+        // The steps stand in each layout, and a preview goes beside them.
         var (all, model2, steps) = K2EditorOpened(); var column = new SolvingSteps(model2); model2.Changed += column.Follow; column.Show(); model2.Bring(SolvingSteps.Preview);
-        Equal((K2EditorTree(model2.Centre), steps()), ("(pair | (steps / preview))", ""), "the steps with a preview"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
+        Equal((K2EditorTree(model2.Centre), steps()), ("(pair | (preview | steps))", ""), "the steps with a preview"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
         model2.Itself(() => model2.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model2.Centre), steps()), ("(pair | steps)", ""), "the steps alone");
     }
 

@@ -101,37 +101,18 @@ internal sealed class SilentSink : ISoundSink
     public void Play(string cue, int variant, int softer) { }
 }
 
-/// <summary>What the solver set about sound: one mute for everything, and a switch for each cue.</summary>
+/// <summary>What the solver set about sound (<see cref="SoundChoice"/>), over what the table says by itself. The choice is the
+/// window's own, which its settings file keeps (<see cref="OwnSettings"/>); without a window it is a new one.</summary>
 internal sealed class SoundSettings
 {
     private readonly SoundTable _table;
-    private readonly SortedDictionary<string, bool> _set = new(StringComparer.Ordinal);
+    private readonly SoundChoice _own;
 
-    public SoundSettings(SoundTable table) => _table = table;
+    public SoundSettings(SoundTable table, SoundChoice? own = null) => (_table, _own) = (table, own ?? new SoundChoice());
 
-    public bool Muted { get; set; }
-    public bool On(string cue) => _set.TryGetValue(cue, out bool on) ? on : _table.Cues[cue];
-    public void Set(string cue, bool on) => _set[_table.Cues.ContainsKey(cue) ? cue : throw J.Error(cue, "unknown cue")] = on;
-
-    /// <summary>What the solver set, and nothing of what the table says by itself.</summary>
-    public string Store() => JsonSerializer.Serialize(new { muted = Muted, cues = _set });
-
-    /// <summary>Takes a stored record. Of one that does not read nothing is taken, and a cue that the table no longer has is left out.
-    /// </summary>
-    public bool Restore(string stored)
-    {
-        try
-        {
-            using JsonDocument document = J.Parse(stored);
-            bool muted = document.RootElement.GetProperty("muted").GetBoolean();
-            (string Cue, bool On)[] cues = document.RootElement.GetProperty("cues").EnumerateObject().Select(cue => (cue.Name, cue.Value.GetBoolean())).ToArray();
-            Muted = muted;
-            _set.Clear();
-            foreach (var (cue, on) in cues.Where(cue => _table.Cues.ContainsKey(cue.Cue))) _set[cue] = on;
-            return true;
-        }
-        catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException) { return false; }
-    }
+    public bool Muted { get => _own.Muted; set => _own.Muted = value; }
+    public bool On(string cue) => _own.Cues.TryGetValue(cue, out bool on) ? on : _table.Cues[cue];
+    public void Set(string cue, bool on) => _own.Set(_table.Cues.ContainsKey(cue) ? cue : throw J.Error(cue, "unknown cue"), on);
 }
 
 /// <summary>
@@ -148,7 +129,7 @@ internal sealed class Sounds
     private double _turned = double.NegativeInfinity;
     private int _softer, _variant = -1;
 
-    public Sounds(SoundTable table, ISoundSink sink, Func<double> seconds) => (_table, _sink, _seconds, Settings) = (table, sink, seconds, new SoundSettings(table));
+    public Sounds(SoundTable table, ISoundSink sink, Func<double> seconds) => (_table, _sink, _seconds, Settings) = (table, sink, seconds, new SoundSettings(table, OwnSettings.Sound));
 
     public SoundSettings Settings { get; }
     /// <summary>The solve that the window has open, or null where it does not say.</summary>
@@ -176,38 +157,34 @@ internal sealed class Sounds
 }
 
 /// <summary>
-/// The events that the window knows from the host's receipts: turns, jobs and locks. The others wait for the one stream of events
-/// (SM-02), which then takes this one's place.
+/// What sounds of the one stream of events (<see cref="SolveEvents"/>): of the receipts' events the turns, the jobs and the locks. It
+/// listens to one opening of one solve, and the window makes another one for the next.
 /// </summary>
 internal sealed class ReceiptSounds : ISoundEvents, IDisposable
 {
     /// <summary>What a receipt can bring.</summary>
     public static readonly IReadOnlyList<string> Known = new[] { SoundTable.Turn, SoundTable.Back, SoundTable.Jumped, SoundTable.Job, SoundTable.Locked, SoundTable.Released };
 
-    // A step back or on in the history that is no turn, and a change of the mode, which moves no sticker.
-    private static readonly string[] Jumps = { SessionLifecycle.Reset, "session.rollback", "session.checkpoint.restore", "session.branch.select" }, Modes = { "jumble.on", "jumble.off" },
-        Sets = { "protection.position.protect", "protection.orbit.set" }, Releases = { "protection.position.release", "protection.orbit.unlock" };
-
-    private readonly SessionFeed _feed;
+    private readonly SolveEvents _events;
     private readonly SoundTable _table;
     private readonly Func<bool> _jumbling;
 
-    /// <param name="feed">The window's receipts, each of which it gives once.</param>
+    /// <param name="events">What happens in the open solve, each event once.</param>
     /// <param name="table">The rows whose job sounds.</param>
     /// <param name="jumbling">Whether the open puzzle is Jumbling now.</param>
-    public ReceiptSounds(SessionFeed feed, SoundTable table, Func<bool> jumbling)
+    public ReceiptSounds(SolveEvents events, SoundTable table, Func<bool> jumbling)
     {
-        (_feed, _table, _jumbling) = (feed, table, jumbling);
-        _feed.Received += Take;
+        (_events, _table, _jumbling) = (events, table, jumbling);
+        _events.Happened += Take;
     }
 
     public event Action<SoundStep>? Happened;
 
-    public void Dispose() => _feed.Received -= Take;
+    public void Dispose() => _events.Happened -= Take;
 
-    private void Take(CommandReceipt receipt)
+    private void Take(IReadOnlyList<SolveEvent> told)
     {
-        if (Of(receipt, _table) is { } id) Safe.Raise(Happened, new SoundStep(new SolveOpening(receipt.Session, receipt.Epoch, null), receipt.Sequence, _jumbling(), new[] { id }));
+        if (told[0].Receipt is { } receipt && Of(receipt, _table) is { } id) Safe.Raise(Happened, new SoundStep(new SolveOpening(receipt.Session, receipt.Epoch, null), receipt.Sequence, _jumbling(), new[] { id }));
     }
 
     /// <summary>What a receipt says that happened, or null for nothing that the table has. A session's opening and the steps of a
@@ -215,12 +192,15 @@ internal sealed class ReceiptSounds : ISoundEvents, IDisposable
     internal static string? Of(CommandReceipt receipt, SoundTable table)
     {
         if (receipt.Opens || receipt.Source is "session" or "playback") return null;
-        if (receipt.Job != null && table.Jobs.Contains(receipt.Row)) return SoundTable.Job;
-        if (receipt.Outcome != CommandOutcome.Committed) return null;
-        if (Sets.Contains(receipt.Row)) return SoundTable.Locked;
-        if (Releases.Contains(receipt.Row)) return SoundTable.Released;
-        if (!receipt.Moved || Modes.Contains(receipt.Row)) return null;
-        if (Jumps.Contains(receipt.Row) || receipt.Steps > 1) return SoundTable.Jumped;
-        return receipt.Way switch { HistoryWay.Undo => SoundTable.Back, HistoryWay.Step or HistoryWay.Redo => SoundTable.Turn, _ => null };
+        return SolveEvents.Of(receipt).Select(kind => kind switch
+        {
+            SolveKind.JobDone => table.Jobs.Contains(receipt.Row) ? SoundTable.Job : null,
+            SolveKind.LockSet => SoundTable.Locked,
+            SolveKind.LockReleased => SoundTable.Released,
+            SolveKind.Jumped => SoundTable.Jumped,
+            SolveKind.TurnedBack => SoundTable.Back,
+            SolveKind.Committed or SolveKind.Redone => SoundTable.Turn,
+            _ => null,
+        }).FirstOrDefault(id => id != null);
     }
 }

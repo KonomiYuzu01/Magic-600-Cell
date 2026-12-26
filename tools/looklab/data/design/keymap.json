@@ -213,6 +213,11 @@
       "command": "operation.execute"
     },
     {
+      "key": "Shift+Enter",
+      "context": "global",
+      "command": "operation.preview"
+    },
+    {
       "key": "Escape",
       "context": "preview",
       "command": "operation.preview.cancel"

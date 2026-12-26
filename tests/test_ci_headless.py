@@ -390,7 +390,7 @@ class RustPackagesTests(unittest.TestCase):
     """The fast tier's cargo test runs the workspace members that hold a changed file."""
 
     def test_one_crate_changed(self):
-        self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-kernel"])
+        self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-jumble", "c600-kernel"])
         # A member whose name starts like another's is told apart, and each package is named once.
         self.assertEqual(rh.rust_packages(["rust/c600-jumble-tool/src/a.rs", "rust/c600-jumble/src/b.rs",
                                            "rust/c600-jumble/tests/c.rs", "server.py"]),
@@ -446,10 +446,12 @@ class RustPackagesTests(unittest.TestCase):
         self.assertEqual(rh.linux_jobs("full", None, rh.CHECKS),
                          {"rust": "true", "packages": "--workspace", "rust_shards": full_shards,
                           "j1": json.dumps(everything)})
+        # c600-jumble's tests read the kernel's sources (no floating point in either), so a change there runs both.
         for changed, rust, packages, expected_pkgs, j1 in (
-                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-kernel", ["c600-kernel"], fast),
-                (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true", "-p c600-ir -p c600-kernel",
-                 ["c600-ir", "c600-kernel"], fast),
+                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-jumble -p c600-kernel",
+                 ["c600-jumble", "c600-kernel"], fast),
+                (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true",
+                 "-p c600-ir -p c600-jumble -p c600-kernel", ["c600-ir", "c600-jumble", "c600-kernel"], fast),
                 (["rust/Cargo.lock"], "true", "--workspace", None, fast),
                 (["server.py"], "false", "", [], []),
                 (["session.py"], "true", "-p c600-migrate", ["c600-migrate"], []),

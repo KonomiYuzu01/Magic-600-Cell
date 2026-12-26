@@ -43,6 +43,7 @@ public static class SettingsList
     public static string KnobText(Knob knob, double value) => value.ToString(knob.Max - knob.Min > 10 ? "0" : "0.000", CultureInfo.InvariantCulture);
     public static string Scale(double scale) => scale.ToString("0.00", CultureInfo.InvariantCulture) + "x";
     public static string OnOff(bool on) => on ? "on" : "off";
+    public static string MarkControl(string occasion) => RewardsControl + "_" + occasion;
     public static string RoleControl(string role) => "TuningRole_" + role.Replace('.', '_');
     public static string RoleText(Oklch c) => string.Join(" ", new[] { c.L, c.C, c.H }.Select(v => v.ToString("0.###", CultureInfo.InvariantCulture)));
     internal static string Count(int n, string noun) => n == 0 ? "" : n == 1 ? "1 " + noun : $"{n} {noun}s";
@@ -65,6 +66,7 @@ public static class SettingsList
         Add("appearance.character", AppearanceArea, "Comparison character", AppearancePanel, "OtherCharacter", OnOff(look.OtherCharacter), OnOff(false));
         Add("appearance.scene", AppearanceArea, "Scene look", AppearancePanel, ChoiceControl("Scene look"), Title(look.SceneLook), Title(ThemeFamily.SceneLooks[0]));
         Add("appearance.rewards", AppearanceArea, "Rewards", AppearancePanel, RewardsControl, OnOff(look.Rewards), OnOff(true));
+        foreach (var (occasion, label) in Occasions.Each) Add("appearance.rewards." + occasion, AppearanceArea, "Rewards: " + label.ToLowerInvariant(), AppearancePanel, MarkControl(occasion), OnOff(look.MarkOn(occasion)), OnOff(true));
         Add("appearance.buttons", AppearanceArea, "Buttons beside a piece", AppearancePanel, ButtonsControl, OnOff(look.PieceButtons), OnOff(true));
         Add("motion.reduced", MotionArea, "Reduced motion", AppearancePanel, "ReducedMotion", OnOff(look.ReducedMotion), OnOff(false));
         if (keys != null) all.AddRange(OfKeys(keys));

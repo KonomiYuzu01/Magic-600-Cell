@@ -142,6 +142,7 @@ research.obligation.export
 research.obligations
 research.run.reproduce
 research.runs
+reward.set
 session.branch.select
 session.checkpoint.restore
 session.checkpoint.save
@@ -163,6 +164,7 @@ set.save
 setup.row.use
 setup.search
 solve.open
+sound.set
 structure.adjacency
 structure.compare
 structure.filter.compose

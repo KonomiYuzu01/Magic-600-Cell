@@ -39,6 +39,7 @@ public sealed class LogImport
     // K2: the live solve's words.
     public const string Checking = "its file is being checked: the bar opens once that is over";
     public const string SaveFirst = "it has text that is in no file: save it first";
+    public const string NeverSaved = "it was never saved: save it first";
     public const string OtherFile = "its file has other bytes than the log shown: close the log and open it again";
     public const string JumbleOn = "a log comes in only with Jumble off";
 
@@ -109,9 +110,18 @@ public sealed class LogImport
         if (word is not (null or ConfirmWord or CancelWord)) return Words;
         if (word != null) return AskingOf(shown) ? null : NotAsked;
         if (shown.Kind != DocumentKind.Log) return NeedsLog;
-        if (shown.Held is not { File: not null, Dirty: false }) return SaveFirst;
+        if (shown.Held is not { File: not null, Dirty: false }) return Unfiled(shown.Held);
         return shown.Lamp == CompileLamp.Problems ? Failed(shown) : null;
     }
+
+    // Why no file has the log's text.
+    private static string Unfiled(HeldDocument? held) => held switch
+    {
+        { File: null, PlaceWords: { } place } => place + ": open the file again or use Save as",
+        { PlaceWords: { } place } => place + ": save it first",
+        { File: null } => NeverSaved,
+        _ => SaveFirst,
+    };
 
     // The check's own reason. The pane of a log whose bytes are no text gives that as its reason instead.
     public static string Failed(Document log) =>

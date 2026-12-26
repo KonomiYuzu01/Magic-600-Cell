@@ -402,7 +402,10 @@ class ShellProject(unittest.TestCase):
         # The commit key goes to the window with the solver's press; nothing here commits, runs a row or prepares by itself.
         self.assertIn("OwnKey(key, name, row)", adapter)
         self.assertEqual(re.findall(r"\.(?:Send|Commit|Invoke\(Context)\w*\(", adapter), [])
-        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'])
+        # New and Open are the panel's two buttons, each one press for its own row.
+        presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
+        self.assertEqual(presses, ["NewRow", "OpenRow"])
+        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 2)
         # A script has no second, read-only copy beside the live editor.
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
@@ -4498,7 +4501,7 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(self.model.count("Send("), 5)
         self.assertIn("return Send(Resume, folder);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given)"))
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, true)"))
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
@@ -4802,6 +4805,102 @@ class SolveState(unittest.TestCase):
         self.assertEqual(said("ShellStatus.cs", "        Solve.Open(folder, practiceOf);", "        ShellTint.Open(folder, practiceOf);"),
                          ["ShellStatus.Switched > SolveMarks.Open: ShellStatus.Switched does not call SolveMarks.Open",
                           "ShellStatus.Switched > SolveMarks.Open > SolveMarks.Clear: ShellStatus.Switched does not call SolveMarks.Open"])
+
+
+class ControlRows(unittest.TestCase):
+    """K2 SM-01: a control does what a row of the command table does, so the palette, the help and the history know it too."""
+
+    CHROME = ROOT / "tools" / "looklab" / "app" / "Chrome"
+    # Commands that a control hands over and that neither the table nor a file of draft rows has.
+    WINDOW_ROWS = {
+        "work.changes.open": "the list of the solver's own changes is a surface of the window (K2 C1)",
+        "work.changes.keep": "it writes the solver's file of customisations by the rows that the host stages (K2 C1)",
+        "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
+        "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
+        "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
+    }
+    # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.
+    NO_ROW = {
+        "ScaleSlider": "the display's scale belongs to the screen and is no command",
+        "OtherCharacter": "a comparison of the two ways to draw a family, for the choice of a theme",
+        "KnobReset": "the knobs of the family in force; theme.tune sets one, and token.override.reset puts a colour back",
+        "Knob": "a drag of theme.tune, which takes the value at its end",
+        "Scene look": "theme.select takes the family and its look in one argument; this is the look alone",
+        "HighContrast": "the draft row appearance.high_contrast.set",
+        "PieceButtons": "the draft row appearance.piece_buttons.set",
+        "the two bodies to nudge": "a picture in the window for a new solve, with no state",
+        "the window after a whole solve": "it follows an event of the session (T-13); its marks are reward.set's",
+        "the position in an open replay": "a gesture of that view, like its camera; view.preview.scrub moves a preview only",
+        "looking while a key is held": "R-18: the look ends with the key, so nothing is kept that a row could set",
+    }
+    # Each control of the solve that K2 draws: where it is drawn, its row, and where the window or the host carries it out.
+    # A row whose control is None is not drawn yet.
+    CONTROLS = (
+        ("New solve", "SessionLifecycle.cs", 'New = "session.new"', "session.new", "SessionLifecycle.cs", "command is New or Resume"),
+        ("Layout", "LayoutPreviews.cs", 'ApplyRow = "work.layout.set"', "work.layout.set", "RowsA.cs", "LayoutRow or FocusRow"),
+        ("Reset the layout", "RowsC.cs", 'LayoutResetRow = "work.layout.reset"', "work.layout.reset", "RowsC.cs", "LayoutResetRow =>"),
+        ("Go on from here", "SolveHistoryPanel.cs", "SolveHistory.RollRow, SolveHistory.Of(target)", "session.rollback", "SolveHistory.cs", "PartialRow or RollRow"),
+        ("Orbit", "OrbitRail.cs", 'Safe.Raise(Command, "orbit.switch"', "orbit.switch", "table.rs", '"orbit.switch",'),
+        ("Theme", "AppearancePanel.cs", 'Choice("Theme"', "theme.select", "ShellChrome.cs", 'case "theme.select":'),
+        ("Density", "AppearancePanel.cs", 'Choice("Density"', "density.preset.set", "ShellChrome.cs", 'case "density.preset.set":'),
+        ("ReducedMotion", "AppearancePanel.cs", 'Name = "ReducedMotion"', "motion.reduced.set", "ShellChrome.cs", 'case "motion.reduced.set":'),
+        ("Rewards", "AppearancePanel.cs", "Name = SettingsList.RewardsControl", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
+        ("Rewards of one moment", "AppearancePanel.cs", "Name = SettingsList.MarkControl(occasion)", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
+        (None, "AppearancePanel.cs", "Sound", "sound.set", "RowsSettings.cs", "command is SettingRows.SoundRow"),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        cls.drafts = {row["id"] for name in ("d02", "d03", "draft")
+                      for rows in json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / f"command-rows-{name}.json")).values()
+                      if isinstance(rows, list) for row in rows if isinstance(row, dict) and "id" in row}
+        files = [path for folder in (PROJECT, cls.CHROME) for path in folder.rglob("*.cs") if not {"obj", "bin", ".godot"} & set(path.parts)]
+        cls.sources = {}
+        for path in [*files, ROOT / "rust" / "c600-command" / "src" / "table.rs"]:
+            cls.sources[path.name] = cls.sources.get(path.name, "") + text(path)
+
+    def test_SM01_every_visible_control_has_a_row_and_a_handler(self):
+        # Every command that a control's code hands over by its name, and every name of a row that the code keeps.
+        sent = {}
+        for name, source in self.sources.items():
+            for found in re.finditer(r'\b(?:Execute|ExecuteAt|Send|Run)(?:\?\.Invoke)?\(\s*"([a-z]+(?:\.[a-z_]+)+)"', source):
+                sent.setdefault(found[1], name)
+            for line in re.findall(r"\bconst string [^;]*;", source):
+                for found in re.finditer(r'\b\w*Row\s*=\s*"([a-z]+(?:\.[a-z_]+)+)"', line):
+                    sent.setdefault(found[1], name)
+        self.assertGreater(len(sent), 100, "the names of the rows are no longer read")
+        self.assertEqual({row: name for row, name in sent.items() if row not in self.table.keys() | self.drafts | self.WINDOW_ROWS.keys()}, {},
+                         "a control asks for a row that nothing names")
+        self.assertEqual(self.WINDOW_ROWS.keys() - sent.keys(), set(), "an exception for a row that no control asks for")
+        self.assertEqual(self.WINDOW_ROWS.keys() & (self.table.keys() | self.drafts), set(), "an exception for a row that is named by now")
+        # K2's own controls, each with its row and with who carries it out.
+        for control, drawn, draws, row, handled, handles in self.CONTROLS:
+            with self.subTest(control=control, row=row):
+                self.assertIn(row, self.table)
+                self.assertIn(handles, self.sources[handled], "nothing carries it out")
+                (self.assertNotIn if control is None else self.assertIn)(draws, self.sources[drawn], "it is drawn, or not, against the list")
+        # The Appearance panel is read whole: a control that is added there needs a line in one of the two lists.
+        panel = self.sources["AppearancePanel.cs"]
+        named = set(re.findall(r'\bChoice\("([^"]+)"', panel)) | set(re.findall(r'\bName = "(\w+)"', panel)) - {"AppearancePanel"}
+        named |= {{"SettingsList.RewardsControl": "Rewards", "SettingsList.MarkControl(occasion)": "Rewards of one moment",
+                   "SettingsList.ButtonsControl": "PieceButtons"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
+        named |= {"Knob"} if 'slider.Name = id + "Knob"' in panel else set()
+        known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
+        self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")
+        self.assertLessEqual({"Rewards", "Rewards of one moment", "ReducedMotion", "HighContrast", "PieceButtons", "Knob"}, named)
+        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 9, "a control of the panel has no name")
+        self.assertEqual([name for name, why in {**self.WINDOW_ROWS, **self.NO_ROW}.items() if len(why) < 30], [], "an exception without a reason")
+
+    def test_a_program_is_refused_the_settings(self):
+        # Neither row is for a program, a macro or a key set from a file: the host grants a program a preview only, and the window
+        # asks who wants it before it changes anything (SettingRows.Refused; the lab's SettingsAreTheSolversHandOnly).
+        host = text(ROOT / "renderer" / "bridge" / "host" / "src" / "programs.rs")
+        self.assertIn("Request::Propose { target, .. } if *target != PREVIEW_ROW => Err(NOT_GRANTED),", host)
+        for source in (text(ROOT / "rust" / "c600-run" / "src" / "meter.rs"), self.sources["OwnSettings.cs"].replace("NotGranted", "NOT_GRANTED")):
+            self.assertRegex(source, r'NOT_GRANTED(?:: &str)? = "LG3:capability\.not_granted"')
+        for row in ("sound.set", "reward.set"):
+            self.assertEqual((self.table[row]["kind"], self.table[row]["lane"], self.table[row]["undo"]), ("workspace", "none", "layout"))
 
 
 if __name__ == "__main__":

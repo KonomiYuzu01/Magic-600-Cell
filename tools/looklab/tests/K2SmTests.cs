@@ -247,7 +247,7 @@ internal static partial class Program
         foreach (var (row, id) in new[] { ("protection.position.protect", "lock.set"), ("protection.orbit.set", "lock.set"), ("protection.position.release", "lock.released"), ("protection.orbit.unlock", "lock.released") }) { Equal(Of(session.Did(row, "step", moves: false)), id); Equal(Of(session.Did(row, null, moves: false, outcome: "no_effect")), null, row); }
         foreach (string row in new[] { "jumble.on", "jumble.off" }) Equal(Of(session.Did(row, "step")), null, row + " is no turn"); Equal(Of(session.Did("target.next.set", null, moves: false)), null);
         // The feed gives each receipt once, and what it brings is taken once.
-        SessionFeed feed = K2P1Feed(); var first = new K2P1Session(); (Sounds sounds, SmSink sink, Action<double> wait) = SmSounds(table); bool jumbling = false; using var heard = new ReceiptSounds(feed, table, () => jumbling); var steps = new List<SoundStep>(); heard.Happened += steps.Add; heard.Happened += sounds.Take;
+        SessionFeed feed = K2P1Feed(); var first = new K2P1Session(); (Sounds sounds, SmSink sink, Action<double> wait) = SmSounds(table); bool jumbling = false; var stream = new SolveEvents(); feed.Received += stream.Take; using var heard = new ReceiptSounds(stream, table, () => jumbling); var steps = new List<SoundStep>(); heard.Happened += steps.Add; heard.Happened += sounds.Take;
         feed.Take(first.Open()); Equal(sink.Cues(), "", "an opening sounds"); string turn = first.Twist(3, 5); feed.Take(turn); feed.Take(turn); Equal(sink.Cues(), "cue.twist"); sounds.Take(steps[^1]); Equal(sink.Cues(), "", "a step that was taken sounds again"); jumbling = true; feed.Take(first.Twist(4, 13)); Equal(sink.Cues(), "cue.jumble_twist");
         SolveOpening? open = steps[^1].Of; sounds.Open = () => open; K2P1Session next = first.Next("s2"); string late = first.Twist(3, 6); open = new SolveOpening("s2", "2", null); feed.Take(late); Equal(sink.Cues(), "", "a turn of the earlier solve sounds in the next one"); feed.Take(next.Open()); next.Twist(1, 1); feed.Take(next.Twist(1, 2)); Equal(sink.Cues(), "cue.jumble_twist");
         // A step that came while everything was muted is not made up for.
@@ -256,13 +256,16 @@ internal static partial class Program
         wait(10); for (int n = 0; n < 2; n++) sounds.Take(new SoundStep(open.Value, null, false, new[] { "turn.committed" })); Equal(sink.Cues(), "cue.twist cue.twist"); heard.Dispose(); feed.Take(next.Twist(1, 4)); Equal(sink.Cues(), "", "the window's end does not end its sounds");
     }
 
-    // What the solver set comes back after a restart, and only that; a damaged record leaves everything as it is.
+    // What the solver set comes back after a restart, and only that (the file itself: K2SettingsTests.cs). The sounds read the
+    // window's own choice.
     private static void SM12TheSettingsComeBack()
     {
-        SoundTable table = SmTable(); var set = new SoundSettings(table); Check(!set.Muted && set.On("cue.twist") && !set.On("cue.lock"), "the defaults"); set.Set("cue.lock", true); set.Set("cue.twist", false); set.Muted = true; string stored = set.Store(); Check(!stored.Contains("cue.task", StringComparison.Ordinal), "a default is stored as a choice");
-        var again = new SoundSettings(table); Check(again.Restore(stored), "the record does not read"); Check(again.Muted && again.On("cue.lock") && !again.On("cue.twist") && again.On("cue.task"), "a setting is lost"); Equal(again.Store(), stored);
-        foreach (string damaged in new[] { "", "{}", "[]", """{"muted":1,"cues":{}}""", """{"muted":false,"cues":{"cue.lock":"on"}}""", """{"muted":false,"cues":[]}""" }) { Check(!again.Restore(damaged), "a damaged record is taken: " + damaged); Equal(again.Store(), stored); }
-        Check(again.Restore("""{"muted":false,"cues":{"cue.gone":true,"cue.route":true}}"""), "a cue that is gone"); Equal(again.Store(), """{"muted":false,"cues":{"cue.route":true}}"""); Refuse(() => again.Set("cue.gone", true), "cue.gone");
+        SoundTable table = SmTable(); var set = new SoundSettings(table); Check(!set.Muted && set.On("cue.twist") && !set.On("cue.lock"), "the defaults"); set.Set("cue.lock", true); set.Set("cue.twist", false); set.Muted = true; Refuse(() => set.Set("cue.gone", true), "cue.gone");
+        using var folder = new TestFolder(); Appearance look = SettingsLook(); var own = new OwnSettings(folder.Path); own.Lay(look); set = new SoundSettings(table, look.Sound); set.Set("cue.lock", true); set.Set("cue.twist", false); set.Muted = true; look.Sound.Level = 4; Equal(own.Keep(look), null);
+        Check(!File.ReadAllText(Path.Combine(folder.Path, OwnSettings.FileName)).Contains("cue.task", StringComparison.Ordinal), "a default is stored as a choice");
+        Appearance after = SettingsLook(); new OwnSettings(folder.Path).Lay(after); OwnSettings.Sound = after.Sound;
+        try { SoundSettings again = new Sounds(table, new SilentSink(), () => 0).Settings; Check(again.Muted && again.On("cue.lock") && !again.On("cue.twist") && again.On("cue.task") && after.Sound.Level == 4, "a setting is lost"); after.Restore(SettingsLook().Store()); Check(!again.Muted && again.On("cue.twist"), "an undo does not reach the sounds"); }
+        finally { OwnSettings.Sound = null; }
     }
 
     private static void SM12ABadTableIsRefused()

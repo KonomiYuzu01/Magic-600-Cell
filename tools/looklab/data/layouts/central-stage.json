@@ -241,6 +241,8 @@
         "type.scale.set",
         "motion.preset.set",
         "motion.reduced.set",
+        "sound.set",
+        "reward.set",
         "panel.mount",
         "panel.unmount",
         "radial.edit",

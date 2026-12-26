@@ -1,14 +1,147 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+using Magic600.Chrome;
+
 namespace Magic600.Shell;
 
 internal static partial class ShellAdapters
 {
-    public static IPartAdapter Draft { get; } = new DraftAdapter();
+    public static DraftAdapter Draft { get; } = new();
 }
 
-/// <summary>The second step of solving: Prepare, Core and Cleanup, and where the turning keys write (readings draft.phases and
-/// input.route).
-/// Not in this build yet: its package writes it here, and answers <see cref="IPartAdapter.Part"/> once
-/// <see cref="IShellAdapter.Missing"/> is null.</summary>
-internal sealed class DraftAdapter : IPartAdapter
+/// <summary>K2 gap package 7: the second step of solving: Prepare, Core and Cleanup, and where the turning keys write.
+/// <see cref="SolveDraft"/> has the rules, and <see cref="DraftLine"/> draws it as it draws the sample's. This class brings the
+/// receipts and at most one reading a frame to the first and sends what a press comes to, by the one way to the session
+/// (<see cref="SessionGate"/>).</summary>
+internal sealed class DraftAdapter : IPartAdapter, IDraftHost
 {
+    private const string OutOfSight = "Steps is not in sight";
+    private SolveDraft? _model;
+    private DraftLine? _line;
+    private AdapterSeat? _seat;
+    private Func<string, bool>? _held;
+    // The solver's action behind the row that runs now, or null for a call that none stands behind: the session takes none of those.
+    private UserEvent? _asked;
+
+    public string? Missing => null;
+    /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
+    public IReadOnlyList<string> Unentered => _model?.Unentered ?? Array.Empty<string>();
+    public IReadOnlyList<string>? Steps(HostWord word) => _model?.Steps(word);
+
+    public Control? Part(ChromeFrame frame, CommandRegistry registry)
+    {
+        // A run that is watched or measured keeps the size of its views.
+        if (!D02.ShellJumble.Solving) return null;
+        _model = new SolveDraft(this, row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null);
+        return _line = new DraftLine(_model, () => frame.Tokens);
+    }
+
+    public void Attach(AdapterSeat seat)
+    {
+        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero || _model is not { } model || _line is not { } line)
+        {
+            return;
+        }
+        _seat = seat;
+        line.Command += Press;
+        seat.Feed.Received += model.Take;
+        seat.Feed.Closed += model.Close;
+        seat.Frame.Rebuilt += line.Refresh;
+        seat.Frame.Recoloured += line.Refresh;
+        var held = _held = seat.Frame.KeyHeldBack;
+        seat.Frame.KeyHeldBack = key => held?.Invoke(key) == true || DraftLine.InText(seat.Frame, key);
+        if (seat.Feed.Last is { } last)
+        {
+            model.Take(last);
+        }
+    }
+
+    public void Detach()
+    {
+        if (_seat is { } seat && _model is { } model && _line is { } line)
+        {
+            line.Command -= Press;
+            seat.Feed.Received -= model.Take;
+            seat.Feed.Closed -= model.Close;
+            seat.Frame.Rebuilt -= line.Refresh;
+            seat.Frame.Recoloured -= line.Refresh;
+            seat.Frame.KeyHeldBack = _held;
+        }
+        // The host ends: no call of it from here on.
+        _seat = null;
+        _model?.Close();
+        (_model, _line) = (null, null);
+    }
+
+    public void Step(ulong adopted)
+    {
+        if (_seat is { } seat) _model?.Step(_line?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+    }
+
+    public bool Handles(string command, string? argument) => _seat != null && SolveDraft.Handles(command, argument);
+
+    /// <summary>A question that nobody sees would wait and act later, and a field out of sight takes no key.</summary>
+    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession
+        : model.Why(command, argument) ?? ((command == SolveDraft.PolicyRow || command == SolveDraft.EditRow && argument is null) && _line?.IsVisibleInTree() != true ? OutOfSight : null);
+
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        _asked = asked;
+        try { _model?.Press(command, argument); } finally { _asked = null; }
+        // The key that opens a field goes on in it, once the field stands.
+        if (command == SolveDraft.EditRow && argument is null && _line is { } line) Callable.From(() => { if (GodotObject.IsInstanceValid(line)) line.FocusField(); }).CallDeferred();
+    }
+
+    private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("draft"));
+
+    string? IDraftHost.Prepare() => _seat is { } seat ? seat.Prepare() : SessionRows.NoSession;
+
+    SentCall IDraftHost.Send(string row, string args, bool confirms) => _seat is { } seat
+        ? seat.Send(row, args, _asked is null ? null : _asked with { Confirms = confirms }) : new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
+
+    public void Say(string row, string why)
+    {
+        if (_seat is { } seat) seat.Frame.Say($"{seat.Registry.Commands[row].Label}: {RowWords.Plain(why)}", true);
+    }
+
+    /// <summary>The facts of a press now: what the next key carries to the session, so the switch shows no other route.</summary>
+    int IDraftHost.Route() => _seat is { Library: { } library } seat && library.KeyFacts(seat.Host, out var facts) == HostLibrary.Ok ? (int)facts.Route : 0;
+
+    HostPreview? IDraftHost.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
+
+    string? IDraftHost.Result(ulong preview) => _seat is { Library: { } library } seat && library.PreviewResult(seat.Host, preview) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
+
+    /// <summary>The library says its phase on the status line. Where no press chose it, the line that stood there comes back.</summary>
+    void IDraftHost.Library(string phase, bool quiet)
+    {
+        if (_seat is not { Frame: { } frame }) return;
+        var (message, warns) = (frame.Message, frame.MessageWarns);
+        ShellAdapters.Macros.Execute(SolveMacros.PhaseRow, phase, null);
+        if (!quiet) return;
+        frame.Unsay();
+        if (message is { Length: > 0 }) frame.Say(message, warns);
+    }
+
+    void IDraftHost.OpenLibrary() => ShellAdapters.Macros.Execute(SolveMacros.OpenRow, null, null);
+
+    string? IDraftHost.Naming(string phase)
+    {
+        string argument = SolveMacros.PhasePrefix + phase;
+        if (ShellAdapters.Macros.Unavailable(SolveDraft.SaveRow, argument) is { } why) return why;
+        ShellAdapters.Macros.Execute(SolveDraft.SaveRow, argument, UserEvent.Click("draft"));
+        return null;
+    }
+
+    /// <summary>The host ends the keys on their way before it answers, and one of them may open another solve. The window goes
+    /// over to it before the answer is used.</summary>
+    public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
+    {
+        if (_seat is not { Library: { } library } seat)
+        {
+            return request.Failed(SessionRows.NoSession);
+        }
+        var answer = library.SolveRead(seat.Host, request, present);
+        return seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;
+    }
 }

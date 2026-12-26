@@ -872,7 +872,7 @@ public sealed partial class OverlaySession
         string id = at[0] == "knob" ? "tuning.knob." + at[^1] : at[0] == "override" ? "tuning.role." + at[^1] : name == "motion" ? "motion.reduced" : "appearance." + name;
         Setting? In(string stored) => SettingsList.Named(SettingsList.Of(LookIn(stored, _window!.Look, family), null, true), id);
         Setting? now = In(look);
-        return new PreviewChange((now?.Label ?? name) + (family == null ? "" : " (" + _window!.Look.Themes.First(t => t.Id == family).Name + ")"), In(stood)?.Value,
+        return new PreviewChange((now?.Label ?? SoundChoice.Words(name) ?? name) + (family == null ? "" : " (" + _window!.Look.Themes.First(t => t.Id == family).Name + ")"), In(stood)?.Value,
             now?.Value ?? Values(look).GetValueOrDefault(name, ""));
     }
 

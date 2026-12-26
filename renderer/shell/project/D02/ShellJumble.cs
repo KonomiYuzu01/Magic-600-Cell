@@ -327,7 +327,7 @@ public static class ShellJumble
     public static OrbitAtlas? SeedAtlas()
     {
         var path = Path.Combine(ProjectSettings.GlobalizePath("res://sample-root"), "assets", "seed_atlas.json");
-        return Sampled(path) ? OrbitAtlas.Parse(File.ReadAllText(path)) : null;
+        return Sampled(path) ? SeedTable.Load(path).Atlas : null;
     }
 
     /// <summary>A named cap's twelve release checks (B10) from the bound sample's record of the cap; none without one.</summary>

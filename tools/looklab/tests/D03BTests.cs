@@ -1149,10 +1149,10 @@ internal static partial class Program
         string panel = Read("app/Chrome/Ui/SessionPanels.cs");
         Check(panel.Contains("if (!drawn) return moment;", StringComparison.Ordinal) && panel.Contains("IReadOnlyList<CompletionEntry> standing = EarnedMarks ? log.Standing(Moves.Applied) : log.Entries;", StringComparison.Ordinal),
             "History does not keep the slot or read the entries that stand");
-        // The switch is a draft row with no key (CR-D03-7).
-        Check(Read("data/design/command-rows-d03.json").Contains("\"id\": \"appearance.rewards.set\"", StringComparison.Ordinal), "the switch has no row");
+        // The switch is a row of the command table with no key (CR-D03-7; K2 SM-01), and no draft row beside it.
+        Check(CommandRegistry.FromTable(Repo("docs/progress/1.0/command-table.json")).Commands.ContainsKey("reward.set") && !Read("data/design/command-rows-d03.json").Contains("rewards", StringComparison.Ordinal), "the switch has no row, or two");
         foreach (string keys in new[] { "data/design/keymap.json", "data/design/keymap-d03.json" })
-            Check(!Read(keys).Contains("appearance.rewards.set", StringComparison.Ordinal), "the switch has a key in " + keys);
+            Check(!Read(keys).Contains("reward.set", StringComparison.Ordinal), "the switch has a key in " + keys);
     }
 
     // B10 (ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1)): a block is the solver's own list of pieces of one orbit. No block

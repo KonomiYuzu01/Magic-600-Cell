@@ -11,6 +11,22 @@ using Magic600.Chrome;
 // it has. Program.cs registers this list once.
 internal static partial class Program
 {
+    // A name of 12 px: in cells of 15 each stands; in cells of 7 every second one, none touches another, and the working
+    // cell's is among them wherever it lies.
+    private static void K2RailANarrowRailWritesWholeNames()
+    {
+        const float Name = 12;
+        Check(Enumerable.Range(0, OrbitAtlas.Count).All(i => RailTicks.Named(i, 3, Name, 15)), "a wide rail names each cell");
+        for (float step = 2; step < 15; step += 0.5f)
+            for (int working = -1; working < OrbitAtlas.Count; working++)
+            {
+                int[] named = Enumerable.Range(0, OrbitAtlas.Count).Where(i => RailTicks.Named(i, working < 0 ? null : working, Name, step)).ToArray();
+                Check(working < 0 || named.Contains(working), $"the working cell {working} is named at {step}");
+                Check(named.Zip(named.Skip(1)).All(two => (two.Second - two.First) * step >= Name), $"names touch at {step}, working {working}");
+                Check(named.Length > 0, "some name stands");
+            }
+    }
+
     private static IEnumerable<(string Name, Action Run)> K2RailTests() => new (string, Action)[]
     {
         (nameof(K2RailTheHostsOwnAnswerIsWhatACellSays), K2RailTheHostsOwnAnswerIsWhatACellSays),
@@ -27,6 +43,7 @@ internal static partial class Program
         (nameof(K2RailTheSampleIsAsItWas), K2RailTheSampleIsAsItWas),
         (nameof(K2RailItsWordsAreFew), K2RailItsWordsAreFew),
         (nameof(K2RailTheWindowKeepsToTheRules), K2RailTheWindowKeepsToTheRules),
+        (nameof(K2RailANarrowRailWritesWholeNames), K2RailANarrowRailWritesWholeNames),
     };
 
     private static JsonNode K2RailRecorded() => JsonNode.Parse(Repo("renderer/bridge/host/tests/data/solve-readings.json"))!["cases"]!.AsArray().Single(one => (string)one!["name"]! == "completion")!["answer"]!.DeepClone();

@@ -1813,8 +1813,9 @@ class D16Restore(unittest.TestCase):
         rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
         row = next(r for r in rows if r["id"] == "file.document.disk")
         self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Choose document version", "app", ["any"], "CR-D03-20"))
-        # The row was the file's last when D16 added it; the second wave's rows follow it (B16's history.copy).
-        self.assertEqual(rows[22], row)
+        # The row was the file's last when D16 added it; the second wave's rows follow it (B16's history.copy). One row before it
+        # left the file for the command table (K2 SM-01: reward.set).
+        self.assertEqual(rows[21], row)
         table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
         self.assertNotIn("file.document.disk", [r["id"] for r in table["commands"]])
         # Its kind is that of the table's row that drops a document's contents and touches no file.

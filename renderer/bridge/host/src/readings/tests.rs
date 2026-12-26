@@ -659,6 +659,13 @@ fn the_tracked_answers_are_this_modules() {
     let layout = case(&mut solve, "lived layout", &page("layout", 50, None));
     case(&mut solve, "lived layout undo", &action(&layout, get(&layout, "value.head.entry"), "undo"));
 
+    // Cleanup made from Prepare: the macro in it stands inverted.
+    let mut solve = told();
+    solve.run("macro.add", json::object([("phase", text("Prepare")), ("macro", named("cycle", 2))]));
+    let draft = json::object([("draft", c600_command::solving::draft_ref())]);
+    solve.run("operation.cleanup.from_prepare", draft);
+    case(&mut solve, "phases inverted", &bare("draft.phases"));
+
     let mut solve = told().reopened();
     openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));
     let cases = cases.join(",\n");

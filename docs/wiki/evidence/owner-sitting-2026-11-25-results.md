@@ -13,7 +13,7 @@ claims:
   - {id: os1125-owner-ev4-05, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/owner-ev4-05.json, sha256: 7454b6e3e341356f2e4636ba9b25a627ef9c4c2f7442eee1229a540c562c3968, checked_at: 2026-11-25}
   - {id: os1125-owner-greybox, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/owner-greybox.json, sha256: f37aabd839a63f8151af375b051e3887f2b34ff22152014ba716175e7a0eb1d3, checked_at: 2026-11-25}
   - {id: os1125-integrator-greybox-ev4, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/integrator-greybox-ev4.json, sha256: fa20bd4050c0f9a9285d9fb285a8a06056107ae45323cd2cfd140ed4389ddc1f, checked_at: 2026-11-25}
-  - {id: os1125-window-default-size, evidence_kind: source, path: renderer/shell/project/project.godot, line: 13, sha256: ef6bcd1aa175f067e874e729359e7e8d9aee5b1b5a5e2b4917327bf598fe8fc7, checked_at: 2026-11-25}
+  - {id: os1125-window-default-size, evidence_kind: source, path: renderer/shell/project/project.godot, line: 14, sha256: c71f43bd81fc75cfd8cd39a3f2a132bf88fdcdb3e0b9e46e5cad34e27599f223, checked_at: 2026-12-26}
   - {id: os1125-editor-panel-size, evidence_kind: source, path: renderer/shell/project/Editor/EditorPanel.cs, line: 198, sha256: ee1b1b07c2087ec4a8ebf479b07417bbff2b2caba5414381113dd1f31b4aca8f, checked_at: 2026-12-26}
   - {id: os1125-unattended-log, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/unattended.log, sha256: 9ce9bc16acbe8de1df51f11fb13fce2e61342ecc85fe31e0da0e9cb36d09fc5a, checked_at: 2026-11-25}
   - {id: os1125-u4-wj-s4-gate-met, evidence_kind: performance, path: work/experiments/owner-sitting-20261125/results/S4-summary-s1125.json, sha256: 8e86c2c581358ee42f5ed79da397f10b078dd86649ab7fe75a277abc4f1c3734, checked_at: 2026-11-25}
@@ -28,7 +28,7 @@ claims:
   - {id: os1125-u8-lx4-not-met, evidence_kind: performance, path: work/experiments/owner-sitting-20261125/results/u8-s1125-lx4.json, sha256: eedc660489ee9435eb992e7f58a17585fb3ba21c391a88fd72050e08295fb572, checked_at: 2026-11-25}
   - {id: os1125-presented-share-tonight, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/presented-share-s1125.json, sha256: f61ca64965d6da462f4d489aee501c4f4384bd3a0d49ff1dc8b104f37e205a71, checked_at: 2026-11-25}
   - {id: os1125-presented-share-c9, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/presented-share-c9-20261121.json, sha256: 1f13adc7dba95db68ff7f19f9b9e100458001705355e52a48ffb9ae652dd7737, checked_at: 2026-11-25}
-  - {id: os1125-chrome-off-without-env, evidence_kind: source, path: renderer/shell/project/Shell.cs, line: 286, sha256: 996f2306f3063b446dc5ffdff13a0184fcd400ec692007589dc4ae99c40e9c87, checked_at: 2026-12-26}
+  - {id: os1125-chrome-off-without-env, evidence_kind: source, path: renderer/shell/project/Shell.cs, line: 286, sha256: 14218e78383eeb244e63f7b85c2f5d9ce49a301bf00e5395f8d2f1040f8f8575, checked_at: 2026-12-26}
   - {id: os1125-lx4-l-slowdown-found, evidence_kind: performance, path: work/experiments/lx4-latency-20261126/README.md, sha256: 715980aa091b970ab4c14df6cf9c464e26a6024674367d5f746f3a7a3caea876, checked_at: 2026-11-26}
 ---
 

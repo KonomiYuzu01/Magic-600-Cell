@@ -48,10 +48,10 @@ public static class ShellRows
     /// <summary>ADR-D03's draft rows (tools/looklab/data/design/command-rows-d03.json, staged as design/).</summary>
     public const string DraftFile = "command-rows-d03.json";
 
-    /// <summary>The tracks' rows, registered in track order.</summary>
+    /// <summary>The tracks' rows, registered in track order, and after them the program's own settings (K2 SM-01, SM-12).</summary>
     public static readonly IReadOnlyList<IShellRows> List = new IShellRows[]
     {
-        new RowsA(), new RowsB(), new RowsC(), new RowsD(), new RowsE(),
+        new RowsA(), new RowsB(), new RowsC(), new RowsD(), new RowsE(), new RowsSettings(),
     };
 
     private static readonly HashSet<string> DraftIds = new(StringComparer.Ordinal);
