@@ -532,6 +532,11 @@ impl<S: Store> CommandLayer<S> {
         staging.is_some()
     }
 
+    /// Every scramble that this session staged, committed or not.
+    pub(super) fn staged_scrambles(&self) -> impl Iterator<Item = &Scramble> {
+        self.completion.staged.values().map(|staged| &staged.made)
+    }
+
     /// Whether the action `order` is a reset.
     pub(super) fn reset_at(&self, order: u64) -> bool {
         self.completion.resets.contains(&order)

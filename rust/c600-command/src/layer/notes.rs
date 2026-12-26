@@ -286,7 +286,7 @@ pub(super) struct Proposed {
 impl Proposed {
     /// Makes `word` the newest, and answers whether its maker is another one than before. A maker that is not known leaves
     /// the known one, and one without the document's name leaves the name that the same block had.
-    fn add(&mut self, word: String, maker: Option<Arc<Maker>>) -> bool {
+    pub(super) fn add(&mut self, word: String, maker: Option<Arc<Maker>>) -> bool {
         let words = Arc::make_mut(&mut self.words);
         let known = words.remove(&word);
         let known = known.and_then(|(turn, known)| self.turns.remove(&turn).and(known));
@@ -550,7 +550,7 @@ impl<S: Store> CommandLayer<S> {
         let drafted = resolved.source == solving::draft_ref();
         let items = match drafted {
             true => solving::phases(self).map(|(_, items)| items).concat(),
-            false => vec![resolved.source.clone()],
+            false => resolved.reads.iter().map(RecordRead::to_json).collect(),
         };
         let ways = self.ways_in(&items);
         if ways.is_empty() {
@@ -594,7 +594,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The origin that `block` says. A word that the solver picked from a program's list has that program's label, so it
     /// is the program's.
-    fn block_origin(&self, block: &str) -> Option<Origin> {
+    pub(super) fn block_origin(&self, block: &str) -> Option<Origin> {
         let read = json::parse(block.as_bytes()).ok()?;
         let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
         let picked = read.get("pick").is_some_and(|pick| *pick != Value::Null);
