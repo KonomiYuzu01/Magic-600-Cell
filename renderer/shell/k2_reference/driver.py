@@ -63,6 +63,7 @@ SETTLE = 0.25  # seconds between two actions of a list: what the first one bring
 UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
 DONE, NOTHING, PART = "done", "not done", "perhaps done, perhaps only in part"
 LISTED = "in the program's list"
+UNPROVEN = "the private record is lost"
 # What the program says of itself once it takes input. A unit's start says what it has to be.
 READY = {"build": str, "session": str, "epoch": int, "sample": bool, "services": list}
 # What a block of a reply has to hold, whichever channel brings it.
@@ -251,6 +252,11 @@ def unready(ready: object, wanted: dict) -> list[Stop]:
 
 # ---- the unit ----------------------------------------------------------------------------------------------------------
 
+def unproven(rows: list[dict]) -> bool:
+    """Whether the evidence says that its private record was lost. Such a unit never goes on."""
+    return any(row["kind"] == "record" and row["state"] == "lost" for row in rows)
+
+
 class Unit:
     """A unit named `name` (`<run>/<task>/<number>`). `task` is what `check.solver_view` answers, or ENTRY, `cards` the text of
     cards.py and `start` the start state: `named`, `history` and `practice_fixture` of fixtures.py's record, in `ready` what the
@@ -279,17 +285,18 @@ class Unit:
         self.ends, self.unknown, self.dead = [], None, None
         self.report = None  # whether the report on the feel is there, once it was asked for
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
+        self.record = None  # the attempt's private record (private_record.py), if the unit's file asks for one
         if rows:
             self.again(rows)
 
     def again(self, rows: list[dict]) -> None:
         """What became of the driver before this one. If its unit has neither ended nor rests it was killed: then `dead` is its end,
-        or, for a long unit that nothing had stopped, the unit goes on."""
+        or, for a long unit that nothing had stopped, the unit goes on. A lost record had stopped it."""
         last, here = rows[-1], rows[max((number for number, row in enumerate(rows) if row["kind"] == "began"), default=0):]
         ended = next((row for row in here if row["kind"] == "end"), None)
         if last["kind"] == "result" and last["class"] != "paused":
             raise Stop("incomplete evidence", "the unit has ended")
-        if not self.long or ended and ended["class"] != "paused":
+        if not self.long or ended and ended["class"] != "paused" or unproven(rows):
             self.ends = [Stop(ended["reason"], ended["note"])] if ended else []
             request = next((row["kind"] for row in reversed(rows) if row["kind"] in ("sent", "reply", "no reply")), None)
             self.dead = Stop("driver died", f"after row {last['n']}" + (
@@ -317,7 +324,16 @@ class Unit:
             raise Stop("damaged evidence", fault(error)) from None
 
     def note(self, kind: str, **fields: object) -> str:
-        return self.kept(self.evidence.put, kind, active=round(self.seconds(), 3), **fields)
+        head = self.kept(self.evidence.put, kind, active=round(self.seconds(), 3), **fields)
+        if self.record and (lost := self.record.heard(kind, self.evidence.count, fields)):
+            head = self.note("record", **lost)
+        return head
+
+    def proven(self) -> None:
+        """Ends a unit whose private record is lost: nobody could prove what comes after that. It is asked before each press and
+        before each answer to the solver, and a reply that is there already is still taken."""
+        if self.record and self.record.lost:
+            raise Stop("incomplete evidence", UNPROVEN)
 
     # -- the limits --
 
@@ -334,9 +350,12 @@ class Unit:
             raise Stop("minutes used up") if self.began is not None else Stop("no reply", "the solver did not answer in time")
 
     def late(self) -> str | None:
-        """Why a request that is about to leave stays here: its time is over, or the limits in it are not the limits any more."""
+        """Why a request that is about to leave stays here: its time is over, the limits in it are not the limits any more, or the
+        private record is lost."""
         if self.clock.monotonic() >= self.until:
             return "the time is over"
+        if self.record and self.record.lost:
+            return UNPROVEN
         return "the limits have changed" if self.began is not None and self.told != self.left() else None
 
     def left(self) -> str:
@@ -433,6 +452,7 @@ class Unit:
     def tell(self, text: str, picture: bytes | None = None) -> list:
         """The next message: the picture, if there is one, and the text with what is left. A unit with a used-up limit ends here
         instead, and one that a person wants to pause rests here: between two decisions, with every key up."""
+        self.proven()
         self.over()
         if self.long and self.rest():
             raise Stop("paused")
@@ -441,6 +461,7 @@ class Unit:
         self.note("told", text=said, frame=self.frame if picture else None, seen=self.shown["seen"] if picture else None)
         if picture:
             self.given = {"told": self.evidence.count, **self.shown}
+        self.proven()  # this row may be the one that the record has no place for
         return [picture, said] if picture else [said]
 
     def spend(self, what: str, reply: dict, ids: tuple = (), **fields: object) -> None:
@@ -500,6 +521,7 @@ class Unit:
         self.next(name)
         self.refused += 1
         self.note("refused", why=why)
+        self.proven()
         self.over()
 
     def refuse(self, why: str) -> list:
@@ -539,6 +561,10 @@ class Unit:
             self.clock.sleep(min(SETTLE, max(0.0, self.until - self.clock.monotonic())))
         return self.window.previews() != self.given["previews"]
 
+    def press(self, action: dict) -> str:
+        self.proven()  # the row of this action may be the one that the record has no place for
+        return self.window.do(action, self.until)
+
     def act(self, actions: list[dict]) -> list:
         """Does the actions in order, up to the first that is not done for certain, or to a preview that the solver has not seen: that is
         looked for between two actions and never in one. After them no key is down."""
@@ -548,6 +574,7 @@ class Unit:
                 if unseen := self.unseen(bool(became)):
                     self.note("left out", actions=actions[len(became):])
                     break
+                self.proven()
                 self.in_time()
                 self.used["actions"] += 1
                 self.note("input", action=action)
@@ -556,7 +583,7 @@ class Unit:
                     self.note("became", outcome=DONE, events=[])
                     became.append(DONE)
                 else:
-                    became.append(self.did("became", self.window.do, action, self.until))
+                    became.append(self.did("became", self.press, action))
                 if became[-1] != DONE:
                     break
             self.let_go()
@@ -583,6 +610,9 @@ class Unit:
             self.until = self.clock.monotonic() + PREPARE
             self.note("began", pins=self.pins, unknown=self.unknown,
                       code={path.name: record.sha(path.read_bytes()) for path in sorted(HERE.glob("*.py"))})
+            if self.record:
+                self.note("record", **self.record.begin(self.evidence.rows))
+                self.proven()
             self.meet(self.private())
             talk()
             end = Stop("driver error", "the channel stopped without a reason")
@@ -607,6 +637,13 @@ class Unit:
     def seal(self) -> None:
         self.note("sealed", files=self.kept(self.evidence.files), journal=self.kept(self.evidence.journal))
 
+    def put_away(self) -> None:
+        """Closes the private record, now that the program has ended and before the questions. Without it no unit rests."""
+        if self.record and (state := self.record.close(self.used)):
+            self.note("record", **state)
+        if self.became()["class"] == "paused":
+            self.proven()
+
     def became(self) -> dict:
         """The one end of the unit, as far as it is known now, is the strongest: a stop of the run before all others, a fault of
         anything else before one of the solver, and `finish` last."""
@@ -615,7 +652,8 @@ class Unit:
         return {"unit": self.name, "class": "paused" if pause else end.kind, "reason": end.reason,
                 "stops_run": end.stops_run and not pause, "note": end.note,
                 "also": [[one.reason, one.note] for one in self.ends if one is not end],
-                "report": self.report, "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3)}
+                "report": self.report, "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3),
+                **({"record": self.record.state()} if self.record else {})}
 
     def end(self, stop: Stop, ask: Callable[[list], str] | None = None) -> dict:
         """The end is written down first. Then happens what has to, however the unit ended: no key is down, the program has ended,
@@ -624,7 +662,8 @@ class Unit:
         self.earlier, self.began = self.seconds(), None
         self.ends.append(stop)
         for step, reason in ((lambda: self.note("end", **self.became()), "damaged evidence"), (self.let_go, "keys still down"),
-                             (self.close, "program still runs"), (self.seal, "damaged evidence"), (self.same, "wrong identity"),
+                             (self.close, "program still runs"), (self.seal, "damaged evidence"), (self.put_away, "driver error"),
+                             (self.same, "wrong identity"),
                              (lambda: self.ask(ask), "driver error")):
             try:
                 step()
@@ -640,10 +679,11 @@ class Unit:
 
     def ask(self, ask: Callable[[list], str] | None) -> None:
         """The neutral questions about the unit's moments, once nothing can be done any more, and after a task the form of the report. The
-        answers are written down and go nowhere else. A missing answer changes nothing; only a stop of the run does."""
+        answers are written down and go nowhere else. A missing answer changes nothing; only a stop of the run does. They are requests
+        too, and with a lost record there are none."""
         end = self.became()
         whole = end["class"] in ("finished", "solver", "product")
-        if ask is None or not whole and end["reason"] != "paused":
+        if ask is None or not whole and end["reason"] != "paused" or self.record and self.record.lost:
             return
 
         def answer(moment: str, text: str, frame: str | None = None) -> str | None:
