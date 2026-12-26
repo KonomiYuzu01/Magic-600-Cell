@@ -678,41 +678,37 @@ fn a_practice_copy_stays_one_when_its_opening_is_undone() {
     f.reopens("the copy again");
 }
 
-/// 3. A partial undo inside a reset goes back to the solve before it, as the reset's undo does: whoever steps back into
-/// the mixed puzzle and finishes it is told so. The undo of the partial undo is in the reset's solve again.
+/// 2. A reset is undone only as a whole, also behind another one that turns nothing: its own turns lead home, so with a part
+/// of them undone the last turn alone would finish the solve. The whole undo goes back to the solve before it.
 #[test]
-fn a_partial_undo_of_a_reset_goes_back_to_the_solve_before() {
-    let play = |keep: usize| {
-        let mut f = Solve::new();
-        let import = f.import(&[1, 2, 3]);
-        let reset = f.session("session.reset");
-        assert_eq!((f.layer.completion().solve, f.layer.completion().start), (reset, SolveStart::AtHome));
-        let args = json::object([("entry", Value::Int(reset as i64)), ("move", Value::Int(keep as i64))]);
-        f.done(PARTIAL_UNDO_ROW, args);
-        let stands = || (import, SolveStart::Mixed);
-        assert_eq!((f.layer.completion().solve, f.layer.completion().start), stands(), "keeps {keep}");
-        f.reopens("stepped back");
-        f.undo();
-        assert_eq!((f.layer.completion().solve, f.layer.completion().start), (reset, SolveStart::AtHome));
-        f.redo();
-        assert_eq!((f.layer.completion().solve, f.layer.completion().start), stands(), "again, keeps {keep}");
-        // The reset's word is -3, -2, -1: what it has not done yet is left to the solver.
-        let turn = f.turn(&[-3, -2, -1][keep..]);
-        assert_eq!(f.moments(), [(Complete, turn)], "keeps {keep}");
-        f.reopens("finished");
-    };
-    play(0);
-    play(1);
-
-    // A second reset, of a puzzle that is home, turns nothing, so the first one can still be stepped back into.
+fn a_reset_is_undone_only_as_a_whole() {
+    let solve = |f: &Solve| (f.layer.completion().solve, f.layer.completion().start);
     let mut f = Solve::new();
     let import = f.import(&[1, 2, 3]);
     let reset = f.session("session.reset");
-    f.session("session.reset");
-    f.done(PARTIAL_UNDO_ROW, json::object([("entry", Value::Int(reset as i64)), ("move", Value::Int(1))]));
-    assert_eq!((f.layer.completion().solve, f.layer.completion().start), (import, SolveStart::Mixed));
-    // One that steps back inside a mixed log stays in its solve.
+    for again in [false, true] {
+        if again {
+            f.session("session.reset");
+        }
+        let before = (f.layer.snapshot().digest().to_owned(), f.layer.revision().clone(), solve(&f));
+        for keep in 0..3 {
+            let args = json::object([("entry", Value::Int(reset as i64)), ("move", Value::Int(keep))]);
+            let Status::Refused(error) = f.press(PARTIAL_UNDO_ROW, args).status else {
+                panic!("a part of a reset is undone")
+            };
+            assert_eq!(error.code, code::ARGUMENT_FORM);
+            assert_eq!(
+                (f.layer.snapshot().digest().to_owned(), f.layer.revision().clone(), solve(&f)),
+                before,
+                "keeps {keep}"
+            );
+        }
+        f.reopens("still home");
+    }
     f.undo();
+    f.undo();
+    assert_eq!(solve(&f), (import, SolveStart::Mixed));
+    // One that steps back inside a mixed log stays in its solve.
     let import = f.import(&[4, 5]);
     f.done(PARTIAL_UNDO_ROW, json::object([("entry", Value::Int(import as i64)), ("move", Value::Int(1))]));
     assert_eq!((f.layer.completion().solve, f.layer.completion().start), (import, SolveStart::Mixed));

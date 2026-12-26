@@ -1445,7 +1445,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 let inside = self.head_entry().filter(|_| stored.row == PARTIAL_UNDO_ROW);
                 if inside.is_some_and(|(entry, _)| self.may_undo_part(entry).is_err()) {
-                    return Err(unadmitted("a partial undo of a scramble"));
+                    return Err(unadmitted("a partial undo of a scramble or a reset"));
                 }
                 // A one-key commit commits the word of a value the solver kept, as the live press does (ADR-D01.12).
                 if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe, stored.block.as_deref()) {

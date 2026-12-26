@@ -20,7 +20,7 @@
 //!
 //! Nothing here ranks pieces, chooses one or proposes a move.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use c600_jumble::completion::{CompletionFacts, CompletionTotals, LeftPiece, OrbitCompletion, PieceIssue};
@@ -91,9 +91,6 @@ pub struct CompletionReading {
 struct Turnover {
     before: u64,
     after: u64,
-    /// Whether the action's own turns lead out of the solve before it, as a reset's do. The states between them are that
-    /// solve's.
-    leads_out: bool,
 }
 
 /// A scramble that an action staged: what it says of itself, and the literal digest of its word.
@@ -125,6 +122,8 @@ pub(super) struct Completion {
     staged: BTreeMap<u64, Staged>,
     /// The commits of a staged scramble's word, each with the action that staged it.
     scrambles: BTreeMap<u64, u64>,
+    /// The resets that made turns.
+    resets: BTreeSet<u64>,
 }
 
 impl Completion {
@@ -142,6 +141,7 @@ impl Completion {
             earned: Vec::new(),
             staged: BTreeMap::new(),
             scrambles: BTreeMap::new(),
+            resets: BTreeSet::new(),
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());
@@ -185,13 +185,13 @@ impl Completion {
         }
         self.solves.insert(order, machine);
         if order != self.solve {
-            self.turn_over(order, order, kind == StepKind::Reset);
+            self.turn_over(order, order);
         }
     }
 
     /// Makes `after` the present solve, by the action `order`.
-    fn turn_over(&mut self, order: u64, after: u64, leads_out: bool) {
-        self.turnovers.insert(order, Turnover { before: self.solve, after, leads_out });
+    fn turn_over(&mut self, order: u64, after: u64) {
+        self.turnovers.insert(order, Turnover { before: self.solve, after });
         self.solve = after;
     }
 
@@ -444,7 +444,7 @@ impl<S: Store> CommandLayer<S> {
                     self.completion.solves.remove(order);
                     self.completion.turnovers.remove(order);
                 }
-                let scramble = self.keep_scramble(t);
+                let scramble = self.keep_whole(t);
                 match self.solve_step(t, scramble) {
                     Some(StepKind::Committed) => self.completion.turn(t.order, before, after),
                     Some(begin) => self.completion.begin(t.order, begin, after),
@@ -452,7 +452,7 @@ impl<S: Store> CommandLayer<S> {
                         if let Some((entry, keep)) = node.as_ref().and_then(|(_, node)| node.partial) {
                             let solve = self.solve_inside(entry, keep);
                             if solve != self.completion.solve {
-                                self.completion.turn_over(t.order, solve, false);
+                                self.completion.turn_over(t.order, solve);
                             }
                         }
                     }
@@ -483,7 +483,7 @@ impl<S: Store> CommandLayer<S> {
         let later = self.undo.iter().rev().take_while(|order| **order > entry);
         let first = later.filter_map(|order| kept.turnovers.get(order)).last();
         match kept.turnovers.get(&entry) {
-            Some(begun) if keep == 0 || begun.leads_out => begun.before,
+            Some(begun) if keep == 0 => begun.before,
             _ => first.map_or(kept.solve, |over| over.before),
         }
     }
@@ -512,11 +512,20 @@ impl<S: Store> CommandLayer<S> {
         standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
     }
 
-    /// Remembers the commit `t` as a scramble's when it is one, and says whether it is ([`CommandLayer::scramble_at`]).
-    pub(crate) fn keep_scramble(&mut self, t: &Transaction) -> bool {
+    /// Remembers `t` when it is undone only as a whole, as a scramble's commit or a reset ([`CommandLayer::may_undo_part`]),
+    /// and says whether it is a scramble's.
+    pub(crate) fn keep_whole(&mut self, t: &Transaction) -> bool {
+        if t.row == "session.reset" {
+            self.completion.resets.insert(t.order);
+        }
         let staging = self.scramble_of(t);
         self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
         staging.is_some()
+    }
+
+    /// Whether the action `order` is a reset.
+    pub(super) fn reset_at(&self, order: u64) -> bool {
+        self.completion.resets.contains(&order)
     }
 
     /// The scramble that the commit `order` made, as the journal says it.

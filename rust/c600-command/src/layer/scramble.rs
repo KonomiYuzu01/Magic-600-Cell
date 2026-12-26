@@ -180,9 +180,13 @@ impl<S: Store> CommandLayer<S> {
         Err(Error::new(code::NAMED_OBJECT_INVALID, detail))
     }
 
-    /// Whether a part of the entry `entry` may be undone: not of one that a scramble made. What was left would be another
-    /// scramble, and its solve an easier one.
+    /// Whether a part of the entry `entry` may be undone: not of one whose turns the program made. What was left of a
+    /// scramble would be another scramble, and its solve an easier one; what was left of a reset would be a solve that the
+    /// reset had all but finished.
     pub(crate) fn may_undo_part(&self, entry: u64) -> Result<(), Error> {
+        if self.reset_at(entry) {
+            return Err(form("a reset is undone only as a whole"));
+        }
         match self.scramble_at(entry) {
             Some(_) => Err(form("a scramble is undone only as a whole: a part of it is another scramble")),
             None => Ok(()),

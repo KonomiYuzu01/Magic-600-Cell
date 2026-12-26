@@ -1213,7 +1213,7 @@ impl Audit {
                 }
                 let inside = walk.place(walk.head).filter(|_| tx.row == PARTIAL_UNDO_ROW).map(|place| place.inside.0);
                 if inside.is_some_and(|entry| self.layer.may_undo_part(entry).is_err()) {
-                    return Err(unadmitted("a partial undo of a scramble"));
+                    return Err(unadmitted("a partial undo of a scramble or a reset"));
                 }
                 if tx.row == ONE_KEY_ROW && !self.layer.kept_word(recipe, tx.block.as_deref()) {
                     return Err(unadmitted("a one-key commit of a word that no record the solver kept holds"));
@@ -1298,8 +1298,8 @@ impl Audit {
         if tx.literal != literal || tx.revision != revision {
             return Err(broken("the replay does not reach the recorded action"));
         }
-        // The layer saw a stand-in, so it is told of a scramble's commit here.
-        self.layer.keep_scramble(tx);
+        // The layer saw a stand-in, so it is told of a scramble's commit and of a reset here.
+        self.layer.keep_whole(tx);
         // The layer goes on at the head the walk has reached.
         self.layer.current = walk.full.clone();
         self.layer.jumbled =
