@@ -20,7 +20,8 @@ public sealed partial class OrbitPageView : MarginContainer
     public OrbitPageView(SolveOrbit page, Func<TokenSet> tokens, Action<string> copy)
     {
         this.page = page; this.tokens = tokens; this.copy = copy; Name = "OrbitPage";
-        var row = new HBoxContainer(); AddChild(row);
+        // In a narrow pane the facts go below the list, so the page never widens the rail and its views.
+        var row = new HFlowContainer(); AddChild(row);
         var left = new VBoxContainer(); (roles, facts) = (new VBoxContainer(), new VBoxContainer()); foreach (VBoxContainer column in new[] { left, roles, facts }) row.AddChild(column);
         facts.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         count = ChromeWidgets.Text("", "AccentLabel", true); count.Name = "OrbitCount"; left.AddChild(count);
@@ -35,7 +36,7 @@ public sealed partial class OrbitPageView : MarginContainer
     private void Fit(TokenSet t)
     {
         foreach (string side in new[] { "left", "right", "top", "bottom" }) AddThemeConstantOverride("margin_" + side, t.Px("space.2"));
-        var row = (HBoxContainer)roles.GetParent(); row.AddThemeConstantOverride("separation", t.Px("space.4"));
+        var row = (HFlowContainer)roles.GetParent(); row.AddThemeConstantOverride("h_separation", t.Px("space.4")); row.AddThemeConstantOverride("v_separation", t.Px("space.2"));
         foreach (Node column in row.GetChildren()) { ((VBoxContainer)column).CustomMinimumSize = new Vector2(t.Px("relation.width") * 1.5f, 0); ((VBoxContainer)column).AddThemeConstantOverride("separation", t.Px("space.1")); }
         scroll.CustomMinimumSize = new Vector2(0, RowsShown * t.Px("row.height"));
     }

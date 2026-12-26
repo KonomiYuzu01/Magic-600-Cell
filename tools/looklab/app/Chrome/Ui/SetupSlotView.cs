@@ -135,12 +135,14 @@ public sealed partial class SetupSlotView : VBoxContainer
 // K2 gap package 8: the ways under the Target of an open solve, for the Target or for the place where the wanted piece is
 // (ISetupSource). The solver's press asks for them. They stand as the host gave them: the turns and their number, with no
 // number of the line, no mark and none chosen. A press on a line previews this way alone, and Use puts it around Core. From
-// the first press on the list has one room, whatever is in it, so nothing under it moves with the length of a list.
+// the first press on the list has one room, whatever is in it, so nothing under it moves with the length of a list: few lines
+// in a low window, where the phases must stay in sight under it.
 public sealed partial class SetupWaysView : VBoxContainer
 {
     public const string ScrollName = "WaysScroll", ReasonName = "WaysReason", UseName = "WayUse";
-    // The host's sentence of what a list covers has this many lines of the column.
-    private const int CoverLines = 5;
+    private const int FewLines = 3, ManyLines = 8, HighWindow = 900;
+    // What a list covers, in short. The host's whole sentence is its tip.
+    public const string CoversShort = "the program's table, in its order; other ways exist";
     private readonly ISetupSource source; private readonly Func<TokenSet> tokens;
     private readonly Label head, reason, covers;
     private readonly VBoxContainer rows = new() { Name = "Ways", SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -160,8 +162,8 @@ public sealed partial class SetupWaysView : VBoxContainer
         head = ChromeWidgets.Text("", "MicroLabel", true); AddChild(head);
         reason = Wrapped("", "MicroLabel"); reason.Name = ReasonName;
         var room = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; room.AddChild(reason); room.AddChild(rows); scroll.AddChild(room);
-        scroll.CustomMinimumSize = new Vector2(0, SetupSlotView.RowsShown); AddChild(scroll);
-        covers = Wrapped("", "MicroLabel"); AddChild(covers); covers.CustomMinimumSize = new Vector2(1, CoverLines * covers.GetLineHeight());
+        AddChild(scroll);
+        covers = ChromeWidgets.Text("", "MicroLabel", true); covers.MouseFilter = MouseFilterEnum.Pass; AddChild(covers);
         Refresh();
     }
 
@@ -175,7 +177,8 @@ public sealed partial class SetupWaysView : VBoxContainer
     {
         StripWays? list = source.Ways; string? why = source.NoUse;
         head.Visible = scroll.Visible = covers.Visible = source.Opened;
-        head.Text = head.TooltipText = source.Head ?? " "; reason.Text = source.Reason ?? ""; reason.Visible = source.Reason != null; covers.Text = list?.Covers ?? "";
+        scroll.CustomMinimumSize = new Vector2(0, (IsInsideTree() && GetViewportRect().Size.Y >= HighWindow ? ManyLines : FewLines) * SetupSlotView.RowHeight);
+        head.Text = head.TooltipText = source.Head ?? " "; reason.Text = source.Reason ?? ""; reason.Visible = source.Reason != null; covers.Text = list != null ? CoversShort : " "; covers.TooltipText = list?.Covers ?? "";
         // The same list stays as it is drawn, with its place in the scroll.
         if (list == null || !list.Same(drawn))
         {
