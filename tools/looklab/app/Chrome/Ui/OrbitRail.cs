@@ -331,7 +331,7 @@ internal sealed partial class RailCells : Control
         // What is of the state before a change is drawn as that until the next reading.
         Color Ink(string token) => t.C(rail.Source.Earlier ? "state.stale" : token);
         // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit.
-        int cut = font.GetStringSize("O00", HorizontalAlignment.Left, -1, fontSize).X > step ? 1 : 0;
+        int cut = all.Count > 0 && font.GetStringSize(all[0].Id, HorizontalAlignment.Left, -1, fontSize).X > step ? 1 : 0;
         // Static facts of the hovered cell only: never lit from the state.
         IReadOnlyList<int> touches = Hover is { } hv ? atlas.Orbits[hv].Touches : Array.Empty<int>(), touchedBy = Hover is { } hw ? atlas.TouchedBy(hw) : Array.Empty<int>();
         for (int i = 0; i < all.Count; i++)

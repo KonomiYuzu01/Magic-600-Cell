@@ -393,7 +393,7 @@ internal static partial class Program
         InOrder(Body(Repo("renderer/shell/project/SessionServices.cs"), "private void Enter(string? opening)"), "a switch of the solve", "_awaited.Clear();", "Question.Forget();");
         InOrder(Body(documents, "public static void Load("), "one question for the window", "imports = sampleOn ? new LogImport() : ShellAdapters.Services.Question;", "gate.Asked -= AskImport;", "gate.Asked += AskImport;");
         InOrder(Body(documents, "private static void ShowImport()"), "the bar", "body.Value.AskImport(", "gate.Line is { } line", "ImportGateBar.BarName", ".Text = line;");
-        InOrder(Body(documents, "private static void AskImport()"), "a question that opens", "ShowImport();", "!sampleOn && imports?.Asking != null", "Forward(frame, pane);");
+        InOrder(Body(documents, "private static void AskImport()"), "a question that opens", "ShowImport();", "!sampleOn && imports?.Asking != null", "frame.Model.Bring(pane);");
         InOrder(documents, "the press on the bar", "body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));");
     }
 }
