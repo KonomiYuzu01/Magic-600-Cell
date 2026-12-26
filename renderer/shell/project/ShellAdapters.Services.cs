@@ -14,6 +14,10 @@ internal interface IServicesAdapter : IShellAdapter
     /// session while none is open. Sample mode has a set of its own.</summary>
     DocumentSet Set { get; }
 
+    /// <summary>The question of a log's import into the open solve, one for the window's whole life. Sample mode has one of its
+    /// own.</summary>
+    LogImport Question { get; }
+
     /// <summary>The open solve's texts, for a switch of the solve, or null before the frame stands.</summary>
     ISolveTexts? Solve { get; }
 
@@ -87,12 +91,19 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     public string? Missing => null;
     public DocumentSet Set { get; } = SessionServices.Documents();
+    public LogImport Question { get; } = new();
     public ISolveTexts? Solve { get; private set; }
 
     public bool Handles(string command, string? argument) => SessionServices.Handles(command);
 
+    // Beside the services' own rows the window brings Escape here while the question of an import stands. Escape closes that
+    // question, once no overlay is open, and does nothing else then.
+    bool IShellAdapter.Handles(string command, string? argument) => Handles(command, argument) || Escapes(command);
+
+    private bool Escapes(string command) => command == KeyMapModel.StopRow && Question.Asking != null && _seat?.Frame.OpenOverlay == null;
+
     public string? Unavailable(string command, string? argument) =>
-        _services is { } services ? services.Reason(command, argument) : SessionRows.NoSession;
+        _services is not { } services ? SessionRows.NoSession : Escapes(command) ? null : services.Reason(command, argument);
 
     public void Follows(SessionGate gate, Func<IReadOnlyList<Loss>> losses)
     {
@@ -107,7 +118,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             return;
         }
-        var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!));
+        var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question);
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -127,6 +138,10 @@ internal sealed class ServicesAdapter : IServicesAdapter
         if (_services is not { } services)
         {
             return;
+        }
+        if (Escapes(command))
+        {
+            (command, argument) = (LogImport.Row, LogImport.CancelWord);
         }
         if (command == OpenRow && services.Searches(argument))
         {
