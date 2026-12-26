@@ -826,8 +826,26 @@ fn made_by(t: &Transaction, kept: &BTreeMap<String, String>, noted: Option<&Note
         let (orbit, position, node) = (way.orbit, way.position, way.node);
         format!("way from the program's table: orbit {orbit}, position {position}, node {node}")
     });
-    let notes: Vec<String> = Some(note).filter(|note| !note.is_empty()).into_iter().chain(ways).collect();
-    (origin, assistance, notes.join("; "))
+    (origin, assistance, with_ways(note, &ways.collect::<Vec<_>>()))
+}
+
+/// The most characters of an operation's note that a log's import reads (`c600-log/src/c600.rs`).
+const NOTE_MAX: usize = 500;
+
+/// A note with as many of these ways as a log's note holds, and the number of the others.
+fn with_ways(note: String, ways: &[String]) -> String {
+    let mut said: Vec<String> = Some(note).filter(|note| !note.is_empty()).into_iter().collect();
+    for (at, way) in ways.iter().enumerate() {
+        let more = format!("and {} more from the program's table", ways.len() - at);
+        let held: usize = said.iter().map(|one| one.chars().count() + 2).sum();
+        let rest = if at + 1 == ways.len() { 0 } else { 2 + more.chars().count() };
+        if held + way.chars().count() + rest > NOTE_MAX {
+            said.push(more);
+            break;
+        }
+        said.push(way.clone());
+    }
+    said.join("; ")
 }
 
 fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
@@ -2518,5 +2536,29 @@ impl Held for DocumentWorker {
 
     fn tell(&mut self, answer: &Value) {
         self.end.tell(answer.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{with_ways, NOTE_MAX};
+
+    #[test]
+    fn a_note_with_many_ways_stays_as_long_as_an_import_reads() {
+        let way = |n: usize| format!("way from the program's table: orbit 33, position {}, node {}", 7_000 + n, 90 + n);
+        let source = format!("script source sha256 {}", "a".repeat(64));
+        for before in [String::new(), source] {
+            for count in [0, 1, 2, 5, 6, 7, 8, 9, 40, 1_000] {
+                let ways: Vec<String> = (0..count).map(way).collect();
+                let note = with_ways(before.clone(), &ways);
+                assert!(note.chars().count() <= NOTE_MAX, "{count}: {note}");
+                assert!(note.starts_with(&before));
+                // Each way is said, or counted among the others.
+                let said = ways.iter().filter(|way| note.contains(way.as_str())).count();
+                let more =
+                    note.rsplit("and ").next().and_then(|end| end.strip_suffix(" more from the program's table"));
+                assert_eq!(said + more.map_or(0, |n| n.parse::<usize>().unwrap()), count, "{note}");
+            }
+        }
     }
 }
