@@ -246,8 +246,13 @@ fn compute_exit_pieces(exact: &Exact, derived: &Derived, cancel: Cancel) -> Resu
     let mut verdict = levels::label_checkpoint_of(exact, &labelled, derived.reachability(), None).map_err(|e| Halt::Failed(e.0))?;
     if matches!(verdict, Verdict::Unknown(_)) {
         cancel.check()?;
-        if let Ok(Partial::Total(row)) = nu::nu_of(exact, &labelled, derived.reachability()).map_err(|e| Halt::Failed(e.0))? {
-            verdict = levels::label_checkpoint_of(exact, &labelled, derived.reachability(), Some(&row.values()[..])).map_err(|e| Halt::Failed(e.0))?;
+        match nu::nu_of(exact, &labelled, derived.reachability()).map_err(|e| Halt::Failed(e.0))? {
+            Ok(Partial::Total(row)) => {
+                verdict = levels::label_checkpoint_of(exact, &labelled, derived.reachability(), Some(&row.values()[..])).map_err(|e| Halt::Failed(e.0))?;
+            }
+            Ok(_) => {}
+            // `jumble.off` refuses with the same code (`c600_command::jumble::exit`).
+            Err(r) => return Ok(Outcome::Refused { code: r.code.to_owned(), message: r.message }),
         }
     }
     match verdict {
