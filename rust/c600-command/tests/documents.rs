@@ -14,9 +14,9 @@ use c600_command::{
     code, draft_args, ActionEntry, Caller, CancelReason, CheckedFile, CommandLayer, CompletionKind, Direction,
     DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, JobEnd, LogFormat, MemoryRecorder, MemoryStore,
     PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Reserved, Secret, Shell, Status, Stop, Table,
-    TransactionKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    TransactionKind, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
+    DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
+    SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ORBITS};
@@ -251,6 +251,7 @@ fn args_of(row: &str) -> Value {
         LOG_CHECK_ROW => json::object([("file", text("logs/a.c600log"))]),
         LOG_IMPORT_ROW => import_args(true),
         EXIT_ROW => json::object([]),
+        BACKUP_ROW => json::object([("session", text("cmd-documents")), ("destination", text("logs/a.zip"))]),
         other => panic!("not a document row: {other}"),
     }
 }
@@ -283,8 +284,8 @@ impl Fixture {
     }
 }
 
-/// Without the host's document service, each of the ten rows (the six document rows, the three log rows and
-/// `app.exit`) is `KN5:input.row_not_built` and writes nothing, as before LP4-14.
+/// Without the host's document service, each of the eleven rows (the six document rows, the three log rows, `app.exit`
+/// and `file.session.backup`) is `KN5:input.row_not_built` and writes nothing, as before LP4-14.
 #[test]
 fn without_a_document_service_every_document_row_is_not_built() {
     let mut f = fixture(&[], false);

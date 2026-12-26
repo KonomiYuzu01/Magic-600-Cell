@@ -1,6 +1,6 @@
 //! The document rows and the redesigned log rows (ADR-D01.79 to .84 as revision 6's R-2 and R-3 amend them; LP4-14;
 //! draft): `file.document.new`, `.open`, `.save`, `.save_as`, `.compile` and `.close`, `file.log.export`, `.check` and
-//! `.import`, and `app.exit`, which saves the live session.
+//! `.import`, and `app.exit`, which saves the live session. `file.session.backup` (K2 P9) is one of them too.
 //!
 //! The command layer depends on no language crate (CT-LI-07), so it never reads, compiles or writes a document: the
 //! host's document service ([`Documents`]) does, over the log format and its compiler (`c600-log`) and the editor
@@ -17,14 +17,20 @@
 //!   passed is bound to its saved state.
 //! - `file.log.check`'s result names the file and the SHA-256 of the bytes it checked ([`CheckedFile`]), which
 //!   `file.log.import` names as its `checked` argument (the `file_check` gate: the same checked file digest).
+//! - A backup holds the one moment of its admission, the solve's half read by the layer ([`SolveMoment`]) and the other by
+//!   the service ([`TextsMoment`]). Its destination is taken once, by the admission ([`Documents::reserve_backup`]), and
+//!   goes to the writer with it ([`Documents::backup_reserved`]), which publishes only when the job's one decision
+//!   ([`JobEnd::decide`]) is its own. It says how it ended ([`BackupEnd`]), also when nobody can know.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use c600_kernel::json::{self, Value};
+use c600_kernel::ProtectionMode;
 
-use crate::receipt::Error;
+use crate::layer::HistoryPosition;
+use crate::receipt::{code, Error, Revision};
 
 /// `file.document.new {kind}`: a new untitled document, a log or a script.
 pub const DOCUMENT_NEW_ROW: &str = "file.document.new";
@@ -46,6 +52,8 @@ pub const LOG_CHECK_ROW: &str = "file.log.check";
 pub const LOG_IMPORT_ROW: &str = "file.log.import";
 /// `app.exit`: saves the live session without a prompt (ADR-D01.79).
 pub const EXIT_ROW: &str = "app.exit";
+/// `file.session.backup {session, destination}`: a file job on the exclusive lane, on the document worker alone (K2 P9).
+pub const BACKUP_ROW: &str = "file.session.backup";
 /// The live session's document id: the first document, always open (ADR-D01.79).
 pub const SESSION_DOCUMENT: &str = "session";
 /// The one journal range `file.log.export` takes (`JournalRangeRef`; draft): the live session's whole journal, at its
@@ -55,7 +63,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 10] = [
+pub const DOCUMENT_ROWS: [&str; 11] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -66,6 +74,7 @@ pub const DOCUMENT_ROWS: [&str; 10] = [
     LOG_CHECK_ROW,
     LOG_IMPORT_ROW,
     EXIT_ROW,
+    BACKUP_ROW,
 ];
 
 /// Whether `row` is one of [`DOCUMENT_ROWS`]: no run invokes one (the documents are the solver's).
@@ -164,6 +173,86 @@ pub struct ImportPlan {
     pub preferences: Option<String>,
 }
 
+/// The solve at the moment when a backup of it was admitted (K2 P9). Every action takes a new `order`, an undo too, so a
+/// solve that came back to an earlier state is not at the earlier moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolveMoment {
+    /// The session, its opening (the epoch), the mode, the head with its state, and the revisions.
+    pub revision: Revision,
+    /// The last action of the history that the backup holds.
+    pub order: u64,
+    pub moves: HistoryPosition,
+    pub layout: HistoryPosition,
+    pub protected: Vec<usize>,
+    pub policy: ProtectionMode,
+    /// The identity and the order of the pinned twist menu.
+    pub menu: Option<(String, String)>,
+}
+
+/// What stands beside the solve at that moment, as the document service pinned it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextsMoment {
+    /// The service's own name of the journal's settled bytes and the evidence beside them. No two moments of an opening
+    /// that differ in either share one.
+    pub journal: String,
+    /// The SHA-256 of the workspace, if there is one.
+    pub workspace: Option<String>,
+    /// The generation of the open documents.
+    pub documents: u64,
+}
+
+/// The one moment that a backup holds, as its result names it.
+pub(crate) fn basis(solve: &SolveMoment, texts: &TextsMoment) -> Value {
+    let number = |n: u64| Value::Int(n as i64);
+    let text = |s: &str| Value::String(s.to_owned());
+    let step = |target: Option<u64>| target.map_or(Value::Null, number);
+    let cursor = |at: &HistoryPosition| {
+        json::object([
+            ("undo", number(at.undo)),
+            ("redo", number(at.redo)),
+            ("undo_target", step(at.undo_target)),
+            ("redo_target", step(at.redo_target)),
+        ])
+    };
+    let menu = |(set, order): &(String, String)| json::object([("set", text(set)), ("order", text(order))]);
+    json::object([
+        ("revision", solve.revision.to_json()),
+        ("order", number(solve.order)),
+        ("moves", cursor(&solve.moves)),
+        ("layout", cursor(&solve.layout)),
+        ("protected", Value::Array(solve.protected.iter().map(|&orbit| number(orbit as u64)).collect())),
+        ("policy", text(crate::store::policy_name(solve.policy))),
+        ("menu", solve.menu.as_ref().map_or(Value::Null, menu)),
+        ("journal", text(&texts.journal)),
+        ("workspace", texts.workspace.as_deref().map_or(Value::Null, text)),
+        ("documents", number(texts.documents)),
+    ])
+}
+
+/// How a backup ended, as the one that wrote it knows.
+#[derive(Debug)]
+pub enum BackupEnd {
+    /// Its destination holds what it held before.
+    NotPublished(Error),
+    /// It is there and was read back. The value is what the service says of it.
+    Published(Value),
+    /// It is there and was read back, and may not outlast a loss of power, for this reason.
+    Uncertain(Value, Error),
+    /// Nobody can say whether it is there.
+    Unknown(Error),
+}
+
+/// Whether `file` can name a file in a folder that the solver opened, `<folder>/<path>`. A path of the computer never can,
+/// whichever system it is of.
+pub(crate) fn in_a_folder(file: &str) -> bool {
+    let named = |part: &str| !matches!(part, "" | "." | "..");
+    file.contains('/') && !file.contains(['\\', ':', '\0']) && file.split('/').all(named)
+}
+
+fn no_backup<T>() -> Result<T, Error> {
+    Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
+}
+
 /// The host's document service (ADR-D01.79 to .84; draft). Every method answers the value the layer digests into its
 /// receipt's result ([`crate::CommandLayer::document_result`]), or an error that the layer answers as a refusal
 /// (`Refused`) for a row that runs no job and as a failure (`Failed`) for a job. A refusal changes nothing; a write is
@@ -193,6 +282,34 @@ pub trait Documents: Send {
     fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error>;
     /// Only the issuing service can redeem this admission.
     fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error>;
+    /// Whether the service can make a backup now, and why not. It is asked for the row's availability, so it reads no file.
+    fn backup_ready(&self) -> Result<(), Error> {
+        no_backup()
+    }
+    /// What stands beside the solve now, for the question whether a backup still holds the present
+    /// ([`crate::CommandLayer::backup_is_current`]).
+    fn backup_moment(&self) -> Result<TextsMoment, Error> {
+        no_backup()
+    }
+    /// The admission of `file.session.backup` (K2 P9): resolves `destination` among the folders that the solver opened,
+    /// takes it once in the table that every save and export uses, and pins the texts, the workspace and the journal as they
+    /// stand at `solve`, which is now. The reservation holds all of it for [`Documents::backup_reserved`]. A refusal keeps
+    /// nothing, and no file is read or written.
+    fn reserve_backup(&mut self, _solve: &SolveMoment, _destination: &str) -> Result<(TextsMoment, Reserved), Error> {
+        no_backup()
+    }
+    /// Writes the backup that `reserved` admits, on the worker's thread, and takes no destination again. It looks at `stop`
+    /// as it works. Right before the file gets its name it asks `decide`, once, and goes on only at a yes; from then on a
+    /// stop comes too late. The destination is free when it returns, and it does not try again by itself. A panic after the
+    /// yes is told as [`BackupEnd::Unknown`].
+    fn backup_reserved(
+        &mut self,
+        _reserved: &Reserved,
+        _stop: &AtomicBool,
+        _decide: &mut dyn FnMut() -> bool,
+    ) -> BackupEnd {
+        no_backup().map_or_else(BackupEnd::NotPublished, BackupEnd::Published)
+    }
     /// `file.log.import`'s file check: the plan of a passed check of `checked`, refused when there is none for that
     /// file and digest, when it did not pass (with its first problem's code), or when the file's bytes are no longer
     /// the checked ones (`PS1:input.digest_mismatch`). Reading it changes nothing.
@@ -204,9 +321,9 @@ pub trait Documents: Send {
     fn exit(&mut self) -> Result<Value, Error>;
 }
 
-/// What an export owns from its admission on ([`Documents::reserve`]; K2 P3). Clones are one. Whoever decides how the job
-/// ends ([`JobEnd::decide`]) takes it: the service to write there, or the layer to give it back at once. Otherwise it is
-/// given back with the last clone.
+/// What an export or a backup owns from its admission on ([`Documents::reserve`], [`Documents::reserve_backup`]; K2 P3).
+/// Clones are one. Whoever decides how the job ends ([`JobEnd::decide`]) takes it: the service to write there, or the
+/// layer to give it back at once. Otherwise it is given back with the last clone.
 #[derive(Clone, Default)]
 pub struct Reserved(Arc<Mutex<Option<Box<dyn Any + Send>>>>);
 
@@ -238,6 +355,7 @@ pub(crate) type Publication = Arc<OnceLock<Result<Value, Error>>>;
 #[derive(Debug, Default)]
 pub struct JobEnd {
     decided: AtomicBool,
+    stopped: AtomicBool,
     told: Mutex<Publication>,
 }
 
@@ -246,6 +364,20 @@ impl JobEnd {
     /// the handle, which asks before it writes a file or keeps a check. Who comes second does neither.
     pub fn decide(&self) -> bool {
         !self.decided.swap(true, Ordering::SeqCst)
+    }
+
+    /// Ends the job for its caller, if nobody decided before. From then on its handle writes nothing.
+    pub(crate) fn stop(&self) -> bool {
+        let first = self.decide();
+        if first {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+        first
+    }
+
+    /// Whether the job was stopped, for a handle that works long.
+    pub(crate) fn stopped(&self) -> &AtomicBool {
+        &self.stopped
     }
 
     /// The handle tells the job's answer once what it made has its name and is free, though its thread still works.
@@ -257,6 +389,7 @@ impl JobEnd {
     pub(crate) fn begin(&self) -> Publication {
         let answer = Publication::default();
         *self.told.lock().unwrap_or_else(PoisonError::into_inner) = answer.clone();
+        self.stopped.store(false, Ordering::SeqCst);
         self.decided.store(false, Ordering::SeqCst);
         answer
     }
