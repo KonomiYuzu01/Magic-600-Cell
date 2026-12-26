@@ -483,6 +483,8 @@ internal static partial class Program
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.
         tests.AddRange(K2P4ViewTests());
         tests.AddRange(K2P4WindowTests());
+        // K2's packages SM-07 and SM-12: the choice of the puzzle, and the table of sound events.
+        tests.AddRange(K2SmTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
