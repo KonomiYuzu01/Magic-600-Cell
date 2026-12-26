@@ -443,6 +443,10 @@
       "glyph": "eye-off",
       "fallback": "C"
     },
+    "workspace.finish-": {
+      "glyph": "flag",
+      "fallback": "Fi"
+    },
     "workspace.gallery": {
       "glyph": "gallery-vertical-end",
       "fallback": "G"

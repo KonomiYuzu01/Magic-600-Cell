@@ -24,11 +24,13 @@ internal sealed class SolvingSteps(FrameModel model)
 
     /// <summary>The frame shows this layout, after a choice, a reset or any change; changed: it is not the layout's own
     /// arrangement. Whether the steps belong to it, open or closed by the solver: then the layout without them counts as
-    /// changed, and its reset brings them back.</summary>
-    public bool Stand(string layout, bool changed)
+    /// changed, and its reset brings them back. bare: the layout has the map of the orbits of its own, in their place
+    /// (<see cref="OrbitMap.Pane"/>): it never gets them by itself, and what the solver opens there is the solver's.</summary>
+    public bool Stand(string layout, bool changed, bool bare = false)
     {
         var same = _in == layout;
         (_in, Owed) = (layout, false);
+        if (bare) return false;
         if (model.IsOpen(Pane))
         {
             _had.Add(layout);

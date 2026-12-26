@@ -37,6 +37,7 @@
     "workspace.set layout:script": "workspace.script",
     "workspace.set layout:analyse": "workspace.analyse",
     "workspace.set layout:reference": "workspace.reference",
+    "workspace.set layout:finish-": "workspace.finish-",
     "workspace.set layout:gallery": "workspace.gallery"
   },
   "labelOnly": [

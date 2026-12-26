@@ -1038,8 +1038,8 @@ sample programs under `data/samples/`, whose entry points give fixed results.
 ### A5 stage 8: colour, type, icons, motion and the component gallery
 
 Look Lab opens on the Solve workspace. F9 steps through the screens of this stage; F6 (and the palette row
-"Theme: next of the six presets") steps through Graphite and Paper with their three scene looks; key 5 opens the
-Gallery workspace.
+"Theme: next of the six presets") steps through Graphite and Paper with their three scene looks; the
+workspace ring opens the Gallery workspace.
 
 - The two families are two characters (`character` in `data/design/themes/*.json`): Graphite builds depth with
   hairlines and square corners, Paper with tone steps and soft corners. The Appearance dock can draw a family the

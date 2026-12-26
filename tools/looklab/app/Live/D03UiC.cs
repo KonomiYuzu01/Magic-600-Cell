@@ -766,8 +766,10 @@ internal static class D03UiC
         LineEdit? Field() => frame.FindChild(ChromeFrame.SaveNameField, true, false) as LineEdit;
         void Press(string id)
         {
-            Button tab = frame.FindChildren("*", "Button", true, false).OfType<Button>().First(button => button.HasMeta("workspace") && (string)button.GetMeta("workspace") == id);
-            tab.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            Button? tab = frame.FindChildren("*", "Button", true, false).OfType<Button>().FirstOrDefault(button => button.HasMeta("workspace") && (string)button.GetMeta("workspace") == id);
+            // The Gallery has a tab only while it is shown; its row selects it.
+            if (tab == null) Require(frame.SelectWorkspace(id), fault, "no layout is named " + id); else tab.EmitSignal(BaseButton.SignalName.Pressed);
+            frame.Flush();
         }
         void Push(string name) { Named(name)!.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush(); }
         try

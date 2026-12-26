@@ -132,8 +132,51 @@
       }
     },
     {
+      "id": "finish-",
+      "name": "Finish",
+      "arrangement": {
+        "docks": {
+          "left": null,
+          "right": "history",
+          "bottom": null
+        },
+        "pair": {
+          "arrangement": "side",
+          "ratio": 0.5
+        },
+        "focus": false,
+        "centre": {
+          "split": "horizontal",
+          "ratio": 0.6,
+          "a": {
+            "tabs": [
+              "pair"
+            ],
+            "active": 0
+          },
+          "b": {
+            "split": "vertical",
+            "ratio": 0.7,
+            "a": {
+              "tabs": [
+                "orbits"
+              ],
+              "active": 0
+            },
+            "b": {
+              "tabs": [
+                "record"
+              ],
+              "active": 0
+            }
+          }
+        }
+      }
+    },
+    {
       "id": "gallery",
       "name": "Gallery",
+      "bar": false,
       "arrangement": {
         "docks": {
           "left": null,
