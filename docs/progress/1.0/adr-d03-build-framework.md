@@ -1639,7 +1639,7 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   - The open card shows "Reward:" and those words on one surface under the card's rows. The surface is a container
     with no drawing; its meta `slot` names the proposed slot. The three slots are proposed and not accepted, so no
     role was added to the design system.
-  - With rewards off (`appearance.rewards.set`) the surface keeps its place and its words are hidden.
+  - With rewards off (`reward.set`; `appearance.rewards.set` until K2 SM-01) the surface keeps its place and its words are hidden.
   - The card says what the reward is. Whether it has been earned, and the content it opens, are not on sample data:
     the occasion is recorded by the learning store and the content is the theory book's, both in K2.
 - **Machine:** L, F. 3 hours.

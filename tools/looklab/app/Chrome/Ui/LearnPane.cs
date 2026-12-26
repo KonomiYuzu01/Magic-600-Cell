@@ -42,7 +42,9 @@ public sealed partial class LearnPane : PanelContainer
     private readonly MarginContainer reward = new() { Name = "LearnReward" };
     private readonly Label rewardText = new() { Name = "LearnRewardText", ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
     private bool rewards = true;
-    /// <summary>The reward switch (appearance.rewards.set): off hides the reward's words and keeps its place.</summary>
+    /// <summary>The switch of each occasion's mark, by the host's settings; without a host every one is drawn.</summary>
+    public Func<string, bool>? Marks { get; set; }
+    /// <summary>The reward switch (reward.set): off hides the reward's words and keeps its place.</summary>
     public bool Rewards
     {
         get => rewards;
@@ -160,7 +162,7 @@ public sealed partial class LearnPane : PanelContainer
         reward.Visible = line != null;
         reward.SetMeta("slot", open?.Reward?.Slot ?? "");
         rewardText.Text = line ?? "";
-        rewardText.Modulate = rewardText.Modulate with { A = Rewards ? 1 : 0 };
+        rewardText.Modulate = rewardText.Modulate with { A = Rewards && (open?.Reward is not { } its || Marks?.Invoke(Occasions.Of(its.Slot)) != false) ? 1 : 0 };
     }
 
     private static ScrollContainer Scroll(float ratio) => new()

@@ -123,10 +123,16 @@ public sealed partial class AppearancePanel : ScrollContainer
         Place(reduced);
         if (marks)
         {
-            // The table has no row for rewards yet; the control runs what the draft row appearance.rewards.set runs.
+            // K2 SM-01: one switch for all the small marks and one for each occasion; the row reward.set sets the same.
             var rewards = new CheckButton { Name = SettingsList.RewardsControl, Text = "Rewards", ButtonPressed = Look.Rewards, TooltipText = "A completion's moment is drawn; off, its place stays" };
             rewards.Toggled += on => Edit(a => a.Rewards = on, true, false);
             Place(rewards);
+            foreach (var (occasion, label) in Occasions.Each)
+            {
+                var mark = new CheckButton { Name = SettingsList.MarkControl(occasion), Text = "    " + label, ButtonPressed = Look.MarkOn(occasion), Disabled = !Look.Rewards, TooltipText = "The small mark of this moment; the history keeps its entry" };
+                mark.Toggled += on => Edit(a => a.SetMark(occasion, on), true, false);
+                Place(mark);
+            }
             var buttons = new CheckButton { Name = SettingsList.ButtonsControl, Text = "Buttons beside a piece", ButtonPressed = Look.PieceButtons, TooltipText = "Target, follow, pin and protect stand beside the selected piece" };
             buttons.Toggled += on => Edit(a => a.PieceButtons = on, true, false);
             Place(buttons);

@@ -408,7 +408,8 @@ class E8UnlockSurfaces(unittest.TestCase):
                       "public bool Rewards"):
             self.assertIn(needs, pane)
         # With rewards off the surface keeps its place and hides its words.
-        self.assertIn("rewardText.Modulate = rewardText.Modulate with { A = Rewards ? 1 : 0 };", pane)
+        self.assertIn("rewardText.Modulate = rewardText.Modulate with { A = Rewards && (open?.Reward is not { } its "
+                      "|| Marks?.Invoke(Occasions.Of(its.Slot)) != false) ? 1 : 0 };", pane)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("learnPane.Rewards = look.Rewards;", chrome)
         self.assertEqual(text(LAB / "tests" / "D03ETests.cs").count("D03ERewardsReadOnTheirCards"), 3)

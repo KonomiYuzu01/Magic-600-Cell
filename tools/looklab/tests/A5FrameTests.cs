@@ -55,10 +55,10 @@ internal static partial class Program
     private static void A5CommandsRegistryKeymapAndPalette()
     {
         CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
-        // 218: H-08 with LP5's research delta (docs/progress/1.0/command-rows-research.json), LP4's document rows
-        // (docs/progress/1.0/command-rows-lp4.json, ADR-D01.84), and ADR-D02's word commit and the setup slot's two rows
-        // (docs/progress/1.0/command-rows-d02.json).
-        Equal(registry.Order.Count, 218); Equal(registry.Commands["session.new"].Label, "New solve"); Equal(CommandRegistry.Location("view.preview.open"), "view");
+        // 220: H-08 with LP5's research delta (docs/progress/1.0/command-rows-research.json), LP4's document rows
+        // (docs/progress/1.0/command-rows-lp4.json, ADR-D01.84), ADR-D02's word commit and the setup slot's two rows
+        // (docs/progress/1.0/command-rows-d02.json), and K2's two rows of the program's own settings (command-rows-28a.json).
+        Equal(registry.Order.Count, 220); Equal(registry.Commands["session.new"].Label, "New solve"); Equal(CommandRegistry.Location("view.preview.open"), "view");
         string text = Read("data/design/keymap.json");
         Keymap keys = Keymap.Parse(text, registry);
         Check(registry.Commands.ContainsKey("radial.view") && keys.Radials["radial.view"].Entries.Count == 6, "a radial menu is not a command");

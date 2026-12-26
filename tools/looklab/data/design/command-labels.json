@@ -93,6 +93,8 @@
     "type.scale.set": "Selects the type scale of interface, content and code text. Undo layout change takes it back.",
     "motion.preset.set": "Selects a motion preset. Motion never changes the puzzle. Undo layout change takes it back.",
     "motion.reduced.set": "Turns reduced motion on or off; it is off by default. Undo layout change takes it back.",
+    "sound.set": "Turns sound, or one cue, on or off, and sets its level from 0 to 10. Undo layout change takes it back.",
+    "reward.set": "Shows or hides the small mark of a milestone, or of all of them. The history keeps its entries. Undo layout change takes it back.",
     "panel.mount": "Mounts a program's panel at one of its declared places, such as a dock slot or a free view. Undo layout change takes it back.",
     "panel.unmount": "Removes a mounted script panel. Global and Local stay. Undo layout change takes it back.",
     "radial.edit": "Edits a radial menu you can change; each entry acts like its palette row. Undo layout change takes it back.",

@@ -1,0 +1,239 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>
+/// The program's own settings, in one small file beside the customisations (settings.json): sound, the small marks, high contrast,
+/// reduced motion and the buttons beside a piece. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
+/// file is read once, at the start, and written after each change of the appearance, an undo's too. The window's appearance has
+/// the values; this class only reads and writes them.
+/// </summary>
+/// <remarks>
+/// What must not happen: a start that a file stops (it is put aside under another name, and the standard values stand); half a file
+/// (the new one is whole on the disk before it takes the name); a loss of what this program does not know (only what changed is put
+/// into what the file has by then, so a later version's fields, its cues and another window's changes stay).
+/// </remarks>
+internal sealed class OwnSettings
+{
+    public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
+    public const int Version = 1;
+    private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons" }).ToArray();
+
+    private enum Found { None, Good, Damaged, Held }
+    private readonly string _path;
+    private readonly (string Path, JsonNode? Value)[] _start = Array.Empty<(string, JsonNode?)>();
+    // The values that the file has, as far as this window knows. Null until they are laid.
+    private Dictionary<string, string>? _kept;
+    private string? _said;
+
+    public OwnSettings(string folder)
+    {
+        _path = Path.Combine(folder, FileName);
+        Found found = Read(out JsonObject root);
+        if (found == Found.Good) _start = Entries(root).Where(entry => entry.Fits).Select(entry => (entry.Path, entry.Value)).ToArray();
+        if (found == Found.Held) Why = Held;
+        if (found == Found.Damaged && PutAside() is var aside) (Why, Line) = (aside == null ? Damaged : null, Damaged + ". " + (aside == null ? $"It could not be renamed and is still {FileName}." : $"It was kept as {aside}."));
+        else if (Why != null) Line = Why + ".";
+        if (Line != null) Line = Off + Line;
+    }
+
+    /// <summary>What the start has to say, once, or null. It names the file and no folder.</summary>
+    public string? Line { get; }
+    /// <summary>Why the last change is not in the file, or null.</summary>
+    public string? Why { get; private set; }
+    /// <summary>The open window's choice of sound, which its sounds read (<see cref="SoundSettings"/>).</summary>
+    public static SoundChoice? Sound { get; internal set; }
+
+    /// <summary>Whether a place in the list of own changes is one of these settings, and not the customisations'.</summary>
+    public static bool Holds(string place) => Regex.IsMatch(place, @"\Atheme\.(contrast|motion|rewards|buttons|sound|cue)(\.|\z)");
+
+    /// <summary>Puts the file's values into the appearance, at the start.</summary>
+    public void Lay(Appearance look)
+    {
+        foreach (var (path, value) in _start) Set(look, path, value);
+        _kept = Values(look);
+    }
+
+    /// <summary>Writes what is another value now. What the window has to say where it could not, once, or null.</summary>
+    public string? Keep(Appearance look)
+    {
+        if (_kept == null) return null;
+        Dictionary<string, string> now = Values(look);
+        string[] changed = now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray();
+        Why = changed.Length == 0 ? null : Write(now, changed);
+        if (Why == null) _kept = now;
+        string? said = Why == _said ? null : Why;
+        _said = Why;
+        return said == null ? null : OwnChanges.NotKept + ": " + said;
+    }
+
+    // ----- the values -----
+
+    private static Dictionary<string, string> Values(Appearance look)
+    {
+        static string Json(bool on) => on ? "true" : "false";
+        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["sound/on"] = Json(!look.Sound.Muted), ["sound/level"] = look.Sound.Level?.ToString(CultureInfo.InvariantCulture) ?? "null", ["marks/all"] = Json(look.Rewards),
+            ["high_contrast"] = Json(look.HighContrast), ["reduced_motion"] = Json(look.ReducedMotion), ["piece_buttons"] = Json(look.PieceButtons),
+        };
+        foreach (var (occasion, _) in Occasions.Each) values["marks/" + occasion] = Json(look.MarkOn(occasion));
+        foreach (var cue in look.Sound.Cues) values[Cues + cue.Key] = Json(cue.Value);
+        return values;
+    }
+
+    private static void Set(Appearance look, string path, JsonNode? value)
+    {
+        if (path == "sound/level") { look.Sound.Level = value?.GetValue<int>(); return; }
+        bool on = value!.GetValue<bool>();
+        if (path == "sound/on") look.Sound.Muted = !on;
+        else if (path.StartsWith(Cues, StringComparison.Ordinal)) look.Sound.Set(path[Cues.Length..], on);
+        else if (path == "marks/all") look.Rewards = on;
+        else if (path == "high_contrast") look.HighContrast = on;
+        else if (path == "reduced_motion") look.ReducedMotion = on;
+        else if (path == "piece_buttons") look.PieceButtons = on;
+        else look.SetMark(path["marks/".Length..], on);
+    }
+
+    // ----- the file -----
+
+    private static bool Fits(string path, JsonNode? value) => path == "sound/level"
+        ? value is null || value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && number.TryGetValue(out int level) && level is >= 0 and <= SoundChoice.Loudest
+        : value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
+
+    // What the file has of the values above, each with whether it is in this program's form. A name that is not known is not among them.
+    private static IEnumerable<(string Path, JsonNode? Value, bool Fits)> Entries(JsonObject root)
+    {
+        IEnumerable<string> cues = root["sound"] is JsonObject sound && sound["cues"] is JsonObject set ? set.Select(cue => cue.Key).Where(SoundChoice.IsCue) : Array.Empty<string>();
+        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)))
+        {
+            JsonNode? at = root; bool there = true, fits = true;
+            foreach (string name in path.Split('/'))
+            {
+                if (at is not JsonObject group) { fits = false; break; }
+                if (!(there = group.TryGetPropertyValue(name, out at))) break;
+            }
+            if (there) yield return (path, at, fits && Fits(path, at));
+        }
+        if (root["sound"] is JsonObject parts && parts.TryGetPropertyValue("cues", out JsonNode? all) && all is not JsonObject) yield return (Cues, all, false);
+    }
+
+    // The file as it is now. This version's own file with a value that is in another form is damaged; a later version's is not.
+    private Found Read(out JsonObject root)
+    {
+        root = new JsonObject { ["format"] = Format, ["version"] = Version, ["sound"] = new JsonObject { ["on"] = true, ["level"] = null, ["cues"] = new JsonObject() }, ["marks"] = new JsonObject() };
+        string text;
+        try { text = File.ReadAllText(_path); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return Found.None; }
+        catch (Exception e) when (Storage(e)) { return Found.Held; }
+        try
+        {
+            if (JsonNode.Parse(text) is JsonObject own && own["format"]?.GetValue<string>() == Format && own["version"] is JsonValue number && number.TryGetValue(out int version) && version >= 1
+                && Entries(own).ToArray() is var entries && (version > Version || entries.All(entry => entry.Fits)))
+            {
+                root = own;
+                return Found.Good;
+            }
+        }
+        // A name that stands twice in an object is an ArgumentException.
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException) { }
+        return Found.Damaged;
+    }
+
+    private static bool Storage(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+
+    private string? PutAside()
+    {
+        for (int n = 1; ; n++)
+        {
+            string name = $"settings.set-aside-{n}.json", to = Path.Combine(Path.GetDirectoryName(_path)!, name);
+            if (File.Exists(to)) continue;
+            try { File.Move(_path, to); return name; }
+            catch (IOException) when (File.Exists(to)) { }
+            catch (Exception e) when (Storage(e)) { return null; }
+        }
+    }
+
+    // Why it is not written, or null.
+    private string? Write(IReadOnlyDictionary<string, string> now, IReadOnlyList<string> changed)
+    {
+        Found found = Read(out JsonObject root);
+        if (found == Found.Held) return Held;
+        if (found == Found.Damaged && PutAside() == null) return Damaged;
+        bool another = found != Found.Good, left = false;
+        foreach (string path in another ? now.Keys.ToArray() : changed)
+        {
+            string[] names = path.Split('/'); JsonObject? group = root;
+            foreach (string name in names[..^1])
+            {
+                if (!group.ContainsKey(name)) group[name] = new JsonObject();
+                if ((group = group[name] as JsonObject) == null) break;
+            }
+            if (group == null || group.TryGetPropertyValue(names[^1], out JsonNode? old) && !Fits(path, old)) { left = true; continue; }
+            JsonNode? value = now.TryGetValue(path, out string? text) ? JsonNode.Parse(text) : null;
+            if (text == null) another |= group.Remove(names[^1]);
+            else if (!group.ContainsKey(names[^1]) || !JsonNode.DeepEquals(group[names[^1]], value)) { group[names[^1]] = value; another = true; }
+        }
+        string part = _path + ".part";
+        try
+        {
+            if (another)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+                using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    file.Write(Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"));
+                    file.Flush(true);
+                }
+                File.Move(part, _path, overwrite: true);
+            }
+        }
+        catch (Exception e) when (Storage(e)) { return Unwritten; }
+        return left ? Later : null;
+    }
+}
+
+/// <summary>The two rows of the table that set sound and the small marks (sound.set, reward.set): who may, and what their argument
+/// says. The window carries them out (D03/RowsSettings.cs).</summary>
+internal static class SettingRows
+{
+    public const string SoundRow = "sound.set", MarksRow = "reward.set", NotGranted = "LG3:capability.not_granted", NoSounds = "there are no sounds in this version";
+    // Where the solver's own hand picks a row by its name. A key and a radial menu come from a key map, which may be read from a file, and
+    // what is not named here, a program's surface among them, is not the solver's hand.
+    private static readonly string[] Hands = { "command palette", "context menu" };
+
+    /// <summary>Why this caller may not change a setting, or null.</summary>
+    public static string? Refused(UserEvent? asked) => asked is { Kind: "click" } && Hands.Contains(asked.Input) ? null : $"Only you set sound and marks, in the Appearance panel or the command palette ({NotGranted})";
+
+    /// <summary>The change that an argument names, or why it names none: an occasion or a cue, "all" without one; on, off, or the other
+    /// one without either; and for all sound a level from 0 to 10, which stays without one. <paramref name="cues"/> is the table's.</summary>
+    public static (Action<Appearance>? Change, string? Why) Read(string row, string? argument, IReadOnlyDictionary<string, bool> cues)
+    {
+        var words = new Queue<string>((argument ?? "").Split(new[] { ':', ' ' }, StringSplitOptions.RemoveEmptyEntries));
+        string what = words.Count > 0 && words.Peek() is not ("on" or "off") ? words.Dequeue() : Occasions.All;
+        bool all = what == Occasions.All, sound = row == SoundRow;
+        if (!all && !(sound ? cues.ContainsKey(what) : Occasions.Each.Any(o => o.Id == what))) return (null, $"no {(sound ? "sound" : "occasion")} is named {what}");
+        bool? on = words.Count > 0 && words.Peek() is "on" or "off" ? words.Dequeue() == "on" : null;
+        int? level = null;
+        if (words.Count > 0 && sound && all && on != null && words.Peek() is var last && (last == "null" || int.TryParse(last, NumberStyles.None, CultureInfo.InvariantCulture, out int loud) && loud <= SoundChoice.Loudest && (level = loud) != null)) words.Dequeue();
+        if (words.Count > 0) return (null, sound && all && on != null ? $"the level is a number from 0 to {SoundChoice.Loudest}" : "nothing to do for " + argument);
+        return (look =>
+        {
+            if (!sound && all) look.Rewards = on ?? !look.Rewards;
+            else if (!sound) look.SetMark(what, on ?? !look.MarkOn(what));
+            else if (!all) look.Sound.Set(what, on ?? !(look.Sound.Cues.TryGetValue(what, out bool now) ? now : cues[what]));
+            else (look.Sound.Muted, look.Sound.Level) = (!(on ?? look.Sound.Muted), level ?? look.Sound.Level);
+        }, null);
+    }
+}

@@ -74,16 +74,6 @@
    "request": "CR-D03-13"
   },
   {
-   "id": "appearance.rewards.set",
-   "label": "Milestone marks",
-   "kind": "workspace",
-   "contexts": [
-    "any"
-   ],
-   "note": "Shows or hides the milestone mark's drawing. A completion entry and the mark's place stay either way. Argument: on or off; none toggles.",
-   "request": "CR-D03-7"
-  },
-  {
    "id": "target.block.next",
    "label": "Next block member",
    "kind": "workspace",
