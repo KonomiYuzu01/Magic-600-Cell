@@ -83,9 +83,19 @@ impl Exact {
     }
 }
 
+/// What an exit proved of the active branch, which every later crossing on that branch begins with.
+struct Exit {
+    /// The exact word from the start to the exit, and its number of letters.
+    word: Sha256,
+    count: u64,
+    /// The SHA-256 of the exit's record.
+    record: String,
+}
+
 pub(crate) struct Poses {
     pieces: Vec<Pose>,
     occupant: Vec<usize>,
+    exits: HashMap<u64, Exit>,
 }
 
 fn feed(h: &mut Sha256, t: &Twist) {
@@ -96,7 +106,11 @@ fn feed(h: &mut Sha256, t: &Twist) {
 
 impl Poses {
     pub fn solved() -> Self {
-        Self { pieces: vec![Pose::K(0); PIECES], occupant: (0..PIECES).collect() }
+        Self { pieces: vec![Pose::K(0); PIECES], occupant: (0..PIECES).collect(), exits: HashMap::new() }
+    }
+
+    pub fn are_solved(&self) -> bool {
+        self.pieces.iter().all(|pose| *pose == Pose::K(0))
     }
 
     // Retained turns after an exit also move invisible frames. Never
@@ -212,7 +226,8 @@ impl Poses {
     }
 
     // Entry proves the retained suffix since the last active exit. Exit
-    // binds the whole active exact word, even across previous episodes.
+    // binds the whole active exact word, even across previous episodes. Both
+    // read the branch from that exit on, so each letter is read once or twice.
     pub fn witness(
         &mut self,
         exact: &Exact,
@@ -224,11 +239,16 @@ impl Poses {
         let crossing = field(action, "crossing")?;
         ensure(field(crossing, "identity")? == &exact.identity, "crossing identity")?;
         let exit = string(action, "kind")? == "exit";
-        let (mut at, mut count, mut hash) = (0, 0, Sha256::new());
-        let (mut episode, mut root) = (0, None);
-        while at != index.head {
-            at = index.get(at)?.child;
-            ensure(at != 0, "broken active branch")?;
+        let (mut since, mut root) = (Vec::new(), index.head);
+        while root != 0 && !self.exits.contains_key(&root) {
+            since.push(root);
+            root = index.get(root)?.parent;
+        }
+        let (mut count, mut hash, mut episode) = (0, Sha256::new(), 0);
+        if let Some(last) = self.exits.get(&root).filter(|_| exit) {
+            (count, hash) = (last.count, last.word.clone());
+        }
+        for at in since.into_iter().rev() {
             let tx = index.action(at)?;
             match string(&tx, "kind")? {
                 "commit" => {
@@ -246,11 +266,7 @@ impl Poses {
                     }
                 }
                 "crossing" => episode = at,
-                "exit" if !exit => {
-                    root = Some((at, sha256_hex(field(&tx, "crossing")?.canonical().as_bytes())));
-                    hash = Sha256::new();
-                    count = 0;
-                }
+                "exit" => return Err(bad("an exit without its witness")),
                 "jumble_move" | "jumble_word" if exit => {
                     for t in exact.twists(&tx, false)? {
                         feed(&mut hash, &t);
@@ -272,11 +288,11 @@ impl Poses {
             field(crossing, "journal")?
         } else {
             ensure(
-                match root {
-                    Some((n, d)) => {
+                match self.exits.get(&root) {
+                    Some(last) => {
                         string(crossing, "entrance")? == "exit_root"
-                            && string(crossing, "crossing")? == format!("e{n}")
-                            && string(crossing, "exit")? == d
+                            && string(crossing, "crossing")? == format!("e{root}")
+                            && string(crossing, "exit")? == last.record
                     }
                     None => string(crossing, "entrance")? == "solved_witness",
                 },
@@ -284,6 +300,14 @@ impl Poses {
             )?;
             crossing
         };
-        ensure(nat(witness, "letters")? == count && string(witness, "word")? == hex(&hash.finish()), "crossing word")
+        ensure(
+            nat(witness, "letters")? == count && string(witness, "word")? == hex(&hash.clone().finish()),
+            "crossing word",
+        )?;
+        if exit {
+            let record = sha256_hex(crossing.canonical().as_bytes());
+            self.exits.insert(nat(action, "order")?, Exit { word: hash, count, record });
+        }
+        Ok(())
     }
 }
