@@ -11,6 +11,12 @@ internal interface IMacrosAdapter : IShellAdapter
 {
     /// <summary>The Library dock of this frame. The sample window has a library of its own and never asks.</summary>
     Control Dock(ChromeFrame frame, CommandRegistry registry);
+
+    /// <summary>The macro of a record, for its tile beside its name in another panel, or null while it is not read.</summary>
+    SolveMacro? Macro(string record);
+    void Redraw();
+    /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
+    void Name(string args, long letters);
 }
 
 internal static partial class ShellAdapters
@@ -32,12 +38,23 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
     public Control Dock(ChromeFrame frame, CommandRegistry registry)
     {
         _macros = new SolveMacros();
+        _macros.Told += () => { ShellAdapters.History.Redraw(); ShellAdapters.Draft.Redraw(); };
         _panel = new SolveMacrosPanel(_macros, () => frame.Tokens)
         {
             Unavailable = (row, argument) => _seat is not { } seat ? SessionRows.NoSession : registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt,
+            RailOrder = () => ShellAdapters.Rail.Order,
         };
         return _panel;
     }
+
+    public SolveMacro? Macro(string record) => _macros.Macro(record);
+    public void Redraw() => _panel?.Refresh();
+    public void Name(string args, long letters)
+    {
+        _macros.Name(args, letters);
+        if (_seat is { } seat && _panel is { } panel) seat.Frame.RevealAndFocus(DockSide.Left, "library", panel.NameField);
+    }
+
 
     public void Attach(AdapterSeat seat)
     {
@@ -117,6 +134,13 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             Say(seat, command, busy);
             return;
         }
+        SentCall Send(string row, string args, bool confirms) => seat.Send(row, args, asked is null ? null : asked with { Confirms = confirms });
+        HostPreview? Preview() => seat.Library is { } library && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
+        if (SolveMacros.OfBlock(argument))
+        {
+            _macros.Change(argument!, (row, args) => Send(row, args, false), Preview);
+            return;
+        }
         var press = _macros.Press(command, argument);
         if (press.Why is { } why)
         {
@@ -124,10 +148,14 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         }
         else if (press is { Row: { } row, Args: { } args })
         {
-            var sent = seat.Send(row, args, asked is null ? null : asked with { Confirms = press.Confirms });
+            var sent = Send(row, args, press.Confirms);
             if (_macros.Sent(press, sent) is { } done)
             {
                 seat.Frame.Say(done);
+            }
+            else if (press.Copy != null)
+            {
+                _macros.Copied((of, with) => Send(of, with, false), Preview);
             }
             // A receipt says its own refusal.
             else if (sent.Receipt is null && _macros.Refused is { } not)

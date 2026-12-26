@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Godot;
 using Magic600.Chrome;
 
@@ -15,6 +17,8 @@ internal interface IRailAdapter : IPartAdapter
 
     /// <summary>K2 gap package 6: the position that is chosen on the opened orbit's page, or null.</summary>
     OrbitPlace? Chosen { get; }
+    /// <summary>The orbits as the rail lays them out now, or null without a rail.</summary>
+    IReadOnlyList<int>? Order { get; }
 }
 
 internal static partial class ShellAdapters
@@ -59,8 +63,12 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
             return null;
         }
         _page.Changed += () => { if (Shows(_view)) _view!.Refresh(); };
-        return _rail = new OrbitRail(_model, () => frame.Tokens) { Opened = orbit => Page(frame, orbit) };
+        _rail = new OrbitRail(_model, () => frame.Tokens) { Opened = orbit => Page(frame, orbit) };
+        _rail.OrderChanged += ShellAdapters.Macros.Redraw;
+        return _rail;
     }
+
+    public IReadOnlyList<int>? Order => _rail?.Cells().Select(cell => cell.Orbit).ToArray();
 
     private static bool Shows(OrbitPageView? view) => view is not null && GodotObject.IsInstanceValid(view) && !view.IsQueuedForDeletion();
 

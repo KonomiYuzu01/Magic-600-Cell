@@ -150,7 +150,7 @@ internal static partial class Program
         foreach (string library in new[] { "library first", "library empty" }) Without(library, request, root => root["value"]!);
         Without("history empty", SolveRequests.History(false, 4), root => root["value"]!, "history", "reading", "revision", "version");
         Without("selected none", SolveRequests.Selected, root => root["value"]!);
-        Without("library first", request, root => root["value"]!["macros"]![1]!, "effect", "note", "origin", "pending", "saved", "tile", "ways");
+        Without("library first", request, root => root["value"]!["macros"]![1]!);
         Without("history first", SolveRequests.History(false, 4), root => root["value"]!, "history", "reading", "revision", "version");
         Without("history first", SolveRequests.History(false, 4), root => root["value"]!["entries"]![0]!, "aids", "caller", "event");
         Without("phases changed", SolveRequests.Phases, root => root["value"]!["phases"]![1]!);

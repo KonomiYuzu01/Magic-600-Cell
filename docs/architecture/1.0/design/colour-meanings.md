@@ -199,10 +199,10 @@ Two meanings are compared where they can stand in one place.
 
 | Meaning | Where | Graphite today | Graphite next | Paper today | Paper next | Beside colour | Source |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **tile.1** Colour 1 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library | none | `#e78dc0` open, proposed (the drawing has `#d075ab`) | none | `#983e78` open, proposed (the drawing has `#983c75`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
-| **tile.2** Colour 2 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library | none | `#00bcc1` open, proposed (the drawing has `#00aeae`) | none | `#0f656f` open, proposed (the drawing has `#007272`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
-| **tile.3** Colour 3 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library | none | `#c8942d` open, proposed (the drawing has `#c28e24`) | none | `#7d6600` open, proposed (the drawing has `#825b00`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
-| **tile.4** Colour 4 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library | none | `#59a0f5` open, proposed (the drawing has `#549de5`) | none | `#006dc0` open, proposed (the drawing has `#0465af`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
+| **tile.1** Colour 1 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library, steps, history | `#eb8ec4` | `#e78dc0` open, proposed (the drawing has `#d075ab`) | `#7e235e` | `#983e78` open, proposed (the drawing has `#983c75`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
+| **tile.2** Colour 2 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library, steps, history | `#4aebeb` | `#00bcc1` open, proposed (the drawing has `#00aeae`) | `#003b3b` | `#0f656f` open, proposed (the drawing has `#007272`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
+| **tile.3** Colour 3 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library, steps, history | `#fec766` | `#c8942d` open, proposed (the drawing has `#c28e24`) | `#442e00` | `#7d6600` open, proposed (the drawing has `#825b00`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
+| **tile.4** Colour 4 of 4 for a macro's tile. The solver chooses it, and it says nothing else. | library, steps, history | `#6eb6ff` | `#59a0f5` open, proposed (the drawing has `#549de5`) | `#004f8a` | `#006dc0` open, proposed (the drawing has `#0465af`) | shape: the pattern of the tile and the name of the macro | pick page I5.1 |
 
 ### Words in scripts
 
@@ -314,6 +314,10 @@ Two meanings are compared where they can stand in one place.
 | height.4 | `tint.jumble.height.4` |
 | height.6 | `tint.jumble.height.6` |
 | height.above | `tint.jumble.height.above` |
+| tile.1 | `tile.1` |
+| tile.2 | `tile.2` |
+| tile.3 | `tile.3` |
+| tile.4 | `tile.4` |
 | word.keyword | `syntax.keyword` |
 | word.object | `syntax.reference` |
 | word.type | `syntax.type` |
@@ -474,16 +478,18 @@ After the proposals. Both rows name another carrier, so none of these is refused
 - mark.wanted: mark.occupant, sticker.6
 - mark.buffer_a: mark.buffer_b
 - mark.protected: severity.ok, sticker.1, sticker.4
-- state.preview: state.goal_unmet, state.practice, sticker.1, sticker.4
+- state.preview: state.goal_unmet, state.practice, sticker.1, sticker.4, tile.3
 - state.pending: state.route_draft, state.jumble, state.script_frame
 - state.stale: severity.warning, sticker.2, sticker.8
 - state.invalid: severity.error, state.budget, sticker.1
 - severity.error: state.budget, sticker.1
-- severity.info: state.check_strict, word.object
+- severity.info: state.check_strict, tile.4, word.object
 - severity.ok: word.value
-- state.lamp: state.check_net, kind.look
-- state.goal_unmet: compare.after
+- state.lamp: state.check_net, kind.look, tile.2
+- state.goal_unmet: tile.1, tile.3, compare.after
 - state.route_draft: state.jumble, state.script_frame
+- state.check_net: tile.2
+- state.check_strict: tile.4
 - state.jumble: state.script_frame
 - state.script_frame: chart.5
 - orbit.cap_at_floor: orbit.cut_inside, orbit.cut_outside
@@ -499,6 +505,7 @@ After the proposals. Both rows name another carrier, so none of these is refused
 - class.overflow: jumble.trace
 - height.above: jumble.trace
 - jumble.trace: time.late
+- tile.3: compare.after
 
 **Paper**
 
@@ -516,15 +523,17 @@ After the proposals. Both rows name another carrier, so none of these is refused
 - mark.protected: severity.ok, sticker.4
 - state.preview: state.goal_unmet, state.practice, sticker.2
 - state.pending: state.route_draft, state.jumble, state.script_frame
-- state.stale: severity.warning, state.budget, sticker.2
+- state.stale: severity.warning, state.budget, sticker.2, tile.3
 - state.invalid: severity.error, state.budget, sticker.4, compare.before
 - severity.error: state.budget, sticker.4, compare.before
-- severity.info: state.check_strict, word.object
+- severity.warning: tile.3
+- severity.info: state.check_strict, tile.4, word.object
 - severity.ok: word.value, compare.before
-- state.lamp: state.check_net, kind.look, compare.before
+- state.lamp: state.check_net, kind.look, tile.2, compare.before
 - state.goal_unmet: compare.after
 - state.route_draft: state.jumble, state.script_frame, compare.before
-- state.check_net: compare.before
+- state.check_net: tile.2, compare.before
+- state.check_strict: tile.4
 - state.jumble: state.script_frame
 - state.script_frame: chart.4
 - orbit.cap_at_floor: orbit.cut_inside, orbit.cut_outside
@@ -538,3 +547,5 @@ After the proposals. Both rows name another carrier, so none of these is refused
 - class.overflow: jumble.trace
 - height.above: jumble.trace
 - jumble.trace: jumble.off_lattice, time.late
+- tile.1: compare.before
+- tile.2: compare.before

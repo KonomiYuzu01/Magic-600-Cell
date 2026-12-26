@@ -89,7 +89,9 @@ public sealed partial class DraftLine : PanelContainer
     // ----- the draft of a live solve, in a column -----
 
     // The controls of one phase. They are made once: what the host answers late never takes a field away from under the hand.
-    private sealed record PhaseBox(string Name, Button Head, Label Holds, HBoxContainer Tools, HBoxContainer Entry, LineEdit Field, Button Drop, Label Refused);
+    // The macro of a record, for its tile beside its name.
+    public Func<string, SolveMacro?>? MacroOf { get; set; }
+    private sealed record PhaseBox(string Name, Button Head, HBoxContainer Tiles, Label Holds, HBoxContainer Tools, HBoxContainer Entry, LineEdit Field, Button Drop, Label Refused);
     private readonly VBoxContainer column = new();
     private readonly List<PhaseBox> boxes = new();
     private readonly HBoxContainer offer = new();
@@ -142,7 +144,8 @@ public sealed partial class DraftLine : PanelContainer
         var tools = new HBoxContainer { Name = "Tools" }; top.AddChild(tools);
         tools.AddChild(Icon("preview.promote", "Save", $"Save {name} as a macro", SolveDraft.SaveRow, SolveDraft.Draws + name));
         tools.AddChild(Icon("preview.discard", "Empty", $"Empty {name}", SolveDraft.EditRow, SolveDraft.Clears + name));
-        Label holds = Words("MicroLabel"); column.AddChild(holds);
+        var held = new HBoxContainer { Name = "Holds" }; column.AddChild(held); var tiles = new HBoxContainer(); held.AddChild(tiles);
+        Label holds = Words("MicroLabel"); holds.SizeFlagsHorizontal = SizeFlags.ExpandFill; held.AddChild(holds);
         var entry = new HBoxContainer { Name = "Entry" }; column.AddChild(entry);
         var field = new LineEdit { Name = "Word" + name, PlaceholderText = "word[+1, -12]", SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = $"Enter replaces {name}; with Shift it previews too" }; entry.AddChild(field);
         field.TextChanged += text => source.Type(name, text);
@@ -158,7 +161,7 @@ public sealed partial class DraftLine : PanelContainer
         entry.AddChild(Icon("step.forward", "Write", $"Write this word into {name}", SolveDraft.EditRow, SolveDraft.Enters + name));
         Button drop = Icon("preview.discard", "Drop", "Throw the typed word away", SolveDraft.EditRow, SolveDraft.Drops + name); entry.AddChild(drop);
         Label refused = Words("AccentLabel"); column.AddChild(refused);
-        return new(name, head, holds, tools, entry, field, drop, refused);
+        return new(name, head, tiles, holds, tools, entry, field, drop, refused);
     }
 
     // The key of the preview is no key while a text has the focus: a phase's own field asks for its preview itself.
@@ -192,6 +195,7 @@ public sealed partial class DraftLine : PanelContainer
             box.Head.Text = (phase.Active ? "\u25b8 " : "") + phase.Name + (phase.Counts.Length > 0 ? "  " + phase.Counts : "") + (phase.Typed ? "  \u00b7 not entered" : "");
             box.Head.TooltipText = phase.Open ? "Press: close the field" : $"Press: work in {phase.Name}"; box.Head.Disabled = !on; box.Head.SetPressedNoSignal(phase.Active);
             box.Head.AddThemeColorOverride("font_color", t.C("draft.phase." + phase.Name.ToLowerInvariant())); box.Head.AddThemeColorOverride("font_pressed_color", t.C("accent.strong"));
+            SessionWidgets.Clear(box.Tiles); MacroTile.Before(box.Tiles, phase.Macros, MacroOf, t);
             Tell(box.Holds, phase.Holds); Tell(box.Refused, on ? phase.Refusal : null); box.Tools.Visible = on && phase.Filled; box.Entry.Visible = phase.Open; box.Drop.Visible = phase.Typed;
             (string text, bool whole) = source.Field(phase.Name);
             // The text is set only where it is another one: the caret stays while the solver types.

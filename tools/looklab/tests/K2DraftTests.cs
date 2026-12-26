@@ -346,8 +346,8 @@ internal static partial class Program
         var held = new K2DraftHost(); held.Previews("against the protection"); held.Settle(); Equal(held.Chip, "Net · failed");
         var strict = new K2DraftHost { PolicyName = "strict" }; strict.Workspace++; strict.Protection++; strict.Line.Take(strict.Receipt()); strict.Previews(); strict.Changes(a => a["effect"]!["first_refused_prefix"] = 2); strict.Settle(); Equal(strict.Chip, "Strict · failed");
         Equal(strict.View.Check!.Value.Net, CheckResult.Unchecked, "the other policy was not checked");
-        // The draft is previewed by the row that is there, whose receipt names it so.
-        Check(Read("app/Chrome/Model/SolveMacros.cs").Contains("PreviewWords.BuildRow => new(row, \"{\\\"draft\\\":{\\\"record\\\":\\\"solving/draft\\\"}}\")", StringComparison.Ordinal), "the preview of the draft has other arguments");
+        // The draft is previewed with the record that the receipt is compared with, here and after a change of a copy's blocks.
+        Equal(SolveDraft.DraftRecord, """{"draft":{"record":"solving/draft"}}"""); foreach (string path in new[] { "SolveDraft", "MacroBlocks" }) Check(Regex.IsMatch(Read($"app/Chrome/Model/{path}.cs"), @"\((PreviewRow|PreviewWords\.BuildRow), (SolveDraft\.)?DraftRecord\)"), path + ": the preview of the draft has other arguments");
     }
 
     private static void K2DraftAPolicyIsAskedForOnce()

@@ -34,8 +34,11 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
         // A run that is watched or measured keeps the size of its views.
         if (!D02.ShellJumble.Solving) return null;
         _model = new SolveDraft(this, row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null);
-        return _line = new DraftLine(_model, () => frame.Tokens);
+        return _line = new DraftLine(_model, () => frame.Tokens) { MacroOf = record => ShellAdapters.Macros.Macro(record) };
     }
+
+    /// <summary>The macros that the phases name are read.</summary>
+    public void Redraw() => _line?.Refresh();
 
     public void Attach(AdapterSeat seat)
     {
