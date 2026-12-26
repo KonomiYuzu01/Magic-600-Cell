@@ -138,6 +138,8 @@ impl Place {
     }
 }
 
+/// A replayed solve that no one has taken over yet. It is handed on in a box: each function on the way would otherwise keep
+/// copies of all of it on a stack, in a build without optimisation, and the first thread's is 1 MiB.
 struct Ready {
     place: Place,
     turns: Turns,
@@ -170,7 +172,7 @@ impl Ready {
 
 /// What a replay gives: the solve, and, when it is a new one, the folder that it was made in.
 struct Replayed {
-    ready: Ready,
+    ready: Box<Ready>,
     made: Option<Made>,
 }
 
@@ -497,7 +499,7 @@ fn prepare(
     menu: &Path,
     disk: SessionDisk,
     allow_torn: bool,
-) -> Result<Ready, Failure> {
+) -> Result<Box<Ready>, Failure> {
     let seen = seen(folder, menu);
     let (history, torn_journal) = if allow_torn {
         let (history, torn) = disk.inspect_for_resume().map_err(store_error)?;
@@ -579,7 +581,7 @@ fn prepare(
     let practice = history.transactions.first().is_some_and(|t| t.row == "session.practice");
     let place =
         Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
-    Ok(Ready { place, turns, head, receipt, pending, torn_journal, seen })
+    Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen }))
 }
 
 fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Failure> {
@@ -593,7 +595,7 @@ fn drafts(shell: &mut ShellHost) -> Value {
     shell.turns.as_mut().map_or(Value::Null, |turns| turns.services().drafts())
 }
 
-fn install(shell: &mut ShellHost, row: &str, ready: Ready) -> Receipt {
+fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     if shell.turns.is_some() {
         shell.finish_retirement();
         let _ = shell.sync_preview();
@@ -630,7 +632,7 @@ fn untold(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
 }
 
 /// Accepts the opening of the solve that was asked for, cuts its torn journal, and switches to it.
-fn resumed(shell: &mut ShellHost, ready: Ready) -> Result<RouteOutcome, Failure> {
+fn resumed(shell: &mut ShellHost, ready: Box<Ready>) -> Result<RouteOutcome, Failure> {
     let folder = ready.place.folder.as_path();
     let torn_recovery = match &ready.torn_journal {
         // Before the cut a copy of the journal as it is now is whole and durable, whatever earlier tries left.
@@ -809,7 +811,7 @@ fn stage(
 }
 
 /// Publishes the new solve, opens it in its place under its lock and switches to it.
-fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Ready, made: Made) -> Result<RouteOutcome, Failure> {
+fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Box<Ready>, made: Made) -> Result<RouteOutcome, Failure> {
     let Made { fresh, digest, .. } = made;
     let (unfinished, source) = (fresh.beside().to_vec(), shell.lifecycle.active.clone());
     let built = fresh.publish(|| Ok(())).map_err(fail)?;
@@ -1128,7 +1130,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
 
 /// Lock and verify the earlier folder before arming the input. A prepared
 /// epoch writes nothing until the router actually admits an opening undo.
-fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Ready, Failure> {
+fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Box<Ready>, Failure> {
     let backup = place.folder.join(PREVIOUS);
     if !fresh::there(&backup.join("journal")).map_err(fail)? || fresh::is_unfinished(&backup).map_err(fail)? {
         return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
@@ -1155,7 +1157,7 @@ fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Resu
 }
 
 pub(super) struct Switch {
-    ready: Option<Ready>,
+    ready: Option<Box<Ready>>,
     epoch: Vec<u8>,
     outcome: Arc<Mutex<Option<Fate>>>,
 }
@@ -1172,7 +1174,7 @@ pub(super) fn nothing_unsaved(shell: &mut ShellHost) -> Result<(), Failure> {
 }
 
 /// Lets the undo of action `target` cross the start of the open solve, to `ready` when it has a solve before it.
-fn arm(shell: &mut ShellHost, target: u64, ready: Option<Ready>) -> Result<Switch, Failure> {
+fn arm(shell: &mut ShellHost, target: u64, ready: Option<Box<Ready>>) -> Result<Switch, Failure> {
     let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no durable solve is open"))?;
     if place.has_previous && ready.is_none() {
         return Err(fail("the earlier solve was not read"));
@@ -1434,7 +1436,7 @@ fn crossing(shell: &ShellHost, row: &str, args: &Value) -> Result<Option<u64>, F
 
 /// Undoes by `args`, to `earlier` when that crosses the start of the open solve. The hint decides whether it does, as
 /// the history stands now: after a turn that was made meanwhile it names nothing any more, and the layer refuses it.
-fn undo(shell: &mut ShellHost, row: &str, args: &Value, earlier: Option<Ready>) -> Result<RouteOutcome, Failure> {
+fn undo(shell: &mut ShellHost, row: &str, args: &Value, earlier: Option<Box<Ready>>) -> Result<RouteOutcome, Failure> {
     let switch = match crossing(shell, row, args)? {
         Some(target) => Some(arm(shell, target, earlier)?),
         None => None,
