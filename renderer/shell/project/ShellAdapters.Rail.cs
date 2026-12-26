@@ -34,6 +34,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
     private const string OutOfSight = "it asks on the orbit rail, which is not in sight";
     private SolveRail? _model;
     private OrbitRail? _rail;
+    private OrbitMapPane? _map;
     private AdapterSeat? _seat;
     private SolveOrbit? _page;
     private OrbitPageView? _view;
@@ -65,10 +66,19 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         _page.Changed += () => { if (Shows(_view)) _view!.Refresh(); };
         _rail = new OrbitRail(_model, () => frame.Tokens) { Opened = orbit => Page(frame, orbit) };
         _rail.OrderChanged += ShellAdapters.Macros.Redraw;
+        frame.SetContent(OrbitMap.Pane, _map = new OrbitMapPane(_rail, frame, orbit => Open(frame, orbit)));
         return _rail;
     }
 
     public IReadOnlyList<int>? Order => _rail?.Cells().Select(cell => cell.Orbit).ToArray();
+
+    // K2 gap package 8a: a press on the map of the orbits. Its question and the page stand on the rail, so it needs the rail in sight.
+    private void Open(ChromeFrame frame, int orbit)
+    {
+        if (_seat is null) frame.Say(SessionRows.NoSession, true);
+        else if (_rail?.IsVisibleInTree() != true) Say(SolveRail.SwitchRow, OutOfSight);
+        else _rail.Open(orbit);
+    }
 
     private static bool Shows(OrbitPageView? view) => view is not null && GodotObject.IsInstanceValid(view) && !view.IsQueuedForDeletion();
 
@@ -115,7 +125,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         }
         _model?.Close();
         _page?.Close();
-        (_seat, _model, _rail, _page, _view, _picked) = (null, null, null, null, null, default);
+        (_seat, _model, _rail, _map, _page, _view, _picked) = (null, null, null, null, null, null, default);
     }
 
     /// <summary>At most one reading, after the frame is submitted, and none while the rail is out of sight, a turn moves or a
@@ -125,7 +135,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         if (_seat is not { } seat || _page is not { } page) return;
         // The page's list comes after the rail's own numbers.
         var first = _model?.Due == true;
-        _model?.Step(_rail?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+        _model?.Step(_map?.IsVisibleInTree() == true || _rail?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
         if (_rail?.Expanded is null) page.Open(null);
         if (page.Orbit is not { } orbit) return;
         var waits = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;

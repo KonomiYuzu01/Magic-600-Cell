@@ -37,6 +37,13 @@
     },
     {
       "command": "workspace.set",
+      "argument": "layout:finish-"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "workspace.set",
       "argument": "layout:gallery"
     },
     {

@@ -1208,7 +1208,7 @@ internal static partial class Program
         string spaced = JsonNode.Parse(shipped.Stored["solve"])!.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         WorkspaceSet next = K2C1Layouts(new JsonArray(K2C1Layout("solve", "Puzzle", spaced), K2C1Layout("reference", "Learn", K2C1Stacked), K2C1Layout("mine", "Mine", K2C1Stacked)));
         (IReadOnlyList<string> Changed, string Show) Taking(string inUse, string? show) => LayoutPreviews.Taking(model, shipped, next, inUse, show);
-        Sequence(Taking("solve", null).Changed, new[] { "script", "analyse", "reference", "gallery", "mine" }, "the layouts whose own arrangement is another: " + string.Join(" ", Taking("solve", null).Changed));
+        Sequence(Taking("solve", null).Changed, new[] { "script", "analyse", "reference", "finish-", "gallery", "mine" }, "the layouts whose own arrangement is another: " + string.Join(" ", Taking("solve", null).Changed));
         Equal(Taking("solve", null).Show, "solve"); Equal(Taking("solve", "reference").Show, "reference", "the layout that a change shows"); Equal(Taking("solve", "gone").Show, "solve", "a layout that is not there is shown");
         Equal(Taking("gallery", null).Show, "solve", "the layout in use is gone"); Equal(Taking("user:Blocks", null).Show, "user:Blocks", "a layout that the solver saved in this window is left");
         Equal(model.Store(), JsonNode.Parse(shipped.Stored["solve"])!.ToJsonString(), "the frame moves while the layouts are compared");
