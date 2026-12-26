@@ -415,7 +415,10 @@ impl Shell {
             hint.map(|hint| hint.to_json()).ok_or_else(|| Error::new(code::UNDO_SUPERSEDED, "no eligible target"))
         };
         match row.as_str() {
-            "session.undo" => args.insert("hint".to_owned(), hint(layer.undo_hint(Direction::Undo))?),
+            "session.undo" => {
+                let found = layer.undo_hint(Direction::Undo).ok_or_else(|| layer.nothing_to_undo())?;
+                args.insert("hint".to_owned(), found.to_json())
+            }
             "session.redo" => args.insert("hint".to_owned(), hint(layer.undo_hint(Direction::Redo))?),
             crate::layer::LAYOUT_UNDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Undo))?),
             crate::layer::LAYOUT_REDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Redo))?),
@@ -524,7 +527,7 @@ impl Shell {
                     self.draft.clone().ok_or_else(|| Error::new(code::ARGUMENT_FORM, "the editor holds no draft"))?
                 }
                 Arg::PresentedPreview => Value::Int(self.named_preview(layer, &binding.command)? as i64),
-                Arg::UndoHint => hint(layer.undo_hint(Direction::Undo))?,
+                Arg::UndoHint => layer.undo_hint(Direction::Undo).ok_or_else(|| layer.nothing_to_undo())?.to_json(),
                 Arg::RedoHint => hint(layer.undo_hint(Direction::Redo))?,
                 Arg::LayoutUndoHint => hint(layer.layout_hint(Direction::Undo))?,
                 Arg::LayoutRedoHint => hint(layer.layout_hint(Direction::Redo))?,

@@ -447,6 +447,14 @@ fn what_made_a_practice_copy_is_not_undone() {
             assert_eq!((at.moves.redo, at.moves.redo_target), (0, None), "{undone} undone");
             assert_eq!(step(&mut layer, &mut shell, "session.undo").code(), Some(code::UNDO_SUPERSEDED));
             assert_eq!(layer.nothing_to_undo().detail, "the practice starts here");
+            for row in ["session.undo", "session.undo.partial", "session.rollback"] {
+                let why = layer.availability(row).unwrap_err();
+                let words = "the practice starts here";
+                assert_eq!((why.code, &*why.detail), (code::UNDO_SUPERSEDED, words), "{row}, {undone} undone");
+            }
+            let part = json::object([("entry", Value::Int(2)), ("move", Value::Int(1))]);
+            let part = shell.invoke(&mut layer, "session.undo.partial", part).unwrap();
+            assert_eq!(part.status.code(), Some(code::UNDO_SUPERSEDED));
             assert!(states(&layer).iter().all(|state| state == "not_undoable"), "{:?}", states(&layer));
             resume(&mut layer, &mut shell);
             assert_eq!(layer.position(), at, "a second time changes nothing");
@@ -470,4 +478,31 @@ fn what_made_a_practice_copy_is_not_undone() {
             }
         }
     }
+}
+
+#[test]
+fn an_old_copy_with_a_part_of_its_way_undone_still_opens() {
+    let (made, _) = fixture(Profile::Solving);
+    let secret = Secret::launch();
+    let (kernel, solved, none) = (made.kernel().clone(), made.kernel().solved(), ProtectedSet::none());
+    let mut old =
+        CommandLayer::new(kernel, Table::h08(), secret.clone(), MemoryStore::default(), "solve", solved, none);
+    let mut start = Shell::new(secret.clone(), "start");
+    start.invoke(&mut old, "session.practice", action("session.practice", true)).unwrap();
+    commit(&mut old, &mut start, vec![word(&[1, 2, 3])]);
+    // Opened by an earlier build, which let the solver step inside the way.
+    let secret = Secret::launch();
+    let mut old = CommandLayer::open(old.kernel().clone(), Table::h08(), secret.clone(), old.store().clone()).unwrap();
+    let mut shell = Shell::new(secret, "shell");
+    let part = json::object([("entry", Value::Int(2)), ("move", Value::Int(1))]);
+    let part = shell.invoke(&mut old, "session.undo.partial", part).unwrap();
+    assert!(matches!(part.status, Status::Committed(_)), "{:?}", part.status);
+    let secret = Secret::launch();
+    let mut layer =
+        CommandLayer::open(old.kernel().clone(), Table::h08(), secret.clone(), old.store().clone()).unwrap();
+    assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
+    let resume = json::object([("session", Value::String("solve".into()))]);
+    Shell::new(secret, "shell").invoke(&mut layer, "session.resume", resume).unwrap();
+    assert_eq!(layer.position().moves.undo, 1);
+    assert_eq!(layer.revision().digest, old.revision().digest);
 }

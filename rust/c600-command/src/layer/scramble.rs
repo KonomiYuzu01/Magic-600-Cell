@@ -187,6 +187,10 @@ impl<S: Store> CommandLayer<S> {
         if self.reset_at(entry) {
             return Err(form("a reset is undone only as a whole"));
         }
+        // What the head is inside stands on the undo stack, but for what made a practice copy.
+        if !self.undo.contains(&entry) {
+            return Err(self.nothing_to_undo());
+        }
         match self.scramble_at(entry) {
             Some(_) => Err(form("a scramble is undone only as a whole: a part of it is another scramble")),
             None => Ok(()),

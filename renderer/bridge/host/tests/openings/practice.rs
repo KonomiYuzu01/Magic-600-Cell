@@ -276,6 +276,9 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
             let (undo, mut key) = ("Ctrl+KeyZ", M6hKey::default());
             run.ok(unsafe { m6h_key_down(run.0, undo.as_ptr(), undo.len(), 0, &mut key) });
             run.ok(unsafe { m6h_key_up(run.0, undo.as_ptr(), undo.len()) });
+            run.ok(unsafe { m6h_receipts(run.0, 0, ptr::null_mut()) });
+            let told = run.answer().canonical();
+            assert!(told.contains(START), "{name}: {what}: the key says {told}");
             assert_eq!(at(&the_start(run, what), "revision"), &order, "{name}: {what}");
             assert!(contents(&practice) == written, "{name}: {what}: a refused undo wrote");
         };

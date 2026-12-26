@@ -725,3 +725,32 @@ fn release_inputs() {
         fs::write(root.join(format!("{name}.json")), s.close().canonical()).unwrap();
     }
 }
+
+/// A practice copy of the present state, with its locks and policy, turned in, rolled back to its start and taken forward.
+#[test]
+fn a_practice_copy_of_the_present_state_is_replayed() {
+    let copy = Copy::new("practice");
+    let mut s = Solve::new(&copy.folder).starting();
+    let yes = ("confirm", Value::Bool(true));
+    s.send("session.practice", object([("session", text("proof-a")), ("fixture", text("digest")), yes.clone()]));
+    s.word(&[1, 2, 3]);
+    s.send("protection.policy.set", object([("policy", text("strict")), yes]));
+    s.send("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(3)]))]));
+    let mut s = s.reopen();
+    s.resume();
+    assert_eq!(s.layer.position().moves.undo, 0);
+    s.send("protection.orbit.set", object([("orbits", Value::Array(vec![])), ("confirm", Value::Bool(true))]));
+    s.word(&[7]);
+    s.word(&[9, 8]);
+    s.rollback(5, false);
+    s.step("session.redo");
+    let mut s = s.reopen();
+    s.resume();
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (2, 1));
+    s.rollback(0, false);
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, 3), "at the start of practice");
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let rows: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").as_str().unwrap().to_owned()).collect();
+    println!("{rows:?}");
+}
