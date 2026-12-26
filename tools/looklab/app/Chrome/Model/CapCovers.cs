@@ -171,17 +171,36 @@ public sealed class PoseStyle
     public static PoseStyle Read(string text)
     {
         using JsonDocument document = JsonDocument.Parse(text);
-        JsonElement root = document.RootElement;
+        return Of(document.RootElement, "rows", "digest");
+    }
+
+    // K2 P7: the pose rows of the host's observation of the open solve.
+    public static PoseStyle Observed(JsonElement seen) => Of(seen, "poses", "state_digest");
+
+    // Whether each piece's row is one of these, and each row has as many pieces as it counts.
+    public bool Holds(IReadOnlyList<int> poses)
+    {
+        var counted = new long[rows.Length];
+        foreach (int row in poses)
+        {
+            if (row < 0 || row >= counted.Length) return false;
+            counted[row]++;
+        }
+        return counted.Zip(rows, (count, row) => count == row.Count).All(same => same);
+    }
+
+    private static PoseStyle Of(JsonElement root, string poses, string state)
+    {
         string[] domains = root.GetProperty("domains").EnumerateArray().Select(d => d.GetString()!).ToArray();
         // The piece's height is its left height (heights[0]), as the totals' n_h count it. A row's pose is on the
         // lattice exactly when it has a K+ index k (B15: the off-lattice outline reads this flag, never heights).
-        var rows = root.GetProperty("rows").EnumerateArray()
+        var rows = root.GetProperty(poses).EnumerateArray()
             .Select(r => (r.GetProperty("domain").GetInt32(), r.GetProperty("heights")[0].GetInt32(), r.GetProperty("count").GetInt64(),
                 r.TryGetProperty("k", out JsonElement k) && k.ValueKind == JsonValueKind.Number)).ToArray();
         if (rows.Any(r => r.Item1 < 0 || r.Item1 >= domains.Length || r.Item2 < 0 || r.Item3 < 0)) throw new FormatException("style: a row outside its domains or with a negative height or count");
         return new PoseStyle(domains, root.GetProperty("lattice_domain").GetInt32(), rows)
         {
-            Digest = root.TryGetProperty("digest", out JsonElement digest) && digest.ValueKind == JsonValueKind.String ? digest.GetString()! : "",
+            Digest = root.TryGetProperty(state, out JsonElement digest) && digest.ValueKind == JsonValueKind.String ? digest.GetString()! : "",
         };
     }
 

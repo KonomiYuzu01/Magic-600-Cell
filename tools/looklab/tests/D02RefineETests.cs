@@ -57,7 +57,7 @@ internal static partial class Program
         // At the failing width, Local's wrapped footer occupied its entire height. The reserved slot feeds
         // Local's existing opening rule and keeps it in the same composite frame as Global and the preview.
         int slot = ViewPanes.MainSlotMinHeight;
-        int localHeight = ViewPanes.OpeningHeight(337, slot, true);
+        int localHeight = ViewPanes.OpeningHeight(337, slot, true, slot);
         var layout = ViewPanes.Layout(new[]
         {
             new PaneSpec("Global", new PaneRect(51, 110, 391, slot)),
@@ -65,7 +65,7 @@ internal static partial class Program
             new PaneSpec("Preview after", new PaneRect(798, 160, 436, 272)),
         });
         Equal(ViewPanes.Hit(layout, 454, 111)?.View, "Local");
-        Equal(ViewPanes.OpeningHeight(337, slot, false), 0);
+        Equal(ViewPanes.OpeningHeight(337, slot, false, slot), 0);
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         Check(frame.Contains("pane.Openings != null && pane.Content.IsInsideTree()")
             && frame.Contains("new Vector2(0, ViewPanes.MainSlotMinHeight)")

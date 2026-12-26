@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use c600_command::Origin;
+use c600_command::{Origin, Scramble};
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_shell_host::preview::{m6h_preview_moved, m6h_preview_result, m6h_preview_scrub};
@@ -181,12 +181,13 @@ fn origins() -> Value {
         Origin::Script { document: own("document:flow"), source: None },
         Origin::Repair,
         Origin::Import,
+        Origin::Scramble(Scramble { generator: "c600-scramble-1".to_owned(), length: 1_000, seed: 7 }),
         Origin::Workspace,
     ];
     // A new kind does not compile here before it is in the list.
     let listed = |origin: &Origin| match origin {
         Origin::Turn | Origin::Typed | Origin::Macro { .. } | Origin::Script { .. } => true,
-        Origin::Repair | Origin::Import | Origin::Workspace => true,
+        Origin::Repair | Origin::Import | Origin::Scramble(_) | Origin::Workspace => true,
         Origin::Part { .. } => false,
     };
     assert!(all.iter().all(listed));

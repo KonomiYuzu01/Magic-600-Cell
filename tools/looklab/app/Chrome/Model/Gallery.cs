@@ -302,6 +302,9 @@ public static class VirtualRows
         int count = Math.Min(rows - first, (int)Math.Ceiling(viewHeight / rowHeight) + 2 * spare + 1);
         return (first, Math.Max(0, count));
     }
+
+    // The offset that brings a row into view with the least scrolling. A view lower than one row shows the top of it.
+    public static double Into(double offset, int row, double rowHeight, double viewHeight) => Math.Min(Math.Max(offset, (row + 1) * rowHeight - viewHeight), row * rowHeight);
 }
 
 // Which icon a registered command shows, or that it is a label on purpose (ADR-D01.53).

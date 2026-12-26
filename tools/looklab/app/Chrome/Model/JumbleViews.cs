@@ -120,6 +120,19 @@ public sealed class CutSlice
     public const string NoCheck = "Twist check unavailable.";
     public LetGo? Checking { get; private set; }
     public NamedTwist? InAir => Previewing ?? Checking?.Twist;
+    // K2 P7: the turn asked for at a cap that pieces block, while its key is held. It has no preview; its release asks the host
+    // for every piece that crosses the cut.
+    public NamedTwist? Barred { get; private set; }
+
+    // Why the cap that Local draws has no turn preview in a live solve, from what the window knows of the cap. A piece that
+    // crosses the cut and a locked piece that would move are two reasons, and a cap that is not known yet has neither.
+    // Menu item 0 turns nothing, so its release asks for nothing: the words name the key that picks another item first.
+    public string Bar(CapClass known) => known switch
+    {
+        CapClass.Blocked => "blocked, so no turn preview · press " + (Item == 0 ? "Shift+↑, then " + PreviewKey + "," : PreviewKey) + " to see which pieces cross the cut",
+        CapClass.Pending => "no turn preview; whether pieces cross the cut is " + LiveJumble.NotYet,
+        _ => "no piece crosses the cut, but a protected piece would move, so no turn preview",
+    };
     // The refusal that Local's line tells: the last turn's, while its cap and its state stand.
     private (int Cap, ulong Revision, string Words, IReadOnlyList<int> Crossing)? told;
 
@@ -156,12 +169,13 @@ public sealed class CutSlice
         if (Previewing == null) Item = (Item + step + MenuItems) % MenuItems;
     }
 
-    public bool Press(int cap, double? angle, string? unavailable = null)
+    public bool Press(int cap, double? angle, string? unavailable = null, bool asks = false)
     {
-        (Refusal, Checking, told) = (null, null, null);
+        (Refusal, Checking, told, Barred) = (null, null, null, null);
         if (angle is not double a)
         {
             Previewing = null;
+            if (asks) Barred = new NamedTwist(cap, Item, 0);
             Refusal = unavailable ?? $"Cap {CapNaming.Cell(cap)} is blocked: no turn preview, only its straddlers.";
             return false;
         }
@@ -172,14 +186,16 @@ public sealed class CutSlice
     // Releasing the preview key names the previewed twist, once; a release with no preview names nothing. No turn is made.
     public NamedTwist? Release()
     {
-        var named = Previewing;
-        Previewing = null;
+        var named = Previewing ?? Barred;
+        (Previewing, Barred) = (null, null);
         if (named is not null) Named = named;
         return named;
     }
 
-    public void Cancel() => (Previewing, Checking) = (null, null);
+    public void Cancel() => (Previewing, Checking, Barred) = (null, null, null);
     public void Refuse(string reason) => Refusal = reason;
+    // K2 P7: the solve's locks changed. What was refused under the earlier ones may be free now.
+    public void Retire() => (Refusal, told) = (null, null);
 
     // K2 P2: another solve is open, in which no turn has been previewed, named or refused.
     public void Forget() { Cancel(); (Named, Refusal, told) = (null, null, null); }
@@ -254,17 +270,18 @@ public sealed class CutSlice
     // Local's line: the layers, the shell and what the keys do now. The acceptance run of 8 December 2026 (A10): Local
     // drew its default cap before any was named and read "(blocked)"; with no cap named the line says so instead.
     public const string NoCapNamed = "no cap is named";
-    public string Line(int? cap, bool blocked, bool named = true, long now = 0)
+    public string Line(int? cap, bool blocked, bool named = true, long now = 0, string? bar = null)
     {
         var shell = $"shell {Shell.Min:0.00}–{Shell.Max:0.00} rad";
         if (cap is not int c) return "";
         var keys = Split ? "outside | inside (release " + SplitKey + " to join)" : "hold " + SplitKey + " to split";
         string cell = CapNaming.Cell(c);
         if (!named) return $"Cut slice at cap {cell}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
-        if (blocked) return $"Cut slice at cap {cell} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
-        var twist = Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
+        if (blocked && bar == null) return $"Cut slice at cap {cell} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
+        var twist = !blocked && Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
         if (Checking is { } turn && turn.Twist.Cap == c && now - turn.At >= SaysAfter) twist += $" · checking twist {turn.Twist.Item}";
         if (told is { } last && last.Cap == c) twist += " · " + last.Words;
+        if (blocked) return $"Cut slice at cap {cell}: {bar} · Menu item {Item} (Shift+↑/↓) · {shell} · {keys}{twist}";
         return $"Cut slice at cap {cell}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
             + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
     }

@@ -184,6 +184,7 @@ mod origins;
 mod playback;
 pub mod preview;
 mod run_preview;
+pub mod scramble;
 pub mod solving;
 
 use computing::Held;
@@ -511,7 +512,8 @@ enum JobKind {
     /// A repair list that the host took to compute it on a worker ([`listing`]).
     Listing(Box<Listing>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
-    /// invocation's arguments, which the host's document service runs, and what an export's admission took for it.
+    /// invocation's arguments, which the host's document service runs, and what an export's admission took for it. A
+    /// backup's arguments are its file and its basis ([`documents`]).
     Document {
         row: String,
         args: Value,
@@ -758,9 +760,9 @@ enum Explorer {
 /// (`levels::derive_flat`): it names solved and the whole word from solved, so it keeps a fixed size however long the
 /// session.
 #[derive(Clone, Debug)]
-struct Jumbled {
-    derived: Derived,
-    digest: String,
+pub(crate) struct Jumbled {
+    pub(crate) derived: Derived,
+    pub(crate) digest: String,
 }
 
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
@@ -849,7 +851,7 @@ struct Record {
 type Key = (String, String);
 
 /// A recipe's steps in the kernel's JSON form, or the steps of its inverse.
-fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
+pub(crate) fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
     let step = |step: &Step| match step {
         Step::Word(letters) => {
             let moves: Vec<Value> = match inverse {
@@ -927,7 +929,7 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     Ok(args)
 }
 
-fn kernel_error(error: c600_kernel::Error) -> Error {
+pub(crate) fn kernel_error(error: c600_kernel::Error) -> Error {
     match error {
         c600_kernel::Error::Refusal(refusal) => refusal.into(),
         c600_kernel::Error::Certificate(error) => Error::new(CERTIFICATE, error.0),
@@ -985,7 +987,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     store: S,
     /// The session's profile (BND.15, BND.17; draft): the host sets it when it creates the session, the journal keeps
     /// it, and no program or command changes it.
-    profile: Profile,
+    pub(crate) profile: Profile,
     /// The host saves open text independently and the journal is authoritative for exit.
     journal_exit: bool,
     /// One input only. The durable host coordinates the two locked solves
@@ -994,8 +996,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     protected: ProtectedSet,
     /// The protection policy in force: Net from a session's start, then what the last policy action left.
     policy: ProtectionMode,
-    revision: Revision,
-    current: Snapshot,
+    pub(crate) revision: Revision,
+    pub(crate) current: Snapshot,
     /// The digest of the identity block's canonical JSON, which a token binds (L9).
     identity: String,
     /// The current durable action-order number (LI.9).
@@ -1019,7 +1021,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// on ([`Explorer`]).
     explore: Option<Explorer>,
     /// Every epoch of the session, so no open or restart draws one again (L10).
-    epochs: BTreeSet<u64>,
+    pub(crate) epochs: BTreeSet<u64>,
     jobs_issued: u64,
     /// The range of job IDs this opening holds alone, once it needs one ([`CommandLayer::next_opening_job`]).
     opening_range: Option<u64>,
@@ -1086,9 +1088,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The host's view model (EV3.2, RPI.83). Without one, `view.open` and `view.close` are refused.
     views: Option<Box<dyn Views>>,
     /// The twist menu the host pinned (KN3.8). Without one, `twist.apply` and `jumble.on` are refused.
-    twists: Option<Twists>,
+    pub(crate) twists: Option<Twists>,
     /// The jumbling engine's value at the head while Jumble is on (draft; [`crate::jumble`]). `None` with Jumble off.
-    jumbled: Option<Jumbled>,
+    pub(crate) jumbled: Option<Jumbled>,
     history: BTreeMap<u64, PreviewState>,
     used: BTreeSet<u64>,
     receipts: BTreeMap<Key, Record>,
@@ -1118,7 +1120,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
 }
 
 impl<S: Store> CommandLayer<S> {
-    fn empty(
+    pub(crate) fn empty(
         kernel: Arc<Kernel>,
         table: Table,
         secret: Secret,
@@ -1397,7 +1399,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Replays one durable transaction at a reopen and adopts it as stored.
-    fn replay(&mut self, stored: &Transaction) -> Result<(), Error> {
+    pub(crate) fn replay(&mut self, stored: &Transaction) -> Result<(), Error> {
         let broken = |detail: &str| Error::new(code::READ_ONLY_RECOVERY, format!("{}: {detail}", stored.event));
         let unadmitted =
             |detail: &str| Error::new(code::UNADMITTED_JOURNAL_ACTION, format!("{}: {detail}", stored.event));
@@ -1440,6 +1442,10 @@ impl<S: Store> CommandLayer<S> {
                 // A partial undo steps back inside the head's entry, as the live path builds it (ADR-D01.15).
                 if stored.row == PARTIAL_UNDO_ROW && !self.steps_back_inside(&recipe) {
                     return Err(unadmitted("a partial undo that does not step back inside the head's entry"));
+                }
+                let inside = self.head_entry().filter(|_| stored.row == PARTIAL_UNDO_ROW);
+                if inside.is_some_and(|(entry, _)| self.may_undo_part(entry).is_err()) {
+                    return Err(unadmitted("a partial undo of a scramble or a reset"));
                 }
                 // A one-key commit commits the word of a value the solver kept, as the live press does (ADR-D01.12).
                 if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe, stored.block.as_deref()) {
@@ -2911,7 +2917,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 self.retained_mode()?;
                 match self.head_entry() {
-                    Some((_, applied)) if applied > 0 => Ok(()),
+                    Some((entry, applied)) if applied > 0 => self.may_undo_part(entry),
                     _ => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
@@ -3009,11 +3015,12 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
-    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session.
+    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
+    /// backup vouches for it.
     fn mutates(row: &Row) -> bool {
-        use crate::documents::{document_row, EXIT_ROW, LOG_IMPORT_ROW};
+        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
@@ -3500,7 +3507,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept, and its
     /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
-    fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
+    pub(crate) fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
             let value = record.value.as_ref();
             let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
@@ -4379,7 +4386,7 @@ impl<S: Store> CommandLayer<S> {
     /// protected set and the policy in force (`KN2:protection.orbit_would_move`), the durable transaction and the
     /// adoption. It journals as a retained move (FP.31) whose row and request name the entry and the move, and
     /// `session.undo` undoes it as any commit; nothing earlier is rewritten. A partial undo of every move reaches the
-    /// entry's recorded start.
+    /// entry's recorded start. A scramble is undone only as a whole ([`scramble`]), so no move of it is a target.
     fn partial_undo(
         &mut self,
         caller: &Caller,
@@ -4397,6 +4404,7 @@ impl<S: Store> CommandLayer<S> {
         let Some((_, applied)) = self.head_entry().filter(|&(inside, _)| inside == entry) else {
             return refused(code::UNDO_SUPERSEDED, format!("the head is not inside entry {entry}"));
         };
+        self.may_undo_part(entry)?;
         let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         if keep >= applied {
             return refused(code::UNDO_SUPERSEDED, "the move is not an applied move of the entry");

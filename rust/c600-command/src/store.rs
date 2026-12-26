@@ -605,6 +605,10 @@ pub trait Store {
         true
     }
 
+    /// Says that the durable action `order` has no note and gets none, so that nothing waits for it. Its time and origin
+    /// are not known.
+    fn no_note(&mut self, _order: u64) {}
+
     /// The notes of the durable actions by their order, read at a reopen after the history. An action without one is an
     /// action whose time and origin are not known.
     fn notes(&mut self) -> BTreeMap<u64, Note> {

@@ -25,7 +25,7 @@ const SCOPE: &str = "view.effect.scope";
 const PLAY: &str = "stored.recording.play";
 
 /// The stored rows the command layer builds itself.
-const LAYER_ROWS: [&str; 18] = [
+const LAYER_ROWS: [&str; 19] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -45,6 +45,7 @@ const LAYER_ROWS: [&str; 18] = [
     "recording.play",
     "recording.convert",
     "operation.phase.edit",
+    "session.scramble",
 ];
 
 /// One row per shape condition, each alone on a row the layer could otherwise serve; the first six are served.

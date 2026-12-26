@@ -90,7 +90,7 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         "macro" => "Saved macro",
         "script" => "Program",
         "repair" => RepairPreview.Repairs,
-        "import" => "Import",
+        "import" => "Import", "scramble" => "Scramble",
         "part" => SourceOf(origin.GetProperty("from")) is { } whole ? $"First {origin.GetProperty("first").GetInt32()} of {origin.GetProperty("of").GetInt32()}, {whole}" : null,
         _ => null,
     };

@@ -24,7 +24,7 @@ internal sealed class ShellCards
     {
         _frame = frame; _host = host; _unit = unit;
         _current = ReadState();
-        _panel = new PinnedCardsPanel(_cards, () => _current, () => frame.Tokens, caps: !ShellJumble.Solving) { CapControls = true };
+        _panel = new PinnedCardsPanel(_cards, () => _current, () => frame.Tokens) { CapControls = true };
         frame.AddDockPanel(DockSide.Right, PinnedCardsPanel.PanelId, "Cards", "palette.pin", _panel);
         frame.Rebuilt += _panel.Refresh;
         frame.Recoloured += _panel.Refresh;
@@ -72,6 +72,9 @@ internal sealed class ShellCards
 
     public string? Unavailable(string command, string? argument) => command switch
     {
+        // K2 P7: a cap's facts are a jumbled state's.
+        "card.pin" or "card.reference.set" when ShellJumble.Solving && !ShellJumble.Feed.State.Mode => "Jumble is off",
+        "card.reference.set" when ShellJumble.Solving => ShellJumble.Live.Why is { } why ? "a reference needs this state's facts: " + why : null,
         "card.pin" => _cards.CapReason(argument, Picked),
         "card.track" => _cards.PinReason(PinnedCardKind.TrackedPiece, PickedPiece(argument)),
         "card.unpin" when ToUnpin(argument) == null => string.IsNullOrWhiteSpace(argument) ? "no pinned cards" : "no pinned card with that id",
@@ -131,7 +134,8 @@ internal sealed class ShellCards
         CapMapModel map = _host.CapMap.Map.Map;
         var caps = new Dictionary<int, IReadOnlyList<CardField>>();
         IReadOnlyList<CardField> Cap(int key) => caps.TryGetValue(key, out var fields) ? fields : caps[key] = ReadCap(map, key);
-        return new Reader(ShellJumble.Bound ?? "Current", Cap, _host.Style, _host.PoseOf, _locations, () => (ulong)ShellJumble.Feed.State.Revision);
+        return new Reader(ShellJumble.Bound ?? "Current", Cap, _host.Style, _host.PoseOf, _locations, () => (ulong)ShellJumble.Feed.State.Revision,
+            () => ShellJumble.Feed.State.Mode);
     }
 
     private IReadOnlyList<CardField> ReadCap(CapMapModel map, int cap)
@@ -140,10 +144,12 @@ internal sealed class ShellCards
         CapReadout readout = record == null ? map.Readout(cap) : CapReadout.Read(record);
         var fields = readout.Slots(_unit).Select(slot => new CardField(slot.Label, slot.Value.Kind switch
         {
-            NumeralKind.Pending => Waiting,
+            NumeralKind.Pending => ShellJumble.Solving ? LiveJumble.NotYet : Waiting,
             NumeralKind.Value when slot.Unit is { } unit => slot.Shown + " " + unit,
             _ => slot.Shown,
-        })).ToList();
+        }, slot.Value.Kind != NumeralKind.Pending)).ToList();
+        // K2 P7: nothing gives the caps that a cap covers in a live solve yet, so its card does not name them.
+        if (ShellJumble.Solving) return fields;
         CapCovers? covers = record == null ? null : CapCovers.FromRecord(record);
         fields.Add(new CardField("covered by", CapIds(covers?.CoveredBy)));
         fields.Add(new CardField("covers", CapIds(covers?.CoversCaps)));
@@ -155,7 +161,7 @@ internal sealed class ShellCards
         : string.Join(" ", caps.Select(CapNaming.Cell));
 
     private sealed class Reader(string name, Func<int, IReadOnlyList<CardField>> cap, PoseStyle? style,
-        IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations, Func<ulong> revision) : ICardReader
+        IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations, Func<ulong> revision, Func<bool> jumbled) : ICardReader
     {
         public string Name => name;
 
@@ -165,7 +171,8 @@ internal sealed class ShellCards
         {
             var savedCaps = Enumerable.Range(0, CapLayout.Caps).Select(cap).ToArray();
             ulong savedAt = revision();
-            return new Reader(savedName, key => savedCaps[key], style, poses?.ToArray(), new Dictionary<int, ShellPick.Picked>(locations), () => savedAt);
+            bool saved = jumbled();
+            return new Reader(savedName, key => savedCaps[key], style, poses?.ToArray(), new Dictionary<int, ShellPick.Picked>(locations), () => savedAt, () => saved);
         }
 
         public IReadOnlyList<CardField> Read(PinnedCard card)
@@ -173,9 +180,13 @@ internal sealed class ShellCards
             int piece = card.Subject;
             if (card.Kind == PinnedCardKind.Card) return cap(piece);
             locations.TryGetValue(piece, out var pick);
-            // K2: a live solve has no pose row, and a place that was picked before the last turn is no place of now.
-            if (ShellJumble.Solving) return PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
             int? row = style != null && poses != null && piece < poses.Count ? poses[piece] : null;
+            // K2: in a live solve a place that was picked before the last turn is no place of now.
+            if (ShellJumble.Solving)
+            {
+                var place = PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
+                return jumbled() ? place.Concat(PinnedCards.Observed(style, row)).ToArray() : place;
+            }
             return new CardField[]
             {
                 new("Piece", Number(piece)),

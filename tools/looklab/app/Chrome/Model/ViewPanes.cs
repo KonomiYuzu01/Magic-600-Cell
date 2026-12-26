@@ -108,11 +108,29 @@ public static class ViewPanes
         return pieces;
     }
 
-    // Local's drawn opening at the top of its slot (B18c): the slot's width, as tall as it is wide but at most
-    // `MaxOpeningShare` of the slot's height; none while Local has nothing to draw, so its empty sentence takes the place.
-    public const double MaxOpeningShare = .6;
-    public static int OpeningHeight(int width, int height, bool shown) =>
-        shown && width > 0 && height > 0 ? (int)Math.Floor(Math.Min(width, height * MaxOpeningShare)) : 0;
+    // Local's drawn opening at the top of its slot (B18c), above the sections, which need `need` pixels. The opening has all
+    // that they do not need (K2 P7: with Jumble off or a closed list they kept two fifths of the slot as an empty field), and
+    // at least the slot's width or `OpeningShare` of its height, the smaller; longer sections scroll. None while Local has
+    // nothing to draw, so its empty sentence takes the place.
+    public const double OpeningShare = .6;
+    public static int OpeningHeight(int width, int height, bool shown, int need) => !shown || width <= 0 || height <= 0 ? 0
+        : Math.Max((int)Math.Floor(Math.Min(width, height * OpeningShare)), height - Math.Max(0, need));
+
+    // K2 P7: the opening's height while something holds it (a pointer button, or a turn that is previewed there): what it was,
+    // as far as the slot has room, so nothing that opens below it resizes the puzzle under a hand. Afterwards it changes once.
+    public sealed class SteadyHeight
+    {
+        private int kept;
+        public bool Waits { get; private set; }
+
+        public int Next(int wanted, int room, bool held)
+        {
+            // An opening that comes or goes resizes nothing that is drawn.
+            if (!held || kept == 0 || wanted == 0) kept = wanted;
+            Waits = kept != wanted;
+            return Math.Min(kept, Math.Max(0, room));
+        }
+    }
 
     // ADR-D01's Local row (view.local, L in Global): hides Local and shows it again. While hidden Local's opening is
     // closed, so the composite frame drops Local's pane and Global draws alone; the cap Local frames and the shared

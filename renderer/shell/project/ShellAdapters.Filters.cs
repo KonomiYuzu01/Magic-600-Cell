@@ -54,7 +54,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         dock.AddChild(_panel);
         // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is. It counts a sample's pieces, so
         // the solver's start has this panel alone.
-        if (D02.ShellJumble.Host is { Facts: true, FilterEditor: { } jumble })
+        if (D02.ShellJumble.Host is { Samples: true, FilterEditor: { } jumble })
         {
             ChromeWidgets.Detach(jumble);
             dock.AddChild(jumble);

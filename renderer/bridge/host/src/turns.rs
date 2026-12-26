@@ -91,6 +91,7 @@ use c600_session::disk::Disk;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
 use crate::computing::Computing;
+use crate::evidence::{goes_on, Fate, Held, Solve, Work};
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
@@ -248,6 +249,7 @@ struct Sent {
     row: String,
     args: Value,
     answer: Result<Receipt, LayerError>,
+    work: Work,
 }
 
 /// A command whose job has not ended.
@@ -261,6 +263,8 @@ struct Open {
     job: Option<u64>,
     /// The revision it was sent at.
     made: Revision,
+    /// The job, for the record of the run.
+    work: Work,
 }
 
 pub struct Turns {
@@ -272,6 +276,8 @@ pub struct Turns {
     /// The menu record, read again for the reopen and the replay (a `Menu` is not `Clone`).
     record: Value,
     folder: PathBuf,
+    /// The solve in the record of the run.
+    solve: Solve,
     /// Boxed: a session is moved by value where it is opened, handed over and sent to the key worker, and the layer is most
     /// of it. Unboxed, an opening alone took more than the megabyte that a Windows main thread has.
     layer: Option<Box<CommandLayer<JournalStore>>>,
@@ -316,6 +322,10 @@ pub struct Turns {
     /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. It stands after `layer` too.
     reads: Reads,
 }
+
+// It is still moved by value in a few places, and a build without optimisation keeps each copy on the stack. What makes it
+// larger goes into a box.
+const _: () = assert!(std::mem::size_of::<Turns>() <= 10 << 10);
 
 fn menu(exact: &Exact, record: &Value) -> Result<Menu, String> {
     Menu::from_record(exact, record).map_err(|error| format!("the twist menu does not read: {error}"))
@@ -496,16 +506,6 @@ fn letters_of(entry: &Value) -> Vec<&Value> {
     }
 }
 
-/// Whether the command of `receipt` has not ended: it runs, or its job still waits. An `accepted` without a job is the
-/// layer's last word on a view row.
-fn goes_on(receipt: &Receipt) -> bool {
-    match receipt.status {
-        Status::Running(_) => true,
-        Status::Accepted => receipt.job.is_some(),
-        _ => false,
-    }
-}
-
 impl Open {
     /// The step of the command's end with `receipt`.
     fn step(self, receipt: Receipt, result: Option<Typed>, before: Position, after: Position) -> Step {
@@ -639,10 +639,10 @@ fn recovered(layer: &CommandLayer<JournalStore>) -> Result<(), String> {
 }
 
 /// `jumble.on` at the head, naming the layer's revision: the entry from the solved witness.
-fn enter(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>) -> Result<(), String> {
+fn enter(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>, held: &Held) -> Result<(), String> {
     let args = json::object([("revision", layer.revision().to_json())]);
-    let receipt = shell
-        .invoke(layer, JUMBLE_ON_ROW, args)
+    let receipt = held
+        .invoke(shell, layer, JUMBLE_ON_ROW, args)
         .map_err(|error| format!("`{JUMBLE_ON_ROW}` was not sent: {}: {}", error.code, error.detail))?;
     match &receipt.status {
         Status::Committed(_) if layer.jumbled().is_some() => Ok(()),
@@ -780,9 +780,10 @@ impl Turns {
         let fresh = Fresh::start(opening.folder, crate::research::SOLVE).map_err(|error| place(error.to_string()))?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
         let begun = Begun::new(&kernel, exact, folder, menu_file, gate, &session, || JournalStore::fresh(&fresh));
+        let held = Held::default();
         let begun = begun.and_then(|mut begun| {
             if puzzle == Puzzle::JumbleOn {
-                enter(&mut Shell::new(begun.secret, "shell"), &mut begun.layer)?;
+                enter(&mut Shell::new(begun.secret, "shell"), &mut begun.layer, &held)?;
             }
             // The layer and its disk go here.
             Ok((begun.exact, begun.pin))
@@ -795,6 +796,7 @@ impl Turns {
             NotOpen::Refused(why) => place(why),
             stands => stands.to_string(),
         })?;
+        held.stand(folder);
         let mut disk = built.open().map_err(|error| error.to_string())?;
         let open = || {
             crate::research::check_solving(&mut disk)?;
@@ -836,7 +838,7 @@ impl Turns {
         turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
             let layer = turns.layer.as_deref_mut().ok_or("the session is closed")?;
-            enter(&mut turns.shell, layer)?;
+            enter(&mut turns.shell, layer, &Held::default())?;
             turns.at = layer.position();
         }
         Ok(turns)
@@ -970,6 +972,11 @@ impl Turns {
             Refusal::optional(services::install(&mut layer, place)).map_err(|refusal| refusal.to_string())?;
         // The runs' blocks go to the reader that the session's layer admits words with.
         let programs = Programs::over(services.as_ref().and_then(Services::reader));
+        let at = layer.position();
+        let mut solve = Solve::of(place.folder, at.order);
+        if !place.pending {
+            solve.open(at.revision.epoch);
+        }
         Ok(Turns {
             kernel: place.kernel.clone(),
             exact: place.exact.clone(),
@@ -977,7 +984,8 @@ impl Turns {
             gate,
             record,
             folder: place.folder.to_path_buf(),
-            at: layer.position(),
+            solve,
+            at,
             layer: Some(layer),
             shell,
             router,
@@ -1108,7 +1116,8 @@ impl Turns {
         let twist = row == self.puzzle.twist_row();
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
         let input = Some(KeyInput { chord: text.to_owned(), repeat, ticket });
-        let moved = self.reconcile(Some(Sent { source: Source::Key, input, row, args, answer }));
+        let work = self.solve.dispatch(answer.as_ref().ok().map(|receipt| &*receipt.command));
+        let moved = self.reconcile(Some(Sent { source: Source::Key, input, row, args, answer, work }));
         self.sync_mode()?;
         Ok(match (twist, committed) {
             (true, true) => {
@@ -1135,14 +1144,15 @@ impl Turns {
         let played: Vec<_> = layer.played().iter().filter(|child| child.number > self.played).cloned().collect();
         let mut at = start.clone();
         let mut steps = Vec::new();
-        if let Some(Sent { source, input, row, args, answer }) = sent {
+        if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
+            let work = self.solve.answer(layer, work, answer.as_ref().ok(), after.order);
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
                     let Receipt { command, request, job, .. } = receipt;
                     let made = at.revision.clone();
                     self.services.admit(&row, &args);
-                    self.open.push(Open { source, input, command, request, row, args, job, made });
+                    self.open.push(Open { source, input, command, request, row, args, job, made, work });
                 }
                 answer => {
                     let document = self.services.concerned(layer, &row, &args, &answer);
@@ -1158,13 +1168,15 @@ impl Turns {
         }
         for child in played {
             self.played = child.number;
+            let work = self.solve.dispatch(Some(&child.command));
             let Some(receipt) = layer.outcome(&child.command, &child.request) else { continue };
+            let work = self.solve.answer(layer, work, Some(&receipt), child.after.order);
             if goes_on(&receipt) {
                 let Receipt { command, request, job, .. } = receipt;
                 let (source, made) = (Source::Playback, child.before.revision.clone());
                 let (row, args) = (child.row, child.args);
                 self.services.admit(&row, &args);
-                self.open.push(Open { source, input: None, command, request, row, args, job, made });
+                self.open.push(Open { source, input: None, command, request, row, args, job, made, work });
             } else {
                 at = child.after.clone();
                 let answer = Ok(receipt);
@@ -1174,7 +1186,7 @@ impl Turns {
                 steps.push(Step { document, ..step });
             }
         }
-        for open in std::mem::take(&mut self.open) {
+        for mut open in std::mem::take(&mut self.open) {
             let receipt = layer.outcome(&open.command, &open.request).unwrap_or_else(|| Receipt {
                 command: open.command.clone(),
                 request: open.request.clone(),
@@ -1185,6 +1197,7 @@ impl Turns {
                 self.open.push(open);
                 continue;
             }
+            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
@@ -1192,6 +1205,7 @@ impl Turns {
             steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));
         }
         self.reported = None;
+        self.solve.stands(now.order);
         if at != now {
             steps.push(Step::session(Some(at), now.clone()));
         }
@@ -1232,6 +1246,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             services::accept(&mut self.services, layer);
         }
+        self.solve.open(self.at.revision.epoch);
         self.steps.get_or_insert_default();
     }
 
@@ -1277,7 +1292,8 @@ impl Turns {
             }
             steps.push(step);
         }
-        for open in std::mem::take(&mut self.open) {
+        for mut open in std::mem::take(&mut self.open) {
+            std::mem::take(&mut open.work).end(Fate::Cancelled);
             let receipt = Receipt {
                 command: open.command.clone(),
                 request: open.request.clone(),
@@ -1735,9 +1751,11 @@ impl Turns {
     /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
     pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
-        let answer = self.shell.invoke(layer, row, args.clone());
+        let prepared = self.shell.prepare(layer, row, args.clone());
+        let work = self.solve.dispatch(prepared.as_ref().ok().map(|invocation| &*invocation.command));
+        let answer = prepared.map(|invocation| self.shell.send(layer, invocation));
         let row = row.to_owned();
-        self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone() }));
+        self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone(), work }));
         self.sync_mode()?;
         Ok(answer)
     }
@@ -1959,6 +1977,7 @@ impl Turns {
     /// and each press that changed the head adds one. The answer is the run row's `correctness_detail` object.
     pub fn close(&mut self, shown: Option<Shown>) -> Value {
         let live = self.layer.take().map(|layer| head_digest(&layer));
+        self.solve = Solve::default();
         // The layer's end has stopped their workers.
         (self.computing, self.reads) = (Computing::default(), Reads::default());
         self.services = Services::default(); // its documents hold the journal open
@@ -2026,6 +2045,8 @@ impl Turns {
         )
         .map(Box::new)
         .map_err(|error| format!("the reopen: {error:?}"))?;
+        let at = layer.position();
+        Solve::of(&self.folder, at.order).open(at.revision.epoch);
         recovered(&layer)?;
         Ok(head_digest(&layer))
     }

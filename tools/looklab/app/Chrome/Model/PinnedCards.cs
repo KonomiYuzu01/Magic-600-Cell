@@ -10,7 +10,8 @@ public enum PinnedCardKind { Card, TrackedPiece }
 public enum InPlaceControl { FloatingBand, HoverReadouts, SwatchPopovers }
 
 public sealed record PinnedCard(string Id, PinnedCardKind Kind, int Subject, string Title);
-public sealed record CardField(string Label, string Value);
+// `Known` is false for words that stand where a value is not known: they are neither equal to a reference nor different from it.
+public sealed record CardField(string Label, string Value, bool Known = true);
 public sealed record CardRow(string Label, string Current, string? Reference, bool Differs);
 
 public interface ICardReader
@@ -93,9 +94,19 @@ public sealed class PinnedCards
     public static IReadOnlyList<CardField> Followed(int piece, bool now, int? cell, uint? slot) => new CardField[]
     {
         new("Piece", piece.ToString(CultureInfo.InvariantCulture)),
-        new("Cell", !now ? PickAgain : cell is int at ? CapNaming.Cell(at) : OffLattice),
-        new("Slot", !now ? PickAgain : slot is uint stands ? stands.ToString(CultureInfo.InvariantCulture) : OffLattice),
+        new("Cell", !now ? PickAgain : cell is int at ? CapNaming.Cell(at) : OffLattice, now),
+        new("Slot", !now ? PickAgain : slot is uint stands ? stands.ToString(CultureInfo.InvariantCulture) : OffLattice, now),
     };
+
+    // K2 P7: and its domain and height in the open jumbled solve, whose pose row is `row`, or that they are not known yet.
+    public static IReadOnlyList<CardField> Observed(PoseStyle? style, int? row) => new CardField[]
+    {
+        Of("Domain", style, row, (s, r) => s.RowDomain(r).ToString(CultureInfo.InvariantCulture)),
+        Of("Height", style, row, (s, r) => s.RowHeight(r).ToString(CultureInfo.InvariantCulture)),
+        Of("On lattice", style, row, (s, r) => s.RowOnLattice(r) ? "yes" : "no"),
+    };
+    private static CardField Of(string label, PoseStyle? style, int? row, Func<PoseStyle, int, string> read) =>
+        style is { } s && row is int r ? new(label, read(s, r)) : new(label, LiveJumble.NotYet, false);
 
     public int UnpinAll()
     {
@@ -120,8 +131,8 @@ public sealed class PinnedCards
         IReadOnlyList<CardField>? saved = reference?.Read(card);
         return current.Read(card).Select(field =>
         {
-            string? value = saved?.FirstOrDefault(f => f.Label == field.Label)?.Value;
-            return new CardRow(field.Label, field.Value, saved == null ? null : value ?? "-", value != null && value != field.Value);
+            CardField? was = saved?.FirstOrDefault(f => f.Label == field.Label);
+            return new CardRow(field.Label, field.Value, saved == null ? null : was?.Value ?? "-", was is { Known: true } && field.Known && was.Value != field.Value);
         }).ToArray();
     }
 

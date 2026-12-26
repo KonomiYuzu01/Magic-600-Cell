@@ -77,7 +77,8 @@ public sealed partial class JumbleHost
     {
         if (errors is not { } overlay) return;
         if (errorResearch != null && errorPoseDigest != Style?.Digest) PublishResearchErrors();
-        certificate = Source.State.Mode ? readout : null;
+        // The overlay marks the pieces of a cap's record, and a live solve has none for a named cap (K2 P7).
+        certificate = Samples && Source.State.Mode ? readout : null;
         coversError = null;
         if (certificate == null)
         {

@@ -14,7 +14,7 @@ The puzzle is solved **one orbit at a time**, in an order that follows the colla
 - **The practical baseline uses raw seeds** in triangular order: each orbit is solved before the orbits its seed disturbs, so all collateral falls on unfinished orbits. Executing only the visible three-cycle while discarding the other effects would be a different, uncertified operation.
 - **Stage order.** A directed edge o → j means the seed for o moves pieces of orbit j at its net end. Solving every o before every j with o → j keeps each completed orbit solved at macro boundaries (technical report, "Triangular stage invariant"). The certified order is printed in the report's census appendix; it is not the order of orbit IDs or ranks. Custom macros carry their own collateral and need their own analysis.
 - **Boundaries, not intermediate steps.** Pieces of completed orbits move and return inside a long word. Protection therefore checks the net effect at the end of the complete operation (Net), or every primitive when the solver asks for it (Strict); an unchecked prefix is shown as unchecked, never as safe.
-- An orbit becomes protected automatically only when it changes from unfinished to exactly solved during the solve; new and reset sessions are not blanket-locked, and a manual unlock is not undone on unchanged state.
+- A finished orbit does not lock itself (owner, 25 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-25-wiring-card.md)): one line says that it is finished, with a button that locks it. New and reset sessions are not blanket-locked, and a manual unlock is not undone on unchanged state.
 
 ## 3. Inside one orbit
 

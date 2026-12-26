@@ -78,7 +78,7 @@ internal interface IShellAdapter
 /// <summary>
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
-/// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5) and ShellAdapters.History.cs (P4). The history comes first: a
+/// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The history comes first: a
 /// row that names one of its entries is its own.
 /// </summary>
 internal static partial class ShellAdapters
@@ -86,7 +86,7 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Lifecycle, Services, Research, Overlay, Views, Filters };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Macros, Lifecycle, Services, Research, Overlay, Views, Filters, Observation };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>

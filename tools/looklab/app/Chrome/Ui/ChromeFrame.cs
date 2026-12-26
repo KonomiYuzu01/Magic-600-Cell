@@ -933,8 +933,8 @@ public sealed partial class ChromeFrame : Control
     // the Global view: every other region stays opaque chrome.
     public bool OpenGround { get; set; }
     public Rect2 Opening => OpenGround && Global != null && IsInstanceValid(Global) && Global.Slot.IsVisibleInTree() ? Global.Slot.GetGlobalRect() : default;
-    // ADR-D02 B18c: a host that draws Local as well opens the top of Local's slot, a square of the slot's width capped at
-    // 60% of its height; Local's content scrolls below it. While LocalOpeningShown is false (no cap named) the opening
+    // ADR-D02 B18c: a host that draws Local as well opens the top of Local's slot, at least a square of the slot's width capped
+    // at 60% of its height and all that Local's content below it does not need (ViewPanes.OpeningHeight). While LocalOpeningShown is false (no cap named) the opening
     // collapses and Local's content, its empty sentence first, takes its place.
     public bool LocalDrawn { get; set; }
     private bool localOpeningShown;
@@ -946,6 +946,8 @@ public sealed partial class ChromeFrame : Control
     // ADR-D01's view.local: while Local is hidden its opening stays closed whatever cap it frames (ViewPanes.LocalOpen).
     public LocalHide LocalHide { get; } = new();
     public bool LocalOpen => ViewPanes.LocalOpen(localOpeningShown, LocalHide.Hidden);
+    // K2 P7: whether a turn is previewed in Local, whose opening then keeps its height.
+    public Func<bool> LocalBusy { get; set; } = () => false;
     private LocalOpeningLayout? localLayout;
     // D02-CU-05: the height the pair's views would like in the centre column (FrameFit.PairShare of it).
     private Func<int> pairWant = () => 0;
@@ -1363,7 +1365,7 @@ public sealed partial class ChromeFrame : Control
     // B18c: Local's opening on top and its content in a scroll below, so an open section never covers the opening.
     private Control LocalWrap(Control? content)
     {
-        var layout = localLayout = new LocalOpeningLayout(this) { Name = "LocalDrawn" };
+        var layout = localLayout = new LocalOpeningLayout(this, content) { Name = "LocalDrawn" };
         LocalHide.Changed += () => { if (IsInstanceValid(layout)) layout.QueueSort(); };
         var scroll = new ScrollContainer { Name = "LocalScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         layout.AddChild(layout.Opening); layout.AddChild(scroll);
@@ -1614,14 +1616,32 @@ internal sealed partial class LocalOpeningLayout : Container
 {
     private readonly ChromeFrame frame;
     public Control Opening { get; } = new() { Name = "LocalOpening", MouseFilter = MouseFilterEnum.Pass };
-    public LocalOpeningLayout(ChromeFrame frame) { this.frame = frame; MouseFilter = MouseFilterEnum.Pass; }
+    // K2 P7: what stands below the opening. The opening has all that this does not need, so it is laid out again when that changes.
+    private readonly Control? content;
+    public LocalOpeningLayout(ChromeFrame frame, Control? content)
+    {
+        this.frame = frame; this.content = content; MouseFilter = MouseFilterEnum.Pass;
+        if (content == null) return;
+        void Again() { if (IsInstanceValid(this)) QueueSort(); }
+        TreeEntered += () => { content.MinimumSizeChanged += Again; Again(); };
+        TreeExiting += () => { if (IsInstanceValid(content)) content.MinimumSizeChanged -= Again; };
+    }
 
     public override void _Notification(int what)
     {
         if (what != NotificationSortChildren || GetChildCount() < 2) return;
-        int height = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen);
+        int need = content != null && IsInstanceValid(content) && content.Visible ? (int)Math.Ceiling(content.GetCombinedMinimumSize().Y) : 0;
+        int wanted = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need), height = steady.Next(wanted, (int)Size.Y, Held);
         FitChildInRect(GetChild<Control>(0), new Rect2(0, 0, Size.X, height));
         FitChildInRect(GetChild<Control>(1), new Rect2(0, height, Size.X, Math.Max(0, Size.Y - height)));
+    }
+
+    private readonly ViewPanes.SteadyHeight steady = new();
+    private bool Held => Input.GetMouseButtonMask() != 0 || frame.LocalBusy();
+
+    public override void _Process(double delta)
+    {
+        if (steady.Waits && !Held) QueueSort();
     }
 }
 

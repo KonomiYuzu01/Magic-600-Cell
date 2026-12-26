@@ -204,13 +204,16 @@ public sealed class LibraryModel
     public const string NoWord = "there are no twists to save";
     public const string NameRule = "a macro's name is 1 to 40 letters, digits, spaces, hyphens, underscores or full stops, and begins with a letter or a digit";
 
+    // Why a text, without space around it, is no name for a macro, or null.
+    public static string? NameRuleOf(string text) => text.Length == 0 ? NoName
+        : text.Length > NameLength || !char.IsLetterOrDigit(text[0]) || text.Any(c => !(char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' or '.')) ? NameRule : null;
+
     // Why the Library cannot take a new macro under the name, or null. One name is one record, whatever its kind and
     // its letters' case.
     public string? NameReason(string? name)
     {
         string text = (name ?? "").Trim();
-        if (text.Length == 0) return NoName;
-        if (text.Length > NameLength || !char.IsLetterOrDigit(text[0]) || text.Any(c => !(char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' or '.'))) return NameRule;
+        if (NameRuleOf(text) is { } why) return why;
         return Find(text) is { } taken ? $"the library already has a {Word(taken.Kind)} named {taken.Name}" : null;
     }
 

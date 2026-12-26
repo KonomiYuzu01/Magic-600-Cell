@@ -21,6 +21,7 @@ use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
+use crate::evidence::Held;
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
@@ -138,6 +139,8 @@ impl Place {
     }
 }
 
+/// A replayed solve that no one has taken over yet. It is handed on in a box: each function on the way would otherwise keep
+/// copies of all of it on a stack, in a build without optimisation, and the first thread's is 1 MiB.
 struct Ready {
     place: Place,
     turns: Turns,
@@ -170,7 +173,7 @@ impl Ready {
 
 /// What a replay gives: the solve, and, when it is a new one, the folder that it was made in.
 struct Replayed {
-    ready: Ready,
+    ready: Box<Ready>,
     made: Option<Made>,
 }
 
@@ -180,6 +183,8 @@ struct Made {
     digest: String,
     /// What the open solve must still be told of it.
     start: Option<Value>,
+    /// What was sent to it so far, for the record of the run.
+    held: Held,
 }
 
 struct RouteOutcome {
@@ -497,7 +502,7 @@ fn prepare(
     menu: &Path,
     disk: SessionDisk,
     allow_torn: bool,
-) -> Result<Ready, Failure> {
+) -> Result<Box<Ready>, Failure> {
     let seen = seen(folder, menu);
     let (history, torn_journal) = if allow_torn {
         let (history, torn) = disk.inspect_for_resume().map_err(store_error)?;
@@ -579,7 +584,7 @@ fn prepare(
     let practice = history.transactions.first().is_some_and(|t| t.row == "session.practice");
     let place =
         Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
-    Ok(Ready { place, turns, head, receipt, pending, torn_journal, seen })
+    Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen }))
 }
 
 fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Failure> {
@@ -593,7 +598,7 @@ fn drafts(shell: &mut ShellHost) -> Value {
     shell.turns.as_mut().map_or(Value::Null, |turns| turns.services().drafts())
 }
 
-fn install(shell: &mut ShellHost, row: &str, ready: Ready) -> Receipt {
+fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     if shell.turns.is_some() {
         shell.finish_retirement();
         let _ = shell.sync_preview();
@@ -630,7 +635,7 @@ fn untold(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
 }
 
 /// Accepts the opening of the solve that was asked for, cuts its torn journal, and switches to it.
-fn resumed(shell: &mut ShellHost, ready: Ready) -> Result<RouteOutcome, Failure> {
+fn resumed(shell: &mut ShellHost, ready: Box<Ready>) -> Result<RouteOutcome, Failure> {
     let folder = ready.place.folder.as_path();
     let torn_recovery = match &ready.torn_journal {
         // Before the cut a copy of the journal as it is now is whole and durable, whatever earlier tries left.
@@ -674,7 +679,7 @@ fn practice(
 ) -> Result<(), Failure> {
     if fixture.puzzle == Puzzle::JumbleOn {
         let revision = layer.revision().to_json();
-        press(shell, layer, "jumble.on", json::object([("revision", revision)]))?;
+        press(&ground.held, shell, layer, "jumble.on", json::object([("revision", revision)]))?;
     }
     for (done, committed) in fixture.committed.iter().enumerate() {
         if !ground.goes_on(done, fixture.committed.len()) {
@@ -688,13 +693,13 @@ fn practice(
         }
         let row = if let Some(letters) = args.get("letters").cloned() {
             // The word commits only as the preview it names (K2 P4, rule 2).
-            let preview = rebuild_word(shell, layer, letters)?;
+            let preview = rebuild_word(&ground.held, shell, layer, letters)?;
             args.insert("preview".into(), Value::Int(preview as i64));
             "jumble.word.commit"
         } else {
             fixture.puzzle.twist_row()
         };
-        press(shell, layer, row, Value::Object(args))?;
+        press(&ground.held, shell, layer, row, Value::Object(args))?;
     }
     if head_digest(layer) != fixture.digest || !layer.protected().orbits().is_empty() {
         return Err(fail("the practice head or protection differs from its fixture"));
@@ -709,9 +714,14 @@ fn practice(
 /// decides here: `session.practice` replays the letters of a fixture file, in the file's order, into a new practice
 /// session that no window shows yet, and the session opens only if it reaches the digest that the file names. The
 /// words of a solve never come this way.
-fn rebuild_word(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>, letters: Value) -> Result<u64, Failure> {
+fn rebuild_word(
+    held: &Held,
+    shell: &mut Shell,
+    layer: &mut CommandLayer<JournalStore>,
+    letters: Value,
+) -> Result<u64, Failure> {
     let draft = json::object([("draft", json::object([("letters", letters)]))]);
-    let receipt = shell.invoke(layer, "operation.preview", draft).map_err(store_error)?;
+    let receipt = held.invoke(shell, layer, "operation.preview", draft).map_err(store_error)?;
     layer.run_jobs();
     let ended = layer.outcome(&receipt.command, &receipt.request).unwrap_or(receipt);
     let job = checked(ended)?.job;
@@ -725,12 +735,13 @@ fn rebuild_word(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>, lette
 }
 
 fn press(
+    held: &Held,
     shell: &mut Shell,
     layer: &mut CommandLayer<JournalStore>,
     row: &str,
     args: Value,
 ) -> Result<Receipt, Failure> {
-    checked(shell.invoke(layer, row, args).map_err(store_error)?)
+    checked(held.invoke(shell, layer, row, args).map_err(store_error)?)
 }
 
 /// A new solve or practice copy that was asked for, and where it goes.
@@ -803,16 +814,20 @@ fn stage(
         Ok((ready, filled.digest))
     });
     match opened {
-        Ok((ready, digest)) => Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None }) }),
+        Ok((ready, digest)) => {
+            let held = std::mem::take(&mut ground.held);
+            Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, held }) })
+        }
         Err((code, why)) => Err((code, fresh.fail(why))),
     }
 }
 
 /// Publishes the new solve, opens it in its place under its lock and switches to it.
-fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Ready, made: Made) -> Result<RouteOutcome, Failure> {
-    let Made { fresh, digest, .. } = made;
+fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Box<Ready>, made: Made) -> Result<RouteOutcome, Failure> {
+    let Made { fresh, digest, held, .. } = made;
     let (unfinished, source) = (fresh.beside().to_vec(), shell.lifecycle.active.clone());
     let built = fresh.publish(|| Ok(())).map_err(fail)?;
+    held.stand(&plan.folder);
     // The new solve exists from here on. Until it is open the earlier one stays the active one.
     if plan.row == "session.new" {
         if let Some(from) = &source {
@@ -942,7 +957,7 @@ fn fill(
     }
     // One shell for all of it: two on one secret would mint the same tokens.
     let mut trusted = Shell::new(launch, "start");
-    let receipt = press(&mut trusted, &mut layer, row, start)?;
+    let receipt = press(&ground.held, &mut trusted, &mut layer, row, start)?;
     layer.pin_menu(exact, first_menu).map_err(store_error)?;
     if let Some(fixture) = &fixture {
         practice(ground, &mut trusted, &mut layer, fixture)?;
@@ -950,7 +965,7 @@ fn fill(
         ground.part(2 * steps, 3 * steps + 1);
     } else if puzzle == Puzzle::JumbleOn {
         let revision = layer.revision().to_json();
-        press(&mut trusted, &mut layer, "jumble.on", json::object([("revision", revision)]))?;
+        press(&ground.held, &mut trusted, &mut layer, "jumble.on", json::object([("revision", revision)]))?;
     }
     let mut initial = args.get("inventory").cloned().unwrap_or_else(empty_inventory);
     if let Value::Object(fields) = &mut initial {
@@ -1128,7 +1143,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
 
 /// Lock and verify the earlier folder before arming the input. A prepared
 /// epoch writes nothing until the router actually admits an opening undo.
-fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Ready, Failure> {
+fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Box<Ready>, Failure> {
     let backup = place.folder.join(PREVIOUS);
     if !fresh::there(&backup.join("journal")).map_err(fail)? || fresh::is_unfinished(&backup).map_err(fail)? {
         return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
@@ -1155,7 +1170,7 @@ fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Resu
 }
 
 pub(super) struct Switch {
-    ready: Option<Ready>,
+    ready: Option<Box<Ready>>,
     epoch: Vec<u8>,
     outcome: Arc<Mutex<Option<Fate>>>,
 }
@@ -1172,7 +1187,7 @@ pub(super) fn nothing_unsaved(shell: &mut ShellHost) -> Result<(), Failure> {
 }
 
 /// Lets the undo of action `target` cross the start of the open solve, to `ready` when it has a solve before it.
-fn arm(shell: &mut ShellHost, target: u64, ready: Option<Ready>) -> Result<Switch, Failure> {
+fn arm(shell: &mut ShellHost, target: u64, ready: Option<Box<Ready>>) -> Result<Switch, Failure> {
     let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no durable solve is open"))?;
     if place.has_previous && ready.is_none() {
         return Err(fail("the earlier solve was not read"));
@@ -1434,7 +1449,7 @@ fn crossing(shell: &ShellHost, row: &str, args: &Value) -> Result<Option<u64>, F
 
 /// Undoes by `args`, to `earlier` when that crosses the start of the open solve. The hint decides whether it does, as
 /// the history stands now: after a turn that was made meanwhile it names nothing any more, and the layer refuses it.
-fn undo(shell: &mut ShellHost, row: &str, args: &Value, earlier: Option<Ready>) -> Result<RouteOutcome, Failure> {
+fn undo(shell: &mut ShellHost, row: &str, args: &Value, earlier: Option<Box<Ready>>) -> Result<RouteOutcome, Failure> {
     let switch = match crossing(shell, row, args)? {
         Some(target) => Some(arm(shell, target, earlier)?),
         None => None,

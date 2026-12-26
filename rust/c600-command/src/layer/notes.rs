@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_jumble::q5::Mat4;
 
+use super::scramble::Scramble;
 use super::*;
 use crate::documents::LOG_IMPORT_ROW;
 
@@ -49,6 +50,8 @@ pub enum Origin {
     /// A row of the repair list at the cap that the solver named.
     Repair,
     Import,
+    /// A scramble that the program drew and the solver committed ([`super::scramble`]).
+    Scramble(Scramble),
     /// The first `first` of the `of` letters of a word from `from`, which is never a part itself ([`Origin::part`]).
     Part {
         first: u64,
@@ -92,6 +95,10 @@ impl Origin {
             }
             Origin::Repair => ("repair", vec![]),
             Origin::Import => ("import", vec![]),
+            Origin::Scramble(made) => {
+                let known = [("generator", text(&made.generator)), ("length", Value::Int(made.length as i64))];
+                ("scramble", known.into_iter().chain([("seed", Value::Int(made.seed as i64))]).collect())
+            }
             Origin::Part { first, of, from } => {
                 let counts = [("first", Value::Int(*first as i64)), ("of", Value::Int(*of as i64))];
                 ("part", counts.into_iter().chain([("from", from.to_json())]).collect())
@@ -125,11 +132,13 @@ impl Origin {
             }
             "repair" => Origin::Repair,
             "import" => Origin::Import,
+            "scramble" => Origin::Scramble(Scramble::read(value)?),
             "part" => Origin::Part {
                 first: nat("first")?,
                 of: nat("of").filter(|of| nat("first").is_some_and(|first| first < *of))?,
                 from: match Origin::from_json(value.get("from")?)? {
-                    Origin::Part { .. } => return None,
+                    // A scramble is committed and undone only as a whole.
+                    Origin::Part { .. } | Origin::Scramble(_) => return None,
                     from => Box::new(from),
                 },
             },
@@ -351,21 +360,28 @@ impl<S: Store> CommandLayer<S> {
         Some(if fits { note } else { Note { origin: None, ..note } })
     }
 
-    /// Gives the note to the store once its action is durable and adopted. The answer changes nothing but the count.
+    /// Gives the note to the store once its action is durable and adopted. The answer changes nothing but the count. Where
+    /// there is no note, the store is told so, or a backup would wait for it for good.
     pub(super) fn write_note(&mut self) {
         match self.ledger.noting.take().filter(|note| self.store.note(note)) {
             Some(note) => {
                 self.ledger.notes.insert(note.order, note);
             }
-            None => self.ledger.unnoted += 1,
+            None => {
+                self.store.no_note(self.order);
+                self.ledger.unnoted += 1;
+            }
         }
     }
 
-    /// The origin of entry `order`: what its note says, or that it is a script's where the note is missing or knows none
-    /// and the block of the entry's journal record, which is the authority on who made the word, names a program.
+    /// The origin of entry `order`: what its note says. Where the note is missing or knows none, that it is a script's
+    /// when the block of the entry's journal record, which is the authority on who made the word, names a program, and
+    /// that it is a scramble when the journal says so ([`super::completion`]).
     pub(super) fn origin_at(&self, order: u64) -> Option<Origin> {
         let noted = self.ledger.notes.get(&order).and_then(|note| note.origin.clone());
-        noted.or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
+        noted
+            .or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
+            .or_else(|| self.scramble_at(order).cloned().map(Origin::Scramble))
     }
 
     /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with and the name
@@ -503,6 +519,9 @@ impl<S: Store> CommandLayer<S> {
     /// The origin of a word that a draft took from records, as far as they say it. A word that a run chose is a script's,
     /// of the program that made it if the records name one.
     pub(super) fn record_origin(&self, caller: &Caller, resolved: &ResolvedDraft) -> Option<Origin> {
+        if let Some((_, made)) = self.staged_scramble().filter(|_| resolved.source == solving::draft_ref()) {
+            return Some(Origin::Scramble(made));
+        }
         if matches!(caller, Caller::Runtime { .. }) {
             return Some(script(&self.source_of(Some(resolved)).unwrap_or(Value::Null), None));
         }
@@ -686,6 +705,7 @@ mod tests {
             super::script(&Value::Null, None),
             Origin::Repair,
             Origin::Import,
+            Origin::Scramble(Scramble { generator: "g".into(), length: 9, seed: 4 }),
             saved.clone().part(0, 9),
             Origin::Workspace,
         ];
@@ -698,6 +718,7 @@ mod tests {
             format!(r#"{{"digest":"{digest}","order":12,"origin":{origin},"utc":"2026-12-25T11:03:04Z","v":1}}"#)
         };
         let macro_form = r#"{"kind":"macro","record":"macro/flip","version":3}"#;
+        let scramble = r#"{"generator":"g","kind":"scramble","length":9,"seed":4}"#;
         let part = format!(r#"{{"first":2,"from":{macro_form},"kind":"part","of":9}}"#);
         let note = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(saved.clone().part(2, 9)) };
         assert_eq!(note.line(&digest).unwrap(), form(&part) + "\n");
@@ -708,7 +729,7 @@ mod tests {
         assert_eq!(long.line(&digest), None);
         assert_eq!(Note::read(long.to_json(&digest).canonical().as_bytes()), None);
         let read = |text: String| Note::read(text.as_bytes());
-        assert!(read(form(macro_form)).is_some());
+        assert!(read(form(macro_form)).is_some() && read(form(scramble)).is_some());
         for bad in [
             form(r#"{"kind":"guess"}"#),
             form(r#"{"kind":"turn","record":"macro/flip"}"#),
@@ -717,6 +738,7 @@ mod tests {
             form(r#"{"document":null,"kind":"script"}"#),
             form(&format!(r#"{{"first":9,"from":{macro_form},"kind":"part","of":9}}"#)),
             form(&format!(r#"{{"first":1,"from":{part},"kind":"part","of":3}}"#)),
+            form(&format!(r#"{{"first":1,"from":{scramble},"kind":"part","of":9}}"#)),
             form(r#""turn""#),
             form("null").replace(r#""v":1"#, r#""v":2"#),
             form("null").replace("2026", "0026"),
