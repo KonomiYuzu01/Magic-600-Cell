@@ -13,6 +13,8 @@
 //!   ([`stored_changes()`]).
 //! - [`file`](mod@file): the file on the disk ([`Store`]): a damaged one is set aside and never stops the start, safe
 //!   mode reads and writes nothing, and a write is a preview first, atomic, with earlier versions kept.
+//! - [`own`](mod@own): the solver's own modules in the same folder ([`Archive`]), and the entry that puts one in the
+//!   place of a shipped module ([`replace()`], [`take_back()`]; K2's package C3b).
 //! - [`record`](mod@record): the workspace record beside it, which knows how the text of each script came (BND.18), with
 //!   the same safe write. Safe mode does not reach it: it changes nothing of the program ([`Record`]; K2's package P6).
 //! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
@@ -34,6 +36,7 @@ pub mod file;
 pub mod form;
 pub mod kernel;
 pub mod lay;
+pub mod own;
 pub mod plan;
 pub mod read;
 pub mod record;
@@ -42,6 +45,7 @@ pub use entry::{one_each, stored_changes, StoredChange};
 pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
+pub use own::{replace, take_back, Archive, Copies, Held, KeepStep, Own, Saved, IDENTITY, MODULES};
 pub use plan::{content, plan, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
 pub use record::{Came, Finding, Record, RECORD, RECORD_LOCK};

@@ -5,7 +5,7 @@ mod common;
 use c600_kernel::json::{self, Value};
 use c600_overlay::form::{BINDING_FIELDS, CONTEXTS, FILE_OPTIONAL_FIELDS, LAYOUT_FIELDS, THEME_FIELDS, TOOL_FIELDS};
 use c600_overlay::{Overlay, FORMAT, VERSION};
-use common::FULL;
+use common::WITH_TOOL as FULL;
 
 const SCHEMA: &str = include_str!("../../../schemas/customisation-overlay.schema.json");
 

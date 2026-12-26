@@ -47,9 +47,12 @@ pub struct Plan {
     pub change: Change,
 }
 
-/// The digest of an overlay's settings, without the file's link to the version before it.
+/// The digest of an overlay's settings as the journal knows them: without the file's link to the version before it, and
+/// without the own modules, which no change of a script has and which the file takes back by itself. So a change keeps its
+/// way back when one is put in the place of a shipped module or taken out.
 pub fn content(overlay: &Overlay) -> String {
-    sha256_hex(overlay.json().canonical().as_bytes())
+    let settings = Overlay { tools: Vec::new(), ..overlay.clone() };
+    sha256_hex(settings.json().canonical().as_bytes())
 }
 
 /// `overlay` with the whole value of each of `parts` in the place of its own. The layout in use is no part of an

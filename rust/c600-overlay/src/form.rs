@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use c600_command::keys::BindingSpec;
 use c600_kernel::json::{self, Value};
 
+use crate::own::Copies;
 use crate::read::{number, At, Document, Fault, Reason, MAX_TEXT};
 
 /// The format of the overlay file.
@@ -100,8 +101,8 @@ pub struct Theme {
     pub colours: BTreeMap<String, BTreeMap<String, [f64; 3]>>,
 }
 
-/// A tool of the solver's in the place of a built-in one (package C3): the built-in tool's id, the module's name and
-/// the digest of its source.
+/// A module of the solver's in the place of a shipped one (package C3): the shipped module's name, the own module's name
+/// and the digest of its file in the archive, which stands for its text and its whole line ([`crate::own`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tool {
     pub replaces: String,
@@ -498,6 +499,9 @@ pub struct Product {
     pub tool_bindings: Vec<Vec<BindingSpec>>,
     /// The protected held-seat and retained twist keys, read from the shipped design keymap.
     pub seats: Vec<String>,
+    /// What the program found of the own modules that an overlay names ([`crate::Archive::found`]), which the host sets
+    /// before each [`crate::lay()`]; none in a program that puts no own module in a shipped one's place.
+    pub copies: Option<Copies>,
 }
 
 impl Product {
@@ -541,6 +545,7 @@ impl Product {
             router: Vec::new(),
             tool_bindings: Vec::new(),
             seats,
+            copies: None,
         })
     }
 }

@@ -13,7 +13,7 @@ use c600_command::table::{Kind, Table};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 
-use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product};
+use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Tool};
 use crate::read::number;
 
 /// The rows beside the commit rows whose shipped keys no overlay binds and that get no new key: the palette, which
@@ -51,9 +51,12 @@ pub struct Laid {
     pub look: BTreeMap<String, String>,
     /// The router's bindings, one list for each of the product's.
     pub router: Vec<Vec<BindingSpec>>,
+    /// The own modules in the place of shipped ones, by the module that each replaces.
+    pub tools: BTreeMap<String, Tool>,
     /// What does not hold, in the file's order.
     pub dropped: Vec<Dropped>,
-    /// The digest of the layouts, the keys, the look and the router: the same product and overlay give the same digest.
+    /// The digest of the layouts, the keys, the look, the router and the own modules in force: the same product and overlay
+    /// give the same digest.
     pub digest: String,
 }
 
@@ -121,13 +124,18 @@ pub fn lay(product: &Product, overlay: &Overlay) -> Laid {
     }
 
     let look = look(product, overlay, &mut drop);
+    let mut tools = BTreeMap::new();
     for (i, tool) in overlay.tools.iter().enumerate() {
-        let message = format!("tool replacements are not in this build; {} stays the built-in tool", tool.replaces);
-        drop(format!("tools[{i}]"), "not-built", message);
+        match in_place(product, &tools, tool) {
+            Ok(()) => {
+                tools.insert(tool.replaces.clone(), tool.clone());
+            }
+            Err((code, message)) => drop(format!("tools[{i}]"), code, message),
+        }
     }
 
     let list = |values: Vec<Value>| Value::Array(values);
-    let laid = json::object([
+    let mut laid = json::object([
         ("layouts", list(layouts.iter().map(Layout::json).collect())),
         ("keymap", list(keys.values().map(Binding::json).collect())),
         (
@@ -136,10 +144,35 @@ pub fn lay(product: &Product, overlay: &Overlay) -> Laid {
         ),
         ("router", router_json(&router)),
     ]);
-    Laid { layouts, keymap, keys, look, router, dropped, digest: sha256_hex(laid.canonical().as_bytes()) }
+    // An overlay without an own module in force has the digest that it had before there were any.
+    if let (false, Value::Object(parts)) = (tools.is_empty(), &mut laid) {
+        parts.insert("tools".to_owned(), list(tools.values().map(Tool::json).collect()));
+    }
+    Laid { layouts, keymap, keys, look, router, tools, dropped, digest: sha256_hex(laid.canonical().as_bytes()) }
 }
 
 type Refused = (&'static str, String);
+
+/// Whether `tool` takes the place of its shipped module beside `tools`, which do already: only with what the program found
+/// of just this entry, and only under a name that no other one has, since the program knows a line by its module's name.
+fn in_place(product: &Product, tools: &BTreeMap<String, Tool>, tool: &Tool) -> Result<(), Refused> {
+    let Tool { replaces, module, .. } = tool;
+    let Some(copies) = &product.copies else {
+        let message = format!("tool replacements are not in this build; {replaces} stays the built-in tool");
+        return Err(("not-built", message));
+    };
+    let stays = |code, why: &str| Err((code, format!("{why}; {replaces} stays the built-in module")));
+    match copies.iter().find(|(of, _)| of == tool) {
+        None => stays("not-checked", &format!("your module {module} was not checked")),
+        Some((_, Err(why))) => stays("does-not-fit", why),
+        Some((_, Ok(()))) => match tools.values().find(|held| held.module == *module) {
+            Some(held) => {
+                stays("same-name", &format!("your module in the place of {} is named {module} too", held.replaces))
+            }
+            None => Ok(()),
+        },
+    }
+}
 
 /// The chords that no overlay binds, each with the row that keeps it: those of every commit row, of [`KEPT_ROWS`], in
 /// the product's key map and in the router's under every declared keyboard layout, and of the shipped held-seat and
@@ -387,7 +420,8 @@ fn look(
 pub const LAYOUT_ORDER_PLACE: &str = "layouts.#order";
 
 /// What a write changes at one place of the result: `layouts.<id>`, `layouts.#order`, `keymap.<context>.<key>`,
-/// `router[<puzzle>].<context>.<sequence>` or `theme.<name>`; null before or after where there is nothing.
+/// `router[<puzzle>].<context>.<sequence>`, `theme.<name>` or `tools.<module>`; null before or after where there is
+/// nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub place: String,
@@ -397,7 +431,7 @@ pub struct Change {
 
 /// What differs between two results of the same product, in the order of the places. Covers every field hashed by
 /// [`Laid::digest`]: layout definitions and order, window bindings, full router specs with arguments and destinations,
-/// and theme values.
+/// theme values, and own modules in the place of shipped ones.
 pub fn changes(before: &Laid, after: &Laid) -> Vec<Change> {
     let places = |laid: &Laid| -> BTreeMap<String, Value> {
         let mut map = BTreeMap::new();
@@ -418,6 +452,9 @@ pub fn changes(before: &Laid, after: &Laid) -> Vec<Change> {
         }
         for (name, value) in &laid.look {
             map.insert(format!("theme.{name}"), Value::String(value.clone()));
+        }
+        for (replaces, tool) in &laid.tools {
+            map.insert(format!("tools.{replaces}"), tool.json());
         }
         map
     };
