@@ -27,6 +27,7 @@
     <Compile Include="../../../renderer/shell/project/ScriptField.cs" Link="ScriptField.cs" />
     <Compile Include="../../../renderer/shell/project/SoundEvents.cs" Link="SoundEvents.cs" />
     <Compile Include="../../../renderer/shell/project/SolveTexts.cs" Link="SolveTexts.cs" />
+    <Compile Include="../../../renderer/shell/project/D02/ShellStart.cs" Link="ShellStart.cs" />
     <Compile Include="../../../renderer/shell/project/D02/SolveClasses.cs" Link="SolveClasses.cs" />
   </ItemGroup>
 </Project>

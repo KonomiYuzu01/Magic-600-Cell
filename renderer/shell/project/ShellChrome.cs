@@ -271,6 +271,8 @@ public sealed class ShellChrome
         // ADR-D03 A13 (ADR-D03.7, .50): with D02 on, the D03 key overlay lies over the default keys: T and D are let go,
         // and the layout keys run layout-history rows, never workspace.set. Key sets and sample mode start from it.
         if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
+        // K2: the solver's start has no key and no menu entry for a row that only a sample carries out.
+        if (ShellJumble.Solving) keymap = keymap.Without(SampleRows.Has);
         // K2 C1, C2: the solver's customisations lie over the layouts, the keys and the appearance that the program ships, once
         // every row is known. The row that prepares a waiting change again is a draft row beside them. A frame without the
         // core has no host to ask: it opened the file and went again.
@@ -285,7 +287,7 @@ public sealed class ShellChrome
             appearance.Edit(a => a.Restore(overlay.Look), true, true);
             frame.ApplyTokens(look.Resolve());
         }
-        var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
+        var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry, ShellJumble.Solving ? SampleRows.Has : null) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
         // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
         var learnPane = new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);
@@ -312,6 +314,8 @@ public sealed class ShellChrome
         {
             // K2 P1: a package that is built answers for its rows first, then the session's receipts for its own.
             _ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),
+            // K2: then a row that only a sample carries out is not in the solver's start, whatever would answer for it below.
+            _ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,
             _ when SessionRow(command) => Feed.Why(command, argument, turns?.KeysWaiting == true),
             // B28: a research row naming a research object (or a tab row) is the research pane's. B29: the pane says
             // why one is unavailable (a start before its budget, the two CR-17 rows).
@@ -379,6 +383,8 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         palette.DraftRows.Add(OverlaySession.RetryRow);
         palette.DraftRows.UnionWith(OwnChanges.Rows.Select(row => row.Id));
+        // K2: what no build has answered yet is not offered to the solver. A row of the command table stays, with its reason.
+        if (ShellJumble.Solving) commands.Leaves = row => palette.DraftRows.Contains(row.Command) && RowWords.Plain(Unavailable(row.Command, row.Argument)) == NotHere;
         frame.Overlays.AddChild(palette);
         // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
         // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
@@ -928,8 +934,9 @@ public sealed class ShellChrome
         string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
         bar.Unavailable = BarUnavailable;
         // ADR-D03 A5 (D03-S-08): the frame-mode bar carries the check-mode chip; with no check source on sample data it
-        // reads unchecked (K2 gives it the policy in force and the preview's results).
-        bar.ShowCheck = ShellJumble.On;
+        // reads unchecked (K2 gives it the policy in force and the preview's results). Until then the solver's bar
+        // has none, since "unchecked" would be said of a preview that the host has checked.
+        bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         var find = SessionWidgets.Tool("search", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, palette.Open);
@@ -979,9 +986,10 @@ public sealed class ShellChrome
             string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == "help.open" && b.Argument == null)?.Key;
             string paletteKeys = keymap.KeysFor("command.find", null);
             Func<string, string> paletteWords = words => ShellJumble.PaletteRoute(words, taken, paletteKeys);
+            if (ShellJumble.Solving) empty = CapNaming.WithoutMap(empty);
             empty = paletteWords(empty);
             var sentences = ShellJumble.Sentences(folder);
-            Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"]);
+            Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"], facts: ShellJumble.Watched);
             Jumble.PaletteWords = paletteWords;
             // ADR-D03 D15 (ADR-D03.23): the set-kind glyphs lead the kinds of the focus-layer editor.
             if (sample != null) Jumble.FilterEditor.SetKinds = true;
@@ -1020,7 +1028,7 @@ public sealed class ShellChrome
                 // ADR-D01.74: the key map names the shell's own keys, as the sample's names its own.
                 if (keyMap != null && frame.HostKeys.ContainsKey("E") && registry.Commands.TryGetValue("target.current.set", out var targetRow)) keyMap.Host["E"] = targetRow.Label;
                 if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
-                if (keyMap != null && pickKeys)
+                if (keyMap != null && pickKeys && host.Facts)
                     foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                 // K2 P2: the head shows the other puzzle now. The pick keys, their names in the key map and Local's sections
                 // are what a window started on that puzzle has.
@@ -1031,7 +1039,7 @@ public sealed class ShellChrome
                     if (keyMap != null)
                         foreach (var layer in FocusLayers.Layers)
                         {
-                            if (picks) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                            if (picks && host.Facts) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                             else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
                         }
                     host.SetDrawnWithoutCap(live && picks);
@@ -1040,7 +1048,8 @@ public sealed class ShellChrome
                 frame.TreeExiting += () => ShellLocal.PuzzleChanged -= FollowPuzzle;
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
-            if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
+            // A held seat's twelve checks are a sample's, so the solver's key map names no seat.
+            if (keyMap != null && ShellJumble.Watched) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
             // ADR-D03 A14 beside ADR-D02.42: C, X and S are seat keys too. While the Jumble host holds a seat, a plain
             // seat key is the seat's and runs no view row; with no seat held it runs only the view's row.
             // Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on

@@ -99,6 +99,11 @@ internal static class D02Window
     /// Does nothing once the owner acted.</summary>
     public static void Settle()
     {
+        // K2: the solver's own window is an ordinary one.
+        if (!ShellJumble.Watched)
+        {
+            return;
+        }
         var own = Own();
         if (own == IntPtr.Zero || OwnerActed)
         {
@@ -152,6 +157,10 @@ internal static class D02Window
     /// </summary>
     public static void Watch()
     {
+        if (!ShellJumble.Watched)
+        {
+            return;
+        }
         var own = Own();
         if (own == IntPtr.Zero || OwnerActed || !_checked)
         {

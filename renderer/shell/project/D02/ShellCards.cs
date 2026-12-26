@@ -23,7 +23,7 @@ internal sealed class ShellCards
     {
         _frame = frame; _host = host; _unit = unit;
         _current = ReadState();
-        _panel = new PinnedCardsPanel(_cards, () => _current, () => frame.Tokens) { CapControls = true };
+        _panel = new PinnedCardsPanel(_cards, () => _current, () => frame.Tokens, caps: !ShellJumble.Solving) { CapControls = true };
         frame.AddDockPanel(DockSide.Right, PinnedCardsPanel.PanelId, "Cards", "palette.pin", _panel);
         frame.Rebuilt += _panel.Refresh;
         frame.Recoloured += _panel.Refresh;
@@ -168,16 +168,19 @@ internal sealed class ShellCards
             if (card.Kind == PinnedCardKind.Card) return cap(piece);
             locations.TryGetValue(piece, out var pick);
             int? row = style != null && poses != null && piece < poses.Count ? poses[piece] : null;
-            return new CardField[]
+            var picked = new CardField[]
             {
                 new("Piece", Number(piece)),
                 new("Cell", pick?.Cell is int cell ? CapNaming.Cell(cell) : Waiting),
                 new("Slot", pick?.Slot is uint slot ? Number(slot) : Waiting),
                 new("Pick revision", pick?.Revision.ToString(CultureInfo.InvariantCulture) ?? Waiting),
+            };
+            // K2: the rest is a sample's pose row, which a live solve has none of.
+            return ShellJumble.Solving ? picked : [.. picked,
                 new("Domain", row is int domain ? Number(style!.RowDomain(domain)) : Waiting),
                 new("Height", row is int height ? Number(style!.RowHeight(height)) : Waiting),
                 new("On lattice", row is int lattice ? (style!.RowOnLattice(lattice) ? "yes" : "no") : Waiting),
-            };
+            ];
         }
 
         private static string Number(long value) => value.ToString(CultureInfo.InvariantCulture);
