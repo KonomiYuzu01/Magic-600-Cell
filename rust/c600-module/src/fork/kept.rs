@@ -101,10 +101,15 @@ impl Kept {
         origin.is_some_and(|key| catalogue().get(&key.module).is_none_or(|row| row.digest != key.source))
     }
 
-    /// Whether the copy can take the place of the shipped module `place` in this program.
-    pub fn fits(&self, place: &str, contract: Pin, checker: Pin) -> Result<(), Misfit> {
+    /// Whether the copy, which the entry and the archive name `named`, can take the place of the shipped module `place` in
+    /// this program.
+    pub fn fits(&self, named: &str, place: &str, contract: Pin, checker: Pin) -> Result<(), Misfit> {
         let (record, source) = &self.line[0];
         let name = &record.key().module;
+        if name != named {
+            let words = format!("the module that is kept as {named} is {name} by its record");
+            return Err(Misfit::new(problem(DIGEST_MISMATCH, name), words));
+        }
         target(catalogue(), place).map_err(|problem| {
             let words = match problem.code {
                 DEPENDENCY_MISSING => format!("the program has no module {place}"),

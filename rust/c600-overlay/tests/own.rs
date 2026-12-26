@@ -16,10 +16,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
+use c600_command::customisation::{Operation, OverlayStep, Run};
 use c600_overlay::own::{MAX_ARCHIVE_BYTES, MAX_FILES, MAX_LINE};
 use c600_overlay::{
-    changes, lay, replace, take_back, Archive, Copies, Laid, Overlay, Own, Product, Store, Tool, FILE, IDENTITY,
-    MODULES, VERSIONS,
+    changes, content, lay, plan, replace, step, take_back, Archive, Copies, Held, KeepStep, Laid, Overlay, Own,
+    Product, Store, Tool, WriteStep, FILE, IDENTITY, MODULES, VERSIONS,
 };
 use common::{folder, PRODUCT};
 
@@ -132,8 +133,10 @@ fn n1_a_damaged_cut_exchanged_or_foreign_module_is_not_used_nor_repaired_silentl
         // The solver keeps the same module again: the damaged file stays beside it, and the answer says so.
         let harmed = std::fs::read(path(&folder, &mine)).unwrap();
         let saved = archive.keep(&[own("mine", "one")]).unwrap();
-        assert_eq!((saved.digest.as_str(), saved.aside.len()), (mine.as_str(), 1), "{what}");
-        assert_eq!(std::fs::read(folder.join(MODULES).join(&saved.aside[0])).unwrap(), harmed);
+        let aside = format!("{mine}.set-aside-1.json");
+        assert_eq!((saved.digest.as_str(), saved.told.len()), (mine.as_str(), 1), "{what}");
+        assert!(saved.told[0].contains(&aside), "{}", saved.told[0]);
+        assert_eq!(std::fs::read(folder.join(MODULES).join(aside)).unwrap(), harmed);
         assert_eq!(archive.line("mine", &mine).unwrap(), [own("mine", "one")]);
     }
 
@@ -152,6 +155,98 @@ fn n1_a_damaged_cut_exchanged_or_foreign_module_is_not_used_nor_repaired_silentl
     std::fs::remove_file(folder.join(MODULES).join(IDENTITY)).unwrap();
     assert!(archive.line("mine", &mine).is_err());
     assert!(archive.keep(&[own("new", "x")]).unwrap_err().contains(IDENTITY));
+}
+
+/// A write that stops after it renamed a damaged file still tells the new name.
+#[test]
+fn n1_a_write_that_fails_tells_what_it_set_aside() {
+    let folder = folder("own-n1-aside");
+    let archive = Store::open(&folder, false).archive().unwrap();
+    let mine = archive.keep(&[own("mine", "one")]).unwrap().digest;
+    let mut n = 0;
+    for stop in [KeepStep::WriteTemp, KeepStep::Publish, KeepStep::SyncModules] {
+        std::fs::write(path(&folder, &mine), "cut").unwrap();
+        let mut hook = |step| if step == stop { Err(io::Error::from(io::ErrorKind::StorageFull)) } else { Ok(()) };
+        let why = archive.keep_with_hook(&[own("mine", "one")], &mut hook).unwrap_err();
+        n += 1;
+        let aside = format!("{MODULES}/{mine}.set-aside-{n}.json");
+        assert!(why.contains(&aside), "{stop:?}: {why}");
+        assert_eq!(std::fs::read(folder.join(aside)).unwrap(), b"cut");
+    }
+    // The name of the archive as well.
+    std::fs::write(folder.join(MODULES).join(IDENTITY), "cut").unwrap();
+    let mut hook = |step| if step == KeepStep::WriteTemp { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+    let why = archive.keep_with_hook(&[own("mine", "one")], &mut hook).unwrap_err();
+    assert!(why.contains("archive.set-aside-1.json"), "{why}");
+    assert_eq!(std::fs::read(folder.join(MODULES).join("archive.set-aside-1.json")).unwrap(), b"cut");
+    archive.keep(&[own("mine", "one")]).unwrap();
+    archive.line("mine", &mine).unwrap();
+}
+
+/// The archive's own name is made again only out of what every whole module says, with a word, and never guessed.
+#[test]
+fn n1_the_name_of_the_archive_is_made_again_only_when_all_modules_agree() {
+    let away = folder("own-n1-name-away");
+    let foreign = Store::open(&away, false).archive().unwrap().keep(&[own("far", "one")]).unwrap().digest;
+    type Lose = fn(&Path);
+    let losses: [(&str, Lose); 2] = [
+        ("missing", |file| std::fs::remove_file(file).unwrap()),
+        ("damaged", |file| std::fs::write(file, "{\"id\":").unwrap()),
+    ];
+    for (what, lose) in losses {
+        let folder = folder("own-n1-name");
+        let archive = Store::open(&folder, false).archive().unwrap();
+        // Before there is a module there is nothing to do, and nothing is written.
+        assert_eq!(archive.mend().unwrap(), Vec::<String>::new());
+        assert!(!folder.join(MODULES).exists());
+        let [mine, other] = ["mine", "other"].map(|name| archive.keep(&[own(name, "one")]).unwrap().digest);
+        let name = folder.join(MODULES).join(IDENTITY);
+        let had = std::fs::read(&name).unwrap();
+        assert_eq!(archive.mend().unwrap(), Vec::<String>::new());
+
+        // Reading repairs nothing, and says what does.
+        lose(&name);
+        let before = tree(&folder);
+        let why = archive.line("mine", &mine).unwrap_err();
+        assert!(why.contains(IDENTITY) && why.contains(what) && why.contains("next start"), "{why}");
+        assert_eq!(tree(&folder), before);
+        // A damaged module says nothing, and the whole one is enough.
+        std::fs::write(path(&folder, &other), "cut").unwrap();
+        let told = archive.mend().unwrap().join("; ");
+        assert!(told.contains(IDENTITY) && told.contains(what) && told.contains("made again"), "{told}");
+        assert_eq!(std::fs::read(&name).unwrap(), had);
+        assert_eq!(told.contains("archive.set-aside-1.json"), what == "damaged", "{told}");
+        archive.line("mine", &mine).unwrap();
+        assert_eq!(archive.mend().unwrap(), Vec::<String>::new());
+        // The next write does it as well.
+        lose(&name);
+        let saved = archive.keep(&[own("new", "two")]).unwrap();
+        assert!(saved.told.iter().any(|told| told.contains("made again")), "{:?}", saved.told);
+        assert_eq!(std::fs::read(&name).unwrap(), had);
+
+        // Modules of two folders: nothing says which are the solver's.
+        lose(&name);
+        std::fs::copy(path(&away, &foreign), path(&folder, &foreign)).unwrap();
+        let refused = |why: &str| {
+            let before = tree(&folder);
+            for told in [archive.mend().unwrap_err(), archive.keep(&[own("more", "x")]).unwrap_err()] {
+                assert!(told.contains(IDENTITY) && told.contains(what) && told.contains(why), "{told}");
+            }
+            assert_eq!(tree(&folder), before);
+        };
+        refused("more than one folder");
+        refused("move the modules that are not yours out of modules");
+        // No whole module at all: nothing says the name.
+        for (file, _) in tree(&folder).iter().filter(|(file, _)| file.ends_with(".txt")) {
+            std::fs::write(folder.join(file), "cut").unwrap();
+        }
+        refused("every module in modules is damaged");
+        refused("move the folder modules away");
+        // A module that cannot be judged by this program.
+        let text = "{\"form\":2}\nx\n";
+        std::fs::write(path(&folder, &c600_digest::sha256_hex(text.as_bytes())), text).unwrap();
+        refused("a form that this version of the program does not know");
+    }
 }
 
 #[test]
@@ -232,16 +327,125 @@ fn n2_no_write_names_a_module_that_is_not_there() {
     let later = archive.keep(&[own("later", "three")]).unwrap().digest;
     assert!(tree(&folder).iter().all(|(name, _)| !name.ends_with(".tmp")));
 
-    // An undo does not go back to a module that is damaged by now, and a broken entry stops no other change.
+    // Neither does an undo whose module is damaged after its preview, and a broken entry stops no other change.
     store.commit(store.prepare(with(&[tool("words", "later", &later)])).unwrap()).unwrap();
-    std::fs::write(path(&folder, &child), "cut").unwrap();
     let back = store.undo().unwrap();
+    assert!(back.without().is_empty());
+    std::fs::write(path(&folder, &child), "cut").unwrap();
     assert!(store.commit(back).unwrap_err().contains("mine"));
     assert_eq!(store.overlay().tools[0].module, "later");
     std::fs::write(path(&folder, &later), "cut").unwrap();
     let mut other = store.overlay().clone();
     other.theme.density = Some("compact".into());
     store.commit(store.prepare(other).unwrap()).unwrap();
+}
+
+/// A module that is on the disk and was not synced is not told as kept, by a second try neither, and no entry names it.
+#[test]
+fn n2_a_module_is_synced_before_it_is_told_as_kept_and_before_an_entry_names_it() {
+    let folder = folder("own-n2-sync");
+    let mut store = Store::open(&folder, false);
+    let archive = store.archive().unwrap();
+    let line = [own("mine", "one"), own("first", "two")];
+    let mut fail = |step: KeepStep| match step {
+        KeepStep::SyncModules => Err(io::Error::from(io::ErrorKind::StorageFull)),
+        _ => Ok(()),
+    };
+    for _ in 0..2 {
+        let why = archive.keep_with_hook(&line, &mut fail).unwrap_err();
+        assert!(why.contains("mine") && why.contains("may not survive a power cut"), "{why}");
+        assert!(!why.contains("not kept"), "{why}");
+    }
+    let mut steps = Vec::new();
+    let mine = archive.keep_with_hook(&line, &mut |step| Ok(steps.push(step))).unwrap().digest;
+    assert_eq!(steps.last(), Some(&KeepStep::SyncModules));
+
+    let prepared = store.prepare(with(&[tool("words", "mine", &mine)])).unwrap();
+    let error = store.commit_with_hook(prepared, &mut |step| match step {
+        WriteStep::SyncModules => Err(io::Error::from(io::ErrorKind::StorageFull)),
+        _ => Ok(()),
+    });
+    assert!(!error.unwrap_err().published && !folder.join(FILE).exists());
+}
+
+/// The way back passes a step whose module is gone or damaged, without that entry, and says so.
+#[test]
+fn n2_the_way_back_goes_past_a_module_that_is_gone() {
+    for harm in [|file: &Path| std::fs::remove_file(file), |file: &Path| std::fs::write(file, "cut")] {
+        let folder = folder("own-n2-back");
+        let mut store = Store::open(&folder, false);
+        let archive = store.archive().unwrap();
+        let mine = tool("words", "mine", &archive.keep(&[own("mine", "one")]).unwrap().digest);
+        let other = tool("trees", "other", &archive.keep(&[own("other", "two")]).unwrap().digest);
+        let state = |density: &str, tools: &[Tool]| {
+            let mut overlay = with(tools);
+            overlay.theme.density = Some(density.into());
+            overlay
+        };
+        let states = [
+            state("compact", &[]),
+            state("comfortable", &[]),
+            state("comfortable", &[mine.clone(), other.clone()]),
+            state("compact", &[]),
+        ];
+        for overlay in &states {
+            store.commit(store.prepare(overlay.clone()).unwrap()).unwrap();
+        }
+        harm(&path(&folder, &mine.digest)).unwrap();
+
+        let back = store.undo().unwrap();
+        assert_eq!(back.overlay(), &state("comfortable", &[other]));
+        let [without] = back.without() else { panic!("{:?}", back.without()) };
+        assert_eq!((without.place.as_str(), without.code), ("tools.words", "not-there"));
+        assert!(without.message.starts_with("your module mine cannot be used: "), "{}", without.message);
+        assert!(without.message.ends_with("; words is the built-in module after this step"), "{}", without.message);
+        // The words stay with the preview when the host puts one entry in each place.
+        assert_eq!(back.clone().with(state("comfortable", &[])).without(), back.without());
+        store.commit(back).unwrap();
+        assert_eq!(Store::open(&folder, false).overlay(), store.overlay());
+        for earlier in [&states[1], &states[0]] {
+            let back = store.undo().unwrap();
+            assert!(back.without().is_empty());
+            store.commit(back).unwrap();
+            assert_eq!(store.overlay(), earlier);
+        }
+    }
+}
+
+/// The change of a script goes back and forth while a copy is confirmed after it, and the copy stays in force.
+#[test]
+fn n3_a_script_change_goes_back_and_forth_under_a_copy() {
+    let folder = folder("own-n3-script");
+    let mut store = Store::open(&folder, false);
+    let archive = store.archive().unwrap();
+    let over = |overlay: &Overlay| product(archive.found(&[overlay], &mut |_, _| Ok(())));
+    let run = Run {
+        module: "customise".into(),
+        entry: "studio".into(),
+        closure: "c".repeat(64),
+        source: "5".repeat(64),
+        policy: None,
+    };
+    let operations = [Operation::Density { preset: "compact".into() }];
+    let done = plan(&over(store.overlay()), store.overlay(), "solve", &operations, &run).unwrap();
+    store.commit(store.prepare(done.overlay).unwrap()).unwrap();
+    let mine = tool("words", "mine", &archive.keep(&[own("mine", "one")]).unwrap().digest);
+    let next = replace(&over(&with(std::slice::from_ref(&mine))), store.overlay(), mine.clone()).unwrap();
+    store.commit(store.prepare(next).unwrap()).unwrap();
+    for (back, density) in [(true, None), (false, Some("compact")), (true, None), (false, Some("compact"))] {
+        let one = OverlayStep { order: 2, action: 1, back, change: done.change.clone() };
+        let (next, laid) = step(&over(store.overlay()), store.overlay(), &one).unwrap();
+        assert_eq!((next.theme.density.as_deref(), content(&next).as_str()), (density, one.to()));
+        assert_eq!(laid.tools.values().collect::<Vec<_>>(), [&mine]);
+        store.commit(store.prepare(next).unwrap()).unwrap();
+        assert_eq!(store.overlay().tools, [mine.clone()]);
+    }
+    // Neither does the way back to the shipped module take the script's way back.
+    let shipped = take_back(store.overlay(), "words").unwrap();
+    store.commit(store.prepare(shipped).unwrap()).unwrap();
+    let one = OverlayStep { order: 2, action: 1, back: true, change: done.change };
+    let (next, _) = step(&over(store.overlay()), store.overlay(), &one).unwrap();
+    assert_eq!(next, Overlay::default());
 }
 
 #[test]
@@ -301,7 +505,7 @@ fn n4_the_record_and_the_line_are_the_ones_that_the_host_gave() {
     assert_ne!(a, b);
     assert_eq!(archive.line("mine", &a).unwrap(), direct);
     assert_eq!(archive.line("mine", &b).unwrap(), through);
-    assert_eq!(archive.keep(&through).unwrap(), c600_overlay::Saved { digest: b.clone(), aside: vec![] });
+    assert_eq!(archive.keep(&through).unwrap(), c600_overlay::Saved { digest: b.clone(), told: vec![] });
     let mut other = own("mine", boast);
     other.record = other.record.replace("forked_built_in", "imported");
     let c = archive.keep(&[other.clone()]).unwrap().digest;
@@ -405,7 +609,79 @@ fn n6_a_module_that_something_needs_stays() {
     assert!(archive.remove(&loose, Some(&none)).is_err());
     let listed: BTreeSet<String> = archive.list().unwrap().into_iter().map(|(digest, _)| digest).collect();
     assert_eq!(listed, BTreeSet::from([parent, mine, later]));
-    assert!(archive.list().unwrap().iter().all(|(_, own)| own.is_ok()));
+    assert!(archive.list().unwrap().iter().all(|(_, held)| matches!(held, Held::Whole(_))));
+
+    // What a file says that is too large to be read whole is not known, and the refusal says what to do.
+    let large = std::fs::File::create(&aside).unwrap();
+    large.set_len((1 << 20) + 1).unwrap();
+    let loose = archive.keep(&[own("loose", "four")]).unwrap().digest;
+    refused(&loose, Some(&none), "loose", "overlay.set-aside-1.json");
+    refused(&loose, Some(&none), "loose", "move it out of the folder");
+}
+
+/// A removal says what is known of it, at each step that can fail.
+#[test]
+fn n6_a_removal_that_stops_says_whether_the_module_is_there() {
+    let folder = folder("own-n6-stop");
+    let archive = Store::open(&folder, false).archive().unwrap();
+    let mine = archive.keep(&[own("mine", "one")]).unwrap().digest;
+    let none = BTreeSet::new();
+    let stop = |at: KeepStep| {
+        let mut full = |step| if step == at { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+        archive.remove_with_hook(&mine, Some(&none), &mut full).unwrap_err()
+    };
+    for step in [KeepStep::Lock, KeepStep::Remove] {
+        let why = stop(step);
+        assert!(why.contains("mine") && why.contains("was not removed"), "{step:?}: {why}");
+        assert!(path(&folder, &mine).exists());
+    }
+    let why = stop(KeepStep::SyncModules);
+    assert!(why.contains("mine was removed") && why.contains("power cut"), "{why}");
+    assert!(!path(&folder, &mine).exists());
+}
+
+/// A damaged file is no need and does not stay for good: under a module's name nothing needs what it cannot give, and
+/// under its new name the solver's word is enough.
+#[test]
+fn n6_damaged_files_are_listed_and_can_go() {
+    let folder = folder("own-n6-aside");
+    let archive = Store::open(&folder, false).archive().unwrap();
+    let parent = archive.keep(&[own("first", "one")]).unwrap().digest;
+    let line = [own("mine", "two"), own("first", "one")];
+    let mine = archive.keep(&line).unwrap().digest;
+    let whole = std::fs::read(path(&folder, &mine)).unwrap();
+    let cut = &whole[..whole.len() - 1];
+    assert!(String::from_utf8_lossy(cut).contains(&parent));
+    let none = BTreeSet::new();
+
+    // Damaged under its own name.
+    std::fs::write(path(&folder, &mine), cut).unwrap();
+    let held = |name: &str| archive.list().unwrap().into_iter().find(|(had, _)| had == name).map(|(_, held)| held);
+    assert!(matches!(held(&mine), Some(Held::Damaged(why)) if why.contains("damaged")));
+    // Set aside, beside the module that was kept again; that one needs its parent.
+    archive.keep(&line).unwrap();
+    let aside = format!("{mine}.set-aside-1.json");
+    assert_eq!(held(&aside), Some(Held::SetAside));
+    assert_eq!(held(&mine), Some(Held::Whole(line[0].clone())));
+    assert!(archive.remove(&parent, Some(&none)).unwrap_err().contains("another of your modules"));
+    archive.remove(&mine, Some(&none)).unwrap();
+    std::fs::write(path(&folder, &mine), cut).unwrap();
+    archive.remove(&parent, Some(&none)).unwrap();
+    archive.remove(&mine, Some(&none)).unwrap();
+    // No recording has to be known for a file that nothing can use.
+    assert_eq!(std::fs::read(folder.join(MODULES).join(&aside)).unwrap(), cut);
+    archive.remove(&aside, None).unwrap();
+    assert_eq!(archive.list().unwrap(), []);
+    assert!(archive.remove(&aside, None).unwrap_err().contains("there is no"));
+
+    // The solver's word reaches no other file.
+    std::fs::write(folder.join("overlay.set-aside-1.json"), "x").unwrap();
+    for name in ["../overlay.set-aside-1.json", "overlay.set-aside-1.json", IDENTITY, "x.set-aside-1.json", ""] {
+        assert!(archive.remove(name, None).is_err(), "{name}");
+    }
+    let outside = format!("../{}.set-aside-1.json", "a".repeat(64));
+    std::fs::write(folder.join(&outside[3..]), "x").unwrap();
+    assert!(archive.remove(&outside, None).is_err() && folder.join(&outside[3..]).exists());
 }
 
 #[test]
@@ -414,23 +690,34 @@ fn n6_the_archive_has_a_bound_and_nothing_goes_by_itself() {
     let archive = Store::open(&folder, false).archive().unwrap();
     let mine = archive.keep(&[own("mine", "one")]).unwrap().digest;
     let modules = folder.join(MODULES);
-    for i in 0..MAX_FILES {
+    // With the last place taken there are as many as the bound says, and the archive's own name is none of them.
+    for i in 0..MAX_FILES - 2 {
         std::fs::write(modules.join(format!("{i:064x}.txt")), "").unwrap();
     }
+    archive.keep(&[own("last", "two")]).unwrap();
+    assert_eq!(archive.list().unwrap().len(), MAX_FILES);
     let why = archive.keep(&[own("more", "two")]).unwrap_err();
     assert!(why.contains("more") && why.contains(&MAX_FILES.to_string()), "{why}");
     assert_eq!(archive.keep(&[own("mine", "one")]).unwrap().digest, mine, "a module that is there needs no room");
     assert!(archive.line("mine", &mine).is_ok());
-    for i in 1..MAX_FILES {
+    for i in 1..MAX_FILES - 2 {
         std::fs::remove_file(modules.join(format!("{i:064x}.txt"))).unwrap();
     }
     archive.keep(&[own("more", "two")]).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(modules.join(format!("{:064x}.txt", 0)))
-        .and_then(|file| file.set_len(MAX_ARCHIVE_BYTES))
-        .unwrap();
+    // The bytes too: all but the size of one more module, which then has its place, and one byte more, which has none.
+    let size = |digest: &str| std::fs::metadata(path(&folder, digest)).unwrap().len();
+    let again = archive.keep(&[own("again", "three")]).unwrap().digest;
+    let one = size(&again);
+    let others: u64 = archive.list().unwrap().iter().map(|(digest, _)| size(digest)).sum::<u64>() - one;
+    archive.remove(&again, Some(&BTreeSet::new())).unwrap();
+    let fill = |bytes: u64| {
+        let file = std::fs::File::options().write(true).open(modules.join(format!("{:064x}.txt", 0))).unwrap();
+        file.set_len(bytes).unwrap();
+    };
+    fill(MAX_ARCHIVE_BYTES - others - one + 1);
     assert!(archive.keep(&[own("again", "three")]).unwrap_err().contains("again"));
+    fill(MAX_ARCHIVE_BYTES - others - one);
+    archive.keep(&[own("again", "three")]).unwrap();
 }
 
 #[test]
@@ -461,7 +748,7 @@ fn n7_windows_that_write_at_the_same_time_lose_no_module() {
     }
     let listed = archive.list().unwrap();
     assert_eq!(listed.len(), kept.len() + 6);
-    assert!(listed.iter().all(|(_, own)| own.is_ok()));
+    assert!(listed.iter().all(|(_, held)| matches!(held, Held::Whole(_))));
 
     // Two windows confirm at the same time: one is told that the file changed, and its module is still there.
     let mut stores = [Store::open(&folder, false), Store::open(&folder, false)];

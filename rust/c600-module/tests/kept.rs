@@ -9,7 +9,7 @@ mod support;
 
 use c600_digest::sha256;
 use c600_library::{PROTECTION_SOURCE, SOURCE};
-use c600_module::code::{CONTRACT_MISMATCH, NOT_GRANTED};
+use c600_module::code::{CONTRACT_MISMATCH, DIGEST_MISMATCH, NOT_GRANTED};
 use c600_module::fork::*;
 use c600_run::provenance::{hex, Author};
 use support::*;
@@ -49,7 +49,9 @@ fn before_the_update((record, text): Row, target: &str) -> Row {
 }
 
 fn fits(line: &[Row], target: &str) -> Result<(), Misfit> {
-    read(line)?.fits(target, contract(), checker())
+    let kept = read(line)?;
+    let name = kept.with(|doc| doc.current.record.key().module.clone());
+    kept.fits(&name, target, contract(), checker())
 }
 
 #[test]
@@ -205,7 +207,7 @@ fn an_old_copy_is_used_while_it_fits_and_stays_readable_when_it_does_not() {
     let old = [before_the_update(now[0].clone(), "words")];
     let kept = read(&old).unwrap();
     assert!(kept.outdated());
-    kept.fits("words", contract(), checker()).unwrap();
+    kept.fits("mine", "words", contract(), checker()).unwrap();
     assert_eq!(kept.with(|doc| (doc.author(), doc.lineage().unwrap())), (Author::ForkedBuiltIn, vec!["words".into()]));
 
     // The shipped module got another form since, so the old copy does not give what it gives.
@@ -217,7 +219,7 @@ fn an_old_copy_is_used_while_it_fits_and_stays_readable_when_it_does_not() {
         let source = text("mine", &body);
         let old = [before_the_update(copy("words", "mine", &source), "words")];
         let kept = read(&old).unwrap();
-        let misfit = kept.fits("words", contract(), checker()).unwrap_err();
+        let misfit = kept.fits("mine", "words", contract(), checker()).unwrap_err();
         assert_eq!((misfit.problem.code, misfit.problem.entry.as_deref()), (CONTRACT_MISMATCH, Some(entry)));
         assert!(misfit.words.contains("words") && misfit.words.contains("power"), "{misfit}");
         assert_eq!(kept.with(|doc| (doc.author(), doc.current.bytes.to_vec())), (Author::ForkedBuiltIn, source.into()));
@@ -227,6 +229,16 @@ fn an_old_copy_is_used_while_it_fits_and_stays_readable_when_it_does_not() {
     let line = copy_of(&old, "later");
     assert_eq!(read(&line).unwrap().with(|doc| doc.lineage().unwrap()), ["mine", "words"]);
     assert!(read(&line).unwrap().outdated());
+}
+
+/// The name that the entry and the archive give a copy is the one of its record, or the copy is not used.
+#[test]
+fn a_copy_under_another_name_than_its_record_s_is_not_used() {
+    let kept = read(&[copy("words", "mine", &text("mine", POWER))]).unwrap();
+    kept.fits("mine", "words", contract(), checker()).unwrap();
+    let misfit = kept.fits("other", "words", contract(), checker()).unwrap_err();
+    assert_eq!(misfit.words, "the module that is kept as other is mine by its record");
+    assert_eq!(misfit.problem.code, DIGEST_MISMATCH);
 }
 
 #[test]

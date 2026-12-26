@@ -33,6 +33,7 @@ use c600_platform::{open_lock_file, sync_directory};
 
 use crate::entry::twice;
 use crate::form::{is_sha256_hex, Overlay};
+use crate::lay::Dropped;
 use crate::own::{self, Archive};
 use crate::read::{Fault, Reason};
 
@@ -82,6 +83,8 @@ impl Found {
 pub enum WriteStep {
     CreateDir,
     LockFolder,
+    /// Only for a write that newly names an own module: its file is there, and is made to survive a power cut first.
+    SyncModules,
     WritePrevVersionTemp,
     RenamePrevVersion,
     SyncPrevVersionDir,
@@ -185,6 +188,7 @@ pub struct Prepared {
     /// For a preview that came from [`Store::undo`], the digest of the version that it goes back to, whose exact bytes
     /// it publishes.
     source: Option<String>,
+    without: Vec<Dropped>,
 }
 
 impl Prepared {
@@ -194,6 +198,12 @@ impl Prepared {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The own modules that the version of an undo names and that cannot be used any more, each with the reason: the undo
+    /// goes through without them, and the solver is told before the confirmation.
+    pub fn without(&self) -> &[Dropped] {
+        &self.without
     }
 
     /// The way back with `overlay` in the place of the version's own settings, for a version that binds a key twice
@@ -357,7 +367,14 @@ impl Store {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(format!("your customisations are larger than {MAX_BYTES} bytes once written"));
         }
-        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: Some(previous), source: None })
+        Ok(Prepared {
+            overlay,
+            bytes,
+            base: self.base.clone(),
+            previous: Some(previous),
+            source: None,
+            without: Vec::new(),
+        })
     }
 
     /// The digest of the version in force; without a file, of the one that an undo of the first write goes back to.
@@ -369,7 +386,8 @@ impl Store {
     /// verifies their SHA-256 digest, and never writes them out anew. Takes no lock and writes nothing.
     ///
     /// The bytes carry their own `previous`, so each undo walks back one step (C, then B, then A). The version left
-    /// behind stays in `versions/`; there is no redo.
+    /// behind stays in `versions/`; there is no redo. An own module of that version that is gone or damaged by now does not
+    /// close the way to the settings before it: the version is written anew without that entry ([`Prepared::without`]).
     pub fn undo(&self) -> Result<Prepared, String> {
         self.writable()?;
         let Some(prev_digest) = self.previous.as_deref() else {
@@ -379,7 +397,9 @@ impl Store {
         let (overlay, prev_prev) = Overlay::parse_file(&bytes)
             .map_err(|fault| format!("the earlier version of your customisations cannot be used: {fault}"))?;
         let source = Some(prev_digest.to_owned());
-        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, source })
+        let (usable, without) = own::usable(&self.folder, &self.overlay, &overlay);
+        let prepared = Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, source, without };
+        Ok(prepared.with(usable))
     }
 
     /// Refresh the snapshot without repairing, renaming or publishing anything.
@@ -412,6 +432,7 @@ impl Store {
             base: self.base.clone(),
             previous: self.previous.clone(),
             source: None,
+            without: Vec::new(),
         })
     }
 
@@ -477,7 +498,8 @@ impl Store {
         if let Some(twice) = twice(&prepared.overlay) {
             return Err(not_written(twice));
         }
-        own::there(&self.folder, &self.overlay, &prepared.overlay).map_err(not_written)?;
+        own::there(&self.folder, &self.overlay, &prepared.overlay, &mut || hook(WriteStep::SyncModules))
+            .map_err(not_written)?;
         fs::create_dir_all(&versions_dir).map_err(failed)?;
         let new_digest = sha256_hex(&prepared.bytes);
         let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());

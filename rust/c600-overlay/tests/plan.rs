@@ -405,3 +405,18 @@ fn the_content_digest_is_of_the_settings_alone() {
     assert_eq!(content(&overlay), content(&linked));
     assert_ne!(content(&overlay), content(&Overlay::default()));
 }
+
+/// The own modules have their own way back and are no part of the digest that the journal holds, so a change keeps its way
+/// back when one is put in or taken out. The digests that a journal holds from before are the same ones.
+#[test]
+fn the_content_digest_leaves_out_the_own_modules_and_is_the_one_of_before() {
+    let [full, with_tool] = [common::FULL, FULL].map(|text| Overlay::parse(text.as_bytes()).unwrap());
+    assert!(full.tools.is_empty() && !with_tool.tools.is_empty());
+    // Written down with the program before there were own modules.
+    let (empty, whole) = (
+        "ce9ebad3ba01443fc410e0862c95ecc753e41016902f21ab42d8b1ef6df258af",
+        "e78aa50108175b0d94ce7906e44391771b876641c2479519cf93b5754cd85300",
+    );
+    assert_eq!((content(&Overlay::default()).as_str(), content(&full).as_str()), (empty, whole));
+    assert_eq!(content(&with_tool), whole);
+}

@@ -9,12 +9,16 @@
 //! - **Reading** ([`Archive::line`]) checks every file of the line each time, takes no lock and changes nothing. A file that
 //!   is damaged or cut, that was put there from another folder's archive ([`IDENTITY`]) or that is a link is not used.
 //! - **Writing** ([`Archive::keep`]) is under the overlay's lock and comes before the entry: the parents first, each file
-//!   synced under another name and renamed once. A stop leaves whole files that nothing names. [`Store::commit`] publishes
-//!   no new entry whose line it cannot read under the same lock.
+//!   synced under another name and renamed once, and the folder synced before the answer. A stop leaves whole files that
+//!   nothing names. [`Store::commit`] publishes no new entry whose line it cannot read and sync under the same lock.
+//! - **What is damaged** is renamed when its place is needed, and every answer after that tells the new name, also one that
+//!   refuses. The archive's own name is made again only when all whole modules say the same one ([`Archive::mend`]).
 //! - **The entry** is one of the overlay's, with its preview, its confirmed write and its undo. It holds only while the
-//!   program finds the module fit ([`Archive::found`], [`crate::Laid::tools`]), which the host asks at every start.
+//!   program finds the module fit ([`Archive::found`], [`crate::Laid::tools`]), which the host asks at every start. An undo
+//!   goes through without an entry whose module is gone, and says so ([`crate::Prepared::without`]).
 //! - **Nothing goes by itself.** The bound is [`MAX_FILES`] files and [`MAX_ARCHIVE_BYTES`]; at it, a new module is refused
-//!   and all others stay. [`Archive::remove`] takes one away that the solver names and that nothing needs.
+//!   and all others stay. [`Archive::remove`] takes one away that the solver names and that nothing needs, or a file that was
+//!   set aside.
 //!
 //! Safe mode has no archive ([`Store::archive`]).
 //!
@@ -35,18 +39,20 @@ use c600_platform::sync_directory;
 
 use crate::file::{create_temp, read, set_aside_locked, write_and_sync, FolderLock, FILE, MAX_BYTES, VERSIONS};
 use crate::form::{is_sha256_hex, Overlay, Product, Tool};
-use crate::lay::lay;
-use crate::read::MAX_TEXT;
+use crate::lay::{lay, Dropped};
+use crate::read::{Reason, MAX_TEXT};
 
 /// The subfolder of the own modules.
 pub const MODULES: &str = "modules";
 /// The file in it that names the archive, so that a file of another one is known. It is written once.
 pub const IDENTITY: &str = "archive.json";
-/// The most files that the archive holds, and the most bytes.
+/// The most files that the archive holds, modules and set-aside ones without [`IDENTITY`], and the most bytes of them.
 pub const MAX_FILES: usize = 512;
 pub const MAX_ARCHIVE_BYTES: u64 = 64 << 20;
 /// The longest line: a module and those that it was copied from, without the shipped one at its end.
 pub const MAX_LINE: usize = 32;
+/// What a damaged [`IDENTITY`] is called when it is set aside.
+const ARCHIVE: &str = "archive";
 const FORMAT: &str = "magic600-own-module";
 const ARCHIVE_FORMAT: &str = "magic600-own-modules";
 const VERSION: i64 = 1;
@@ -59,7 +65,9 @@ pub struct Own {
     pub text: String,
 }
 
-/// The steps of [`Archive::keep`], in order; the last three once for each file.
+/// The steps of [`Archive::keep`] and [`Archive::remove`]. A write makes the folder, locks and syncs the overlay's folder,
+/// then for each file sets a damaged one aside, writes and publishes, and syncs the archive's folder at the end. A removal
+/// locks, removes and syncs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeepStep {
     MakeFolder,
@@ -68,6 +76,7 @@ pub enum KeepStep {
     SetAside,
     WriteTemp,
     Publish,
+    Remove,
     SyncModules,
 }
 
@@ -76,12 +85,23 @@ pub enum KeepStep {
 pub struct Saved {
     /// What an entry names it by.
     pub digest: String,
-    /// The new names of the damaged files that were in the way, which the solver is told of.
-    pub aside: Vec<String>,
+    /// What the write did beside it, each a sentence that the solver is told: a damaged file that has a new name, or the
+    /// archive's own name that was made again.
+    pub told: Vec<String>,
 }
 
 /// What the program found of each own module that an overlay names: fit for its place, or why not.
 pub type Copies = Vec<(Tool, Result<(), String>)>;
+
+/// What a file of the archive is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    Whole(Own),
+    /// A module's file that cannot be used, and why.
+    Damaged(String),
+    /// A damaged file that has another name now, so that nothing uses it.
+    SetAside,
+}
 
 /// The archive of one overlay's folder.
 #[derive(Clone, Debug)]
@@ -92,14 +112,46 @@ pub struct Archive {
 /// What stands at the place of a module.
 enum Look {
     Missing,
-    /// The module, and the digest of the one that it was copied from.
-    Whole(Own, Option<String>),
-    /// Something else, and what is wrong with it.
+    /// The archive that the file says to be of, the module, and the digest of the one that it was copied from.
+    Whole(String, Own, Option<String>),
+    /// Not the bytes that its digest stands for, and what is wrong with it.
+    Damaged(String),
+    /// Something that this program cannot judge now, and why.
     Bad(String),
 }
 
+/// The archive's own name, or what is the matter with [`IDENTITY`].
+enum Name {
+    Known(String),
+    Lost(&'static str),
+}
+
+const MISSING: &str = "missing";
+const DAMAGED: &str = "damaged";
+
 fn file_name(digest: &str) -> String {
     format!("{digest}.txt")
+}
+
+/// The digest that the file `name` of a module stands for.
+fn module_of(name: &str) -> Option<&str> {
+    name.strip_suffix(".txt").filter(|stem| is_sha256_hex(stem))
+}
+
+/// Whether `name` is one that this archive gives a damaged file.
+fn is_set_aside(name: &str) -> bool {
+    name.split_once(".set-aside-").is_some_and(|(stem, rest)| {
+        let number = rest.strip_suffix(".json").unwrap_or_default();
+        (is_sha256_hex(stem) || stem == ARCHIVE) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// `why` with what was done already, for a write that stopped.
+fn stopped(why: &str, told: &[String]) -> String {
+    match told {
+        [] => format!("{why}; what you had stays as it is"),
+        _ => format!("{why}; {}; what else you had stays as it is", told.join("; ")),
+    }
 }
 
 /// The bytes of the file of `own` in the archive `archive`.
@@ -132,16 +184,26 @@ impl Archive {
         self.folder.join(MODULES)
     }
 
-    /// The archive's own name; none before the first module is kept.
-    fn identity(&self) -> Result<Option<String>, String> {
-        let wrong = || format!("{MODULES}/{IDENTITY} is damaged, so nothing tells whose the modules in {MODULES} are");
-        let Some(file) = read(&self.modules().join(IDENTITY)).map_err(|_| wrong())? else { return Ok(None) };
-        let id = json::parse(&file).ok().and_then(|value| Some(value.get("id")?.as_str()?.to_owned()));
-        id.filter(|id| is_sha256_hex(id) && identity_bytes(id) == file).map(Some).ok_or_else(wrong)
+    fn identity(&self) -> Result<Name, String> {
+        let file = match read(&self.modules().join(IDENTITY)) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(Name::Lost(MISSING)),
+            Err(fault) if fault.reason == Reason::Unreadable => {
+                return Err(format!("{MODULES}/{IDENTITY} cannot be read ({fault})"));
+            }
+            Err(_) => return Ok(Name::Lost(DAMAGED)),
+        };
+        let Ok(said) = json::parse(&file) else { return Ok(Name::Lost(DAMAGED)) };
+        if said.get("version").and_then(Value::as_i64).is_some_and(|version| version > VERSION) {
+            return Err(format!("{MODULES}/{IDENTITY} was written by a later version of the program"));
+        }
+        let id = said.get("id").and_then(Value::as_str).filter(|id| is_sha256_hex(id) && identity_bytes(id) == file);
+        Ok(id.map_or(Name::Lost(DAMAGED), |id| Name::Known(id.to_owned())))
     }
 
-    fn look(&self, digest: &str) -> Look {
-        let bad = |why: &str| Look::Bad(format!("{MODULES}/{} {why}", file_name(digest)));
+    /// The file of `digest`, whatever archive it says to be of.
+    fn file(&self, digest: &str) -> Look {
+        let at = |why: &str| format!("{MODULES}/{} {why}", file_name(digest));
         if !is_sha256_hex(digest) {
             return Look::Bad("its digest is not a SHA-256 digest".to_owned());
         }
@@ -152,28 +214,139 @@ impl Archive {
         {
             match fs::symlink_metadata(path) {
                 Ok(meta) if is(&meta) => {}
-                Ok(_) => return bad("is not a file of the archive"),
+                Ok(_) => return Look::Bad(at("is not a file of the archive")),
                 Err(error) if error.kind() == ErrorKind::NotFound => return Look::Missing,
-                Err(error) => return bad(&format!("cannot be read ({})", error.kind())),
+                Err(error) => return Look::Bad(at(&format!("cannot be read ({})", error.kind()))),
             }
         }
         let file = match read(&path) {
             Ok(Some(file)) => file,
             Ok(None) => return Look::Missing,
-            Err(fault) => return bad(&format!("cannot be read ({fault})")),
+            Err(fault) if fault.reason == Reason::Unreadable => {
+                return Look::Bad(at(&format!("cannot be read ({fault})")));
+            }
+            Err(fault) => return Look::Damaged(at(&format!("is damaged: {fault}"))),
         };
         if sha256_hex(&file) != digest {
-            return bad("is damaged: it does not match its digest");
+            return Look::Damaged(at("is damaged: it does not match its digest"));
         }
-        let Some((archive, own, parent)) = parse(&file) else {
-            return bad("has a form that this version of the program does not know");
-        };
+        parse(&file).map_or_else(
+            || Look::Bad(at("has a form that this version of the program does not know")),
+            |(archive, own, parent)| Look::Whole(archive, own, parent),
+        )
+    }
+
+    /// The same, where a whole module is one of this archive.
+    fn look(&self, digest: &str) -> Look {
+        let look = self.file(digest);
+        let Look::Whole(archive, ..) = &look else { return look };
         match self.identity() {
+            Ok(Name::Known(id)) if id == *archive => look,
+            Ok(Name::Known(_)) => Look::Bad(format!("{MODULES}/{} comes from another folder", file_name(digest))),
+            Ok(Name::Lost(what)) => Look::Bad(format!(
+                "{MODULES}/{IDENTITY} is {what}, so nothing tells whose the module is; the program makes it again at its \
+                 next start when all whole modules say the same"
+            )),
             Err(why) => Look::Bad(why),
-            Ok(Some(id)) if id == archive => Look::Whole(own, parent),
-            Ok(Some(_)) => bad("comes from another folder"),
-            Ok(None) => Look::Bad(format!("{MODULES}/{IDENTITY} is missing, so nothing tells whose the module is")),
         }
+    }
+
+    /// The name that every whole module says, for an [`IDENTITY`] that is `what`; none when there is no module.
+    fn agreed(&self, what: &str) -> Result<Option<String>, String> {
+        let wrong = |why: &str| format!("{MODULES}/{IDENTITY} is {what}, and {why}");
+        let there =
+            files(&self.modules()).map_err(|error| wrong(&format!("{MODULES} cannot be read ({})", error.kind())))?;
+        let (mut names, mut damaged) = (BTreeSet::new(), false);
+        for digest in there.iter().filter_map(|(name, _)| module_of(name)) {
+            match self.file(digest) {
+                Look::Whole(archive, ..) => drop(names.insert(archive)),
+                Look::Damaged(_) => damaged = true,
+                Look::Bad(why) => {
+                    return Err(wrong(&format!("{why}; try again later, or move that file out of {MODULES}")));
+                }
+                Look::Missing => {}
+            }
+        }
+        match (names.len(), damaged) {
+            (0, true) => Err(wrong(&format!(
+                "every module in {MODULES} is damaged; put them back from a copy, or move the folder {MODULES} away to \
+                 begin a new one"
+            ))),
+            (0 | 1, _) => Ok(names.pop_first()),
+            _ => Err(wrong(&format!(
+                "the modules in {MODULES} come from more than one folder, so nothing tells which are yours; put \
+                 {IDENTITY} back from a copy, or move the modules that are not yours out of {MODULES}"
+            ))),
+        }
+    }
+
+    /// The archive's own name, which is made when there is none; the caller holds the lock and syncs the folder. What was
+    /// done to the files goes to `told`.
+    fn named(
+        &self,
+        told: &mut Vec<String>,
+        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+    ) -> Result<String, String> {
+        let what = match self.identity()? {
+            Name::Known(id) => return Ok(id),
+            Name::Lost(what) => what,
+        };
+        let agreed = self.agreed(what)?;
+        if what == DAMAGED {
+            self.set_aside(IDENTITY, ARCHIVE, told, hook)?;
+        }
+        let again = agreed.is_some();
+        let id = agreed.unwrap_or_else(fresh);
+        self.put(IDENTITY, &identity_bytes(&id), hook)
+            .map_err(|error| format!("{MODULES}/{IDENTITY} was {what} and was not written ({})", error.kind()))?;
+        if again {
+            told.push(format!("{MODULES}/{IDENTITY} was {what} and was made again from what all your modules say"));
+        }
+        Ok(id)
+    }
+
+    /// Makes [`IDENTITY`] again when it is lost and every whole module says the same name, and tells what was done, in
+    /// sentences for the solver; nothing when there is nothing to do. The host asks at each start, before
+    /// [`Archive::found`]. The refusal says what the solver can do.
+    pub fn mend(&self) -> Result<Vec<String>, String> {
+        let failed = |error: io::Error| format!("{MODULES}/{IDENTITY} cannot be looked at ({})", error.kind());
+        let there = files(&self.modules()).map_err(failed)?;
+        if matches!(self.identity()?, Name::Known(_)) || !there.iter().any(|(name, _)| module_of(name).is_some()) {
+            return Ok(Vec::new());
+        }
+        let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
+        let mut told = Vec::new();
+        let safe = |error: io::Error| {
+            format!("{MODULES}/{IDENTITY} was written, but may not survive a power cut ({})", error.kind())
+        };
+        let named = self.named(&mut told, &mut |_| Ok(()));
+        match named.and_then(|_| sync_directory(&self.modules()).map_err(safe)) {
+            Ok(()) => Ok(told),
+            Err(why) => Err(stopped(&why, &told)),
+        }
+    }
+
+    fn put(&self, name: &str, bytes: &[u8], hook: &mut dyn FnMut(KeepStep) -> io::Result<()>) -> io::Result<()> {
+        let mut temp = create_temp(&self.modules(), "own")?;
+        hook(KeepStep::WriteTemp)?;
+        write_and_sync(&mut temp, bytes)?;
+        hook(KeepStep::Publish)?;
+        temp.persist_as(&self.modules().join(name))
+    }
+
+    /// Gives the damaged file `name` a new name that begins with `stem`.
+    fn set_aside(
+        &self,
+        name: &str,
+        stem: &str,
+        told: &mut Vec<String>,
+        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let new = hook(KeepStep::SetAside).ok();
+        let new = new.and_then(|()| set_aside_locked(&self.modules(), name, stem, &mut |_| Ok(())));
+        let new = new.ok_or_else(|| format!("{MODULES}/{name} is damaged and cannot be renamed"))?;
+        told.push(format!("{MODULES}/{name} was damaged and is now {MODULES}/{new}"));
+        Ok(())
     }
 
     /// The module `module` that an entry names by `digest`, then each one that it was copied from, every file checked.
@@ -183,9 +356,9 @@ impl Archive {
         let mut next = Some(digest.to_owned());
         while let Some(digest) = next {
             let (own, parent) = match self.look(&digest) {
-                Look::Whole(own, parent) => (own, parent),
+                Look::Whole(_, own, parent) => (own, parent),
                 Look::Missing => return Err(failed(format!("{MODULES}/{} is missing", file_name(&digest)))),
-                Look::Bad(why) => return Err(failed(why)),
+                Look::Damaged(why) | Look::Bad(why) => return Err(failed(why)),
             };
             if line.is_empty() && own.module != module {
                 return Err(failed(format!("{MODULES}/{} holds {}", file_name(&digest), own.module)));
@@ -199,20 +372,21 @@ impl Archive {
         Ok(line)
     }
 
-    /// Every module of the archive by its digest, or what is wrong with its file.
-    pub fn list(&self) -> Result<Vec<(String, Result<Own, String>)>, String> {
-        let mut digests: Vec<String> = files(&self.modules())
-            .map_err(|error| format!("your modules cannot be listed: {}", error.kind()))?
-            .iter()
-            .filter_map(|(name, _)| Some(name.strip_suffix(".txt").filter(|stem| is_sha256_hex(stem))?.to_owned()))
-            .collect();
-        digests.sort();
-        let one = |digest: String| match self.look(&digest) {
-            Look::Whole(own, _) => Some((digest, Ok(own))),
-            Look::Bad(why) => Some((digest, Err(why))),
-            Look::Missing => None,
+    /// Every module of the archive by its digest, and every damaged file that was set aside by its name: what
+    /// [`Archive::remove`] takes.
+    pub fn list(&self) -> Result<Vec<(String, Held)>, String> {
+        let mut there =
+            files(&self.modules()).map_err(|error| format!("your modules cannot be listed: {}", error.kind()))?;
+        there.sort();
+        let one = |(name, _): (String, u64)| match module_of(&name) {
+            None => is_set_aside(&name).then_some((name, Held::SetAside)),
+            Some(digest) => match self.look(digest) {
+                Look::Whole(_, own, _) => Some((digest.to_owned(), Held::Whole(own))),
+                Look::Damaged(why) | Look::Bad(why) => Some((digest.to_owned(), Held::Damaged(why))),
+                Look::Missing => None,
+            },
         };
-        Ok(digests.into_iter().filter_map(one).collect())
+        Ok(there.into_iter().filter_map(one).collect())
     }
 
     /// Keeps the first module of `line` with those that it was copied from, nearest first. A module that is there already is
@@ -227,8 +401,21 @@ impl Archive {
         line: &[Own],
         hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
     ) -> Result<Saved, String> {
+        let mut told = Vec::new();
+        match self.write(line, &mut told, hook) {
+            Ok(digest) => Ok(Saved { digest, told }),
+            Err(why) => Err(stopped(&why, &told)),
+        }
+    }
+
+    fn write(
+        &self,
+        line: &[Own],
+        told: &mut Vec<String>,
+        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+    ) -> Result<String, String> {
         let name = &line.first().ok_or("there is no module to keep")?.module;
-        let refused = |why: &str| format!("your module {name} was not kept: {why}; what you had stays as it is");
+        let refused = |why: &str| format!("your module {name} was not kept: {why}");
         let failed = |error: io::Error| refused(&error.kind().to_string());
         if line.len() > MAX_LINE {
             return Err(refused(&format!("it was copied from more than {MAX_LINE} modules")));
@@ -244,57 +431,44 @@ impl Archive {
         hook(KeepStep::Lock).map_err(failed)?;
         let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
         hook(KeepStep::SyncFolder).and_then(|()| sync_directory(&self.folder)).map_err(failed)?;
-        let there = files(&modules).map_err(failed)?;
         // Only a holder of the lock writes here, so a temporary file is one that a stop left.
-        for (left, _) in there.iter().filter(|(name, _)| name.starts_with("overlay.own-") && name.ends_with(".tmp")) {
-            fs::remove_file(modules.join(left)).map_err(failed)?;
+        let left = |name: &str| name.starts_with("overlay.own-") && name.ends_with(".tmp");
+        for (name, _) in files(&modules).map_err(failed)?.iter().filter(|(name, _)| left(name)) {
+            fs::remove_file(modules.join(name)).map_err(failed)?;
         }
-        let mut put = |name: &str, bytes: &[u8]| -> io::Result<()> {
-            let mut temp = create_temp(&modules, "own")?;
-            hook(KeepStep::WriteTemp)?;
-            write_and_sync(&mut temp, bytes)?;
-            hook(KeepStep::Publish)?;
-            temp.persist_as(&modules.join(name))?;
-            hook(KeepStep::SyncModules)?;
-            sync_directory(&modules)
-        };
-        let archive = match self.identity().map_err(|why| refused(&why))? {
-            Some(id) => id,
-            None if there.iter().any(|(name, _)| name.ends_with(".txt")) => {
-                return Err(refused(&format!(
-                    "{MODULES}/{IDENTITY} is missing, so nothing tells whose the modules are"
-                )));
-            }
-            None => {
-                let id = fresh();
-                put(IDENTITY, &identity_bytes(&id)).map_err(failed)?;
-                id
-            }
-        };
-        let (mut saved, mut aside) = (None, Vec::new());
+        let archive = self.named(told, hook).map_err(|why| refused(&why))?;
+        let mut saved = None;
         for own in line.iter().rev() {
             let file = bytes(&archive, own, saved.as_deref());
             let digest = sha256_hex(&file);
             let look = self.look(&digest);
+            if let Look::Bad(why) = &look {
+                return Err(refused(&format!("{why}; try again later, or move that file out of {MODULES}")));
+            }
             if !matches!(look, Look::Whole(..)) {
                 let held = files(&modules).map_err(failed)?;
-                let size = held.iter().map(|(_, size)| size).sum::<u64>() + file.len() as u64;
-                if file.len() as u64 > MAX_BYTES || held.len() > MAX_FILES || size > MAX_ARCHIVE_BYTES {
+                let sizes = held.iter().filter(|(name, _)| name != IDENTITY).map(|(_, size)| *size);
+                let size = sizes.clone().sum::<u64>() + file.len() as u64;
+                if file.len() as u64 > MAX_BYTES || sizes.count() >= MAX_FILES || size > MAX_ARCHIVE_BYTES {
                     return Err(refused(&format!(
                         "the archive holds up to {MAX_FILES} files, {} MB in all and 1 MB in one, and has no room for it; \
-                         remove a module that nothing needs",
+                         remove a module that nothing needs or a file that was set aside",
                         MAX_ARCHIVE_BYTES >> 20
                     )));
                 }
-                if matches!(look, Look::Bad(_)) {
-                    let new = set_aside_locked(&modules, &file_name(&digest), &digest, &mut |_| Ok(()));
-                    aside.push(new.ok_or_else(|| refused("a damaged file is in its place and cannot be renamed"))?);
+                if matches!(look, Look::Damaged(_)) {
+                    self.set_aside(&file_name(&digest), &digest, told, hook).map_err(|why| refused(&why))?;
                 }
-                put(&file_name(&digest), &file).map_err(failed)?;
+                self.put(&file_name(&digest), &file, hook).map_err(failed)?;
             }
             saved = Some(digest);
         }
-        Ok(Saved { digest: saved.expect("a line has a module"), aside })
+        // Also when all was there: an earlier try may have stopped just before this.
+        hook(KeepStep::SyncModules).and_then(|()| sync_directory(&modules)).map_err(|error| {
+            let kind = error.kind();
+            format!("your module {name} was written, but may not survive a power cut ({kind}); keep it once more")
+        })?;
+        Ok(saved.expect("a line has a module"))
     }
 
     /// What the program finds of every own module that `overlays` name: its line is read whole, and then `fits` judges it
@@ -310,62 +484,134 @@ impl Archive {
         copies
     }
 
-    /// Takes the module `digest` out of the archive, by the solver's own act, when nothing needs it: no overlay in force,
-    /// earlier or set aside, no other module, and none of `recorded`, the digests of modules or of texts that the saved
-    /// recordings name. `None` says that the host cannot tell those. What cannot be read counts as a need.
-    pub fn remove(&self, digest: &str, recorded: Option<&BTreeSet<String>>) -> Result<(), String> {
-        let failed = |error: io::Error| format!("the module {digest} was not removed: {}", error.kind());
+    /// Takes out of the archive what the solver names as [`Archive::list`] does. A file that was set aside goes at that word.
+    /// A module goes when nothing needs it: no overlay in force, earlier or set aside, no whole module of the archive, and
+    /// none of `recorded`, the digests of modules or of texts that the saved recordings name. `None` says that the host
+    /// cannot tell those. What cannot be read counts as a need, and a module that is damaged needs none.
+    pub fn remove(&self, name: &str, recorded: Option<&BTreeSet<String>>) -> Result<(), String> {
+        self.remove_with_hook(name, recorded, &mut |_| Ok(()))
+    }
+
+    /// As [`Archive::remove`], invoking `hook` before each [`KeepStep`].
+    pub fn remove_with_hook(
+        &self,
+        name: &str,
+        recorded: Option<&BTreeSet<String>>,
+        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let modules = self.modules();
+        let (file, called) = match is_set_aside(name) {
+            true => (name.to_owned(), format!("the file {MODULES}/{name}")),
+            false => match self.look(name) {
+                Look::Whole(_, own, _) => (file_name(name), format!("your module {}", own.module)),
+                Look::Damaged(_) => (file_name(name), format!("the damaged file {MODULES}/{}", file_name(name))),
+                Look::Missing => return Err(format!("there is no module {name}")),
+                Look::Bad(why) => return Err(format!("{why}; it stays")),
+            },
+        };
+        let failed = |error: io::Error| format!("{called} was not removed: {}", error.kind());
+        hook(KeepStep::Lock).map_err(failed)?;
         let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
-        let own = match self.look(digest) {
-            Look::Whole(own, _) => own,
-            Look::Missing => return Err(format!("there is no module {digest}")),
-            Look::Bad(why) => return Err(format!("{why}; it stays, since nothing tells what needs it")),
-        };
-        let stays = |why: &str| Err(format!("your module {} stays: {why}", own.module));
-        match recorded {
-            None => return stays("it is not known whether a saved recording needs it"),
-            Some(recorded) if recorded.contains(digest) || recorded.contains(&sha256_hex(own.text.as_bytes())) => {
-                return stays("a saved recording needs it");
-            }
-            Some(_) => {}
+        match is_set_aside(name) {
+            true if fs::symlink_metadata(modules.join(name)).is_err() => return Err(format!("there is no {name}")),
+            true => {}
+            false => self.unneeded(name, recorded).map_err(|why| format!("{called} stays: {why}"))?,
         }
-        // A digest that stands anywhere in one of these files is a need, whatever the rest of the file is.
-        let named = |folder: &Path, of: &dyn Fn(&str) -> bool| -> io::Result<bool> {
-            for (name, _) in files(folder)?.iter().filter(|(name, _)| of(name)) {
-                if fs::read(folder.join(name))?.windows(digest.len()).any(|part| part == digest.as_bytes()) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+        hook(KeepStep::Remove).and_then(|()| fs::remove_file(modules.join(file))).map_err(failed)?;
+        hook(KeepStep::SyncModules)
+            .and_then(|()| sync_directory(&modules))
+            .map_err(|error| format!("{called} was removed, but a power cut may bring it back ({})", error.kind()))
+    }
+
+    /// Whether nothing needs the module `digest`, or what does; the caller holds the lock.
+    fn unneeded(&self, digest: &str, recorded: Option<&BTreeSet<String>>) -> Result<(), String> {
+        let recorded = recorded.ok_or("it is not known whether a saved recording needs it")?;
+        let text = match self.file(digest) {
+            Look::Whole(_, own, _) => Some(sha256_hex(own.text.as_bytes())),
+            _ => None,
         };
+        if recorded.contains(digest) || text.is_some_and(|text| recorded.contains(&text)) {
+            return Err("a saved recording needs it".to_owned());
+        }
+        // A digest that stands anywhere in one of these files is a need, whatever the rest of the file is; of the modules
+        // only the whole ones count.
         let any = |_: &str| true;
-        let aside = |name: &str| name.starts_with("overlay.set-aside-");
         for (folder, of, why) in [
             (self.folder.clone(), &(|name: &str| name == FILE) as &dyn Fn(&str) -> bool, "your customisations name it"),
             (self.folder.join(VERSIONS), &any, "an earlier version of your customisations names it"),
-            (self.folder.clone(), &aside, "customisations that were set aside name it"),
-            (self.modules(), &any, "another of your modules was copied from it"),
+            (
+                self.folder.clone(),
+                &|name: &str| name.starts_with("overlay.set-aside-"),
+                "customisations that were set aside name it",
+            ),
+            (self.modules(), &|name: &str| module_of(name).is_some(), "another of your modules was copied from it"),
         ] {
-            match named(&folder, of) {
-                Ok(false) => {}
-                Ok(true) => return stays(why),
-                Err(error) => return stays(&format!("a file that may name it cannot be read ({})", error.kind())),
+            let there = files(&folder).map_err(|error| format!("a folder cannot be read ({})", error.kind()))?;
+            for (name, _) in there.iter().filter(|(name, _)| of(name)) {
+                let file = match (read(&folder.join(name)), module_of(name)) {
+                    (Ok(Some(file)), Some(of)) if sha256_hex(&file) != of => continue,
+                    (Ok(Some(file)), _) => file,
+                    (Ok(None), _) => continue,
+                    (Err(fault), Some(_)) if fault.reason != Reason::Unreadable => continue,
+                    (Err(fault), _) => {
+                        return Err(format!(
+                            "{name} may name it and cannot be read ({fault}); try again later, or move it out of the folder"
+                        ));
+                    }
+                };
+                if file.windows(digest.len()).any(|part| part == digest.as_bytes()) {
+                    return Err(why.to_owned());
+                }
             }
         }
-        fs::remove_file(self.modules().join(file_name(digest))).map_err(failed)?;
-        sync_directory(&self.modules()).map_err(failed)
+        Ok(())
     }
 }
 
-/// Checks that every own module that `next` names and `had` does not is whole on the disk; the caller holds the lock.
-pub(crate) fn there(folder: &Path, had: &Overlay, next: &Overlay) -> Result<(), String> {
+/// The entries of `next` that `had` does not have, each with why its line cannot be read, if so.
+fn entering<'a>(
+    folder: &Path,
+    had: &'a Overlay,
+    next: &'a Overlay,
+) -> impl Iterator<Item = (&'a Tool, Option<String>)> {
     let archive = Archive { folder: folder.to_owned() };
-    for tool in next.tools.iter().filter(|tool| !had.tools.contains(tool)) {
-        archive
-            .line(&tool.module, &tool.digest)
-            .map_err(|why| format!("{why}; your customisations stay as they are"))?;
+    let new = next.tools.iter().filter(|tool| !had.tools.contains(tool));
+    new.map(move |tool| (tool, archive.line(&tool.module, &tool.digest).err()))
+}
+
+/// Checks that every own module that `next` names and `had` does not is whole on the disk, and syncs their folder after
+/// `hook`; the caller holds the lock.
+pub(crate) fn there(
+    folder: &Path,
+    had: &Overlay,
+    next: &Overlay,
+    hook: &mut dyn FnMut() -> io::Result<()>,
+) -> Result<(), String> {
+    let mut any = false;
+    for (_, wrong) in entering(folder, had, next) {
+        any = true;
+        wrong.map_or(Ok(()), |why| Err(format!("{why}; your customisations stay as they are")))?;
+    }
+    if any {
+        hook()
+            .and_then(|()| sync_directory(&folder.join(MODULES)))
+            .map_err(|error| format!("your customisations were not saved: {}", error.kind()))?;
     }
     Ok(())
+}
+
+/// `next`, the version that an undo goes back to from `had`, without the entries whose modules cannot be used any more, and
+/// those with the reasons.
+pub(crate) fn usable(folder: &Path, had: &Overlay, next: &Overlay) -> (Overlay, Vec<Dropped>) {
+    let (mut usable, mut without) = (next.clone(), Vec::new());
+    for (tool, wrong) in entering(folder, had, next) {
+        let Some(why) = wrong else { continue };
+        let Tool { replaces, .. } = tool;
+        let message = format!("{why}; {replaces} is the built-in module after this step");
+        without.push(Dropped { place: format!("tools.{replaces}"), code: "not-there", message });
+        usable.tools.retain(|held| held != tool);
+    }
+    (usable, without)
 }
 
 fn identity_bytes(id: &str) -> Vec<u8> {
