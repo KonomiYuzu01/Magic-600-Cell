@@ -114,6 +114,8 @@ public sealed class StripPlaces
     public static StripPlaces Load(string folder) =>
         new(CorePlaces.Load(folder), MemoryMarshal.Cast<byte, int>(File.ReadAllBytes(Path.Combine(folder, "slot_piece.u32"))).ToArray());
 
+    // The position that a slot is of.
+    public int? Position(int slot) => slot >= 0 && slot < pieces.Length ? pieces[slot] : null;
     public int? Orbit(int position) => position >= 0 && position < orbits.Length && orbits[position] is >= 0 and var orbit ? orbit : null;
     public IReadOnlyList<int> Slots(int position) => slots.TryGetValue(position, out var known) ? known
         : slots[position] = Enumerable.Range(0, pieces.Length).Where(slot => pieces[slot] == position).ToArray();
@@ -124,7 +126,7 @@ public sealed class StripPlaces
 // reading. It names what is where and no step that would follow, corrects no role, and asks for nothing without a press.
 public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource
 {
-    public const string TargetRow = "target.current.set", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
+    public const string TargetRow = "target.current.set", BufferRow = "buffer.assign", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
     public const string NotNamed = "not named", Before = "Target: named in an earlier state", PressAgain = "Press again for the ways.", Turned = "The puzzle changed. " + PressAgain;
     // The host's own sentence (setups.rs), said before the press where the draft shows it.
     public const string EmptyCore = "put your macro into Core first";
@@ -184,6 +186,9 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     }
 
     private static string Number(int number) => number.ToString(CultureInfo.InvariantCulture);
+    // What the two rows that name a role take, for each part that sends one.
+    public static string TargetArgs(int piece, int position) => $"{{\"piece\":{Number(piece)},\"destination\":{Number(position)}}}";
+    public static string BufferArgs(string role, int position) => $"{{\"role\":\"{role}\",\"position\":{Number(position)}}}";
 
     public IReadOnlyList<StripCell> Cells()
     {
@@ -269,8 +274,16 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public void NameAgain()
     {
         if (Settled(TargetRow) is not { } now) return;
-        if (now.Target is { Current: false } target) Send(TargetRow, $"{{\"piece\":{Number(target.Wanted)},\"destination\":{Number(target.Place.Position)}}}");
+        if (now.Target is { Current: false } target) Send(TargetRow, TargetArgs(target.Wanted, target.Place.Position));
         else host.Say(TargetRow, SolveRail.Moved);
+    }
+
+    // K2 gap package 6: a press on the orbit page that names a role. It goes the way of the strip's own presses: after the keys
+    // on their way, and only while what was pressed there still stands. The strip shows what came of it.
+    public void Name(string row, string args, Func<bool> stands)
+    {
+        if (Settled(row) == null) return;
+        if (stands()) Send(row, args); else host.Say(row, SolveRail.Moved);
     }
 
     // Whether the way is in the list of the solve as it stands now: one of a list that was overtaken does nothing.

@@ -14,8 +14,8 @@ public sealed partial class OrbitRail : PanelContainer
     // The sample's solve. A live rail has none, so nothing of the sample can be drawn on it.
     public SolvingDemo Demo => source.Sample ?? throw new InvalidOperationException("the rail of an open solve has no sample");
     internal IRailSource Source => source;
-    // What the opened cell of the working orbit holds in an open solve: the next package puts it here, and until then a press
-    // on that cell opens nothing. The sample has its own (Expansion).
+    // What the opened cell of the working orbit holds in an open solve (OrbitPageView); without it a press on that cell opens
+    // nothing. The control that it gives again stays where it is. The sample has its own (Expansion).
     public Func<int, Control?>? Opened { get; set; }
     public OrbitJump Jump { get; } = new();
     // ADR-D03 A23: the same jump armed by its row, with no key held. The label beside the rail's own says either.
@@ -153,8 +153,15 @@ public sealed partial class OrbitRail : PanelContainer
         typed.AddThemeColorOverride("font_color", t.C(Jump.Held || !Undefined ? "rail.cell.working" : Numeral.Undefined.Role));
         finished.Text = source.FinishedWords; finished.Visible = finishedLock.Visible = source.Finished != null;
         cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();
-        if (expansion != null) { column.RemoveChild(expansion); expansion.QueueFree(); expansion = null; }
-        if (Expanded is { } open && (expansion = source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open)) != null) column.AddChild(expansion);
+        // In an open solve the opened cell is the working orbit's, so it goes over to the next one with a switch.
+        if (source.Sample == null && Expanded != null && Cells().FirstOrDefault(cell => cell.Working) is { } works) Expanded = works.Orbit;
+        Control? next = Expanded is { } open ? source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open) : null;
+        if (next != expansion)
+        {
+            if (expansion != null) { column.RemoveChild(expansion); expansion.QueueFree(); }
+            if (next != null) column.AddChild(next);
+            expansion = next;
+        }
         // The hover text of an open solve is of one state, so it is read again with the cells.
         if (source.Sample == null) cells.Retip();
         Ask();

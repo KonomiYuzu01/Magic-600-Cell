@@ -148,7 +148,7 @@ public sealed class SolveRail : IRailSource
     public static int? Named(string? argument) => Enumerable.Range(0, OrbitAtlas.Count).Where(id => OrbitAtlas.Name(id) == argument).Select(id => (int?)id).FirstOrDefault();
     // The counts and the roles belong to the puzzle without Jumble.
     private bool Off => present is { Mode: not "jumble_off" };
-    private bool Due => counts.Wants || roles.Wants;
+    public bool Due => counts.Wants || roles.Wants;
     public bool Earlier => !Off && (roles.Wants && roles.Shown != null || counts.Wants && counts.Shown != null);
     public string? Note => Off ? JumbleOff : Earlier ? EarlierState : Missing;
     private IReadOnlyList<OrbitCount>? Known => Off || roles.Shown == null ? null : counts.Shown?.Orbits;
@@ -212,7 +212,7 @@ public sealed class SolveRail : IRailSource
         string name = OrbitAtlas.Name(orbit); SolveRoles? now = roles.Shown; OrbitCount? count = Known?[orbit]; bool held = now?.Locked.Contains(orbit) == true;
         static string N(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
         string far = count == null ? Missing ?? NotKnown : count.Solved ? $"finished, {N(count.Pieces)} home" : $"{N(count.Home)} of {N(count.Pieces)} home";
-        string[] stands = new[] { now?.Orbit == orbit ? "you work here" : null, held ? "locked" : null }.OfType<string>().ToArray();
+        string[] stands = new[] { now?.Orbit == orbit ? "you work here" : null, held ? "locked" : null, now?.Orbit == orbit ? "press: what is left" : null }.OfType<string>().ToArray();
         string line = $"{name} · {far}{(Earlier ? " · " + EarlierState : "")}";
         return now == null ? line : line + "\n" + (mark ? $"Press: {(held ? "unlock" : "lock")} {name}" : stands.Length > 0 ? string.Join(" · ", stands) : "Press: work here");
     }
