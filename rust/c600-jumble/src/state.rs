@@ -124,11 +124,7 @@ pub(crate) struct PoseMeta {
 
 impl PoseMeta {
     fn of(m: &Mat4) -> Arc<PoseMeta> {
-        Arc::new(PoseMeta {
-            sort_key: format!("M{}", matrix_spaced(m)),
-            iv: mat_iv(m),
-            small: SmallMat::from_mat4(m),
-        })
+        Arc::new(PoseMeta { sort_key: format!("M{}", matrix_spaced(m)), iv: mat_iv(m), small: SmallMat::from_mat4(m) })
     }
 }
 
@@ -918,7 +914,13 @@ impl State {
 
     /// Commits a twist already certified admissible on this exact state with its sorted `inside` set,
     /// preserving cached anchor splits for untouched off-lattice poses (used only on ephemeral `RepairSearch` trials).
-    pub(crate) fn commit_known(&mut self, ctx: &Context, twist: &Twist, inside: &[u32], cancel: Cancel) -> Result<(), Halt> {
+    pub(crate) fn commit_known(
+        &mut self,
+        ctx: &Context,
+        twist: &Twist,
+        inside: &[u32],
+        cancel: Cancel,
+    ) -> Result<(), Halt> {
         cancel.check()?;
         self.commit_inner(ctx, twist, inside, true);
         Ok(())

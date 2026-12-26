@@ -97,7 +97,11 @@ fn old_sign5(x: &BigInt, y: &BigInt) -> i32 {
     }
     let t = x * x - BigInt::from(5) * y * y;
     let s = old_sign_of(&t);
-    if sx > 0 { s } else { -s }
+    if sx > 0 {
+        s
+    } else {
+        -s
+    }
 }
 
 struct OldEvaluator {
@@ -187,7 +191,9 @@ fn old_certificate(ctx: &Context, state: &State, p: u32, pid: u32, e: usize, jne
     let (xb, xa) = (matvec(g, &home[jneg]), matvec(g, &home[jpos]));
     let (hb, ha) = (model.h(e, &xb), model.h(e, &xa));
     let sig = model.signature(p as usize);
-    assert!(hb.sign() < 0 && ha.sign() > 0 && model.posed_point_check(sig, g, &xb) && model.posed_point_check(sig, g, &xa));
+    assert!(
+        hb.sign() < 0 && ha.sign() > 0 && model.posed_point_check(sig, g, &xb) && model.posed_point_check(sig, g, &xa)
+    );
     let (orbit, transport) = ctx.regions.rep_of(p as usize);
     Certificate {
         piece: p,
@@ -391,7 +397,12 @@ fn old_digest(ctx: &Context, state: &State) -> String {
 /// Test-only brute-force exact repair-row oracle: actually applies x, then every y at d, then every z at c,
 /// measuring exact N_c and N_d directly via `cuts::rim_summary` (zero shortcutting, zero repair-search internals),
 /// for the first `max_items` non-identity items.
-fn old_repair_oracle(ctx: &Context, state: &State, cap: usize, max_items: usize) -> (Vec<usize>, Vec<Value>, Vec<Value>) {
+fn old_repair_oracle(
+    ctx: &Context,
+    state: &State,
+    cap: usize,
+    max_items: usize,
+) -> (Vec<usize>, Vec<Value>, Vec<Value>) {
     let menu = state.menu().expect("menu");
     let twists_c = menu.for_cap(ctx, cap).expect("twists_c");
     let id4 = identity4();

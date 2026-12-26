@@ -531,8 +531,7 @@ impl CellIndex {
         }
         let near0: [u16; 4] = std::array::from_fn(|j| by_dot[j].1 as u16);
         let cells = &by_pole[0];
-        let local0: HashMap<u32, u32> =
-            cells.iter().enumerate().map(|(i, &ti)| (up[ti as usize], i as u32)).collect();
+        let local0: HashMap<u32, u32> = cells.iter().enumerate().map(|(i, &ti)| (up[ti as usize], i as u32)).collect();
         if local0.len() != cells.len() {
             return Err("two cut cells of pole 0 share an upper chamber".into());
         }
@@ -755,7 +754,7 @@ fn cap_cells_direct_until(
                     p as u32
                 } else {
                     let (o, tr) = ctx.regions.rep_of(p);
-                    t.piece_of[o * ORDER + kp.products(k)[tr as usize] as usize]
+                    t.piece_of[o * ORDER + kp.compose(k, tr) as usize]
                 };
                 active_chambers[d as usize].push(q);
             }
@@ -898,8 +897,8 @@ fn score_until(
                                 }
                                 let sigma =
                                     ix.sigma.get(ix.pair[j1][j2]).ok_or("a twist carries two nearest poles to one")?;
-                                matches +=
-                                    side.ins.iter().filter(|&&i| target.outs[sigma[i as usize] as usize]).count() as i64;
+                                matches += side.ins.iter().filter(|&&i| target.outs[sigma[i as usize] as usize]).count()
+                                    as i64;
                                 break 'cand;
                             }
                         }

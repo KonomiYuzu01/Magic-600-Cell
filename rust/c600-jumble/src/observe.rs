@@ -644,9 +644,8 @@ impl Tables {
                     let f = perm[e as usize] as usize;
                     bits[f / 64] |= 1u64 << (f % 64);
                 }
-                piece_of[o * ORDER + k] = *sig_index
-                    .get(&bits)
-                    .ok_or_else(|| format!("no chamber for orbit {o} under K⁺ element {k}"))?;
+                piece_of[o * ORDER + k] =
+                    *sig_index.get(&bits).ok_or_else(|| format!("no chamber for orbit {o} under K⁺ element {k}"))?;
             }
         }
         let cell_index = cuts::CellIndex::build_from_parts(ctx, &up, &by_pole, &piece_of, cancel)?;
@@ -734,8 +733,7 @@ impl Tables {
     #[inline]
     fn image(&self, ctx: &Context, p: usize, k: u16) -> Result<u32, String> {
         let (o, tr) = ctx.regions.rep_of(p);
-        let prod = ctx.kplus.products(k);
-        Ok(self.piece_of[o * ORDER + prod[tr as usize] as usize])
+        Ok(self.piece_of[o * ORDER + ctx.kplus.compose(k, tr) as usize])
     }
 
     /// Tree facts of an exact rotation (the free-mode and test entry).

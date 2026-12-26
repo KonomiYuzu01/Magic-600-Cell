@@ -60,11 +60,7 @@ fn build_neighbors(ctx: &Context) -> Vec<Vec<usize>> {
     // Every cap d whose cut can intersect cap c (cosine > 3/5 is the 80 meeting caps; use > 1/2 to be conservative).
     let threshold = Q5::of(1, 0, 2).mul(&ctx.model.nn);
     (0..POLES)
-        .map(|c| {
-            (0..POLES)
-                .filter(|&d| d != c && dot(&ctx.model.poles[c], &ctx.model.poles[d]) >= threshold)
-                .collect()
-        })
+        .map(|c| (0..POLES).filter(|&d| d != c && dot(&ctx.model.poles[c], &ctx.model.poles[d]) >= threshold).collect())
         .collect()
 }
 
@@ -132,14 +128,7 @@ fn choose_repair_cap(ctx: &Context, state: &State) -> (usize, usize) {
     fallback.expect("no misaligned cap with a misaligned meeting cap")
 }
 
-fn profile_state(
-    label: usize,
-    ctx: &Context,
-    menu: &Arc<Menu>,
-    state: &State,
-    off_item: usize,
-    run_repair: bool,
-) {
+fn profile_state(label: usize, ctx: &Context, menu: &Arc<Menu>, state: &State, off_item: usize, run_repair: bool) {
     let (max_num, max_den, off_poses, wide_poses) = max_pose_bits(state);
     let off_pieces = state.off_lattice_count();
     let total_poses = state.poses().len();
@@ -327,11 +316,7 @@ fn profile_state(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let max_letters: usize = args
-        .windows(2)
-        .find(|w| w[0] == "--max")
-        .and_then(|w| w[1].parse().ok())
-        .unwrap_or(4000);
+    let max_letters: usize = args.windows(2).find(|w| w[0] == "--max").and_then(|w| w[1].parse().ok()).unwrap_or(4000);
     let skip_repair = args.iter().any(|a| a == "--no-repair");
 
     let t0 = Instant::now();

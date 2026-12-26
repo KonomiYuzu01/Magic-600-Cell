@@ -24,8 +24,7 @@ pub const SQRT5_HI: i128 = 2_458_582_741_759;
 /// Proven enclosure of `kappa * 2^40` where `kappa = (1452 + 484*sqrt(5)) / 125`.
 pub const KAPPA_IV: (i128, i128) = (
     ((KAPPA_FORM.0 as i128) << IV_SHIFT) / (KAPPA_FORM.2 as i128)
-        + ((KAPPA_FORM.1 as i128) * SQRT5_LO
-            + (((KAPPA_FORM.0 as i128) << IV_SHIFT) % (KAPPA_FORM.2 as i128)))
+        + ((KAPPA_FORM.1 as i128) * SQRT5_LO + (((KAPPA_FORM.0 as i128) << IV_SHIFT) % (KAPPA_FORM.2 as i128)))
             / (KAPPA_FORM.2 as i128),
     (((KAPPA_FORM.0 as i128) << IV_SHIFT) + (KAPPA_FORM.1 as i128) * SQRT5_HI + (KAPPA_FORM.2 as i128) - 1)
         / (KAPPA_FORM.2 as i128),
@@ -87,7 +86,11 @@ pub fn q5_iv(x: &Q5) -> Option<Iv> {
         (a_sh.clone(), a_sh)
     } else {
         let r = ((BigInt::from(5) * x.b() * x.b()) << (2 * IV_SHIFT as usize)).sqrt();
-        if x.b().is_positive() { (&a_sh + &r, &a_sh + &r + BigInt::one()) } else { (&a_sh - &r - BigInt::one(), &a_sh - &r) }
+        if x.b().is_positive() {
+            (&a_sh + &r, &a_sh + &r + BigInt::one())
+        } else {
+            (&a_sh - &r - BigInt::one(), &a_sh - &r)
+        }
     };
     let (lo, hi) = (num_lo.div_floor(d).to_i64()?, num_hi.div_ceil(d).to_i64()?);
     (lo >= -IV_BOUND && hi <= IV_BOUND).then_some((lo, hi))
@@ -111,7 +114,11 @@ pub fn int_q5_iv(a: i64, b: i64, d: i64) -> Option<Iv> {
 }
 
 fn int_entry_iv(a: i64, b: i64, d: i64) -> Option<Iv> {
-    if d > 0 && b.unsigned_abs() <= d as u64 { int_q5_iv(a, b, d) } else { q5_iv(&Q5::of(a, b, d)) }
+    if d > 0 && b.unsigned_abs() <= d as u64 {
+        int_q5_iv(a, b, d)
+    } else {
+        q5_iv(&Q5::of(a, b, d))
+    }
 }
 
 pub fn mat_iv(m: &Mat4) -> Option<IvMat> {
@@ -185,12 +192,21 @@ pub fn iv_matvec(g: &IvMat, v: &Iv4) -> Option<Iv4> {
 
 /// Checked `i128` numerator `(Y1, Y2)` of `G^T * pole` (`trans = true`) or `G * pole` (`trans = false`),
 /// where `pole = (n1 + n2*sqrt(5)) / 2` and `G = (g1 + g2*sqrt(5)) / d` (common denominator `2 * d`).
-pub(crate) fn small_mv_pole_i128(sm: &SmallMat, n1: &[i64; 4], n2: &[i64; 4], trans: bool) -> Option<([i128; 4], [i128; 4])> {
+pub(crate) fn small_mv_pole_i128(
+    sm: &SmallMat,
+    n1: &[i64; 4],
+    n2: &[i64; 4],
+    trans: bool,
+) -> Option<([i128; 4], [i128; 4])> {
     let (mut y1, mut y2) = ([0i128; 4], [0i128; 4]);
     for r in 0..4 {
         let (mut a, mut b) = (0i128, 0i128);
         for c in 0..4 {
-            let (g1, g2) = if trans { (sm.g1[c][r] as i128, sm.g2[c][r] as i128) } else { (sm.g1[r][c] as i128, sm.g2[r][c] as i128) };
+            let (g1, g2) = if trans {
+                (sm.g1[c][r] as i128, sm.g2[c][r] as i128)
+            } else {
+                (sm.g1[r][c] as i128, sm.g2[r][c] as i128)
+            };
             let (p1, p2) = (n1[c] as i128, n2[c] as i128);
             a = a.checked_add(g1.checked_mul(p1)?)?.checked_add(g2.checked_mul(p2)?.checked_mul(5)?)?;
             b = b.checked_add(g1.checked_mul(p2)?)?.checked_add(g2.checked_mul(p1)?)?;
@@ -217,7 +233,13 @@ fn iv_sign_dot_minus_kappa(y: &Iv4, v: &Iv4) -> i32 {
         lo += p_lo;
         hi += p_hi;
     }
-    if lo > 0 { 1 } else if hi < 0 { -1 } else { 0 }
+    if lo > 0 {
+        1
+    } else if hi < 0 {
+        -1
+    } else {
+        0
+    }
 }
 
 /// Exact integer pullback `y = G^T n = (Y1 + Y2*sqrt(5)) / (2 D)` in checked `i128`, scaled by `KAPPA_FORM.2`.
@@ -288,7 +310,11 @@ fn scan_signs(len: usize, budget: Option<u64>, mut sign_at: impl FnMut(usize) ->
             }
         }
     }
-    if below.is_none() { Class::In(n) } else { Class::Out(n) }
+    if below.is_none() {
+        Class::In(n)
+    } else {
+        Class::Out(n)
+    }
 }
 
 impl<'a> FastEval<'a> {
@@ -325,7 +351,11 @@ impl<'a> FastEval<'a> {
         scan_signs(v.rows.len(), budget, |j| match use_iv {
             Some((y_iv, ivs)) => {
                 let fs = iv_sign_dot_minus_kappa(&y_iv, &ivs[j]);
-                if fs != 0 { fs } else { self.exact_sign_row(v.e, &v.rows[j]) }
+                if fs != 0 {
+                    fs
+                } else {
+                    self.exact_sign_row(v.e, &v.rows[j])
+                }
             }
             None => self.exact_sign_row(v.e, &v.rows[j]),
         })
@@ -346,7 +376,11 @@ impl<'a> FastEval<'a> {
         scan_signs(rep_v.rows.len(), budget, |j| match use_iv {
             Some((y_iv, ivs)) => {
                 let fs = iv_sign_dot_minus_kappa(&y_iv, &ivs[j]);
-                if fs != 0 { fs } else { self.exact_sign_row(e_trans, &transport_single_row(r, &rep_v.rows[j])) }
+                if fs != 0 {
+                    fs
+                } else {
+                    self.exact_sign_row(e_trans, &transport_single_row(r, &rep_v.rows[j]))
+                }
             }
             None => self.exact_sign_row(e_trans, &transport_single_row(r, &rep_v.rows[j])),
         })
@@ -475,10 +509,10 @@ mod tests {
         assert!(five_scaled < BigInt::from(SQRT5_HI).pow(2));
         let k_lo_lhs = BigInt::from(KAPPA_IV.0) * BigInt::from(KAPPA_FORM.2);
         let k_hi_lhs = BigInt::from(KAPPA_IV.1) * BigInt::from(KAPPA_FORM.2);
-        let k_lo_rhs = (BigInt::from(KAPPA_FORM.0) << (IV_SHIFT as usize))
-            + BigInt::from(KAPPA_FORM.1) * BigInt::from(SQRT5_LO);
-        let k_hi_rhs = (BigInt::from(KAPPA_FORM.0) << (IV_SHIFT as usize))
-            + BigInt::from(KAPPA_FORM.1) * BigInt::from(SQRT5_HI);
+        let k_lo_rhs =
+            (BigInt::from(KAPPA_FORM.0) << (IV_SHIFT as usize)) + BigInt::from(KAPPA_FORM.1) * BigInt::from(SQRT5_LO);
+        let k_hi_rhs =
+            (BigInt::from(KAPPA_FORM.0) << (IV_SHIFT as usize)) + BigInt::from(KAPPA_FORM.1) * BigInt::from(SQRT5_HI);
         assert!(k_lo_lhs <= k_lo_rhs && k_hi_lhs >= k_hi_rhs);
         // High-bit canceling Q5 stays tightly bracketed with width <= 2.
         let (mut l0, mut l1) = (BigInt::from(2), BigInt::from(1));
