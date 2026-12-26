@@ -486,6 +486,9 @@ fn shipped_product() -> String {
     };
     let table = field(&read("docs/progress/1.0/command-table.json"), "commands");
     let commands = table.as_array().unwrap().iter().map(|row| (id(row), field(row, "kind")));
+    // What the window tells of a layout (OverlaySession.cs, Product): the design file also says which ones the bar leaves out.
+    let layout = |of: &Value| json::object(["id", "name", "arrangement"].map(|name| (name, field(of, name))));
+    let layouts = field(&design("workspaces"), "workspaces").as_array().unwrap().iter().map(layout).collect();
     let (system, theme) = (design("system"), design("themes/graphite"));
     let theme = json::object([
         ("families", Value::Object(["graphite", "paper"].into_iter().map(family).collect())),
@@ -497,7 +500,7 @@ fn shipped_product() -> String {
     json::object([
         ("format", string("magic600-overlay-product")),
         ("version", Value::Int(1)),
-        ("layouts", field(&design("workspaces"), "workspaces")),
+        ("layouts", Value::Array(layouts)),
         ("keymap", field(&design("keymap"), "bindings")),
         ("commands", Value::Object(commands.collect())),
         ("theme", theme),
