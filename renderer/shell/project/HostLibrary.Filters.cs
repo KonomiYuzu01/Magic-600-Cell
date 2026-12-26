@@ -74,6 +74,7 @@ public sealed unsafe partial class HostLibrary
 
     /// <summary>Says what "active", "buffer" and "selected" mean in a filter, by {"working_orbit", "selected_piece",
     /// "reference_buffers"} in <paramref name="request"/>, each if it changes. <see cref="Answer"/> gives {"refused": null,
-    /// "context"}. It writes no entry and changes no filter.</summary>
+    /// "context", "let_go"}. The working orbit is a press of orbit.switch: an entry of the history, whose let_go says which
+    /// roles went, or null. The other two write no entry, and none changes a filter.</summary>
     public int FilterContext(IntPtr host, string request) => Named(host, "m6h_filter_context", request);
 }

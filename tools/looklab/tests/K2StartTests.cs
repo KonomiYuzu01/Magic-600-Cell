@@ -51,7 +51,7 @@ internal static partial class Program
     {
         "block.add_current", "block.remove", "file.layout.apply", "file.layout.check", "file.layout.export", "file.log.compare",
         "file.log.layout", "jumble.corrections.check", "jumble.corrections.mark",
-        "jumble.focus.straddlers", "jumble.repair.focus", "jumble.repair.stage", "jumble.seat.hold", "orbit.jump", "protection.orbit.set", "protection.orbit.unlock",
+        "jumble.focus.straddlers", "jumble.repair.focus", "jumble.repair.stage", "jumble.seat.hold", "orbit.jump",
         "protection.position.protect", "protection.position.release", "radial.edit", "script.bar", "status.sample.show", "target.block.next", "twist.radial",
         "view.committed", "view.local.plan.default",
     };
@@ -64,7 +64,7 @@ internal static partial class Program
         // What works on a live solve stays.
         foreach (string live in new[] { "card.track", "card.unpin", "card.pin", "card.reference.set", "card.reference.clear", "jumble.capmap.threshold.set", "jumble.capmap.threshold.clear",
             "jumble.focus.domain", "jumble.focus.height", "jumble.tint.mode", "view.preset.jumble_entry", "jumble.cap.name", "jumble.cap.unname", "jumble.slice.split", "jumble.slice.shell", "view.mode.raw", "view.preset.global.hopf_rings",
-            "protection.pick.set", "target.current.set", "work.layout.set", "learn.card.open", "layout.focus.toggle" })
+            "protection.pick.set", "protection.orbit.set", "protection.orbit.unlock", "target.current.set", "work.layout.set", "learn.card.open", "layout.focus.toggle" })
             Check(registry.Commands.ContainsKey(live) && !SampleRows.Has(live), live);
     }
 

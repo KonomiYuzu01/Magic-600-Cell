@@ -63,11 +63,11 @@ internal sealed partial class ShellFilter : VBoxContainer
         // What was counted.
         Add(_counted, Numbers("count", "visible", "added", "removed", "matched", "work", "reference_only", "mandatory_overlays"), Row(_apply, _again), _said, Row(_name, _save), _question, Row(_replace, _keep), new HSeparator());
         Add(_listed, _names, _more);
-        // "None" first, then the orbits by number: no orbit is put forward.
-        _orbit.AddItem("none");
+        // The orbits by number: no orbit is put forward. None is no choice: an orbit is left by a switch to another one.
         for (int orbit = 0; orbit < SolveFilter.OrbitCount; orbit++) _orbit.AddItem(OrbitAtlas.Name(orbit));
         _working.SizeFlagsHorizontal = SizeFlags.ShrinkBegin; _working.AutowrapMode = TextServer.AutowrapMode.Off;
-        _orbit.ItemSelected += at => work(at > 0 ? (int)at - 1 : null);
+        // K2 gap package 5: the rail asks what the switch lets go and sends the row. The list shows the host's orbit all the while.
+        _orbit.ItemSelected += at => { if (!ShellAdapters.Rail.Switch((int)at)) work((int)at); Refresh(); };
         _all.Pressed += () => _press(_filter.Everything);
         _edit.Pressed += () => { _filter.Edit(); Refresh(); _text.GrabFocus(); };
         _count.Pressed += () => _press(_filter.CountConditions);
@@ -131,7 +131,7 @@ internal sealed partial class ShellFilter : VBoxContainer
         Can(_all, closed ?? _filter.NoEverything, "Count and apply the focus layer of every piece"); Can(_edit, _filter.NoEdit, "Write the applied focus layer into the line below");
         Presets(now?.Presets ?? Array.Empty<string>(), closed ?? _filter.NoPreset);
         _orbits.Show(_filter.Orbits);
-        Say(_working, WorkingWord, "text.dim"); _orbit.Select(now?.WorkingOrbit is int orbit ? orbit + 1 : 0);
+        Say(_working, WorkingWord, "text.dim"); _orbit.Select(now?.WorkingOrbit ?? -1);
         Can(_orbit, closed, "The orbit that you work on. The focus layer's orbits stay");
         if (_near.Text != _filter.Near) _near.Text = _filter.Near;
         if (now == null && _name.Text.Length > 0) _name.Text = "";

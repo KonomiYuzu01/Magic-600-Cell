@@ -509,6 +509,8 @@ internal static partial class Program
         // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
         tests.AddRange(K2PlacesTests());
         tests.AddRange(K2ResearchTests());
+        // K2 gap package 5: the orbit rail of the open solve.
+        tests.AddRange(K2RailTests());
         // K2 gap package 10: the live editor in the frame.
         tests.AddRange(K2EditorTests());
         // K2 gap package 17: a checked log comes into the solve.
