@@ -317,6 +317,10 @@ pub struct Turns {
     reads: Reads,
 }
 
+// It is still moved by value in a few places, and a build without optimisation keeps each copy on the stack. What makes it
+// larger goes into a box.
+const _: () = assert!(std::mem::size_of::<Turns>() <= 10 << 10);
+
 fn menu(exact: &Exact, record: &Value) -> Result<Menu, String> {
     Menu::from_record(exact, record).map_err(|error| format!("the twist menu does not read: {error}"))
 }
