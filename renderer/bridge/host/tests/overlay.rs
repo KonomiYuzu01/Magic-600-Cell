@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -476,6 +477,10 @@ fn shipped_product() -> String {
     let read = |path: &str| json::parse(&std::fs::read(checkout().join(path)).unwrap()).expect("a design file");
     let design = |name: &str| read(&format!("tools/looklab/data/design/{name}.json"));
     let id = |of: &Value| field(of, "id").as_str().unwrap().to_owned();
+    // As the window writes them: whether a layout has a tab in the bar is the window's own.
+    let layout = |of: &Value| json::object(["id", "name", "arrangement"].map(|name| (name, field(of, name))));
+    let layouts = field(&design("workspaces"), "workspaces");
+    let layouts = Value::Array(layouts.as_array().unwrap().iter().map(layout).collect());
     let names = |of: &Value| Value::Array(of.as_object().unwrap().keys().map(|name| string(name)).collect());
     let range = |knob: &Value| Value::Array(vec![field(knob, "min"), field(knob, "max")]);
     let family = |name: &str| {
@@ -497,7 +502,7 @@ fn shipped_product() -> String {
     json::object([
         ("format", string("magic600-overlay-product")),
         ("version", Value::Int(1)),
-        ("layouts", field(&design("workspaces"), "workspaces")),
+        ("layouts", layouts),
         ("keymap", field(&design("keymap"), "bindings")),
         ("commands", Value::Object(commands.collect())),
         ("theme", theme),
@@ -3447,13 +3452,38 @@ mod copies {
     }
 
     impl Run {
-        fn ask_copies(&self, request: &Value) -> Result<Value, String> {
+        /// One call of a frame about the copies. It gives the number of a request that the program does beside the frame.
+        fn call(&self, request: &Value) -> Result<Value, String> {
             let request = request.canonical();
             // SAFETY: a live handle and readable bytes.
             match unsafe { m6h_overlay_copies(self.host, request.as_ptr(), request.len()) } {
                 M6H_OK => Ok(self.answer()),
                 _ => Err(self.error()),
             }
+        }
+
+        /// What is finished now: the number of the request with its answer or its refusal, or none.
+        fn take(&self) -> Option<(i64, Result<Value, String>)> {
+            let taken = self.call(&json::object([("do", string("take"))])).unwrap_or_else(|why| panic!("{why}"));
+            let number = field(&taken, "number").as_i64()?;
+            let answer = match field(&taken, "refused") {
+                Value::Null => Ok(field(&taken, "answer")),
+                why => Err(why.as_str().unwrap().to_owned()),
+            };
+            Some((number, answer))
+        }
+
+        fn ask_copies(&self, request: &Value) -> Result<Value, String> {
+            let told = self.call(request)?;
+            let Some(number) = told.get("number").and_then(Value::as_i64) else { return Ok(told) };
+            for _ in 0..20_000 {
+                match self.take() {
+                    Some((of, answer)) if of == number => return answer,
+                    Some((of, _)) => panic!("the answer of {of} came for {number}"),
+                    None => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            panic!("no answer to {}", request.canonical());
         }
 
         /// Asks `what` of the module or the copy `of`, with the text `text`.
@@ -3588,6 +3618,222 @@ mod copies {
 
         fn module_file(&self, copy: &Value) -> PathBuf {
             self.user().join(MODULES).join(format!("{}.txt", word(copy, "digest")))
+        }
+    }
+
+    fn request(what: &str, more: &[(&'static str, &str)]) -> Value {
+        let more = more.iter().map(|(name, value)| ((*name).to_owned(), string(value)));
+        Value::Object([("do".to_owned(), string(what))].into_iter().chain(more).collect())
+    }
+
+    /// Another window's lock `name` in the folder `user`.
+    fn locked(user: &Path, name: &str) -> std::fs::File {
+        std::fs::create_dir_all(user).unwrap();
+        let options = std::fs::File::options().create(true).truncate(false).write(true).to_owned();
+        let lock = options.open(user.join(name)).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    /// Another window's hold on the folder `user`, for `long`.
+    fn held(user: &Path, long: Duration) -> std::thread::JoinHandle<()> {
+        let lock = locked(user, LOCK);
+        std::thread::spawn(move || {
+            std::thread::sleep(long);
+            lock.unlock().unwrap();
+        })
+    }
+
+    /// How long `call` takes, and what it gives.
+    fn timed<T>(call: impl FnOnce() -> T) -> (Duration, T) {
+        let at = Instant::now();
+        let given = call();
+        (at.elapsed(), given)
+    }
+
+    /// Longer than any call of a frame takes on a busy computer, and much shorter than the waits of these tests.
+    const FRAME: Duration = Duration::from_millis(500);
+
+    // The window asks from its frames (K2 gap 26w). Must never A1: a frame waits for a file, a lock, the record or the class of
+    // a text.
+
+    #[test]
+    fn no_call_waits_for_another_window_s_lock() {
+        let run = start("c3b-frames");
+        run.ok(run.session());
+        let copy = run.copy("words");
+        let (module, digest) = (word(&copy, "module"), word(&copy, "digest"));
+        let there = held(&run.user(), Duration::from_secs(3));
+        let mut asked = Vec::new();
+        for what in [
+            request("copy", &[("module", "words")]),
+            request("keep", &[("module", &module), ("digest", &digest), ("text", &word(&copy, "text"))]),
+            request("remove", &[("name", "none.set-aside-1.json")]),
+            request("list", &[]),
+        ] {
+            let (took, told) = timed(|| run.call(&what));
+            assert!(took < FRAME, "{} took {took:?}", what.canonical());
+            asked.push(field(&told.unwrap(), "number").as_i64().unwrap());
+        }
+        let (mut frames, mut answers) = (0, Vec::new());
+        while answers.len() < asked.len() {
+            let (took, taken) = timed(|| run.take());
+            assert!(took < FRAME, "a frame took {took:?}");
+            let (took, _) = timed(|| run.call(&request("stands", &[])).unwrap());
+            assert!(took < FRAME, "the question for the imports took {took:?}");
+            answers.extend(taken);
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(frames > 100, "{frames} frames while the folder was held");
+        assert_eq!(answers.iter().map(|(number, _)| *number).collect::<Vec<_>>(), asked, "in their order");
+        // The write waited for the other window and was done then.
+        assert_eq!(word(answers[0].1.as_ref().unwrap(), "module"), "words_3");
+        assert_eq!(word(answers[1].1.as_ref().unwrap(), "digest"), digest);
+        assert!(answers[2].1.is_err());
+        assert_eq!(list(answers[3].1.as_ref().unwrap(), "copies").len(), 2);
+        there.join().unwrap();
+    }
+
+    #[test]
+    fn a_list_of_all_files_holds_no_frame() {
+        let run = start("c3b-many");
+        let archive = run.archive();
+        for n in 0..c600_overlay::own::MAX_FILES / 32 {
+            let line: Vec<_> = (0..32)
+                .map(|at| c600_overlay::Own {
+                    module: format!("words_{}", 2 + n * 32 + at),
+                    record: "{}\n".to_owned(),
+                    text: format!("# {n} {at}\n").repeat(2000),
+                })
+                .collect();
+            archive.keep(&line).unwrap();
+        }
+        let (took, told) = timed(|| run.call(&request("list", &[])).unwrap());
+        let (at, mut frames, mut longest) = (Instant::now(), 0, took);
+        let number = told.get("number").and_then(Value::as_i64);
+        let number = number.unwrap_or_else(|| panic!("the list held its frame for {took:?}"));
+        let (of, shown) = loop {
+            let (took, taken) = timed(|| run.take());
+            longest = longest.max(took);
+            frames += 1;
+            match taken {
+                Some(taken) => break taken,
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        assert_eq!((of, list(&shown.unwrap(), "copies").len()), (number, 512));
+        let whole = at.elapsed();
+        assert!(frames > 5 && longest < FRAME, "{frames} frames, the longest {longest:?} of {whole:?}");
+    }
+
+    #[test]
+    fn what_an_import_uses_is_told_from_memory_until_the_overlay_changes() {
+        let run = start("c3b-memory");
+        let copy = run.copy("words");
+        run.put("words", &copy);
+        let stands = || run.call(&request("stands", &[])).unwrap();
+        let had = stands();
+        assert_eq!(word(&list(&had, "stands")[0], "digest"), word(&copy, "digest"));
+        // No file is read for it: what changed on the disk is seen by the next look at the state.
+        std::fs::write(run.module_file(&copy), b"cut").unwrap();
+        assert_eq!(stands(), had);
+        run.state();
+        assert!(word(&list(&stands(), "stands")[0], "reason").contains("damaged"));
+    }
+
+    #[test]
+    fn a_held_folder_delays_no_start_and_the_next_list_mends() {
+        let run = start("c3b-start");
+        let copy = run.copy("words");
+        let folder = run.folder.clone();
+        drop(run);
+        let identity = folder.join("user").join(MODULES).join(IDENTITY);
+        std::fs::remove_file(&identity).unwrap();
+        let there = held(&folder.join("user"), Duration::from_secs(3));
+        let run = over("c3b-start-again", &folder);
+        let (took, state) = timed(|| run.open(0));
+        assert!(took < FRAME, "the start took {took:?}");
+        assert!(word(&state, "line").contains("another window"), "{}", state.canonical());
+        run.lay();
+        let told = list(&run.list(), "told");
+        assert!(told.iter().any(|line| line.as_str().unwrap().contains("another window")), "{told:?}");
+        there.join().unwrap();
+        let shown = run.list();
+        assert!(list(&shown, "told")[0].as_str().unwrap().contains("made again"), "{}", shown.canonical());
+        assert_eq!(word(&run.listed_copy(&word(&copy, "digest")), "state"), "whole");
+        assert!(identity.exists() && list(&run.list(), "told").is_empty(), "once");
+    }
+
+    // Must never A2: an answer is taken for another request or another session, a job outlives its handle, or the end waits
+    // for a lock.
+
+    #[test]
+    fn a_newer_list_takes_the_place_of_one_that_waits() {
+        let run = start("c3b-newer");
+        let there = held(&run.user(), Duration::from_secs(1));
+        let number = |what: &Value| field(&run.call(what).unwrap(), "number").as_i64().unwrap();
+        let copy = number(&request("copy", &[("module", "words")]));
+        let lists = [(); 3].map(|()| number(&request("list", &[])));
+        let mut answered = Vec::new();
+        while answered.last() != Some(&lists[2]) {
+            answered.extend(run.take().map(|(number, _)| number));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(answered, [copy, lists[2]], "{lists:?}");
+        assert!(run.take().is_none());
+        there.join().unwrap();
+    }
+
+    #[test]
+    fn the_text_of_a_copy_goes_into_no_other_session() {
+        let run = start("c3b-other");
+        run.enter("first");
+        let copy = run.copy("words");
+        let (module, digest) = (word(&copy, "module"), word(&copy, "digest"));
+        let of = [("module", &*module), ("digest", &*digest)];
+        for what in [request("copy", &[("module", "words")]), request("text", &of)] {
+            let number = field(&run.call(&what).unwrap(), "number").as_i64().unwrap();
+            run.enter(if number % 2 == 0 { "second" } else { "third" });
+            let (of, answer) = loop {
+                match run.take() {
+                    Some(taken) => break taken,
+                    None => std::thread::sleep(Duration::from_millis(2)),
+                }
+            };
+            assert_eq!(of, number);
+            let why = answer.expect_err("the text was given in another session");
+            assert!(why.contains("another solve"), "{why}");
+        }
+        // What was asked for in this one is given.
+        assert_eq!(word(&run.of("text", &copy, None).unwrap(), "text"), word(&copy, "text"));
+    }
+
+    #[test]
+    fn the_end_of_the_program_waits_for_no_lock_and_leaves_no_job() {
+        for (name, what) in [(LOCK, "the folder's"), (c600_overlay::RECORD_LOCK, "the record's")] {
+            let run = start("c3b-end");
+            let copy = run.copy("words");
+            let (user, had) = (run.user(), tree(&run.user()));
+            let lock = locked(&user, name);
+            // The first one runs into the lock, and the other two wait for it.
+            for _ in 0..2 {
+                run.call(&request("copy", &[("module", "trees")])).unwrap();
+            }
+            run.call(&request("list", &[])).unwrap();
+            assert!(run.take().is_none());
+            std::thread::sleep(Duration::from_millis(50));
+            let (took, ()) = timed(|| drop(run));
+            assert!(took < Duration::from_secs(1), "the end waited {took:?} for {what} lock");
+            lock.unlock().unwrap();
+            drop(lock);
+            std::thread::sleep(Duration::from_millis(300));
+            let now = tree(&user);
+            let modules = |tree: &BTreeMap<PathBuf, Vec<u8>>| {
+                tree.keys().filter(|file| file.starts_with(user.join(MODULES))).count()
+            };
+            assert_eq!(modules(&now), modules(&had), "a job went on after its handle: {:?}", now.keys());
+            assert!(now.keys().any(|file| file.ends_with(format!("{}.txt", word(&copy, "digest")))));
         }
     }
 

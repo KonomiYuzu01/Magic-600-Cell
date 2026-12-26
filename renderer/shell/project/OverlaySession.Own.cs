@@ -467,6 +467,31 @@ public sealed partial class OverlaySession
         return null;
     }
 
+    // Apply of a change from the list of the modules. No session has a step of it, so it is a write by hand: a step of the window's own, whose
+    // undo writes the modules back (Walk).
+    private string? ApplyModules(LayoutPreview preview, ulong number)
+    {
+        if ((Ready() ?? _window!.Previews!.ApplyReason(preview.Id)) is { } late) return late;
+        LayoutTracker tracker = _window!.Tracker; SortedDictionary<string, string> was = Entries(_file); LayoutStep? step = null;
+        OverlayOutcome outcome = Ask(() => Outcome(_host!.Commit(number)), told =>
+        {
+            if (told.Laid is not { } laid) return;
+            LogNew(laid);
+            (InForce, _written, _marks[_mark].Digest) = (laid, laid.Digest, laid.Digest);
+            tracker.Run(LayoutPreviews.StepName(preview), () => { _own = ++_backs; TakeWritten(); });
+            step = tracker.Layout.Steps[tracker.Layout.Cursor];
+            _did = (told.Message ?? LayoutPreviews.AppliedLine(preview), told.Message != null);
+        });
+        _window.Previews!.Dismiss();
+        // The file as the host has it now.
+        Follow(null, again: false);
+        if (step == null) return outcome.Message;
+        SortedDictionary<string, string> now = Entries(_file);
+        _writes.GetOrCreateValue(step).AddRange(was.Keys.Union(now.Keys).Where(at => at.StartsWith("tools.", StringComparison.Ordinal) && was.GetValueOrDefault(at) != now.GetValueOrDefault(at)).Select(at => new OwnWrite(at, was.GetValueOrDefault(at), now.GetValueOrDefault(at), -1)));
+        _window.Say(_did!.Value.Line, _did.Value.Warns);
+        return null;
+    }
+
     // What was set aside goes, or comes back, with "Put back" and its undo. Whether there was any.
     private bool TakesAside(IEnumerable<OwnWrite> writes, bool back)
     {

@@ -332,6 +332,12 @@ internal static partial class Program
                 if (Fits != null) return Fail(Fits);
                 (after, how, shows) = (goal, "retry", goal.Shown != start.Shown);
             }
+            else if (asked.ContainsKey("tool") || asked.ContainsKey("shipped"))
+            {
+                // K2 gap 26w: a copy in the place of a module, one module back, or all (overlay/copies.rs, asked).
+                string[] tools = asked["tool"] is { } tool ? goal.Tools.Append((string)tool["replaces"]!).Distinct().ToArray() : asked["shipped"] is { } back ? goal.Tools.Where(one => one != (string)back!).ToArray() : Array.Empty<string>();
+                (after, how, shows) = (goal with { Tools = tools }, "file", false);
+            }
             else
             {
                 try { (after, how, shows) = (K2C1Read(asked, goal.Shown), "file", false); } catch (FormatException broken) { return Fail("the overlay: " + broken.Message); }
@@ -481,6 +487,7 @@ internal static partial class Program
                     if (row == "") places.Remove(place); else places[place] = places["router[0]." + place] = bound;
                 }
                 foreach (var (name, value) in of.Look) places["theme." + name] = value;
+                foreach (string tool in of.Tools) places["tools." + tool] = new JsonObject { ["module"] = "mine", ["digest"] = new string('d', 64) };
                 return places;
             }
             var (was, now) = (Places(before), Places(after));

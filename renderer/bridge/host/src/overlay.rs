@@ -37,7 +37,6 @@
 //! answer or in a refusal's message, which name files and never a folder. The exports' C# declarations belong in
 //! `HostLibrary.Overlay.cs`.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -340,8 +339,9 @@ pub struct Overlay {
     last_run: u64,
     /// A lay for the window, with the opening that issued it for a live step, if any.
     unseen: Option<Option<Place>>,
-    /// What this program found of each copy, by the shipped module and the copy's digest.
-    judged: RefCell<BTreeMap<(String, String), Result<(), String>>>,
+    judged: copies::Judged,
+    /// The requests about the copies that a thread does beside the frame.
+    jobs: copies::Jobs,
     /// What the solver must be told once of the archive of the copies ([`copies::mended`]).
     mended: Option<String>,
 }
@@ -1180,7 +1180,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
                 return Err(refuse("the overlay is open already"));
             }
             let store = Store::open(folder, safe_mode != 0);
-            overlay.mended = copies::mended(&store);
+            overlay.mended = copies::mended(&store.archive());
             overlay.store = Some(store);
             shell.bench.account_in(folder);
             let view = refresh(shell, None)?;
@@ -1518,6 +1518,20 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// Answers `request` (UTF-8 JSON, `request_len` bytes) about the solver's own copies of shipped modules ([`crate::m6h_answer`]).
 /// A copy is named by `module` and `digest`, as the list has them. No request puts one in use: [`m6h_overlay_preview`] does.
 ///
+/// Two requests are answered at once, from memory:
+///
+/// - `{"do": "stands"}` has what is in use in the place of a shipped module, for `m6e_set_modules`: `{"version", "stands":
+///   [{"replaces", "digest", "line": [{"record", "text"}], "reason"}]}`, with a `reason` and no line for a copy that cannot be
+///   used. It is the same until the overlay in force changes.
+/// - `{"do": "take"}` has the oldest finished answer to one of the others, once: `{"version", "number", "answer", "refused",
+///   "waits"}`. `refused` is the sentence for the solver where there is no `answer`. Without a finished one `number` is null,
+///   and `waits` says whether another call may have one.
+///
+/// Every other one is done beside the frame, one at a time and in their order. The call gives `{"version", "number"}`, and
+/// `take` the answer with that number, which no other request of this handle has. A newer list takes the place of one that
+/// waits, whose number is answered never. What is asked for is refused when another window of the program keeps the folder
+/// for 5 s. The end of the handle drops what is not done.
+///
 /// | request | answer |
 /// |---|---|
 /// | `{"do": "list"}` | `{"version", "safe_mode", "modules", "entries", "copies", "told"}` |
@@ -1525,7 +1539,6 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "text", "module", "digest"}` | the same of a copy that is there |
 /// | `{"do": "check", "module", "digest"}` or with `text` | whether it, or the changed `text`, may take the place: `{"version", "module", "replaces", "fits", "reason", "exports"}` |
 /// | `{"do": "keep", "module", "digest", "text"}` | keeps the changed text beside the one before, with a digest of its own; answers as `text` |
-/// | `{"do": "stands"}` | what is in use in the place of a shipped module, for `m6e_set_modules`: `{"version", "stands": [{"replaces", "digest", "line": [{"record", "text"}], "reason"}]}`, with a `reason` and no line for a copy that cannot be used |
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, and answers the list |
 ///
 /// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as
@@ -1535,7 +1548,8 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   is what it was copied from, its parent first and the shipped module last. `outdated` says that the shipped module has
 ///   another text by now. `reason` says why it cannot be used, and is null for one that can.
 /// - `text` is for a script of the session that is shown as `opened` ([`crate::programs::m6h_program_text`]): the host knows
-///   it as a copy. A changed text is kept once its script was saved, as the text that the host then knows as this copy's.
+///   it as a copy, in this session only: once another one is open, the answers of `copy` and `text` are refused. A changed
+///   text is kept once its script was saved, as the text that the host then knows as this copy's.
 /// - `exports` is each export as `{"name", "became"}`, which is `same`, `other` or `added`.
 /// - `told` are sentences that the solver must see: what a write did to a damaged file, or why nothing is listed.
 ///

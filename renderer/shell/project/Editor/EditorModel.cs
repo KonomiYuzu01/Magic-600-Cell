@@ -38,6 +38,16 @@ internal static class ScriptImports
     }
 }
 
+/// <summary>What the panel's line says of a text that was read (K2 gap 26w). Until a command ran, it names the key that runs one.</summary>
+internal static class EditorWords
+{
+    public const string First = "First mistake", RunKey = "Ctrl+Enter runs the command at the cursor";
+
+    public static string Of(string verdict, int mistakes, string names, bool ran) =>
+        verdict != "checked" ? mistakes switch { 0 => verdict, 1 => "1 mistake", _ => $"{mistakes} mistakes" }
+        : $"no mistakes; Check makes {names} a candidate" + (ran ? string.Empty : $". Once it is active, {RunKey}");
+}
+
 /// <summary>What the library found in one text: its diagnosis, the checked candidate or why there is none, the words at the caret,
 /// or why the library could not read it at all.</summary>
 internal sealed record TextFound(TextAsk Of, string Diagnosis, string? Checked = null, string? Refused = null, string? Completion = null, string? Failed = null);

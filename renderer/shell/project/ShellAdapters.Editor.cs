@@ -147,7 +147,7 @@ internal sealed partial class SurfaceWindowKeys : Node
 /// </summary>
 internal sealed class EditorAdapter
 {
-    private const string NewRow = "file.document.new", OpenRow = "file.document.open";
+    private const string NewRow = "file.document.new", OpenRow = "file.document.open", ModulesRow = OwnModules.OpenRow;
     private EditorPanel? _panel;
     private string? _why;
 
@@ -218,7 +218,8 @@ internal sealed class EditorAdapter
             run();
         }
         panel.Offer(() => Press(NewRow, () => ShellDocuments.Run?.Invoke(NewRow, "script", UserEvent.Click("editor"))),
-            () => Press(OpenRow, () => ShellDocuments.Run?.Invoke(OpenRow, null, UserEvent.Click("editor"))));
+            () => Press(OpenRow, () => ShellDocuments.Run?.Invoke(OpenRow, null, UserEvent.Click("editor"))),
+            () => Press(ModulesRow, () => ShellDocuments.Run?.Invoke(ModulesRow, null, UserEvent.Click("editor"))));
         panel.Body.AddChild(new EditorCommitKey
         {
             Typing = () => panel.Typing,
