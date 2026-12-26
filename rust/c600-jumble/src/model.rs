@@ -25,7 +25,8 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
-use crate::q5::{dot, sign5, Vec4, Q5};
+use crate::eval::{int_q5_iv, iv_pullback, Iv4, IvMat, SmallMat};
+use crate::q5::{dot, sign5, Mat4, Vec4, Q5};
 
 /// Pieces, cell centres included.
 pub const NP: usize = 177_120;
@@ -76,6 +77,10 @@ pub struct Model {
     /// Integer pole forms: n = (n1 + n2√5)/2.
     pub n1: Vec<[i64; 4]>,
     pub n2: Vec<[i64; 4]>,
+    /// Proven 2^40 integer intervals of each pole normal.
+    pub pole_iv: Vec<Iv4>,
+    /// Poles sorted by `pole_iv[e][0].0`, for O(log 600) interval pre-filtering of `pole_of(Gᵀ n_c)`.
+    pole_by_x0: Vec<(i64, i64, u16)>,
     pole_index: HashMap<[i64; 8], u16>,
     /// |n|² = 12 + 4√5.
     pub nn: Q5,
@@ -257,12 +262,22 @@ impl Model {
             return Err(fail("the poles do not share |n|^2 = 12 + 4 sqrt5"));
         }
         let mut pole_index = HashMap::with_capacity(POLES);
+        let mut pole_iv = Vec::with_capacity(POLES);
+        let mut pole_by_x0 = Vec::with_capacity(POLES);
         for i in 0..POLES {
             let key = [n1[i][0], n1[i][1], n1[i][2], n1[i][3], n2[i][0], n2[i][1], n2[i][2], n2[i][3]];
             if pole_index.insert(key, i as u16).is_some() {
                 return Err(fail("two poles coincide"));
             }
+            let iv: Iv4 = std::array::from_fn(|j| {
+                int_q5_iv(n1[i][j], n2[i][j], 2)
+                    .or_else(|| crate::eval::q5_iv(&poles[i][j]))
+                    .expect("pole coordinate fits in 2^40 interval")
+            });
+            pole_by_x0.push((iv[0].0, iv[0].1, i as u16));
+            pole_iv.push(iv);
         }
+        pole_by_x0.sort_unstable();
         let alpha = Q5::of(121, 0, 125);
         let kappa = alpha.mul(&nn);
         if kappa != Q5::of(KAPPA_FORM.0, KAPPA_FORM.1, KAPPA_FORM.2) {
@@ -352,6 +367,8 @@ impl Model {
             poles,
             n1,
             n2,
+            pole_iv,
+            pole_by_x0,
             pole_index,
             nn,
             kappa,
@@ -408,6 +425,58 @@ impl Model {
             key[4 + j] = (x.b() * &scale).to_i64()?;
         }
         self.pole_index.get(&key).map(|&i| i as usize)
+    }
+
+    /// Exact pole index of `Gᵀ n_c` using proven 2^40 interval rejection and exact `SmallMat` / `Q5` check.
+    pub(crate) fn pole_of_pullback(
+        &self,
+        g: &Mat4,
+        g_iv: Option<&IvMat>,
+        g_small: Option<&SmallMat>,
+        c: usize,
+    ) -> Option<usize> {
+        if let Some(iv) = g_iv {
+            if let Some(y_iv) = iv_pullback(iv, &self.pole_iv[c]) {
+                let y0_lo = y_iv[0].0;
+                let y0_hi = y_iv[0].1;
+                // All entries with `p_lo > y0_hi` cannot overlap `y_iv[0]`.
+                let end = self.pole_by_x0.partition_point(|&(p_lo, _, _)| p_lo <= y0_hi);
+                let mut candidates = 0usize;
+                let mut cand_e = 0usize;
+                for &(_, p_hi, e) in &self.pole_by_x0[..end] {
+                    if p_hi < y0_lo {
+                        continue;
+                    }
+                    let piv = &self.pole_iv[e as usize];
+                    if (1..4).all(|j| piv[j].0 <= y_iv[j].1 && piv[j].1 >= y_iv[j].0) {
+                        candidates += 1;
+                        cand_e = e as usize;
+                    }
+                }
+                if candidates == 0 {
+                    return None;
+                }
+                if candidates == 1 {
+                    if let Some(sm) = g_small {
+                        if let Some(eq) = self.small_pullback_equals_pole(sm, c, cand_e) {
+                            return eq.then_some(cand_e);
+                        }
+                    }
+                }
+            }
+        }
+        self.pole_of(&crate::eval::pullback(g, &self.poles[c]))
+    }
+
+    fn small_pullback_equals_pole(&self, sm: &SmallMat, c: usize, e: usize) -> Option<bool> {
+        let (y1, y2) = crate::eval::small_mv_pole_i128(sm, &self.n1[c], &self.n2[c], true)?;
+        let (n1e, n2e, d) = (&self.n1[e], &self.n2[e], sm.d as i128);
+        for j in 0..4 {
+            if y1[j] != d.checked_mul(n1e[j] as i128)? || y2[j] != d.checked_mul(n2e[j] as i128)? {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
 
     /// h_e(x) = n_e·x/|n|² − α, the signed offset of x from the cut of pole e.

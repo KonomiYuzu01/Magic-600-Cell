@@ -11,6 +11,7 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, ToPrimitive};
 
+use crate::eval::{int_mat_to_iv, IvMat};
 use crate::model::{Model, ModelError, POLES};
 use crate::q5::{dot, identity4, matmul, matrix_spaced, rank, solve, Mat4, Q5};
 
@@ -40,6 +41,7 @@ pub struct KPlus {
     binv: Mat4,
     matrices: Vec<OnceLock<Mat4>>,
     int_matrices: Vec<OnceLock<IntMat>>,
+    int_mat_ivs: Vec<OnceLock<Option<IvMat>>>,
     texts: Vec<OnceLock<String>>,
     products: Vec<OnceLock<Box<[u16]>>>,
 }
@@ -117,6 +119,7 @@ impl KPlus {
             binv: identity4(),
             matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
             int_matrices: (0..ORDER).map(|_| OnceLock::new()).collect(),
+            int_mat_ivs: (0..ORDER).map(|_| OnceLock::new()).collect(),
             texts: (0..ORDER).map(|_| OnceLock::new()).collect(),
             products: (0..ORDER).map(|_| OnceLock::new()).collect(),
         };
@@ -208,6 +211,11 @@ impl KPlus {
             let g2 = std::array::from_fn(|r| std::array::from_fn(|c| small(m[r][c].b() * (&d / m[r][c].d()))));
             IntMat { g1, g2, d: small(d) }
         })
+    }
+
+    /// Proven 2^40 interval form of element i's matrix.
+    pub fn int_mat_iv(&self, i: u16, model: &Model) -> Option<&IvMat> {
+        self.int_mat_ivs[i as usize].get_or_init(|| int_mat_to_iv(self.int_matrix(i, model))).as_ref()
     }
 
     /// The K⁺ index of an exact matrix, or `None` when it is not in K⁺ (exact test).
