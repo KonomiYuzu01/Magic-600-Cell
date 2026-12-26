@@ -299,9 +299,9 @@ internal static partial class Program
         CommandReceipt twist = feed.Take(session.Twist(57, 12)).Single();
         feed.Take(session.Did("jumble.word.commit", "step", letters: new[] { (150, 1), (91, 50), (150, 1) }));
         CommandReceipt grip = feed.Take(session.Did("grip.select", null, outcome: "no_effect", args: new { cap = 57, frame = 3 })).Single();
-        Sequence(feed.Moves.Entries.Select(e => e.Name), new[] { "Twist C58·12", "Repair C151·1 C92·50 C151·1" }, "the entries' names");
-        Equal(feed.Moves.Entries[0].Statement, "Twist C58·12 at revision 2", "the entry's statement");
-        Sequence(feed.Moves.Entries[1].Moves, new[] { "C151·1", "C92·50", "C151·1" }, "the entry's moves");
+        Sequence(feed.Moves!.Entries.Select(e => e.Name), new[] { "Twist C58·12", "Repair C151·1 C92·50 C151·1" }, "the entries' names");
+        Equal(feed.Moves!.Entries[0].Statement, "Twist C58·12 at revision 2", "the entry's statement");
+        Sequence(feed.Moves!.Entries[1].Moves, new[] { "C151·1", "C92·50", "C151·1" }, "the entry's moves");
         Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C58·12\");", "jumble.word.commit(\"C151·1 C92·50 C151·1\");", "grip.select(\"C58:3\");" }, "the console");
         Equal(twist.Letters.Single(), new Letter(57, 12), "the receipt's letter");
         Check(twist.Args!.Contains("\"cap\":57", StringComparison.Ordinal) && grip.Args!.Contains("\"cap\":57", StringComparison.Ordinal), "a receipt's arguments: " + twist.Args + " " + grip.Args);

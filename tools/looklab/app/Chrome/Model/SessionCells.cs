@@ -69,8 +69,9 @@ public sealed class SessionTimer
 }
 
 // Sample: the facts are a sample session's (the acceptance run of 8 December 2026, A15), where a fact with no row of
-// its own reads "sample" in place of "waits for its row"; it still counts as waiting.
-public sealed record SessionFacts(int Entries, int Moves, int Completions, string? LogHead, int? Revision,
+// its own reads "sample" in place of "waits for its row"; it still counts as waiting. Moves: the host does not count the
+// turns of a whole solve, so only the sample has the number.
+public sealed record SessionFacts(int Entries, int? Moves, int Completions, string? LogHead, int? Revision,
     string? StateHash, string? Session, string? Model, string? Build, bool Sample = false);
 public sealed record SessionFact(string Name, string Value, bool Waiting);
 public sealed record SessionLamp(string Slot, string Word, bool Lit, string Tip);
@@ -120,7 +121,7 @@ public sealed class SessionCellModel
     public IReadOnlyList<SessionFact> Facts() => new[]
     {
         Fact("entries", facts.Entries.ToString(CultureInfo.InvariantCulture)),
-        Fact("moves", facts.Moves.ToString(CultureInfo.InvariantCulture)),
+        Fact("moves", facts.Moves?.ToString(CultureInfo.InvariantCulture)),
         Fact("completions", facts.Completions.ToString(CultureInfo.InvariantCulture)),
         Fact("log head", facts.LogHead),
         Fact("revision", facts.Revision?.ToString(CultureInfo.InvariantCulture)),

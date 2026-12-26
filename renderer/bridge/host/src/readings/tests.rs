@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use c600_command::{Direction, HeadlessFrames, MemoryStore, Secret, Shell, Status, Table};
 use c600_jumble::twist::Menu;
 use c600_jumble::Context as Exact;
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::Kernel;
 use c600_tools::workspace;
 
@@ -156,6 +157,45 @@ impl Solve {
         self.run("macro.select", json::object([("macro", named(name, version))]));
     }
 
+    fn protect(&mut self, orbits: &[i64]) {
+        self.run("protection.orbit.set", json::object([("orbits", letters(orbits)), ("confirm", Value::Bool(true))]));
+    }
+
+    /// The turn of cap 0 by `item` of the pinned menu, whose binding the row takes as `field`.
+    fn turn(&mut self, row: &str, field: &str, item: u64) {
+        let (_, exact, menu) = model();
+        let menu = Menu::from_record(exact, menu).unwrap();
+        let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+        let request = menu_request(&pin.set, &pin.order, item);
+        let binding = Binding { request, cap: 0, operation: Operation::MenuDirect, menu: Some(pin) };
+        let Value::Object(mut fields) = binding.to_json() else { panic!("a binding is an object") };
+        let cap = fields.remove("cap").unwrap();
+        let Value::Object(mut args) = json::object([("cap", cap), (field, Value::Object(fields))]) else {
+            panic!("arguments are an object")
+        };
+        if row.starts_with("jumble.") {
+            args.insert("revision".into(), self.layer.revision().to_json());
+        }
+        self.run(row, Value::Object(args));
+    }
+
+    fn cross(&mut self, row: &str) {
+        let revision = self.layer.revision().to_json();
+        self.run(row, json::object([("revision", revision)]));
+    }
+
+    /// A step of the layout, as a program's theme makes one.
+    fn theme(&mut self, name: &str) {
+        let Status::Running(job) = self.run("theme.select", json::object([("family", text(name))])) else {
+            panic!("no job")
+        };
+        self.layer.take_program_job().unwrap();
+        let record = c600_command::RecordValue { payload: text(name), provenance: "block".into() };
+        let records = [("design/theme".to_owned(), record)].into_iter().collect();
+        let output = c600_command::JobOutput { value: Value::Null, views: Vec::new(), records };
+        self.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    }
+
     fn back(&mut self) {
         let hint = self.layer.undo_hint(Direction::Undo).unwrap();
         self.run("session.undo", json::object([("hint", hint.to_json())]));
@@ -199,6 +239,76 @@ fn told() -> Solve {
     solve.commit(&[9, 10]);
     solve.back();
     solve.select("cycle", 2);
+    solve
+}
+
+/// The provenance of the themes of [`Solve::theme`], which no tool of the workspace made.
+struct AnyBlock;
+
+impl c600_command::Provenance for AnyBlock {
+    fn check(&self, _: &[u8]) -> Result<(), c600_command::Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _: &[u8]) -> Result<(), c600_command::Error> {
+        Ok(())
+    }
+}
+
+/// A solve with each kind of entry that this harness can make, over more than one page of 50: its start and a reset, a
+/// turn, typed words, macros, Jumble with a turn of it, a protected orbit and three undone entries; and two steps of the
+/// layout, one of them undone.
+fn lived() -> Solve {
+    let mut solve = Solve::new();
+    let session = json::object([("session", text("solve")), ("confirm", Value::Bool(true))]);
+    solve.run("session.new", session.clone());
+    solve.commit(&[1, 2]);
+    solve.run("session.reset", session);
+    for i in 0..40 {
+        solve.commit(&[i + 1]);
+    }
+    solve.turn("twist.apply", "rotation", 1);
+    let typed = json::object([("text", text("word[1, -2, 3]"))]);
+    solve.run("operation.phase.edit", json::object([("phase", text("Core")), ("word", typed)]));
+    solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
+    solve.save("cycle", recipe(&[3, -7, 12]));
+    let none = json::object([("text", text("word[]"))]);
+    solve.run("operation.phase.edit", json::object([("phase", text("Core")), ("word", none)]));
+    solve.run("macro.add", json::object([("phase", text("Core")), ("macro", named("cycle", 1))]));
+    solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
+    solve.cross("jumble.on");
+    solve.turn("jumble.twist.menu", "letter", 1);
+    solve.turn("jumble.twist.menu", "letter", 1);
+    solve.cross("jumble.off");
+    solve.protect(&[0]);
+    for name in ["one", "two", "three"] {
+        solve.save(name, recipe(&[5]));
+    }
+    for _ in 0..3 {
+        solve.back();
+    }
+    let overlay = c600_command::Overlay { module: "tools/design".into(), entry: "theme".into() };
+    solve.layer.serve_row("theme.select", overlay).unwrap();
+    solve.layer.set_provenance(Box::new(AnyBlock));
+    solve.theme("dawn");
+    solve.theme("dusk");
+    let hint = solve.layer.layout_hint(Direction::Undo).unwrap();
+    solve.run("layout.undo", json::object([("hint", hint.to_json())]));
+    solve
+}
+
+/// A solve whose rollback stopped on its way: the protected set that it would let go was not confirmed.
+fn stopped() -> Solve {
+    let mut solve = Solve::new();
+    solve.commit(&[1, 2, 3]);
+    solve.protect(&[0]);
+    solve.protect(&[]);
+    solve.save("note", recipe(&[5]));
+    let first = solve.value(&page("moves", 4, None));
+    let back = solve.value(&action(&first, &number(1), "rollback"));
+    solve.shell.invoke(&mut solve.layer, "session.rollback", get(&back, "value.args").clone()).unwrap();
+    let rollback = solve.layer.rollback().unwrap();
+    assert_eq!((rollback.landed, rollback.of), (2, 3));
     solve
 }
 
@@ -393,21 +503,27 @@ fn a_request_of_another_form_answers_no_reading() {
 fn the_tracked_answers_are_this_modules() {
     use c600_command::RecordValue;
     let mut solve = told();
-    let epoch = solve.layer.revision().epoch;
     let mut cases: Vec<String> = Vec::new();
-    let mut case = |solve: &mut Solve, name: &str, request: &Value| -> Value {
-        let (revision, answer) = (solve.layer.revision().to_json(), solve.read(request));
+    // A solve that was opened again has another opening and another epoch: `o2` and 8.
+    let mut openings = |solve: &mut Solve, (opening, stands): (&str, u64), name: &str, request: &Value| -> Value {
+        let (revision, moves) = (solve.layer.revision(), solve.layer.position().moves);
+        let (epoch, revision) = (format!("\"epoch\":{}", revision.epoch), revision.to_json());
+        let answer = stamped(answer(&mut solve.layer, &request.canonical()).unwrap(), opening);
+        let steps = json::object([("cursor", number(moves.undo)), ("length", number(moves.undo + moves.redo))]);
         let case = json::object([
             ("name", text(name)),
             ("request", request.clone()),
             ("revision", revision),
+            ("moves", steps),
             ("answer", answer.clone()),
         ]);
-        cases.push(case.canonical().replace(&format!("\"epoch\":{epoch}"), "\"epoch\":7"));
+        cases.push(case.canonical().replace(&epoch, &format!("\"epoch\":{stands}")));
         answer
     };
+    let mut case = |solve: &mut Solve, name: &str, request: &Value| openings(solve, ("o1", 7), name, request);
     let first = case(&mut solve, "history first", &page("moves", 4, None));
-    case(&mut solve, "history next", &page("moves", 4, Some(&first)));
+    let next = case(&mut solve, "history next", &page("moves", 4, Some(&first)));
+    case(&mut solve, "history last", &page("moves", 4, Some(&next)));
     case(&mut solve, "history layout", &page("layout", 4, None));
     let entry = |at: usize| get(&rows(&first, "value.entries")[at], "entry").clone();
     case(&mut solve, "action redo", &action(&first, &entry(0), "redo"));
@@ -435,9 +551,12 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "selected changed", &bare("macro.selected"));
     case(&mut solve, "phases changed", &bare("draft.phases"));
     case(&mut solve, "history stale", &page("moves", 4, Some(&first)));
+    case(&mut solve, "action stale", &action(&first, &entry(1), "undo"));
+    let changed = case(&mut solve, "changed first", &page("moves", 4, None));
+    let changed = case(&mut solve, "changed next", &page("moves", 4, Some(&changed)));
+    case(&mut solve, "changed last", &page("moves", 4, Some(&changed)));
     case(&mut solve, "library stale", &library(3, Some(&part)));
     let mut fresh = Solve::new();
-    let epoch = fresh.layer.revision().epoch;
     for (name, request) in [
         ("history empty", page("moves", 4, None)),
         ("library empty", library(3, None)),
@@ -446,7 +565,36 @@ fn the_tracked_answers_are_this_modules() {
     ] {
         case(&mut fresh, name, &request);
     }
-    let cases = cases.join(",\n").replace(&format!("\"epoch\":{epoch}"), "\"epoch\":7");
+
+    // A preview that is computed changes no revision, and yet it ends the reading of the pages before it.
+    let mut solve = told();
+    let first = solve.value(&page("moves", 4, None));
+    solve.run("operation.preview", json::object([("draft", recipe(&[4]))]));
+    assert_eq!(solve.layer.run_jobs(), 1);
+    case(&mut solve, "moved stale", &page("moves", 4, Some(&first)));
+    case(&mut solve, "moved action stale", &action(&first, &number(8), "undo"));
+    let first = case(&mut solve, "moved first", &page("moves", 4, None));
+    case(&mut solve, "moved next", &page("moves", 4, Some(&first)));
+    case(&mut solve, "moved undo", &action(&first, &number(8), "undo"));
+
+    let mut solve = stopped();
+    let first = case(&mut solve, "stopped first", &page("moves", 4, None));
+    case(&mut solve, "stopped resume", &action(&first, &number(1), "rollback"));
+
+    let mut solve = lived();
+    let first = case(&mut solve, "lived first", &page("moves", 50, None));
+    case(&mut solve, "lived next", &page("moves", 50, Some(&first)));
+    let head = get(&first, "value.head.entry").clone();
+    let newest = get(&rows(&first, "value.entries")[0], "entry").clone();
+    case(&mut solve, "lived undo", &action(&first, &head, "undo"));
+    case(&mut solve, "lived start", &action(&first, &number(0), "rollback"));
+    case(&mut solve, "lived forward", &action(&first, &newest, "rollback"));
+    let layout = case(&mut solve, "lived layout", &page("layout", 50, None));
+    case(&mut solve, "lived layout undo", &action(&layout, get(&layout, "value.head.entry"), "undo"));
+
+    let mut solve = told().reopened();
+    openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));
+    let cases = cases.join(",\n");
     let made = format!("{{\"format\":\"magic600-solve-readings/1\",\"cases\":[\n{cases}\n]}}\n");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/solve-readings.json");
     if std::env::var_os("C600_WRITE_READINGS").is_some() {

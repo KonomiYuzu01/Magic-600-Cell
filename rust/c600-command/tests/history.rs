@@ -512,6 +512,8 @@ impl Line {
         let redo = self.branch.get(self.cursor).copied();
         assert_eq!(get(&p, "head.entry"), &Value::Int(undo.unwrap_or(0)));
         assert_eq!(entries(&p).len(), self.all.len());
+        // A jump says how many steps it goes: the distance on the branch between where the solve stands and its end.
+        let steps = |id: i64| self.branch.iter().position(|&one| one == id).map(|at| (at + 1).abs_diff(self.cursor));
         for (&id, e) in self.all.iter().rev().zip(entries(&p)) {
             let state = if self.replaced.contains_key(&id) {
                 "replaced"
@@ -534,6 +536,8 @@ impl Line {
                         get(a.unwrap(), "args.hint"),
                         &object([("order", Value::Int(order)), ("target", Value::Int(id))])
                     );
+                    let said = a.unwrap().get("steps");
+                    assert_eq!(said.cloned(), (name == "rollback").then(|| Value::Int(steps(id).unwrap() as i64)));
                 } else {
                     assert!(a.is_none_or(|value| value.get("unavailable").is_some()));
                 }
