@@ -759,9 +759,9 @@ enum Explorer {
 /// (`levels::derive_flat`): it names solved and the whole word from solved, so it keeps a fixed size however long the
 /// session.
 #[derive(Clone, Debug)]
-struct Jumbled {
-    derived: Derived,
-    digest: String,
+pub(crate) struct Jumbled {
+    pub(crate) derived: Derived,
+    pub(crate) digest: String,
 }
 
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
@@ -850,7 +850,7 @@ struct Record {
 type Key = (String, String);
 
 /// A recipe's steps in the kernel's JSON form, or the steps of its inverse.
-fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
+pub(crate) fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
     let step = |step: &Step| match step {
         Step::Word(letters) => {
             let moves: Vec<Value> = match inverse {
@@ -928,7 +928,7 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     Ok(args)
 }
 
-fn kernel_error(error: c600_kernel::Error) -> Error {
+pub(crate) fn kernel_error(error: c600_kernel::Error) -> Error {
     match error {
         c600_kernel::Error::Refusal(refusal) => refusal.into(),
         c600_kernel::Error::Certificate(error) => Error::new(CERTIFICATE, error.0),
@@ -986,7 +986,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     store: S,
     /// The session's profile (BND.15, BND.17; draft): the host sets it when it creates the session, the journal keeps
     /// it, and no program or command changes it.
-    profile: Profile,
+    pub(crate) profile: Profile,
     /// The host saves open text independently and the journal is authoritative for exit.
     journal_exit: bool,
     /// One input only. The durable host coordinates the two locked solves
@@ -995,8 +995,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     protected: ProtectedSet,
     /// The protection policy in force: Net from a session's start, then what the last policy action left.
     policy: ProtectionMode,
-    revision: Revision,
-    current: Snapshot,
+    pub(crate) revision: Revision,
+    pub(crate) current: Snapshot,
     /// The digest of the identity block's canonical JSON, which a token binds (L9).
     identity: String,
     /// The current durable action-order number (LI.9).
@@ -1020,7 +1020,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// on ([`Explorer`]).
     explore: Option<Explorer>,
     /// Every epoch of the session, so no open or restart draws one again (L10).
-    epochs: BTreeSet<u64>,
+    pub(crate) epochs: BTreeSet<u64>,
     jobs_issued: u64,
     /// The range of job IDs this opening holds alone, once it needs one ([`CommandLayer::next_opening_job`]).
     opening_range: Option<u64>,
@@ -1087,9 +1087,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The host's view model (EV3.2, RPI.83). Without one, `view.open` and `view.close` are refused.
     views: Option<Box<dyn Views>>,
     /// The twist menu the host pinned (KN3.8). Without one, `twist.apply` and `jumble.on` are refused.
-    twists: Option<Twists>,
+    pub(crate) twists: Option<Twists>,
     /// The jumbling engine's value at the head while Jumble is on (draft; [`crate::jumble`]). `None` with Jumble off.
-    jumbled: Option<Jumbled>,
+    pub(crate) jumbled: Option<Jumbled>,
     history: BTreeMap<u64, PreviewState>,
     used: BTreeSet<u64>,
     receipts: BTreeMap<Key, Record>,
@@ -1119,7 +1119,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
 }
 
 impl<S: Store> CommandLayer<S> {
-    fn empty(
+    pub(crate) fn empty(
         kernel: Arc<Kernel>,
         table: Table,
         secret: Secret,
@@ -1398,7 +1398,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Replays one durable transaction at a reopen and adopts it as stored.
-    fn replay(&mut self, stored: &Transaction) -> Result<(), Error> {
+    pub(crate) fn replay(&mut self, stored: &Transaction) -> Result<(), Error> {
         let broken = |detail: &str| Error::new(code::READ_ONLY_RECOVERY, format!("{}: {detail}", stored.event));
         let unadmitted =
             |detail: &str| Error::new(code::UNADMITTED_JOURNAL_ACTION, format!("{}: {detail}", stored.event));
@@ -3502,7 +3502,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept, and its
     /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
-    fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
+    pub(crate) fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
             let value = record.value.as_ref();
             let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
