@@ -64,7 +64,7 @@
   ],
   "renderer/shell/project/D02/ShellSlice.cs": [
    {"at": "Model.Press(cap, null, ShellJumble.Solving", "verdict": "live", "what": "why a cap has no turn preview, and the question which pieces cross its cut"},
-   {"at": "ShellJumble.Solving ? CutSlice.Bar(", "verdict": "live", "what": "the same reason on Local's line"}
+   {"at": "ShellJumble.Solving ? Model.Bar(", "verdict": "live", "what": "the same reason on Local's line"}
   ],
   "renderer/shell/project/D02/ShellStart.cs": [
    {"at": "record ShellStart(", "verdict": "rule", "what": "the two halves"},

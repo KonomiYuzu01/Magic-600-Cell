@@ -109,7 +109,7 @@ public static class ShellSlice
             {
                 // K2 P7: a live solve knows more than that there is no row. Where pieces cross the cut, the release asks for them.
                 var known = ShellJumble.Known(cap, revision);
-                Model.Press(cap, null, ShellJumble.Solving ? CutSlice.Bar(known) : null, ShellJumble.Solving && known == CapClass.Blocked && Model.Item != 0);
+                Model.Press(cap, null, ShellJumble.Solving ? Model.Bar(known) : null, ShellJumble.Solving && known == CapClass.Blocked && Model.Item != 0);
             }
             else if (Model.Item == 0)
                 Model.Press(cap, 0); // I_a's identity has no sweep.
@@ -155,6 +155,9 @@ public static class ShellSlice
                 _ => SliceAnswer.Failed,
             })) Restyle = true;
     }
+
+    /// <summary>K2 P7: whether a turn is previewed, asked for or checked in Local, whose puzzle then keeps its size.</summary>
+    public static bool Previews => (Model.InAir ?? Model.Barred) != null;
 
     private static void Drop() => Model.Drop(ShellJumble.Host?.Checks);
 
@@ -253,7 +256,7 @@ public static class ShellSlice
     // The slice's own state dump keeps its line as it was (named by default).
     public static string? Line(int? cap, bool named = true) => cap == null ? null
         : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64,
-        ShellJumble.Solving ? CutSlice.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null);
+        ShellJumble.Solving ? Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null);
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>
     public static unsafe void Style(ref HostLibrary.ViewStyle style, uint slot, float[]? palette)

@@ -46,6 +46,12 @@ public sealed record LiveJumble(LiveState State, string Opening, string Session,
     public string? Line => State == LiveState.Failed ? "The facts of this state could not be read: " + (Message ?? "the host gives no reason")
         : Facts is { Undecided: > 0 and var open } ? N(open) + (open == 1 ? " cap is" : " caps are") + " undecided: the exact check stopped at its limit." : null;
 
+    // Why a view of a live solve has no numbers: with Jumble off nothing is on its way, else the record's own reason `why`.
+    public const string Off = "Jumble is off";
+    public static string? NoNumbers(bool jumbled, string? why) => jumbled ? why : Off;
+    // The same reason for a row that needs each piece's domain and height.
+    public static string OfPieces(string? reason) => reason switch { null => "no state is bound", Off => Off, _ => "each piece's domain and height: " + reason };
+
     internal static string N(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
 
     public static LiveJumble Read(string answer, Func<int[]?> poses)
@@ -63,6 +69,13 @@ public sealed record LiveJumble(LiveState State, string Opening, string Session,
         var record = new LiveJumble(state, Of("opening"), Of("session"), Of("epoch"), Of("menu"), "", Of("digest"), root.GetProperty("revision").GetUInt64(),
             locks.ValueKind == JsonValueKind.Number ? locks.GetUInt64() : null, root.GetProperty("message").GetString(), null);
         if (state is not (LiveState.Complete or LiveState.Incomplete)) return record;
+        // What the answer says of its state and of the locks stands also where its numbers do not read.
+        try { return Numbers(record, seen, poses); }
+        catch (Exception wrong) { return record with { State = LiveState.Failed, Message = wrong.Message }; }
+    }
+
+    private static LiveJumble Numbers(LiveJumble record, JsonElement seen, Func<int[]?> poses)
+    {
         if (seen.GetProperty("state_digest").GetString() != record.Digest) throw new FormatException("the observation is of another state than its key");
         PoseStyle style = PoseStyle.Observed(seen);
         // The poses went with their answer: another one is on its way.
@@ -84,6 +97,8 @@ public sealed class LiveReads
     private (string Digest, ulong Revision)? shown;
     // The number of the answer that was read last for the shown state (0: none), and the newest one that was read at all.
     private ulong known, newest;
+    // The question itself failed at the shown state, so it is not asked there again.
+    private bool refused;
     public LiveJumble Now { get; private set; } = LiveJumble.Unknown;
     // The number of the solve's locks as the last answer had it, whichever state that was of. What the window reads by itself
     // under one number, such as a turn's row, holds under no other one, also at the same state and revision.
@@ -94,7 +109,9 @@ public sealed class LiveReads
     // The window shows this state from now on; a null digest is a state without such facts, or none. True when the record went.
     public bool Show(string? digest, ulong revision)
     {
-        (shown, known) = (digest is { Length: > 0 } ? (digest, revision) : null, 0);
+        (string, ulong)? next = digest is { Length: > 0 } ? (digest, revision) : null;
+        if (next == shown) return false;
+        (shown, known, refused) = (next, 0, false);
         return !Fits(Now) && Take(LiveJumble.Unknown);
     }
 
@@ -108,16 +125,27 @@ public sealed class LiveReads
     // One question, and one answer where it is another one. True when the record is another one now.
     public bool Follow(ILiveHost host)
     {
-        if (shown is not { } at) return false;
-        if (host.Ask(known) is not { } number) return Take(LiveJumble.Unknown);
-        if (number == known || number < newest) return false;
+        if (shown is not { } at || refused) return false;
+        ulong? asked = null;
         LiveJumble next;
-        try { next = LiveJumble.Read(host.Answer(), () => host.Poses(number)); }
-        catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        // Whatever goes wrong is one failed state with its reason. Its answer has a number, which is not read again.
+        try
+        {
+            asked = host.Ask(known);
+            if (asked is not { } number)
+            {
+                known = 0;
+                return Take(LiveJumble.Unknown);
+            }
+            if (number == known || number < newest) return false;
+            next = LiveJumble.Read(host.Answer(), () => host.Poses(number));
+        }
+        catch (Exception wrong)
         {
             next = LiveJumble.Unknown with { State = LiveState.Failed, Digest = at.Digest, Revision = at.Revision, Message = wrong.Message };
         }
-        (known, newest, Locks) = (number, number, next.Protection ?? Locks);
+        if (asked is { } read) (known, newest, Locks) = (read, read, next.Protection ?? Locks);
+        else refused = true;
         return Take(Fits(next) ? next : LiveJumble.Unknown);
     }
 

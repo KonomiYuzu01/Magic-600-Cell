@@ -132,7 +132,6 @@ public sealed partial class JumbleHost
     private IReadOnlySet<int> capMarked = new HashSet<int>();
     private RelationStrip? strip;
     private OrbitRail? rail;
-    private bool following;
     // K2: whether the samples answer for a bound state (a watched window). In a live solve the totals, the caps' classes, the
     // pose rows and the contact classes are the open solve's (LiveJumble), and what only a sample records is not there: no
     // Word, corrections or Focus layer editor panel, no repair list, no covers and no straddlers of a named cap. No pick asks
@@ -140,6 +139,8 @@ public sealed partial class JumbleHost
     public bool Samples { get; }
     // K2 P7: why the open solve's facts are not there, or null where they are or where a sample gives them.
     public Func<string?> NotKnown { get; set; } = () => null;
+    // The one reason that the tint, the focus rows and the cap map say where a live solve has no numbers; null with samples.
+    private string? NoNumbers() => Samples ? null : LiveJumble.NoNumbers(Source.State.Mode, NotKnown());
     // K2 P7: what Global's border says of those facts, and of an exit that pieces off the lattice refused, with its tooltip.
     public Func<string?> FactsLine { get; set; } = () => null;
     public Func<(string Words, string Pieces)?> ExitLine { get; set; } = () => null;
@@ -149,7 +150,7 @@ public sealed partial class JumbleHost
     {
         this.frame = frame; Source = source; this.unit = unit; this.above = above; hint = emptySentence; Samples = samples;
         Local = new LocalAccordion(samples ? null : LocalAccordion.Live);
-        totals = GlobalTotals.Pending.Slots(unit, above);
+        totals = samples ? GlobalTotals.Pending.Slots(unit, above) : ReadoutSlot.Known((GlobalTotals.Pending with { Above6Max = Numeral.Undefined }).Slots(unit, above));
         Entry = new EntrySlot(Settings);
         Surface = new JumbleSurface(Local, () => frame.Tokens, names, emptySentence, emptyBody);
         Surface.RepairPicked += Pick;
@@ -157,7 +158,7 @@ public sealed partial class JumbleHost
         if (samples) Surface.AddChild(new RepairStageBar(Stage, () => frame.Tokens));
         string title = names.TryGetValue("cap_map", out string? name) ? name : "Cap map";
         CapMap = new CapMapPanel(Settings, () => frame.Tokens, title);
-        if (!samples) CapMap.Why = () => Source.State.Mode ? NotKnown() : "Jumble is off";
+        CapMap.Why = NoNumbers;
         Jobs = new CapJobs(Naming);
         CapMap.Map.Naming = Naming;
         CapMap.Map.Refusal = Refusal;
@@ -183,11 +184,8 @@ public sealed partial class JumbleHost
             // They are in no tree, so nothing else lets them go.
             frame.TreeExiting += () => { foreach (Control unshown in new Control[] { FilterEditor, NuStrip, Words, Corrections }) if (GodotObject.IsInstanceValid(unshown)) unshown.Free(); };
         }
-        // The bottom dock is a chrome setting both ways: the entry opens the cap map there, and a panel the researcher
-        // opens there is theirs, so Jumble off leaves it.
-        Settings.Set("dock.bottom", frame.Model.Docks[DockSide.Bottom].Open);
-        Settings.Changed += key => { if (key == "dock.bottom" && !following) Dock(); };
-        frame.Model.Changed += () => { if (!following) Settings.Set("dock.bottom", frame.Model.Docks[DockSide.Bottom].Open); Place(); };
+        _ = new DockSetting(Settings, frame.Model);
+        frame.Model.Changed += Place;
         source.Changed += Follow;
         frame.Rebuilt += Place;
         frame.Rebuilt += () => { if (GodotObject.IsInstanceValid(CapMap)) CapMap.Refresh(); };
@@ -213,15 +211,17 @@ public sealed partial class JumbleHost
     // Global's totals for the bound state, or pending while none is bound (ADR-D02.22).
     public void SetTotals(GlobalTotals value)
     {
-        IReadOnlyList<ReadoutSlot> slots = value.Slots(unit, above);
+        IReadOnlyList<ReadoutSlot> slots = Shown(value.Slots(unit, above), totals);
         totalsMarked = ReadoutChanges.Marked(totals, slots); totals = slots;
         Place();
     }
 
+    private IReadOnlyList<ReadoutSlot> Shown(IReadOnlyList<ReadoutSlot> slots, IReadOnlyList<ReadoutSlot>? before) => Samples ? slots : ReadoutSlot.Known(slots, before);
+
     // The named cap's readout on Local's border, or none while no cap is named.
     public void SetCap(CapReadout? value)
     {
-        IReadOnlyList<ReadoutSlot>? slots = value?.Slots(unit);
+        IReadOnlyList<ReadoutSlot>? slots = value is { } named ? Shown(named.Slots(unit), cap) : null;
         capMarked = slots == null ? new HashSet<int>() : ReadoutChanges.Marked(cap, slots); cap = slots;
         Place();
     }
@@ -485,7 +485,7 @@ public sealed partial class JumbleHost
         Local.SetCount("repair_list", Repair?.Rows.Count ?? 0, unavailable ?? Repair?.SectionStatus);
         Surface.SetRepair(Repair, RepairSteps, Scrub);
         SetCap(readout);
-        Surface.SetFacts(readout != null && layout != null ? CapFacts.Tier2(map, layout, readout) : null);
+        Surface.SetFacts(readout != null && layout != null ? CapFacts.Tier2(map, layout, readout, meeting == null ? 0 : MeetingCaps.Count) : null);
         FollowLocal();
         Remark();
         PublishErrorReadouts(readout, record);
@@ -575,7 +575,7 @@ public sealed partial class JumbleHost
         "jumble.seat.hold" when argument != "1" => "the samples hold seat 1's twelve checks only",
         "jumble.seat.hold" when results.Count == 0 => "the samples hold no twist checks at cap " + CapNaming.Cell(Checks!.Cap),
         "jumble.focus.straddlers" or "jumble.focus.domain" or "jumble.focus.height" when Layers.Count == 0 => "no view here takes focus layers",
-        "jumble.focus.domain" or "jumble.focus.height" when Style == null => NotKnown() is { } why ? "each piece's domain and height is " + why : "no state is bound",
+        "jumble.focus.domain" or "jumble.focus.height" when Style == null => LiveJumble.OfPieces(NoNumbers()),
         "jumble.focus.domain" when FocusDomain(argument) == null => "it needs the domain ID from the inspector or a number from 0 to " + (Style!.Domains.Count - 1),
         "jumble.focus.height" when Whole(argument) == null => "it needs k, as in > jumble.focus.height 4",
         JumbleTint.Row when argument != null && JumbleTint.Parse(argument) == null => "it needs a mode: none, contact, height or off-lattice; without one it steps to the next",
@@ -741,11 +741,24 @@ public sealed partial class JumbleHost
     }
 
     // Local's readout while it draws a cap that is not named: it says so, with the hint, which its tooltip repeats.
-    // K2 P7: a live solve's hint names a key, which stands there as a key cap.
+    // K2 P7: a live solve's hint names a key, which stands there as a key cap, and its tooltip has the rest.
     private void DefaultLine(ViewFrame view)
     {
-        if (!Samples) { ViewLine.SetHint(view, "JumbleLocalDefault", LocalWords, frame.Tokens.C("text.dim")); return; }
+        if (!Samples) { ViewLine.SetHint(view, "JumbleLocalDefault", LocalCap.Line(hint), frame.Tokens.C("text.dim"), LocalTip()); return; }
         ViewLine.Set(view, "JumbleLocalDefault", LocalWords, hint, frame.Tokens.C("text.dim"));
+    }
+
+    private string? LocalTip() => LocalWords is { } words ? HintWords.Plain(words) + ". " + CapNaming.MapButton + (sliceNote == null ? "" : "\n" + sliceNote) : null;
+
+    // The cut slice's words while no cap is named, for the hint's tooltip.
+    private string? sliceNote;
+
+    // K2 P7: in a solver's start the cut slice's line comes with a named cap. This gives the words that it then has.
+    public string? SliceWords(string? words)
+    {
+        bool named = Naming.Named != null; string? note = named ? null : words;
+        if (note != sliceNote) { sliceNote = note; if (GodotObject.IsInstanceValid(frame) && frame.Local != null) DefaultLine(frame.Local); }
+        return named ? words : null;
     }
 
     // ADR-D02.15: while the cap map's dock is closed, the threshold field and its count stay on Global's border.
@@ -832,18 +845,10 @@ public sealed partial class JumbleHost
     // long, so Int32.MinValue and larger values are refused, never wrapped).
     private static (int Id, int By)? MarkOf(string? argument) => NuCorrections.ParseMark(argument);
 
-    private void Dock()
-    {
-        string? open = Settings.Get("dock.bottom");
-        following = true;
-        try { frame.Model.ShowDock(DockSide.Bottom, open != null && frame.Model.Docks[DockSide.Bottom].Panels.Contains(open) ? open : null); }
-        finally { following = false; }
-    }
-
     private void Follow(JumbleState state)
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
-        Entry.Follow(state);
+        Entry.Follow(state, Samples);
         ShowLayerKeys();
         frame.SetModeCell(JumbleChrome.ModeCell(state), state.LatticeFlag
             ? "Jumble is on, and every piece's pose is on the lattice"

@@ -35,4 +35,7 @@ public sealed class LocalCap
     public string? Words(string hint) => Shown is not int cap || Named != null ? null
         : Last == null ? "Local shows cap " + CapNaming.Cell(cap) + " by default; no cap is named. " + hint
         : "Local shows cap " + CapNaming.Cell(cap) + ", the cap named last; no cap is named now. " + hint;
+
+    // K2 P7: a solver's Local has one line while no cap is named, which says what to do next. Words are its tooltip.
+    public string? Line(string hint) => Shown == null || Named != null ? null : "No cap is named. " + hint;
 }

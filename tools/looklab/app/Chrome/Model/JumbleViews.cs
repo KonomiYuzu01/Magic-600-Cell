@@ -126,9 +126,10 @@ public sealed class CutSlice
 
     // Why the cap that Local draws has no turn preview in a live solve, from what the window knows of the cap. A piece that
     // crosses the cut and a locked piece that would move are two reasons, and a cap that is not known yet has neither.
-    public static string Bar(CapClass known) => known switch
+    // Menu item 0 turns nothing, so its release asks for nothing: the words name the key that picks another item first.
+    public string Bar(CapClass known) => known switch
     {
-        CapClass.Blocked => "blocked, so no turn preview · press " + PreviewKey + " to see which pieces cross the cut",
+        CapClass.Blocked => "blocked, so no turn preview · press " + (Item == 0 ? "Shift+↑, then " + PreviewKey + "," : PreviewKey) + " to see which pieces cross the cut",
         CapClass.Pending => "no turn preview; whether pieces cross the cut is " + LiveJumble.NotYet,
         _ => "no piece crosses the cut, but a protected piece would move, so no turn preview",
     };

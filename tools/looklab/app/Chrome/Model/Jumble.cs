@@ -142,27 +142,61 @@ public sealed class EntrySlot
 
     public bool Applied => applied != null;
 
-    public void Apply()
+    public void Apply(bool docks = true)
     {
         if (applied != null) return;
         applied = new Dictionary<string, (string?, string)>(StringComparer.Ordinal);
         foreach ((string key, string value) in Value)
         {
+            if (!docks && IsDock(key)) continue;
             applied[key] = (settings.Get(key), value);
             settings.Set(key, value);
         }
     }
 
     // Reverts only the keys still holding what the slot set; a key the researcher changed since stays theirs.
-    public void Revert()
+    public void Revert(bool docks = true)
     {
         if (applied == null) return;
         foreach ((string key, (string? before, string set)) in applied)
-            if (settings.Get(key) == set) settings.Set(key, before);
+            if (settings.Get(key) == set && (docks || !IsDock(key))) settings.Set(key, before);
         applied = null;
     }
 
-    public void Follow(JumbleState state) { if (state.Mode) Apply(); else Revert(); }
+    private static bool IsDock(string key) => key.StartsWith("dock.", StringComparison.Ordinal);
+
+    public void Follow(JumbleState state) => Follow(state, true);
+
+    // Without `docks` it leaves them alone (K2 P7): in a solver's start their own layout decides, and the program opens and closes
+    // no dock by itself. The entry's row still applies the whole value, since the solver runs it.
+    public void Follow(JumbleState state, bool docks) { if (state.Mode) Apply(docks); else Revert(docks); }
+}
+
+// The bottom dock as a chrome setting, both ways: the entry opens the cap map there, and a panel that the researcher opens
+// there is theirs, so Jumble off leaves it.
+public sealed class DockSetting
+{
+    public const string Key = "dock.bottom";
+    private readonly ChromeSettings settings;
+    private readonly FrameModel frame;
+    private bool following;
+
+    public DockSetting(ChromeSettings settings, FrameModel frame)
+    {
+        this.settings = settings; this.frame = frame;
+        settings.Set(Key, Bottom.Open);
+        settings.Changed += key => { if (key == Key && !following) Show(settings.Get(Key)); };
+        frame.Changed += () => { if (!following) settings.Set(Key, Bottom.Open); };
+    }
+
+    private DockState Bottom => frame.Docks[DockSide.Bottom];
+
+    private void Show(string? open)
+    {
+        following = true;
+        try { frame.ShowDock(DockSide.Bottom, open != null && Bottom.Panels.Contains(open) ? open : null); }
+        finally { following = false; }
+    }
 }
 
 // What the Jumble chrome shows for the facts (ADR-D02.6): the mode cell in the top bar, a mark on every view border,
@@ -202,9 +236,8 @@ public sealed class LocalAccordion
 
     // The sections that Local has; a count may be set for any of them.
     public IReadOnlyList<string> Sections { get; }
-    // Those that it shows. In a live solve the named cap's section comes with the cap (K2 P7: a section with nothing in it takes no
-    // height), and the twist checks keep their one line.
-    public IEnumerable<string> Shown => Sections.Where(s => !Lives || s != "named_cap" || Count(s) > 0);
+    // Those that it shows. In a live solve a section with nothing in it takes no height (K2 P7), unless its status says why.
+    public IEnumerable<string> Shown => Sections.Where(s => !Lives || Count(s) > 0 || counts[s].Status != null);
     private bool Lives => ReferenceEquals(Sections, Live);
 
     public LocalAccordion(IReadOnlyList<string>? sections = null) { Sections = sections ?? JumbleChrome.LocalSections; }
@@ -226,9 +259,6 @@ public sealed class LocalAccordion
         Safe.Raise(Changed);
     }
 
-    // K2 P7: in a live solve "Twist check · 0" read like a result.
-    public const string NoCheckYet = "none yet";
     public string Header(string section, IReadOnlyDictionary<string, string> names) =>
-        JumbleChrome.SectionName(section, names) + " · " + (counts[section].Status
-            ?? (Lives && section == "twist_check" && Count(section) == 0 ? NoCheckYet : Count(section).ToString(CultureInfo.InvariantCulture)));
+        JumbleChrome.SectionName(section, names) + " · " + (counts[section].Status ?? Count(section).ToString(CultureInfo.InvariantCulture));
 }

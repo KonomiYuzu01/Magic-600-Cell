@@ -22,6 +22,17 @@ internal static partial class Program
         ("K2P7LiveTheModelsFilesAreOfTheHostsModel", K2P7LiveTheModelsFilesAreOfTheHostsModel),
         ("K2P7LiveLocalKeepsNoEmptyField", K2P7LiveLocalKeepsNoEmptyField),
         ("K2P7LiveTheHintSpeaksTheScreensWords", K2P7LiveTheHintSpeaksTheScreensWords),
+        ("K2P7LiveJumbleOffIsTheReason", K2P7LiveJumbleOffIsTheReason),
+        ("K2P7LiveABlockedCapNamesTheKeysThatHelp", K2P7LiveABlockedCapNamesTheKeysThatHelp),
+        ("K2P7LiveAFailedReadFailsOnce", K2P7LiveAFailedReadFailsOnce),
+        ("K2P7LiveLocalKeepsItsSizeUnderAHand", K2P7LiveLocalKeepsItsSizeUnderAHand),
+        ("K2P7LiveAnUnknownFieldIsNotDifferent", K2P7LiveAnUnknownFieldIsNotDifferent),
+        ("K2P7LiveAHintFollowsTheTheme", K2P7LiveAHintFollowsTheTheme),
+        ("K2P7LiveMissingMeetingCapsAreSaid", K2P7LiveMissingMeetingCapsAreSaid),
+        ("K2P7LiveTheProgramMovesNoDock", K2P7LiveTheProgramMovesNoDock),
+        ("K2P7LiveWithNoCapNamedLocalHasOneLine", K2P7LiveWithNoCapNamedLocalHasOneLine),
+        ("K2P7LiveTheLegendStandsOnce", K2P7LiveTheLegendStandsOnce),
+        ("K2P7LiveNoValueIsUndefined", K2P7LiveNoValueIsUndefined),
     };
 
     private static readonly Lazy<JsonNode> K2P7Answers = new(() => JsonNode.Parse(Read("tests/host_observation_answers.json"))!);
@@ -49,11 +60,12 @@ internal static partial class Program
         public string Says = "";
         public int[]? Rows = K2P7Rows();
         public bool Refuses;
+        public Exception? AskFails, ReadFails;
         public int Asked, Read;
 
         public K2P7Host Gives(string answer, ulong? number = null) { (Says, Number) = (answer, number ?? Number + 1); return this; }
-        public ulong? Ask(ulong known) { Asked++; return Refuses ? null : Number; }
-        public string Answer() { Read++; return Says; }
+        public ulong? Ask(ulong known) { Asked++; if (AskFails != null) throw AskFails; return Refuses ? null : Number; }
+        public string Answer() { Read++; if (ReadFails != null) throw ReadFails; return Says; }
         public int[]? Poses(ulong number) => number == Number ? Rows : null;
     }
 
@@ -106,7 +118,7 @@ internal static partial class Program
         Equal((reads.Now.State, reads.Now.Facts, reads.Now.Why, reads.Now.Line, reads.Now.Protection), (LiveState.Pending, (LiveFacts?)null, LiveJumble.NotYet, (string?)null, (ulong?)0));
         Check(LiveJumble.Unknown.Why == LiveJumble.NotYet && LiveJumble.Unknown.Protection == null, "nothing asked yet looks like an answer");
         Equal(JumbleTint.Unavailable(TintMode.Height, false, reads.Now.Why), JumbleTint.Title(TintMode.Height) + " · not known yet at this state");
-        Check(CutSlice.Bar(CapClass.Pending) == "no turn preview; whether pieces cross the cut is not known yet at this state", "an unknown cap is called blocked or free");
+        Check(new CutSlice().Bar(CapClass.Pending) == "no turn preview; whether pieces cross the cut is not known yet at this state", "an unknown cap is called blocked or free");
         var piece = new PieceInspection(4021, 17, 57, true, null) { Awaits = false, Observed = true, Why = reads.Now.Why };
         Equal(piece.Line, "piece 4021 · sticker 17 · cell C58 · domain and height not known yet at this state");
         Equal((piece with { Sample = ("d2", 4), Why = null }).Line, "piece 4021 · sticker 17 · cell C58 · domain d2 · height 4", "the solve's own numbers are called a sample's");
@@ -172,16 +184,16 @@ internal static partial class Program
     private static void K2P7LiveTwoRefusalsAreTwoSets()
     {
         // The turn: at a cap that pieces block, the release of the preview key asks for the whole set.
-        var slice = new CutSlice(); Check(!slice.Press(65, null, CutSlice.Bar(CapClass.Blocked), asks: true) && slice.InAir == null && !slice.Ghost, "a blocked turn is shown in the air");
+        var slice = new CutSlice(); Check(!slice.Press(65, null, slice.Bar(CapClass.Blocked), asks: true) && slice.InAir == null && !slice.Ghost, "a blocked turn is shown in the air");
         NamedTwist asked = slice.Release()!; Equal((asked.Cap, asked.Item, slice.Barred), (65, 1, (NamedTwist?)null));
         var kept = new KeptChecks(new ReleaseRecord(), 65, 2); slice.Check(2, kept.Release(asked.Item), 0);
         Check(slice.Judge(65, 2, kept, turn => SliceAnswer.Read(K2P7No(65, "7,1000,9"), turn.Twist.Item)), "the verdict is not taken");
-        string line = slice.Line(65, true, true, 0, CutSlice.Bar(CapClass.Blocked));
+        string line = slice.Line(65, true, true, 0, slice.Bar(CapClass.Blocked));
         Check(line.StartsWith("Cut slice at cap C66: blocked, so no turn preview · press Down to see which pieces cross the cut", StringComparison.Ordinal) && line.EndsWith("Twist 1 cannot turn: 3 pieces cross the cut.", StringComparison.Ordinal), line);
         Equal(slice.Crossing, "Pieces that cross the cut: " + string.Join(" ", new[] { 7, 1000, 9 }.Select(OrbitAtlas.Piece)));
         // No preview, but no piece in the way: a lock is the reason, and the release asks for nothing.
-        Check(CutSlice.Bar(CapClass.AtFloor).Contains("a protected piece would move", StringComparison.Ordinal) && !CutSlice.Bar(CapClass.AtFloor).Contains("blocked", StringComparison.Ordinal), "a lock is called a crossing");
-        slice.Press(65, null, CutSlice.Bar(CapClass.AtFloor)); Equal(slice.Release(), (NamedTwist?)null, "a turn that no piece blocks is asked for");
+        Check(slice.Bar(CapClass.AtFloor).Contains("a protected piece would move", StringComparison.Ordinal) && !slice.Bar(CapClass.AtFloor).Contains("blocked", StringComparison.Ordinal), "a lock is called a crossing");
+        slice.Press(65, null, slice.Bar(CapClass.AtFloor)); Equal(slice.Release(), (NamedTwist?)null, "a turn that no piece blocks is asked for");
         // The exit: its refusal names the pieces off the lattice, all of them counted, at the state that refused.
         LiveJumble now = K2P7Shown().Reads.Now; var exit = new ExitRefusal();
         CommandReceipt Refused(string? code, ulong revision) => K2P7Receipt(code, revision);
@@ -222,8 +234,8 @@ internal static partial class Program
         K2P4InOrder(jumble, "a state that is bound", "JumbleState next = JumbleFeed.Read(digests, revision);", "Shows(next.Mode ? StateDigest : null, revision);", "Feed.Adopt(next);");
         K2P4InOrder(jumble, "a state that is not known", "Shows(null, revision);", "Feed.Adopt(Feed.State with { LatticeFlag = false, Revision = revision });");
         K2P4InOrder(jumble, "another solve", "Exit.Drop();", "Shows(null, 0);");
-        Check(host.Contains("CapReadout? readout = cap is int c ? map.Readout(c) : null;", StringComparison.Ordinal) && slice.Contains("CutSlice.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision))", StringComparison.Ordinal), "the named cap or the slice has another source");
-        Check(host.Contains("if (!samples) CapMap.Why = () => Source.State.Mode ? NotKnown() : \"Jumble is off\";", StringComparison.Ordinal), "a map without facts says that the build has no layout");
+        Check(host.Contains("CapReadout? readout = cap is int c ? map.Readout(c) : null;", StringComparison.Ordinal) && slice.Contains("Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision))", StringComparison.Ordinal), "the named cap or the slice has another source");
+        Check(host.Contains("private string? NoNumbers() => Samples ? null : LiveJumble.NoNumbers(Source.State.Mode, NotKnown());", StringComparison.Ordinal), "a map without facts says that the build has no layout");
         Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("Filters, Observation }", StringComparison.Ordinal), "nobody follows the host's answers");
     }
 
@@ -254,13 +266,178 @@ internal static partial class Program
 
     private static void K2P7LiveTheHintSpeaksTheScreensWords()
     {
-        string hint = CapNaming.HowTo("E"); Equal(HintWords.Plain(hint), "Click a cap on the cap map, or pick a sticker and press E");
-        Sequence(HintWords.Parts(hint), new[] { ("Click a cap on the cap map,", false), ("or pick a sticker and press", false), ("E", true) });
+        string hint = CapNaming.HowTo("E"); Equal(HintWords.Plain(hint), "Open the cap map below, or pick a sticker and press E");
+        Sequence(HintWords.Parts(hint), new[] { ("Open the cap map below,", false), ("or pick a sticker and press", false), ("E", true) });
         var local = new LocalCap(); local.Follow(null, true); string words = HintWords.Plain(local.Words(hint)!);
-        Equal(words, "Local shows cap C1 by default; no cap is named. Click a cap on the cap map, or pick a sticker and press E");
+        Equal(words, "Local shows cap C1 by default; no cap is named. Open the cap map below, or pick a sticker and press E");
         foreach (string said in new[] { words, CapNaming.Refusal(57, true, 57)! }) Check(!said.Contains("jumble.", StringComparison.Ordinal), "a row's code is on the screen: " + said);
         var names = new Dictionary<string, string> { ["twist_check"] = "Twist check", ["named_cap"] = "Named cap" }; var live = new LocalAccordion(LocalAccordion.Live);
-        Equal(live.Header("twist_check", names), "Twist check · none yet"); live.SetCount("twist_check", 2); Equal(live.Header("twist_check", names), "Twist check · 2");
+        live.SetCount("twist_check", 2); Equal(live.Header("twist_check", names), "Twist check · 2");
         Equal(new LocalAccordion().Header("twist_check", names), "Twist check · 0", "a watched start's words"); live.SetCount("named_cap", 1, "C58"); Equal(live.Header("named_cap", names), "Named cap · C58"); Sequence(live.Shown, LocalAccordion.Live);
+    }
+
+    // The repairs of 25 December. With Jumble off, what a solver left on says that and no "not known yet": nothing is on its way.
+    private static void K2P7LiveJumbleOffIsTheReason()
+    {
+        string host = Read("app/Chrome/Ui/JumbleHost.cs"), legend = Read("app/Chrome/Ui/JumbleLegend.cs");
+        Check(legend.Contains("JumbleTint.Unavailable(mode, Style != null, NoNumbers())", StringComparison.Ordinal), "the tint's legend has a reason of its own");
+        Check(host.Contains("when Style == null => LiveJumble.OfPieces(NoNumbers())", StringComparison.Ordinal), "the focus rows have a reason of their own");
+        Check(host.Contains("CapMap.Why = NoNumbers;", StringComparison.Ordinal), "the cap map has a reason of its own");
+        Equal((LiveJumble.NoNumbers(false, LiveJumble.NotYet), LiveJumble.NoNumbers(true, LiveJumble.NotYet), LiveJumble.NoNumbers(true, null)), ("Jumble is off", LiveJumble.NotYet, (string?)null));
+        Equal(JumbleTint.Unavailable(TintMode.Height, false, LiveJumble.NoNumbers(false, LiveJumble.NotYet)), JumbleTint.Title(TintMode.Height) + " · Jumble is off");
+        Equal((LiveJumble.OfPieces("Jumble is off"), LiveJumble.OfPieces(LiveJumble.NotYet), LiveJumble.OfPieces(null)), ("Jumble is off", "each piece's domain and height: not known yet at this state", "no state is bound"));
+        Equal((host + legend).Split("NotKnown()").Length - 1, 1, "the places that read the record's reason");
+    }
+
+    // The words send the solver to Down only where Down asks: menu item 0 turns nothing, so its release asks for nothing.
+    private static void K2P7LiveABlockedCapNamesTheKeysThatHelp()
+    {
+        var slice = new CutSlice(); string Said() => slice.Line(65, true, true, 0, slice.Bar(CapClass.Blocked));
+        Check(Said().Contains("press Down to see which pieces cross the cut", StringComparison.Ordinal), Said());
+        slice.StepItem(-1); Equal(slice.Item, 0);
+        Check(!Said().Contains("press Down to see", StringComparison.Ordinal) && Said().Contains("press Shift+↑, then Down, to see which pieces cross the cut", StringComparison.Ordinal), Said());
+        slice.StepItem(1); Check(Said().Contains("press Down to see", StringComparison.Ordinal), "the item that Shift+↑ picks asks");
+    }
+
+    // Whatever goes wrong in a read, it is one failed state with its reason, and no frame after it reads that answer again.
+    private static void K2P7LiveAFailedReadFailsOnce()
+    {
+        foreach (Exception wrong in new Exception[] { new OverflowException("too large"), new IndexOutOfRangeException("no such row"), new ArgumentException("no argument"), new System.Text.Json.JsonException("no JSON") })
+        {
+            var reads = new LiveReads(); reads.Show(K2P7Digest, 2); var host = new K2P7Host { ReadFails = wrong }.Gives(K2P7Real("complete"));
+            Check(reads.Follow(host) && reads.Now is { State: LiveState.Failed, Facts: null } && reads.Now.Why == "could not be read: " + wrong.Message, wrong.GetType().Name + " is no failed state");
+            for (int frame = 0; frame < 5; frame++) Check(!reads.Follow(host), "it fails again"); Equal(host.Read, 1, "the frames that read it");
+            // Another state is another question, and its answer stands.
+            host.ReadFails = null; host.Gives(K2P7Real("complete", ("revision", 3))); reads.Show(K2P7Digest, 3); Check(reads.Follow(host) && reads.Now.Facts != null, "the next state is not read");
+        }
+        // A question that itself fails is not asked again at that state.
+        var asks = new LiveReads(); asks.Show(K2P7Digest, 2); var broken = new K2P7Host { AskFails = new InvalidOperationException("no such call") }.Gives(K2P7Real("complete"));
+        for (int frame = 0; frame < 5; frame++) asks.Follow(broken); Equal((broken.Asked, asks.Now.Why), (1, "could not be read: no such call"));
+        broken.AskFails = null; asks.Show(K2P7Digest, 2); Check(!asks.Follow(broken), "the same state asks again"); asks.Show(K2P7Digest, 3); asks.Show(K2P7Digest, 2); Check(asks.Follow(broken) && asks.Now.Facts != null, "no other state asks");
+        // Numbers that do not read leave the locks that the same answer names, so no turn's row outlives them.
+        var (kept, locked) = K2P7Shown(); locked.Gives(K2P7Real("locked", ("observation.state_digest", new string('0', 64)))); Check(kept.Follow(locked), "nothing changed");
+        Equal((kept.Now.State, kept.Now.Protection, kept.Locks), (LiveState.Failed, (ulong?)1, (ulong?)1), "the locks of an answer whose numbers do not read");
+    }
+
+    // Local's puzzle changes its size neither under a held pointer nor under a turn that is previewed there, and once afterwards.
+    private static void K2P7LiveLocalKeepsItsSizeUnderAHand()
+    {
+        // Local at 1280 by 720: a drag begins with a closed list, and the cap that is named under it opens a section of 178 pixels.
+        var height = new ViewPanes.SteadyHeight(); Equal((height.Next(355, 381, false), height.Waits), (355, false));
+        Equal((height.Next(228, 381, true), height.Waits), (355, true), "the puzzle is resized under a hand"); Equal((height.Next(228, 381, true), height.Waits), (355, true));
+        Equal((height.Next(228, 381, false), height.Waits), (228, false), "it does not follow afterwards");
+        // A slot that has less room gives what it has, and gets it back.
+        height.Next(355, 381, false); Equal((height.Next(200, 300, true), height.Next(228, 381, true)), (300, 355));
+        // An opening that comes or goes under a hand was not drawn before, or is not drawn any more.
+        Equal((height.Next(0, 381, true), height.Next(355, 381, true), height.Waits), (0, 355, false));
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        K2P4InOrder(frame, "the opening waits", "ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need)", "steady.Next(wanted, (int)Size.Y, Held)", "if (steady.Waits && !Held) QueueSort();");
+        Check(frame.Contains("private bool Held => Input.GetMouseButtonMask() != 0 || frame.LocalBusy();", StringComparison.Ordinal), "what holds it");
+        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("frame.LocalBusy = () => ShellSlice.Previews;", StringComparison.Ordinal), "a previewed turn holds nothing");
+        Check(Repo(K2P4Shell + "D02/ShellSlice.cs").Contains("public static bool Previews => (Model.InAir ?? Model.Barred) != null;", StringComparison.Ordinal), "what a preview is");
+    }
+
+    // A field that is not known is neither equal to a reference nor different from it.
+    private sealed record K2P7Card(string Name, params CardField[] Fields) : ICardReader { public IReadOnlyList<CardField> Read(PinnedCard card) => Fields; }
+    private static void K2P7LiveAnUnknownFieldIsNotDifferent()
+    {
+        PoseStyle style = K2P7Shown().Reads.Now.Facts!.Style; var cards = new PinnedCards(); cards.Track(4021); PinnedCard card = cards.Cards[0];
+        CardField[] known = PinnedCards.Followed(4021, true, 57, 9).Concat(PinnedCards.Observed(style, 0)).ToArray(), waits = PinnedCards.Followed(4021, false, 57, 9).Concat(PinnedCards.Observed(null, null)).ToArray();
+        cards.SetReference(new K2P7Card("Start", known)); var rows = cards.Rows(card, new K2P7Card("Now", waits));
+        Check(rows.All(row => !row.Differs), "after a turn these differ: " + string.Join(", ", rows.Where(row => row.Differs).Select(row => row.Label)));
+        cards.SetReference(new K2P7Card("Start", waits)); Check(cards.Rows(card, new K2P7Card("Now", known)).All(row => !row.Differs), "a reference that was not known differs");
+        // What is known on both sides still differs.
+        cards.SetReference(new K2P7Card("Start", known)); rows = cards.Rows(card, new K2P7Card("Now", PinnedCards.Followed(4021, true, 58, 9).Concat(PinnedCards.Observed(style, 1)).ToArray()));
+        Equal(string.Join(" ", rows.Where(row => row.Differs).Select(row => row.Label)), "Cell Domain Height On lattice");
+        Check(Repo(K2P4Shell + "D02/ShellCards.cs").Contains("}, slot.Value.Kind != NumeralKind.Pending)).ToList();", StringComparison.Ordinal), "a cap's number that is on its way is compared");
+    }
+
+    // The same words after a change of the theme take its colour.
+    private static void K2P7LiveAHintFollowsTheTheme()
+    {
+        string line = Read("app/Chrome/Ui/ViewLine.cs");
+        K2P4InOrder(line, "the kept hint", "if (line != null && words != null && line.TooltipText == plain)", "foreach (Label part in line.GetChildren().OfType<Label>()) part.AddThemeColorOverride(\"font_color\", colour);", "return;");
+    }
+
+    // Meeting caps that the build does not have, or has of another model, are said as a missing cap layout is.
+    private static void K2P7LiveMissingMeetingCapsAreSaid()
+    {
+        CapMapModel caps = K2P7Shown().Reads.Now.Facts!.Caps; CapLayout layout = CapLayout.Read(Read("data/samples/jumble/cap-layout.json"));
+        string Fact(int meeting) => CapFacts.Tier2(caps, layout, caps.Readout(57), meeting).Single(fact => fact.Label == "meeting caps").Fact;
+        Equal((Fact(MeetingCaps.Count), Fact(0)), ("80", "not in this build"));
+        Check(Read("app/Chrome/Ui/JumbleHost.cs").Contains("CapFacts.Tier2(map, layout, readout, meeting == null ? 0 : MeetingCaps.Count)", StringComparison.Ordinal), "Local's named cap counts caps that the build does not have");
+        Check(Read("app/Chrome/Ui/JumbleSurface.cs").Contains("MeetingCaps.Words(Map.Meeting.Count)", StringComparison.Ordinal), "the cap map says 0 meeting caps");
+    }
+
+    // The finding of 25 December: a jumbled solve that was opened and closed asked whether to lose a layout that the solver
+    // had not touched, since the entry had opened the cap map. In a solver's start the entry leaves the docks alone.
+    private static void K2P7LiveTheProgramMovesNoDock()
+    {
+        var frame = new FrameModel(); frame.AddDockPanel(DockSide.Bottom, "problems"); frame.AddDockPanel(DockSide.Bottom, EntrySlot.CapMapPanel);
+        var settings = new ChromeSettings(); _ = new DockSetting(settings, frame); var entry = new EntrySlot(settings);
+        string? Open() => frame.Docks[DockSide.Bottom].Open;
+        string kept = frame.Store();
+        entry.Follow(D02On(2), false); Equal(frame.Store(), kept, "a jumbled solve that is opened has something to lose");
+        Equal((settings.Get(EntrySlot.ContactClasses), settings.Get(EntrySlot.NeverHidden)), (EntrySlot.Armed, EntrySlot.Armed), "the rest of the entry");
+        entry.Follow(JumbleState.Off(3), false); entry.Follow(D02On(4), false); entry.Follow(JumbleState.Off(5), false); Equal(frame.Store(), kept, "Jumble on and off has something to lose");
+        // What the solver opens or closes stays as they left it.
+        frame.ShowDock(DockSide.Bottom, EntrySlot.CapMapPanel); entry.Follow(D02On(6), false); entry.Follow(JumbleState.Off(7), false); Equal(Open(), EntrySlot.CapMapPanel, "the solver's cap map is closed");
+        frame.ShowDock(DockSide.Bottom, "problems"); entry.Follow(D02On(8), false); Equal(Open(), "problems", "the solver's panel is replaced");
+        // The entry preset's row opens it, and Jumble off leaves it open.
+        entry.Revert(); entry.Apply(); Equal(Open(), EntrySlot.CapMapPanel, "the row opens the cap map"); entry.Follow(JumbleState.Off(9), false); Equal(Open(), EntrySlot.CapMapPanel, "Jumble off closes what the row opened");
+        // A watched start keeps its entry.
+        frame.ShowDock(DockSide.Bottom, null); entry.Follow(D02On(10)); Equal(Open(), EntrySlot.CapMapPanel, "a watched start"); entry.Follow(JumbleState.Off(11)); Equal(Open(), null, "a watched start's end");
+        string host = Read("app/Chrome/Ui/JumbleHost.cs");
+        Check(host.Contains("Entry.Follow(state, Samples);", StringComparison.Ordinal), "a solver's start moves the docks"); Check(host.Contains("new DockSetting(Settings, frame.Model);", StringComparison.Ordinal), "the dock's setting");
+        Check(!host.Contains("ShowDock(", StringComparison.Ordinal), "the host moves a dock past the setting");
+    }
+
+    // With no cap named, Local says in one line what to do next. The rest is in that line's tooltip.
+    private static void K2P7LiveWithNoCapNamedLocalHasOneLine()
+    {
+        string hint = CapNaming.HowTo("E"); var local = new LocalCap(); local.Follow(null, true);
+        Equal(HintWords.Plain(local.Line(hint)!), "No cap is named. Open the cap map below, or pick a sticker and press E");
+        local.Follow(57, true); Equal((local.Line(hint), local.Words(hint)), (null, null), "a cap is named"); local.Follow(null, true); Equal(HintWords.Plain(local.Line(hint)!), "No cap is named. Open the cap map below, or pick a sticker and press E");
+        string host = Read("app/Chrome/Ui/JumbleHost.cs"), chrome = Repo(K2P4Shell + "ShellChrome.cs");
+        Check(host.Contains("ViewLine.SetHint(view, \"JumbleLocalDefault\", LocalCap.Line(hint), frame.Tokens.C(\"text.dim\"), LocalTip());", StringComparison.Ordinal), "the line and its tooltip");
+        Check(chrome.Contains("if (Jumble is { Samples: false } host) words = host.SliceWords(words);", StringComparison.Ordinal), "the cut slice's line stands with no cap named");
+        // A section with nothing in it takes no height; one that could not be read says so.
+        var live = new LocalAccordion(LocalAccordion.Live); Sequence(live.Shown, Array.Empty<string>()); live.SetCount("twist_check", 0, LocalAccordion.Unavailable); Sequence(live.Shown, new[] { "twist_check" });
+        live.SetCount("twist_check", 1); live.SetCount("named_cap", 1, "C58"); Sequence(live.Shown, new[] { "named_cap", "twist_check" });
+        Check(Read("app/Chrome/Ui/JumbleSurface.cs").Contains("sections.Visible = jumbleSections && Accordion.Shown.Any();", StringComparison.Ordinal), "an empty list keeps a gap");
+        // The heights of the pictures at 1280 by 720 with the bottom dock closed: a view of 571, of which its status, gestures and
+        // name take 128; Local's line takes 27, and Global's totals two rows of 20.
+        Check(3 * ViewPanes.OpeningHeight(593, 571 - 128 - 27, true, 0) >= 2 * 571 && 3 * (571 - 128 - 2 * 20) >= 2 * 571, "the puzzle has less than two thirds of its view");
+    }
+
+    // The legend stands on Global alone, and only with something in it, or when the solver chose a mode.
+    private static void K2P7LiveTheLegendStandsOnce()
+    {
+        PoseStyle style = K2P7Shown().Reads.Now.Facts!.Style; IReadOnlyList<TintLegendEntry> none = JumbleTint.Legend(TintMode.ContactClass, style, null), drawn = JumbleTint.Legend(TintMode.Height, style, null);
+        Check(!JumbleTint.Drawn(TintMode.ContactClass, none) && JumbleTint.Drawn(TintMode.Height, drawn), "what is drawn");
+        Check(!JumbleTint.Stands(TintMode.ContactClass, none, false, false, false), "a line stands with nothing to draw"); Check(JumbleTint.Stands(TintMode.Height, drawn, false, false, false), "what is drawn has no legend");
+        Check(JumbleTint.Stands(TintMode.ContactClass, none, true, false, false), "a mode that the solver chose does not say why nothing is drawn");
+        // While the next state's numbers are on their way the row stays, so that the view keeps its size; none comes then.
+        Check(JumbleTint.Stands(TintMode.ContactClass, none, false, true, true) && !JumbleTint.Stands(TintMode.ContactClass, none, false, false, true), "the row while the numbers are on their way");
+        Check(!JumbleTint.Stands(TintMode.ContactClass, none, false, true, false) && !JumbleTint.Stands(TintMode.None, none, true, true, true), "a row stays that nothing asks for");
+        string legend = Read("app/Chrome/Ui/JumbleLegend.cs");
+        K2P4InOrder(legend, "one view", "Samples ? new[] { frame.Global, frame.Local } : new[] { frame.Global }", "JumbleTint.Stands(Tint, TintLegend, Settings.Get(JumbleTint.ModeKey) != null, row != null, NoNumbers() != null)");
+    }
+
+    // "undefined" is a programmer's word: a solver's rows leave a field out while it has no value. The fields before it stay in
+    // their places, and a number stands clear of its unit.
+    private static void K2P7LiveNoValueIsUndefined()
+    {
+        GlobalTotals flat = GlobalTotals.Pending with { N = Numeral.Of(0), Above6 = Numeral.Of(0), Above6Max = Numeral.Undefined }, high = flat with { Above6 = Numeral.Of(3), Above6Max = Numeral.Of(8) };
+        IReadOnlyList<ReadoutSlot> all = flat.Slots("seams", "above 6"), shown = ReadoutSlot.Known(all);
+        Sequence(shown, all.Take(9)); Check(!ReadoutSlot.Line(shown).Contains("undefined", StringComparison.Ordinal), ReadoutSlot.Line(shown)); Equal(ReadoutSlot.Line(ReadoutSlot.Known(high.Slots("seams", "above 6"))).Split(" · ")[^1], "max 8");
+        // While the next state's numbers are on their way a row has the fields that it had.
+        IReadOnlyList<ReadoutSlot> waits = GlobalTotals.Pending.Slots("seams", "above 6"); Equal((ReadoutSlot.Known(waits, shown).Count, ReadoutSlot.Known(waits, all).Count, ReadoutSlot.Known(waits).Count), (9, 10, 10));
+        var blocked = new CapReadout(57, Numeral.Undefined, Numeral.Undefined, Numeral.Undefined, Numeral.Undefined, Numeral.Undefined, Numeral.Of(3));
+        Equal(ReadoutSlot.Line(ReadoutSlot.Known(blocked.Slots("seams"))), "cap C58 · u 3", "a blocked cap");
+        string host = Read("app/Chrome/Ui/JumbleHost.cs");
+        foreach (string row in new[] { "Shown(value.Slots(unit, above), totals)", "Shown(named.Slots(unit), cap)", "Samples ? slots : ReadoutSlot.Known(slots, before);" })
+            Check(host.Contains(row, StringComparison.Ordinal), "a row of the solver's start: " + row);
+        Check(Read("app/Chrome/Ui/JumbleReadouts.cs").Contains("word.CustomMinimumSize = new Vector2(Width(word, unit) + t.Px(\"space.1\"), 0);", StringComparison.Ordinal), "a number touches its unit");
     }
 }

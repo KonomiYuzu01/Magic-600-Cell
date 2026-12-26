@@ -602,7 +602,7 @@ class ChromeOpening(unittest.TestCase):
         self.assertIn('Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);', frame)
         self.assertIn('var scroll = new ScrollContainer { Name = "LocalScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };',
                       frame)
-        self.assertIn("int height = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need);", frame)
+        self.assertIn("int wanted = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need), height = steady.Next(wanted, (int)Size.Y, Held);", frame)
         self.assertIn("foreach (Rect2 open in new[] { last, lastLocal })", frame)
         self.assertIn("foreach (PaneRect piece in ViewPanes.Ground(all, holes))", frame)
         chrome = text(PROJECT / "ShellChrome.cs")
