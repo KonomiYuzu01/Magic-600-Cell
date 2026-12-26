@@ -352,7 +352,8 @@ class A5(unittest.TestCase):
         has(self, 'CheckChip.Pressed += () => Send("protection.policy.set", other);', bar)
         literals = re.findall(r'"([^"\\]*)"', "\n".join(l for l in bar.splitlines() if not l.strip().startswith("//")))
         self.assertFalse([w for w in literals if "safe" in w.lower()], "the bar shows a safe lamp")
-        has(self, "bar.ShowCheck = ShellJumble.On;", text(PROJECT / "ShellChrome.cs"))
+        # K2: the solver's start has no check source yet, so its bar has no chip.
+        has(self, "bar.ShowCheck = ShellJumble.Watched;", text(PROJECT / "ShellChrome.cs"))
         has(self, "public static class CheckChipWords", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
         has(self, '("D03A5CheckChipWords", D03A5CheckChipWords)', text(LAB / "tests" / "D03ATests.cs"))
         has(self, "BarCheckChipAndParameters(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
@@ -423,7 +424,7 @@ class A7(unittest.TestCase):
         chrome = text(PROJECT / "ShellChrome.cs")
         # The shell carries the same models: one move history and one layout history, apart; the keymap the key rule
         # checks; the preview model whose settle the bar shows.
-        has(self, "var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
+        has(self, "HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
         has(self, 'Keymap.Load(Path.Combine(folder, "keymap.json"), registry)', chrome)
         has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
 
@@ -1049,8 +1050,8 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
 
     def test_the_shell_turns_both_on_with_d02(self):
         chrome = text(PROJECT / "ShellChrome.cs")
-        seats = chrome.index('if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));')
-        after = chrome[seats:seats + 900]
+        seats = chrome.index('if (keyMap != null && ShellJumble.Watched) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));')
+        after = chrome[seats:seats + 940]
         self.assertIn("frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);", after)
         self.assertIn("frame.TextFocusKeepsKeys = true;", after)
         # Both sit in the D02 block that attaches the Jumble host.

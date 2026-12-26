@@ -4,7 +4,10 @@ Run from a checkout with its verified Full assets and the I_a menu fixture.
 
 ```text
 c600-k2-judge replay FOLDER --expect EXPECT.json --out OUT.json
+c600-k2-judge evidence STREAM --ends ENDS.json FOLDER...
 ```
+
+`replay` reads one closed solve and is described first. `evidence` reads the private stream of a run ("The stream" below).
 
 Supply a closed, immutable solve copy including `journal`, `objects` and `notes`. Choose a **new** output file in an existing directory outside the solve. The report contains literal steps and recorded origins. Keep it private. No error and no field of the report names a folder of the machine: a fault that the session reader finds is given by its code alone.
 
@@ -22,8 +25,11 @@ The caller must supply a trusted JSON object from the run boundary. Deriving the
 | `length` | Final durable action order, zero at genesis |
 | `frames` | Total frames including genesis and every reopening, even an opening with no actions |
 | `last` | Last state digest, labels with Jumble off or exact poses with Jumble on |
+| `journal` | Lowercase SHA-256 of the whole journal file, needed by every solve with a recording or a playback |
 
 Always supply `jumble`. A single turn (`twist.apply`) keeps its exact rotation with the menu that it was chosen from, also with Jumble off, so a solve with one turn ends with 4 without the block. The block belongs to the program's build, not to the solve, so one value serves a whole run.
+
+Always supply `journal` too. Recordings and the states of playbacks stand in the journal outside the order of the actions, so neither `length` nor `last` binds them. A solve that holds one ends with 4 without the digest, and a digest that is given is always checked.
 
 The binary and library return 0 for a complete matching chronology, 2 for malformed or contradictory evidence and 4 for insufficient evidence. A torn frame is malformed. A whole missing suffix is insufficient. Exits 1 and 3 remain reserved. A failed report may contain the verified prefix and a mismatching action. Only exit 0 authorizes using the whole chronology.
 
@@ -33,7 +39,22 @@ The binary and library return 0 for a complete matching chronology, 2 for malfor
 
 Full steps are signed primitive letters. Jumble steps carry the cap and exact matrix in execution order, including transposed inverses in reverse order. Effect size counts net changed labelled slots or pieces with changed poses, as named by `effect_unit`. A crossing changes representation and takes no literal turns. Each action gives computed and recorded digests and the first differing field. A structural failure identifies its frame in the report.
 
-Origins come from payload-bound notes, read as the program reads them. A line counts for an action only if it is whole and fits the action's order and digest. A write that failed leaves a cut line or a blank line, and the last line may lack its end; none of these is a fault by itself. An action that no line fits, or two, has no known origin. `ignored_notes` in a complete report counts the lines within the read limit that are not blank and fit no action; it is null in a failed one. A missing or unknown origin, an unrecognised row or an auxiliary `command_workspace` recording or playback frame without action digests gives exit 4. A note is an attribution by the producer. It cannot prove the solver saw, selected or authored anything.
+Origins come from payload-bound notes, read as the program reads them. A line counts for an action only if it is whole and fits the action's order and digest. A write that failed leaves a cut line or a blank line, and the last line may lack its end; none of these is a fault by itself. An action that no line fits, or two, has no known origin. `ignored_notes` in a complete report counts the lines within the read limit that are not blank and fit no action; it is null in a failed one. A missing or unknown origin, an unrecognised row or an auxiliary record of an unknown kind gives exit 4. A note is an attribution by the producer. It cannot prove the solver saw, selected or authored anything.
+
+A recording or the state of a playback (a `command_workspace` frame) gives an entry of the kind `recording` or `playback` with the digest of its recording. It takes no number and moves no action, note, head or history. The judge reads it whole, with the object that it names. A recording must be of this solve, and each action that it names must stand before it with the same row, command, request and letters.
+
+The solver may record again under a name that is taken. Both versions then have an entry, in physical order, and in the later one `replaces` holds the digest of the one whose place it takes; it is null in every other entry. The same recording written twice replaces nothing.
+
+A name is no version, so `recording` gives the digest of the version that stood when the thing was written:
+
+* A playback plays the version that stood when it began. Its later states keep that version, also when they come after a newer one, as when a restart ends a playback that was cut off. A playback that names any other version gives exit 4.
+* `recording.convert` took the version that stood under the name.
+* `macro.save` comes from the version whose conversion the macro pins by its record and digest, also after an undo of a newer conversion.
+* A use of a saved macro comes from the version that this version of the macro was saved from. The note of the action names the macro and its version.
+
+Every action has the field. It is null where neither the journal nor the note leads to a recording. It is `unsaid` where the letters are those of a converted recording but nothing says that they came from it: a draft that was used without a macro, a macro saved from bare letters, a word typed again, or a conversion whose letters are not those of the recording. That is no fault. The row says so, the replay stands, and what the row is worth is for the predicate of the unit to decide. Letters alone never give a digest, since two recordings can hold the same word.
+
+The name of a recording is a text of the solver. No fault repeats it, and `command` gives the ID of a played step without it.
 
 ## What makes a chronology contradictory
 
@@ -43,6 +64,19 @@ Beyond a digest, a target or a history that differs, exit 2 also stands for each
 * An action whose caller is not the shell.
 * `session.reset` that does not end at solved, which is the solved poses with Jumble on, or that lacks its confirmation.
 * `session.new` or `session.practice` anywhere but as the first action.
+* A recording whose object is missing or damaged, that is of another solve, or that does not fit the actions that it names.
+* A conversion of a recording that does not stand before it, or to a source that names another version than the one that stood.
+
+## What a predicate can rely on for M4
+
+M4 records at least two turns, keeps them, closes the program, comes back and uses them once. With exit 0 the entries show:
+
+1. `recording`: this version stood in the journal at this place, and each action that it names had been done before it, with these letters. Which one is meant when there are several is said by the digest, never by the name.
+2. `macro.save` with that digest, after its conversion with the same digest: the macro holds exactly the word that is left of that version after its own undos.
+3. `epoch`: the solve was opened again between the save and the use.
+4. An action with the origin `macro` and that digest: its whole word is the word of that version, letter for letter, from the macro and version in `origin`. Its steps, digests and effect size are the judge's own. To count the uses, count these rows.
+
+The predicate itself must ask for two different turns and for a word that changes the puzzle, and must decide about `unsaid` and null. Neither ties a use to a recording, so M4 should not pass on them. A use of an older version is a good use of that version. The replay says nothing of a preview that was looked at, of the library on the screen, or that the program was closed and not only the solve. Those need the stream or the receipts of the program. The version of a use rests on the note, as every origin does.
 
 ## Witnesses and limits
 
@@ -50,9 +84,56 @@ Beyond a digest, a target or a history that differs, exit 2 also stands for each
 * The H-08 table alone decides the class of an action (a commit, a workspace record or a view) and the history that it stands in, for the product and for the judge. An error in the table passes both, so the table needs a read of its own.
 * Full uses the verified primitive arrays directly. The judge composes its own source-to-destination maps and serializes all 259,800 labels. It never calls the kernel's effect, derive or replay functions.
 * Jumble shares exact model tables, menu and rotation decoding, cut classification, matrix arithmetic, label projection and the exit invariants. The judge advances piece poses itself, retaining hidden frames through Full turns, and independently groups and hashes them. It never calls the product pose update or state digest.
-* The session reader sees genesis plus one frame at a time. A temporary index with 40 bytes for each action and for genesis lives beside the output. It holds offsets and links, never state copies. In memory stand the command and gesture IDs, the names of the records with the actions that wrote them, the places of the note lines, and for each exit the running hash of its word. Replay rereads earlier witnesses for inverses. A crossing reads its branch back to the last exit, and a record write only the entries of the other history that it cuts, so the work grows with the solve and not with its square.
+* The session reader sees genesis plus one frame at a time. A temporary index with 40 bytes for each action and for genesis lives beside the output. It holds offsets and links, never state copies. In memory stand the command and gesture IDs, the names of the records with the actions that wrote them, the places of the note lines, a few digests for each name of a recording and for each save from one, and for each exit the running hash of its word. Replay rereads earlier witnesses for inverses. A crossing reads its branch back to the last exit, and a record write only the entries of the other history that it cuts, so the work grows with the solve and not with its square.
 * Each letter of a Jumble word builds the engine's state from the judge's own poses, because the product's pose update is not called. That is the largest part of the time of a solve with much Jumble, and it is the same for each letter however long the solve is.
 * This checks mechanical consistency and evidence completeness within the supplied boundaries. Product admission, causal links to a driver decision or a displayed preview, task rules and expert scores remain separate.
+
+## The stream
+
+The program and the driver of a run write down in one private file what no journal holds: the launches, the openings, the work that began and how it ended. `evidence` reads that file against ends that were kept apart from it and against the closed journals. It prints one JSON object, writes no file and uses the exits of `replay`: 2 for a stream in a bad form, 4 for anything that a source beside the stream does not confirm. Text on stderr that begins with `unprovable:` names it. With 2 and 4 nothing is printed on stdout, so no number can be taken for "nothing happened".
+
+### Its form
+
+The file is UTF-8, one canonical JSON object on each line (members sorted, no blanks, as `Value::canonical` writes them), each line with its line feed. At most 256 MiB in all and 4,096 bytes for a line with its end.
+
+The first line is the header, with exactly `format` (`c600-k2-evidence-1`), `attempt`, `build`, `fixture` and `unit`. Every later line is `{"body": BODY, "n": N, "prev": DIGEST}`: `n` counts from 1, and `prev` is the SHA-256 of the line before, without its line feed. One writer alone gives `n` and `prev`. The producer gives the body, with `at` (whole ticks of its clock, never running back within a launch), `from`, `kind`, `launch` (from 1), `seq` (from 1 for each producer in each launch, taken where the row arises and not where it is written) and these:
+
+| `kind` | `from` | Fields | Written |
+| --- | --- | --- | --- |
+| `launch` | `driver` | `nonce` | First row of a launch |
+| `opening` | `host` | `opening`, `genesis`, `epoch` | After a solve opened and its frame is in the journal, also when nothing follows. `opening` counts from 1 in the launch, `genesis` is the digest of the first frame, `epoch` that of the opening |
+| `begin` | `host` | `work`, `id`, `opening`, `command` | `work` is `dispatch` for a command, also one that a playback sends, or `job`. `id` is taken at the admission, before anything can fail, from 1 for each kind in the launch. `opening` is 0 for work that belongs to no solve. `command` is the SHA-256 of the command's ID, or null for a job that no command caused |
+| `action` | `host` | `work`, `id`, `order`, `state` | For each durable action, in the order of the journal, while its work goes on. `state` is the action's last state digest. A rollback is one command with an action for each step |
+| `end` | `host` | `work`, `id`, `fate` | One for each `begin`: `running` (a command whose job goes on), `committed`, `completed`, `refused`, `failed`, `cancelled`, `superseded` or `unknown_outcome` |
+| `closing` | `host` | `opening` | When the solve closed and all its work ended |
+| `stop` | `host` | `lost` | Last row of the program, with the number of rows that it could not hand over |
+| `exit` | `driver` | `code` | Last row of the launch |
+
+The command's ID goes in as a digest because the ID of a played step holds the name of a recording. No row holds a path, a name, a text of the solver or a key. A new kind or field needs a new `format`.
+
+### The ends
+
+One JSON object of at most 1 MiB, kept apart from the stream while the run goes on. Making it from the stream afterwards defeats every check.
+
+| Field | Source |
+| --- | --- |
+| `format` | `c600-k2-ends-1` |
+| `header` | The header that the driver gave the run |
+| `launches` | The driver's own list, one object for each launch, also one that failed: `nonce`; `exit`, the code that the driver saw; `rows` and `last`, the `n` and the line digest of its last row, taken when the launch ended; `producers`, for `driver` and `host` how many rows each gave (`rows`) and the SHA-256 of the canonical body of its last one (`last`); `works`, for `dispatch` and `job` how many began, read from the counter at the admission and not from the rows |
+| `solves` | For every folder of a solve in the world after the run, practice included, the object that `replay` takes, with `start`: how many frames the journal had before the run, 0 for a solve that the run made. At most 64, in the order of the folders on the command line |
+
+A count in `works` may be null when nothing counted that work. The answer then has null for it and names it in `unprovable`. Leaving the field out is a fault.
+
+### The answer
+
+`launches`, `solves` (for each its `genesis`, its `openings` and its `actions` in the run), `works` (for each kind `began` and `said`) and `unprovable`. Everything but `said` is confirmed beside the stream. `unprovable` always names two things that no source shows:
+
+* `works.said`: how work ended that left nothing in a journal. That a job failed, and did not only say so, is the program's own word.
+* `openings.order`: which of two solves was opened first. Each journal shows only its own openings.
+
+The reader confirms in both directions. Each opening and each action of the journals has its row, in the journal's order, from the command that the journal names, and each such row has its frame. A stream that was cut after a whole row, a launch without its last rows, a folder in the place of another and a job that no row tells of are unprovable. Work that began before its counter, and work that neither counter nor journal shows, stays invisible: a file cannot show what no source knew.
+
+In memory stand one row, one frame of each journal, the ends, and at most 4,096 pieces of work that go on at once. The two readings of the stream, first for its form and then for its meaning, keep nothing else.
 
 ## Reproducing the workloads
 

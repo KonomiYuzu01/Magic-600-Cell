@@ -1,3 +1,6 @@
+// Each test file takes what it needs.
+#![allow(dead_code)]
+
 use c600_command::{
     draft_args, identity_json, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, Overlay, Provenance, Receipt,
     RecordValue, Secret, Shell, Status, Table,
@@ -17,9 +20,94 @@ use c600_session::{
     disk::{Disk, FsDisk},
     JournalStore, NOTES,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, io};
+
+pub struct Copy {
+    pub root: PathBuf,
+    pub folder: PathBuf,
+}
+impl Copy {
+    pub fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("k2-a-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Self { folder: root.join("closed"), root }
+    }
+
+    pub fn judge(&self, expect: &Value, exit: i32) -> Value {
+        let before = tree(&self.folder);
+        let seal = self.root.join("expect.json");
+        let out = self.root.join("out.json");
+        fs::write(&seal, expect.canonical()).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge"))
+            .arg("replay")
+            .arg(&self.folder)
+            .arg("--expect")
+            .arg(&seal)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert_eq!(before, tree(&self.folder), "evidence changed");
+        let written = fs::read_to_string(&out).unwrap();
+        let report = json::parse(written.as_bytes()).unwrap();
+        fs::remove_file(out).unwrap();
+        // Neither may name a folder of the machine, and the copy's own is one.
+        let private = self.root.file_name().unwrap().to_str().unwrap();
+        assert!(!written.contains(private), "a folder in the report");
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(private), "a folder on stderr");
+        assert_eq!(result.status.code(), Some(exit), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(v(&report, "exit"), &Value::Int(exit as i64));
+        if exit == 0 {
+            let mut actions = 0;
+            for row in v(&report, "entries").as_array().unwrap() {
+                assert_eq!(v(row, "first_difference"), &Value::Null);
+                if row.get("number").is_some() {
+                    actions += 1;
+                    assert_eq!(v(row, "number"), &Value::Int(actions));
+                    assert_eq!(v(row, "caller"), &text("shell"));
+                    assert_eq!(v(row, "before"), v(row, "recorded_before"));
+                    assert_eq!(v(row, "after"), v(row, "recorded_after"));
+                }
+            }
+            assert_eq!(v(expect, "length"), &Value::Int(actions));
+        } else {
+            assert_ne!(v(&report, "first_difference"), &Value::Null);
+        }
+        report
+    }
+}
+impl Drop for Copy {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+pub fn tree(root: &Path) -> BTreeMap<PathBuf, String> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_dir() {
+            files.insert(p.clone(), String::new());
+            files.extend(tree(&p));
+        } else {
+            files.insert(p.clone(), c600_digest::sha256_hex(&fs::read(p).unwrap()));
+        }
+    }
+    files
+}
+
+pub fn actions(report: &Value) -> Vec<&Value> {
+    v(report, "entries").as_array().unwrap().iter().filter(|r| r.get("number").is_some()).collect()
+}
+
+pub fn change<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
+    let Value::Object(fields) = value else { panic!() };
+    fields.get_mut(key).unwrap()
+}
 
 pub fn text(s: &str) -> Value {
     Value::String(s.into())
@@ -65,7 +153,8 @@ impl Provenance for Reader {
         Ok(())
     }
     fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, Error> {
-        Ok("block".into())
+        // As the tools' reader has it: a draft of the solver's own steps is the solver's own word.
+        Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into())
     }
 }
 
@@ -116,11 +205,15 @@ pub struct Solve {
     menu: Menu,
     folder: PathBuf,
     fault: Fault,
-    versions: i64,
+    pub versions: BTreeMap<String, i64>,
 }
 
 impl Solve {
     pub fn new(folder: &Path) -> Self {
+        Self::named(folder, "proof-a")
+    }
+
+    pub fn named(folder: &Path, session: &str) -> Self {
         let fault = Fault::default();
         let disk = Folder { disk: FsDisk::new(folder).unwrap(), fault: fault.clone() };
         let disk = SessionDisk::lock_disk(Box::new(disk)).unwrap();
@@ -130,26 +223,40 @@ impl Solve {
             Table::h08().with_drafts(),
             secret(),
             store,
-            "proof-a",
+            session,
             kernel().solved(),
             kernel().protected_set(&[]).unwrap(),
         );
         layer.pin_menu(ctx(), menu()).unwrap();
         layer.set_provenance(Box::new(Reader));
+        layer.set_recorder(Box::new(layer.store().recorder())).unwrap();
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
-        Self { layer, shell: Shell::new(secret(), "test"), menu: menu(), folder: folder.into(), fault, versions: 0 }
+        Self {
+            layer,
+            shell: Shell::new(secret(), "test"),
+            menu: menu(),
+            folder: folder.into(),
+            fault,
+            versions: BTreeMap::new(),
+        }
     }
 
     pub fn reopen(self) -> Self {
-        let Self { layer, folder, shell, menu: pin, fault, versions } = self;
+        let Self { layer, folder, fault, versions, .. } = self;
         drop(layer);
-        let store = JournalStore::open(Box::new(SessionDisk::existing(&folder).unwrap())).unwrap();
+        Self { fault, versions, ..Self::open(&folder) }
+    }
+
+    pub fn open(folder: &Path) -> Self {
+        let store = JournalStore::open(Box::new(SessionDisk::existing(folder).unwrap())).unwrap();
         let mut layer =
             CommandLayer::open_with_menu(kernel(), Table::h08().with_drafts(), secret(), store, ctx(), menu()).unwrap();
         assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
         layer.set_provenance(Box::new(Reader));
+        layer.set_recorder(Box::new(layer.store().recorder())).unwrap();
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
-        Self { layer, folder, shell, menu: pin, fault, versions }
+        let (shell, fault) = (Shell::new(secret(), "test"), Fault::default());
+        Self { layer, shell, menu: menu(), folder: folder.into(), fault, versions: BTreeMap::new() }
     }
 
     pub fn send(&mut self, row: &str, args: Value) -> Receipt {
@@ -187,16 +294,50 @@ impl Solve {
 
     /// Saves `moves` as the macro `m`, puts it into the empty draft, plays it and empties the draft again.
     pub fn play(&mut self, moves: &[i64]) {
-        let recipe = Value::Array(vec![object([("kind", text("word")), ("moves", ints(moves))])]);
-        let word = object([("recipe", recipe)]);
-        self.send("macro.save", object([("confirm", Value::Bool(true)), ("name", text("m")), ("word", word)]));
-        self.versions += 1;
-        let revision = object([("record", text("macro/m")), ("version", Value::Int(self.versions))]);
+        self.save(
+            "m",
+            object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", ints(moves))])]))]),
+        );
+        self.play_saved("m");
+    }
+
+    /// Saves a word as the next version of the macro `name`.
+    pub fn save(&mut self, name: &str, word: Value) {
+        self.send("macro.save", object([("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)]));
+        *self.versions.entry(name.into()).or_default() += 1;
+    }
+
+    /// Puts the last saved version of `name` into the empty draft, plays it and empties the draft again.
+    pub fn play_saved(&mut self, name: &str) {
+        let record = ("record", text(&format!("macro/{name}")));
+        let revision = object([record, ("version", Value::Int(self.versions[name]))]);
         self.send("macro.add", object([("macro", revision), ("phase", text("Core"))]));
-        let preview = self.preview(object([("draft", c600_command::solving::draft_ref())]));
-        self.send("operation.execute", object([("preview", preview)]));
+        self.play_draft(c600_command::solving::draft_ref());
         let empty = object([("text", text("word[]"))]);
         self.send("operation.phase.edit", object([("phase", text("Core")), ("word", empty)]));
+    }
+
+    pub fn play_draft(&mut self, record: Value) {
+        let preview = self.preview(object([("draft", record)]));
+        self.send("operation.execute", object([("preview", preview)]));
+    }
+
+    /// Records what `work` does under `name`.
+    pub fn record(&mut self, name: &str, work: impl FnOnce(&mut Self)) {
+        self.send("recording.start", object([("name", text(name))]));
+        work(self);
+        self.send("recording.stop", object([("recording", text(name))]));
+    }
+
+    pub fn convert(&mut self, name: &str, target: &str) {
+        self.send("recording.convert", object([("recording", text(name)), ("target", text(target))]));
+    }
+
+    /// Plays a recording of steps that need no press.
+    pub fn replay(&mut self, name: &str) {
+        self.send("recording.play", object([("recording", text(name))]));
+        self.layer.run_jobs();
+        assert_eq!(self.layer.playback(name).unwrap().status, c600_command::PlayStatus::Finished);
     }
 
     fn preview(&mut self, args: Value) -> Value {
@@ -358,7 +499,8 @@ impl Solve {
     pub fn close(self) -> Value {
         let position = self.layer.position();
         drop(self.layer);
-        let scan = c600_session::journal::scan(&fs::read(self.folder.join("journal")).unwrap());
+        let journal = fs::read(self.folder.join("journal")).unwrap();
+        let scan = c600_session::journal::scan(&journal);
         object([
             ("session", text(&position.revision.session)),
             ("kernel", text(&c600_kernel::build())),
@@ -368,6 +510,7 @@ impl Solve {
             ("length", Value::Int(position.order as i64)),
             ("frames", Value::Int(scan.payloads.len() as i64)),
             ("last", text(&position.revision.digest)),
+            ("journal", text(&sha256_hex(&journal))),
         ])
     }
 }

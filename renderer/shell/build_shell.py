@@ -30,17 +30,17 @@ BUILD_ROOT = ROOT / "work" / "build" / "c9-shell"
 # The repository holds no second copy of them.
 CHROME = ROOT / "tools" / "looklab" / "app" / "Chrome"
 DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
-# ADR-D02's sample data (B1), which the D02 surfaces read behind M600_D02=1; staged as samples/.
+# ADR-D02's sample data (B1), which the D02 surfaces read with M600_D02=1 only; staged as samples/.
 SAMPLES = ROOT / "tools" / "looklab" / "data" / "samples"
 # Track J's harness-only files in that tree (the names track_j.plant leaves out of its planted copies): its defect lists
 # and its two sessions. They are never product data (Astra D02-05): stage() and d02_run's ring-sheet data folder leave
 # them out, and build_product refuses a build that holds one.
 HARNESS_ONLY = ("defects*.json", "j0-session.json", "j1-session.json")
-# The owner's opening look values, which the D02 view shape reads behind M600_D02=1; staged as look/opening.json.
+# The owner's opening look values, which the D02 view shape reads where the surfaces are on; staged as look/opening.json.
 OPENING = ROOT / "tools" / "looklab" / "data" / "opening.json"
-# Local's own shape (B18c), which the D02 Local view reads behind M600_D02=1; staged as look/local-view.json.
+# Local's own shape (B18c), which the D02 Local view reads where the surfaces are on; staged as look/local-view.json.
 LOCAL_VIEW = ROOT / "tools" / "looklab" / "data" / "local-view.json"
-# Look Lab's Hopf rings (B23), which the D02 Global view opens on behind M600_D02=1; staged as look/hopf-rings.json.
+# Look Lab's Hopf rings (B23), which the D02 Global view opens on where the surfaces are on; staged as look/hopf-rings.json.
 HOPF_RINGS = ROOT / "tools" / "looklab" / "fixtures" / "hopf-rings.json"
 # Sample mode (B4a, launch.py --sample): ADR-D01's frame on sample data. Look Lab's sample wiring is staged as Live/,
 # one copy shared with Look Lab, and the files it reads as sample-root/ at their repository paths.

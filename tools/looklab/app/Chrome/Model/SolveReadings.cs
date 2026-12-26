@@ -86,6 +86,8 @@ public sealed record SolveAction(string? Row, string? Args, bool Confirm, string
     public const string NotNow = "not possible now";
 
     public bool Can => Refusal == null;
+    // How many steps a rollback takes, where the host says so. The window never counts them itself.
+    public long? Steps { get; init; }
 
     internal static SolveRefusal Hint(string reason) => Regex.IsMatch(reason, @"\A[A-Z]+[0-9]+:[a-z_]+\.[a-z_]+\z", RegexOptions.CultureInvariant)
         ? new(reason, Words.GetValueOrDefault(reason, NotNow)) : new("", RowWords.Plain(reason) ?? NotNow);
@@ -102,8 +104,8 @@ public sealed record SolveWitness(string? Literal, string Before, string After);
 public sealed record SolveEntry(long Entry, string Class, string? Row, string State, long? EndedBy, long Letters, string? Utc, SolveOrigin? Origin,
     SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice);
 
-// A rollback that the last step belongs to: Landed of Of steps are done, and Resume goes on with it.
-public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, SolveAction? Resume);
+// A rollback that the last step belongs to: Landed of Of steps to the entry Target are done, and Resume goes on with it.
+public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, long? Target, SolveAction? Resume);
 
 // One page of a history, the newest entry first. At is the entry that the head stands at, 0 for the start; Reading and Next
 // ask for the page after it, and Next is null on the last one; Before is the Next that this page was asked for with. Unrecorded
@@ -224,7 +226,8 @@ public static class SolveRequests
         string? row = of.TryGetProperty("row", out JsonElement named) ? named.GetString() : null, recipe = Raw("recipe");
         // A page's hint for a word names its entry, and the answer has the word itself.
         if (row == null && recipe == null && Raw("entry") == null) throw J.Error("action", "it neither can be done nor says why");
-        return new(row, Raw("args"), of.TryGetProperty("confirm", out JsonElement confirm) && confirm.GetBoolean(), recipe, null);
+        return new(row, Raw("args"), of.TryGetProperty("confirm", out JsonElement confirm) && confirm.GetBoolean(), recipe, null)
+            { Steps = of.TryGetProperty("steps", out JsonElement steps) ? steps.GetInt64() : null };
     }
 
     private static SolveOrigin? Origin(JsonElement of)
@@ -247,7 +250,7 @@ public static class SolveRequests
     }
 
     private static SolveRollback? Rollback(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null
-        : new(of.GetProperty("order").GetInt64(), Words(of, "gesture"), of.GetProperty("direction").GetString()!, of.GetProperty("landed").GetInt64(), of.GetProperty("of").GetInt64(),
+        : new(of.GetProperty("order").GetInt64(), Words(of, "gesture"), of.GetProperty("direction").GetString()!, of.GetProperty("landed").GetInt64(), of.GetProperty("of").GetInt64(), Number(of, "target"),
             of.GetProperty("resume") is { ValueKind: JsonValueKind.Object } resume ? Action(resume) : null);
 
     private static SolveMacro Macro(JsonElement m)

@@ -150,6 +150,10 @@ public static class HistoryReadouts
             behind ? LampState.Active : LampState.Idle, behind ? "behind the newest entry" : "at the newest entry");
     }
 
+    // K2 P4: the place that the newest receipt gives, or none while no solve is open.
+    public static ReadoutFact Position(HistoryPlace? at) => at == null ? new("0/0", SessionRows.NoSession, LampState.Idle, SessionRows.NoSession)
+        : new($"{at.Cursor}/{at.Length}", $"{at.Cursor} applied of {at.Length} kept", at.Cursor < at.Length ? LampState.Active : LampState.Idle, at.Cursor < at.Length ? "behind the newest entry" : "at the newest entry");
+
     public static ReadoutFact Queue(int active) => new(active.ToString(CultureInfo.InvariantCulture), active == 0 ? "no script run waits" : $"{active} waiting or running",
         active > 0 ? LampState.Active : LampState.Idle, active > 0 ? "script runs are waiting or running" : "the run queue is empty");
 }

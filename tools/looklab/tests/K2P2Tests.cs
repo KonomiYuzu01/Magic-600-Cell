@@ -614,7 +614,7 @@ internal static partial class Program
         foreach (string file in Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories).Where(f => !Regex.IsMatch(f, @"[\\/](obj|bin|\.godot)[\\/]") && Path.GetFileName(f) is var name && !name.StartsWith("HostLibrary", StringComparison.Ordinal) && name != "ShellPreview.cs"))
         {
             string code = File.ReadAllText(file).Replace("\r\n", "\n");
-            foreach (Match call in Regex.Matches(code, @"\.(KeyPost|KeyPoll|KeyDrain|KeyDown|Invoke|InvokeOn|RegisterRow|Palette|TakeJob|FinishJob|SetDraftWord|GripReport|GripSet|SetFocus|CancelJob|BuildPreview|OverlayOpen|OverlayState|OverlayShown|OverlayLay|OverlayPreview|OverlayUndo|OverlayCommit)\((_?host|Context\.HostHandle)\b"))
+            foreach (Match call in Regex.Matches(code, @"\.(KeyPost|KeyPoll|KeyDrain|KeyDown|Invoke|InvokeOn|RegisterRow|Palette|TakeJob|FinishJob|SetDraftWord|GripReport|GripSet|SetFocus|CancelJob|BuildPreview|SolveRead|OverlayOpen|OverlayState|OverlayShown|OverlayLay|OverlayPreview|OverlayUndo|OverlayCommit)\((_?host|Context\.HostHandle|seat\.Host)\b"))
             {
                 ends++; string then = code.Substring(call.Index, Math.Min(640, code.Length - call.Index)).Split("\n    }\n")[0];
                 Check(Regex.IsMatch(then, @"\b_?[Ff]ollow(Solve)?\(\)"), Path.GetFileName(file) + " does not follow the host after " + call.Value);
@@ -680,7 +680,7 @@ internal static partial class Program
         Check(Regex.IsMatch(results, @"internal bool FollowSolve\(\)\s*\{\s*(//[^\n]*\n\s*)*if \(ShellAdapters\.Lifecycle\.Unread is not null\)\s*\{\s*return ShellAdapters\.Lifecycle\.Follows\(null\);\s*\}\s*if \(!_session \|\|"), "a window without a session does not ask again");
         Check(Regex.IsMatch(results, @"if \(ShellAdapters\.Lifecycle\.Follows\(answer\) \|\| ShellAdapters\.Lifecycle\.Unread is not null\)\s*\{\s*return null;"), "the feed takes the receipts of a solve that the window does not have");
         Check(adapter.Contains("Frame = Engine.GetProcessFrames", StringComparison.Ordinal) && Regex.IsMatch(follows, @"if \(why is not null && \(switched \|\| seat\.Frame\.Message is null\)\)\s*\{\s*seat\.Frame\.Say\(why, true\);"), "the line goes while the window follows no solve");
-        SessionFeed feed = K2P1Feed(); var left = new K2P1Session(); feed.Take(left.Open()); string step = left.Twist(3, 5); K2P1Session next = left.Next("s2"); feed.End(); feed.Take(step); feed.Take(next.Open()); Equal((feed.Last!.Opens, feed.Moves.Entries.Count, feed.Shows(next.Revision)), (true, 0, (ulong?)next.Revision), "the solve that was read later begins with another history");
+        SessionFeed feed = K2P1Feed(); var left = new K2P1Session(); feed.Take(left.Open()); string step = left.Twist(3, 5); K2P1Session next = left.Next("s2"); feed.End(); feed.Take(step); feed.Take(next.Open()); Equal((feed.Last!.Opens, feed.Moves!.Entries.Count, feed.Shows(next.Revision)), (true, 0, (ulong?)next.Revision), "the solve that was read later begins with another history");
     }
 
     // Read 2, P2-04 and P2-07: until the open solve's first frame the picture is the earlier one's. No marks are sent for it

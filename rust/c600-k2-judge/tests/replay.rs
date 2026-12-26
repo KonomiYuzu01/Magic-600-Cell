@@ -1,90 +1,7 @@
 mod support;
 use c600_session::journal::{frame, scan};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, path::PathBuf, process::Command};
 use support::*;
-
-struct Copy {
-    root: PathBuf,
-    folder: PathBuf,
-}
-impl Copy {
-    fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("k2-a-{name}-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        Self { folder: root.join("closed"), root }
-    }
-
-    fn judge(&self, expect: &Value, exit: i32) -> Value {
-        let before = tree(&self.folder);
-        let seal = self.root.join("expect.json");
-        let out = self.root.join("out.json");
-        fs::write(&seal, expect.canonical()).unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge"))
-            .arg("replay")
-            .arg(&self.folder)
-            .arg("--expect")
-            .arg(&seal)
-            .arg("--out")
-            .arg(&out)
-            .output()
-            .unwrap();
-        assert_eq!(before, tree(&self.folder), "evidence changed");
-        let written = fs::read_to_string(&out).unwrap();
-        let report = json::parse(written.as_bytes()).unwrap();
-        fs::remove_file(out).unwrap();
-        // Neither may name a folder of the machine, and the copy's own is one.
-        let private = self.root.file_name().unwrap().to_str().unwrap();
-        assert!(!written.contains(private), "a folder in the report");
-        assert!(!String::from_utf8_lossy(&result.stderr).contains(private), "a folder on stderr");
-        assert_eq!(result.status.code(), Some(exit), "{}", String::from_utf8_lossy(&result.stderr));
-        assert_eq!(v(&report, "exit"), &Value::Int(exit as i64));
-        if exit == 0 {
-            let mut actions = 0;
-            for row in v(&report, "entries").as_array().unwrap() {
-                assert_eq!(v(row, "first_difference"), &Value::Null);
-                if row.get("number").is_some() {
-                    actions += 1;
-                    assert_eq!(v(row, "number"), &Value::Int(actions));
-                    assert_eq!(v(row, "caller"), &text("shell"));
-                    assert_eq!(v(row, "before"), v(row, "recorded_before"));
-                    assert_eq!(v(row, "after"), v(row, "recorded_after"));
-                }
-            }
-            assert_eq!(v(expect, "length"), &Value::Int(actions));
-        } else {
-            assert_ne!(v(&report, "first_difference"), &Value::Null);
-        }
-        report
-    }
-}
-impl Drop for Copy {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
-    }
-}
-
-fn tree(root: &Path) -> BTreeMap<PathBuf, String> {
-    let mut files = BTreeMap::new();
-    for entry in fs::read_dir(root).unwrap() {
-        let p = entry.unwrap().path();
-        if p.is_dir() {
-            files.insert(p.clone(), String::new());
-            files.extend(tree(&p));
-        } else {
-            files.insert(p.clone(), c600_digest::sha256_hex(&fs::read(p).unwrap()));
-        }
-    }
-    files
-}
-
-fn actions(report: &Value) -> Vec<&Value> {
-    v(report, "entries").as_array().unwrap().iter().filter(|r| r.get("number").is_some()).collect()
-}
 
 #[test]
 fn full_word_partial_inverse_branch_and_reopens() {
@@ -189,11 +106,6 @@ fn repair_layout_and_inverse_crossings() {
     assert_eq!(v(a[10], "after_domain"), &text("jumble"));
     assert_eq!(v(a[12], "after_domain"), &text("full"));
     assert_eq!(v(a[16], "after_domain"), &text("jumble"));
-}
-
-fn change<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
-    let Value::Object(fields) = value else { panic!() };
-    fields.get_mut(key).unwrap()
 }
 
 #[test]
