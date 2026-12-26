@@ -2905,6 +2905,7 @@ impl<S: Store> CommandLayer<S> {
                 let direction = if row.id == "session.undo" { Direction::Undo } else { Direction::Redo };
                 match self.undo_hint(direction) {
                     Some(_) => Ok(()),
+                    None if direction == Direction::Undo => Err(self.nothing_to_undo()),
                     None => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
@@ -2935,7 +2936,7 @@ impl<S: Store> CommandLayer<S> {
                 self.retained_mode()?;
                 match self.head_entry() {
                     Some((entry, applied)) if applied > 0 => self.may_undo_part(entry),
-                    _ => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
+                    _ => Err(self.nothing_to_undo()),
                 }
             }
             ROLLBACK_ROW => {
@@ -2943,7 +2944,7 @@ impl<S: Store> CommandLayer<S> {
                     return Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"));
                 }
                 match self.undo.is_empty() && self.redo.is_empty() {
-                    true => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
+                    true => Err(self.nothing_to_undo()),
                     false => Ok(()),
                 }
             }

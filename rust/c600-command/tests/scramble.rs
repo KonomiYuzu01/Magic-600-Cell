@@ -349,6 +349,19 @@ fn a_scramble_and_the_solver_s_turns_never_share_a_draft() {
     assert_eq!(f.letters("Core"), [5]);
 }
 
+/// A practice copy is made beside the work, so its making is no step of a running recording: a playback makes no copy.
+#[test]
+fn a_recording_leaves_the_making_of_a_practice_copy_out() {
+    let mut f = fixture();
+    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
+    f.done(RECORDING_START_ROW, json::object([("name", text("r"))]));
+    let copy = json::object([("session", text("copy")), ("fixture", text("start")), ("confirm", Value::Bool(true))]);
+    f.call("session.practice", copy);
+    f.done(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
+    let recording = f.layer.recording("r").unwrap();
+    assert!(recording.steps.is_empty(), "{:?}", recording.steps);
+}
+
 /// 2. A running recording keeps the solver's own work and leaves the scramble out, as 0.4 left it out of a macro.
 #[test]
 fn a_recording_leaves_the_scramble_out() {

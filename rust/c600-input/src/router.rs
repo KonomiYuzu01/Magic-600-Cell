@@ -509,8 +509,11 @@ impl Router {
                 Arg::PresentedPreview => Value::Int(shell.named_preview(layer, &binding.command)? as i64),
                 Arg::UndoHint | Arg::RedoHint => {
                     let direction = if *arg == Arg::UndoHint { Direction::Undo } else { Direction::Redo };
-                    let hint = layer.undo_hint(direction);
-                    hint.ok_or_else(|| Error::new(code::UNDO_SUPERSEDED, "no eligible target"))?.to_json()
+                    let none = || match direction {
+                        Direction::Undo => layer.nothing_to_undo(),
+                        Direction::Redo => Error::new(code::UNDO_SUPERSEDED, "no eligible target"),
+                    };
+                    layer.undo_hint(direction).ok_or_else(none)?.to_json()
                 }
                 Arg::LayoutUndoHint | Arg::LayoutRedoHint => {
                     let direction = if *arg == Arg::LayoutUndoHint { Direction::Undo } else { Direction::Redo };

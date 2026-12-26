@@ -186,8 +186,9 @@ fn the_turn_of_the_reference_takes_the_named_piece_out_of_the_layer() {
     }
 }
 
-/// M6's practice copy opens beside the solve through `session.practice`, which asks first, at the same state. Its history is
-/// the opening and the solve's three turns, so four entries are there before the solver's first; the solve stays as it is.
+/// M6's practice copy opens beside the solve through `session.practice`, which asks first, at the same state. Its journal is
+/// the opening and the solve's three turns, and practice begins behind them (K2 gap 13): there is nothing to undo before
+/// the solver's first turn. The solve stays as it is.
 #[test]
 fn practice_starts_from_the_copy_beside_the_solve() {
     let (out, lines) = made(&["M6"]);
@@ -215,8 +216,9 @@ fn practice_starts_from_the_copy_beside_the_solve() {
         |status: &Value| ["cursor", "length"].map(|key| at(status, "mechanical").get(key).unwrap().as_i64().unwrap());
     let turns = at(&lines[0], "history").as_i64().unwrap();
     assert_eq!((turns, entries(&before)), (3, [turns; 2]));
-    assert_eq!(entries(&copy), [turns + 1; 2], "the opening is an entry of its own");
-    assert_eq!(at(&copy, "mechanical/undo/target"), &Value::Int(turns + 1), "and lies below the turns");
+    assert_eq!((entries(&copy), at(&copy, "mechanical/undo")), ([0; 2], &Value::Null), "practice begins here");
+    let made = c600_session::command_store::SessionDisk::read_only(&out.0.join("practice")).unwrap().inspect().unwrap();
+    assert_eq!(made.transactions.len() as i64, turns + 1, "the opening is an action of its own, before the turns");
 
     assert_eq!(std::fs::read(solve.join("journal")).unwrap(), journal);
 

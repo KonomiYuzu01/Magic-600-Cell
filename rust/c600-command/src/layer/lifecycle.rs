@@ -225,6 +225,7 @@ impl<S: Store> CommandLayer<S> {
         }
         if row.id == "session.resume" {
             self.reserve_opening_range()?;
+            self.settle_practice_start();
             return Ok((None, Status::Accepted));
         }
         if row.id == "session.practice" && text("fixture").is_none() {
@@ -299,9 +300,68 @@ impl<S: Store> CommandLayer<S> {
         Ok(self.commit_adoption(meta, recipe, end.state, end.word, None))
     }
 
-    // A solve often has more than the kernel's 256 recipe steps. Pack its literal
-    // inverse into word steps, stopping at the most recent witnessed solved head.
+    /// The way from the most recent solved head to this one, letter for letter as the solver turned it: what a practice
+    /// copy of the present state is made with (K2 gap 13; draft). It is refused where `session.practice` is, with Jumble
+    /// on, and when it is longer than one recipe.
+    pub fn way_here(&self) -> Result<Vec<i64>, Error> {
+        self.availability("session.practice")?;
+        if self.jumbled.is_some() {
+            let detail = "a practice copy of the present state needs Jumble off";
+            return Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, detail));
+        }
+        let mut way = self.way_back("a practice copy of more than 3,000,000 turns")?;
+        way.reverse();
+        way.iter_mut().for_each(|letter| *letter = -*letter);
+        Ok(way)
+    }
+
+    /// Practice ends where it began: in a practice copy the actions that made it, which the host sent as `start/1` and on,
+    /// leave the undo and redo stacks for good, and the history lists them as not undoable. That is done at the opening,
+    /// behind the replay, so a journal in which an earlier build undid some of them still opens.
+    fn settle_practice_start(&mut self) {
+        if !self.is_practice() {
+            return;
+        }
+        let shell = Caller::Shell.scope();
+        let took = self.rec.took.iter().filter(|((scope, id), _)| *scope == shell && id.starts_with("start/"));
+        let start: BTreeSet<u64> = took.map(|(_, order)| *order).collect();
+        for order in self.undo.iter().chain(&self.redo).filter(|order| start.contains(order)) {
+            self.ledger.end(History::Moves, *order, "not_undoable", 1);
+        }
+        self.undo.retain(|order| !start.contains(order));
+        self.redo.retain(|order| !start.contains(order));
+    }
+
+    /// Whether the session's first action made it a practice copy.
+    fn is_practice(&self) -> bool {
+        matches!(self.changes.get(&1), Some(Change::Record { name, after: Some(value), .. }) if name == "session/start"
+            && value.payload.get("action").and_then(Value::as_str) == Some("session.practice"))
+    }
+
+    /// What an undo that has nothing to take back is answered: in a practice copy, that it is where practice began.
+    pub fn nothing_to_undo(&self) -> Error {
+        let detail = if self.is_practice() { "the practice starts here" } else { "no eligible target" };
+        Error::new(code::UNDO_SUPERSEDED, detail)
+    }
+
+    // A solve often has more than the kernel's 256 recipe steps, so its way back is packed into word steps.
     fn reset_recipe(&self) -> Result<Recipe, Error> {
+        let steps = self
+            .way_back("reset")?
+            .chunks(100_000)
+            .map(|chunk| {
+                json::object([
+                    ("kind", Value::String("word".into())),
+                    ("moves", Value::Array(chunk.iter().copied().map(Value::Int).collect())),
+                ])
+            })
+            .collect();
+        Ok(self.kernel.recipe(&Value::Array(steps))?)
+    }
+
+    /// The literal inverse of the way to the head, from the head back to the most recent witnessed solved head. `what`
+    /// is refused when that is longer than one recipe.
+    fn way_back(&self, what: &str) -> Result<Vec<i64>, Error> {
         let solved = self.kernel.solved();
         let poses = self.twists.as_ref().map(|t| jumble::replay_poses(t, &[]).map(|(_, digest)| digest)).transpose()?;
         let mut moves = Vec::new();
@@ -322,20 +382,12 @@ impl<S: Store> CommandLayer<S> {
                 moves.extend(word.into_iter().rev().map(|m| -m));
             }
             if moves.len() > 3_000_000 {
-                return Err(Error::new(c600_kernel::codes::PRIMITIVE_CEILING, "reset exceeds the single-recipe limit"));
+                let detail = format!("{what} exceeds the single-recipe limit");
+                return Err(Error::new(c600_kernel::codes::PRIMITIVE_CEILING, detail));
             }
             key = node.parent;
         }
-        let steps = moves
-            .chunks(100_000)
-            .map(|chunk| {
-                json::object([
-                    ("kind", Value::String("word".into())),
-                    ("moves", Value::Array(chunk.iter().copied().map(Value::Int).collect())),
-                ])
-            })
-            .collect();
-        Ok(self.kernel.recipe(&Value::Array(steps))?)
+        Ok(moves)
     }
 
     /// Walk back only to the most recent solved head (pose or label), inverting each step in reverse

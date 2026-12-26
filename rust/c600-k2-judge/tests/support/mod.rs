@@ -241,6 +241,19 @@ impl Solve {
         }
     }
 
+    /// The commands of the host that makes a practice copy.
+    pub fn starting(mut self) -> Self {
+        self.shell = Shell::new(secret(), "start");
+        self
+    }
+
+    /// The host's opening of a solve.
+    pub fn resume(&mut self) {
+        let args = object([("session", text("proof-a"))]);
+        let receipt = self.shell.invoke(&mut self.layer, "session.resume", args).unwrap();
+        assert!(matches!(receipt.status, Status::Accepted), "{:?}", receipt.status);
+    }
+
     pub fn reopen(self) -> Self {
         let Self { layer, folder, fault, versions, .. } = self;
         drop(layer);
