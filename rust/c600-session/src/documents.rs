@@ -46,6 +46,7 @@
 
 pub mod backup;
 pub(crate) mod generation;
+mod links;
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -265,6 +266,17 @@ pub trait Files: Send + Sync {
     /// Whether `file` can be reached still, asked before each access to a place that was given earlier.
     fn reached(&self, _file: &str) -> Result<(), Error> {
         Ok(())
+    }
+
+    /// The whole path of `file` on this machine, for files that can be reached again by it ([`Files::reopen`]). The file
+    /// system is not asked.
+    fn whole_path(&self, _file: &str) -> Option<String> {
+        None
+    }
+
+    /// Opens the folder of the file at `path`, which [`Files::whole_path`] gave, and answers the file's name in it.
+    fn reopen(&self, path: &str) -> Result<String, Error> {
+        Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{path}` is not open")))
     }
 
     /// Reads the file at `place`, which [`Files::place`] gave for `file`.
@@ -802,6 +814,22 @@ impl Files for Folders {
     fn reached(&self, file: &str) -> Result<(), Error> {
         self.named(file).map(|_| ())
     }
+
+    fn whole_path(&self, file: &str) -> Option<String> {
+        let (folder, rest) = file.split_once('/')?;
+        let mut path = self.open().get(folder)?.path.clone();
+        path.extend(rest.split('/'));
+        path.to_str().map(str::to_owned)
+    }
+
+    fn reopen(&self, path: &str) -> Result<String, Error> {
+        let path = Path::new(path);
+        let name = path.file_name().and_then(|name| name.to_str()).filter(|_| path.is_absolute());
+        let (Some(folder), Some(name)) = (path.parent(), name) else {
+            return Err(Error::new(layer_code::ARGUMENT_FORM, "not the whole path of a file"));
+        };
+        Ok(format!("{}/{name}", self.grant(folder)?))
+    }
 }
 
 // ----- the conversion -----
@@ -1099,6 +1127,10 @@ struct Doc {
     file: Option<Place>,
     /// An inert name from recovery, independent of the new opening's id.
     detached: Option<String>,
+    /// The whole path of the file that it had when the session was last kept, while it has none ([`links`]).
+    link: Option<String>,
+    /// Why it has no file, or none that has its text, when that is not the solver's own doing ([`links`]).
+    note: Option<&'static str>,
     contents: Arc<Vec<u8>>,
     digest: String,
     /// The number of the contents, new with every edit; of what was opened or made, the opening's.
@@ -1114,7 +1146,13 @@ impl Doc {
     /// Whether no file has its text for certain. A document whose save is under way has no such file, whatever its text is:
     /// the save may take away the bytes that the text is equal to.
     fn dirty(&self) -> bool {
-        !self.sure || self.saved.as_ref() != Some(&self.digest)
+        self.lacks(&self.digest)
+    }
+
+    /// Whether no file has the text of the SHA-256 `digest` for certain. A document without a file has none, though its
+    /// text was in one once.
+    fn lacks(&self, digest: &str) -> bool {
+        self.file.is_none() || !self.sure || self.saved.as_deref() != Some(digest)
     }
 }
 
@@ -1320,16 +1358,29 @@ impl DocumentStore {
         self.documents.values().filter(|doc| doc.dirty()).count()
     }
 
-    /// An open document as every answer tells it ([`DocumentStore::told`]) and its contents, for the host's editor and its
-    /// tabs: `contents` is null when the bytes are not UTF-8, and `readable` is false then.
+    /// An open document as the host's tabs and its editor have it ([`DocumentStore::listed`]) and its contents: `contents`
+    /// is null when the bytes are not UTF-8, and `readable` is false then.
     pub fn document(&self, document: &str) -> Result<Value, Error> {
         let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
         let contents = std::str::from_utf8(&doc.contents).ok();
-        let answer = filled(self.told(Some(document), None), [("contents", contents.map_or(Value::Null, text))]);
-        Ok(match &doc.detached {
-            Some(name) => filled(answer, [("detached", text(name))]),
-            None => answer,
-        })
+        Ok(filled(self.listed(document)?, [("contents", contents.map_or(Value::Null, text))]))
+    }
+
+    /// An open document as every answer tells it ([`DocumentStore::told`]) and what only the host's window is told: a document
+    /// that came back without its file has that one's name as `detached`, and `place` says why a document has no file, or
+    /// none that has its text. `state` is `folder`, `file`, `changed`, `held` or `unknown` ([`links`]), and `path` the whole
+    /// path of a file that it does not have now, or null. Such a path goes into no receipt, log or backup.
+    pub fn listed(&self, document: &str) -> Result<Value, Error> {
+        let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
+        let mut answer = self.told(Some(document), None);
+        if let Some(name) = &doc.detached {
+            answer = filled(answer, [("detached", text(name))]);
+        }
+        if let Some(state) = doc.note.or(doc.detached.as_ref().map(|_| links::UNKNOWN)) {
+            let path = doc.link.as_deref().map_or(Value::Null, text);
+            answer = filled(answer, [("place", json::object([("state", text(state)), ("path", path)]))]);
+        }
+        Ok(answer)
     }
 
     /// The identity that an editor can act on. The live session has a file but no numbered text.
@@ -1371,7 +1422,7 @@ impl DocumentStore {
     ) -> Result<(), Error> {
         let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
         let digest = sha256_hex(contents);
-        let dirty = !doc.sure || doc.saved.as_ref() != Some(&digest);
+        let dirty = doc.lacks(&digest);
         let answer = filled(
             self.told(Some(document), None),
             [
@@ -1475,6 +1526,8 @@ impl DocumentStore {
             kind,
             file,
             detached: None,
+            link: None,
+            note: None,
             contents: Arc::new(contents),
             digest,
             edit: number,
@@ -1899,8 +1952,14 @@ fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let at = files.place(file, false)?;
     claim(held, false)?;
     // One look at the store gives the file's document, or gives this open the place.
+    // A document that had this file when the session was last kept has it again.
+    let path = files.whole_path(file);
+    let back = |store: &DocumentStore| {
+        let mut docs = store.documents.iter();
+        docs.find(|(_, doc)| doc.link.is_some() && doc.link == path).map(|(id, doc)| (id.clone(), doc.number))
+    };
     let place = held.with(|store| match store.holder(&at).map(|(document, _)| document.to_owned()) {
-        None => store.take(None, file, at).map(Ok),
+        None => store.take(None, file, at).map(|place| Ok((place, back(store)))),
         Some(document) if document == SESSION_DOCUMENT => {
             let saved = store.saved_as.as_ref().and_then(|(_, sha256)| sha256.clone());
             Ok(Err((Value::Null, Some((store.live(), saved)))))
@@ -1908,7 +1967,11 @@ fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
         Some(document) => Ok(Err((store.gave(&document, false), None))),
     })?;
     let place = match place {
-        Ok(place) => place,
+        Ok((place, Some((document, number)))) => {
+            links::attach(held, files.as_ref(), &document, number, place)?;
+            return held.with(|store| Ok(store.gave(&document, false)));
+        }
+        Ok((place, None)) => place,
         Err((answer, None)) => return Ok(answer),
         Err((_, Some((live, saved)))) => {
             let sha256 = sha256_hex(&live.bytes()?);
@@ -1942,7 +2005,7 @@ fn save(held: &mut impl Held, document: &str) -> Result<Value, Error> {
             };
             Ok((store.files.clone(), place))
         })?;
-        write_document(held, files.as_ref(), document, number, place)
+        write_document(held, files.as_ref(), document, number, place, true)
     })
 }
 
@@ -1963,10 +2026,10 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     }
     let at = self::destination(held, files.as_ref(), destination)?;
     let turns = held.with(|s| Ok(s.turns.clone()))?;
-    let (place, turn, new) = held.with(|s| {
+    let (place, turn, new, own) = held.with(|s| {
         let new = s.asks && s.holder(&at).is_none();
         let place = s.take(Some(document), destination, at)?;
-        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), new))
+        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), new, s.asks && !new))
     })?;
     let _turn = turn
         .or_else(|| turns.enter(number, PartialEq::eq, PATIENCE))
@@ -1974,28 +2037,44 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     pass(Point::Placed);
     unused(files.as_ref(), destination, new)?;
     if !session {
-        return write_document(held, files.as_ref(), document, number, place);
+        return write_document(held, files.as_ref(), document, number, place, own);
     }
     save_session(held, Some(place))
 }
 
-/// Keep a save dirty until its bytes are known. A later opening with the same id is independent.
+/// Keep a save dirty until its bytes are known. A later opening with the same id is independent. Its own file is written
+/// over only while it has what the document read or saved there, or the same text (`looks`); a caller that was told of
+/// another program's bytes in it, and writes all the same, says so with a Save As.
 fn write_document(
     held: &mut impl Held,
     files: &dyn Files,
     document: &str,
     number: u64,
     place: Place,
+    looks: bool,
 ) -> Result<Value, Error> {
-    let (bytes, edit, before) = held.with(|store| {
+    let (bytes, edit, saved, sure) = held.with(|store| {
         let doc = store.current(document, number)?;
-        let before = doc.saved.clone().filter(|_| doc.sure);
+        let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure);
         doc.sure = false;
-        let snapshot = (doc.contents.clone(), doc.edit, before);
         store.inventory += 1;
         Ok(snapshot)
     })?;
+    let sha256 = sha256_hex(&bytes);
     pass(Point::Taken);
+    let changed = if looks { links::changed(files, &place, [Some(&sha256), saved.as_deref()]) } else { Ok(false) };
+    if changed != Ok(false) {
+        return held.with(|store| {
+            store.inventory += 1;
+            let doc = store.current(document, number)?;
+            doc.sure = sure && changed.is_err();
+            changed?;
+            doc.note = Some(links::CHANGED);
+            let detail = format!("`{}` changed on disk since this document read or saved it", place.name);
+            Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
+        });
+    }
+    let before = saved.filter(|_| sure);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
@@ -2006,18 +2085,20 @@ fn write_document(
             if found.is_some() && found == before {
                 doc.sure = true;
                 store.inventory += 1;
+            } else if found.as_ref() == Some(&sha256) {
+                // These are its own bytes: the next save finds no other program's there.
+                doc.saved = found;
             }
             Ok(())
         });
         return Err(error);
     }
-    let sha256 = sha256_hex(&bytes);
     held.with(|store| {
         let file = place.name.clone();
         let written = [("made", Value::Bool(false)), ("sha256", text(&sha256)), ("edit", Value::Int(edit as i64))];
         store.inventory += 1;
         let current = store.current(document, number).map(|doc| {
-            doc.detached = None;
+            (doc.detached, doc.link, doc.note) = (None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
         Ok(filled(store.told(current.ok().map(|()| document), Some(&file)), written))

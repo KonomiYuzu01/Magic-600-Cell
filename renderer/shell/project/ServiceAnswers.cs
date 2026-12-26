@@ -183,11 +183,17 @@ internal static class ServiceAnswers
             "script" => DocumentKind.Script,
             _ => throw new FormatException("no kind of document"),
         };
+        var place = of.TryGetProperty("place", out var told) && told.ValueKind == JsonValueKind.Object ? told : default(JsonElement?);
         return new HeldDocument(id, kind, file, null, Digest(of) ?? throw new FormatException("no digest"), of.GetProperty("dirty").GetBoolean())
         {
+            Place = place?.GetProperty("state").GetString(), Where = Spoken(place?.GetProperty("path").GetString()), Detached = of.TryGetProperty("detached", out var name) ? name.GetString() : null,
             Opening = opening, Number = of.GetProperty("number").GetInt64(), Edit = of.GetProperty("edit").GetInt64(), Unreadable = of.GetProperty("readable").GetBoolean() ? null : NoText,
         };
     }
+
+    // A whole path as a person writes it: without the mark that Windows' own long form begins with.
+    private static string? Spoken(string? path) => path == null || !path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path
+        : path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + path[8..] : path[4..];
 
     private static string Opening(JsonElement of) => of.GetProperty("opening").GetString() is { Length: > 0 } opening ? opening : throw new FormatException("no opening");
 

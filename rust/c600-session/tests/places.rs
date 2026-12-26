@@ -449,12 +449,14 @@ fn a_save_that_failed_leaves_the_file_to_say_what_is_saved() {
     assert_eq!(refusal(docs.save(&a)), c600_session::code::DISK_FULL);
     assert!(dirty(&docs, b"two"));
     assert!(!dirty(&docs, b"one"), "the file still has it");
-    // Another program changed the file.
+    // Another program changed the file: a save does not write over that one's bytes, and says so (K2 P4-30).
     files.files.put("a.6cs", b"another's");
-    assert_eq!(refusal(docs.save(&a)), c600_session::code::DISK_FULL);
+    assert_eq!(refusal(docs.save(&a)), code::CONFIRMATION_REQUIRED);
     assert!(dirty(&docs, b"one"), "no file has it any more");
     files.full.go();
-    docs.save(&a).unwrap();
+    assert_eq!(refusal(docs.save(&a)), code::CONFIRMATION_REQUIRED);
+    assert_eq!(files.files.get("a.6cs").as_deref(), Some(&b"another's"[..]));
+    docs.save_as(&a, "a.6cs").unwrap();
     assert!(!dirty(&docs, b"one"));
 }
 
@@ -938,6 +940,9 @@ fn a_write_to_a_folder_that_moved_is_no_save() {
         assert!(answer.unwrap_err().detail.contains("a folder that has been moved"));
         assert_eq!((field(&docs, &a, "file"), field(&docs, &a, "dirty")), (text("a.6cs"), Value::Bool(true)));
     }
+    // The file has its own bytes by now, though they may not last, and no other program's.
+    docs.with(|store| store.edit(&a, b"four")).unwrap();
+    assert!(docs.save(&a).unwrap_err().detail.contains("a folder that has been moved"));
     // The place that the second one took is free again.
     let b = script(&mut docs, b"three");
     assert!(docs.save_as(&b, "b.6cs").unwrap_err().detail.contains("a folder that has been moved"));

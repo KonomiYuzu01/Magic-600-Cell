@@ -41,9 +41,13 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
         new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
 }
 
-/// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
-/// sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's.</summary>
-internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format);
+/// <summary>A file that is there, and that a Save As, an export or a Save did not write over: the solver is asked once, and only their
+/// yes sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's. Changed:
+/// it is the document's own file, and another program or another window wrote it since; a yes then goes as a Save As to it.</summary>
+internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format, bool Changed = false)
+{
+    public string Words => Changed ? $"`{File}` changed on disk since this document read or saved it." : $"`{File}` is there already.";
+}
 
 /// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Mark: the state that the
 /// question is about, or null where they go. Next: what the exit says after a yes, where the session was for another state than they
@@ -74,7 +78,9 @@ internal sealed class SessionServices
     /// <summary>The live session's name among the documents.</summary>
     public const string SessionId = "session";
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
-        NoStep = "a step is a whole number, counted from 0", BusyWords = "the session is busy";
+        NoStep = "a step is a whole number, counted from 0", BusyWords = "the session is busy",
+        OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
+    private const string LogEnd = ".c600log", ScriptEnd = ".6cs";
 
     /// <summary>The store and the compiler of the window's document set outside sample mode. The host reads, writes and
     /// compiles, so nothing is read here, and a write or a compile that came here would be a mistake.</summary>
@@ -219,6 +225,59 @@ internal sealed class SessionServices
 
     private static bool OnDocument(string command) => command is Save or SaveAs or Compile or Close;
 
+    // Whether the solver ran a row of files and named none: the file dialog asks for it (Choose).
+    private bool Unnamed(string command, string? argument) => command switch
+    {
+        Open or Export => string.IsNullOrWhiteSpace(argument),
+        SaveAs => string.IsNullOrWhiteSpace(Target(command, argument).Argument),
+        // With a log shown the row is about that one.
+        Import => LogImport.Word(argument) == null && Set.Active.Kind != DocumentKind.Log,
+        _ => false,
+    };
+
+    /// <summary>What the file dialog asks where the solver ran a row of files and named none, and what its answer does: the row, for
+    /// the solve and the document that they ran it on. Null where the row runs as it is.</summary>
+    public (FileQuestion Question, Action<string> Chosen)? Choose(string command, string? argument, string title)
+    {
+        if (!Unnamed(command, argument) || Reason(command, argument) != null)
+        {
+            return null;
+        }
+        var of = command == SaveAs ? Target(command, argument).Document : null;
+        var (opening, held) = (_opening, of?.Held);
+        var kind = of?.Kind == DocumentKind.Script ? new FileKind("Scripts", ScriptEnd) : new FileKind("Logs", LogEnd);
+        var name = of == null || of.Kind == DocumentKind.Session ? SessionId : of.Name;
+        name = name.EndsWith(kind.Endings[0], StringComparison.OrdinalIgnoreCase) ? name : name + kind.Endings[0];
+        FileQuestion question = command switch
+        {
+            Open => new(FileAsk.Open, title, null, new FileKind("Logs and scripts", LogEnd, ScriptEnd)),
+            Import => new(FileAsk.Open, title, null, kind),
+            Export => new(FileAsk.Save, title, name, kind, new FileKind("Logs of version 0.4", ".c600.json")),
+            _ => new(FileAsk.Save, title, name, kind),
+        };
+        return (question, path =>
+        {
+            // The window went on while the dialog stood.
+            if (_opening != opening || held != null && !(Find(held.Id) is { } now && held.Is(now.Held)))
+            {
+                Tell(command, OtherNow, true);
+                return;
+            }
+            var asked = UserEvent.Click("file dialog");
+            var did = command == Import ? Act(Open, path, asked) : default;
+            if (did is { Why: { } why, Said: false })
+            {
+                Tell(command, why, true);
+            }
+            // An import opens its log first. That one is shown by now, and the row asks about it as ever.
+            if (did.Why == null)
+            {
+                Run(command, command == Import ? null : of == null ? path : of.Id + ":" + path, asked);
+            }
+            Settle();
+        });
+    }
+
     private string? Refuses(string command, string? argument, Document? document)
     {
         switch (command)
@@ -226,15 +285,16 @@ internal sealed class SessionServices
             // Only the restore at a start finds a file that changed on disk, and the session's store has none.
             case DiskChoice.Row:
                 return RowWords.NotBuilt;
+            // Without a file the dialog asks for one (Choose), so these rows can run.
             case Open:
-                return string.IsNullOrWhiteSpace(argument) ? NoPath : null;
+                return null;
             case Export:
-                return string.IsNullOrWhiteSpace(Destination(argument).File) ? NoPath : null;
+                return string.IsNullOrWhiteSpace(argument) || Destination(argument).File.Trim().Length > 0 ? null : NoPath;
             case Check:
                 return string.IsNullOrWhiteSpace(argument) && Set.Active is not { Kind: DocumentKind.Log, Path: not null } ? NoPath : null;
             // A log comes into the retained puzzle alone, so with Jumble on the solver is told before they are asked.
             case Import:
-                return Question.LiveReason(Set.Active, argument)
+                return (Unnamed(command, argument) ? null : Question.LiveReason(Set.Active, argument))
                     ?? (LogImport.Word(argument) != null ? null
                         : _feed.Last?.Moment is { Mode: not "jumble_off" } ? LogImport.JumbleOn
                         : _awaited.Exists(job => job.For is { } log && log.Is(Set.Active.Held)) ? LogImport.Checking : null);
@@ -255,7 +315,7 @@ internal sealed class SessionServices
             // The host says whether a path is free. Its store saves the session's own log too, which a set with a store of its
             // own does not.
             case SaveAs:
-                return string.IsNullOrWhiteSpace(argument) ? NoPath : null;
+                return null;
             case Save when document!.Kind == DocumentKind.Session:
                 return null;
             default:
@@ -343,7 +403,17 @@ internal sealed class SessionServices
         Question.Shown(Set.Active);
         Field.Bind();
         _changed = true;
+        Places();
         return null;
+    }
+
+    // The document that came into view has no file, or none that has its text: it says why.
+    private void Places()
+    {
+        if (Set.Active.Held?.PlaceNote is { } note)
+        {
+            Tell(Open, Set.Active.Name + " · " + note);
+        }
     }
 
     /// <summary>The field's change of a script: the session gets it at once, against the text that the field showed. The document
@@ -363,8 +433,9 @@ internal sealed class SessionServices
         _changed = true;
         if (told?.Made is { Unreadable: null } made && made.Is(shown) && made.Digest == ServiceAnswers.Hash(text) && _opening == shown.Opening)
         {
-            Set.Hold(made with { Text = text });
-            return (made with { Text = text }, null);
+            made = shown.At(made, text);
+            Set.Hold(made);
+            return (made, null);
         }
         // What the window shows may be no more.
         _unread = true;
@@ -643,6 +714,8 @@ internal sealed class SessionServices
                 _off.Add(name);
             }
         }
+        // The session opened the folders of its own documents first, so a name may be another folder's than it was here.
+        _off.UnionWith(_given.Where(one => one.Value.Name != one.Key).Select(one => one.Key));
         _begin = false;
         return null;
     }
@@ -705,6 +778,7 @@ internal sealed class SessionServices
         if (_first && told.Active is { } active)
         {
             Set.Activate(active);
+            Places();
         }
         _first = false;
         Comes();
@@ -753,6 +827,11 @@ internal sealed class SessionServices
         {
             return new Did(no);
         }
+        if (Unnamed(command, argument))
+        {
+            // No dialog asked for it: a program ran the row, or this system has none.
+            return new Did(command == Import ? LogImport.NeedsLog : NoPath);
+        }
         var (target, rest) = OnDocument(command) ? Target(command, argument)
             : (null, !string.IsNullOrEmpty(argument) ? argument : command == Check ? Set.Active.Path : command == Stop ? Recording : argument);
         var shown = target?.Held ?? _session;
@@ -766,7 +845,13 @@ internal sealed class SessionServices
             case Open:
                 return OpenFile(rest!, asked, expect);
             case Save:
-                return Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
+                var saved = Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
+                // The file has bytes that this document neither read nor wrote, and they stay until the solver says that they go.
+                if (saved.Said && target!.Kind != DocumentKind.Session && saved.Call?.Receipt is { } kept && Meets(kept))
+                {
+                    Asking(new Replacing(SaveAs, shown, shown.File!, null, true));
+                }
+                return saved;
             case SaveAs:
                 var (destination, unnamed) = FileOf(rest!);
                 return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, false);
@@ -781,7 +866,8 @@ internal sealed class SessionServices
                 Tell(command, "closed " + target!.Name);
                 return closed;
             case Check:
-                var (read, unopened) = FileOf(rest!);
+                // The file of the log shown has its name from the session.
+                var (read, unopened) = string.IsNullOrWhiteSpace(argument) ? (rest, null) : FileOf(rest!);
                 return read == null ? new Did(unopened) : Await(command, new { file = read }, asked, null, read, null, false, expect);
             case Import:
                 return Imported(LogImport.Word(argument), asked, expect);

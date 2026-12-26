@@ -200,7 +200,7 @@ internal static partial class Program
     // Wanted 1: the row checks the saved file once, and the bar asks when the check passed. A check that stands is not run again.
     private static void K2LogTheFileIsCheckedAndThenTheBarAsks()
     {
-        var host = new K2LogHost(); Equal(host.Run(K2LogRow), LogImport.NeedsLog, "the import on the Session tab");
+        var host = new K2LogHost(); Equal(host.Run(K2LogRow), null); Check(host.Said[^1].EndsWith(LogImport.NeedsLog, StringComparison.Ordinal), "the import on the Session tab, without a dialog: " + host.Said[^1]);
         Document log = host.Shows("logs/a.c600log", K2LogText("[1, 2]"));
         Equal(host.Run(K2LogRow), null); Equal((host.Sent[^1], host.Question.Asking), (K2LogCheck + """ {"file":"logs/a.c600log"}""", null), "it asks before the check is over");
         Equal(host.Run(K2LogRow), LogImport.Checking, "asked again while the check runs");
@@ -363,7 +363,7 @@ internal static partial class Program
     // What is built and cannot act says why: a text in no file, and a solve with Jumble on.
     private static void K2LogWhatCannotComeInSaysWhy()
     {
-        var host = new K2LogHost(); host.Script("untitled-1", "x"); host.Services.Select("untitled-1"); Equal(host.Run(K2LogRow), LogImport.NeedsLog, "a script");
+        var host = new K2LogHost(); host.Script("untitled-1", "x"); host.Services.Select("untitled-1"); Equal(host.Run(K2LogRow), null); Check(host.Said[^1].EndsWith(LogImport.NeedsLog, StringComparison.Ordinal), "a script: " + host.Said[^1]);
         host.Shows("logs/a.c600log", K2LogText("[1, 2]")); host.Mode(true); Equal((host.Run(K2LogRow), host.Checks), (LogImport.JumbleOn, 0), "with Jumble on");
         host.Mode(false); Equal(host.Asks(), null, "with Jumble off again"); host.Jumble = true; host.Run(K2LogRow, "confirm", K2LogBar);
         Equal((host.State, host.Saves.Count), ("[5]", 0), "Jumble came on under the bar");

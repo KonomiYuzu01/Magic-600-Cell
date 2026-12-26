@@ -478,6 +478,7 @@ internal static partial class Program
         // K2 wiring package P3: the session's documents, recorder and views in the window.
         tests.AddRange(K2P3ModelTests());
         tests.AddRange(K2P3Tests());
+        tests.AddRange(K2FilesTests());
         // K2 wiring package P7-05: cap cell notation and named repair columns.
         tests.AddRange(K2P7NameTests());
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.
