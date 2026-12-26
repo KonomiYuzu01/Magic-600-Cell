@@ -140,6 +140,10 @@ internal static partial class Program
                 window.Frame();
                 Check(!window.Kept.Entries.OfType<CheckRow>().Any() && window.Asked.Count == asked, name + ": the answer came back");
             }
+        // A key that comes up with no turn under it is no going on: the turn stays in the air and is judged.
+        var stray = new K2P7Window();
+        stray.LetGo(2);
+        Check(stray.Slice.Release() == null && stray.Slice.Checking != null && stray.Slice.InAir != null, "a stray key takes the checked turn down");
         // J-7: a release that was taken back leaves the list as it was, and the next one is no superseding one.
         var back = new K2P7Window();
         back.LetGo(2); back.Slice.Drop(back.Kept);
