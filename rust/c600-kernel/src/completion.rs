@@ -1,84 +1,54 @@
-//! Completion facts, incremental turn tracking, and pure solve-moment transitions for 600-cell-Full.
+//! When 600-cell-Full is finished: the facts of a label state, the pieces that are left, the same facts kept up to
+//! date turn by turn ([`CompletionTracker`]), and the two moments of a solve ([`moments`]).
 //!
 //! # Definitions
 //!
-//! A 600-cell-Full state is a label array `labels` of length `259,800`, where `labels[slot]` is the home slot of
-//! the sticker now sitting in `slot`. A valid state for completion must be a permutation of `0..259,800` in which
-//! every one of the `177,120` physical pieces keeps its stickers together at a single position of the same sticker
-//! count. Any other array (wrong length, out-of-range label, duplicate label, or split piece) is refused with
-//! `KN2:input.named_object_invalid`; a snapshot of another model is refused with `KN1:input.identity_mismatch`.
+//! A state is an array of `259,800` labels, where `labels[slot]` is the home slot of the sticker now in `slot`. Facts
+//! are given only for a permutation of the slots that keeps the stickers of each of the `177,120` pieces together at
+//! one place with as many stickers. Any other array (wrong length, a label out of range or twice, a split piece) is
+//! refused with `KN2:input.named_object_invalid` (`rule_3_...`), and a snapshot of another model with
+//! `KN1:input.identity_mismatch` (`tests/load.rs`, `ct_kn1_01_...`).
 //!
-//! - **Complete**: every one of the `259,800` labelled stickers stands in its own home slot (`labels[s] == s`),
-//!   equivalently all `177,120` pieces (including the `600` fixed cell centres in orbit `-1`) are home (`left == 0`).
-//! - **Colours restored**: every one of the `259,800` stickers stands in its home cell
-//!   (`labels[s] / 433 == s / 433`), equivalently every piece (including orbit `-1`) is colour-home.
-//! - **Left pieces**: the pieces not at home, reported only when explicitly requested, in ascending piece order,
-//!   naming `(piece, orbit, stands, belongs, issue)` with `belongs == piece` and `issue` either `Moved` or
-//!   `TurnedInPlace`. Nothing here ranks pieces, chooses a first piece, or proposes a move.
+//! - **Complete**: every labelled sticker is in its home slot. No piece is left then, the `600` cell centres of orbit
+//!   `-1` included. That is the owner's decision of 25 December 2026. A turn of a piece in its place that no label
+//!   shows does not count, in Jumble as here (`c600-jumble`'s `completion`).
+//! - **Colours restored**: every sticker is in its home cell (`labels[s] / 433 == s / 433`).
+//! - **Left**: the pieces with a sticker away from home, listed only when asked, in ascending piece order, each with
+//!   the place where it stands, the place where it belongs (its own number) and whether it was moved or only turned in
+//!   its place. Nothing here ranks pieces, chooses a first one or proposes a move.
 //!
-//! # Mathematics of look-alike pieces and the minimum left when colours are restored
+//! # How few pieces can be left when the colours are restored
 //!
-//! The facts below hold on the shipped 600-cell-Full model (`assets/model.npz`, `assets/primitives.npz`,
-//! `assets/census.json`, `assets/execution_trees.json.gz`, `assets/seed_atlas.json`):
+//! For the shipped model, each line under the test of `tests/completion.rs` that checks it:
 //!
-//! 1. **Orbit `-1` (pieces with no moving orbit in `piece_orbit`)**:
-//!    Proven by exhaustive scan of `model.npz` and `primitives.npz`: there are `600` pieces with
-//!    `piece_orbit[p] == -1`, one single-sticker fixed cell centre per cell `0..599`. None of the `1,200` legal
-//!    generators moves any of their `600` slots. Because `ProgressRow` skips `orbit < 0`, a hand-made or corrupted
-//!    state that exchanges two centres makes every `ProgressRow` look solved while labels remain away from home;
-//!    completion checks orbit `-1` alongside orbits `0..34`.
+//! 1. Orbit `-1` is `600` pieces of one sticker, one per cell, and none of the `1,200` generators moves their slots
+//!    (`math_orbit_minus_one_is_fixed_cell_centres`). [`Kernel::progress`] has no row for them, so it calls a state
+//!    with two centres exchanged solved in every row; the facts here do not (`rule_1_...`).
+//! 2. No piece has two stickers of one cell (`math_every_piece_has_distinct_colours_...`). So a piece turned in its
+//!    place shows a sticker outside its home cell, and pieces left under restored colours all stand in other places:
+//!    one alone is impossible.
+//! 3. Every generator permutes the pieces of each moving orbit evenly (`math_every_generator_is_even_...`), so every
+//!    word of generators does. Two pieces left in one orbit would be one exchange, which is odd. So in a state reached
+//!    by legal turns an orbit with pieces left under restored colours has at least three.
+//! 4. Three is reached: a legal word of `234` letters leaves pieces `35611`, `35686` and `35778` of orbit `33`
+//!    exchanged in cell `112` and every colour restored (`math_explicit_legal_word_...`).
 //!
-//! 2. **Distinct sticker colours per piece (impossibility of 1 piece left)**:
-//!    Proven by exhaustive check over all `177,120` pieces: no piece carries two stickers of the same cell.
-//!    Therefore a piece turned in place (`stands == piece`, orientation non-identity) moves at least two stickers
-//!    out of their home cells and is never colour-home. Every colour-restored state thus has `turned_in_place == 0`,
-//!    and because a bijection cannot displace a single element, `left == 1` is impossible in any colour-restored
-//!    state.
+//! The counts assume none of this. An array that no legal turn reaches is counted as it stands: with two pieces of one
+//! cell exchanged by hand, the colours are restored and two pieces are left (`rule_2_...`).
 //!
-//! 3. **Even piece-permutation parity per orbit (impossibility of 2 pieces left)**:
-//!    Proven by exact cycle decomposition of all `1,200` generators in `primitives.npz` (and recorded in
-//!    `census.json` as `primitive_parity_bits = [0, 0]`): every legal generator induces an even permutation on the
-//!    pieces of each moving orbit `0..34` (and fixes orbit `-1`). Consequently every legal word induces an even
-//!    piece permutation in every orbit individually. A colour-restored legal state cannot leave `2` pieces wrong,
-//!    as that would be a single transposition (odd parity) in one orbit; more generally, every orbit that has any
-//!    piece left in a colour-restored legal state has at least `3` pieces left.
+//! # Which pieces look alike
 //!
-//! 4. **Orientation laws (`census.json` and `c600-jumble::nu`)**:
-//!    The orientation groups of the `35` moving orbits are: trivial (24 orbits: 18 one-colour and 6 two-colour),
-//!    `C2` (7 orbits: 0, 3, 8, 11, 22, 25, 32; abelian modulus 2, generator totals `[0, 0]`), `D5` (orbit 6;
-//!    modulus 2, `[0, 0]`), `C5` (orbits 17, 28; modulus 5, `[0, 0]`), and `A5` (orbit 34; perfect). Because every
-//!    piece's stickers have distinct colours, a colour-preserving transport between two positions fixes a unique
-//!    sticker orientation at the target.
+//! Two pieces look alike when legal turns bring one from its home to the other's with each of its stickers still in
+//! the sticker's home cell. `math_orbit_colour_equivalence_classes_and_sizes` runs through every position and
+//! orientation that the generators give one piece of each moving orbit, and finds classes of these sizes:
 //!
-//! 5. **Look-alike classes (same colours in the same legal arrangement)**:
-//!    Computed exhaustively across all `177,120` pieces via breadth-first orbit enumeration under all `1,200`
-//!    generators (verifying transitivity and exact `pieces * orientation_order` state counts for all `35` orbits):
-//!    - **Unique (`class_size == 1`, 5 moving orbits + orbit `-1`)**:
-//!      - Orbit `-1` (`k = 1`, fixed): `600` classes of size `1`.
-//!      - Orbit `0` (`k = 2`, `C2`): `1,200` classes of size `1` (1 piece per adjacent cell pair).
-//!      - Orbit `6` (`k = 5`, `D5`): `720` classes of size `1` (1 piece per 5-cell edge).
-//!      - Orbits `17, 28` (`k = 5`, `C5`): `1,440` classes of size `1` each. Two pieces share each edge's 5 cells,
-//!        but with opposite cyclic arrangements; legal `C5` turns cannot map one to the other with all 5 colours
-//!        restored.
-//!      - Orbit `34` (`k = 20`, `A5`): `120` classes of size `1` (1 piece per 20-cell vertex).
-//!    - **Look-alike (`class_size >= 3`, 30 moving orbits)**:
-//!      - `k = 1`, trivial, size `4` (`600` classes/orbit): orbits `2, 15, 29, 33` (4 orbits).
-//!      - `k = 1`, trivial, size `6` (`600` classes/orbit): orbit `1` (1 orbit).
-//!      - `k = 1`, trivial, size `12` (`600` classes/orbit): orbits `4, 5, 7, 10, 12, 13, 18, 19, 21, 24, 26, 27, 31`
-//!        (13 orbits).
-//!      - `k = 2`, `C2`, size `3` (`1,200` classes/orbit): orbits `3, 8, 11, 22, 25, 32` (6 orbits).
-//!      - `k = 2`, trivial, size `3` (`2,400` classes/orbit): orbits `9, 14, 16, 20, 23, 30` (6 orbits; each face's
-//!        6 pieces split into two chiral triples of size `3` because legal turns cannot flip a piece in place).
+//! - 1 (no look-alike): orbits `0, 6, 17, 28, 34`;
+//! - 3: orbits `3, 8, 9, 11, 14, 16, 20, 22, 23, 25, 30, 32`;
+//! - 4: orbits `2, 15, 29, 33`;
+//! - 6: orbit `1`;
+//! - 12: orbits `4, 5, 7, 10, 12, 13, 18, 19, 21, 24, 26, 27, 31`.
 //!
-//! 6. **Exact minimum left = 3 (proven) and what is only computed**:
-//!    - **Proven**: `left >= 3` for any non-complete colour-restored legal state (items 2 and 3), and `left == 3`
-//!      is achievable, witnessed by an explicit `234`-letter legal word (4 stars in orbit `33`:
-//!      `[star(33, 132, -1), star(33, 0, +1), star(33, 31, -1), star(33, 132, +1)]`), which 3-cycles pieces
-//!      `35611`, `35686`, `35778` (all in cell `112`) and leaves every other sticker fixed.
-//!    - **Computed / not proven**: the class partitions above are computed exhaustively for the shipped model's
-//!      `1,200` generators; pure single-orbit 3-cycles with zero collateral are certified by `seed_atlas.json` for
-//!      the 12 zero-collateral orbits (`1, 4, 5, 7, 18, 19, 20, 27, 30, 31, 32, 33`), while pure single-orbit
-//!      3-cycles without collateral for the other 18 look-alike orbits are not proven here.
+//! Whether a legal word exchanges three look-alikes and nothing else is shown here for orbit `33` alone.
 
 use crate::model::{self, Model, CELL_STICKERS, ORBITS, PIECES, SLOTS};
 use crate::{codes, engine, Effect, Kernel, Refusal, Snapshot};
@@ -454,8 +424,7 @@ impl<'k> CompletionTracker<'k> {
         for (piece, &flags) in self.piece_flags.iter().enumerate() {
             if (flags & FLAG_HOME) == 0 {
                 let stands = model.slot_piece[self.now[model.first_slot[piece] as usize] as usize] as usize;
-                let issue =
-                    if (flags & FLAG_POS_WRONG) != 0 { PieceIssue::Moved } else { PieceIssue::TurnedInPlace };
+                let issue = if (flags & FLAG_POS_WRONG) != 0 { PieceIssue::Moved } else { PieceIssue::TurnedInPlace };
                 out.push(LeftPiece { piece, orbit: model.piece_orbit[piece], stands, belongs: piece, issue });
             }
         }
@@ -478,13 +447,27 @@ pub fn tracker_from_solved(kernel: &Kernel) -> CompletionTracker<'_> {
     CompletionTracker::from_solved(kernel)
 }
 
-/// Pure solve-moment state machine (Part B): decides whether a single recorded step awards a colours-restored
-/// moment, a complete moment, or none (with a typed reason).
 pub mod moments {
+    //! The two moments of a solve: which recorded action earns "the colours are restored" and which "the puzzle is
+    //! finished", each at most once in a solve. A machine without a clock or a store: the recorded actions with
+    //! their facts give the same moments again after a restart ([`MomentMachine::replay`]).
+    //!
+    //! # The machine's rules
+    //!
+    //! - A solve begins with [`StepKind::New`], [`StepKind::Reset`] or [`StepKind::Import`]. That step clears both
+    //!   moments, earns none, and its state after says how the solve starts ([`SolveStart`]): mixed, at home, or
+    //!   unknown. A scramble belongs to the step that begins the solve; turns committed from a puzzle at home mix
+    //!   nothing.
+    //! - Only [`StepKind::Committed`] earns a moment, and only in a solve that started mixed.
+    //! - Undo, redo and rollback move along the recorded actions of the same solve. They keep what was earned, so a
+    //!   puzzle finished again after them earns nothing new, and they do not change the start by themselves.
+    //! - A committed action that leaves a finished puzzle goes on from home, however the puzzle came to stand there.
+    //!   So after a rollback to a solved checkpoint, one turn and its inverse earn nothing, while a solver who only
+    //!   looked there and went forward again is still in the solve that started mixed.
+
     use super::CompletionFacts;
 
-    /// Where a step came from. Only [`StepKind::Committed`] can produce a congratulation; [`StepKind::Reset`] and
-    /// [`StepKind::New`] begin a new solve.
+    /// Where a step came from.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum StepKind {
         Committed,
@@ -499,12 +482,24 @@ pub mod moments {
         Replay,
     }
 
-    /// Whether the current solve began mixed, at home, or with an unknown starting state.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// Whether the current solve started mixed, at home, or in a state whose facts are unknown.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub enum SolveStart {
         Mixed,
         AtHome,
+        #[default]
         Unknown,
+    }
+
+    impl SolveStart {
+        /// The start of a solve that begins in a state with these facts.
+        fn of(facts: Option<StateFacts>) -> SolveStart {
+            match facts.filter(|facts| facts.is_consistent()) {
+                Some(facts) if facts.complete => SolveStart::AtHome,
+                Some(_) => SolveStart::Mixed,
+                None => SolveStart::Unknown,
+            }
+        }
     }
 
     /// The completion summary needed by the moment machine for the state before or after a step.
@@ -537,10 +532,9 @@ pub mod moments {
         pub kind: StepKind,
         pub before: Option<StateFacts>,
         pub after: Option<StateFacts>,
-        pub start: SolveStart,
     }
 
-    /// Typed reason why a step produced no congratulation moment.
+    /// Typed reason why a step earned no moment.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum NoMomentReason {
         NotCommitted,
@@ -562,17 +556,24 @@ pub mod moments {
         Complete,
     }
 
-    /// Pure deterministic machine tracking whether the current solve has already awarded its moments.
+    /// The start of the current solve and the moments that it has earned. A new machine knows no start until a step
+    /// begins a solve.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct MomentMachine {
+        start: SolveStart,
         awarded_colours: bool,
         awarded_complete: bool,
     }
 
     impl MomentMachine {
-        /// Starts a new machine for a fresh solve.
+        /// A machine before the first recorded step.
         pub fn new() -> MomentMachine {
             MomentMachine::default()
+        }
+
+        /// How the current solve started, or [`SolveStart::AtHome`] once a committed action has left a finished puzzle.
+        pub fn start(&self) -> SolveStart {
+            self.start
         }
 
         /// Whether the small (colours-restored) moment has already fired in the current solve.
@@ -587,49 +588,65 @@ pub mod moments {
 
         /// Advances the machine by one recorded step.
         pub fn step(&mut self, step: MomentStep) -> MomentOutput {
-            if matches!(step.kind, StepKind::Reset | StepKind::New) {
-                self.awarded_colours = false;
-                self.awarded_complete = false;
-                return MomentOutput::None(NoMomentReason::NotCommitted);
-            }
-            if step.kind != StepKind::Committed {
-                return MomentOutput::None(NoMomentReason::NotCommitted);
-            }
-            match step.start {
-                SolveStart::AtHome => return MomentOutput::None(NoMomentReason::SolveNotMixed),
-                SolveStart::Unknown => return MomentOutput::None(NoMomentReason::StartUnknown),
-                SolveStart::Mixed => {}
-            }
-            let (Some(before), Some(after)) = (step.before, step.after) else {
-                return MomentOutput::None(NoMomentReason::FactsUnknown);
-            };
-            if !before.is_consistent() || !after.is_consistent() {
-                return MomentOutput::None(NoMomentReason::InconsistentFacts);
-            }
-            if self.awarded_complete {
-                return MomentOutput::None(NoMomentReason::AlreadyAwardedComplete);
-            }
-            if after.complete {
-                if before.complete {
-                    return MomentOutput::None(NoMomentReason::AlreadyAtTarget);
+            match step.kind {
+                StepKind::Committed => match self.commit(step.before, step.after) {
+                    Ok(moment) => moment,
+                    Err(reason) => MomentOutput::None(reason),
+                },
+                StepKind::New | StepKind::Reset | StepKind::Import => {
+                    *self = MomentMachine { start: SolveStart::of(step.after), ..MomentMachine::default() };
+                    MomentOutput::None(NoMomentReason::NotCommitted)
                 }
-                self.awarded_complete = true;
-                return MomentOutput::Complete;
+                StepKind::Undo
+                | StepKind::Redo
+                | StepKind::Rollback
+                | StepKind::Practice
+                | StepKind::Reopen
+                | StepKind::Replay => MomentOutput::None(NoMomentReason::NotCommitted),
             }
-            if after.colours_restored {
-                if before.colours_restored {
-                    return MomentOutput::None(NoMomentReason::AlreadyAtTarget);
-                }
-                if self.awarded_colours {
-                    return MomentOutput::None(NoMomentReason::AlreadyAwardedColours);
-                }
-                self.awarded_colours = true;
-                return MomentOutput::ColoursRestored { left: after.left };
-            }
-            MomentOutput::None(NoMomentReason::NotFinished)
         }
 
-        /// Rebuilds the machine from a recorded prefix of steps.
+        /// What a committed action earns.
+        fn commit(
+            &mut self,
+            before: Option<StateFacts>,
+            after: Option<StateFacts>,
+        ) -> Result<MomentOutput, NoMomentReason> {
+            if before.is_some_and(|facts| facts.is_consistent() && facts.complete) {
+                self.start = SolveStart::AtHome;
+            }
+            if self.awarded_complete {
+                return Err(NoMomentReason::AlreadyAwardedComplete);
+            }
+            match self.start {
+                SolveStart::AtHome => return Err(NoMomentReason::SolveNotMixed),
+                SolveStart::Unknown => return Err(NoMomentReason::StartUnknown),
+                SolveStart::Mixed => {}
+            }
+            let (Some(before), Some(after)) = (before, after) else {
+                return Err(NoMomentReason::FactsUnknown);
+            };
+            if !before.is_consistent() || !after.is_consistent() {
+                return Err(NoMomentReason::InconsistentFacts);
+            }
+            if after.complete {
+                self.awarded_complete = true;
+                return Ok(MomentOutput::Complete);
+            }
+            if !after.colours_restored {
+                return Err(NoMomentReason::NotFinished);
+            }
+            if before.colours_restored {
+                return Err(NoMomentReason::AlreadyAtTarget);
+            }
+            if self.awarded_colours {
+                return Err(NoMomentReason::AlreadyAwardedColours);
+            }
+            self.awarded_colours = true;
+            Ok(MomentOutput::ColoursRestored { left: after.left })
+        }
+
+        /// Rebuilds the machine from the recorded steps so far.
         pub fn from_recorded(steps: &[MomentStep]) -> MomentMachine {
             let mut machine = MomentMachine::new();
             for &step in steps {

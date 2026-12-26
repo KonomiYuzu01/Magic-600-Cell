@@ -1,33 +1,46 @@
-//! Completion facts for the rigid jumbling puzzle (exact poses over Q(sqrt 5) and K+).
+//! When the rigid jumbling puzzle is finished: the facts of a [`State`] and the list of the pieces that are left.
 //!
-//! # How `state.rs` and `observe.rs` represent poses, positions, and off-lattice pieces
+//! Finished means what it means in 600-cell-Full: every labelled sticker is home (owner, 25 December 2026). On the
+//! lattice the facts and the list here equal those of [`c600_kernel::completion`] on the labels of the same state, in
+//! every count, in both answers and in every row (`tests/completion.rs`, `agreed`: solved, turned, scrambled, macro
+//! and random states, and the ends of shipped corrections).
 //!
-//! In [`crate::state::State`], every physical piece `p` in `0..177,120` has an exact pose interned in a canonical
-//! pose table: `Pose::K(0)` is the exact identity rotation, `Pose::K(k)` for `k` in `1..7200` is a non-identity
-//! lattice rotation in `K+`, and `Pose::M(matrix)` is an exact rotation matrix outside `K+`. A piece is on the
-//! lattice iff its pose is `Pose::K(_)`, and off the lattice iff its pose is `Pose::M(_)`. As [`crate::observe`]
-//! and [`crate::levels`] define it, a lattice piece `p` with pose `Pose::K(k)` occupies the chamber whose
-//! signature is `k(M(p))`, while an off-lattice piece has no lattice chamber and no label projection.
+//! # When a piece is home
 //!
-//! # Definitions
+//! - **Home**: the piece is on the lattice and its pose brings each of its labelled stickers to its home slot. That is
+//!   every pose in S_A of KN1.7 ([`levels::sticker_stabiliser`]), not the first pose alone: the pose keeps the piece's
+//!   chamber and the cell of each of its stickers.
+//! - **Several poses bring some pieces home**, because no label shows their turn. Read from the model for every orbit
+//!   (`the_pieces_that_several_poses_bring_home`): 12 poses for each of the 600 cell centres, 3 for each piece of
+//!   orbits 0, 2, 15, 29 and 33, 2 for each piece of orbit 1, 15,000 pieces in all. Every other piece is home at the
+//!   first pose alone.
+//! - **Turned in place**: the piece is in its own chamber and at least one of its labels is not home. It is left.
+//! - **Moved**: the piece is in another chamber.
+//! - **Off the lattice**: the pose lies outside K+, so the piece covers no slot and has no labels to compare (A3,
+//!   KN1.9). It is never home and never in its own colours, whichever way it stands.
 //!
-//! - **Complete**: every one of the `177,120` pieces (fixed cell centres in orbit `-1` included) stands at home
-//!   with the exact identity pose `Pose::K(0)`, never within a numeric tolerance. Turning a piece in place by a
-//!   non-identity symmetry element of its chamber (for example, turning a fixed cell centre by `A4_c \ {I}`)
-//!   leaves labels unchanged in 600-cell-Full but is NOT complete here.
-//! - **Colours restored**: every piece is on the lattice (`off_lattice == 0`), no two pieces occupy the same
-//!   chamber (collision-free), and every lattice piece `p` with pose `Pose::K(k)` fixes every host cell carrying
-//!   one of its stickers (`kplus.perms[k][f] == f` for all `f` in `model.hosts(p)`).
-//!   - **Why an off-lattice piece is never colour-home**: an exact pose `g` outside `K+` does not preserve the
-//!     600-cell facet lattice, so its posed region does not occupy any valid sticker slot of a cell and its label
-//!     projection `pi(X)` is undefined/partial (state contract A3, KN1.9).
-//!   - **Agreement with 600-cell-Full on the lattice**: on any collision-free lattice configuration, A3's slot
-//!     action maps a sticker whose home slot `s` lies on cell `f = s / 433` to a slot on cell `k(f)`. Therefore
-//!     `labels[d] / 433 == d / 433` for every sticker of piece `p` iff `k(f) == f` for every host cell `f` of `p`,
-//!     so `colours_restored` (and every orbit's `colour_home` count) equals `c600-kernel::completion` on the
-//!     projected labels `levels::labels(ctx, state)`.
-//! - **Left pieces**: every piece whose pose is not `Pose::K(0)`, listed in ascending piece order only when
-//!   explicitly requested via [`left_pieces`]. Nothing here ranks pieces or proposes a twist.
+//! Legal turns alone leave pieces turned with every label home: 190 letters do it for two pieces of orbit 33 (the same
+//! tests play them). For the centres it was computed once, on 25 December 2026, from the recorded whole solve
+//! `word_3_300` of `research/jumbling/restoration/03-retained-group-and-lattice-restorer`: a centre lies in the cap of
+//! its own grip alone, so its turn is the product of that grip's letters, and after the 300 random turns and the solve
+//! 211 centres stand turned. A finish that asked for the first pose would refuse such a solve.
+//!
+//! # Exact poses are another question
+//!
+//! The exact identity of poses still decides elsewhere, and nothing here changes that: the pose digest of a state
+//! ([`State::digest`]), the retained checkpoint, which compares it with its witness's
+//! ([`levels::retained_checkpoint`]), the state that a reachability claim speaks of ([`levels::Reachability::at`]),
+//! and protection inside Jumble, which refuses a twist that changes a protected piece's pose. They ask whether two
+//! configurations are the same one. This module asks whether the solver is done.
+//!
+//! # Colours restored
+//!
+//! Every piece is on the lattice, no two pieces are in one chamber, and every sticker lies in its home cell. Two
+//! pieces in one chamber come only from a raw table; then the labels are not total and the answer is no.
+//!
+//! Nothing here ranks pieces, chooses one or proposes a twist.
+
+use c600_kernel::completion::moments::StateFacts;
 
 use crate::levels;
 use crate::model::NP;
@@ -59,7 +72,7 @@ pub struct CompletionTotals {
     pub colour_home: usize,
 }
 
-/// How a piece that is not at the exact identity pose differs from home.
+/// How a piece that is left differs from home.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PieceIssue {
     Moved,
@@ -67,7 +80,7 @@ pub enum PieceIssue {
     OffLattice,
 }
 
-/// One piece whose exact pose is not the identity, in ascending piece order.
+/// One piece that is not home, in ascending piece order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeftPiece {
     pub piece: usize,
@@ -90,6 +103,13 @@ pub struct CompletionFacts {
     pub off_lattice: usize,
 }
 
+impl From<&CompletionFacts> for StateFacts {
+    /// What the moment machine reads, so that a Jumble solve and a solve in 600-cell-Full earn their moments alike.
+    fn from(facts: &CompletionFacts) -> StateFacts {
+        StateFacts { complete: facts.complete, colours_restored: facts.colours_restored, left: facts.left }
+    }
+}
+
 fn empty_orbits() -> [OrbitCompletion; ORBITS + 1] {
     std::array::from_fn(|i| OrbitCompletion {
         orbit: i as i32 - 1,
@@ -102,18 +122,34 @@ fn empty_orbits() -> [OrbitCompletion; ORBITS + 1] {
     })
 }
 
-/// Whether `k` in `K+` carries piece `p` back to its own chamber (`k(M(p)) == M(p)`).
-#[inline]
-fn fixes_chamber(ctx: &Context, p: usize, k: u16) -> bool {
-    let perm = &ctx.kplus.perms[k as usize];
-    ctx.model.signature(p).iter().all(|&e| ctx.model.in_sig(p, perm[e as usize] as usize))
+/// What a lattice pose keeps of a piece's home, read from the model. The facts and the list both ask this.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// The piece is in its own chamber: k(M(p)) = M(p).
+    chamber: bool,
+    /// Each of its stickers lies in its home cell: k fixes every cell that carries one.
+    cells: bool,
 }
 
-/// Whether `k` in `K+` fixes every host cell carrying a sticker of piece `p`.
-#[inline]
-fn fixes_host_cells(ctx: &Context, p: usize, k: u16) -> bool {
-    let perm = &ctx.kplus.perms[k as usize];
-    ctx.model.hosts(p).iter().all(|&f| perm[f as usize] == f)
+impl Kept {
+    #[inline]
+    fn of(ctx: &Context, p: usize, k: u16) -> Kept {
+        if k == 0 {
+            return Kept { chamber: true, cells: true };
+        }
+        let perm = &ctx.kplus.perms[k as usize];
+        Kept {
+            chamber: ctx.model.signature(p).iter().all(|&e| ctx.model.in_sig(p, perm[e as usize] as usize)),
+            cells: ctx.model.hosts(p).iter().all(|&f| perm[f as usize] == f),
+        }
+    }
+
+    /// Every labelled sticker is home: a chamber has at most one slot on a cell, so the same chamber and the same
+    /// cells are the same slots.
+    #[inline]
+    fn home(self) -> bool {
+        self.chamber && self.cells
+    }
 }
 
 /// Verifies that no two pieces occupy the same chamber on a lattice state (`off_lattice == 0`).
@@ -152,24 +188,17 @@ pub fn facts(ctx: &Context, state: &State) -> Result<CompletionFacts, EngineErro
         totals.pieces += 1;
 
         match pose_k.get(pid as usize).copied() {
-            Some(Some(0)) => {
-                row.home += 1;
-                row.colour_home += 1;
-                totals.home += 1;
-                totals.colour_home += 1;
-            }
             Some(Some(k)) => {
-                if fixes_chamber(ctx, p, k) {
-                    row.turned_in_place += 1;
-                    totals.turned_in_place += 1;
-                } else {
-                    row.position_wrong += 1;
-                    totals.position_wrong += 1;
-                }
-                if fixes_host_cells(ctx, p, k) {
-                    row.colour_home += 1;
-                    totals.colour_home += 1;
-                }
+                let kept = Kept::of(ctx, p, k);
+                let (home, turned) = (kept.home(), kept.chamber && !kept.cells);
+                row.home += usize::from(home);
+                totals.home += usize::from(home);
+                row.turned_in_place += usize::from(turned);
+                totals.turned_in_place += usize::from(turned);
+                row.position_wrong += usize::from(!kept.chamber);
+                totals.position_wrong += usize::from(!kept.chamber);
+                row.colour_home += usize::from(kept.cells);
+                totals.colour_home += usize::from(kept.cells);
             }
             Some(None) => {
                 row.off_lattice += 1;
@@ -201,44 +230,39 @@ pub fn facts(ctx: &Context, state: &State) -> Result<CompletionFacts, EngineErro
     })
 }
 
-/// Lists every piece whose exact pose is not `Pose::K(0)`, in ascending piece order. Built only when asked.
+/// Lists every piece that is not home, in ascending piece order. Built only when asked.
 pub fn left_pieces(ctx: &Context, state: &State) -> Result<Vec<LeftPiece>, EngineError> {
-    let poses = state.poses();
     let pose_ids = state.pose_ids();
     if pose_ids.len() != NP {
         return Err(EngineError(format!("state holds {} pieces, expected {NP}", pose_ids.len())));
     }
-    let pose_k: Vec<Option<u16>> = poses.iter().map(Pose::kidx).collect();
-
-    let mut need_tables = false;
-    for &pid in pose_ids {
-        match pose_k.get(pid as usize).copied() {
-            Some(Some(0)) | Some(None) => {}
-            Some(Some(_)) => {
-                need_tables = true;
-                break;
-            }
-            None => return Err(EngineError(format!("pose {pid} out of range"))),
-        }
-    }
-    let tables = if need_tables { Some(levels::tables(ctx)?) } else { None };
-    let orbit_id = &ctx.model.orbit_id;
+    let pose_k: Vec<Option<u16>> = state.poses().iter().map(Pose::kidx).collect();
+    let mut tables = None;
     let mut out = Vec::new();
 
     for (p, &pid) in pose_ids.iter().enumerate() {
-        let orbit = orbit_id[p] as i32;
-        match pose_k.get(pid as usize).copied() {
-            Some(Some(0)) => {}
-            Some(Some(k)) => {
-                let stands = tables.as_ref().expect("tables built for non-identity lattice pose").image(ctx, p, k) as usize;
-                let issue = if stands == p { PieceIssue::TurnedInPlace } else { PieceIssue::Moved };
-                out.push(LeftPiece { piece: p, orbit, stands: Some(stands), belongs: p, issue });
+        let Some(&k) = pose_k.get(pid as usize) else {
+            return Err(EngineError(format!("piece {p} names pose {pid} out of range")));
+        };
+        let (stands, issue) = match k {
+            None => (None, PieceIssue::OffLattice),
+            Some(k) => {
+                let kept = Kept::of(ctx, p, k);
+                if kept.home() {
+                    continue;
+                }
+                if kept.chamber {
+                    (Some(p), PieceIssue::TurnedInPlace)
+                } else {
+                    if tables.is_none() {
+                        tables = Some(levels::tables(ctx)?);
+                    }
+                    let tables = tables.as_ref().expect("set above");
+                    (Some(tables.image(ctx, p, k) as usize), PieceIssue::Moved)
+                }
             }
-            Some(None) => {
-                out.push(LeftPiece { piece: p, orbit, stands: None, belongs: p, issue: PieceIssue::OffLattice });
-            }
-            None => return Err(EngineError(format!("piece {p} names pose {pid} out of range"))),
-        }
+        };
+        out.push(LeftPiece { piece: p, orbit: ctx.model.orbit_id[p] as i32, stands, belongs: p, issue });
     }
 
     Ok(out)

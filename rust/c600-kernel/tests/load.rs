@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use c600_digest::sha256_hex;
 use c600_kernel::archive::{self, crc32, Zip};
 use c600_kernel::json::{self, Value};
-use c600_kernel::{codes, Derivation, Error, Kernel, LoadError, ProtectedSet, Refusal, Verdict};
+use c600_kernel::{codes, completion, Derivation, Error, Kernel, LoadError, ProtectedSet, Refusal, Verdict};
 
 const NOT_PLAIN: &str = "manifest.json lists a file that is not a plain file name in assets/";
 const NOT_NAMED: &str = "manifest.json's model_id does not match its file list";
@@ -367,6 +367,9 @@ fn ct_kn1_01_values_of_another_model_are_refused() {
     assert_eq!(other.effect_by_replay(&recipe).unwrap_err(), mismatch);
     assert_eq!(other.progress(&state).unwrap_err(), refusal);
     assert_eq!(other.positions(&state, &[0]).unwrap_err(), refusal);
+    assert_eq!(completion::facts(&other, &state).unwrap_err(), refusal);
+    assert_eq!(completion::left_pieces(&other, &state).unwrap_err(), refusal);
+    assert_eq!(completion::tracker(&other, &state).err(), Some(refusal.clone()));
     let size = std::num::NonZeroUsize::new(5).unwrap();
     assert_eq!(other.chunks(&recipe, size).err(), Some(refusal.clone()));
     assert_eq!(other.replay(&state, &none).err(), Some(refusal.clone()));

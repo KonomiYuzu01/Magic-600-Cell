@@ -1,13 +1,12 @@
-//! Completion facts, incremental tracking, mathematics, and pure moment machine tests for 600-cell-Full.
+//! When 600-cell-Full is finished: the facts, the quick tracker, the mathematics behind them and the two moments.
 //!
-//! Includes:
-//! - One test per "what must never happen" rule (rules 1 to 7).
-//! - An independent model-table reader that shares no completion function with the library, compared at home,
-//!   after 1, 10 and 500 random legal turns, and on hand-made arrays.
-//! - Mathematical tests of orbit -1 (fixed centres), distinct sticker colours per piece, even parity of all
-//!   1,200 generators on all 35 moving orbits, exact colour-equivalence classes across all 177,120 pieces,
-//!   and an explicit 234-letter legal word restoring all colours while leaving 3 pieces wrong.
-//! - Cut-replay equivalence of the pure moment machine at every cut of a 320-step history with all step kinds.
+//! - One test for each of the seven rules of what must never happen.
+//! - A count from the model's tables that shares no function with the library, compared at home, after 1, 10 and 500
+//!   random legal turns and on hand-made arrays.
+//! - The mathematics that the module's head names: the fixed centres, one sticker per cell in every piece, even
+//!   generators, the look-alike classes, and a legal word that leaves three pieces with every colour restored.
+//! - The two moments on recorded actions over real states, against a statement of the rules that knows the whole
+//!   line of states, live, rebuilt at every cut, and with the facts computed again by the quick tracker.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,11 +16,9 @@ use c600_kernel::archive::{self, Zip};
 use c600_kernel::completion::moments::{
     MomentMachine, MomentOutput, MomentStep, NoMomentReason, SolveStart, StateFacts, StepKind,
 };
-use c600_kernel::completion::{
-    self, CompletionFacts, CompletionTotals, LeftPiece, OrbitCompletion, PieceIssue,
-};
+use c600_kernel::completion::{self, CompletionFacts, CompletionTotals, LeftPiece, OrbitCompletion, PieceIssue};
 use c600_kernel::json::{self, Value};
-use c600_kernel::{codes, Derivation, Kernel, ProtectedSet, Snapshot, GENERATORS, ORBITS, PIECES, SLOTS};
+use c600_kernel::{codes, Derivation, Kernel, ProtectedSet, Recipe, Snapshot, GENERATORS, ORBITS, PIECES, SLOTS};
 
 const CELL_STICKERS: usize = 433;
 const CELLS: usize = 600;
@@ -182,12 +179,30 @@ fn independent_count(raw: &RawTables, labels: &[i32]) -> Result<(CompletionFacts
 }
 
 fn derived(base: &Snapshot, letters: &[i64]) -> Snapshot {
-    let k = kernel();
-    let recipe = k.word(letters).expect("legal letters");
-    match k.derive(base, &recipe, &ProtectedSet::none()).expect("no certificate failure") {
+    after(base, &kernel().word(letters).expect("legal letters"))
+}
+
+/// The state after a recipe.
+fn after(base: &Snapshot, recipe: &Recipe) -> Snapshot {
+    match kernel().derive(base, recipe, &ProtectedSet::none()).expect("no certificate failure") {
         Derivation::Derived(d) => d.state,
         Derivation::Refused(r) => panic!("unexpected refusal: {}", r.refusal.code),
     }
+}
+
+fn star(orbit: i64, node: i64, sign: i64) -> Value {
+    let int = Value::Int;
+    json::object([
+        ("kind", Value::String("star".into())),
+        ("orbit", int(orbit)),
+        ("node", int(node)),
+        ("sign", int(sign)),
+    ])
+}
+
+fn word_step(letters: &[i64]) -> Value {
+    let moves = letters.iter().map(|&m| Value::Int(m)).collect();
+    json::object([("kind", Value::String("word".into())), ("moves", Value::Array(moves))])
 }
 
 /// Deterministic xorshift64 generator for reproducible random legal turns.
@@ -206,7 +221,11 @@ fn random_letters(seed: u64, count: usize) -> Vec<i64> {
         .map(|_| {
             let r = next_u64(&mut rng);
             let mag = (r % GENERATORS as u64) as i64 + 1;
-            if (r >> 32) & 1 == 0 { mag } else { -mag }
+            if (r >> 32) & 1 == 0 {
+                mag
+            } else {
+                -mag
+            }
         })
         .collect()
 }
@@ -215,18 +234,10 @@ fn random_letters(seed: u64, count: usize) -> Vec<i64> {
 /// pieces of orbit 33 in cell 112: pieces 35611, 35686, 35778.
 fn colour_restored_3_cycle_state() -> Snapshot {
     let k = kernel();
-    let text = r#"[
-        {"kind": "star", "orbit": 33, "node": 132, "sign": -1},
-        {"kind": "star", "orbit": 33, "node": 0,   "sign":  1},
-        {"kind": "star", "orbit": 33, "node": 31,  "sign": -1},
-        {"kind": "star", "orbit": 33, "node": 132, "sign":  1}
-    ]"#;
-    let recipe = k.recipe(&json::parse(text.as_bytes()).unwrap()).unwrap();
+    let steps = vec![star(33, 132, -1), star(33, 0, 1), star(33, 31, -1), star(33, 132, 1)];
+    let recipe = k.recipe(&Value::Array(steps)).unwrap();
     assert_eq!(recipe.primitive_count(), 234);
-    match k.derive(&k.solved(), &recipe, &ProtectedSet::none()).unwrap() {
-        Derivation::Derived(d) => d.state,
-        Derivation::Refused(r) => panic!("unexpected refusal: {}", r.refusal.code),
-    }
+    after(&k.solved(), &recipe)
 }
 
 fn swap_pieces(raw: &RawTables, labels: &mut [i32], a: usize, b: usize) {
@@ -312,6 +323,12 @@ fn rule_2_colours_restored_iff_every_sticker_in_home_cell() {
     assert!(f3.colours_restored);
     assert!(!f3.complete);
     assert_eq!(f3.left, 3);
+
+    // Two of those pieces exchanged by hand, which no legal word does: the colours are restored and two are left.
+    let mut exchanged = k.solved().labels().to_vec();
+    swap_pieces(raw, &mut exchanged, 35611, 35686);
+    let f2 = completion::facts_from_labels(k, &exchanged).unwrap();
+    assert_eq!((f2.complete, f2.colours_restored, f2.left), (false, true, 2));
 
     // One piece turned in place (orbit 0, 2 stickers swapped across 2 cells): stickers lie outside home cells.
     let o0_piece = (0..PIECES).find(|&p| raw.piece_orbit[p] == 0).unwrap();
@@ -407,15 +424,27 @@ fn rule_4_left_pieces_complete_unique_and_exact_places() {
     assert_eq!(list, expected);
 }
 
+const MIXED: StateFacts = StateFacts { complete: false, colours_restored: false, left: 100 };
+const COLOURS: StateFacts = StateFacts { complete: false, colours_restored: true, left: 3 };
+const HOME: StateFacts = StateFacts { complete: true, colours_restored: true, left: 0 };
+
+fn moment_step(kind: StepKind, before: StateFacts, after: StateFacts) -> MomentStep {
+    MomentStep { kind, before: Some(before), after: Some(after) }
+}
+
+/// A machine whose solve began in a state with these facts.
+fn began(kind: StepKind, after: Option<StateFacts>) -> MomentMachine {
+    let mut machine = MomentMachine::new();
+    let output = machine.step(MomentStep { kind, before: Some(HOME), after });
+    assert_eq!(output, MomentOutput::None(NoMomentReason::NotCommitted), "{kind:?}");
+    machine
+}
+
 /// Rule 5: No congratulation for new, reset, imported, practised, reopened, replayed, undo, redo, rollback,
 /// or a puzzle that was never mixed (one turn and its inverse on a fresh puzzle), or unknown start/facts.
 #[test]
 fn rule_5_no_congratulation_for_non_committed_or_unmixed_solve() {
-    let mixed = StateFacts { complete: false, colours_restored: false, left: 100 };
-    let colours = StateFacts { complete: false, colours_restored: true, left: 3 };
-    let home = StateFacts { complete: true, colours_restored: true, left: 0 };
-
-    let non_committed = [
+    for kind in [
         StepKind::Undo,
         StepKind::Redo,
         StepKind::Rollback,
@@ -425,169 +454,141 @@ fn rule_5_no_congratulation_for_non_committed_or_unmixed_solve() {
         StepKind::Practice,
         StepKind::Reopen,
         StepKind::Replay,
-    ];
-    for kind in non_committed {
-        let mut m = MomentMachine::new();
-        for after in [colours, home] {
-            let out = m.step(MomentStep { kind, before: Some(mixed), after: Some(after), start: SolveStart::Mixed });
+    ] {
+        for after in [COLOURS, HOME] {
+            let mut m = began(StepKind::New, Some(MIXED));
+            let out = m.step(moment_step(kind, MIXED, after));
             assert_eq!(out, MomentOutput::None(NoMomentReason::NotCommitted), "{kind:?}");
+            assert!(!m.awarded_colours() && !m.awarded_complete(), "{kind:?}");
         }
     }
 
-    // Never mixed: fresh puzzle (AtHome), one turn and its inverse back to home -> no moment.
-    let mut m = MomentMachine::new();
-    let out1 = m.step(MomentStep {
-        kind: StepKind::Committed,
-        before: Some(home),
-        after: Some(mixed),
-        start: SolveStart::AtHome,
-    });
-    assert_eq!(out1, MomentOutput::None(NoMomentReason::SolveNotMixed));
-    let out2 = m.step(MomentStep {
-        kind: StepKind::Committed,
-        before: Some(mixed),
-        after: Some(home),
-        start: SolveStart::AtHome,
-    });
-    assert_eq!(out2, MomentOutput::None(NoMomentReason::SolveNotMixed));
+    // Never mixed: one turn and its inverse on a puzzle that is new, reset or imported at home.
+    for kind in [StepKind::New, StepKind::Reset, StepKind::Import] {
+        let mut m = began(kind, Some(HOME));
+        assert_eq!(m.start(), SolveStart::AtHome);
+        for (before, after) in [(HOME, MIXED), (MIXED, HOME)] {
+            let out = m.step(moment_step(StepKind::Committed, before, after));
+            assert_eq!(out, MomentOutput::None(NoMomentReason::SolveNotMixed), "{kind:?}");
+        }
+    }
 
-    // Unknown start -> none with StartUnknown.
-    let mut m = MomentMachine::new();
-    let out_u = m.step(MomentStep {
-        kind: StepKind::Committed,
-        before: Some(mixed),
-        after: Some(home),
-        start: SolveStart::Unknown,
-    });
-    assert_eq!(out_u, MomentOutput::None(NoMomentReason::StartUnknown));
+    // An unknown start: no step has begun a solve, or the facts of the state it began in are unknown or impossible.
+    let impossible = StateFacts { complete: true, colours_restored: true, left: 2 };
+    for mut m in [MomentMachine::new(), began(StepKind::New, None), began(StepKind::Import, Some(impossible))] {
+        assert_eq!(m.start(), SolveStart::Unknown);
+        let out = m.step(moment_step(StepKind::Committed, MIXED, HOME));
+        assert_eq!(out, MomentOutput::None(NoMomentReason::StartUnknown));
+    }
 
-    // Unknown before or after facts -> none with FactsUnknown.
-    let out_b = m.step(MomentStep {
-        kind: StepKind::Committed,
-        before: None,
-        after: Some(home),
-        start: SolveStart::Mixed,
-    });
-    assert_eq!(out_b, MomentOutput::None(NoMomentReason::FactsUnknown));
-    let out_a = m.step(MomentStep {
-        kind: StepKind::Committed,
-        before: Some(mixed),
-        after: None,
-        start: SolveStart::Mixed,
-    });
-    assert_eq!(out_a, MomentOutput::None(NoMomentReason::FactsUnknown));
+    // Unknown or impossible facts before or after the committed action.
+    let mut m = began(StepKind::New, Some(MIXED));
+    for (before, after, reason) in [
+        (None, Some(HOME), NoMomentReason::FactsUnknown),
+        (Some(MIXED), None, NoMomentReason::FactsUnknown),
+        (Some(MIXED), Some(impossible), NoMomentReason::InconsistentFacts),
+    ] {
+        let out = m.step(MomentStep { kind: StepKind::Committed, before, after });
+        assert_eq!(out, MomentOutput::None(reason));
+    }
 }
 
 /// Rule 6: No second congratulation of the same kind in the same solve; no small one after the full one;
-/// never both for one action. Reset or New begins a new solve.
+/// never both for one action. New, Reset and Import begin a new solve.
 #[test]
 fn rule_6_no_duplicate_moment_or_small_after_full_or_both() {
-    let mixed = StateFacts { complete: false, colours_restored: false, left: 42 };
-    let colours = StateFacts { complete: false, colours_restored: true, left: 3 };
-    let home = StateFacts { complete: true, colours_restored: true, left: 0 };
+    let committed = |m: &mut MomentMachine, before, after| m.step(moment_step(StepKind::Committed, before, after));
 
-    // Case 6a: colours -> mixed -> colours (no second colours) -> complete (once) -> mixed -> colours (no small after full) -> complete (no second complete).
-    let mut m = MomentMachine::new();
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(colours), start: SolveStart::Mixed }),
-        MomentOutput::ColoursRestored { left: 3 }
-    );
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(colours), after: Some(mixed), start: SolveStart::Mixed }),
-        MomentOutput::None(NoMomentReason::NotFinished)
-    );
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(colours), start: SolveStart::Mixed }),
-        MomentOutput::None(NoMomentReason::AlreadyAwardedColours)
-    );
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(colours), after: Some(home), start: SolveStart::Mixed }),
-        MomentOutput::Complete
-    );
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(home), after: Some(mixed), start: SolveStart::Mixed }),
-        MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)
-    );
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(colours), start: SolveStart::Mixed }),
-        MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)
-    );
-    assert_eq!(
-        m.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(home), start: SolveStart::Mixed }),
-        MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)
-    );
+    // Colours, mixed, colours again (no second small one), finished (once), then mixed, colours and finished again.
+    let mut m = began(StepKind::New, Some(MIXED));
+    for (before, after, expected) in [
+        (MIXED, COLOURS, MomentOutput::ColoursRestored { left: 3 }),
+        (COLOURS, MIXED, MomentOutput::None(NoMomentReason::NotFinished)),
+        (MIXED, COLOURS, MomentOutput::None(NoMomentReason::AlreadyAwardedColours)),
+        (COLOURS, COLOURS, MomentOutput::None(NoMomentReason::AlreadyAtTarget)),
+        (COLOURS, HOME, MomentOutput::Complete),
+        (HOME, MIXED, MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)),
+        (MIXED, COLOURS, MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)),
+        (MIXED, HOME, MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)),
+    ] {
+        assert_eq!(committed(&mut m, before, after), expected, "{before:?} to {after:?}");
+    }
 
-    // Case 6b: direct mixed -> complete gives ONLY Complete (never both), and blocks small afterwards.
-    let mut m2 = MomentMachine::new();
-    assert_eq!(
-        m2.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(home), start: SolveStart::Mixed }),
-        MomentOutput::Complete
-    );
-    assert_eq!(
-        m2.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(colours), start: SolveStart::Mixed }),
-        MomentOutput::None(NoMomentReason::AlreadyAwardedComplete)
-    );
+    // From mixed to finished in one action earns the great moment alone, and no small one afterwards.
+    let mut m = began(StepKind::New, Some(MIXED));
+    assert_eq!(committed(&mut m, MIXED, HOME), MomentOutput::Complete);
+    let none = MomentOutput::None(NoMomentReason::AlreadyAwardedComplete);
+    assert_eq!(committed(&mut m, MIXED, COLOURS), none);
 
-    // Reset and New each begin a fresh solve where moments can fire again.
-    for starter in [StepKind::Reset, StepKind::New] {
-        assert_eq!(
-            m2.step(MomentStep { kind: starter, before: Some(home), after: Some(mixed), start: SolveStart::Mixed }),
-            MomentOutput::None(NoMomentReason::NotCommitted)
-        );
-        assert_eq!(
-            m2.step(MomentStep { kind: StepKind::Committed, before: Some(mixed), after: Some(colours), start: SolveStart::Mixed }),
-            MomentOutput::ColoursRestored { left: 3 }
-        );
-        assert_eq!(
-            m2.step(MomentStep { kind: StepKind::Committed, before: Some(colours), after: Some(home), start: SolveStart::Mixed }),
-            MomentOutput::Complete
-        );
+    // Each step that begins a solve lets both moments be earned again.
+    for starter in [StepKind::Reset, StepKind::New, StepKind::Import] {
+        assert_eq!(m.step(moment_step(starter, HOME, MIXED)), MomentOutput::None(NoMomentReason::NotCommitted));
+        assert_eq!((m.start(), m.awarded_colours(), m.awarded_complete()), (SolveStart::Mixed, false, false));
+        assert_eq!(committed(&mut m, MIXED, COLOURS), MomentOutput::ColoursRestored { left: 3 }, "{starter:?}");
+        assert_eq!(committed(&mut m, COLOURS, HOME), MomentOutput::Complete, "{starter:?}");
     }
 }
 
-/// Rule 7: The quick incremental tracker after turns matches the full scan in every field and left list.
+/// Rule 7: the quick tracker equals the full scan in every field and in the list of what is left, after legal
+/// letters, macros and their inverses, from solved and from scrambled states. A refused letter changes nothing.
 #[test]
-fn rule_7_quick_tracker_matches_full_scan_after_turns() {
+fn rule_7_quick_tracker_matches_full_scan_after_turns_macros_and_refusals() {
     let k = kernel();
-    let letters = random_letters(0xC600_7777, 40);
-    let mut tracker = completion::tracker_from_solved(k);
-    let mut state = k.solved();
+    let equal = |tracker: &completion::CompletionTracker<'_>, state: &Snapshot, tag: &str| {
+        assert_eq!(tracker.labels(), state.labels(), "{tag}: labels");
+        assert_eq!(tracker.facts(), completion::facts(k, state).unwrap(), "{tag}: facts");
+        assert_eq!(tracker.left_pieces(), completion::left_pieces(k, state).unwrap(), "{tag}: left");
+    };
+    let refused = [0, 1201, -1201, 4000, i64::from(i32::MIN), i64::MIN, i64::MAX];
+    // Macros with and without other orbits in their effect, the word that restores the colours, and one that is empty.
+    let mut macros: Vec<Vec<Value>> = [(33, 31), (32, 5), (28, 40), (25, 9), (34, 7), (6, 11), (15, 200), (0, 17)]
+        .map(|(o, n)| vec![star(o, n, 1)])
+        .into();
+    macros.push(vec![star(33, 132, -1), star(33, 0, 1), star(33, 31, -1), star(33, 132, 1)]);
+    macros.push(vec![word_step(&[5, 17, -5, -17])]);
+    macros.push(vec![word_step(&[9, -9])]);
 
-    assert_eq!(tracker.facts(), completion::facts(k, &state).unwrap());
-    assert_eq!(tracker.left_pieces(), completion::left_pieces(k, &state).unwrap());
-
-    for (step, &letter) in letters.iter().enumerate() {
-        tracker.apply_primitive(letter).unwrap();
-        state = derived(&state, &[letter]);
-        assert_eq!(tracker.labels(), state.labels(), "step {step}");
-        assert_eq!(tracker.facts(), completion::facts(k, &state).unwrap(), "step {step}");
-        if step < 5 || step == letters.len() - 1 {
-            assert_eq!(tracker.left_pieces(), completion::left_pieces(k, &state).unwrap(), "step {step}");
+    for scramble in [vec![], random_letters(0xC600_7777, 3), random_letters(0xC600_7778, 40)] {
+        let mut state = k.solved();
+        let mut tracker = completion::tracker_from_solved(k);
+        equal(&tracker, &state, "solved");
+        for &letter in &scramble {
+            tracker.apply_primitive(letter).unwrap();
+            state = derived(&state, &[letter]);
+            equal(&tracker, &state, "a turn");
+        }
+        // A tracker that starts in the scrambled state goes the same way as the one that was turned there.
+        let mut late = completion::tracker(k, &state).unwrap();
+        for (index, steps) in macros.iter().enumerate() {
+            for &letter in &refused {
+                for tracker in [&mut tracker, &mut late] {
+                    assert_eq!(tracker.apply_primitive(letter).unwrap_err().code, codes::RECIPE_SHAPE, "{letter}");
+                }
+            }
+            equal(&tracker, &state, "refused letters");
+            let there = k.recipe(&Value::Array(steps.clone())).unwrap();
+            let back: Vec<i64> = k.letters(&there).unwrap().iter().rev().map(|&m| -i64::from(m)).collect();
+            let before = tracker.facts();
+            // There, back, and there again, so that the next macro starts from what this one left.
+            for (way, recipe) in [("there", &there), ("back", &k.word(&back).unwrap()), ("again", &there)] {
+                let effect = k.effect(recipe).unwrap();
+                tracker.apply_effect(&effect).unwrap();
+                late.apply_effect(&effect).unwrap();
+                state = after(&state, recipe);
+                let tag = format!("macro {index} {way} after {} letters", scramble.len());
+                equal(&tracker, &state, &tag);
+                equal(&late, &state, &tag);
+                if way == "back" {
+                    assert_eq!(tracker.facts(), before, "{tag}");
+                }
+            }
+            for (letter, sign) in [(index as i64 + 1, 1), (index as i64 + 1, -1)] {
+                tracker.apply_primitive(letter * sign).unwrap();
+                late.apply_primitive(letter * sign).unwrap();
+            }
+            equal(&tracker, &state, "a turn and its inverse");
         }
     }
-
-    // Undo every turn back to solved and check agreement with full scan.
-    for &letter in letters.iter().rev() {
-        tracker.apply_primitive(-letter).unwrap();
-        state = derived(&state, &[-letter]);
-    }
-    assert_eq!(tracker.facts(), completion::facts(k, &k.solved()).unwrap());
-    assert!(tracker.facts().complete);
-    assert!(tracker.left_pieces().is_empty());
-
-    // Also test apply_effect with the 4-star colour-restored 3-cycle recipe.
-    let text = r#"[
-        {"kind": "star", "orbit": 33, "node": 132, "sign": -1},
-        {"kind": "star", "orbit": 33, "node": 0,   "sign":  1},
-        {"kind": "star", "orbit": 33, "node": 31,  "sign": -1},
-        {"kind": "star", "orbit": 33, "node": 132, "sign":  1}
-    ]"#;
-    let recipe = k.recipe(&json::parse(text.as_bytes()).unwrap()).unwrap();
-    let effect = k.effect(&recipe).unwrap();
-    tracker.apply_effect(&effect).unwrap();
-    let expected_state = colour_restored_3_cycle_state();
-    assert_eq!(tracker.facts(), completion::facts(k, &expected_state).unwrap());
-    assert_eq!(tracker.left_pieces(), completion::left_pieces(k, &expected_state).unwrap());
 }
 
 // =========================================================================
@@ -790,41 +791,41 @@ fn math_orbit_colour_equivalence_classes_and_sizes() {
 
     // Expected (class_size, num_classes) for each moving orbit 0..34.
     let expected: [(usize, usize); ORBITS] = [
-        (1, 1200),  // 0: k=2, C2
-        (6, 600),   // 1: k=1, trivial
-        (4, 600),   // 2: k=1, trivial
-        (3, 1200),  // 3: k=2, C2
-        (12, 600),  // 4: k=1, trivial
-        (12, 600),  // 5: k=1, trivial
-        (1, 720),   // 6: k=5, D5
-        (12, 600),  // 7: k=1, trivial
-        (3, 1200),  // 8: k=2, C2
-        (3, 2400),  // 9: k=2, trivial (6 per face split into 2 chiral triples)
-        (12, 600),  // 10: k=1, trivial
-        (3, 1200),  // 11: k=2, C2
-        (12, 600),  // 12: k=1, trivial
-        (12, 600),  // 13: k=1, trivial
-        (3, 2400),  // 14: k=2, trivial
-        (4, 600),   // 15: k=1, trivial
-        (3, 2400),  // 16: k=2, trivial
-        (1, 1440),  // 17: k=5, C5 (2 per edge have opposite cyclic order -> unique)
-        (12, 600),  // 18: k=1, trivial
-        (12, 600),  // 19: k=1, trivial
-        (3, 2400),  // 20: k=2, trivial
-        (12, 600),  // 21: k=1, trivial
-        (3, 1200),  // 22: k=2, C2
-        (3, 2400),  // 23: k=2, trivial
-        (12, 600),  // 24: k=1, trivial
-        (3, 1200),  // 25: k=2, C2
-        (12, 600),  // 26: k=1, trivial
-        (12, 600),  // 27: k=1, trivial
-        (1, 1440),  // 28: k=5, C5 (unique)
-        (4, 600),   // 29: k=1, trivial
-        (3, 2400),  // 30: k=2, trivial
-        (12, 600),  // 31: k=1, trivial
-        (3, 1200),  // 32: k=2, C2
-        (4, 600),   // 33: k=1, trivial
-        (1, 120),   // 34: k=20, A5
+        (1, 1200), // 0: k=2, C2
+        (6, 600),  // 1: k=1, trivial
+        (4, 600),  // 2: k=1, trivial
+        (3, 1200), // 3: k=2, C2
+        (12, 600), // 4: k=1, trivial
+        (12, 600), // 5: k=1, trivial
+        (1, 720),  // 6: k=5, D5
+        (12, 600), // 7: k=1, trivial
+        (3, 1200), // 8: k=2, C2
+        (3, 2400), // 9: k=2, trivial
+        (12, 600), // 10: k=1, trivial
+        (3, 1200), // 11: k=2, C2
+        (12, 600), // 12: k=1, trivial
+        (12, 600), // 13: k=1, trivial
+        (3, 2400), // 14: k=2, trivial
+        (4, 600),  // 15: k=1, trivial
+        (3, 2400), // 16: k=2, trivial
+        (1, 1440), // 17: k=5, C5
+        (12, 600), // 18: k=1, trivial
+        (12, 600), // 19: k=1, trivial
+        (3, 2400), // 20: k=2, trivial
+        (12, 600), // 21: k=1, trivial
+        (3, 1200), // 22: k=2, C2
+        (3, 2400), // 23: k=2, trivial
+        (12, 600), // 24: k=1, trivial
+        (3, 1200), // 25: k=2, C2
+        (12, 600), // 26: k=1, trivial
+        (12, 600), // 27: k=1, trivial
+        (1, 1440), // 28: k=5, C5
+        (4, 600),  // 29: k=1, trivial
+        (3, 2400), // 30: k=2, trivial
+        (12, 600), // 31: k=1, trivial
+        (3, 1200), // 32: k=2, C2
+        (4, 600),  // 33: k=1, trivial
+        (1, 120),  // 34: k=20, A5
     ];
 
     for o in 0..ORBITS {
@@ -889,71 +890,286 @@ fn math_explicit_legal_word_restores_colours_with_three_pieces_left() {
 }
 
 // =========================================================================
-// Part B: Cut-replay equivalence over 320 random steps with all kinds
+// The two moments over recorded actions and real states
 // =========================================================================
 
-#[test]
-fn moments_rebuild_matches_at_every_cut_of_320_step_history() {
-    let kinds = [
-        StepKind::Committed,
-        StepKind::Committed,
-        StepKind::Committed,
-        StepKind::Committed,
-        StepKind::Undo,
-        StepKind::Redo,
-        StepKind::Rollback,
-        StepKind::Reset,
-        StepKind::New,
-        StepKind::Import,
-        StepKind::Practice,
-        StepKind::Reopen,
-        StepKind::Replay,
-    ];
-    let starts = [SolveStart::Mixed, SolveStart::Mixed, SolveStart::AtHome, SolveStart::Unknown];
-    let fact_pool = [
-        Some(StateFacts { complete: false, colours_restored: false, left: 10 }),
-        Some(StateFacts { complete: false, colours_restored: true, left: 3 }),
-        Some(StateFacts { complete: true, colours_restored: true, left: 0 }),
-        None,
-    ];
+/// What a record keeps of an action: words of letters, never a state or its facts.
+#[derive(Clone, Debug)]
+enum Action {
+    /// New, Reset or Import: the solve begins in the state that these words give from solved.
+    Begin(StepKind, Vec<Vec<i64>>),
+    Commit(Vec<i64>),
+    Undo,
+    Redo,
+    /// To the state after this many actions of the line, 0 being the solve's start.
+    Rollback(usize),
+    /// Practice, Reopen or Replay: the puzzle stays as it is.
+    Other(StepKind),
+}
 
-    let mut rng = 0x5EED_B0B0_2026u64;
-    let mut history = Vec::with_capacity(320);
-    // Guarantee every StepKind appears at least once, then fill randomly to 320 steps.
-    for &kind in &[
-        StepKind::New,
-        StepKind::Committed,
-        StepKind::Undo,
-        StepKind::Redo,
-        StepKind::Rollback,
-        StepKind::Import,
-        StepKind::Practice,
-        StepKind::Reopen,
-        StepKind::Replay,
-        StepKind::Reset,
-    ] {
-        history.push(MomentStep { kind, before: fact_pool[0], after: fact_pool[1], start: SolveStart::Mixed });
+/// One state on the line that undo and redo move along.
+#[derive(Clone)]
+struct Stand {
+    state: Snapshot,
+    facts: StateFacts,
+}
+
+/// Which way the facts of the states are computed: by the full scan, or by the quick tracker from the state before.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Scan,
+    Track,
+}
+
+/// Plays recorded actions from nothing: the steps for the machine with facts from the real states, and what each
+/// action must earn. The expectation reads the whole line of states and no field of the machine: a committed action
+/// earns the great moment when its state is finished, no state of the line before it is, and the solve has not
+/// earned it; it earns the small moment when its state has the colours restored and is not finished, the state
+/// before it has not, no state of the line before it is finished, and the solve has earned neither.
+fn play(actions: &[Action], way: Way) -> (Vec<MomentStep>, Vec<Option<MomentOutput>>) {
+    let k = kernel();
+    let scan = |state: &Snapshot| StateFacts::from(&completion::facts(k, state).unwrap());
+    let solved = k.solved();
+    let mut line = vec![Stand { facts: scan(&solved), state: solved.clone() }];
+    let (mut at, mut small, mut great) = (0, false, false);
+    let (mut steps, mut earned) = (Vec::new(), Vec::new());
+    for action in actions {
+        let before = line[at].facts;
+        let mut moment = None;
+        let kind = match action {
+            Action::Begin(kind, words) => {
+                let state = words.iter().fold(solved.clone(), |state, word| derived(&state, word));
+                line = vec![Stand { facts: scan(&state), state }];
+                (at, small, great) = (0, false, false);
+                *kind
+            }
+            Action::Commit(word) => {
+                let state = derived(&line[at].state, word);
+                let facts = match way {
+                    Way::Scan => scan(&state),
+                    Way::Track => {
+                        let mut tracker = completion::tracker(k, &line[at].state).unwrap();
+                        tracker.apply_effect(&k.effect(&k.word(word).unwrap()).unwrap()).unwrap();
+                        assert_eq!(tracker.labels(), state.labels());
+                        StateFacts::from(&tracker.facts())
+                    }
+                };
+                line.truncate(at + 1);
+                if !great && line.iter().all(|stand| !stand.facts.complete) {
+                    if facts.complete {
+                        great = true;
+                        moment = Some(MomentOutput::Complete);
+                    } else if facts.colours_restored && !before.colours_restored && !small {
+                        small = true;
+                        moment = Some(MomentOutput::ColoursRestored { left: facts.left });
+                    }
+                }
+                line.push(Stand { state, facts });
+                at += 1;
+                StepKind::Committed
+            }
+            Action::Undo => {
+                at = at.saturating_sub(1);
+                StepKind::Undo
+            }
+            Action::Redo => {
+                at = (at + 1).min(line.len() - 1);
+                StepKind::Redo
+            }
+            Action::Rollback(target) => {
+                at = (*target).min(line.len() - 1);
+                StepKind::Rollback
+            }
+            Action::Other(kind) => *kind,
+        };
+        steps.push(MomentStep { kind, before: Some(before), after: Some(line[at].facts) });
+        earned.push(moment);
     }
-    while history.len() < 320 {
-        let kind = kinds[(next_u64(&mut rng) as usize) % kinds.len()];
-        let start = starts[(next_u64(&mut rng) as usize) % starts.len()];
-        let before = fact_pool[(next_u64(&mut rng) as usize) % fact_pool.len()];
-        let after = fact_pool[(next_u64(&mut rng) as usize) % fact_pool.len()];
-        history.push(MomentStep { kind, before, after, start });
+    (steps, earned)
+}
+
+/// The moment of an output, if it is one.
+fn moment(output: MomentOutput) -> Option<MomentOutput> {
+    (!matches!(output, MomentOutput::None(_))).then_some(output)
+}
+
+/// Plays the actions, checks the machine against the expectation live and rebuilt at every cut, and returns what
+/// each action earned.
+fn earned(actions: &[Action]) -> Vec<Option<MomentOutput>> {
+    let (steps, expected) = play(actions, Way::Scan);
+    let (machine, outputs) = MomentMachine::replay(&steps);
+    for (index, output) in outputs.iter().enumerate() {
+        assert_eq!(moment(*output), expected[index], "action {index}: {:?} gives {output:?}", actions[index]);
     }
-
-    let (full_machine, full_outputs) = MomentMachine::replay(&history);
-    assert!(full_outputs.iter().any(|o| matches!(o, MomentOutput::Complete)));
-    assert!(full_outputs.iter().any(|o| matches!(o, MomentOutput::ColoursRestored { .. })));
-    assert!(full_outputs.iter().any(|o| matches!(o, MomentOutput::None(_))));
-
-    for cut in 0..=history.len() {
-        let mut rebuilt = MomentMachine::from_recorded(&history[..cut]);
-        for (offset, &step) in history[cut..].iter().enumerate() {
-            let out = rebuilt.step(step);
-            assert_eq!(out, full_outputs[cut + offset], "mismatch at cut {cut}, step {}", cut + offset);
+    for cut in 0..=steps.len() {
+        let mut rebuilt = MomentMachine::from_recorded(&steps[..cut]);
+        for (index, &step) in steps.iter().enumerate().skip(cut) {
+            assert_eq!(moment(rebuilt.step(step)), expected[index], "action {index} after a rebuild at {cut}");
         }
-        assert_eq!(rebuilt, full_machine, "final machine state mismatch at cut {cut}");
+        assert_eq!(rebuilt, machine, "rebuilt at {cut}");
+    }
+    expected
+}
+
+fn back(word: &[i64]) -> Vec<i64> {
+    word.iter().rev().map(|&m| -m).collect()
+}
+
+/// The 234 letters that leave three pieces with every colour restored.
+fn colours_word() -> Vec<i64> {
+    let k = kernel();
+    let steps = vec![star(33, 132, -1), star(33, 0, 1), star(33, 31, -1), star(33, 132, 1)];
+    k.letters(&k.recipe(&Value::Array(steps)).unwrap()).unwrap().into_iter().map(i64::from).collect()
+}
+
+/// An import begins a new solve: after a finished puzzle, an imported mixed puzzle earns the great moment again when
+/// it is finished, and the small one before it. The import itself earns nothing, also when it is finished already.
+#[test]
+fn an_import_begins_a_new_solve_and_earns_nothing_itself() {
+    let colours = colours_word();
+    let (small, great) = (Some(MomentOutput::ColoursRestored { left: 3 }), Some(MomentOutput::Complete));
+    let actions = [
+        Action::Begin(StepKind::New, vec![vec![5, 17]]),
+        Action::Commit(vec![-17, -5]),
+        Action::Begin(StepKind::Import, vec![colours.clone(), vec![9, -200]]),
+        Action::Commit(vec![200, -9]),
+        Action::Commit(back(&colours)),
+        Action::Begin(StepKind::Import, vec![vec![30]]),
+        Action::Commit(vec![-30]),
+        Action::Begin(StepKind::Import, vec![]),
+        Action::Commit(vec![30]),
+        Action::Commit(vec![-30]),
+        Action::Begin(StepKind::Import, vec![colours.clone()]),
+        Action::Commit(back(&colours)),
+    ];
+    let expected = [None, great, None, small, great, None, great, None, None, None, None, great];
+    assert_eq!(earned(&actions), expected);
+}
+
+/// What the start is after a rollback: the machine's own rule. A rollback stays in the solve and keeps what was
+/// earned; a committed action that leaves a finished puzzle goes on from home; going forward again without one
+/// changes nothing.
+#[test]
+fn the_start_after_a_rollback_is_the_machines_own_rule() {
+    let great = Some(MomentOutput::Complete);
+    let turn = |m: i64| Action::Commit(vec![m]);
+
+    // Solved, rolled back to a mixed state and solved again: the same solve, so nothing new.
+    let actions = [Action::Begin(StepKind::New, vec![vec![5, 17]]), turn(-17), turn(-5), Action::Rollback(1), turn(-5)];
+    assert_eq!(earned(&actions), [None, None, great, None, None]);
+
+    // Solved and turned on, rolled back to the solved checkpoint, one turn and its inverse: nothing new.
+    let actions = [
+        Action::Begin(StepKind::New, vec![vec![5, 17]]),
+        turn(-17),
+        turn(-5),
+        turn(44),
+        Action::Rollback(2),
+        turn(9),
+        turn(-9),
+    ];
+    assert_eq!(earned(&actions), [None, None, great, None, None, None, None]);
+
+    // The same after a restart that rebuilds the machine, and after a reset to home.
+    let mut actions = actions.to_vec();
+    actions.push(Action::Other(StepKind::Reopen));
+    actions.extend([turn(9), turn(-9), Action::Begin(StepKind::Reset, vec![]), turn(9), turn(-9)]);
+    assert_eq!(earned(&actions).iter().flatten().count(), 1);
+
+    // A solved checkpoint before the scramble, as a record holds it whose line goes back beyond the solve's start.
+    // Nothing has been earned yet. A turn and its inverse from there earn nothing; a look and the way forward again
+    // leave the solve mixed, and finishing it earns the great moment.
+    let there = |kind, before, after| moment_step(kind, before, after);
+    let mut m = began(StepKind::New, Some(MIXED));
+    m.step(there(StepKind::Rollback, MIXED, HOME));
+    m.step(there(StepKind::Redo, HOME, MIXED));
+    assert_eq!(m.start(), SolveStart::Mixed);
+    let mut stays = m;
+    assert_eq!(m.step(there(StepKind::Committed, MIXED, HOME)), MomentOutput::Complete);
+    stays.step(there(StepKind::Rollback, MIXED, HOME));
+    let none = MomentOutput::None(NoMomentReason::SolveNotMixed);
+    assert_eq!(stays.step(there(StepKind::Committed, HOME, MIXED)), none);
+    assert_eq!(stays.start(), SolveStart::AtHome);
+    assert_eq!(stays.step(there(StepKind::Committed, MIXED, HOME)), none);
+}
+
+/// 320 recorded actions of every kind over real states: scrambles, turns, macros and their inverses, undo, redo and
+/// rollback. The machine earns what the line of states says, live and after a rebuild at every cut, and the facts
+/// that the quick tracker computes from the same record give the same steps.
+#[test]
+fn moments_rebuild_matches_at_every_cut_of_320_actions_over_real_states() {
+    let mut rng = 0x5EED_B0B0_2026u64;
+    let mut draw = |n: usize| ((next_u64(&mut rng) >> 11) % n as u64) as usize;
+    let colours = colours_word();
+    let letter = |draw: &mut dyn FnMut(usize) -> usize| (draw(GENERATORS) as i64 + 1) * [1, -1][draw(2)];
+
+    // For each state of the line the words that lead there from home, so that a draw can take the last one back.
+    let mut line: Vec<Vec<Vec<i64>>> = vec![vec![]];
+    let mut at = 0usize;
+    let mut actions = Vec::with_capacity(320);
+    while actions.len() < 320 {
+        let begin = actions.is_empty() || draw(16) == 0;
+        actions.push(if begin {
+            let mut words = if draw(2) == 0 { vec![colours.clone()] } else { vec![] };
+            words.extend((0..draw(3)).map(|_| vec![letter(&mut draw), letter(&mut draw)]));
+            line = vec![words.clone()];
+            at = 0;
+            Action::Begin([StepKind::New, StepKind::Reset, StepKind::Import][draw(3)], words)
+        } else {
+            match draw(20) {
+                0 | 1 => {
+                    at = at.saturating_sub(1);
+                    Action::Undo
+                }
+                2 => {
+                    at = (at + 1).min(line.len() - 1);
+                    Action::Redo
+                }
+                3 => {
+                    at = draw(line.len());
+                    Action::Rollback(at)
+                }
+                4 => Action::Other([StepKind::Practice, StepKind::Reopen, StepKind::Replay][draw(3)]),
+                choice => {
+                    let mut words = line[at].clone();
+                    let word = if choice < 15 && !words.is_empty() {
+                        back(&words.pop().unwrap())
+                    } else {
+                        words.push(if choice == 19 { colours.clone() } else { vec![letter(&mut draw)] });
+                        words.last().unwrap().clone()
+                    };
+                    line.truncate(at + 1);
+                    line.push(words);
+                    at += 1;
+                    Action::Commit(word)
+                }
+            }
+        });
+    }
+
+    let moments = earned(&actions);
+    let count = |wanted: fn(&MomentOutput) -> bool| moments.iter().flatten().filter(|m| wanted(m)).count();
+    let great = count(|m| *m == MomentOutput::Complete);
+    let small = count(|m| *m == MomentOutput::ColoursRestored { left: 3 });
+    let (steps, _) = play(&actions, Way::Track);
+    assert_eq!(steps, play(&actions, Way::Scan).0, "the tracker's facts give the same steps");
+    let finished =
+        steps.iter().filter(|s| s.kind == StepKind::Committed && s.after.is_some_and(|facts| facts.complete)).count();
+    assert!(great >= 8 && small >= 4, "{great} great and {small} small moments");
+    assert!(finished >= 2 * great, "{finished} committed finishes, of which {great} earn the moment");
+    for kind in [
+        StepKind::Committed,
+        StepKind::Undo,
+        StepKind::Redo,
+        StepKind::Rollback,
+        StepKind::Reset,
+        StepKind::New,
+        StepKind::Import,
+        StepKind::Practice,
+        StepKind::Reopen,
+        StepKind::Replay,
+    ] {
+        assert!(steps.iter().any(|s| s.kind == kind), "{kind:?} occurs");
     }
 }
 
