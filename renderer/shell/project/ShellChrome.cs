@@ -198,7 +198,9 @@ public sealed class ShellChrome
         frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));
         foreach (var panel in Panels)
         {
-            frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeBody.PaneState("notdrawn", panel.Title + ": " + NotHere));
+            // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
+            frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
+                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + NotHere));
         }
         var appearance = new AppearancePanel(look);
         frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);

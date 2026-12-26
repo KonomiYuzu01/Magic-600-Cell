@@ -1761,6 +1761,9 @@ class SampleMode(unittest.TestCase):
         self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
         self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));', chrome)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
+        # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
+        self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
+        self.assertIn('frame.SetContent("library", Solve.LibraryView);', mount)
         # Look Lab builds its inspector on the shared one, with its own View fields.
         self.assertIn("inspect = LabInspect.Create(app, frame, demo);", text(ROOT / "tools" / "looklab" / "app" / "Live" / "LabFrame.cs"))
 
