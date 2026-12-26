@@ -408,6 +408,29 @@ fn a_scramble_is_replayed_and_solved_again() {
     assert_ne!(v(a[2], "after"), v(a[0], "after"));
 }
 
+/// The table got the setup slot's two rows. A solve that was recorded without them is judged as before, and a record under
+/// the one that writes is read as every workspace row's is; the search writes nothing, so nothing is recorded under it.
+#[test]
+fn the_setup_rows_change_no_recorded_solve() {
+    let copy = Copy::new("setup-rows");
+    let mut s = Solve::new(&copy.folder);
+    s.set("own", "before"); // 1
+    s.word(&[3, -4]); // 2
+    s.step("session.undo"); // 3
+    let mut expect = s.close();
+    let before = copy.judge(&expect, 0);
+    assert_eq!(actions(&before).len(), 3);
+    forge(&copy, 1, |tx| *change(tx, "row") = text("setup.search"));
+    let said = copy.judge(&expect, 4).canonical();
+    assert!(said.contains("unsupported transaction record on setup.search"), "{said}");
+    forge(&copy, 1, |tx| *change(tx, "row") = text("setup.row.use"));
+    *change(&mut expect, "journal") = text(&c600_digest::sha256_hex(&fs::read(copy.folder.join("journal")).unwrap()));
+    let after = copy.judge(&expect, 0);
+    for (a, b) in actions(&before).into_iter().zip(actions(&after)) {
+        assert_eq!((v(a, "kind"), v(a, "before"), v(a, "after")), (v(b, "kind"), v(b, "before"), v(b, "after")));
+    }
+}
+
 /// The origin of a scramble has the fields that the product writes, each of its type and in its range, and no other.
 /// A part of a scramble is no origin, since a scramble is committed and undone only as a whole.
 #[test]

@@ -68,7 +68,7 @@ UNDO = ("journal", "workspace", "layout", "none")
 
 # The arguments of the draft rows: their notes give them in words only.
 DRAFT_ARGUMENTS = {
-    "setup.search": {}, "setup.row.use": {"row": "SetupRow"}, "jumble.cap.name": {"cap": "CapId"},
+    "jumble.cap.name": {"cap": "CapId"},
     "jumble.repair.focus": {"row": "RepairRow", "step": "RepairStep"}, "jumble.repair.stage": {"row": "RepairRow"},
     "view.committed": {"view": "ViewId"},
 }

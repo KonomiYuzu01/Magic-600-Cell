@@ -383,7 +383,10 @@
         "intent.set": "instruments",
         "macro.select": "instruments"
       },
-      "hidden": []
+      "hidden": [
+        "setup.search",
+        "setup.row.use"
+      ]
     }
   }
 }
