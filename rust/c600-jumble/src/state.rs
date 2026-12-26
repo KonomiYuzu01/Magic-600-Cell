@@ -23,11 +23,10 @@ use std::sync::{Arc, OnceLock};
 use c600_kernel::json::{self, Value};
 use num_traits::ToPrimitive;
 
-use crate::eval::{pullback, Class, Evaluator};
+use crate::eval::{mat_iv, Class, FastEval, IvMat, SmallMat};
 use crate::kplus::ORDER;
 use crate::model::NP;
 use crate::q5::{is_rotation, json_int, matmul, matrix_from_json, matrix_json, matrix_spaced, matvec, Mat4, Vec4, Q5};
-use crate::regions::VForm;
 use crate::twist::{Menu, Twist};
 use crate::{b64, codes, Context};
 
@@ -110,13 +109,22 @@ impl Pose {
             Pose::M(_) => None,
         }
     }
+}
 
-    /// The canonical order of the pose table: `K%05d` for K⁺ poses, `M` + the spaced JSON matrix otherwise.
-    fn sort_key(&self) -> String {
-        match self {
-            Pose::K(k) => format!("K{k:05}"),
-            Pose::M(m) => format!("M{}", matrix_spaced(m)),
-        }
+/// Cached exact and interval metadata for an off-lattice pose `Pose::M(m)`, bounded 1:1 by `State::poses`.
+/// Shared across `State::clone` via `Arc` and dropped automatically when `State::compact` removes unused poses.
+pub(crate) struct PoseMeta {
+    /// `"M" + matrix_spaced(m)`, matching [`Pose::sort_key`]; `&sort_key[1..]` is the canonical matrix text.
+    pub(crate) sort_key: String,
+    /// Proven 2^40 interval enclosure of `m`.
+    pub(crate) iv: Option<IvMat>,
+    /// Exact common-denominator integer form when all entries and LCM denominator fit in `|v| < 2^45`.
+    pub(crate) small: Option<SmallMat>,
+}
+
+impl PoseMeta {
+    fn of(m: &Mat4) -> Arc<PoseMeta> {
+        Arc::new(PoseMeta { sort_key: format!("M{}", matrix_spaced(m)), iv: mat_iv(m), small: SmallMat::from_mat4(m) })
     }
 }
 
@@ -374,6 +382,8 @@ pub struct State {
     menu: Option<Arc<Menu>>,
     pose_id: Vec<u32>,
     poses: Vec<Pose>,
+    /// Per-pose metadata parallel to `poses` (`None` for `Pose::K`, `Some` for `Pose::M`).
+    pose_meta: Vec<Option<Arc<PoseMeta>>>,
     lookup: HashMap<Pose, u32>,
     /// Off-lattice pose groups (pose id, ascending members), valid until the next change.
     groups: Option<Arc<Vec<(u32, Vec<u32>)>>>,
@@ -381,13 +391,6 @@ pub struct State {
     anchors: HashMap<u32, Anchors>,
     /// The digest once it was asked, valid until the next change.
     digest: OnceLock<String>,
-}
-
-fn eval(ev: &Evaluator, v: &VForm, cl: &mut Classification, budget: Option<u64>) -> Class {
-    let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
-    let r = ev.classify(v, left);
-    cl.exact_evaluations += r.evaluations();
-    r
 }
 
 impl State {
@@ -398,6 +401,7 @@ impl State {
             menu,
             pose_id: vec![0; NP],
             poses: vec![identity.clone()],
+            pose_meta: vec![None],
             lookup: HashMap::from([(identity, 0)]),
             groups: None,
             anchors: HashMap::new(),
@@ -446,9 +450,18 @@ impl State {
             return i;
         }
         let i = self.poses.len() as u32;
+        let meta = match &pose {
+            Pose::K(_) => None,
+            Pose::M(m) => Some(PoseMeta::of(m)),
+        };
         self.poses.push(pose.clone());
+        self.pose_meta.push(meta);
         self.lookup.insert(pose, i);
         i
+    }
+
+    pub(crate) fn pose_meta(&self, pid: u32) -> Option<&PoseMeta> {
+        self.pose_meta[pid as usize].as_deref()
     }
 
     fn intern_matrix(&mut self, ctx: &Context, m: Mat4) -> u32 {
@@ -518,11 +531,17 @@ impl State {
             self.groups = Some(empty.clone());
             return Ok(empty);
         }
-        let mut members: Vec<Vec<u32>> = vec![Vec::new(); self.poses.len()];
+        let mut counts = vec![0usize; self.poses.len()];
         for (p, &id) in self.pose_id.iter().enumerate() {
             if p % 4096 == 0 {
                 cancel.check()?;
             }
+            if self.poses[id as usize].kidx().is_none() {
+                counts[id as usize] += 1;
+            }
+        }
+        let mut members: Vec<Vec<u32>> = counts.into_iter().map(Vec::with_capacity).collect();
+        for (p, &id) in self.pose_id.iter().enumerate() {
             if self.poses[id as usize].kidx().is_none() {
                 members[id as usize].push(p as u32);
             }
@@ -535,28 +554,70 @@ impl State {
     }
 
     /// The anchor split of a pose group: repeatedly the cap held by the most remaining members (lowest pole on a tie),
-    /// with the remaining members that it holds, in member order.
-    fn anchors(&mut self, ctx: &Context, pid: u32, members: &[u32]) -> Result<Anchors, EngineError> {
+    /// with the remaining members that it holds, in member order. Uses caller-owned scratch (`counts` all zero on entry
+    /// and restored to zero on exit) so small groups touch only the poles present in their signatures.
+    fn anchors(
+        &mut self,
+        ctx: &Context,
+        pid: u32,
+        members: &[u32],
+        counts: &mut [u32; crate::model::POLES],
+        touched: &mut Vec<u16>,
+    ) -> Result<Anchors, EngineError> {
         if let Some(a) = self.anchors.get(&pid) {
             return Ok(a.clone());
         }
         let model = &ctx.model;
+        if members.len() == 1 {
+            let sig = model.signature(members[0] as usize);
+            let Some(&first) = sig.first() else {
+                return Err(EngineError("a piece has an empty signature".into()));
+            };
+            let out = Arc::new(vec![(first as usize, vec![members[0]])]);
+            self.anchors.insert(pid, out.clone());
+            return Ok(out);
+        }
         let mut left: Vec<u32> = members.to_vec();
         let mut out = Vec::new();
-        let mut counts = vec![0u32; crate::model::POLES];
+        touched.clear();
+        for &p in &left {
+            for &c in model.signature(p as usize) {
+                if counts[c as usize] == 0 {
+                    touched.push(c);
+                }
+                counts[c as usize] += 1;
+            }
+        }
         while !left.is_empty() {
-            counts.iter_mut().for_each(|c| *c = 0);
-            for &p in &left {
-                for &c in model.signature(p as usize) {
-                    counts[c as usize] += 1;
+            let mut best = 0u32;
+            let mut a = usize::MAX;
+            for &c in touched.iter() {
+                let cnt = counts[c as usize];
+                if cnt > best || (cnt == best && cnt > 0 && (c as usize) < a) {
+                    best = cnt;
+                    a = c as usize;
                 }
             }
-            let best = *counts.iter().max().unwrap_or(&0);
             if best == 0 {
+                for &c in touched.iter() {
+                    counts[c as usize] = 0;
+                }
                 return Err(EngineError("a piece has an empty signature".into()));
             }
-            let a = counts.iter().position(|&c| c == best).unwrap_or(0);
-            let (sel, rest): (Vec<u32>, Vec<u32>) = left.iter().partition(|&&p| model.in_sig(p as usize, a));
+            let mut sel = Vec::new();
+            let mut rest = Vec::new();
+            for &p in &left {
+                if model.in_sig(p as usize, a) {
+                    sel.push(p);
+                } else {
+                    rest.push(p);
+                }
+            }
+            for &p in &sel {
+                for &c in model.signature(p as usize) {
+                    counts[c as usize] -= 1;
+                }
+            }
             out.push((a, sel));
             left = rest;
         }
@@ -617,33 +678,65 @@ impl State {
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(e);
         let mut inside: Vec<u32> = Vec::new();
-        for (p, &id) in self.pose_id.iter().enumerate() {
-            if let Pose::K(k) = self.poses[id as usize] {
-                cl.counts.signature += 1;
-                if need_inside {
-                    let ep = kp.perms[kp.inv[k as usize] as usize][e];
+        let ep_of_pose: Vec<u16> = self
+            .poses
+            .iter()
+            .map(|pose| match pose {
+                Pose::K(k) => kp.perms[kp.inv[*k as usize] as usize][e],
+                Pose::M(_) => u16::MAX,
+            })
+            .collect();
+        if need_inside {
+            for (p, &id) in self.pose_id.iter().enumerate() {
+                let ep = ep_of_pose[id as usize];
+                if ep != u16::MAX {
+                    cl.counts.signature += 1;
                     if model.in_sig(p, ep as usize) {
                         inside.push(p as u32);
                     }
                 }
             }
+        } else {
+            for &id in &self.pose_id {
+                if ep_of_pose[id as usize] != u16::MAX {
+                    cl.counts.signature += 1;
+                }
+            }
         }
         let groups = self.groups_until(cancel)?;
+        let pole = &model.poles[e];
+        let pole_iv = &model.pole_iv[e];
+        let (n1, n2) = (&model.n1[e], &model.n2[e]);
+        let mut anchor_counts = [0u32; crate::model::POLES];
+        let mut anchor_touched = Vec::with_capacity(64);
         for (pid, members) in groups.iter() {
             cancel.check()?;
             let had = self.anchors.contains_key(pid);
-            let anchors = self.anchors(ctx, *pid, members)?;
+            let anchors = self.anchors(ctx, *pid, members, &mut anchor_counts, &mut anchor_touched)?;
             if !had {
                 added_anchors.push(*pid);
             }
-            let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[e]));
+            let g = self.pose_matrix(ctx, *pid);
+            let meta = self.pose_meta(*pid);
+            let ev = FastEval::new(
+                g,
+                meta.and_then(|m| m.iv.as_ref()),
+                meta.and_then(|m| m.small.as_ref()),
+                pole,
+                pole_iv,
+                n1,
+                n2,
+            );
             for (anchor, sub) in anchors.iter() {
                 cancel.check()?;
                 if budget.is_some_and(|b| cl.exact_evaluations >= b) {
                     cl.uncertain += sub.len() as u64;
                     continue;
                 }
-                match eval(&ev, reg.cap_vform(*anchor, kp, model), &mut cl, budget) {
+                let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
+                let r = ev.classify_vform(reg.cap_vform(*anchor, kp, model), reg.cap_iv(*anchor, kp, model), left);
+                cl.exact_evaluations += r.evaluations();
+                match r {
                     Class::Uncertain(_) => {
                         cl.uncertain += sub.len() as u64;
                         continue;
@@ -663,7 +756,17 @@ impl State {
                 }
                 for &p in sub {
                     cancel.check()?;
-                    match eval(&ev, &reg.vform(p as usize, kp, model), &mut cl, budget) {
+                    let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
+                    let (o, k) = reg.rep_of(p as usize);
+                    let r = ev.classify_transported(
+                        kp.int_matrix(k, model),
+                        kp.int_mat_iv(k, model),
+                        &reg.rep_vform[o],
+                        reg.rep_iv[o].as_deref(),
+                        left,
+                    );
+                    cl.exact_evaluations += r.evaluations();
+                    match r {
                         Class::Uncertain(_) => cl.uncertain += 1,
                         Class::Straddle { below, above, .. } => {
                             if cl.straddle.is_none() {
@@ -809,12 +912,32 @@ impl State {
         Ok(outcome)
     }
 
+    /// Commits a twist already certified admissible on this exact state with its sorted `inside` set,
+    /// preserving cached anchor splits for untouched off-lattice poses (used only on ephemeral `RepairSearch` trials).
+    pub(crate) fn commit_known(
+        &mut self,
+        ctx: &Context,
+        twist: &Twist,
+        inside: &[u32],
+        cancel: Cancel,
+    ) -> Result<(), Halt> {
+        cancel.check()?;
+        self.commit_inner(ctx, twist, inside, true);
+        Ok(())
+    }
+
     /// Replaces g_A by g g_A for the inside pieces and makes the table canonical.
     fn commit(&mut self, ctx: &Context, twist: &Twist, inside: &[u32]) {
+        self.commit_inner(ctx, twist, inside, false);
+    }
+
+    fn commit_inner(&mut self, ctx: &Context, twist: &Twist, inside: &[u32], keep_anchors: bool) {
         count(|w| w.turns += 1);
+        let old_anchors = if keep_anchors { std::mem::take(&mut self.anchors) } else { HashMap::new() };
         let mut uniq: Vec<u32> = inside.iter().map(|&p| self.pose_id[p as usize]).collect();
         uniq.sort_unstable();
         uniq.dedup();
+        let old_len = self.poses.len();
         let mut new_of = HashMap::with_capacity(uniq.len());
         for &u in &uniq {
             let n = match (self.poses[u as usize].kidx(), twist.kidx) {
@@ -826,27 +949,64 @@ impl State {
             };
             new_of.insert(u, n);
         }
+        let touched = if keep_anchors && !old_anchors.is_empty() {
+            let mut t = vec![false; self.poses.len().max(old_len)];
+            for &u in &uniq {
+                t[u as usize] = true;
+            }
+            for &n in new_of.values() {
+                t[n as usize] = true;
+            }
+            Some(t)
+        } else {
+            None
+        };
         for &p in inside {
             let id = &mut self.pose_id[p as usize];
             *id = new_of[&*id];
         }
-        self.compact();
+        let remap = self.compact_returning_remap();
         self.invalidate();
+        if let Some(touched) = touched {
+            for (old_pid, anchor) in old_anchors {
+                let idx = old_pid as usize;
+                if idx < touched.len() && !touched[idx] {
+                    let new_pid = remap.as_ref().map_or(old_pid, |r| r[idx]);
+                    if new_pid != u32::MAX {
+                        self.anchors.insert(new_pid, anchor);
+                    }
+                }
+            }
+        }
     }
 
     /// Drops unused poses and orders the rest canonically: identity first, then by exact key.
     fn compact(&mut self) {
+        let _ = self.compact_returning_remap();
+    }
+
+    fn compact_returning_remap(&mut self) -> Option<Vec<u32>> {
         let mut used = vec![false; self.poses.len()];
+        used[0] = true;
         for &id in &self.pose_id {
             used[id as usize] = true;
         }
         let mut rest: Vec<u32> = (1..self.poses.len() as u32).filter(|&i| used[i as usize]).collect();
-        rest.sort_by_cached_key(|&i| self.poses[i as usize].sort_key());
+        rest.sort_unstable_by(|&a, &b| match (&self.poses[a as usize], &self.poses[b as usize]) {
+            (Pose::K(ka), Pose::K(kb)) => ka.cmp(kb),
+            (Pose::K(_), Pose::M(_)) => std::cmp::Ordering::Less,
+            (Pose::M(_), Pose::K(_)) => std::cmp::Ordering::Greater,
+            (Pose::M(_), Pose::M(_)) => {
+                let sa = &self.pose_meta[a as usize].as_ref().expect("Pose::M has meta").sort_key;
+                let sb = &self.pose_meta[b as usize].as_ref().expect("Pose::M has meta").sort_key;
+                sa.cmp(sb)
+            }
+        });
         let keep: Vec<u32> = std::iter::once(0).chain(rest).collect();
         if keep.iter().enumerate().all(|(n, &i)| n as u32 == i) && keep.len() == self.poses.len() {
-            return;
+            return None;
         }
-        let mut remap = vec![0u32; self.poses.len()];
+        let mut remap = vec![u32::MAX; self.poses.len()];
         for (n, &i) in keep.iter().enumerate() {
             remap[i as usize] = n as u32;
         }
@@ -854,8 +1014,13 @@ impl State {
             *id = remap[*id as usize];
         }
         self.poses = keep.iter().map(|&i| self.poses[i as usize].clone()).collect();
-        self.lookup = self.poses.iter().enumerate().map(|(n, p)| (p.clone(), n as u32)).collect();
+        self.pose_meta = keep.iter().map(|&i| self.pose_meta[i as usize].clone()).collect();
+        self.lookup.retain(|_, id| used[*id as usize]);
+        for id in self.lookup.values_mut() {
+            *id = remap[*id as usize];
+        }
         self.invalidate();
+        Some(remap)
     }
 
     /// The canonical digest: SHA-256 over the spaced JSON matrix and the sorted little-endian member IDs of every moved
@@ -875,7 +1040,7 @@ impl State {
         }
         let key = |id: usize| match &self.poses[id] {
             Pose::K(k) => Cow::Borrowed(ctx.kplus.text(*k, &ctx.model)),
-            Pose::M(m) => Cow::Owned(matrix_spaced(m)),
+            Pose::M(_) => Cow::Borrowed(&self.pose_meta[id].as_ref().expect("Pose::M has meta").sort_key[1..]),
         };
         let groups = members.iter().enumerate().filter(|(_, m)| !m.is_empty());
         let mut items: Vec<(Cow<str>, &[u32])> = groups.map(|(id, m)| (key(id), m.as_slice())).collect();
@@ -951,21 +1116,39 @@ impl State {
         cl.counts.signature = (NP - self.off_lattice_count()) as u64;
         let mut certificates = Vec::new();
         let groups = self.groups_until(cancel)?;
+        let pole = &model.poles[cap];
+        let pole_iv = &model.pole_iv[cap];
+        let (n1, n2) = (&model.n1[cap], &model.n2[cap]);
+        let mut anchor_counts = [0u32; crate::model::POLES];
+        let mut anchor_touched = Vec::with_capacity(64);
         for (pid, members) in groups.iter() {
             cancel.check()?;
             let had = self.anchors.contains_key(pid);
-            let anchors = self.anchors(ctx, *pid, members)?;
+            let anchors = self.anchors(ctx, *pid, members, &mut anchor_counts, &mut anchor_touched)?;
             if !had {
                 added_anchors.push(*pid);
             }
-            let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[cap]));
+            let g = self.pose_matrix(ctx, *pid);
+            let meta = self.pose_meta(*pid);
+            let ev = FastEval::new(
+                g,
+                meta.and_then(|m| m.iv.as_ref()),
+                meta.and_then(|m| m.small.as_ref()),
+                pole,
+                pole_iv,
+                n1,
+                n2,
+            );
             for (anchor, sub) in anchors.iter() {
                 cancel.check()?;
                 if budget.is_some_and(|b| cl.exact_evaluations >= b) {
                     cl.uncertain += sub.len() as u64;
                     continue;
                 }
-                match eval(&ev, reg.cap_vform(*anchor, kp, model), &mut cl, budget) {
+                let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
+                let r = ev.classify_vform(reg.cap_vform(*anchor, kp, model), reg.cap_iv(*anchor, kp, model), left);
+                cl.exact_evaluations += r.evaluations();
+                match r {
                     Class::Uncertain(_) => {
                         cl.uncertain += sub.len() as u64;
                         continue;
@@ -978,7 +1161,17 @@ impl State {
                 }
                 for &p in sub {
                     cancel.check()?;
-                    match eval(&ev, &reg.vform(p as usize, kp, model), &mut cl, budget) {
+                    let left = budget.map(|b| b.saturating_sub(cl.exact_evaluations));
+                    let (o, k) = reg.rep_of(p as usize);
+                    let r = ev.classify_transported(
+                        kp.int_matrix(k, model),
+                        kp.int_mat_iv(k, model),
+                        &reg.rep_vform[o],
+                        reg.rep_iv[o].as_deref(),
+                        left,
+                    );
+                    cl.exact_evaluations += r.evaluations();
+                    match r {
                         Class::Uncertain(_) => cl.uncertain += 1,
                         Class::Straddle { below, above, .. } => {
                             certificates.push(self.certificate(ctx, p, *pid, cap, below, above)?)
@@ -1030,6 +1223,7 @@ impl State {
         let table = record.get("pose_table").and_then(Value::as_array).ok_or("a state record needs a pose table")?;
         let mut state = State::new(menu);
         state.poses.clear();
+        state.pose_meta.clear();
         state.lookup.clear();
         for (index, entry) in table.iter().enumerate() {
             let fields =
@@ -1057,6 +1251,11 @@ impl State {
             if state.lookup.insert(pose.clone(), index as u32).is_some() {
                 return Err(format!("pose {index} repeats an earlier pose"));
             }
+            let meta = match &pose {
+                Pose::K(_) => None,
+                Pose::M(m) => Some(PoseMeta::of(m)),
+            };
+            state.pose_meta.push(meta);
             state.poses.push(pose);
         }
         if state.poses.is_empty() {

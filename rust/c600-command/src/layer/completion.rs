@@ -1,0 +1,469 @@
+//! When a puzzle is finished (K2 SM-04; draft; owner, 25 December 2026: finished is every labelled sticker home, and the
+//! colours alone restored are a smaller moment that says how many pieces are left).
+//!
+//! The layer keeps two things beside its head. It gives both in [`CommandLayer::completion`] and changes them only in
+//! step 10, so a live action, a restart that settles an uncertain write and a reopen's replay all leave the same.
+//!
+//! - **The facts of the head**: complete, the colours restored, how many pieces are left, and each orbit's counts. A
+//!   step reads again only the pieces it moved. With Jumble on they are the jumbled puzzle's own. The facts name the
+//!   head they were counted at, and are `None` for any other head: unknown, never zero and never finished.
+//! - **The moments of each solve**, which the kernel's [`MomentMachine`] gives from the recorded line. A solve begins
+//!   at the session's start and at each new solve, reset, import and scramble. An undo past its beginning goes back to
+//!   the solve before with what that one had earned; a redo comes forward again. Only a turn or a word the solver
+//!   committed earns a moment: not an undo, a redo, a partial undo or a rollback, not Jumble on or off, and nothing in
+//!   a practice copy.
+//!
+//! The journal has no field for any of this. A scramble is told from a turn by what the journal says already: the
+//! commit's literal word is the word of a record that `session.scramble` or `jumble.scramble` wrote and that still
+//! stands, or the commit has that row itself.
+//!
+//! Nothing here ranks pieces, chooses one or proposes a move.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use c600_jumble::completion::{CompletionFacts, CompletionTotals, LeftPiece, OrbitCompletion, PieceIssue};
+use c600_jumble::state::{EngineError, Pose, State};
+use c600_jumble::{levels, Context};
+use c600_kernel::completion::moments::{MomentMachine, MomentOutput, MomentStep, SolveStart, StateFacts, StepKind};
+use c600_kernel::completion::{self as retained, CompletionTracker};
+use c600_kernel::{Kernel, Snapshot, PIECES};
+
+use super::{CommandLayer, Tree, PARTIAL_UNDO_ROW};
+use crate::documents::LOG_IMPORT_ROW;
+use crate::jumble::word_digest;
+use crate::receipt::Revision;
+use crate::store::{Store, Transaction, TransactionKind};
+use crate::workspace::RecordValue;
+
+/// The rows whose word, staged or committed at once, scrambles the puzzle. Neither is built yet.
+const SCRAMBLE_ROWS: [&str; 2] = ["session.scramble", "jumble.scramble"];
+
+/// The moments of a solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MomentKind {
+    /// Every colour is home and some pieces are not.
+    ColoursRestored,
+    /// Every labelled sticker is home.
+    Complete,
+}
+
+impl MomentKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            MomentKind::ColoursRestored => "colours_restored",
+            MomentKind::Complete => "complete",
+        }
+    }
+}
+
+/// A moment that a committed turn earned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    pub kind: MomentKind,
+    /// The action order of the turn.
+    pub entry: u64,
+    /// The action order that began its solve; 0 for the session's start.
+    pub solve: u64,
+    /// How many pieces the turn left away from home.
+    pub left: usize,
+}
+
+/// Where the present solve stands ([`CommandLayer::completion`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionReading {
+    /// The head that `facts` are of.
+    pub revision: Revision,
+    /// `None` when they are not known. The first row counts the 600 fixed centres (orbit -1), then orbits 0 to 34.
+    pub facts: Option<CompletionFacts>,
+    /// The action order that began the solve; 0 for the session's start.
+    pub solve: u64,
+    /// Whether the solve started mixed; only such a solve earns moments.
+    pub start: SolveStart,
+    /// Whether the session is a practice copy, which earns none.
+    pub practice: bool,
+    /// The moments of the solve in the order they were earned, at most one of each kind.
+    pub moments: Vec<Moment>,
+}
+
+struct Solve {
+    /// The solve that an undo of this one's beginning goes back to.
+    before: u64,
+    practice: bool,
+    machine: MomentMachine,
+}
+
+/// What the layer keeps of all this.
+pub(super) struct Completion {
+    /// The facts of the retained state, which stands still while Jumble is on.
+    labels: Option<CompletionTracker<'static>>,
+    /// The facts of the poses, while Jumble is on.
+    poses: Option<PoseCount>,
+    /// Which of the two the head has.
+    jumbled: bool,
+    /// The digest of the state that the facts are of.
+    at: String,
+    /// The solves that the present line or a redo can reach, by the action order that began each.
+    solves: BTreeMap<u64, Solve>,
+    solve: u64,
+    /// Every moment the session earned, oldest first.
+    earned: Vec<Moment>,
+    /// The actions that staged a scramble.
+    scrambles: BTreeSet<u64>,
+}
+
+impl Completion {
+    /// The facts and the first solve of a session that starts at `initial`.
+    pub(super) fn at(kernel: &Arc<Kernel>, initial: &Snapshot) -> Completion {
+        let mut kept = Completion {
+            labels: None,
+            poses: None,
+            jumbled: false,
+            at: String::new(),
+            solves: BTreeMap::new(),
+            solve: 0,
+            earned: Vec::new(),
+            scrambles: BTreeSet::new(),
+        };
+        kept.follow_labels(kernel, initial);
+        kept.begin(0, StepKind::New, kept.state_facts());
+        kept
+    }
+
+    fn follow_labels(&mut self, kernel: &Arc<Kernel>, state: &Snapshot) {
+        (self.poses, self.jumbled) = (None, false);
+        self.labels = match self.labels.take() {
+            Some(mut kept) => kept.follow(state).is_ok().then_some(kept),
+            None => CompletionTracker::shared(kernel.clone(), state).ok(),
+        };
+        self.at = state.digest().to_owned();
+    }
+
+    fn follow_poses(&mut self, ctx: Option<&Context>, state: &State, digest: &str) {
+        let mut kept = self.poses.take().unwrap_or_else(PoseCount::solved);
+        self.poses = ctx.and_then(|ctx| kept.follow(ctx, state).ok()).map(|()| kept);
+        self.jumbled = true;
+        self.at = digest.to_owned();
+    }
+
+    fn facts(&self) -> Option<CompletionFacts> {
+        match self.jumbled {
+            true => self.poses.as_ref().map(PoseCount::facts),
+            false => self.labels.as_ref().map(|kept| from_retained(&kept.facts())),
+        }
+    }
+
+    fn state_facts(&self) -> Option<StateFacts> {
+        self.facts().as_ref().map(StateFacts::from)
+    }
+
+    /// Begins a solve at the action `order` in a state with these facts. A practice copy stays one whatever begins in
+    /// it, and its machine is told of no start, so it earns nothing.
+    fn begin(&mut self, order: u64, kind: StepKind, after: Option<StateFacts>) {
+        let practice = kind == StepKind::Practice || self.solves.get(&self.solve).is_some_and(|solve| solve.practice);
+        let mut machine = MomentMachine::new();
+        if !practice {
+            machine.step(MomentStep { kind, before: None, after });
+        }
+        self.solves.insert(order, Solve { before: self.solve, practice, machine });
+        self.solve = order;
+    }
+
+    /// Takes the solver's committed action `order` to the present solve's machine.
+    fn turn(&mut self, order: u64, before: Option<StateFacts>, after: Option<StateFacts>) {
+        let Some(solve) = self.solves.get_mut(&self.solve) else { return };
+        let (kind, left) = match solve.machine.step(MomentStep { kind: StepKind::Committed, before, after }) {
+            MomentOutput::None(_) => return,
+            MomentOutput::ColoursRestored { left } => (MomentKind::ColoursRestored, left),
+            MomentOutput::Complete => (MomentKind::Complete, 0),
+        };
+        self.earned.push(Moment { kind, entry: order, solve: self.solve, left });
+    }
+}
+
+fn from_retained(facts: &retained::CompletionFacts) -> CompletionFacts {
+    let row = |row: &retained::OrbitCompletion| OrbitCompletion {
+        orbit: row.orbit,
+        pieces: row.pieces,
+        home: row.home,
+        position_wrong: row.position_wrong,
+        turned_in_place: row.turned_in_place,
+        off_lattice: 0,
+        colour_home: row.colour_home,
+    };
+    let orbits: Vec<OrbitCompletion> = facts.orbits.iter().map(row).collect();
+    facts_of(orbits, facts.colours_restored)
+}
+
+/// The facts of a puzzle with these rows.
+fn facts_of(orbits: Vec<OrbitCompletion>, colours_restored: bool) -> CompletionFacts {
+    let mut totals = CompletionTotals::default();
+    for row in &orbits {
+        totals.pieces += row.pieces;
+        totals.home += row.home;
+        totals.position_wrong += row.position_wrong;
+        totals.turned_in_place += row.turned_in_place;
+        totals.off_lattice += row.off_lattice;
+        totals.colour_home += row.colour_home;
+    }
+    let left = totals.pieces - totals.home;
+    CompletionFacts { orbits, totals, complete: left == 0, colours_restored, left, off_lattice: totals.off_lattice }
+}
+
+/// A pose off the lattice, where a K⁺ element's number stands otherwise.
+const OFF: u16 = u16::MAX;
+
+const HOME: u8 = 1 << 0;
+const MOVED: u8 = 1 << 1;
+const TURNED: u8 = 1 << 2;
+const OFF_LATTICE: u8 = 1 << 3;
+const COLOURS: u8 = 1 << 4;
+
+/// The jumbled puzzle's facts, kept from state to state: `c600_jumble::completion::facts`, but only the pieces whose
+/// pose changed are read again.
+struct PoseCount {
+    /// Each piece's K⁺ element, or [`OFF`].
+    poses: Vec<u16>,
+    flags: Vec<u8>,
+    rows: Vec<OrbitCompletion>,
+    colours_restored: bool,
+}
+
+/// How a piece at `pose` differs from home. A piece in its own chamber whose cells all stand has every sticker home.
+fn stand(ctx: &Context, piece: usize, pose: u16) -> u8 {
+    if pose == OFF {
+        return OFF_LATTICE;
+    }
+    let perm = &ctx.kplus.perms[pose as usize];
+    let chamber = ctx.model.signature(piece).iter().all(|&e| ctx.model.in_sig(piece, perm[e as usize] as usize));
+    let cells = ctx.model.hosts(piece).iter().all(|&cell| perm[cell as usize] == cell);
+    match (chamber, cells) {
+        (true, true) => HOME | COLOURS,
+        (true, false) => TURNED,
+        (false, true) => MOVED | COLOURS,
+        (false, false) => MOVED,
+    }
+}
+
+/// Adds a piece with these flags to its orbit's row, or takes it away.
+fn count(row: &mut OrbitCompletion, flags: u8, by: isize) {
+    let put = |number: &mut usize, flag: u8| {
+        if flags & flag != 0 {
+            *number = number.wrapping_add_signed(by);
+        }
+    };
+    put(&mut row.home, HOME);
+    put(&mut row.position_wrong, MOVED);
+    put(&mut row.turned_in_place, TURNED);
+    put(&mut row.off_lattice, OFF_LATTICE);
+    put(&mut row.colour_home, COLOURS);
+}
+
+impl PoseCount {
+    /// The solved state, before any row has its pieces: the first [`PoseCount::follow`] counts them.
+    fn solved() -> PoseCount {
+        PoseCount { poses: vec![0; PIECES], flags: vec![0; PIECES], rows: Vec::new(), colours_restored: true }
+    }
+
+    /// Follows to `state`, whichever way it was reached.
+    fn follow(&mut self, ctx: &Context, state: &State) -> Result<(), EngineError> {
+        let row_of = |piece: usize| (ctx.model.orbit_id[piece] + 1) as usize;
+        if self.rows.is_empty() {
+            let empty = |orbit| OrbitCompletion {
+                orbit,
+                pieces: 0,
+                home: 0,
+                position_wrong: 0,
+                turned_in_place: 0,
+                off_lattice: 0,
+                colour_home: 0,
+            };
+            self.rows = (-1..35).map(empty).collect();
+            for piece in 0..PIECES {
+                self.flags[piece] = HOME | COLOURS;
+                self.rows[row_of(piece)].pieces += 1;
+                count(&mut self.rows[row_of(piece)], self.flags[piece], 1);
+            }
+        }
+        let poses: Vec<u16> = state.poses().iter().map(|pose| Pose::kidx(pose).unwrap_or(OFF)).collect();
+        if state.pose_ids().len() != PIECES {
+            return Err(EngineError("the state holds another number of pieces".to_owned()));
+        }
+        for (piece, &id) in state.pose_ids().iter().enumerate() {
+            let pose = poses[id as usize];
+            if pose == self.poses[piece] {
+                continue;
+            }
+            self.poses[piece] = pose;
+            let flags = stand(ctx, piece, pose);
+            if flags != self.flags[piece] {
+                count(&mut self.rows[row_of(piece)], self.flags[piece], -1);
+                count(&mut self.rows[row_of(piece)], flags, 1);
+                self.flags[piece] = flags;
+            }
+        }
+        self.colours_restored = self.every_colour_is_home(ctx)?;
+        Ok(())
+    }
+
+    /// Every sticker is in its home cell and no two pieces stand in one chamber. A piece at home has its own chamber, so
+    /// the pieces that are left must stand in each other's, one in each.
+    fn every_colour_is_home(&self, ctx: &Context) -> Result<bool, EngineError> {
+        if self.rows.iter().any(|row| row.colour_home != row.pieces) {
+            return Ok(false);
+        }
+        let left: Vec<usize> = (0..PIECES).filter(|&piece| self.flags[piece] & HOME == 0).collect();
+        if left.is_empty() {
+            return Ok(true);
+        }
+        let tables = levels::tables(ctx)?;
+        let mut stands: Vec<usize> =
+            left.iter().map(|&piece| tables.image(ctx, piece, self.poses[piece]) as usize).collect();
+        stands.sort_unstable();
+        Ok(stands == left)
+    }
+
+    fn facts(&self) -> CompletionFacts {
+        facts_of(self.rows.clone(), self.colours_restored)
+    }
+
+    /// The pieces that are left, in ascending order.
+    fn left_pieces<'a>(&'a self, ctx: &'a Context) -> Result<impl Iterator<Item = LeftPiece> + 'a, EngineError> {
+        let tables = levels::tables(ctx)?;
+        Ok((0..PIECES).filter(|&piece| self.flags[piece] & HOME == 0).map(move |piece| {
+            let (stands, issue) = match self.flags[piece] & !COLOURS {
+                TURNED => (Some(piece), PieceIssue::TurnedInPlace),
+                OFF_LATTICE => (None, PieceIssue::OffLattice),
+                _ => (Some(tables.image(ctx, piece, self.poses[piece]) as usize), PieceIssue::Moved),
+            };
+            LeftPiece { piece, orbit: ctx.model.orbit_id[piece].into(), stands, belongs: piece, issue }
+        }))
+    }
+}
+
+impl<S: Store> CommandLayer<S> {
+    /// Where the present solve stands: the facts of the head, and the moments that the solve has earned.
+    pub fn completion(&self) -> CompletionReading {
+        let kept = &self.completion;
+        let solve = kept.solves.get(&kept.solve);
+        CompletionReading {
+            revision: self.revision.clone(),
+            facts: kept.facts().filter(|_| self.counted()),
+            solve: kept.solve,
+            start: solve.map_or(SolveStart::Unknown, |solve| solve.machine.start()),
+            practice: solve.is_some_and(|solve| solve.practice),
+            moments: kept.earned.iter().filter(|moment| moment.solve == kept.solve).copied().collect(),
+        }
+    }
+
+    /// Up to `limit` of the pieces that are not home, in ascending order from the first after `after`, and whether more
+    /// follow; `None` when the facts are not known. The order is the pieces' numbers and says nothing else.
+    pub fn completion_left(&self, after: Option<usize>, limit: usize) -> Option<(Vec<LeftPiece>, bool)> {
+        let later = |piece: usize| after.is_none_or(|after| piece > after);
+        if !self.counted() {
+            return None;
+        }
+        let mut page: Vec<LeftPiece> = match &self.jumbled {
+            Some(_) => {
+                let (poses, twists) = (self.completion.poses.as_ref()?, self.twists.as_ref()?);
+                poses.left_pieces(&twists.context).ok()?.filter(|left| later(left.piece)).take(limit + 1).collect()
+            }
+            None => {
+                let left = self.completion.labels.as_ref()?.left_pieces();
+                let from = left.partition_point(|left| !later(left.piece));
+                let page = left[from..].iter().take(limit + 1).map(|left| LeftPiece {
+                    piece: left.piece,
+                    orbit: left.orbit,
+                    stands: Some(left.stands),
+                    belongs: left.belongs,
+                    issue: match left.issue {
+                        retained::PieceIssue::Moved => PieceIssue::Moved,
+                        retained::PieceIssue::TurnedInPlace => PieceIssue::TurnedInPlace,
+                    },
+                });
+                page.collect()
+            }
+        };
+        let more = page.len() > limit;
+        page.truncate(limit);
+        Some((page, more))
+    }
+
+    /// Every moment the session has earned, oldest first, whichever solve is the present one ([`super::Position`]).
+    pub(super) fn earned(&self) -> Vec<Moment> {
+        self.completion.earned.clone()
+    }
+
+    /// Whether the facts are those of the head.
+    fn counted(&self) -> bool {
+        self.completion.at == self.revision.digest && self.completion.at == self.state_digest()
+    }
+
+    /// Step 10 for the facts and the moments: the new head stands already, and the stacks are still those the action
+    /// found.
+    pub(super) fn follow_completion(&mut self, t: &Transaction, tree: &Tree) {
+        let before = self.completion.state_facts().filter(|_| self.completion.at == t.pre);
+        if self.completion.at != self.state_digest() {
+            match &self.jumbled {
+                Some(jumbled) => {
+                    let ctx = self.twists.as_ref().map(|twists| &*twists.context);
+                    self.completion.follow_poses(ctx, &jumbled.derived.state(), &jumbled.digest);
+                }
+                None => self.completion.follow_labels(&self.kernel, &self.current),
+            }
+        }
+        let after = self.completion.state_facts();
+        match tree {
+            Tree::Push { .. } => {
+                for order in &self.redo {
+                    self.completion.solves.remove(order);
+                }
+                match self.solve_step(t) {
+                    Some(StepKind::Committed) => self.completion.turn(t.order, before, after),
+                    Some(begin) => self.completion.begin(t.order, begin, after),
+                    None => {}
+                }
+            }
+            Tree::Undo if self.undo.last() == Some(&self.completion.solve) => {
+                let begun = self.completion.solves.get(&self.completion.solve);
+                self.completion.solve = begun.map_or(0, |solve| solve.before);
+            }
+            Tree::Redo => {
+                if let Some(order) = self.redo.last().filter(|order| self.completion.solves.contains_key(order)) {
+                    self.completion.solve = *order;
+                }
+            }
+            _ => {}
+        }
+        if SCRAMBLE_ROWS.contains(&t.row.as_str()) {
+            self.completion.scrambles.insert(t.order);
+        }
+    }
+
+    /// What a new action of the move history is to the solve: the beginning of another, a turn the solver committed, or
+    /// nothing.
+    fn solve_step(&self, t: &Transaction) -> Option<StepKind> {
+        let word =
+            matches!(t.kind, TransactionKind::Commit | TransactionKind::JumbleMove | TransactionKind::JumbleWord);
+        match t.row.as_str() {
+            "session.new" => Some(StepKind::New),
+            "session.reset" => Some(StepKind::Reset),
+            "session.practice" => Some(StepKind::Practice),
+            LOG_IMPORT_ROW => Some(StepKind::Import),
+            PARTIAL_UNDO_ROW => None,
+            row if word && (SCRAMBLE_ROWS.contains(&row) || self.staged_scramble(t)) => Some(StepKind::New),
+            _ => word.then_some(StepKind::Committed),
+        }
+    }
+
+    /// Whether `t` commits the word of a record that a scramble wrote and that still stands.
+    fn staged_scramble(&self, t: &Transaction) -> bool {
+        self.origins.iter().filter(|(_, origin)| self.completion.scrambles.contains(&origin.order)).any(|(name, _)| {
+            let value = self.records.get(name).and_then(|record| record.value.as_ref());
+            let word = value.and_then(RecordValue::operation).unwrap_or_default();
+            // A record's letters fit an `i32` ([`RecordValue::letters`]).
+            let word: Vec<i32> = word.into_iter().filter_map(|letter| i32::try_from(letter).ok()).collect();
+            !word.is_empty() && word_digest(&word) == t.literal
+        })
+    }
+}

@@ -4,7 +4,7 @@
 mod common;
 
 use c600_overlay::{Fault, Found, Overlay, Reason, Store, FILE};
-use common::{folder, FULL};
+use common::{folder, FULL, WITH_TOOL};
 
 /// A field of the whole file, put in the place of `keymap` of an otherwise empty overlay.
 fn with(part: &str) -> Vec<u8> {
@@ -331,7 +331,7 @@ fn every_damaged_overlay_is_set_aside_and_the_program_starts_without_it() {
 
 #[test]
 fn a_full_overlay_reads_and_writes_back_the_same() {
-    let overlay = Overlay::parse(FULL.as_bytes()).unwrap();
+    let overlay = Overlay::parse(WITH_TOOL.as_bytes()).unwrap();
     assert_eq!((overlay.layouts.len(), overlay.keymap.len(), overlay.tools.len()), (1, 3, 1));
     let text = overlay.text();
     assert_eq!(Overlay::parse(text.as_bytes()).unwrap(), overlay);

@@ -1,5 +1,5 @@
 //! Host-owned immutable records. A record alone is a claim. Check it against the
-//! exact document, every intermediate snapshot and the compiled terminal source.
+//! exact document, every intermediate snapshot and the compiled terminal module.
 
 use std::collections::BTreeSet;
 
@@ -207,7 +207,8 @@ impl Document<'_> {
         self.lineage().map_or(Author::Unknown, |_| self.current.record.class)
     }
 
-    /// Verifies every source, identity and link. Returns the full parent-first lineage for OV-5.
+    /// Verifies every source, identity and link. Returns the full parent-first lineage for OV-5. The shipped module may
+    /// have another text by now: whether the document still fits it is for the check to say ([`super::Kept::fits`]).
     pub fn lineage(&self) -> Result<Vec<String>, Problem> {
         let record = self.current.record;
         let denied = || problem(NOT_GRANTED, &record.key.module);
@@ -218,9 +219,7 @@ impl Document<'_> {
         let Some(origin) = record.origin() else {
             return if self.parents.is_empty() { Ok(Vec::new()) } else { Err(denied()) };
         };
-        if target(catalogue(), &origin.module)?.digest != origin.source {
-            return Err(denied());
-        }
+        target(catalogue(), &origin.module)?;
         let mut seen = BTreeSet::from([&record.key.module]);
         let mut line = Vec::new();
         let mut expected = record.parent();

@@ -56,6 +56,15 @@ fn sign_of(x: &BigInt) -> i32 {
 
 const MASK: u128 = (1 << 64) - 1;
 
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
 /// The 256-bit product of two 128-bit integers, as (high, low).
 fn mul_wide(a: u128, b: u128) -> (u128, u128) {
     let (a1, a0) = (a >> 64, a & MASK);
@@ -119,6 +128,17 @@ impl Q5 {
 
     pub fn of(a: i64, b: i64, d: i64) -> Q5 {
         Q5::new(BigInt::from(a), BigInt::from(b), BigInt::from(d))
+    }
+
+    /// `(a + b*sqrt(5)) / d` reduced in `i128` (no `BigInt::gcd`); `d` must be positive.
+    pub(crate) fn of_i128_fast(a: i128, b: i128, d: i128) -> Q5 {
+        debug_assert!(d > 0);
+        let mut g = gcd_u128(gcd_u128(a.unsigned_abs(), b.unsigned_abs()), d as u128);
+        if g == 0 {
+            g = 1;
+        }
+        let g = g as i128;
+        Q5 { a: BigInt::from(a / g), b: BigInt::from(b / g), d: BigInt::from(d / g) }
     }
 
     pub fn zero() -> Q5 {

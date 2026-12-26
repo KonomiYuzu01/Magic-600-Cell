@@ -3,8 +3,10 @@
 
 use std::path::PathBuf;
 
-/// An overlay with an entry in each part, every one of which [`PRODUCT`] takes but the tool.
-pub const FULL: &str = r#"{
+macro_rules! overlay {
+    ($tool:literal) => {
+        concat!(
+            r#"{
   "format": "magic600-overlay",
   "version": 1,
   "layouts": [
@@ -30,8 +32,9 @@ pub const FULL: &str = r#"{
     {"key": "F9", "context": "global", "command": ""}
   ],
   "tools": [
-    {"replaces": "residuals", "module": "mine", "digest": "0000000000000000000000000000000000000000000000000000000000000000"}
-  ],
+"#,
+            $tool,
+            r#"  ],
   "theme": {
     "family": "atlas",
     "density": "compact",
@@ -42,7 +45,19 @@ pub const FULL: &str = r#"{
     "colours": {"atlas": {"state.stale": [0.7, 0.12, 80]}}
   }
 }
-"#;
+"#
+        )
+    };
+}
+
+/// An overlay with an entry in each part but the tools, every one of which [`PRODUCT`] takes.
+pub const FULL: &str = overlay!("");
+
+/// The same with a tool, whose module is in no archive: it is read, laid and previewed, and no program writes it.
+pub const WITH_TOOL: &str = overlay!(
+    r#"    {"replaces": "residuals", "module": "mine", "digest": "0000000000000000000000000000000000000000000000000000000000000000"}
+"#
+);
 
 /// The product as the program tells it, cut down to what the tests use.
 pub const PRODUCT: &str = r#"{

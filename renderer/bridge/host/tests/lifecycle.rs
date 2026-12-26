@@ -2,6 +2,7 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod openings;
 #[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
 mod walk;
 
@@ -48,7 +49,8 @@ fn read(call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
 struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p2-{name}-{}", std::process::id()));
+        let form = if openings::beside() { "-beside" } else { "" };
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("p2-{name}-{}{form}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -98,6 +100,13 @@ impl Run {
         json::parse(read(|b, n, s| unsafe { m6h_answer(self.0, b, n, s) }).as_bytes()).unwrap()
     }
     fn send(&self, request: Value) -> i32 {
+        if openings::beside() && request.get("row").is_some() {
+            return self.sends_beside(&request);
+        }
+        self.sends(&request)
+    }
+    /// The direct call.
+    fn sends(&self, request: &Value) -> i32 {
         let bytes = request.canonical();
         unsafe { m6h_lifecycle(self.0, bytes.as_ptr(), bytes.len()) }
     }
@@ -2319,12 +2328,14 @@ fn a_caller_gets_what_it_got_before() {
         let name = ours && field.ends_with("/session") && before.get(field) == Some(&"\"c9-shell\"");
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
+        // SM-04: a receipt tells the moments of a finished puzzle that its command earned.
         let told = [
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),
             ("/opening", "<varies>"),
             ("/document", "null"),
+            ("/moments", "[]"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
         // The rows that the program serves grow with every package, and none of those that it served may go.

@@ -6,7 +6,7 @@ mod common;
 use c600_command::keys::{default_specs, Arg, BindingSpec, KeyMap, Layout, RoutingClass, DRAFT_LAYOUT};
 use c600_kernel::json::Value;
 use c600_overlay::{changes, lay, Binding, Laid, Overlay, Product, Reason};
-use common::{FULL, PRODUCT};
+use common::{PRODUCT, WITH_TOOL as FULL};
 
 /// The product with the router's own keys, as the host lays it.
 fn product() -> Product {

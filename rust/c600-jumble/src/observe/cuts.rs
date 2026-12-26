@@ -9,6 +9,8 @@
 //! the mismatched ones, and the floor is F_c = |In_c − Out_c|. A blocked cap has no rim and an uncertain one (the
 //! classification budget ran out) claims none: their fields are undefined, never zero.
 
+use crate::eval::{iv_matvec, mat_iv, small_matvec_pole, Iv4, IvMat};
+
 use super::*;
 
 /// The rim counts of one admissible cap.
@@ -488,7 +490,7 @@ const TIE_RULE: &str = "lowest value, then smaller pinned index";
 
 /// The cut cells of pole 0 and the stabiliser of pole 0 in K⁺, which carry the cells of one domain's cut to the cells
 /// they land on in another domain under a twist ([`score`]).
-struct CellIndex {
+pub(super) struct CellIndex {
     /// The four poles nearest pole 0, ascending.
     near0: [u16; 4],
     /// The index of every cut cell of pole 0, by its upper chamber.
@@ -500,10 +502,16 @@ struct CellIndex {
 }
 
 impl CellIndex {
-    /// Builds the index and checks what [`score_until`] relies on: every frame F_e carries pole 0 to pole e, pole 0
-    /// has exactly four nearest poles, and its stabiliser acts on them sharply 2-transitively, so an element of the
-    /// stabiliser is known by the images of the first two. `cancel` ends the build between poles and stabiliser items.
-    fn build_until(ctx: &Context, t: &Tables, cancel: Cancel) -> Result<CellIndex, Halt> {
+    /// Builds the index once inside [`Tables::build_until`] and checks what [`score_until`] relies on: every frame F_e
+    /// carries pole 0 to pole e, pole 0 has exactly four nearest poles, and its stabiliser acts on them sharply
+    /// 2-transitively, so an element of the stabiliser is known by the images of the first two.
+    pub(super) fn build_from_parts(
+        ctx: &Context,
+        up: &[u32],
+        by_pole: &[Vec<u32>],
+        piece_of: &[u32],
+        cancel: Cancel,
+    ) -> Result<CellIndex, Halt> {
         let (kp, poles) = (&ctx.kplus, &ctx.model.poles);
         if (0..POLES).any(|e| kp.perms[kp.frame_idx[e] as usize][0] as usize != e) {
             return Err("a frame does not carry pole 0 to its pole".into());
@@ -522,9 +530,8 @@ impl CellIndex {
             return Err("pole 0 does not have exactly four nearest poles".into());
         }
         let near0: [u16; 4] = std::array::from_fn(|j| by_dot[j].1 as u16);
-        let cells = &t.by_pole[0];
-        let local0: HashMap<u32, u32> =
-            cells.iter().enumerate().map(|(i, &ti)| (t.up[ti as usize], i as u32)).collect();
+        let cells = &by_pole[0];
+        let local0: HashMap<u32, u32> = cells.iter().enumerate().map(|(i, &ti)| (up[ti as usize], i as u32)).collect();
         if local0.len() != cells.len() {
             return Err("two cut cells of pole 0 share an upper chamber".into());
         }
@@ -541,12 +548,14 @@ impl CellIndex {
                 return Err("the stabiliser of pole 0 is not sharply 2-transitive on its nearest poles".into());
             }
             pair[j1][j2] = pos;
+            let prod = kp.products(s);
             let mut row = Vec::with_capacity(cells.len());
             for (idx, &ti) in cells.iter().enumerate() {
                 if idx % 256 == 0 {
                     cancel.check()?;
                 }
-                let image = t.image(ctx, t.up[ti as usize] as usize, s)?;
+                let (o, tr) = ctx.regions.rep_of(up[ti as usize] as usize);
+                let image = piece_of[o * ORDER + prod[tr as usize] as usize];
                 let mapped = local0
                     .get(&image)
                     .copied()
@@ -563,24 +572,46 @@ impl CellIndex {
 }
 
 /// One domain's side of a cap's cut (an entry of rim.py's `rim_sets`): the world images of the four poles nearest the
-/// cut's pole in the domain's frame, the cells the domain holds on the upper side (inside the cap) by their index at
-/// pole 0, and a mark for each cell it holds on the lower side.
+/// cut's pole in the domain's frame (exact and proven 2^40 intervals), the cells the domain holds on the upper side
+/// (inside the cap) by their index at pole 0, and a mark for each cell it holds on the lower side.
 struct Side {
     near: [Vec4; 4],
+    near_iv: Option<[Iv4; 4]>,
     ins: Vec<u32>,
     outs: Vec<bool>,
 }
 
+/// Reusable chamber-marking buffer (708 KB) owned by a single `RepairSearch` so scoring never reallocates it.
+struct MarkBuf {
+    stamp: Vec<u32>,
+    epoch: u32,
+}
+
+impl MarkBuf {
+    fn new() -> MarkBuf {
+        MarkBuf { stamp: vec![0u32; NP + 1], epoch: 0 }
+    }
+
+    fn next_stamp(&mut self) -> u32 {
+        if self.epoch == u32::MAX {
+            self.stamp.fill(0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        self.epoch
+    }
+}
+
 /// The sides of an admissible cap's cut, one for each domain with cut cells ([`cap_cells`] lists them domain by
 /// domain). A cell at pole e of a domain's frame has the index of the cell at pole 0 that F_e⁻¹ carries it to.
-fn sides(
+fn sides_from_near(
     ctx: &Context,
     t: &Tables,
     ix: &CellIndex,
-    dom: &Domains,
+    dom_near: &[([Vec4; 4], Option<[Iv4; 4]>)],
     cells: &[(u32, u32, u8)],
 ) -> Result<Vec<Side>, String> {
-    let (kp, poles) = (&ctx.kplus, &ctx.model.poles);
+    let kp = &ctx.kplus;
     let mut sides: Vec<Side> = Vec::new();
     let mut open: Option<(u32, u16)> = None;
     for &(d, ti, occ) in cells {
@@ -588,15 +619,13 @@ fn sides(
             Some((current, back)) if current == d => back,
             _ => {
                 let frame = kp.frame_idx[t.pole[ti as usize] as usize] as usize;
-                let near = std::array::from_fn(|j| {
-                    let n = &poles[kp.perms[frame][ix.near0[j] as usize] as usize];
-                    if d == 0 {
-                        n.clone()
-                    } else {
-                        matvec(&dom.reps[d as usize], n)
-                    }
+                let (near, near_iv) = &dom_near[d as usize];
+                sides.push(Side {
+                    near: near.clone(),
+                    near_iv: *near_iv,
+                    ins: Vec::new(),
+                    outs: vec![false; ix.local0.len()],
                 });
-                sides.push(Side { near, ins: Vec::new(), outs: vec![false; ix.local0.len()] });
                 open = Some((d, kp.inv[frame]));
                 kp.inv[frame]
             }
@@ -615,76 +644,277 @@ fn sides(
     Ok(sides)
 }
 
-/// What J1's `Restorer.scores` reads at a cap: blocked, uncertain under the classification budget, or open with N_c
-/// and N_c after each of the cap's twists in menu order (none when N_c = 0, as in J1).
+/// Active cut cells and domain `near` frames for one cap `c` directly from `state`, without computing tree facts
+/// or full-state domain IDs: a pose `P` contributes cells to cap `c` iff `Pᵀ n_c = n_e` for a pole `e` (checked
+/// in O(log 600) by proven 2^40 interval rejection plus exact check), and two active poses lie in the same right
+/// `K⁺`-coset iff their four world nearest poles `{P F_e u_j}` coincide as a set (O(1) hash lookup, yielding
+/// `k = F_{e_rep} s F_e⁻¹` directly from `CellIndex::pair` with zero `matmul`).
+fn cap_cells_direct_until(
+    ctx: &Context,
+    t: &Tables,
+    state: &State,
+    c: usize,
+    mark: &mut MarkBuf,
+    cancel: Cancel,
+) -> Result<(Vec<([Vec4; 4], Option<[Iv4; 4]>)>, Vec<(u32, u32, u8)>), Halt> {
+    let (poses, piece_pose) = (state.poses(), state.pose_ids());
+    let (kp, model, ix) = (&ctx.kplus, &ctx.model, &t.cell_index);
+    let poles = &model.poles;
+    let f_c = kp.frame_idx[c] as usize;
+    let near_c: [Vec4; 4] = std::array::from_fn(|j| poles[kp.perms[f_c][ix.near0[j] as usize] as usize].clone());
+    let near_c_iv: [Iv4; 4] = std::array::from_fn(|j| model.pole_iv[kp.perms[f_c][ix.near0[j] as usize] as usize]);
+    let mut dom_near: Vec<([Vec4; 4], Option<[Iv4; 4]>)> = vec![(near_c, Some(near_c_iv))];
+    let mut pole_of_dom: Vec<usize> = vec![c];
+    let mut by_near: HashMap<[Vec4; 4], (u16, usize)> = HashMap::new();
+    let mut dom_of_pose: Vec<u16> = vec![u16::MAX; poses.len()];
+    let mut kpart_of_pose: Vec<u16> = vec![0u16; poses.len()];
+    for (pid, pose) in poses.iter().enumerate() {
+        cancel.check()?;
+        match pose {
+            Pose::K(k) => {
+                dom_of_pose[pid] = 0;
+                kpart_of_pose[pid] = *k;
+            }
+            Pose::M(m) => {
+                let meta = state.pose_meta(pid as u32);
+                let g_iv = meta.and_then(|x| x.iv.as_ref());
+                let g_small = meta.and_then(|x| x.small.as_ref());
+                let Some(ep) = model.pole_of_pullback(m, g_iv, g_small, c) else {
+                    continue;
+                };
+                let fe = kp.frame_idx[ep] as usize;
+                let near_poles: [usize; 4] = std::array::from_fn(|j| kp.perms[fe][ix.near0[j] as usize] as usize);
+                let near: [Vec4; 4] = std::array::from_fn(|j| {
+                    let np = near_poles[j];
+                    g_small
+                        .and_then(|sm| small_matvec_pole(sm, &model.n1[np], &model.n2[np]))
+                        .unwrap_or_else(|| matvec(m, &poles[np]))
+                });
+                let mut key = near.clone();
+                key.sort_by(cmp_triples);
+                if let Some(&(d, rep_e)) = by_near.get(&key) {
+                    let rep_near = &dom_near[d as usize].0;
+                    let j1 = rep_near
+                        .iter()
+                        .position(|v| *v == near[0])
+                        .ok_or("active coset near-set disagrees on first pole")?;
+                    let j2 = rep_near
+                        .iter()
+                        .position(|v| *v == near[1])
+                        .ok_or("active coset near-set disagrees on second pole")?;
+                    let s_pos = ix.pair[j1][j2];
+                    if s_pos >= kp.stab0.len() {
+                        return Err("active coset near-set mapped two nearest poles to one".into());
+                    }
+                    let s = kp.stab0[s_pos];
+                    let k = kp.compose(kp.frame_idx[rep_e], kp.compose(s, kp.inv[fe]));
+                    dom_of_pose[pid] = d;
+                    kpart_of_pose[pid] = k;
+                } else {
+                    let d = u16::try_from(dom_near.len()).map_err(|_| "active domain count exceeds u16")?;
+                    let near_iv = g_iv.and_then(|iv| {
+                        let a = iv_matvec(iv, &model.pole_iv[near_poles[0]])?;
+                        let b = iv_matvec(iv, &model.pole_iv[near_poles[1]])?;
+                        let c2 = iv_matvec(iv, &model.pole_iv[near_poles[2]])?;
+                        let d2 = iv_matvec(iv, &model.pole_iv[near_poles[3]])?;
+                        Some([a, b, c2, d2])
+                    });
+                    dom_of_pose[pid] = d;
+                    kpart_of_pose[pid] = 0;
+                    dom_near.push((near, near_iv));
+                    pole_of_dom.push(ep);
+                    by_near.insert(key, (d, ep));
+                }
+            }
+        }
+    }
+    let mut e_orig_of_pose: Vec<u16> = vec![u16::MAX; poses.len()];
+    for pid in 0..poses.len() {
+        let d = dom_of_pose[pid];
+        if d != u16::MAX {
+            let k = kpart_of_pose[pid];
+            e_orig_of_pose[pid] = kp.perms[kp.inv[k as usize] as usize][pole_of_dom[d as usize]];
+        }
+    }
+    let mut active_chambers: Vec<Vec<u32>> = vec![Vec::new(); dom_near.len()];
+    let mut has_lattice = false;
+    for (p, &pid) in piece_pose.iter().enumerate() {
+        if p % CHECKED == 0 {
+            cancel.check()?;
+        }
+        let e_orig = e_orig_of_pose[pid as usize];
+        if e_orig != u16::MAX {
+            let d = dom_of_pose[pid as usize];
+            if d == 0 {
+                has_lattice = true;
+            }
+            if ((t.touch_bits[p][e_orig as usize / 64] >> (e_orig % 64)) & 1) != 0 {
+                let k = kpart_of_pose[pid as usize];
+                let q = if k == 0 {
+                    p as u32
+                } else {
+                    let (o, tr) = ctx.regions.rep_of(p);
+                    t.piece_of[o * ORDER + kp.compose(k, tr) as usize]
+                };
+                active_chambers[d as usize].push(q);
+            }
+        }
+    }
+    let mut cells = Vec::new();
+    for (d, chambers) in active_chambers.iter().enumerate() {
+        cancel.check()?;
+        if chambers.is_empty() && !(d == 0 && has_lattice) {
+            continue;
+        }
+        let stamp = mark.next_stamp();
+        for &q in chambers {
+            mark.stamp[q as usize] = stamp;
+        }
+        if d == 0 {
+            mark.stamp[CORE as usize] = stamp;
+        }
+        for &ti in &t.by_pole[pole_of_dom[d]] {
+            let lo_held = mark.stamp[t.lo[ti as usize] as usize] == stamp;
+            let up_held = mark.stamp[t.up[ti as usize] as usize] == stamp;
+            let occ = match (lo_held, up_held) {
+                (false, false) => continue,
+                (true, true) => 0u8,
+                (true, false) => 1,
+                (false, true) => 2,
+            };
+            cells.push((d as u32, ti, occ));
+        }
+    }
+    Ok((dom_near, cells))
+}
+
+#[inline]
+fn iv4_overlap(a: &Iv4, b: &Iv4) -> bool {
+    (0..4).all(|k| a[k].0 <= b[k].1 && b[k].0 <= a[k].1)
+}
+
 enum Score {
     Blocked,
     Uncertain,
-    Open { now: i64, after: Vec<i64> },
+    Open { now: i64, after: Vec<i64>, inside: Vec<u32> },
 }
 
-/// A trial state of the repair list, with its domains once they are read.
 struct Trial {
     state: State,
-    dom: Option<Domains>,
 }
 
 impl Trial {
     fn new(state: State) -> Trial {
-        Trial { state, dom: None }
+        Trial { state }
     }
 }
 
 /// J1's `Restorer.scores(c)` on a trial state: c's status and, when c is admissible, N_c and N_c after each twist g of
-/// `twists` (rim.py's `misalignment`). Under g an inside cell of a domain D lands in the domain D' = g·D on the cell
-/// that k carries it to (R_D' k = g R_D, k in K⁺), and it is aligned there when D' holds that cell's lower side; so N_c
-/// after g is In_c + Out_c − 2·(the inside cells landing on a held lower side), and a cell whose domain g·D has no
-/// side at c lands on none. No coset is searched: k = F_e' s F_e⁻¹ with s in the stabiliser of pole 0, and g carries
-/// the world images of two nearest poles of D's side to those of D' exactly when s carries them, which names s.
+/// `twists` (rim.py's `misalignment`). Uses proven 2^40 interval overlap to reject non-matching `(g, side)` pairs
+/// before exact `Q5` equality verification; falls back to exact `HashMap` lookup if any interval is absent.
+#[allow(clippy::too_many_arguments)]
 fn score_until(
     ctx: &Context,
     t: &Tables,
-    ix: &CellIndex,
     trial: &mut Trial,
     c: usize,
     twists: &[Twist],
+    twist_ivs: &[Option<IvMat>],
+    need_inside: bool,
     budget: Option<u64>,
+    mark: &mut MarkBuf,
     cancel: Cancel,
 ) -> Result<Score, Halt> {
-    match trial.state.classify_until(ctx, c, true, true, budget, cancel)?.status() {
+    let cl = trial.state.classify_until(ctx, c, need_inside, true, budget, cancel)?;
+    match cl.status() {
         Status::Admissible => {}
         Status::Blocked => return Ok(Score::Blocked),
         Status::Uncertain => return Ok(Score::Uncertain),
         other => return Err(format!("cap {c}: a classification has status {}", other.as_str()).into()),
     }
-    if trial.dom.is_none() {
-        let facts = pose_facts_until(ctx, t, &trial.state, cancel)?;
-        trial.dom = Some(domains_until(ctx, t, &trial.state, &facts, cancel)?);
-    }
-    let dom = trial.dom.as_ref().ok_or("a trial state without domains")?;
-    let cells = cap_cells_until(ctx, t, dom, c, cancel)?;
+    let inside = cl.inside.unwrap_or_default();
+    let (dom_near, cells) = cap_cells_direct_until(ctx, t, &trial.state, c, mark, cancel)?;
     let rim = rim_of(&cells);
     let now = rim.n();
     if now == 0 {
-        return Ok(Score::Open { now, after: Vec::new() });
+        return Ok(Score::Open { now, after: Vec::new(), inside });
     }
-    let sides = sides(ctx, t, ix, dom, &cells)?;
-    let mut targets: HashMap<&Vec4, Vec<(usize, usize)>> = HashMap::new();
+    let ix = &t.cell_index;
+    let sides = sides_from_near(ctx, t, ix, &dom_near, &cells)?;
+    let mut target_ivs: Vec<(i64, i64, usize, usize)> = Vec::new();
+    let mut all_targets_iv = true;
     for (s, side) in sides.iter().enumerate().filter(|(_, side)| side.outs.contains(&true)) {
-        for (j, v) in side.near.iter().enumerate() {
-            targets.entry(v).or_default().push((s, j));
+        match &side.near_iv {
+            Some(niv) => {
+                for j in 0..4 {
+                    target_ivs.push((niv[j][0].0, niv[j][0].1, s, j));
+                }
+            }
+            None => all_targets_iv = false,
         }
     }
+    if all_targets_iv {
+        target_ivs.sort_unstable_by_key(|&(lo, _, _, _)| lo);
+    }
+    let mut targets_exact: Option<HashMap<&Vec4, Vec<(usize, usize)>>> = None;
     let identity = identity4();
     let mut after = Vec::with_capacity(twists.len());
-    for g in twists {
+    for (gi, g) in twists.iter().enumerate() {
         cancel.check()?;
         if *g.matrix == identity {
             after.push(now);
             continue;
         }
+        let g_iv = twist_ivs.get(gi).copied().flatten();
         let mut matches = 0i64;
         for side in sides.iter().filter(|side| !side.ins.is_empty()) {
+            if all_targets_iv {
+                if let (Some(giv), Some(siv)) = (g_iv.as_ref(), side.near_iv.as_ref()) {
+                    if let (Some(u1_iv), Some(u2_iv)) = (iv_matvec(giv, &siv[0]), iv_matvec(giv, &siv[1])) {
+                        let end = target_ivs.partition_point(|&(t_lo, _, _, _)| t_lo <= u1_iv[0].1);
+                        let mut exact_u1: Option<Vec4> = None;
+                        let mut exact_u2: Option<Vec4> = None;
+                        'cand: for &(_, t_hi, s2, j1) in &target_ivs[..end] {
+                            if t_hi < u1_iv[0].0 {
+                                continue;
+                            }
+                            let target = &sides[s2];
+                            let tiv = target.near_iv.as_ref().expect("all targets have iv");
+                            if !iv4_overlap(&u1_iv, &tiv[j1]) {
+                                continue;
+                            }
+                            for j2 in 0..4 {
+                                if j2 == j1 || !iv4_overlap(&u2_iv, &tiv[j2]) {
+                                    continue;
+                                }
+                                let u1 = exact_u1.get_or_insert_with(|| matvec(&g.matrix, &side.near[0]));
+                                if *u1 != target.near[j1] {
+                                    continue 'cand;
+                                }
+                                let u2 = exact_u2.get_or_insert_with(|| matvec(&g.matrix, &side.near[1]));
+                                if *u2 != target.near[j2] {
+                                    continue;
+                                }
+                                let sigma =
+                                    ix.sigma.get(ix.pair[j1][j2]).ok_or("a twist carries two nearest poles to one")?;
+                                matches += side.ins.iter().filter(|&&i| target.outs[sigma[i as usize] as usize]).count()
+                                    as i64;
+                                break 'cand;
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            let targets = targets_exact.get_or_insert_with(|| {
+                let mut map: HashMap<&Vec4, Vec<(usize, usize)>> = HashMap::new();
+                for (s, side) in sides.iter().enumerate().filter(|(_, side)| side.outs.contains(&true)) {
+                    for (j, v) in side.near.iter().enumerate() {
+                        map.entry(v).or_default().push((s, j));
+                    }
+                }
+                map
+            });
             let Some(found) = targets.get(&matvec(&g.matrix, &side.near[0])) else {
                 continue;
             };
@@ -701,7 +931,7 @@ fn score_until(
         }
         after.push(rim.n_in + rim.n_out - 2 * matches);
     }
-    Ok(Score::Open { now, after })
+    Ok(Score::Open { now, after, inside })
 }
 
 /// The item of lowest value, the smaller index on a tie ([`TIE_RULE`]).
@@ -774,23 +1004,6 @@ impl RepairJob {
                 self.answer("cut_off", Some(message), Some(KERNEL_COST))
             }
         }
-    }
-}
-
-/// Plays a twist on a trial state: `None` once it is applied, the stop when the classification budget leaves its cap
-/// uncertain. Any other refusal is an engine error, since the cap was just read admissible on this state.
-fn play_until(
-    ctx: &Context,
-    state: &mut State,
-    twist: &Twist,
-    budget: Option<u64>,
-    cancel: Cancel,
-) -> Result<Option<Stop>, Halt> {
-    let outcome = state.apply_until(ctx, twist, budget, &[], cancel)?;
-    match outcome.status {
-        Status::Admissible => Ok(None),
-        Status::Uncertain => Ok(Some(Stop::Uncertain(twist.grip))),
-        other => Err(format!("cap {}: a twist read admissible is {} when played", twist.grip, other.as_str()).into()),
     }
 }
 
@@ -875,16 +1088,18 @@ impl RepairChunk {
 struct ActiveRepair {
     cap: usize,
     eval_budget: Option<u64>,
-    ix: CellIndex,
     twists_c: Vec<Twist>,
+    twist_ivs_c: Vec<Option<IvMat>>,
     now_c: i64,
     after_c: Vec<i64>,
+    inside_c: Vec<u32>,
     base: Trial,
-    neighbours: Vec<(usize, Vec<Twist>)>,
+    neighbours: Vec<(usize, Vec<Twist>, Vec<Option<IvMat>>)>,
     items: Vec<usize>,
     item_pos: usize,
     nbr_pos: usize,
     current_sx: Option<Trial>,
+    mark: MarkBuf,
 }
 
 /// A resumable repair search at a named cap, stepped in caller-chosen chunks of `(x, d)` pairs with live cancellation
@@ -965,30 +1180,28 @@ impl RepairSearch {
             Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
             Err(Halt::Failed(e)) => return Err(e),
         };
-        let ix = match CellIndex::build_until(ctx, t, cancel) {
-            Ok(ix) => ix,
-            Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
-            Err(Halt::Failed(e)) => return Err(e),
-        };
         let twists_c = menu.for_cap(ctx, c).map_err(|e| e.to_string())?;
+        let twist_ivs_c: Vec<Option<IvMat>> = twists_c.iter().map(|tw| mat_iv(&tw.matrix)).collect();
+        let mut mark = MarkBuf::new();
         let mut base = Trial::new(state.clone());
-        let (now_c, after_c) = match score_until(ctx, t, &ix, &mut base, c, &twists_c, eval_budget, cancel) {
-            Ok(Score::Uncertain) => return Ok(ended(RepairStatus::CutOff, job.stopped(Stop::Uncertain(c)))),
-            Ok(Score::Blocked) => {
-                let msg = Some(format!("cap {c} is blocked or uncertain"));
-                return Ok(ended(RepairStatus::Failed, job.answer("error", msg, None)));
-            }
-            Ok(Score::Open { now: 0, .. }) => {
-                let message = format!("cap {c} is closed (N_c = 0), not misaligned");
-                return Ok(ended(RepairStatus::Failed, job.answer("error", Some(message), None)));
-            }
-            Ok(Score::Open { now, after }) => (now, after),
-            Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
-            Err(Halt::Failed(e)) => return Err(e),
-        };
+        let (now_c, after_c, inside_c) =
+            match score_until(ctx, t, &mut base, c, &twists_c, &twist_ivs_c, true, eval_budget, &mut mark, cancel) {
+                Ok(Score::Uncertain) => return Ok(ended(RepairStatus::CutOff, job.stopped(Stop::Uncertain(c)))),
+                Ok(Score::Blocked) => {
+                    let msg = Some(format!("cap {c} is blocked or uncertain"));
+                    return Ok(ended(RepairStatus::Failed, job.answer("error", msg, None)));
+                }
+                Ok(Score::Open { now: 0, .. }) => {
+                    let message = format!("cap {c} is closed (N_c = 0), not misaligned");
+                    return Ok(ended(RepairStatus::Failed, job.answer("error", Some(message), None)));
+                }
+                Ok(Score::Open { now, after, inside }) => (now, after, inside),
+                Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
+                Err(Halt::Failed(e)) => return Err(e),
+            };
         let mut neighbours = Vec::new();
         for d in meeting_caps(ctx, c)? {
-            match base.state.classify_until(ctx, d, true, true, eval_budget, cancel) {
+            match base.state.classify_until(ctx, d, false, true, eval_budget, cancel) {
                 Ok(cl) => match cl.status() {
                     Status::Admissible => {}
                     Status::Blocked => continue,
@@ -998,17 +1211,18 @@ impl RepairSearch {
                 Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
                 Err(Halt::Failed(e)) => return Err(e),
             }
-            let dom = base.dom.as_ref().ok_or("the input state without domains")?;
-            let cells_d = match cap_cells_until(ctx, t, dom, d, cancel) {
+            let (_, cells_d) = match cap_cells_direct_until(ctx, t, &base.state, d, &mut mark, cancel) {
                 Ok(cells) => cells,
                 Err(Halt::Cancelled) => return Ok(ended(RepairStatus::Cancelled, job.stopped(Stop::Cancelled))),
                 Err(Halt::Failed(e)) => return Err(e),
             };
             if rim_of(&cells_d).n() > 0 {
-                neighbours.push((d, menu.for_cap(ctx, d).map_err(|e| e.to_string())?));
+                let twists_d = menu.for_cap(ctx, d).map_err(|e| e.to_string())?;
+                let ivs_d: Vec<Option<IvMat>> = twists_d.iter().map(|tw| mat_iv(&tw.matrix)).collect();
+                neighbours.push((d, twists_d, ivs_d));
             }
         }
-        job.meeting = neighbours.iter().map(|(d, _)| *d).collect();
+        job.meeting = neighbours.iter().map(|(d, _, _)| *d).collect();
         let identity = identity4();
         let items: Vec<usize> = (0..twists_c.len()).filter(|&x| *twists_c[x].matrix != identity).collect();
         let total_pairs = (items.len() as u64) * (neighbours.len() as u64);
@@ -1018,16 +1232,18 @@ impl RepairSearch {
             active: Some(ActiveRepair {
                 cap: c,
                 eval_budget,
-                ix,
                 twists_c,
+                twist_ivs_c,
                 now_c,
                 after_c,
+                inside_c,
                 base,
                 neighbours,
                 items,
                 item_pos: 0,
                 nbr_pos: 0,
                 current_sx: None,
+                mark,
             }),
             terminal: None,
             total_pairs,
@@ -1132,12 +1348,8 @@ impl RepairSearch {
                         break;
                     }
                     let mut sx = Trial::new(run.base.state.clone());
-                    match play_until(ctx, &mut sx.state, &run.twists_c[x], run.eval_budget, cancel) {
-                        Ok(None) => run.current_sx = Some(sx),
-                        Ok(Some(s)) => {
-                            stop = Some(s);
-                            break;
-                        }
+                    match sx.state.commit_known(ctx, &run.twists_c[x], &run.inside_c, cancel) {
+                        Ok(()) => run.current_sx = Some(sx),
                         Err(Halt::Cancelled) => {
                             stop = Some(Stop::Cancelled);
                             break;
@@ -1159,9 +1371,20 @@ impl RepairSearch {
                             break 'items;
                         }
                     }
-                    let (d, twists_d) = &run.neighbours[run.nbr_pos];
+                    let (d, twists_d, twist_ivs_d) = &run.neighbours[run.nbr_pos];
                     let sx = run.current_sx.as_mut().expect("opened item has trial state");
-                    let scored = match score_until(ctx, t, &run.ix, sx, *d, twists_d, run.eval_budget, cancel) {
+                    let scored = match score_until(
+                        ctx,
+                        t,
+                        sx,
+                        *d,
+                        twists_d,
+                        twist_ivs_d,
+                        true,
+                        run.eval_budget,
+                        &mut run.mark,
+                        cancel,
+                    ) {
                         Ok(s) => s,
                         Err(Halt::Cancelled) => {
                             stop = Some(Stop::Cancelled);
@@ -1178,7 +1401,7 @@ impl RepairSearch {
                             break 'items;
                         }
                         Score::Blocked | Score::Open { now: 0, .. } => (None, text("d_blocked_or_closed")),
-                        Score::Open { now: n_d, after: a_d } => {
+                        Score::Open { now: n_d, after: a_d, inside: inside_d } => {
                             let y = match lowest(&a_d) {
                                 Ok(y) => y,
                                 Err(e) => {
@@ -1190,12 +1413,8 @@ impl RepairSearch {
                                 (None, text("d_no_drop"))
                             } else {
                                 let mut sxy = Trial::new(sx.state.clone());
-                                match play_until(ctx, &mut sxy.state, &twists_d[y], run.eval_budget, cancel) {
-                                    Ok(None) => {}
-                                    Ok(Some(s)) => {
-                                        stop = Some(s);
-                                        break 'items;
-                                    }
+                                match sxy.state.commit_known(ctx, &twists_d[y], &inside_d, cancel) {
+                                    Ok(()) => {}
                                     Err(Halt::Cancelled) => {
                                         stop = Some(Stop::Cancelled);
                                         break 'items;
@@ -1208,11 +1427,13 @@ impl RepairSearch {
                                 let scored_c = match score_until(
                                     ctx,
                                     t,
-                                    &run.ix,
                                     &mut sxy,
                                     run.cap,
                                     &run.twists_c,
+                                    &run.twist_ivs_c,
+                                    false,
                                     run.eval_budget,
+                                    &mut run.mark,
                                     cancel,
                                 ) {
                                     Ok(s) => s,
@@ -1230,7 +1451,7 @@ impl RepairSearch {
                                         stop = Some(Stop::Uncertain(run.cap));
                                         break 'items;
                                     }
-                                    Score::Open { now: n_c, after: a_c } if n_c > 0 => {
+                                    Score::Open { now: n_c, after: a_c, .. } if n_c > 0 => {
                                         let z = match lowest(&a_c) {
                                             Ok(z) => z,
                                             Err(e) => {

@@ -34,6 +34,7 @@
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
+//! | `moments` | `[{moment, entry, left}]` | The moments of a finished puzzle that the command earned, at most one: `moment` is `colours_restored` or `complete`, `entry` the action that earned it, `left` the pieces still away from home. Each moment stands on one receipt. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
@@ -48,7 +49,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 
 use c600_command::{
-    CancelReason, Error as LayerError, HistoryPosition, Position, Receipt, ResolvedDraft, Revision, Status,
+    CancelReason, Error as LayerError, HistoryPosition, Moment, Position, Receipt, ResolvedDraft, Revision, Status,
 };
 use c600_kernel::json::{self, Value};
 
@@ -73,8 +74,10 @@ pub const M6H_JOB_SESSION: u32 = 0;
 pub const M6H_JOB_VIEW: u32 = 1;
 /// A job of the research session ([`crate::research`]).
 pub const M6H_JOB_RESEARCH: u32 = 2;
+/// The solve that is being opened beside the open one ([`crate::lifecycle::m6h_lifecycle_start`]).
+pub const M6H_JOB_OPENING: u32 = 3;
 /// The owners' names, by their code.
-pub const OWNERS: [&str; 3] = ["session", "view", "research"];
+pub const OWNERS: [&str; 4] = ["session", "view", "research", "opening"];
 
 // ----- the extension modules' refusal
 
@@ -348,6 +351,22 @@ fn how(before: &HistoryPosition, after: &HistoryPosition, order: u64) -> Option<
     }
 }
 
+/// The moments the solve earned between two positions. An opening that finds a turn landed whose fate was unknown gives
+/// the turn's moment; another solve's moments, and those from before the handle's first session, are not this step's.
+fn moments_json(before: Option<&Position>, after: &Position) -> Value {
+    let since = before.filter(|before| before.revision.session == after.revision.session).map(|before| before.order);
+    let earned = after.moments.iter().filter(|moment| since.is_some_and(|order| moment.entry > order));
+    Value::Array(earned.map(moment_json).collect())
+}
+
+pub(crate) fn moment_json(moment: &Moment) -> Value {
+    json::object([
+        ("moment", text(Some(moment.kind.name()))),
+        ("entry", number(moment.entry)),
+        ("left", number(moment.left as u64)),
+    ])
+}
+
 fn history_json(before: Option<&Position>, after: &Position) -> Value {
     let place =
         |at: &HistoryPosition| json::object([("cursor", number(at.undo)), ("length", number(at.undo + at.redo))]);
@@ -425,6 +444,7 @@ impl Entry {
             ("preview", count(step.preview)),
             ("job", count(step.job)),
             ("result", result),
+            ("moments", moments_json(step.before.as_ref(), &step.after)),
             ("rollback", step.rollback.clone().unwrap_or(Value::Null)),
             ("document", step.document.clone().unwrap_or(Value::Null)),
             (
@@ -491,7 +511,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
-    /// How much of it is done and how much there is, in pairs for a repair list; `None` where nothing counts it.
+    /// How much of it is done and how much there is, in pairs for a repair list and in transactions for an opening;
+    /// `None` where nothing counts it.
     pub progress: Option<(u64, u64)>,
 }
 
@@ -818,6 +839,8 @@ impl ShellHost {
         if let Some(research) = Refusal::optional(crate::research::jobs(&self.research)).map_err(refused)? {
             jobs.extend(research);
         }
+        self.land_opening();
+        jobs.extend(self.openings.job());
         Ok(jobs)
     }
 
@@ -895,6 +918,7 @@ impl ShellHost {
                 self.host.cancel(c600_display::plan::CommandId(job));
                 self.settle_views();
             }
+            M6H_JOB_OPENING => self.stop_opening(),
             _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))
@@ -948,8 +972,8 @@ pub unsafe extern "C" fn m6h_receipts(handle: *mut ShellHost, after: u64, out_la
 
 /// The live jobs of every owner and the finished jobs' results ([`crate::m6h_answer`]): `{"version", "jobs", "results"}`.
 /// A job is `{"owner", "job", "command", "request", "row", "state", "progress"}` (`waiting` or `running`; `row` is null
-/// for a job no row started; `progress` is `{"done", "total"}` in pairs for a repair list that runs, once they are
-/// counted, and null otherwise), a result
+/// for a job no row started; `progress` is `{"done", "total"}` in pairs for a repair list that runs and in transactions
+/// for a solve that is being opened, once they are counted, and null otherwise), a result
 /// `{"owner", "job", "command", "request", "row", "type", "digest", "state_digest", "session", "epoch", "stale",
 /// "dropped"}`, where `session` and `epoch` say where it was made.
 ///
@@ -1025,7 +1049,8 @@ pub unsafe extern "C" fn m6h_job_result(
     }
 }
 
-/// Cancels the live job `job` of `owner` ([`M6H_JOB_SESSION`], [`M6H_JOB_VIEW`] or [`M6H_JOB_RESEARCH`]). A job that is
+/// Cancels the live job `job` of `owner` ([`M6H_JOB_SESSION`], [`M6H_JOB_VIEW`], [`M6H_JOB_RESEARCH`] or
+/// [`M6H_JOB_OPENING`], whose receipt follows once its worker has let go of the folder). A job that is
 /// cancelled publishes nothing, and an earlier result stays. `*out_cancelled`, when not null, gets 1 when the job
 /// ended by this call and 0 otherwise; [`crate::m6h_answer`] gives `{"version", "cancelled", "code", "message"}`, the
 /// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel. A

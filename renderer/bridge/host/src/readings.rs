@@ -1,6 +1,6 @@
 //! What the window reads of the open solve (K2 P4, draft): the pages of its two histories, what may be done with one entry,
-//! its macro library, the macro that is chosen, and the three phases of the draft. The lists are the command layer's; the
-//! window never makes one of its own from receipts.
+//! its macro library, the macro that is chosen, the three phases of the draft, and how far the puzzle is from finished.
+//! The lists are the command layer's; the window never makes one of its own from receipts.
 //!
 //! [`m6h_solve_read`] takes one request and writes one answer for [`crate::m6h_answer`]. It runs on the frame thread and
 //! waits for nothing but a batch of keys in flight, as every reading of the session does. It mints no token, starts no job,
@@ -13,6 +13,7 @@
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
+//! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
 //!
 //! ## An answer
 //!
@@ -35,13 +36,27 @@
 //! - A phase is `{"phase", "record", "parts", "turns", "letters", "refusal", "notice"}`: its parts in order, the number of
 //!   its turns and the turns, or why it gives none. Parts or letters that are too long for an answer are null, and `notice`
 //!   says so; no part is left out of a list.
+//! - Of `solve.completion`, `facts` are the present head's, or null when they are not known: never zero, never finished.
+//!   They are `{"complete", "colours_restored", "left", "centres": row, "orbits": [row, ...]}` with the 35 orbits in their
+//!   fixed order, and a row is `{"orbit", "solved", "pieces", "home", "moved", "turned", "off_lattice", "colours"}`:
+//!   how many of its pieces are home, stand elsewhere, are turned in place or are off the lattice (Jumble only), and how
+//!   many show every colour at home. `solve` is `{"entry", "start", "practice"}`: the action that began it (0 for the
+//!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, and a practice copy
+//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left"}` as in a receipt, which tells each
+//!   when it comes ([`crate::results`]). `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
+//!   the order of their numbers, which says nothing else: `{"piece", "orbit", "stands", "issue"}`, where a piece's home
+//!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
+//!   `next` is the last piece of the page when more follow, for `after`.
 
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::solving::DraftPhase;
 use c600_command::{code, CommandLayer, Error, LibraryMacro, Store};
+use c600_jumble::completion::{CompletionFacts, LeftPiece, OrbitCompletion, PieceIssue};
+use c600_kernel::completion::moments::SolveStart;
 use c600_kernel::json::{self, Value};
 
+use crate::results::moment_json;
 use crate::services::stamped;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
@@ -52,6 +67,8 @@ mod tests;
 pub const READINGS_VERSION: i64 = 1;
 /// The most bytes that the parts, and that the letters, of one phase take in an answer.
 const PHASE_BYTES: usize = PAGE_BYTES / 8;
+/// The most pieces that a page of `solve.completion` lists.
+pub const LEFT_LIMIT: usize = 1000;
 const LONG_PHASE: &str = "This phase is too long to list.";
 
 fn text(value: &str) -> Value {
@@ -83,6 +100,7 @@ pub fn answer<S: Store>(layer: &mut CommandLayer<S>, request: &str) -> Result<Va
         "history.page" => layer.history_page(&asked),
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &asked),
+        "solve.completion" => completion(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer)),
         "draft.phases" if bare => Ok(phases(layer)),
         "macro.selected" | "draft.phases" => return Err(invalid("takes no arguments")),
@@ -186,6 +204,80 @@ fn phase_json(phase: DraftPhase) -> Value {
         ("letters", word.unwrap_or(Value::Null)),
         ("refusal", refusal),
         ("notice", if long { text(LONG_PHASE) } else { Value::Null }),
+    ])
+}
+
+fn completion<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Error> {
+    let form = || Error::new(code::ARGUMENT_FORM, "the facts take a limit, a piece to go on after and a reading");
+    let fields = asked.as_object().filter(|fields| fields.len() == 3).ok_or_else(form)?;
+    let whole = |name: &str| fields.get(name).and_then(Value::as_i64).and_then(|n| usize::try_from(n).ok());
+    let limit = whole("limit").filter(|&limit| limit <= LEFT_LIMIT).ok_or_else(form)?;
+    let after = match (fields.get("after").ok_or_else(form)?, fields.get("at").ok_or_else(form)?) {
+        (Value::Null, Value::Null) => None,
+        (_, at) => {
+            let after = whole("after").ok_or_else(form)?;
+            layer.check_reading(at)?;
+            Some(after)
+        }
+    };
+    let reading = layer.completion();
+    let page = if limit == 0 { None } else { layer.completion_left(after, limit) };
+    let (pieces, more) = page.unwrap_or_default();
+    let next = pieces.last().filter(|_| more).map_or(Value::Null, |last| number(last.piece as u64));
+    let start = match reading.start {
+        SolveStart::Mixed => "mixed",
+        SolveStart::AtHome => "home",
+        SolveStart::Unknown => "unknown",
+    };
+    let solve = json::object([
+        ("entry", number(reading.solve)),
+        ("start", text(start)),
+        ("practice", Value::Bool(reading.practice)),
+    ]);
+    Ok(json::object([
+        ("facts", reading.facts.as_ref().map_or(Value::Null, facts_json)),
+        ("solve", solve),
+        ("moments", Value::Array(reading.moments.iter().map(moment_json).collect())),
+        ("pieces", Value::Array(pieces.iter().map(left_json).collect())),
+        ("next", next),
+    ]))
+}
+
+fn facts_json(facts: &CompletionFacts) -> Value {
+    let row = |row: &OrbitCompletion| {
+        json::object([
+            ("orbit", Value::Int(row.orbit.into())),
+            ("solved", Value::Bool(row.home == row.pieces)),
+            ("pieces", number(row.pieces as u64)),
+            ("home", number(row.home as u64)),
+            ("moved", number(row.position_wrong as u64)),
+            ("turned", number(row.turned_in_place as u64)),
+            ("off_lattice", number(row.off_lattice as u64)),
+            ("colours", number(row.colour_home as u64)),
+        ])
+    };
+    // The centres' row is the first (`c600_command::CompletionReading`).
+    let (centres, orbits) = facts.orbits.split_at(1);
+    json::object([
+        ("complete", Value::Bool(facts.complete)),
+        ("colours_restored", Value::Bool(facts.colours_restored)),
+        ("left", number(facts.left as u64)),
+        ("centres", row(&centres[0])),
+        ("orbits", Value::Array(orbits.iter().map(row).collect())),
+    ])
+}
+
+fn left_json(left: &LeftPiece) -> Value {
+    let issue = match left.issue {
+        PieceIssue::Moved => "moved",
+        PieceIssue::TurnedInPlace => "turned",
+        PieceIssue::OffLattice => "off_lattice",
+    };
+    json::object([
+        ("piece", number(left.piece as u64)),
+        ("orbit", Value::Int(left.orbit.into())),
+        ("stands", left.stands.map_or(Value::Null, |place| number(place as u64))),
+        ("issue", text(issue)),
     ])
 }
 

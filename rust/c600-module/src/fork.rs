@@ -4,8 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+mod kept;
 mod origin;
+pub use kept::*;
 pub use origin::*;
+
+use kept::within;
 
 use c600_check::{Grant, Policy};
 use c600_digest::sha256;
@@ -434,6 +438,7 @@ fn check(request: Request, policy: HostPolicy, contract: Pin, checker: Pin) -> R
 }
 
 /// Checks each selected fork as a standalone solving root before admitting it as a dependency.
+/// A fork that takes a shipped module's place is refused what that module does not do ([`Kept::fits`]).
 /// Returns a fresh module set and never changes an active version.
 pub fn prepare(request: Request, contract: Pin, checker: Pin) -> Result<Prepared, Problem> {
     let module = &request.root.current.record.key().module;
@@ -464,7 +469,8 @@ pub fn prepare(request: Request, contract: Pin, checker: Pin) -> Result<Prepared
         }
         policy = policy_for(a.document, policy)?;
         let standalone = Request { root: a.document, managed: &[], active: &[] };
-        check(standalone, policy.clone(), contract.clone(), checker.clone())?;
+        let alone = check(standalone, policy.clone(), contract.clone(), checker.clone())?;
+        within(a.target, &fork.key().module, &alone.package)?;
     }
     check(request, policy, contract, checker)
 }

@@ -9,7 +9,7 @@ use c600_overlay::{
     content, lay, plan, step, stored_changes, with_parts, without_effect, Binding, Overlay, Plan, Product,
     LAYOUT_IN_USE,
 };
-use common::{FULL, PRODUCT};
+use common::{PRODUCT, WITH_TOOL as FULL};
 
 /// The product with the router's own keys and the rows that the tests bind, as the host lays it.
 fn product() -> Product {
@@ -404,4 +404,19 @@ fn the_content_digest_is_of_the_settings_alone() {
     let linked = Overlay::parse(overlay.text_with_previous(Some(&"a".repeat(64))).as_bytes()).unwrap();
     assert_eq!(content(&overlay), content(&linked));
     assert_ne!(content(&overlay), content(&Overlay::default()));
+}
+
+/// The own modules have their own way back and are no part of the digest that the journal holds, so a change keeps its way
+/// back when one is put in or taken out. The digests that a journal holds from before are the same ones.
+#[test]
+fn the_content_digest_leaves_out_the_own_modules_and_is_the_one_of_before() {
+    let [full, with_tool] = [common::FULL, FULL].map(|text| Overlay::parse(text.as_bytes()).unwrap());
+    assert!(full.tools.is_empty() && !with_tool.tools.is_empty());
+    // Written down with the program before there were own modules.
+    let (empty, whole) = (
+        "ce9ebad3ba01443fc410e0862c95ecc753e41016902f21ab42d8b1ef6df258af",
+        "e78aa50108175b0d94ce7906e44391771b876641c2479519cf93b5754cd85300",
+    );
+    assert_eq!((content(&Overlay::default()).as_str(), content(&full).as_str()), (empty, whole));
+    assert_eq!(content(&with_tool), whole);
 }

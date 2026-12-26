@@ -165,6 +165,7 @@ use crate::workspace::{
 };
 use library::MACRO_SELECT_ROW;
 
+pub mod completion;
 pub mod computing;
 mod documents;
 mod earlier;
@@ -690,6 +691,9 @@ pub struct Position {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
+    /// Every moment the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
+    /// are the ones the command earned.
+    pub moments: Vec<completion::Moment>,
 }
 
 /// A live job (K2 P1, draft; [`CommandLayer::live_jobs`]): its ID, the command and request that started it, its row, and
@@ -1001,6 +1005,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     head: u64,
     changes: BTreeMap<u64, Change>,
     ledger: history::Ledger,
+    /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
+    completion: completion::Completion,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// ADR-D01.14's layout history: the undo and redo stacks of the completions whose row's undo class is `layout`
@@ -1126,6 +1132,7 @@ impl<S: Store> CommandLayer<S> {
         let full_witnessed = initial.model_id() == solved.model_id() && initial.digest() == solved.digest();
         let values = ValueStore::new(revision.epoch);
         let ledger = history::Ledger::at(&initial);
+        let completion = completion::Completion::at(&kernel, &initial);
         let start = Node {
             parent: 0,
             recipe: None,
@@ -1155,6 +1162,7 @@ impl<S: Store> CommandLayer<S> {
             head: 0,
             changes: BTreeMap::new(),
             ledger,
+            completion,
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1286,7 +1294,7 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, None)
+        Self::open_inner(kernel, table, secret, store, None, &mut |_, _| true)
     }
 
     /// [`CommandLayer::open`] with the twist menu `menu`, read in the exact model `context`, pinned before the replay
@@ -1304,7 +1312,25 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, Some((context, menu)))
+        Self::open_with_menu_while(kernel, table, secret, store, context, menu, &mut |_, _| true)
+    }
+
+    /// [`CommandLayer::open_with_menu`], which asks `goes_on` before each transaction it replays and after the last one,
+    /// with the number replayed and the number there are. At a `false` the opening ends with [`code::BY_USER`]. The
+    /// answer decides nothing else.
+    pub fn open_with_menu_while(
+        kernel: Arc<Kernel>,
+        table: Table,
+        secret: Secret,
+        store: S,
+        context: Arc<Context>,
+        menu: Menu,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<CommandLayer<S>, Error>
+    where
+        S: Reopen,
+    {
+        Self::open_inner(kernel, table, secret, store, Some((context, menu)), goes_on)
     }
 
     fn open_inner(
@@ -1313,6 +1339,7 @@ impl<S: Store> CommandLayer<S> {
         secret: Secret,
         mut store: S,
         pin: Option<(Arc<Context>, Menu)>,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<CommandLayer<S>, Error>
     where
         S: Reopen,
@@ -1347,11 +1374,18 @@ impl<S: Store> CommandLayer<S> {
             layer.pin_menu(context, menu)?;
         }
         layer.epochs.extend(history.epochs.iter().copied());
-        for transaction in &history.transactions {
+        let (total, stopped) = (history.transactions.len(), || Error::new(code::BY_USER, "the opening was stopped"));
+        for (done, transaction) in history.transactions.iter().enumerate() {
+            if !goes_on(done, total) {
+                return Err(stopped());
+            }
             if let Err(error) = layer.replay(transaction) {
                 layer.recovery = Some(error);
                 break;
             }
+        }
+        if !goes_on(total, total) {
+            return Err(stopped());
         }
         if layer.recovery.is_none() {
             layer.recovery = history.damaged.clone();
@@ -2242,6 +2276,7 @@ impl<S: Store> CommandLayer<S> {
             order: self.order,
             moves: of(History::Moves),
             layout: of(History::Layout),
+            moments: self.earned(),
         }
     }
 
@@ -4158,6 +4193,7 @@ impl<S: Store> CommandLayer<S> {
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
+        self.follow_completion(&transaction, &tree);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {

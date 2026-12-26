@@ -519,6 +519,11 @@ impl JournalStore {
 }
 
 impl Inner {
+    /// The files behind the disk: an accepted opening's are where its disk is now ([`SessionDisk::goes_on_in`]).
+    fn source(&self) -> Option<crate::disk::BackupFiles> {
+        self.opening.as_ref().map_or_else(|| self.source.clone(), Disk::backup_files)
+    }
+
     /// Reads the journal again after a write whose fate was unknown, so that what it holds decides the fate. A read or
     /// a sync that fails leaves the fate unknown.
     fn settle(&mut self) {
@@ -753,10 +758,8 @@ impl HistoryReader {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "recovery needs an accepted solve"));
         }
         inner
-            .source
-            .as_ref()
-            .and_then(|s| s.root())
-            .map(std::path::Path::to_owned)
+            .source()
+            .and_then(|s| s.root().map(std::path::Path::to_owned))
             .ok_or_else(|| Error::new(code::PERSISTENCE_FORMAT, "no private recovery folder"))
     }
 
@@ -764,8 +767,7 @@ impl HistoryReader {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .source
-            .clone()
+            .source()
             .ok_or_else(|| Error::new(code::PERSISTENCE_FORMAT, "disk has no backup reader"))
     }
 
@@ -914,6 +916,14 @@ impl SessionDisk {
     }
     fn disk(&self) -> MutexGuard<'_, Box<dyn Disk>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets this disk and every clone of it read and write `place` from now on, with its lock: a session that was read
+    /// while it was built goes on in the place where it was published. That both hold the same bytes is the caller's to
+    /// know ([`crate::fresh::Built::open`]).
+    pub fn goes_on_in(&self, place: SessionDisk) {
+        let place = std::mem::replace(&mut *place.disk(), Box::new(ReadOnlyFsDisk { root: PathBuf::new() }));
+        *self.disk() = place;
     }
 
     pub fn inspect(&self) -> Result<History, Error> {

@@ -316,7 +316,7 @@ struct Observation {
 #[derive(Default)]
 pub struct Overlay {
     checked: Arc<OnceLock<Result<Option<Verified>, Changed>>>,
-    checking: Mutex<Option<Background<()>>>,
+    checking: Arc<Mutex<Option<Background<()>>>>,
     store: Option<Store>,
     product: Option<Product>,
     laid: Option<Laid>,
@@ -355,22 +355,40 @@ pub fn start_with_mode(assets: &Path, _kernel: &Kernel, product: bool) -> Result
     Ok(overlay)
 }
 
+/// The check of the kernel's files of one [`Overlay`], for a thread that must not hold the overlay while it waits.
+pub(crate) struct Check {
+    checked: Arc<OnceLock<Result<Option<Verified>, Changed>>>,
+    checking: Arc<Mutex<Option<Background<()>>>>,
+}
+
+/// `overlay`'s check, which [`Check::gate`] waits for.
+pub(crate) fn check_of(overlay: &Overlay) -> Check {
+    Check { checked: Arc::clone(&overlay.checked), checking: Arc::clone(&overlay.checking) }
+}
+
 /// Waits for the check of the kernel's files, and returns a [`Gate`] proof on success or refuses when a file changed
 /// or when the check did not finish.
 pub fn gate(overlay: &Overlay) -> Result<Gate, Refusal> {
-    if let Some(job) = overlay.checking.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        job.join();
-    }
-    match overlay.checked.get() {
-        Some(Ok(verified)) => Ok(Gate { verified: verified.clone(), owner: Arc::clone(&overlay.checked) }),
-        Some(Err(Changed { part, message })) => Err(Refusal::new(
-            KERNEL_CHANGED,
-            format!("no session opens, because a file of the program changed ({part}): {message}"),
-        )),
-        None => Err(Refusal::new(
-            KERNEL_CHANGED,
-            "no session opens, because the check of the program's files did not finish",
-        )),
+    check_of(overlay).gate()
+}
+
+impl Check {
+    /// [`gate`].
+    pub(crate) fn gate(&self) -> Result<Gate, Refusal> {
+        if let Some(job) = self.checking.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            job.join();
+        }
+        match self.checked.get() {
+            Some(Ok(verified)) => Ok(Gate { verified: verified.clone(), owner: Arc::clone(&self.checked) }),
+            Some(Err(Changed { part, message })) => Err(Refusal::new(
+                KERNEL_CHANGED,
+                format!("no session opens, because a file of the program changed ({part}): {message}"),
+            )),
+            None => Err(Refusal::new(
+                KERNEL_CHANGED,
+                "no session opens, because the check of the program's files did not finish",
+            )),
+        }
     }
 }
 
