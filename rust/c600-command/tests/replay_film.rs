@@ -1738,16 +1738,26 @@ fn a_torn_last_frame_is_left_out_and_the_plan_says_so() {
 
 // ---------- A stop inside one long entry ----------
 
-/// The longest time between two questions whether to stop, the last one until the answer included.
-fn longest_silence(run: impl FnOnce(&mut dyn FnMut() -> bool)) -> (Duration, usize) {
-    let (mut longest, mut asked, mut last) = (Duration::ZERO, 0, Instant::now());
+/// The time before each question whether to stop, and the last one until the answer.
+fn silences(run: impl FnOnce(&mut dyn FnMut() -> bool)) -> Vec<Duration> {
+    let (mut silent, mut last) = (Vec::new(), Instant::now());
     run(&mut || {
-        longest = longest.max(last.elapsed());
-        asked += 1;
+        silent.push(last.elapsed());
         last = Instant::now();
         false
     });
-    (longest.max(last.elapsed()), asked)
+    silent.push(last.elapsed());
+    silent
+}
+
+/// The longest silence of the same work done three times, each silence at its best of three, and how often it asks. The
+/// questions come at the same places each time, so a silence that belongs to the work comes back at its place, and one
+/// while another program had the processor does not.
+fn longest_silence(mut run: impl FnMut(&mut dyn FnMut() -> bool)) -> (Duration, usize) {
+    let [first, second, third] = [(); 3].map(|()| silences(&mut run));
+    assert!(first.len() == second.len() && first.len() == third.len(), "the same work asks as often each time");
+    let best = first.iter().zip(&second).zip(&third).map(|((a, b), c)| *a.min(b).min(c));
+    (best.max().expect("the answer"), first.len() - 1)
 }
 
 /// The time that `run` needs, at its best of three.
@@ -1775,8 +1785,7 @@ fn a_stop_is_heard_inside_one_word_of_100_000_turns() {
     long.redo();
     long.reset();
     let need = best_time(|| plan_with(&short.root, None, &mut never_stop));
-    let (silence, asked) =
-        (0..3).map(|_| longest_silence(|stop| plan_with(&long.root, None, stop))).min().expect("three runs");
+    let (silence, asked) = longest_silence(|stop| plan_with(&long.root, None, stop));
     assert!(asked >= 4 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times in four entries of 100,000 turns");
     assert!(silence < need, "planning, silent for {silence:?}; a whole solve of 2,000 turns needs {need:?}");
 }
@@ -1795,14 +1804,17 @@ fn a_stop_is_heard_while_a_jumble_witness_is_derived() {
     let (short, long) = (episode("witness-2000", 2_000), episode("witness-100000", 100_000));
     let menu = || Some(jumble_menu());
     let need = best_time(|| plan_with(&short.root, menu(), &mut never_stop));
-    let (silence, asked) =
-        (0..3).map(|_| longest_silence(|stop| plan_with(&long.root, menu(), stop))).min().expect("three runs");
+    let (silence, asked) = longest_silence(|stop| plan_with(&long.root, menu(), stop));
     assert!(asked >= 3 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times: the word, the way in and the exit's journal");
     assert!(silence < need, "planning, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
     // The reader derives the same witness.
-    let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
-    let mut reader = replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open");
+    let mut readers = [(); 3].map(|()| {
+        let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
+        Some(replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open"))
+    });
+    let mut fresh = readers.iter_mut();
     let (silence, _) = longest_silence(|stop| {
+        let mut reader = fresh.next().and_then(Option::take).expect("a reader for each time");
         while let Some(position) = reader.next_position(stop) {
             position.expect("a position");
         }
@@ -2190,11 +2202,11 @@ fn bench_a_solve_of_star_factors() {
     }
     println!("BENCH factors: made live in {:?}", start.elapsed());
     let (mut plan, start) = (None, Instant::now());
-    let (silence, _) = longest_silence(|stop| {
+    let silent = silences(|stop| {
         plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, stop).ok();
     });
-    let plan = plan.expect("a plan");
-    println!("BENCH factors: {count} commits, {} turns, plan={:?} silence={silence:?}", plan.turns, start.elapsed());
+    let (need, silence, plan) = (start.elapsed(), silent.iter().max(), plan.expect("a plan"));
+    println!("BENCH factors: {count} commits, {} turns, plan={need:?} silence={silence:?}", plan.turns);
     let start = Instant::now();
     let mut reader = replay::open(&solve.root, plan, kernel(), None).expect("open");
     let positions =
@@ -2222,11 +2234,12 @@ fn bench_silence_and_jumble() {
     solve.jumble_off();
     let mut plan = None;
     let start = Instant::now();
-    let (silence, _) = longest_silence(|stop| {
+    let silent = silences(|stop| {
         let menu = Some(jumble_menu());
         plan = Some(replay::plan(&solve.root, None, None, kernel(), menu, JumblePolicy::Show, stop).expect("plan"));
     });
-    println!("BENCH jumble, 100,000 turns and 144 actions: plan={:?} silence={silence:?}", start.elapsed());
+    let (need, silence) = (start.elapsed(), silent.iter().max());
+    println!("BENCH jumble, 100,000 turns and 144 actions: plan={need:?} silence={silence:?}");
     let start = Instant::now();
     let menu = Some(jumble_menu());
     let film = drain_all(&mut replay::open(&solve.root, plan.expect("a plan"), kernel(), menu).expect("open"));
