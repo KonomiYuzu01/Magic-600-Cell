@@ -375,8 +375,11 @@ impl ShellHost {
             let stop = now.course.stopped.load(Ordering::SeqCst);
             return Err(if stop { stopped() } else { fail(format!("{LANE_FULL}: the solve is still being opened")) });
         }
-        // The open solve has a say as it is now, and may be asked again: the opening waits.
-        nothing_unsaved(self)?;
+        let ready = self.openings.now.as_ref().and_then(|now| now.ready.as_ref());
+        if !ready.is_some_and(|(asked, _)| asked.stays()) {
+            // The open solve has a say as it is now, and may be asked again: the opening waits.
+            nothing_unsaved(self)?;
+        }
         let Some(Now { row, files, ready: Some((asked, ready)), work, .. }) = self.openings.now.take() else {
             return Err(fail("the opening has no solve"));
         };
