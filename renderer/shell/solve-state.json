@@ -109,7 +109,7 @@
   "SessionServices": "Back Kept Recording _absent _awaited _begin _changed _failed _first _gap _logs _off _opening _pause _recordings _session _there _unread _views _viewsUnread _waits _wanted",
   "SessionServices.Grant": "Name",
   "Shell": "_adoptedRevision _answer _command _jobsNext _jobsRead _lastDrawn _presented _queued _shownRevision _submittedThisFrame _tintAdoptedAt _viewsTold",
-  "ShellCards": "_current",
+  "ShellCards": "_current _revision",
   "ShellChrome": "_linesSaid _localWords _pictureStale _shown",
   "ShellDocuments": "Shown shownAs",
   "ShellError": "_model _sent",

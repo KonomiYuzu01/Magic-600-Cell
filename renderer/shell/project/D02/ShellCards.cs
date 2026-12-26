@@ -18,6 +18,7 @@ internal sealed class ShellCards
     private readonly Dictionary<int, ShellPick.Picked> _locations = new();
     private ShellPick.Picked? _selection, _hover;
     private Reader _current;
+    private long _revision;
 
     public ShellCards(ChromeFrame frame, JumbleHost host, string unit)
     {
@@ -101,6 +102,10 @@ internal sealed class ShellCards
     {
         bool refresh = Remember(ShellPick.Hover, ref _hover);
         refresh |= Remember(ShellPick.Selection, ref _selection);
+        // K2: a followed piece's place holds for the revision it was picked at, and in a solve no sample's binding says that another came.
+        long revision = ShellJumble.Feed.State.Revision;
+        refresh |= ShellJumble.Solving && revision != _revision && _cards.Cards.Any(c => c.Kind == PinnedCardKind.TrackedPiece);
+        _revision = revision;
         if (refresh) _panel.Refresh();
     }
 
@@ -126,7 +131,7 @@ internal sealed class ShellCards
         CapMapModel map = _host.CapMap.Map.Map;
         var caps = new Dictionary<int, IReadOnlyList<CardField>>();
         IReadOnlyList<CardField> Cap(int key) => caps.TryGetValue(key, out var fields) ? fields : caps[key] = ReadCap(map, key);
-        return new Reader(ShellJumble.Bound ?? "Current", Cap, _host.Style, _host.PoseOf, _locations);
+        return new Reader(ShellJumble.Bound ?? "Current", Cap, _host.Style, _host.PoseOf, _locations, () => (ulong)ShellJumble.Feed.State.Revision);
     }
 
     private IReadOnlyList<CardField> ReadCap(CapMapModel map, int cap)
@@ -150,7 +155,7 @@ internal sealed class ShellCards
         : string.Join(" ", caps.Select(CapNaming.Cell));
 
     private sealed class Reader(string name, Func<int, IReadOnlyList<CardField>> cap, PoseStyle? style,
-        IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations) : ICardReader
+        IReadOnlyList<int>? poses, IReadOnlyDictionary<int, ShellPick.Picked> locations, Func<ulong> revision) : ICardReader
     {
         public string Name => name;
 
@@ -159,7 +164,8 @@ internal sealed class ShellCards
         public Reader Freeze(string savedName)
         {
             var savedCaps = Enumerable.Range(0, CapLayout.Caps).Select(cap).ToArray();
-            return new Reader(savedName, key => savedCaps[key], style, poses?.ToArray(), new Dictionary<int, ShellPick.Picked>(locations));
+            ulong savedAt = revision();
+            return new Reader(savedName, key => savedCaps[key], style, poses?.ToArray(), new Dictionary<int, ShellPick.Picked>(locations), () => savedAt);
         }
 
         public IReadOnlyList<CardField> Read(PinnedCard card)
@@ -167,20 +173,19 @@ internal sealed class ShellCards
             int piece = card.Subject;
             if (card.Kind == PinnedCardKind.Card) return cap(piece);
             locations.TryGetValue(piece, out var pick);
+            // K2: a live solve has no pose row, and a place that was picked before the last turn is no place of now.
+            if (ShellJumble.Solving) return PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);
             int? row = style != null && poses != null && piece < poses.Count ? poses[piece] : null;
-            var picked = new CardField[]
+            return new CardField[]
             {
                 new("Piece", Number(piece)),
                 new("Cell", pick?.Cell is int cell ? CapNaming.Cell(cell) : Waiting),
                 new("Slot", pick?.Slot is uint slot ? Number(slot) : Waiting),
                 new("Pick revision", pick?.Revision.ToString(CultureInfo.InvariantCulture) ?? Waiting),
-            };
-            // K2: the rest is a sample's pose row, which a live solve has none of.
-            return ShellJumble.Solving ? picked : [.. picked,
                 new("Domain", row is int domain ? Number(style!.RowDomain(domain)) : Waiting),
                 new("Height", row is int height ? Number(style!.RowHeight(height)) : Waiting),
                 new("On lattice", row is int lattice ? (style!.RowOnLattice(lattice) ? "yes" : "no") : Waiting),
-            ];
+            };
         }
 
         private static string Number(long value) => value.ToString(CultureInfo.InvariantCulture);

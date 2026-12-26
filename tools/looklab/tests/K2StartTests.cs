@@ -18,6 +18,7 @@ internal static partial class Program
         ("K2StartTheListLeavesOutWhatNobodyAnswers", K2StartTheListLeavesOutWhatNobodyAnswers),
         ("K2StartNoLineAwaitsASample", K2StartNoLineAwaitsASample),
         ("K2StartTheHostShowsNoFactItHasNotGot", K2StartTheHostShowsNoFactItHasNotGot),
+        ("K2StartAFollowedPieceNeverShowsThePlaceItLeft", K2StartAFollowedPieceNeverShowsThePlaceItLeft),
     };
 
     // Never: a measured run or sample mode gains a surface, or a solve is taken for a watched start.
@@ -115,6 +116,18 @@ internal static partial class Program
         Equal(CapNaming.WithoutMap(CapNaming.Ask(empty)), "Name a cap: F1 › jumble.cap.name C###");
     }
 
+    // A followed piece's place is the one that it was picked at. After a turn the card asks for another pick; it never shows the
+    // cell that the piece has left.
+    private static void K2StartAFollowedPieceNeverShowsThePlaceItLeft()
+    {
+        string Shown(bool now, int? cell, uint? slot) => string.Join("|", PinnedCards.Followed(77, now, cell, slot).Select(field => field.Label + "=" + field.Value));
+        Equal(Shown(true, 57, 24700), "Piece=77|Cell=C58|Slot=24700"); Equal(Shown(false, 57, 24700), "Piece=77|Cell=pick it again|Slot=pick it again");
+        Equal(Shown(false, null, null), "Piece=77|Cell=pick it again|Slot=pick it again"); Equal(Shown(true, null, null), "Piece=77|Cell=off the lattice|Slot=off the lattice");
+        string cards = Repo(K2P4Shell + "D02/ShellCards.cs");
+        K2P4InOrder(cards, "a new revision leaves the old place on the card", "refresh |= ShellJumble.Solving && revision != _revision && _cards.Cards.Any(c => c.Kind == PinnedCardKind.TrackedPiece);", "_revision = revision;", "if (refresh) _panel.Refresh();");
+        Check(cards.Contains("_locations, () => (ulong)ShellJumble.Feed.State.Revision);", StringComparison.Ordinal), "the card compares the pick with another revision than the shown one");
+    }
+
     // The host is built with Godot's controls, which the lab does not have, so what it leaves out is read from its source.
     private static void K2StartTheHostShowsNoFactItHasNotGot()
     {
@@ -134,7 +147,7 @@ internal static partial class Program
         Check(Repo(K2P4Shell + "D02/ShellJumble.cs").Contains("else if (Solving && Host?.Refusal(cell) is { } why)", StringComparison.Ordinal), "the Target key says a cap that nothing names");
         Check(chrome.Contains("bar.ShowCheck = ShellJumble.Watched;", StringComparison.Ordinal), "the solver's bar says that a checked preview is unchecked");
         Check(chrome.Contains("if (keyMap != null && ShellJumble.Watched) keyMap.Seats = ", StringComparison.Ordinal), "the solver's key map names a seat that nobody can hold");
-        Check(cards.Contains("return ShellJumble.Solving ? picked : [.. picked,", StringComparison.Ordinal) && cards.Contains("caps: !ShellJumble.Solving)", StringComparison.Ordinal), "a card awaits a sample's row");
+        Check(cards.Contains("if (ShellJumble.Solving) return PinnedCards.Followed(piece, pick?.Revision == revision(), pick?.Cell, pick?.Slot);", StringComparison.Ordinal) && cards.Contains("caps: !ShellJumble.Solving)", StringComparison.Ordinal), "a card awaits a sample's row");
         Check(filters.Contains("if (D02.ShellJumble.Host is { Facts: true, FilterEditor: { } jumble })", StringComparison.Ordinal), "the filter's dock shows the sample's editor");
     }
 }

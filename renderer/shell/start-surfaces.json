@@ -23,7 +23,8 @@
   ],
   "renderer/shell/project/D02/ShellCards.cs": [
    {"at": "caps: !ShellJumble.Solving", "verdict": "left out", "what": "the words that name a cap's card"},
-   {"at": "ShellJumble.Solving ? picked", "verdict": "left out", "what": "domain, height and lattice of a followed piece; its piece, cell, slot and pick revision stay"}
+   {"at": "if (ShellJumble.Solving) return PinnedCards.Followed(", "verdict": "left out", "what": "domain, height and lattice of a followed piece; its piece stays, and its cell and slot at the revision they were picked at"},
+   {"at": "refresh |= ShellJumble.Solving", "verdict": "live", "what": "a followed piece's card is written again when the solve stands elsewhere"}
   ],
   "renderer/shell/project/D02/ShellHopf.cs": [
    {"at": "M600_D02_DATA", "verdict": "look", "what": "the chart's ring file, from the watch command's folder when it names one, else the build's own"}
