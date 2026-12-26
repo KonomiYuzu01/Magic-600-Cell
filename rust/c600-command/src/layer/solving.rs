@@ -8,14 +8,17 @@
 //! generic word. Like the grip map it has a reserved writer, and every referenced word still goes through
 //! the ordinary record reader at preview. Even absent phases enter the read set. A saved macro is a part of
 //! the same kind (P4-04, [`super::library`]): its pin, and its letters read again at each preview. A scramble is the
-//! only part of the whole draft ([`super::scramble`]): its letters, and what it says of itself.
+//! only part of the whole draft ([`super::scramble`]): its letters, and what it says of itself. A way of the program's
+//! table is a part with its letters and `way`, which says so ([`super::setups::TableWay`]).
 //!
 //! `operation.cleanup.from_prepare` writes Cleanup as what undoes Prepare: Prepare's parts from the last to the first,
 //! each undone. Letters are written out. A kept word or a macro stays named by the same pin with `"inverse": true`, so
-//! the draft still says whose word it is ([`undoing`]); such a part is read as its record's letters, undone.
+//! the draft still says whose word it is ([`undoing`]); such a part is read as its record's letters, undone. A way of the
+//! table keeps its `way` for the same reason.
 
 use super::library::MACRO_ADD_ROW;
 use super::scramble::{Scramble, SCRAMBLE_ROW};
+use super::setups::{keeping_ways, TableWay};
 use super::*;
 use crate::Shell;
 
@@ -82,7 +85,8 @@ pub struct DraftPhase {
     pub phase: &'static str,
     /// The phase's record, which `macro.save` takes as `{"record": record}`.
     pub record: &'static str,
-    /// The parts in order: `{"letters": [...]}`, or a kept word's or macro's `{"record", "digest", "version"}`.
+    /// The parts in order: `{"letters": [...]}`, a way of the table's `{"letters", "way"}`, or a kept word's or macro's
+    /// `{"record", "digest", "version"}`.
     pub parts: Vec<Value>,
     /// The phase's turns, or why it gives none.
     pub word: Result<Vec<i64>, Error>,
@@ -146,6 +150,9 @@ fn undoing(item: &Value) -> Option<Value> {
     if let Some(letters) = entered(item) {
         return Some(literal(undone(&letters)));
     }
+    if let Some(way) = TableWay::of(item) {
+        return Some(way.part(undone(&spelled(item)?)));
+    }
     let mut pin = item.as_object().filter(|fields| fields.contains_key("record"))?.clone();
     if pin.remove(INVERSE).is_none() {
         pin.insert(INVERSE.to_owned(), Value::Bool(true));
@@ -158,11 +165,17 @@ pub(super) fn phases<S: Store>(layer: &CommandLayer<S>) -> [(&'static str, &[Val
     PHASES.map(|(phase, name)| (phase, layer.record(name).and_then(parts).unwrap_or_default()))
 }
 
-/// The letters that the solver entered as the part `item`, which names no record and is no scramble.
+/// The letters that the solver entered as the part `item`, which names no record and is no scramble and no way of the
+/// table.
 fn entered(item: &Value) -> Option<Vec<i64>> {
-    if item.get(SCRAMBLED).is_some() {
+    if item.get(SCRAMBLED).is_some() || item.get("way").is_some() {
         return None;
     }
+    spelled(item)
+}
+
+/// The letters that the part `item` spells out, whoever they are from.
+pub(super) fn spelled(item: &Value) -> Option<Vec<i64>> {
     item.get("letters")?.as_array()?.iter().map(Value::as_i64).collect()
 }
 
@@ -312,7 +325,11 @@ impl<S: Store> CommandLayer<S> {
         } else if id == SCRAMBLE_ROW {
             vec![self.scramble_part(args)?]
         } else {
-            self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?
+            let items = self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?;
+            match items.first().map(entered) {
+                Some(Some(letters)) => keeping_ways(&letters, self.record(name).and_then(parts).unwrap_or_default()),
+                _ => items,
+            }
         };
         self.keeps_apart(id, &items)?;
         self.phases(Some(&mut Vec::new()), &[(name, &items)])?;
@@ -342,7 +359,11 @@ impl<S: Store> CommandLayer<S> {
 
     /// A replay verifies the pins against the earlier records in the journal, before any host reader
     /// is installed. Live reads also require the host's admission and collect dependencies.
-    fn read_phase(&self, items: &[Value], mut reads: Option<&mut Vec<RecordRead>>) -> Result<Vec<i64>, Error> {
+    pub(super) fn read_phase(
+        &self,
+        items: &[Value],
+        mut reads: Option<&mut Vec<RecordRead>>,
+    ) -> Result<Vec<i64>, Error> {
         let mut letters = Vec::new();
         for item in items {
             let (from, inverse) = (letters.len(), item.get(INVERSE) == Some(&Value::Bool(true)));
@@ -383,7 +404,11 @@ impl<S: Store> CommandLayer<S> {
                     .get("letters")
                     .and_then(Value::as_array)
                     .filter(|a| !a.is_empty())
-                    .filter(|_| item.as_object().is_some_and(|o| o.len() == 1) || Scramble::of_part(item).is_some())
+                    .filter(|_| {
+                        item.as_object().is_some_and(|o| o.len() == 1)
+                            || Scramble::of_part(item).is_some()
+                            || TableWay::of(item).is_some()
+                    })
                     .ok_or_else(|| invalid("a phase part needs letters or a pinned record"))?;
                 for m in moves {
                     letters.push(m.as_i64().ok_or_else(|| invalid("invalid phase letter"))?);
@@ -459,10 +484,11 @@ impl<S: Store> CommandLayer<S> {
     /// The origin and the block of the draft when the solver entered words into it that were handed out
     /// ([`Self::handed_out`]): of the one word that the whole draft is, or of a word made of all the draft's words. No
     /// record says so, and the solver may enter them whoever made them, so nothing is refused here. `None` for another
-    /// draft, of which its records say enough.
+    /// draft, of which its records say enough. The ways of the table are none of these words.
     pub(super) fn typed_again(&self) -> Option<(Option<notes::Origin>, String)> {
         let phases = PHASES.map(|(_, name)| self.record(name).and_then(parts).unwrap_or_default());
-        if let Some(maker) = self.entered_again(&phases.concat()) {
+        let words: Vec<Value> = phases.concat().into_iter().filter(|item| TableWay::of(item).is_none()).collect();
+        if let Some(maker) = self.entered_again(&words) {
             return Some((self.maker_origin(maker), maker.block.clone()));
         }
         let (mut blocks, mut again): (Vec<String>, bool) = (Vec::new(), false);
@@ -566,19 +592,22 @@ impl<S: Store> CommandLayer<S> {
         if tx.row != FROM_PREPARE_ROW && items.last().is_some_and(|item| item.get(INVERSE).is_some()) {
             return Err(bad());
         }
+        let before = self.record(name).and_then(parts).unwrap_or_default();
         match tx.row.as_str() {
             SCRAMBLE_ROW if items.len() == 1 => {}
             FROM_PREPARE_ROW if name == CLEANUP && self.cleanup_of_prepare().as_deref() == Ok(items) => {}
-            EDIT_ROW if items.len() <= 1 => {
-                let source = items.first().and_then(|item| item.get("record")?.as_str());
-                if source.is_some_and(|name| name.starts_with(MACRO_PREFIX)) {
+            EDIT_ROW => {
+                let word = |item: &Value| item.get("record")?.as_str().map(|name| !name.starts_with(MACRO_PREFIX));
+                let kept = matches!(items, [item] if word(item) == Some(true));
+                let letters = items.iter().map(spelled).collect::<Option<Vec<_>>>().map(|words| words.concat());
+                if !kept && letters.is_none_or(|letters| keeping_ways(&letters, before) != items) {
                     return Err(bad());
                 }
             }
             APPEND_ROW | MACRO_ADD_ROW => {
-                let before = self.record(name).and_then(parts).unwrap_or_default();
                 let (last, earlier) = items.split_last().ok_or_else(bad)?;
-                if earlier != before || (tx.row == APPEND_ROW && last.get("letters").is_none()) {
+                let typed = last.get("letters").is_some();
+                if earlier != before || (tx.row == APPEND_ROW && !typed) || last.get("way").is_some() {
                     return Err(bad());
                 }
             }

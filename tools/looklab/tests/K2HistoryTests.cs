@@ -316,7 +316,13 @@ internal static partial class Program
         // The kinds of origin that this record's solve does not have (rust/c600-command/src/layer/notes.rs).
         SolveOrigin Of(string kind, string? document = null) => new(kind, null, null, document, null, null, null, null);
         Equal(SolveHistoryWords.Origin(Of("script", "corner.6cs")), "script corner.6cs"); Equal(SolveHistoryWords.Origin(Of("script")), "script"); Equal(SolveHistoryWords.Origin(Of("repair")), "repair"); Equal(SolveHistoryWords.Origin(Of("import")), "import");
-        Equal(SolveHistoryWords.Origin(Of("part") with { First = 2, Of = 5, From = Of("repair") }), "first 2 of 5 turns, repair"); Equal(SolveHistoryWords.Origin(Of("workspace")), null);
+        Equal(SolveHistoryWords.Origin(Of("part") with { First = 2, Of = 5, From = Of("repair") }), "first 2 of 5 turns, repair");
+        // A way of the program's table is never called typed, whatever stands inside it.
+        string Way(string from) => SolveHistoryWords.Origin(SolveRequests.Origin(JsonDocument.Parse("{\"kind\":\"way\",\"ways\":[{\"node\":100}]" + from + "}").RootElement))!;
+        Equal(Way(""), "way from the table"); Equal(Way(",\"from\":{\"kind\":\"macro\",\"record\":\"macro/cycle\",\"version\":1}"), "way from the table around macro cycle, version 1");
+        Equal(Way(",\"from\":{\"kind\":\"typed\"}"), "way from the table around typed"); Equal(Way(",\"from\":null"), "way from the table around other turns");
+        Equal(SolveHistoryWords.Origin(Of("part") with { First = 2, Of = 5, From = Of("way") }), "first 2 of 5 turns, way from the table");
+        Equal(SolveHistoryWords.Origin(Of("workspace")), null);
     }
 
     // There are never two histories in the program, and the window follows the host after each reading.

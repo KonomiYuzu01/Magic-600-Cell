@@ -57,7 +57,7 @@ use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
 };
 use c600_command::{
-    code as layer_code, Error, History, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+    code as layer_code, Error, History, Note, Origin, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -815,8 +815,22 @@ type Maker = (&'static str, String, String);
 /// only a word that the solver alone made, and a press that commits no word of a draft, is `manual`. Another word names
 /// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
 /// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
-/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says.
-fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
+/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says. No block
+/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]).
+fn made_by(t: &Transaction, kept: &BTreeMap<String, String>, noted: Option<&Note>) -> Maker {
+    let (origin, assistance, note) = block_says(t, kept);
+    let Some(Origin::Way { ways, .. }) = noted.and_then(|noted| noted.origin.as_ref()) else {
+        return (origin, assistance, note);
+    };
+    let ways = ways.iter().map(|way| {
+        let (orbit, position, node) = (way.orbit, way.position, way.node);
+        format!("way from the program's table: orbit {orbit}, position {position}, node {node}")
+    });
+    let notes: Vec<String> = Some(note).filter(|note| !note.is_empty()).into_iter().chain(ways).collect();
+    (origin, assistance, notes.join("; "))
+}
+
+fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
     let imported = t.row == c600_command::LOG_IMPORT_ROW;
     let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let Some(block) = t.block.as_deref() else {
@@ -847,6 +861,11 @@ fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
 /// model and a session with Jumble on are refused.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
+    noted_log(kernel, table, history, &BTreeMap::new())
+}
+
+/// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
+fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
     if let Some(damaged) = &history.damaged {
         return Err(damaged.clone());
     }
@@ -868,7 +887,7 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
-                let maker = stepped.unwrap_or_else(|| made_by(t, &kept));
+                let maker = stepped.unwrap_or_else(|| made_by(t, &kept, notes.get(&t.order)));
                 let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
@@ -1599,10 +1618,10 @@ impl Live {
     }
 
     fn log(self) -> Result<Log, Error> {
-        let history = self.history.history();
+        let (history, notes) = (self.history.history(), self.history.notes());
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
         drop(self.history);
-        let mut log = session_log(&self.model.kernel, &self.model.table, &history?)?;
+        let mut log = noted_log(&self.model.kernel, &self.model.table, &history?, &notes)?;
         log.preferences = self.preferences;
         log.documents = self.documents;
         Ok(log)

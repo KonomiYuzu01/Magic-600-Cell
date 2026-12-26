@@ -748,6 +748,7 @@ pub use layer::library::{LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_
 pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
 pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
+pub use layer::setups::TableWay;
 pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,

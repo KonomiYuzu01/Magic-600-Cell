@@ -801,6 +801,11 @@ impl Kernel {
         &self.model.manifest_sha256
     }
 
+    /// The SHA-256 of the execution trees' file, which the setup ways are read from ([`Kernel::setup_nodes`]).
+    pub fn trees_sha256(&self) -> &str {
+        &self.model.trees_sha256
+    }
+
     /// Refuses with `KN1:input.identity_mismatch`, naming the first differing field, unless `identity` is the loaded
     /// model's block.
     pub fn check_identity(&self, identity: &IdentityBlock) -> Result<(), Refusal> {

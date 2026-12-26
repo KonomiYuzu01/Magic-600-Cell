@@ -52,6 +52,8 @@ fn solved(copy: &Copy) -> (Value, i64, i64) {
     let target = 7914;
     let mut used = 0;
     for _ in 0..2 {
+        // The draft stands after a commit, and a way that stands there is not written again.
+        phase(&mut s, "Prepare", &[3]);
         s.send("target.current.set", object([("piece", Value::Int(target)), ("destination", Value::Int(target))]));
         let place = s.layer.setup_place("target").unwrap();
         let way = s.layer.setup_ways(&place).unwrap().remove(0);
@@ -127,6 +129,11 @@ fn the_ways_that_the_product_writes_are_judged_and_the_damaged_ones_refused() {
     let of = |row: &str| rows.iter().filter(|action| v(action, "row") == &text(row)).count();
     assert_eq!((of(USE), of(FROM_PREPARE)), (2, 1));
     let letters = |letters: &[i64]| vec![object([("letters", ints(letters))])];
+    let stand = |tx: &mut Value, parts: [Vec<Value>; 2]| {
+        for ((record, name), parts) in records(tx).iter_mut().zip([CLEANUP, PREPARE]).zip(parts) {
+            *change(record, "value") = phase_of(&copy, USE, name, parts);
+        }
+    };
     let other = phase_of(&copy, USE, PREPARE, letters(&[3]));
     let wrong = phase_of(&copy, FROM_PREPARE, CLEANUP, letters(&[3]));
     let refused = |what: &str, order: i64, edit: &dyn Fn(&mut Value), words: &str| {
@@ -145,6 +152,41 @@ fn the_ways_that_the_product_writes_are_judged_and_the_damaged_ones_refused() {
     refused("a third record", used, &more, foreign);
     let undoes = "that does not undo Prepare";
     refused("another way back", used, &|tx| *change(&mut records(tx)[1], "value") = other.clone(), undoes);
+    // The way of the product's phases, and what a damaged one says of itself.
+    let file = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/execution_trees.json.gz")).unwrap();
+    let way = |s: &[(&str, Value)]| {
+        let mut way = object([
+            ("entry", text(c600_kernel::build().rsplit(':').next().unwrap())),
+            ("for", text("target")),
+            ("node", Value::Int(100)),
+            ("orbit", Value::Int(33)),
+            ("position", Value::Int(7914)),
+            ("table", text(&c600_digest::sha256_hex(&file))),
+        ]);
+        s.iter().for_each(|(key, value)| *change(&mut way, key) = value.clone());
+        way
+    };
+    let both = |tx: &mut Value, way: &Value| {
+        let part = |word: &[i64]| vec![object([("letters", ints(word)), ("way", way.clone())])];
+        stand(tx, [part(&[37, 256]), part(&[-256, -37])]);
+    };
+    println!("as written: {}", forged(&copy, &expect, used, &|tx| both(tx, &way(&[])), 0));
+    let table = "that is not in the table as it says";
+    for (key, value, words) in [
+        ("node", Value::Int(7), table),
+        ("position", Value::Int(7915), table),
+        ("orbit", Value::Int(32), table),
+        ("orbit", Value::Int(35), table),
+        ("table", text(&"0".repeat(64)), table),
+        ("for", text("best"), "the place of a way"),
+        ("entry", text("kernel"), "the digest of a way"),
+    ] {
+        refused(key, used, &|tx| both(tx, &way(&[(key, value.clone())])), words);
+    }
+    refused("no mark", used, &|tx| stand(tx, [letters(&[37, 256]), letters(&[-256, -37])]), "missing way");
+    let part = |word: &[i64]| vec![object([("letters", ints(word)), ("way", way(&[]))])];
+    refused("a mark on Cleanup only", used, &|tx| stand(tx, [part(&[37, 256]), letters(&[-256, -37])]), undoes);
+    refused("the mark on other letters", used, &|tx| stand(tx, [part(&[5]), part(&[-5])]), table);
     refused("no Prepare", used, &|tx| *change(&mut records(tx)[1], "value") = Value::Null, "unreadable");
     let run = |tx: &mut Value| *change(tx, "caller") = object([("runtime", text("run"))]);
     refused("a run", used, &run, "caller is not the shell");
@@ -167,4 +209,51 @@ fn a_cleanup_after_an_undo_is_of_the_prepare_that_stands() {
     s.send(FROM_PREPARE, object([("draft", c600_command::solving::draft_ref())]));
     assert_eq!(s.layer.current_draft().unwrap(), [vec![2, -5], vec![], vec![5, -2]]);
     copy.judge(&s.close(), 0);
+}
+
+/// The origin of a word with a way: its ways, each with its own fields, and what the other turns are from. Where it says
+/// that this is not known, the evidence is missing.
+#[test]
+fn the_origin_of_a_way_has_its_own_fields_and_no_other() {
+    let copy = Copy::new("setups-origin");
+    let (expect, ..) = solved(&copy);
+    let notes = copy.folder.join("notes");
+    let whole = fs::read_to_string(&notes).unwrap();
+    let line = whole.lines().find(|line| line.contains(r#""kind":"way""#)).unwrap();
+    let judge = |name: &str, exit: i32, edit: &dyn Fn(&mut Value)| {
+        let mut note = json::parse(line.as_bytes()).unwrap();
+        edit(change(&mut note, "origin"));
+        fs::write(&notes, whole.replace(line, &note.canonical())).unwrap();
+        let said = v(&copy.judge(&expect, exit), "first_difference").canonical();
+        println!("{name}: {said}");
+        said
+    };
+    fn put(origin: &mut Value, key: &str, value: Option<Value>) {
+        let Value::Object(fields) = origin else { panic!() };
+        fields.remove(key);
+        fields.extend(value.map(|value| (key.to_owned(), value)));
+    }
+    fn way(origin: &mut Value) -> &mut Value {
+        let Value::Array(ways) = change(origin, "ways") else { panic!() };
+        &mut ways[0]
+    }
+    println!("{line}");
+    judge("as written", 0, &|_| ());
+    judge("nothing around", 0, &|origin| put(origin, "from", None));
+    assert!(judge("not known", 4, &|origin| put(origin, "from", Some(Value::Null))).contains("not recorded"));
+    let kind = |kind: &str| Some(object([("kind", text(kind))]));
+    for other in ["turn", "workspace", "way"] {
+        assert!(judge(other, 2, &|origin| put(origin, "from", kind(other))).contains("way origin"));
+    }
+    assert!(judge("no ways", 2, &|origin| put(origin, "ways", Some(Value::Array(vec![])))).contains("ways"));
+    assert!(judge("another field", 2, &|origin| put(origin, "best", kind("typed"))).contains("origin fields"));
+    for key in ["entry", "for", "node", "orbit", "position", "table"] {
+        assert!(judge("a missing field", 2, &|origin| put(way(origin), key, None)).contains(key));
+    }
+    assert!(judge("one field more", 2, &|origin| put(way(origin), "best", kind("typed"))).contains("way fields"));
+    // A part of such a word is a part like another.
+    judge("a part of it", 0, &|origin| {
+        let from = origin.clone();
+        *origin = object([("kind", text("part")), ("first", Value::Int(1)), ("of", Value::Int(2)), ("from", from)]);
+    });
 }

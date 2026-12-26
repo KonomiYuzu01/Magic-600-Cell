@@ -186,7 +186,7 @@ pub mod preview;
 pub mod roles;
 mod run_preview;
 pub mod scramble;
-mod setups;
+pub mod setups;
 pub mod solving;
 
 use computing::Held;
@@ -3486,10 +3486,12 @@ impl<S: Store> CommandLayer<S> {
                 (self.kernel.word(&resolved.letters)?, resolved)
             };
             // The records say nothing of a word that the solver typed into a phase after a run handed it out.
-            let (origin, block) = match self.typed_again().filter(|_| name == solving::DRAFT) {
-                Some((origin, block)) => (origin, Some(block)),
-                None => (self.record_origin(caller, &resolved), None),
-            };
+            let again = self.typed_again().filter(|_| name == solving::DRAFT);
+            let origin = self.around_ways(&resolved, |word| match &again {
+                Some((origin, _)) => origin.clone(),
+                None => self.record_origin(caller, word),
+            });
+            let block = again.map(|(_, block)| block);
             let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
             (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block })
         } else {
@@ -3962,7 +3964,7 @@ impl<S: Store> CommandLayer<S> {
                 state: PreviewState::Ready,
                 replaced: self.replacing(),
                 source: self.source_of(Some(&resolved)),
-                origin: self.record_origin(caller, &resolved),
+                origin: self.around_ways(&resolved, |word| self.record_origin(caller, word)),
             },
             resolved: Some(resolved),
             base,
