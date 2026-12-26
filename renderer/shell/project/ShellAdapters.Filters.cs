@@ -52,8 +52,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")));
         var dock = new VBoxContainer { Name = "FocusLayerDock" };
         dock.AddChild(_panel);
-        // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is.
-        if (D02.ShellJumble.Host?.FilterEditor is { } jumble)
+        // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is. It counts a sample's pieces, so
+        // the solver's start has this panel alone.
+        if (D02.ShellJumble.Host is { Facts: true, FilterEditor: { } jumble })
         {
             ChromeWidgets.Detach(jumble);
             dock.AddChild(jumble);
@@ -185,6 +186,11 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         if (_seat is not { } seat)
         {
             return;
+        }
+        // The solver's start has the entry from here, since no editor of a bound state brings it.
+        if (D02.ShellJumble.Solving && seat.Frame.Global is { } bare && GodotObject.IsInstanceValid(bare) && bare.Tools.GetNodeOrNull("FocusLayerEntry") == null)
+        {
+            bare.Tools.AddChild(new FocusLayerEntry(() => { }));
         }
         // The entry on Global's border opens the dock at the jumbled puzzle's editor. While that one is hidden, at this panel.
         if (seat.Frame.Global is { } global && GodotObject.IsInstanceValid(global) && global.Tools.GetNodeOrNull<FocusLayerEntry>("FocusLayerEntry") is { } entry && !entry.HasMeta(Sign))

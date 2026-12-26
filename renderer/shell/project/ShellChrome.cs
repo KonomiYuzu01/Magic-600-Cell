@@ -56,7 +56,8 @@ public sealed class ShellChrome
     /// <summary>K2 P1: runs a row as <see cref="Run"/> does, with the solver's action behind it. Run has none (a script's
     /// step), and a row that changes the session is then refused.</summary>
     internal Action<string, string?, UserEvent?> RunAsked { get; }
-    public MoveHistory Moves => Feed.Moves;
+    /// <summary>K2 P4: the sample window's own move history, or null: the open solve's is the host's (ShellAdapters.History).</summary>
+    public MoveHistory? Moves => Feed.Moves;
     /// <summary>
     /// Sample mode (B4a): ADR-D01's whole frame on sample data, behind launch.py --sample, or null when it is off. The
     /// views, the History dock, the readouts and the session's undo and redo stay the real session's.
@@ -187,14 +188,14 @@ public sealed class ShellChrome
         frame.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 
         var registry = Registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(folder, "command-table.json")));
-        Feed = new SessionFeed(registry, () => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture));
+        Feed = new SessionFeed(registry, SampleOn ? () => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) : null);
         // ADR-D01.14: the layout history, shared by History's dock and the layout rows.
         var layouts = new LayoutHistory();
-        var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);
+        HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);
         // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
         // History entry that earned it, and rewards off hides only the mark's drawing.
-        history.EarnedMarks = ShellJumble.On;
-        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history);
+        if (history != null) history.EarnedMarks = ShellJumble.On;
+        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));
         foreach (var panel in Panels)
         {
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeBody.PaneState("notdrawn", panel.Title + ": " + NotHere));
@@ -266,11 +267,13 @@ public sealed class ShellChrome
         d03Drafts = [.. d03Drafts, .. ShellRows.AddOlderDrafts(registry, folder)];
         // B28: the research pane, a centre peer of the pair in Analyse; it registers its draft rows in either mode (C5-5),
         // and in sample mode reads the synthetic sample.
-        ShellResearch.Load(frame, registry, folder, SampleOn, () => Moves.Entries.Count);
+        ShellResearch.Load(frame, registry, folder, SampleOn, () => Moves?.Entries.Count ?? Feed.Last?.Moves.Length ?? 0);
         var keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
         // ADR-D03 A13 (ADR-D03.7, .50): with D02 on, the D03 key overlay lies over the default keys: T and D are let go,
         // and the layout keys run layout-history rows, never workspace.set. Key sets and sample mode start from it.
         if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
+        // K2: the solver's start has no key and no menu entry for a row that only a sample carries out.
+        if (ShellJumble.Solving) keymap = keymap.Without(SampleRows.Has);
         // K2 C1, C2: the solver's customisations lie over the layouts, the keys and the appearance that the program ships, once
         // every row is known. The row that prepares a waiting change again is a draft row beside them. A frame without the
         // core has no host to ask: it opened the file and went again.
@@ -285,7 +288,7 @@ public sealed class ShellChrome
             appearance.Edit(a => a.Restore(overlay.Look), true, true);
             frame.ApplyTokens(look.Resolve());
         }
-        var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
+        var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry, ShellJumble.Solving ? SampleRows.Has : null) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
         // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
         var learnPane = new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);
@@ -312,6 +315,8 @@ public sealed class ShellChrome
         {
             // K2 P1: a package that is built answers for its rows first, then the session's receipts for its own.
             _ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),
+            // K2: then a row that only a sample carries out is not in the solver's start, whatever would answer for it below.
+            _ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,
             _ when SessionRow(command) => Feed.Why(command, argument, turns?.KeysWaiting == true),
             // B28: a research row naming a research object (or a tab row) is the research pane's. B29: the pane says
             // why one is unavailable (a start before its budget, the two CR-17 rows).
@@ -379,6 +384,8 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         palette.DraftRows.Add(OverlaySession.RetryRow);
         palette.DraftRows.UnionWith(OwnChanges.Rows.Select(row => row.Id));
+        // K2: what no build has answered yet is not offered to the solver. A row of the command table stays, with its reason.
+        if (ShellJumble.Solving) commands.Leaves = row => palette.DraftRows.Contains(row.Command) && RowWords.Plain(Unavailable(row.Command, row.Argument)) == NotHere;
         frame.Overlays.AddChild(palette);
         // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
         // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
@@ -410,7 +417,7 @@ public sealed class ShellChrome
             sample.Look = appearance;
             sample.Solve.Strip.Motions = motions;
             // ADR-D01.70: the shell's History draws its entries' effect signatures in the sample rail's order.
-            history.RailOrder = sample.Solve.LibraryView.RailOrder;
+            history!.RailOrder = sample.Solve.LibraryView.RailOrder;
             sample.Solve.Rail.OrderChanged += history.Refresh;
             history.Refresh();
         }
@@ -445,7 +452,7 @@ public sealed class ShellChrome
         // start opened and used in the key map's disclosure, so their keys read quiet; the rest start unopened.
         if (ShellJumble.On && learnPane.Ladder is { } startLadder && keyMap != null) startLadder.StartDisclosure(keyMap.Disclosure, keymap.Bindings);
         ShellDocuments.Load(frame, registry, sample);
-        ShellSession.Load(frame, registry, sample, history, Moves, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("session timer")));
+        ShellSession.Load(frame, registry, sample, history, Feed, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("session timer")));
         ShellExplore.Load(frame);
         // Failures show in Problems with the error lamp, in every mode, and go to the run's errors.log.
         ChromeErrors.Mount(frame, sample?.Inspect.Feedback, "shell",
@@ -462,7 +469,7 @@ public sealed class ShellChrome
             // E8: with rewards off, the Learn card's reward surface keeps its place and hides its words.
             learnPane.Rewards = look.Rewards;
             frame.ApplyTokens(look.Resolve(), rebuild);
-            if (history.Rewards != look.Rewards)
+            if (history != null && history.Rewards != look.Rewards)
             {
                 history.Rewards = look.Rewards;
                 history.Refresh();
@@ -866,7 +873,7 @@ public sealed class ShellChrome
         if (sample == null)
         {
             var tracker = layoutTracker = FrameLayout.Tracker(frame, layouts);
-            tracker.Restored += history.Refresh;
+            if (history != null) tracker.Restored += history.Refresh;
             // ADR-D03 A7: with D02 on, the layout history keeps the key set in force (ADR-D01.14: a keymap is a layout step).
             Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)).With(overlay),
                 FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); },
@@ -921,15 +928,19 @@ public sealed class ShellChrome
             !registry.Commands.ContainsKey(command) ? NotHere
             : sample != null && sample.Handles(command) && !LayoutTracker.Handles(command) && !ShellRows.Handles(command, argument) ? NotHere
             : gated(command, argument);
-        history.Unavailable = DockUnavailable;
-        history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);
-        history.Refresh();
+        if (history != null)
+        {
+            history.Unavailable = DockUnavailable;
+            history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);
+            history.Refresh();
+        }
         // The commit bars read each row's state before the press as well; Commit keeps the preview's own state.
         string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
         bar.Unavailable = BarUnavailable;
         // ADR-D03 A5 (D03-S-08): the frame-mode bar carries the check-mode chip; with no check source on sample data it
-        // reads unchecked (K2 gives it the policy in force and the preview's results).
-        bar.ShowCheck = ShellJumble.On;
+        // reads unchecked (K2 gives it the policy in force and the preview's results). Until then the solver's bar
+        // has none, since "unchecked" would be said of a preview that the host has checked.
+        bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         var find = SessionWidgets.Tool("search", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, palette.Open);
@@ -945,7 +956,7 @@ public sealed class ShellChrome
         preset.Name = "PresetButton";
         HelpTopics.Mark(preset, "theme.select");
         _revision = new Readout("RevisionReadout", "readout.revision", "Engine revision the core last showed", () => frame.Tokens);
-        _position = new Readout("PositionReadout", "readout.position", "History position: the entry in view, of the entries of this run", () => frame.Tokens);
+        _position = new Readout("PositionReadout", "readout.position", "History position: the entry in view, of the entries of the solve", () => frame.Tokens);
         foreach (Control tool in new Control[] { _revision, _position, preset, find, help })
         {
             frame.BarTools.AddChild(tool);
@@ -979,9 +990,10 @@ public sealed class ShellChrome
             string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == "help.open" && b.Argument == null)?.Key;
             string paletteKeys = keymap.KeysFor("command.find", null);
             Func<string, string> paletteWords = words => ShellJumble.PaletteRoute(words, taken, paletteKeys);
+            if (ShellJumble.Solving) empty = CapNaming.WithoutMap(empty);
             empty = paletteWords(empty);
             var sentences = ShellJumble.Sentences(folder);
-            Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"]);
+            Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"], facts: ShellJumble.Watched);
             Jumble.PaletteWords = paletteWords;
             // ADR-D03 D15 (ADR-D03.23): the set-kind glyphs lead the kinds of the focus-layer editor.
             if (sample != null) Jumble.FilterEditor.SetKinds = true;
@@ -1020,7 +1032,7 @@ public sealed class ShellChrome
                 // ADR-D01.74: the key map names the shell's own keys, as the sample's names its own.
                 if (keyMap != null && frame.HostKeys.ContainsKey("E") && registry.Commands.TryGetValue("target.current.set", out var targetRow)) keyMap.Host["E"] = targetRow.Label;
                 if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
-                if (keyMap != null && pickKeys)
+                if (keyMap != null && pickKeys && host.Facts)
                     foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                 // K2 P2: the head shows the other puzzle now. The pick keys, their names in the key map and Local's sections
                 // are what a window started on that puzzle has.
@@ -1031,7 +1043,7 @@ public sealed class ShellChrome
                     if (keyMap != null)
                         foreach (var layer in FocusLayers.Layers)
                         {
-                            if (picks) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                            if (picks && host.Facts) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                             else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
                         }
                     host.SetDrawnWithoutCap(live && picks);
@@ -1040,7 +1052,8 @@ public sealed class ShellChrome
                 frame.TreeExiting += () => ShellLocal.PuzzleChanged -= FollowPuzzle;
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
-            if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
+            // A held seat's twelve checks are a sample's, so the solver's key map names no seat.
+            if (keyMap != null && ShellJumble.Watched) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
             // ADR-D03 A14 beside ADR-D02.42: C, X and S are seat keys too. While the Jumble host holds a seat, a plain
             // seat key is the seat's and runs no view row; with no seat held it runs only the view's row.
             // Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on
@@ -1117,7 +1130,7 @@ public sealed class ShellChrome
         {
             if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
             if (GodotObject.IsInstanceValid(gallery)) gallery.Rebuild();
-            if (GodotObject.IsInstanceValid(history)) history.Refresh();
+            if (GodotObject.IsInstanceValid(history)) history!.Refresh();
             if (GodotObject.IsInstanceValid(bar)) bar.Refresh();
             Describe();
         }
@@ -1133,12 +1146,18 @@ public sealed class ShellChrome
         frame.TreeExiting += () => ShellExplore.Changed -= Describe;
         // SF3 (27 Nov 2026): History's own Update has added the row, so this one finds nothing changed (it rebuilt the
         // whole list a second time); each call is one part of the key's "steps" row.
-        Moves.Changed += () =>
+        void HistoryChanged()
         {
-            ShellJumble.Timed("history", () => { if (GodotObject.IsInstanceValid(history)) history.Update(); });
+            if (history != null) ShellJumble.Timed("history", () => { if (GodotObject.IsInstanceValid(history)) history.Update(); });
             ShellJumble.Timed("describe", Describe);
             ShellJumble.Timed("research", () => ShellResearch.Model?.Committed());
-        };
+        }
+        if (Moves != null) Moves.Changed += HistoryChanged;
+        else
+        {
+            Feed.Received += receipt => { if (receipt.Opens || receipt.Changed == HistoryChange.Mechanical) HistoryChanged(); };
+            Feed.Closed += HistoryChanged;
+        }
         frame.SelectWorkspace(frame.Workspaces.Order[0]);
         frame.MarkBaseline();
         frame.Flush();
@@ -1150,7 +1169,7 @@ public sealed class ShellChrome
     // rows and its tab's busy sign, whose Cancel stops the job. Sample mode keeps its own Console, Tasks and jobs.
     private const string RecoveryGlyph = "severity.warning";
 
-    private void AttachFeed(HistoryPanel history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
+    private void AttachFeed(HistoryPanel? history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
     {
         ChromeFrame frame = Frame;
         Feed.Said += (line, warns) => { if (GodotObject.IsInstanceValid(frame)) frame.Say(line, warns); };
@@ -1167,7 +1186,7 @@ public sealed class ShellChrome
             var now = (Feed.Why(SessionRows.Undo, null) == null, Feed.Why(SessionRows.Redo, null) == null);
             if (now == offered) return;
             offered = now;
-            if (GodotObject.IsInstanceValid(history)) history.Refresh();
+            if (GodotObject.IsInstanceValid(history)) history!.Refresh();
         }
         Feed.Received += _ => Offer();
         Feed.Closed += Offer;
@@ -1246,7 +1265,7 @@ public sealed class ShellChrome
         }
         _pictureStale = false;
         _revision.Set(Revision is { } shown ? "r " + shown.ToString("0000", CultureInfo.InvariantCulture) : "");
-        _position.Show(HistoryReadouts.Position(Moves));
+        _position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));
         ShellSession.Describe(Revision is { } known && known <= int.MaxValue ? (int)known : null);
         Frame.Global.ClearMarks();
         // K2 P1: a picture that awaits recovery is the last confirmed one, not the committed state's, and its mark says so;

@@ -18,6 +18,8 @@ public sealed record UserEvent(string Kind, string Input)
     // that of a key which waited for its turn. Queued: the key had its turn, so nothing behind it goes first.
     public Sight? Saw { get; init; }
     public bool Queued { get; init; }
+    // K2 P4: the solver's second action, by which they agree to what the first one made the window ask.
+    public bool Confirms { get; init; }
 }
 
 // The boundary ledger (build step B13): every staging, focusing, ordering or applying names the user event that asked

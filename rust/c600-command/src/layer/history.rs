@@ -510,7 +510,14 @@ impl<S: Store> CommandLayer<S> {
             self.ledger.redo_releases.range(head + 1..=target).next().is_some()
         };
         let hint = ActionHint { order: self.order, target };
-        self.press_action(ROLLBACK_ROW, object([("hint", hint.to_json())]), confirm)
+        let mut action = self.press_action(ROLLBACK_ROW, object([("hint", hint.to_json())]), confirm);
+        // How far it goes is part of what the solver agrees to; an action that is refused goes nowhere.
+        if let (Value::Object(of), Some((_, steps))) = (&mut action, self.span(target)) {
+            if of.contains_key("row") {
+                of.insert("steps".to_owned(), number(steps));
+            }
+        }
+        action
     }
 
     fn press_action(&self, row: &str, args: Value, confirm: bool) -> Value {

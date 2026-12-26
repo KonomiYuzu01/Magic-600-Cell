@@ -127,7 +127,7 @@ internal static partial class Program
     private static void K2P1Frame(SessionFeed feed, ulong sequence, ulong shows) { feed.Submitted(sequence, shows, shows, false); feed.Presented(sequence); }
 
     private static SessionFeed K2P1Feed() => new(LabRegistry(), () => "10:00");
-    private static string K2P1Place(SessionFeed feed) => $"{feed.Moves.Cursor}/{feed.Moves.Entries.Count}: " + string.Join(", ", feed.Moves.Entries.Select(e => e.Name));
+    private static string K2P1Place(SessionFeed feed) => $"{feed.Moves!.Cursor}/{feed.Moves!.Entries.Count}: " + string.Join(", ", feed.Moves!.Entries.Select(e => e.Name));
     private static string K2P1Label(string row) => LabRegistry().Commands[row].Label;
 
     // Item 1: a twist, an undo, a redo, a refusal and a command without effect, whatever sent them.
@@ -136,17 +136,17 @@ internal static partial class Program
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session();
         feed.Take(session.Open()); Equal(K2P1Place(feed), "0/0: ", "an opened session");
         feed.Take(session.Twist(3, 5)); Equal(K2P1Place(feed), "1/1: Twist C4·5", "a twist");
-        Equal(feed.Moves.Entries[0].Statement, "Twist C4·5 at revision 2", "the entry's statement");
+        Equal(feed.Moves!.Entries[0].Statement, "Twist C4·5 at revision 2", "the entry's statement");
         feed.Take(session.Twist(4, 6)); feed.Take(session.Undo()); Equal(K2P1Place(feed), "1/2: Twist C4·5, Twist C5·6", "an undo");
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "refused", source: "key", message: "a protected piece would move"));
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "no_effect", source: "key"));
         Equal(K2P1Place(feed), "1/2: Twist C4·5, Twist C5·6", "a refusal and a command without effect leave the redo that is there");
         feed.Take(session.Redo("invoke")); Equal(K2P1Place(feed), "2/2: Twist C4·5, Twist C5·6", "a redo from a control");
         feed.Take(session.Did("session.rollback", "undo", 2)); Equal(K2P1Place(feed), "0/2: Twist C4·5, Twist C5·6", "two steps back at once");
-        Check(feed.Moves.Actions[^1].StartsWith("roll to start", StringComparison.Ordinal), "a roll is one action: " + feed.Moves.Actions[^1]);
+        Check(feed.Moves!.Actions[^1].StartsWith("roll to start", StringComparison.Ordinal), "a roll is one action: " + feed.Moves!.Actions[^1]);
         // The same answer read twice changes nothing.
-        int actions = feed.Moves.Actions.Count; string again = session.Answer(session.Newest!);
-        feed.Take(again); Equal(feed.Moves.Actions.Count, actions, "a receipt was followed twice");
+        int actions = feed.Moves!.Actions.Count; string again = session.Answer(session.Newest!);
+        feed.Take(again); Equal(feed.Moves!.Actions.Count, actions, "a receipt was followed twice");
     }
 
     // Item 1: a whole word is committed by a call after an undo. The old wiring read any other key's answer as an undo or a
@@ -159,11 +159,11 @@ internal static partial class Program
         Equal(K2P1Place(feed), "0/1: Twist C4·5", "the undo");
         feed.Take(session.Did("jumble.word.commit", "step", letters: new[] { (3, 5), (7, 2) }));
         Equal(K2P1Place(feed), "1/1: Repair C4·5 C8·2", "the invoked commit");
-        Equal(feed.Moves.Entries[0].Moves.Count, 2, "the word's letters");
-        Check(feed.Moves.Actions[^1].StartsWith("commit ", StringComparison.Ordinal), "the invoked commit shows as " + feed.Moves.Actions[^1]);
-        Equal(feed.Moves.Branches.Count, 1, "the undone step is kept as a branch");
+        Equal(feed.Moves!.Entries[0].Moves.Count, 2, "the word's letters");
+        Check(feed.Moves!.Actions[^1].StartsWith("commit ", StringComparison.Ordinal), "the invoked commit shows as " + feed.Moves!.Actions[^1]);
+        Equal(feed.Moves!.Branches.Count, 1, "the undone step is kept as a branch");
         feed.Take(session.Did("tool.m.go", "step", source: "job", letters: new[] { (1, 1) }));
-        Equal(feed.Moves.Entries[^1].Origin, "script", "a job's commit is not the hand's");
+        Equal(feed.Moves!.Entries[^1].Origin, "script", "a job's commit is not the hand's");
     }
 
     // Item 1: protection is a step of the same history and moves no piece, so it is an entry without a move.
@@ -174,8 +174,8 @@ internal static partial class Program
         CommandReceipt step = feed.Take(session.Did("protection.orbit.set", "step", moves: false, args: new { orbits = new[] { 0, 4 } })).Single();
         Check(!step.Moved && step.Changed == HistoryChange.Mechanical && step.EngineRevision == revision, "the step reads as a move");
         Equal(K2P1Place(feed), "2/2: Twist C4·5, " + K2P1Label("protection.orbit.set"), "the entry");
-        Equal(feed.Moves.Entries[1].Moves.Count, 0, "moves of a protection step");
-        feed.Take(session.Did("session.undo", "undo", moves: false)); Equal(feed.Moves.Cursor, 1, "its undo");
+        Equal(feed.Moves!.Entries[1].Moves.Count, 0, "moves of a protection step");
+        feed.Take(session.Did("session.undo", "undo", moves: false)); Equal(feed.Moves!.Cursor, 1, "its undo");
     }
 
     // Item 1: steps from before this window are counted and not drawn; an undo of one moves nothing here.
@@ -189,10 +189,10 @@ internal static partial class Program
         feed.Take(session.Redo()); Equal(K2P1Place(feed), "0/1: Twist C4·5", "a redo that does not reach it");
         feed.Take(session.Redo()); Equal(K2P1Place(feed), "1/1: Twist C4·5", "the redo that does");
         // Another session starts its own history, and no entry's id is used twice.
-        string id = feed.Moves.Entries[0].Id; var other = new K2P1Session { Name = "s2" };
+        string id = feed.Moves!.Entries[0].Id; var other = new K2P1Session { Name = "s2" };
         for (int i = 0; i < 9; i++) other.Open();
         feed.Take(other.Open()); Equal(K2P1Place(feed), "0/0: ", "another session"); feed.Take(other.Twist(1, 1));
-        Check(feed.Moves.Entries[0].Id != id, "two sessions share the entry " + id);
+        Check(feed.Moves!.Entries[0].Id != id, "two sessions share the entry " + id);
     }
 
     // The host keeps a limited number of receipts. After a gap the history starts at the place the next receipt gives.
@@ -247,7 +247,7 @@ internal static partial class Program
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "unknown", message: "the store did not answer"));
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "cancelled", message: "stopped at 3 of 8"));
         Sequence(said, new[] { (twist + ": a protected piece would move", true), (twist + ": its outcome is unknown", true), (twist + ": stopped at 3 of 8", false) }, string.Join(" | ", said));
-        Equal(feed.Moves.Entries.Count, 1, "an unknown outcome is an entry");
+        Equal(feed.Moves!.Entries.Count, 1, "an unknown outcome is an entry");
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "refused", code: "KN5:input.row_not_built", message: "`jumble.twist.menu` needs the host's pinned twist menu"));
         Equal(said[^1], (twist + ": " + RowWords.NotBuilt, true), "a row the host has not built");
     }
@@ -289,7 +289,7 @@ internal static partial class Program
         feed.Take(session.Open()); Equal(feed.Picture, PictureState.Pending, "a picture nobody has seen is current");
         feed.Submitted(1, 1, 1, false); Equal(feed.Picture, PictureState.Pending, "a frame that was only submitted confirms its picture");
         feed.Presented(1); Equal(feed.Picture, PictureState.Current);
-        feed.Take(session.Twist(3, 5)); Equal(feed.Picture, PictureState.Pending, "the receipt's word that the picture is installed confirms it"); Equal(feed.Moves.Cursor, 1, "the commit waits for its picture");
+        feed.Take(session.Twist(3, 5)); Equal(feed.Picture, PictureState.Pending, "the receipt's word that the picture is installed confirms it"); Equal(feed.Moves!.Cursor, 1, "the commit waits for its picture");
         K2P1Frame(feed, 2, 1); Equal(feed.Picture, PictureState.Pending, "a frame of the older state shows as the new one"); Equal(received, 2, "the picture sent the command again");
         Equal(feed.Why("app.reconnect", null), SessionRows.NoRecovery, "a picture on its way asks for a recovery");
         // The labels of the new state over the older publication are not its picture; a held frame names the last one again.
@@ -312,7 +312,7 @@ internal static partial class Program
     {
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session(); int changes = 0; feed.PictureChanged += () => changes++;
         feed.Take(session.Open()); K2P1Frame(feed, 1, 1); feed.Take(session.Twist(3, 5, picture: "pending")); feed.Submitted(2, 1, 1, false); feed.Lost(); feed.Lost();
-        Equal(feed.Picture, PictureState.AwaitingRecovery); Equal(changes, 3, "current, pending, then awaiting"); Equal(feed.Moves.Cursor, 1, "the commit went with its picture");
+        Equal(feed.Picture, PictureState.AwaitingRecovery); Equal(changes, 3, "current, pending, then awaiting"); Equal(feed.Moves!.Cursor, 1, "the commit went with its picture");
         Equal(feed.Why("app.reconnect", null), null, "the recovery row"); Check(feed.RecoveryWords.EndsWith(K2P1Label("app.reconnect"), StringComparison.Ordinal), feed.RecoveryWords);
         // The next command is not held back, and an older picture that is drawn again is not the new state's.
         feed.Take(session.Undo()); Equal(feed.Picture, PictureState.AwaitingRecovery, "a receipt calls a lost picture current");
@@ -473,7 +473,7 @@ internal static partial class Program
         feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); feed.Take(session.Twist(4, 6)); feed.Jobs.Take(K2P1Jobs(new[] { K2P1Job("session", 1, "protection.orbit.set"), K2P1Job("research", 4, null) }));
         // Its last receipts, a job's end among them, then none is open.
         feed.Take(session.Did("protection.orbit.set", null, outcome: "cancelled", source: "job", job: 1)); ulong latest = feed.Latest; feed.End();
-        Equal((feed.Last, feed.Moves.Entries.Count, feed.Moves.Cursor, feed.Latest, closed), (null, 0, 0, latest, 1), "what is left"); Equal(feed.Why("session.undo", null), SessionRows.NoSession, "an undo of the retired session"); Equal(feed.Args("session.undo"), null);
+        Equal((feed.Last, feed.Moves!.Entries.Count, feed.Moves!.Cursor, feed.Latest, closed), (null, 0, 0, latest, 1), "what is left"); Equal(feed.Why("session.undo", null), SessionRows.NoSession, "an undo of the retired session"); Equal(feed.Args("session.undo"), null);
         Sequence(feed.Jobs.Feedback.Tasks.Select(t => t.State), new[] { TaskState.Cancelled, TaskState.Running }, "its job, and the research's"); Sequence(feed.Jobs.Live.Select(j => j.Owner), new[] { "research" });
         // The next one: no entry, whatever its opening's numbers look like beside the retired one's.
         K2P1Session next = session.Next("s2", 5, 5); feed.Take(next.Open()); Equal(K2P1Place(feed), "0/0: ", "the opening after a close"); Equal(feed.Why("session.undo", null), null, "the undo of its own steps");
