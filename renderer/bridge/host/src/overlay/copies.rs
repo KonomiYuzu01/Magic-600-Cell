@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
-use c600_module::fork::{catalogue, exports, Became, Kept};
+use c600_module::fork::{catalogue, exports, Became, Kept, Stand, Stands};
 use c600_overlay::record::Finding;
 use c600_overlay::{replace, take_back, Archive, Came, Copies, Found, Held, Own, Product, Record, Store, Tool};
 use c600_tools::tool::{checker, contract};
@@ -95,6 +95,20 @@ impl Overlay {
         }
     }
 
+    /// The copies of the file in force that are in use, whole, and why another one is not.
+    pub(super) fn stands(&self) -> Stands {
+        let (Some(store), Some(laid)) = (&self.store, &self.laid) else { return Stands::new() };
+        let whole = |tool: &Tool| {
+            let kept = kept(&store.archive()?.line(&tool.module, &tool.digest)?)?;
+            Ok(Stand { digest: tool.digest.clone(), kept })
+        };
+        let dropped = store.overlay().tools.iter().enumerate().filter_map(|(at, tool)| {
+            let why = laid.dropped.iter().find(|one| one.place == format!("tools[{at}]"))?;
+            Some((tool.replaces.clone(), Err(why.message.clone())))
+        });
+        dropped.chain(laid.tools.iter().map(|(place, tool)| (place.clone(), whole(tool)))).collect()
+    }
+
     fn judge(&self, tool: &Tool, line: &[Own]) -> Result<(), String> {
         let key = (tool.replaces.clone(), tool.digest.clone());
         let known = self.judged.borrow().get(&key).cloned();
@@ -116,6 +130,7 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
     refresh(shell, None)?;
     match (word("do"), names.as_slice()) {
         ("list", ["do"]) => list(shell),
+        ("stands", ["do"]) => Ok(standing(&shell.bench.stands())),
         ("copy", ["do", "module"]) => copy(shell, of.0, None),
         ("copy", ["digest", "do", "module"]) => copy(shell, of.0, Some(of.1)),
         ("text", ["digest", "do", "module"]) => {
@@ -230,6 +245,20 @@ fn copy(shell: &mut ShellHost, module: &str, digest: Option<&str>) -> Result<Val
     note(shell, &copy)?;
     let saved = archive.keep(&own(&copy)).map_err(refuse)?;
     Ok(given(&copy, &saved.digest, saved.told))
+}
+
+/// The answer of what stands in for the shipped modules, for the editor's library (`m6e_set_modules`).
+fn standing(stands: &Stands) -> Value {
+    let row = |(place, stand): (&String, &Result<Stand, String>)| {
+        let of = |own: &Own| json::object([("record", text(&own.record)), ("text", text(&own.text))]);
+        let (digest, line, why) = match stand {
+            Ok(stand) => (text(&stand.digest), own(&stand.kept).iter().map(of).collect(), Value::Null),
+            Err(why) => (Value::Null, Vec::new(), text(why)),
+        };
+        json::object([("replaces", text(place)), ("digest", digest), ("line", Value::Array(line)), ("reason", why)])
+    };
+    let rows = Value::Array(stands.iter().map(row).collect());
+    json::object([("version", Value::Int(OVERLAY_VERSION)), ("stands", rows)])
 }
 
 /// The answer that names a copy and has its text.

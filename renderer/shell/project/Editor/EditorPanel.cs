@@ -388,7 +388,8 @@ public sealed class EditorPanel : IShellModule
                 Tell(_record, notice);
             }
         }
-        var ask = new TextAsk(text, digest, author, lineage);
+        var modules = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        var ask = new TextAsk(text, digest, author, lineage, Modules: modules);
         if (ask.Same(_ask))
         {
             return;
@@ -420,6 +421,7 @@ public sealed class EditorPanel : IShellModule
         {
             Require("m6e_set_author", _library.SetAuthor(_editor, author, ask.Lineage));
         }
+        Require("m6e_set_modules", _library.SetModules(_editor, ask.Modules));
         Require("m6e_diagnose", _library.Diagnose(_editor));
         var found = new TextFound(ask, _library.Answer(_editor));
         if (ask.Caret is { } caret && _library.Complete(_editor, caret) == EditorLibrary.Ok)
@@ -675,7 +677,7 @@ public sealed class EditorPanel : IShellModule
             root.GetProperty("candidate").GetString()!, root.GetProperty("reference").GetString()!,
             active.ValueKind == JsonValueKind.String ? active.GetString() : null);
         Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); "
-            + "Activate makes it the active version");
+            + $"Activate makes it the active version{ScriptImports.Line(root)}");
     }
 
     private void Activate()

@@ -848,6 +848,8 @@ fn write(
         let overlay = held(shell)?;
         overlay.laid = Some(laid);
         overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
+        let stands = overlay.stands();
+        shell.bench.stand(stands);
     }
     Ok(written?)
 }
@@ -884,6 +886,8 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
             let overlay = held(shell)?;
             overlay.laid = Some(next);
             overlay.unseen = Some(None);
+            let stands = overlay.stands();
+            shell.bench.stand(stands);
         }
     }
     if let Some(product) = product {
@@ -1521,6 +1525,7 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "text", "module", "digest"}` | the same of a copy that is there |
 /// | `{"do": "check", "module", "digest"}` or with `text` | whether it, or the changed `text`, may take the place: `{"version", "module", "replaces", "fits", "reason", "exports"}` |
 /// | `{"do": "keep", "module", "digest", "text"}` | keeps the changed text beside the one before, with a digest of its own; answers as `text` |
+/// | `{"do": "stands"}` | what is in use in the place of a shipped module, for `m6e_set_modules`: `{"version", "stands": [{"replaces", "digest", "line": [{"record", "text"}], "reason"}]}`, with a `reason` and no line for a copy that cannot be used |
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, and answers the list |
 ///
 /// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as

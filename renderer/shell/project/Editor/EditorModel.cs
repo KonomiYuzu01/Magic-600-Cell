@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Magic600.Chrome;
 
@@ -9,10 +10,32 @@ namespace Magic600.Shell.Editor;
 
 /// <summary>One text for the editor library: its bytes by their digest, and the author class and lineage that the host gave it.
 /// Candidate: the solver pressed Check. Caret: the solver asked for the words that fit there.</summary>
-internal sealed record TextAsk(string Text, string Digest, string? Author, string Lineage, bool Candidate = false, ulong? Caret = null)
+internal sealed record TextAsk(string Text, string Digest, string? Author, string Lineage, bool Candidate = false, ulong? Caret = null, string Modules = "")
 {
-    /// <summary>Whether what is found in the one holds for the other: the same bytes of the same author class.</summary>
-    public bool Same(TextAsk? other) => other is { } one && (Digest, Author, Lineage) == (one.Digest, one.Author, one.Lineage);
+    /// <summary>Whether what is found in the one holds for the other: the same bytes of the same author class, with the
+    /// same copies in the place of built-in modules (m6e_set_modules).</summary>
+    public bool Same(TextAsk? other) => other is { } one && (Digest, Author, Lineage, Modules) == (one.Digest, one.Author, one.Lineage, one.Modules);
+}
+
+/// <summary>What the imports of a script use (K2 gap 26b): the built-in module, or the solver's confirmed copy in its place.</summary>
+internal static class ScriptImports
+{
+    /// <summary>The question to m6h_overlay_copies whose answer m6e_set_modules takes.</summary>
+    public const string Ask = """{"do":"stands"}""";
+
+    /// <summary>Whether <paramref name="text"/> may import a module, so that the question is worth asking.</summary>
+    public static bool In(string text) => text.Contains("import", StringComparison.Ordinal);
+
+    /// <summary>The end of the check's sentence: which text each import uses. Empty for a script that imports nothing.</summary>
+    public static string Line(JsonElement check) => !check.TryGetProperty("imports", out var imports) ? string.Empty
+        : "; " + string.Join(", ", imports.EnumerateArray().Select(Use));
+
+    private static string Use(JsonElement import)
+    {
+        string? Of(string key) => import.GetProperty(key).GetString();
+        return Of("copy") is { } copy ? $"{Of("alias")} is your own {copy} ({Of("digest")![..12]}) in the place of {Of("module")}"
+            : $"{Of("alias")} is the built-in {Of("module")}{(import.GetProperty("pinned").GetBoolean() ? " by its digest" : string.Empty)}";
+    }
 }
 
 /// <summary>What the library found in one text: its diagnosis, the checked candidate or why there is none, the words at the caret,
