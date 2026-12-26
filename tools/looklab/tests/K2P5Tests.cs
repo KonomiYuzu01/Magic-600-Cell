@@ -458,7 +458,7 @@ internal static partial class Program
         Check(!panel.Contains("number.Visible = false", StringComparison.Ordinal), "a number that is drawn again loses the keyboard");
         Check(panel.Contains("Escapes(_rows);", StringComparison.Ordinal) && panel.Contains("Escapes(button);", StringComparison.Ordinal), "Escape does nothing at a control");
         Check(!Regex.IsMatch(panel, @"new (Button|CheckBox|CheckButton|OptionButton|MenuButton)\b") && !panel.Contains("FocusModeEnum.None", StringComparison.Ordinal), "a control is out of the keyboard's reach");
-        foreach (Match off in Regex.Matches(panel, @"\.Disabled = ")) Check(K2P4Body(panel, "private static void Can(OwnedButton button, string? not, string tip)").Contains("button.Disabled = ", StringComparison.Ordinal), "a control is off without its reason");
+        foreach (Match off in Regex.Matches(panel, @"\.Disabled = ")) Check(K2P4Body(panel, "private static void Can(BaseButton button, string? not, string tip)").Contains("button.Disabled = ", StringComparison.Ordinal), "a control is off without its reason");
         Equal(Regex.Matches(panel, @"\.Disabled = ").Count, 1, "a control is off without its reason");
         foreach (Match made in Regex.Matches(panel, @"(_\w+) = new\(""Filter\w+"", ""[^""]*""")) Check(Regex.IsMatch(panel, made.Groups[1].Value + @"\.(Pressed|ItemSelected) \+= "), made.Groups[1].Value + " does nothing");
         // Colours by their tokens, each of which has a meaning.

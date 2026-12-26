@@ -22,11 +22,12 @@
    {"at": "if (!ShellJumble.Watched) return;", "verdict": "watched", "what": "gives the foreground back, stays behind, and watches for the owner's act", "times": 2}
   ],
   "renderer/shell/project/D02/ShellCards.cs": [
+   {"at": "!ShellJumble.Solving ? ShellPick.Selection?.Cell", "verdict": "live", "what": "the cap of a pinned card is the cell where the selected piece is now"},
    {"at": "when ShellJumble.Solving && !ShellJumble.Feed.State.Mode", "verdict": "live", "what": "a cap's card and the reference state are of a jumbled state"},
    {"at": "\"card.reference.set\" when ShellJumble.Solving =>", "verdict": "live", "what": "a state whose facts are not known yet is no reference"},
    {"at": "NumeralKind.Pending => ShellJumble.Solving", "verdict": "live", "what": "what a card says of a number that the open solve has not given yet"},
    {"at": "if (ShellJumble.Solving) return fields;", "verdict": "left out", "what": "the three lines of the caps that a cap covers"},
-   {"at": "if (ShellJumble.Solving)", "verdict": "live", "what": "a followed piece's cell and slot at the revision they were picked at, and its domain and height in the open solve"},
+   {"at": "if (ShellJumble.Solving)", "verdict": "live", "what": "a followed piece's cell, its slot and whether it is home as the host says, or as it was picked at this revision, and its domain and height in the open solve"},
    {"at": "refresh |= ShellJumble.Solving", "verdict": "live", "what": "a followed piece's card is written again when the solve stands elsewhere"}
   ],
   "renderer/shell/project/D02/ShellHopf.cs": [
@@ -49,7 +50,7 @@
    {"at": "if (!Watched) parent.AddChild(new PickWatch", "verdict": "left out", "what": "the D02 chip, the binding chip, the samples and the driver; the picks are watched in both starts"},
    {"at": "var state = System.Environment", "verdict": "watched", "what": "the D02 chip's words"},
    {"at": "M600_D02_SCRIPT", "verdict": "watched", "what": "the script that the driver plays"},
-   {"at": "else if (Solving && Host?.Refusal(cell)", "verdict": "live", "what": "the Target key says why it names no cap"}
+   {"at": "return Solving ? Host?.Refusal(cell)", "verdict": "live", "what": "the Target key and the button beside the piece say why it names no cap"}
   ],
   "renderer/shell/project/D02/ShellLocal.cs": [
    {"at": "M600_D02_DATA", "verdict": "look", "what": "Local's shape file, from the watch command's folder when it names one, else the build's own"},

@@ -42,6 +42,9 @@ internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, 
     /// <summary>Goes over to the solve that the host has open (Shell.FollowSolve), and whether it is another one: directly after
     /// each host call that ends the keys on their way.</summary>
     public Func<bool> Follow { get; init; } = () => false;
+
+    /// <summary>The views as they are drawn now, and a number that every move of one changes (Shell.Piece.cs).</summary>
+    public Func<CorePlaces, (long Seen, IReadOnlyList<D02.ShellGrip.GripPane> Panes)> Panes { get; init; } = _ => (0, []);
 }
 
 /// <summary>
@@ -86,7 +89,7 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Macros, Lifecycle, Services, Research, Overlay, Views, Filters, Observation };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>

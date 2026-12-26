@@ -129,6 +129,7 @@ pub mod observation;
 pub mod overlay;
 pub mod own_views;
 pub mod panels;
+pub mod place;
 pub mod preload;
 pub mod preview;
 pub mod programs;
@@ -471,6 +472,8 @@ pub struct ShellHost {
     openings: lifecycle::Openings,
     pub research: research::Research,
     pub observation: observation::Observation,
+    /// K2: what the read of a piece's place keeps ([`place`]).
+    places: place::Places,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
@@ -685,6 +688,7 @@ impl ShellHost {
             openings: lifecycle::Openings::default(),
             research: research::Research::default(),
             observation: observation::Observation::default(),
+            places: place::Places::default(),
             overlay,
             keys: keys::Keys::default(),
             pressed: NO_PRESS,

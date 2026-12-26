@@ -127,6 +127,9 @@ public sealed partial class AppearancePanel : ScrollContainer
             var rewards = new CheckButton { Name = SettingsList.RewardsControl, Text = "Rewards", ButtonPressed = Look.Rewards, TooltipText = "A completion's moment is drawn; off, its place stays" };
             rewards.Toggled += on => Edit(a => a.Rewards = on, true, false);
             Place(rewards);
+            var buttons = new CheckButton { Name = SettingsList.ButtonsControl, Text = "Buttons beside a piece", ButtonPressed = Look.PieceButtons, TooltipText = "Target, follow, pin and protect stand beside the selected piece" };
+            buttons.Toggled += on => Edit(a => a.PieceButtons = on, true, false);
+            Place(buttons);
         }
         string[] looks = ThemeFamily.SceneLooks.ToArray();
         Choice("Scene look", looks, looks.Select(Title).ToArray(), Look.SceneLook, id => Edit(a => a.SetSceneLook(id), false, true));
