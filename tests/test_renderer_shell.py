@@ -176,7 +176,7 @@ class ShellProject(unittest.TestCase):
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
-        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2"})
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3"})
         self.assertEqual({name.upper(): value for name, value in
                           re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)

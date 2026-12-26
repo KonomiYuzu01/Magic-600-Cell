@@ -208,6 +208,9 @@ pub enum Control {
     Journal,
 }
 
+/// What is asked along a replay, with the transactions replayed and all of them: whether it goes on.
+pub(super) type GoesOn<'a> = &'a mut dyn FnMut(usize, usize) -> bool;
+
 /// What opens a session: [`Turns::create`] or [`Turns::resume`].
 pub struct Opening<'a> {
     pub kernel: Arc<Kernel>,
@@ -799,8 +802,8 @@ impl Turns {
             if (&pinned.pin.set, &pinned.pin.order) != (&pin.set, &pin.order) {
                 return Err("the twist menu file changed".to_owned());
             }
-            let turns =
-                Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || JournalStore::open(Box::new(disk)))?;
+            let store = || JournalStore::open(Box::new(disk));
+            let turns = Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, store, None)?;
             recovered(turns.layer.as_deref().ok_or("the session is closed")?)?;
             Ok(turns)
         };
@@ -828,7 +831,7 @@ impl Turns {
             layer.set_wall_clock(clock);
         }
         let specs = session_specs(overlay, puzzle)?;
-        let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
+        let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false, pending: false };
         let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
         turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
@@ -889,9 +892,11 @@ impl Turns {
         Self::resume_from(opening, None)
     }
 
+    /// [`Turns::resume`] of an opening that may still be refused, until [`Turns::settle_in`]: `pending` is its disk, and
+    /// what is asked along the replay ([`CommandLayer::open_with_menu_while`]).
     pub(super) fn resume_from(
         opening: Opening<'_>,
-        pending: Option<c600_session::command_store::PendingOpen>,
+        pending: Option<(c600_session::command_store::PendingOpen, GoesOn<'_>)>,
     ) -> Result<Turns, String> {
         let Opening { kernel, exact, folder, menu_file, overlay, gate, disk } = opening;
         own_gate(gate, overlay)?;
@@ -907,11 +912,13 @@ impl Turns {
                 Some(disk)
             }
         };
-        Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || match (pending, disk) {
+        let (pending, goes_on) = pending.unzip();
+        let store = || match (pending, disk) {
             (Some(pending), _) => JournalStore::open_pending(pending),
             (None, Some(disk)) => JournalStore::open(disk),
             (None, None) => Err(c600_command::Error::new(c600_session::code::UNKNOWN_SESSION, "no disk")),
-        })
+        };
+        Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, store, goes_on)
     }
 
     fn resume_pinned(
@@ -921,16 +928,21 @@ impl Turns {
         gate: &overlay::Gate,
         Pinned { exact, record, menu, pin }: Pinned,
         store: impl FnOnce() -> Result<JournalStore, c600_command::Error>,
+        goes_on: Option<GoesOn<'_>>,
     ) -> Result<Turns, String> {
+        let pending = goes_on.is_some();
+        let mut always = |_, _| true;
+        let goes_on = goes_on.unwrap_or(&mut always);
         let secret = secret(folder)?;
         let store = store().map_err(|error| format!("the journal: {error:?}"))?;
+        let (table, context) = (Table::h08(), exact.clone());
         let layer =
-            CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
+            CommandLayer::open_with_menu_while(kernel.clone(), table, secret.clone(), store, context, menu, goes_on)
                 .map(Box::new)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
-        let place = SessionPlace { kernel, exact: &exact, folder, puzzle, reopened: true };
+        let place = SessionPlace { kernel, exact: &exact, folder, puzzle, reopened: true, pending };
         Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)
     }
 
@@ -994,6 +1006,17 @@ impl Turns {
 
     pub(super) fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// Gives a session that was opened as pending what belongs to its place and to the moment that it is taken over: its
+    /// documents, in `folder`, and the keys as `overlay` has them now.
+    pub(super) fn settle_in(&mut self, folder: &Path, overlay: &overlay::Overlay) -> Result<(), String> {
+        own_gate(&self.gate, Some(overlay))?;
+        self.rebind(session_specs(Some(overlay), self.puzzle)?)?;
+        let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
+        services::keep_documents(&mut self.services, layer, &self.kernel, folder);
+        self.folder = folder.to_path_buf();
+        Ok(())
     }
 
     pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {

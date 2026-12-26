@@ -1,0 +1,403 @@
+//! A solve that opens beside the frame (KN5.2, KN7.1; K2, draft).
+//!
+//! To open a solve is to replay its whole journal, which takes from a second to a minute. [`super::m6h_lifecycle_start`]
+//! hands that to one worker thread and answers at once; the present solve stays open and usable meanwhile. When the
+//! replay stands, the window takes it over at a moment that it chooses ([`super::m6h_lifecycle_take`]).
+//!
+//! - The worker runs the code of the direct call, [`Asked::replay`], over a [`Ground`] that holds nothing of the open
+//!   solve. What it makes has written nothing: the epoch of the new opening, and the cut of a torn journal, are staged
+//!   in it, and a practice copy is still in the folder beside its place, which is taken back when it is dropped.
+//! - Whatever the present solve must agree to is asked at the taking over: its unsaved documents, its history, its keys
+//!   and its preferences are the ones that it has then.
+//! - One opening runs at a time, and what would switch the solve is refused meanwhile ([`ShellHost::no_opening`]).
+//! - Every opening that got a number ends in one receipt that names it. A stop holds from the call on: what the worker
+//!   still brings is dropped, and its receipt follows once the worker has let go of the folder.
+//! - The end of the host stops the worker at its next transaction and waits for it.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::TryRecvError;
+use std::sync::Arc;
+
+use c600_command::code::{BY_USER, LANE_FULL};
+use c600_command::{HistoryPosition, Position, Revision};
+use c600_jumble::Context as Exact;
+use c600_kernel::json::Value;
+use c600_kernel::Kernel;
+
+use super::{fail, invalid, nothing_unsaved, respond, Asked, Replayed};
+use crate::computing::Worker;
+use crate::preload::{self, ExactLoad};
+use crate::results::{JobRow, Outcome, Source, Step, M6H_JOB_OPENING};
+use crate::{overlay, Failure, ShellHost};
+
+/// The numbers of the openings begin here. A receipt names its job by number alone, and the jobs of the solves count
+/// from the start of each opening's own range (`CommandLayer::next_opening_job`), so theirs are below this one. Every
+/// number is exact as a floating-point one too.
+const FIRST: u64 = 1 << 52;
+
+/// Where the worker is, for a test that holds it there ([`ShellHost::watch_openings`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningStep {
+    /// Before the first look at the folder.
+    Reading,
+    /// After this many of the opening's transactions.
+    Replayed(u64),
+    /// Before the result goes back; a stopped opening has let go of its folder.
+    Done,
+    /// On the host's thread: the opening was told to stop, and nobody waits for its worker yet.
+    Stopping,
+}
+
+/// What a test does at each [`OpeningStep`].
+#[doc(hidden)]
+pub type Watch = Arc<dyn Fn(OpeningStep) + Send + Sync>;
+
+/// What the window's thread and the worker tell each other about one opening.
+#[derive(Default)]
+struct Course {
+    stopped: AtomicBool,
+    done: AtomicU64,
+    /// 0 until the journal is read.
+    total: AtomicU64,
+}
+
+enum Model {
+    Known(Arc<Exact>),
+    Loading(ExactLoad),
+}
+
+/// What a replay reads of the host, and nothing of the open solve.
+pub(super) struct Ground {
+    pub(super) kernel: Arc<Kernel>,
+    /// The solves that an undo can still leave for an earlier one (`Lifecycle::origins`).
+    pub(super) origins: Vec<PathBuf>,
+    check: Option<overlay::Check>,
+    model: Option<Model>,
+    assets: PathBuf,
+    course: Arc<Course>,
+    /// The transactions before the part that is replayed now, and those of all parts when there are several.
+    part: (u64, Option<u64>),
+    watch: Option<Watch>,
+}
+
+impl Ground {
+    pub(super) fn of(shell: &mut ShellHost) -> Ground {
+        let model = shell.lifecycle.exact.clone().map(Model::Known);
+        Ground {
+            kernel: shell.kernel.clone(),
+            origins: shell.lifecycle.origins.keys().cloned().collect(),
+            check: shell.overlay.as_ref().map(overlay::check_of),
+            model: model.or_else(|| shell.exact.take().map(Model::Loading)),
+            assets: shell.assets.clone(),
+            course: Arc::default(),
+            part: (0, None),
+            watch: None,
+        }
+    }
+
+    /// Gives the host the exact model, or its load, back.
+    pub(super) fn back(self, shell: &mut ShellHost) {
+        match self.model {
+            Some(Model::Known(exact)) => shell.lifecycle.exact = Some(exact),
+            Some(Model::Loading(load)) => shell.exact = Some(load),
+            None => {}
+        }
+    }
+
+    /// [`ShellHost::gate`].
+    pub(super) fn gate(&self) -> Result<overlay::Gate, Failure> {
+        let check = self.check.as_ref().ok_or_else(|| fail("the customisation overlay is not installed"))?;
+        check.gate().map_err(fail)
+    }
+
+    pub(super) fn exact(&mut self) -> Result<Arc<Exact>, Failure> {
+        let exact = match self.model.take() {
+            Some(Model::Known(exact)) => Ok(exact),
+            Some(Model::Loading(load)) => preload::exact_result(load.join()),
+            None => preload::load_exact(&self.assets),
+        }
+        .map_err(fail)?;
+        self.model = Some(Model::Known(exact.clone()));
+        Ok(exact)
+    }
+
+    /// The next part of the opening begins after `before` transactions of `whole`.
+    pub(super) fn part(&mut self, before: usize, whole: usize) {
+        self.part = (before as u64, Some(whole as u64));
+    }
+
+    /// Tells that `done` of the part's `total` transactions are replayed. Whether the opening goes on.
+    pub(super) fn goes_on(&self, done: usize, total: usize) -> bool {
+        let (before, whole) = self.part;
+        let done = before + done as u64;
+        self.course.total.store(whole.unwrap_or(total as u64), Ordering::Relaxed);
+        self.course.done.store(done, Ordering::Relaxed);
+        self.at(OpeningStep::Replayed(done));
+        !self.stopped()
+    }
+
+    fn at(&self, step: OpeningStep) {
+        self.watch.iter().for_each(|watch| watch(step));
+    }
+
+    fn stopped(&self) -> bool {
+        self.course.stopped.load(Ordering::SeqCst)
+    }
+}
+
+type Job = (Asked, Ground);
+
+/// What came of a job. What it was asked for comes back with it.
+struct Done {
+    /// `None` when the thread is lost.
+    job: Option<Job>,
+    made: Result<Box<Replayed>, Failure>,
+}
+
+fn compute((asked, mut ground): Job) -> Done {
+    ground.at(OpeningStep::Reading);
+    let replay = || asked.replay(&mut ground).map(Box::new);
+    let made = catch_unwind(AssertUnwindSafe(replay)).unwrap_or_else(|_| Err(fail("the replay of the solve panicked")));
+    // A stopped opening lets go of its folder here, before anybody hears of its end.
+    let made = if ground.stopped() { Err(stopped()) } else { made };
+    ground.at(OpeningStep::Done);
+    Done { job: Some((asked, ground)), made }
+}
+
+fn stopped() -> Failure {
+    fail(format!("{BY_USER}: the opening was stopped"))
+}
+
+/// The opening that has a number and no receipt yet.
+struct Now {
+    job: u64,
+    row: String,
+    /// The files of the request, for the answer.
+    files: Option<Value>,
+    course: Arc<Course>,
+    ready: Option<(Asked, Box<Replayed>)>,
+}
+
+/// The openings of one handle.
+#[derive(Default)]
+pub(crate) struct Openings {
+    worker: Option<Worker<Job, Done>>,
+    /// A job that no thread took, computed where it stood.
+    here: Option<Done>,
+    now: Option<Now>,
+    /// The newest opening that ended without its solve, and why: what a late taking over is answered.
+    ended: Option<(u64, Failure)>,
+    issued: u64,
+    watch: Option<Watch>,
+}
+
+impl Drop for Openings {
+    /// Stops the worker, which the end of its handle waits for.
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Openings {
+    pub(crate) fn job(&self) -> Option<JobRow> {
+        let now = self.now.as_ref().filter(|now| !now.course.stopped.load(Ordering::SeqCst))?;
+        let total = now.course.total.load(Ordering::Relaxed);
+        Some(JobRow {
+            owner: M6H_JOB_OPENING,
+            job: now.job,
+            command: format!("opening/{}", now.job),
+            request: String::new(),
+            row: Some(now.row.clone()),
+            running: now.ready.is_none(),
+            progress: (total > 0).then(|| (now.course.done.load(Ordering::Relaxed), total)),
+        })
+    }
+
+    fn stop(&self) {
+        if let Some(now) = &self.now {
+            now.course.stopped.store(true, Ordering::SeqCst);
+            self.watch.iter().for_each(|watch| watch(OpeningStep::Stopping));
+        }
+    }
+
+    fn submit(&mut self, job: Job, row: &str, files: Option<Value>) -> u64 {
+        self.issued += 1;
+        let number = FIRST + self.issued;
+        let course = Arc::clone(&job.1.course);
+        self.now = Some(Now { job: number, row: row.to_owned(), files, course, ready: None });
+        if self.worker.is_none() {
+            self.worker = Worker::start("c600-shell-opening", compute);
+        }
+        let left = match &self.worker {
+            Some(worker) => worker.submit(job).err(),
+            None => Some(job),
+        };
+        self.here = left.map(compute);
+        number
+    }
+
+    /// What the worker finished, or, with `wait`, will have finished. A thread that ended with its job answers for it,
+    /// and the next job starts another.
+    fn next(&mut self, wait: bool) -> Option<Done> {
+        if self.here.is_some() {
+            return self.here.take();
+        }
+        let done = &self.worker.as_ref()?.done;
+        let answer = if wait { done.recv().map_err(|_| TryRecvError::Disconnected) } else { done.try_recv() };
+        match answer {
+            Ok(done) => Some(done),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.worker = None;
+                Some(Done { job: None, made: Err(fail("the thread that opened the solve ended")) })
+            }
+        }
+    }
+}
+
+impl ShellHost {
+    /// Calls `watch` at every step of the worker that opens a solve, so that a test can hold it there.
+    #[doc(hidden)]
+    pub fn watch_openings(&mut self, watch: Watch) {
+        self.openings.watch = Some(watch);
+    }
+
+    /// Hands `asked`, the row `row`, to the worker; its number.
+    pub(super) fn open_beside(&mut self, asked: Asked, row: &str, files: Option<Value>) -> u64 {
+        let mut ground = Ground::of(self);
+        ground.watch = self.openings.watch.clone();
+        self.openings.submit((asked, ground), row, files)
+    }
+
+    /// Refuses what would switch or end the open solve while another one is being opened.
+    pub(crate) fn no_opening(&mut self) -> Result<(), Failure> {
+        self.land_opening();
+        match self.openings.now {
+            Some(_) => Err(fail(format!("{LANE_FULL}: another solve is being opened: take it over or stop it first"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes in what the worker finished, if anything. A refusal and a stop get their receipt here; a solve that stands
+    /// waits for [`ShellHost::take_opening`].
+    pub(crate) fn land_opening(&mut self) {
+        // The receipt names the open solve's position, which a key batch in flight holds.
+        if self.openings.now.is_none() || self.keys.flying() {
+            return;
+        }
+        if let Some(done) = self.openings.next(false) {
+            self.landed(done);
+        }
+    }
+
+    fn landed(&mut self, Done { job, made }: Done) {
+        let asked = job.map(|(asked, ground)| {
+            ground.back(self);
+            asked
+        });
+        let Some(now) = &mut self.openings.now else { return };
+        let stop = now.course.stopped.load(Ordering::SeqCst);
+        match (asked, made) {
+            (Some(asked), Ok(ready)) if !stop => now.ready = Some((asked, ready)),
+            (_, made) => {
+                let failure = if stop { stopped() } else { made.err().unwrap_or_else(stopped) };
+                self.end_opening(failure, stop);
+            }
+        }
+    }
+
+    /// The opening ends without its solve: its one receipt.
+    fn end_opening(&mut self, failure: Failure, stop: bool) {
+        let Some(Now { job, row, .. }) = self.openings.now.take() else { return };
+        self.opening_receipt(job, row, Some((&failure.1, stop)));
+        self.openings.ended = Some((job, failure));
+    }
+
+    fn opening_receipt(&mut self, job: u64, row: String, why: Option<(&str, bool)>) {
+        let open = self.turns.as_ref().map(|turns| turns.position().clone());
+        let at = open.or_else(|| self.retired.clone()).unwrap_or_else(|| nowhere(&self.kernel));
+        let mut step = Step::session(Some(at.clone()), at);
+        (step.source, step.row, step.job) = (Source::Job, Some(row), Some(job));
+        if let Some((message, stop)) = why {
+            step.outcome = if stop { Outcome::Cancelled } else { Outcome::Refused };
+            step.code = stop.then(|| BY_USER.to_owned());
+            step.message = Some(message.to_owned());
+        }
+        self.receive(step, self.assigned);
+    }
+
+    /// The solver stops the opening. One that waits to be taken over ends here, and one that runs once its worker let go.
+    pub(crate) fn stop_opening(&mut self) {
+        self.openings.stop();
+        if self.openings.now.as_mut().is_some_and(|now| now.ready.take().is_some()) {
+            self.end_opening(stopped(), true);
+        }
+    }
+
+    /// Stops the opening, if there is one, and waits until it has let go. The worker ends at its next transaction.
+    pub(crate) fn finish_opening(&mut self) {
+        self.stop_opening();
+        if self.openings.now.is_some() {
+            if let Some(done) = self.openings.next(true) {
+                self.landed(done);
+            }
+        }
+    }
+
+    /// Whether an opening has no receipt yet.
+    pub(crate) fn opens(&self) -> bool {
+        self.openings.now.is_some()
+    }
+
+    /// Takes the solve of the opening `job` over ([`super::m6h_lifecycle_take`]).
+    pub(super) fn take_opening(&mut self, job: u64) -> Result<(), Failure> {
+        self.drain_keys()?;
+        self.land_opening();
+        if self.openings.now.as_ref().is_none_or(|now| now.job != job) {
+            let ended = self.openings.ended.as_ref().filter(|(ended, _)| *ended == job);
+            return Err(ended.map_or_else(|| invalid(format!("{job} is no opening")), |(_, why)| why.clone()));
+        }
+        if let Some(now) = self.openings.now.as_ref().filter(|now| now.ready.is_none()) {
+            let stop = now.course.stopped.load(Ordering::SeqCst);
+            return Err(if stop { stopped() } else { fail(format!("{LANE_FULL}: the solve is still being opened")) });
+        }
+        // The open solve has a say as it is now, and may be asked again: the opening waits.
+        nothing_unsaved(self)?;
+        let Some(Now { row, files, ready: Some((asked, ready)), .. }) = self.openings.now.take() else {
+            return Err(fail("the opening has no solve"));
+        };
+        self.lifecycle.taking = Some(job);
+        let entered = asked.enter(self, *ready);
+        // The receipt of the new session has the number, unless no session began.
+        if self.lifecycle.taking.take().is_some() {
+            self.opening_receipt(job, row, entered.as_ref().err().map(|why| (why.1.as_str(), false)));
+        }
+        match entered {
+            Ok(outcome) => respond(self, files.as_ref(), Some(outcome)),
+            Err(failure) => {
+                self.openings.ended = Some((job, failure.clone()));
+                Err(failure)
+            }
+        }
+    }
+}
+
+/// The position of a handle that has no solve open and had none, for a receipt that must name one.
+fn nowhere(kernel: &Kernel) -> Position {
+    let (none, at) = (String::new, HistoryPosition::default());
+    let revision = Revision {
+        session: none(),
+        epoch: 0,
+        identity: kernel.identity().model_id,
+        mode: "",
+        head: none(),
+        state: 0,
+        workspace: 0,
+        protection: 0,
+        digest: none(),
+    };
+    Position { revision, order: 0, moves: at, layout: at }
+}

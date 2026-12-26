@@ -73,8 +73,10 @@ pub const M6H_JOB_SESSION: u32 = 0;
 pub const M6H_JOB_VIEW: u32 = 1;
 /// A job of the research session ([`crate::research`]).
 pub const M6H_JOB_RESEARCH: u32 = 2;
+/// The solve that is being opened beside the open one ([`crate::lifecycle::m6h_lifecycle_start`]).
+pub const M6H_JOB_OPENING: u32 = 3;
 /// The owners' names, by their code.
-pub const OWNERS: [&str; 3] = ["session", "view", "research"];
+pub const OWNERS: [&str; 4] = ["session", "view", "research", "opening"];
 
 // ----- the extension modules' refusal
 
@@ -491,7 +493,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
-    /// How much of it is done and how much there is, in pairs for a repair list; `None` where nothing counts it.
+    /// How much of it is done and how much there is, in pairs for a repair list and in transactions for an opening;
+    /// `None` where nothing counts it.
     pub progress: Option<(u64, u64)>,
 }
 
@@ -818,6 +821,8 @@ impl ShellHost {
         if let Some(research) = Refusal::optional(crate::research::jobs(&self.research)).map_err(refused)? {
             jobs.extend(research);
         }
+        self.land_opening();
+        jobs.extend(self.openings.job());
         Ok(jobs)
     }
 
@@ -895,6 +900,7 @@ impl ShellHost {
                 self.host.cancel(c600_display::plan::CommandId(job));
                 self.settle_views();
             }
+            M6H_JOB_OPENING => self.stop_opening(),
             _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))
@@ -948,8 +954,8 @@ pub unsafe extern "C" fn m6h_receipts(handle: *mut ShellHost, after: u64, out_la
 
 /// The live jobs of every owner and the finished jobs' results ([`crate::m6h_answer`]): `{"version", "jobs", "results"}`.
 /// A job is `{"owner", "job", "command", "request", "row", "state", "progress"}` (`waiting` or `running`; `row` is null
-/// for a job no row started; `progress` is `{"done", "total"}` in pairs for a repair list that runs, once they are
-/// counted, and null otherwise), a result
+/// for a job no row started; `progress` is `{"done", "total"}` in pairs for a repair list that runs and in transactions
+/// for a solve that is being opened, once they are counted, and null otherwise), a result
 /// `{"owner", "job", "command", "request", "row", "type", "digest", "state_digest", "session", "epoch", "stale",
 /// "dropped"}`, where `session` and `epoch` say where it was made.
 ///
@@ -1025,7 +1031,8 @@ pub unsafe extern "C" fn m6h_job_result(
     }
 }
 
-/// Cancels the live job `job` of `owner` ([`M6H_JOB_SESSION`], [`M6H_JOB_VIEW`] or [`M6H_JOB_RESEARCH`]). A job that is
+/// Cancels the live job `job` of `owner` ([`M6H_JOB_SESSION`], [`M6H_JOB_VIEW`], [`M6H_JOB_RESEARCH`] or
+/// [`M6H_JOB_OPENING`], whose receipt follows once its worker has let go of the folder). A job that is
 /// cancelled publishes nothing, and an earlier result stays. `*out_cancelled`, when not null, gets 1 when the job
 /// ended by this call and 0 otherwise; [`crate::m6h_answer`] gives `{"version", "cancelled", "code", "message"}`, the
 /// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel. A

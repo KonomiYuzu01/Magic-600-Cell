@@ -13,6 +13,8 @@ public sealed unsafe partial class HostLibrary
     private static readonly IReadOnlyList<string> LifecycleExports = new string[]
     {
         "m6h_lifecycle",
+        "m6h_lifecycle_start",
+        "m6h_lifecycle_take",
         "m6h_session_inventory",
     };
 
@@ -22,6 +24,28 @@ public sealed unsafe partial class HostLibrary
     /// call.
     /// </summary>
     public int Lifecycle(IntPtr host, string request) => Request(host, "m6h_lifecycle", request);
+
+    /// <summary>
+    /// Opens the solve of a row that replays a journal beside the frame: <paramref name="request"/> is as for
+    /// <see cref="Lifecycle"/>. <paramref name="job"/> gets the opening's number, a job of <see cref="JobOpening"/>, or 0
+    /// when the row replays nothing long and belongs to <see cref="Lifecycle"/>.
+    /// </summary>
+    public int LifecycleStart(IntPtr host, string request, out ulong job)
+    {
+        var r = Encoding.UTF8.GetBytes(request);
+        job = 0;
+        fixed (byte* rb = r)
+        fixed (ulong* jb = &job)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, ulong*, int>)_exports["m6h_lifecycle_start"])(host, rb, (nuint)r.Length, jb);
+        }
+    }
+
+    /// <summary>
+    /// Switches to the solve of the opening <paramref name="job"/> once its job waits; <see cref="Answer"/> is as after
+    /// <see cref="Lifecycle"/>.
+    /// </summary>
+    public int LifecycleTake(IntPtr host, ulong job) => ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)_exports["m6h_lifecycle_take"])(host, job);
 
     /// <summary>
     /// Writes the editor's documents into the open solve's folder: <paramref name="request"/> is {"revision",

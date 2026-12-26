@@ -111,6 +111,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
     public const uint JobView = 1;
     /// <summary>The owner of a job in <see cref="CancelJob"/>: the research session.</summary>
     public const uint JobResearch = 2;
+    /// <summary>The owner of a job in <see cref="CancelJob"/>: the solve that is being opened (<see cref="LifecycleStart"/>).</summary>
+    public const uint JobOpening = 3;
 
     /// <summary>The library's exports, in the order the Rust source declares them; a package's own are in its partial
     /// file's list.</summary>

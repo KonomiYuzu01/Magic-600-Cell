@@ -1286,7 +1286,7 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, None)
+        Self::open_inner(kernel, table, secret, store, None, &mut |_, _| true)
     }
 
     /// [`CommandLayer::open`] with the twist menu `menu`, read in the exact model `context`, pinned before the replay
@@ -1304,7 +1304,25 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, Some((context, menu)))
+        Self::open_with_menu_while(kernel, table, secret, store, context, menu, &mut |_, _| true)
+    }
+
+    /// [`CommandLayer::open_with_menu`], which asks `goes_on` before each transaction it replays and after the last one,
+    /// with the number replayed and the number there are. At a `false` the opening ends with [`code::BY_USER`]. The
+    /// answer decides nothing else.
+    pub fn open_with_menu_while(
+        kernel: Arc<Kernel>,
+        table: Table,
+        secret: Secret,
+        store: S,
+        context: Arc<Context>,
+        menu: Menu,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<CommandLayer<S>, Error>
+    where
+        S: Reopen,
+    {
+        Self::open_inner(kernel, table, secret, store, Some((context, menu)), goes_on)
     }
 
     fn open_inner(
@@ -1313,6 +1331,7 @@ impl<S: Store> CommandLayer<S> {
         secret: Secret,
         mut store: S,
         pin: Option<(Arc<Context>, Menu)>,
+        goes_on: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<CommandLayer<S>, Error>
     where
         S: Reopen,
@@ -1347,11 +1366,18 @@ impl<S: Store> CommandLayer<S> {
             layer.pin_menu(context, menu)?;
         }
         layer.epochs.extend(history.epochs.iter().copied());
-        for transaction in &history.transactions {
+        let (total, stopped) = (history.transactions.len(), || Error::new(code::BY_USER, "the opening was stopped"));
+        for (done, transaction) in history.transactions.iter().enumerate() {
+            if !goes_on(done, total) {
+                return Err(stopped());
+            }
             if let Err(error) = layer.replay(transaction) {
                 layer.recovery = Some(error);
                 break;
             }
+        }
+        if !goes_on(total, total) {
+            return Err(stopped());
         }
         if layer.recovery.is_none() {
             layer.recovery = history.damaged.clone();

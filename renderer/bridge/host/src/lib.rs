@@ -467,6 +467,8 @@ pub struct ShellHost {
     results: results::Results,
     /// What the packages' own modules keep.
     pub lifecycle: lifecycle::Lifecycle,
+    /// The solve that is being opened beside this one ([`lifecycle::m6h_lifecycle_start`]).
+    openings: lifecycle::Openings,
     pub research: research::Research,
     pub observation: observation::Observation,
     pub(crate) overlay: Option<overlay::Overlay>,
@@ -680,6 +682,7 @@ impl ShellHost {
             turns: None,
             results: results::Results::default(),
             lifecycle: lifecycle::Lifecycle::default(),
+            openings: lifecycle::Openings::default(),
             research: research::Research::default(),
             observation: observation::Observation::default(),
             overlay,
@@ -949,6 +952,7 @@ impl ShellHost {
     /// [`M6H_E_SESSION`], and so does one with unsaved documents, which stays open (K2 P3).
     pub fn retire_session(&mut self) -> Result<(), Failure> {
         self.turns()?;
+        self.no_opening()?;
         lifecycle::nothing_unsaved(self)?;
         Refusal::optional(lifecycle::closing(&mut self.lifecycle)).map_err(refused)?;
         self.finish_retirement();
@@ -1015,6 +1019,7 @@ impl ShellHost {
         if self.turns.is_some() || self.keys.busy() {
             return Err((M6H_E_SESSION, "a session is open".to_owned()));
         }
+        self.no_opening()?;
         let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
         Refusal::optional(lifecycle::opened(&mut self.lifecycle, folder, turns.puzzle())).map_err(refused)?;
         Ok(self.install_session(turns, head))
@@ -1271,9 +1276,10 @@ impl ShellHost {
         }
     }
 
-    /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session and
-    /// the observation of the jumbled solve.
+    /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session, the
+    /// observation of the jumbled solve and the solve that is being opened.
     fn poll(&mut self) -> Result<(), Failure> {
+        self.land_opening();
         self.observe(false);
         self.collect_views();
         self.host.pump();
@@ -2688,6 +2694,7 @@ pub unsafe extern "C" fn m6h_open_session(
             {
                 return Err((M6H_E_SESSION, "this handle has opened its session already".to_owned()));
             }
+            shell.no_opening()?;
             // The preload's exact model, joined where the open would load it; without one (or on a second attempt
             // after a failed open) the open loads it.
             let (pending, assets) = (shell.exact.take(), shell.assets.clone());
@@ -3274,7 +3281,8 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
 /// a cancelled receipt. `shown_revision` is the engine
 /// revision of the newest frame the shell saw presented (0 for none). `*out_pass` gets 1 when the control passed and
 /// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`]. So does this call when unsaved
-/// documents would go with the session, which then stays open (K2 P3).
+/// documents would go with the session, which then stays open (K2 P3). A solve that is being opened beside it is stopped
+/// first and waited for to its next transaction ([`lifecycle::m6h_lifecycle_start`]), unless those documents refuse.
 ///
 /// # Safety
 ///
@@ -3294,6 +3302,10 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             // showed, and those were adopted.
             // Brief SF2: every posted key is routed and answered before the session closes.
             shell.drain_keys()?;
+            if shell.opens() {
+                lifecycle::nothing_unsaved(shell)?;
+                shell.finish_opening();
+            }
             if shell.lifecycle.durable() {
                 let record = lifecycle::close(shell)?;
                 let pass = matches!(record.get("pass"), Some(Value::Bool(true)));

@@ -263,6 +263,9 @@ pub struct SessionPlace<'a> {
     pub puzzle: Puzzle,
     /// Whether the session existed before; otherwise its journal starts here.
     pub reopened: bool,
+    /// Whether the session may still be refused. It then holds nothing in its folder and has no documents until
+    /// [`keep_documents`] gives them to it.
+    pub pending: bool,
 }
 
 /// Installs every service in `layer` but the recorder ([`accept`]). Its store gives the history reader. Nothing is
@@ -271,17 +274,8 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     let mut services = Services { reader: Some(workspace::install(layer)), ..Services::default() };
     filters::install(layer)?;
     layer.set_module_versions(Box::new(services.versions.clone()));
-    match documents(layer, place) {
-        Ok((folders, documents)) => {
-            let end = Arc::new(JobEnd::default());
-            layer.set_documents(Box::new(documents.clone()));
-            layer.set_document_worker(Box::new(documents.worker(end.clone())), end);
-            services.documents = Some((folders, documents));
-        }
-        Err(reason) => {
-            layer.refuse_documents(reason.clone());
-            services.absent.insert("documents", reason);
-        }
+    if !place.pending {
+        keep_documents(&mut services, layer, place.kernel, place.folder);
     }
     match SessionViews::install(layer) {
         Ok(views) => services.views = Some(views),
@@ -308,18 +302,40 @@ pub fn accept(services: &mut Services, layer: &mut CommandLayer<JournalStore>) {
     }
 }
 
+/// Gives `layer` the document service of the session that is in `folder`, once in its life.
+pub(crate) fn keep_documents(
+    services: &mut Services,
+    layer: &mut CommandLayer<JournalStore>,
+    kernel: &Arc<Kernel>,
+    folder: &Path,
+) {
+    match documents(layer, kernel, folder) {
+        Ok((folders, documents)) => {
+            let end = Arc::new(JobEnd::default());
+            layer.set_documents(Box::new(documents.clone()));
+            layer.set_document_worker(Box::new(documents.worker(end.clone())), end);
+            services.documents = Some((folders, documents));
+        }
+        Err(reason) => {
+            layer.refuse_documents(reason.clone());
+            services.absent.insert("documents", reason);
+        }
+    }
+}
+
 /// The document store of the session at `place`, with no folder open yet. Nothing is written: the first save makes
 /// [`SAVES`], which is a plain folder in the session's own.
 fn documents(
     layer: &CommandLayer<JournalStore>,
-    place: &SessionPlace<'_>,
+    kernel: &Arc<Kernel>,
+    folder: &Path,
 ) -> Result<(Folders, SharedDocuments), Error> {
     let failed = |error: std::io::Error| Error::new(DISK_FULL, format!("the session's saves do not open: {error}"));
-    let saves = FsFiles::inside(place.folder, SAVES).map_err(failed)?;
-    let folders = Folders::new(place.folder).map_err(failed)?;
+    let saves = FsFiles::inside(folder, SAVES).map_err(failed)?;
+    let folders = Folders::new(folder).map_err(failed)?;
     let history = layer.store().history_reader();
     let files = Box::new(folders.clone());
-    let mut store = DocumentStore::new(place.kernel.clone(), Table::h08(), history, files, SESSION_LOG);
+    let mut store = DocumentStore::new(kernel.clone(), Table::h08(), history, files, SESSION_LOG);
     store.set_session_files(Box::new(saves));
     store.set_places(PLACES.clone());
     store.exit_by_journal();
