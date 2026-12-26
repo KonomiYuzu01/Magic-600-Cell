@@ -154,7 +154,7 @@ internal static partial class Program
         string at = K2P3Path("a.6cs"); var host = K2Restart(K2Left(), disk => disk[at] = "theirs"); Document script = K2Script(host); host.Show(script.Id);
         Equal((host.Tabs, script.Text, host.Disk[at]), ("Session, a.6cs*", "one", "theirs"), "a file that changed between two starts");
         Equal(host.Set.Problems().Single().Text, "its file changed on disk · the text here is the session's · Save asks before it replaces the file", "what the document says");
-        Equal(host.Picks(K2Save), null); Replacing? asked = null; Equal((host.Asks(), host.Disk[at]), ("solves/a.6cs", "theirs"), "a save wrote over it"); asked = host.Asked; Equal(asked!.Words, "`solves/a.6cs` changed on disk since this document read or saved it.");
+        Equal(host.Picks(K2Save), null); Replacing? asked = null; Equal((host.Asks(), host.Disk[at]), ("solves/a.6cs", "theirs"), "a save wrote over it"); asked = host.Asked; Equal(asked!.Words, "solves/a.6cs changed on disk since this document read or saved it.");
         host.No(); Equal((host.Disk[at], K2Script(host).Text, host.Tabs), ("theirs", "one", "Session, a.6cs*"), "the solver's no");
         host.Picks(K2Save); host.Asks(); host.Yes(); Equal((host.Disk[at], host.Tabs, host.Set.Problems().Count), ("one", "Session, a.6cs", 0), "the solver's yes");
         // A file that is not there any more has nothing to lose.
