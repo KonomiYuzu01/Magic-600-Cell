@@ -12,6 +12,8 @@ namespace Magic600.Chrome;
 // wraps and is never cut. Every verdict takes the one body weight and no colour role (ADR-D02.46).
 // B29 (ADR-D02.4, .45): the Runs tab's declaration line (seed, depth and budget fields and Start), and controls that are
 // unavailable (a start before its budget, the two CR-17 rows) drawn disabled with their reason.
+// K2, gap 16: with a ResearchDesk the pane has the session's own controls above its list (Asked), and shows the model of
+// the session that is open, or none.
 public sealed partial class ResearchPane : VBoxContainer
 {
     public const string PaneId = "research", Title = "Research";
@@ -19,6 +21,16 @@ public sealed partial class ResearchPane : VBoxContainer
     public const string Waiting = "Research rows wait for K2";
     public ResearchModel? Model { get; private set; }
     public event Action<string, string?>? Command;
+    // A control of the live session itself, by its action (ResearchDesk): the window's dialogs answer it, no row does.
+    public event Action<string>? Asked;
+    private const string NoSession = "No research folder open";
+    private readonly VBoxContainer session = new() { Name = "ResearchSession", Visible = false };
+    private readonly HFlowContainer acts = new() { Name = "ResearchSessionActions" };
+    private readonly Label state = Wrapped("", "MicroLabel");
+    private readonly VBoxContainer content = new() { Name = "ResearchContent", Visible = false, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+    private Control empty = ChromeWidgets.Empty("workspace.analyse", Waiting);
+    private ResearchDesk? desk;
+    private IReadOnlyList<DeskControl> drawn = Array.Empty<DeskControl>();
     public HBoxContainer Tabs { get; } = new() { Name = "ResearchTabs" };
     public Label Head { get; } = ChromeWidgets.Text("", "MicroLabel");
     public Label Carried { get; } = ChromeWidgets.Text("", "MicroLabel");
@@ -41,27 +53,61 @@ public sealed partial class ResearchPane : VBoxContainer
     {
         this.tokens = tokens; Name = "ResearchPane";
         SizeFlagsHorizontal = SizeFlags.ExpandFill; SizeFlagsVertical = SizeFlags.ExpandFill;
-        AddChild(ChromeWidgets.Empty("workspace.analyse", Waiting));
-    }
-
-    // Shows a research model: the tabs, the head and the list. The model's rows are run by the host, never here.
-    public void Show(ResearchModel model)
-    {
-        Model = model;
-        SessionWidgets.Clear(this);
+        state.Name = "ResearchState"; session.AddChild(acts); session.AddChild(state); AddChild(session); AddChild(empty); AddChild(content);
         Head.Name = "ResearchHead"; Head.AutowrapMode = TextServer.AutowrapMode.WordSmart; Head.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         Carried.Name = "ResearchCarried"; Carried.AutowrapMode = TextServer.AutowrapMode.WordSmart; Carried.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        AddChild(Tabs); AddChild(Head); AddChild(Carried);
+        content.AddChild(Tabs); content.AddChild(Head); content.AddChild(Carried);
         var body = new HBoxContainer { Name = "ResearchBody", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         List.AddThemeConstantOverride("separation", 0);
         view.AddChild(List); List.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide);
-        body.AddChild(view); body.AddChild(bar); AddChild(body);
+        body.AddChild(view); body.AddChild(bar); content.AddChild(body);
         bar.ValueChanged += value => { if (!laying) { First = (int)value; Lay(); } };
         view.Resized += Lay;
         view.GuiInput += Wheel;
         List.GuiInput += Wheel;
+    }
+
+    // Shows a research model: the tabs, the head and the list. The model's rows are run by the host, never here. Without
+    // one nothing of the earlier model stays.
+    public void Show(ResearchModel? model)
+    {
+        if (Model != null) Model.Changed -= Refresh;
+        Model = model; lines = Array.Empty<ResearchLine>(); opened = null; First = 0;
+        SessionWidgets.Clear(Tabs); SessionWidgets.Clear(List); Head.Text = Carried.Text = "";
+        content.Visible = model != null; empty.Visible = model == null;
+        if (model == null) return;
         model.Changed += Refresh;
         Refresh();
+    }
+
+    // The live session: its state and its controls, and the model of the opening that stands.
+    public void Take(ResearchDesk given)
+    {
+        desk = given; session.Visible = true;
+        RemoveChild(empty); empty.QueueFree();
+        AddChild(empty = ChromeWidgets.Empty("workspace.analyse", NoSession));
+        given.Changed += Renew;
+        Renew();
+    }
+
+    private void Renew()
+    {
+        if (!IsInstanceValid(this) || desk is not { } live) return;
+        state.Text = live.Line; state.Visible = state.Text.Length > 0;
+        IReadOnlyList<DeskControl> controls = live.Controls();
+        // A button stays the same while it is pressed: they are made anew only when they are others.
+        if (!controls.SequenceEqual(drawn))
+        {
+            drawn = controls; SessionWidgets.Clear(acts);
+            foreach (DeskControl control in controls)
+            {
+                Button button = ChromeWidgets.Tool(control.Label, control.Why ?? control.Tip);
+                button.Disabled = control.Why != null; button.SetMeta("research_action", control.Action);
+                button.Pressed += () => Safe.Raise(Asked, control.Action);
+                acts.AddChild(button);
+            }
+        }
+        if (!ReferenceEquals(Model, live.Model)) Show(live.Model);
     }
 
     private void Send(string command, string? argument) => Safe.Raise(Command, command, argument);
@@ -90,7 +136,7 @@ public sealed partial class ResearchPane : VBoxContainer
             tab.Pressed += () => Send(control.Row, control.Argument);
             Tabs.AddChild(tab);
         }
-        Head.Text = $"{model.CountsLine()} · evidence: {model.Evidence} · {model.AnswerLine()}";
+        Head.Text = model.HeadLine();
         Carried.Text = model.TransferLine(); Carried.Visible = Carried.Text.Length > 0;
         lines = model.Lines();
         // A row opened by its row (a click, the palette or a script) comes into view with what it opened.
@@ -117,7 +163,7 @@ public sealed partial class ResearchPane : VBoxContainer
         laying = false;
         SessionWidgets.Clear(List);
         for (int i = First; i < Math.Min(lines.Count, First + count); i++) List.AddChild(Line(t, model, lines[i]));
-        if (lines.Count == 0) List.AddChild(ChromeWidgets.Text("Nothing to show.", "DimLabel"));
+        if (lines.Count == 0) List.AddChild(ChromeWidgets.Text(model.Nothing, "DimLabel"));
     }
 
     private static Label Wrapped(string text, string variation = "")
@@ -210,8 +256,8 @@ public sealed partial class ResearchPane : VBoxContainer
                 var fields = new HFlowContainer { Name = "ResearchDeclareFields", SizeFlagsHorizontal = SizeFlags.ExpandFill };
                 foreach (ResearchControl control in controls)
                 {
-                    if (!control.TakesText) { fields.AddChild(Act(control, $"Start the declared run (the row {control.Row})")); continue; }
-                    var box = new LineEdit { Name = "ResearchField" + control.Label, PlaceholderText = control.Label == "Seed" ? "7401 to 7499" : control.Label == "Depth" ? "twists" : "steps",
+                    if (!control.TakesText) { fields.AddChild(Act(control, model.Live ? $"{control.Label} (the row {control.Row})" : $"Start the declared run (the row {control.Row})")); continue; }
+                    var box = new LineEdit { Name = "ResearchField" + control.Label, Text = control.Value ?? "", PlaceholderText = control.Hint ?? (control.Label == "Seed" ? "7401 to 7499" : control.Label == "Depth" ? "twists" : "steps"),
                         CustomMinimumSize = new Vector2(t.Px("space.4") * 5, 0), TooltipText = $"{control.Label}: declared before the run starts (the row {control.Row})" };
                     Button set = Act(control, $"Declare the {control.Label.ToLowerInvariant()} (the row {control.Row})");
                     set.Pressed += () => Send(control.Row, control.Argument + box.Text);

@@ -1,0 +1,558 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Magic600.Chrome;
+
+// K2, gap 16: the research window on the real archive. The host runs research in a session of its own, beside the solving
+// session, and each of its calls answers at once: an opening, a file and a row are jobs, whose end a later status tells. So
+// nothing here waits. ResearchDesk is the window's hold of that session: it asks for the status only while something is on
+// its way, sends one row at a time and keeps the folder, the files and the words. LiveResearch is what one opening has read;
+// the next opening gets another one, so no answer of a closed session can reach it. Neither knows the solving session, and
+// no path of the user's disk leaves this file: Clean takes them out of the host's words.
+
+/// <summary>What a call of the host gave: its answer, or why it was not taken.</summary>
+public readonly record struct ResearchReply(string? Answer, string? Error);
+
+/// <summary>The host's research session (renderer/bridge/host/src/research.rs). No call waits for a job.</summary>
+public interface IResearchHost
+{
+    ResearchReply Open(string folder, bool again);
+    ResearchReply Close();
+    ResearchReply Grant(string name, string path, bool write);
+    ResearchReply Palette();
+    ResearchReply Invoke(string row, string args);
+    ResearchReply Read(string command, string request);
+    ResearchReply Status();
+    ResearchReply Cancel(ulong job);
+}
+
+public enum DeskPhase { Closed, Opening, Open, Closing }
+
+/// <summary>A button of the session itself. It is no row: the window's dialogs and the desk carry it out.</summary>
+public sealed record DeskControl(string Label, string Action, string Tip, string? Why = null);
+
+/// <summary>A file that the session may read or write, by its name in the archive.</summary>
+public sealed record ResearchFile(string Name, string Shown, bool Writes, ulong Job, string State, string? Sha256 = null, string? Why = null)
+{
+    public string Line => Shown + " · " + (State == "error" ? "not added: " + Why : State == "ready" && Writes ? "to write" : State) + (Sha256 is { } sha ? " · sha256 " + sha : "");
+}
+
+public sealed class ResearchDesk
+{
+    public const string OpenAction = "open", LastAction = "last", FilesAction = "files", ImportAction = "import", CloseAction = "close", AgainAction = "again", StopAction = "stop";
+    public const string Word = "evidence.word", Import = "research.archive.import";
+    public const string NotOpen = "open a research folder in Analyse first", Busy = "another research job runs", Stopped = "stopped", Choose = "choose it in Research";
+    private const string LaneFull = "KN7:busy.lane_full", ByUser = "KN7:cancelled.by_user";
+    /// <summary>How often the host is asked while something is on its way, in seconds.</summary>
+    public const double Every = .2;
+    public static readonly IReadOnlyList<string> Rows = Array.AsReadOnly(new[] { ResearchRows.Records, ResearchRows.Claims, ResearchRows.CheckReport, Word, ResearchRows.Runs,
+        ResearchRows.Obligations, Import, ResearchRows.CheckRun, ResearchRows.Reproduce, ResearchRows.Save, ResearchRows.ExportObligation });
+    // The rows that compute or write, with the word for it, and the reading that tells what one of them found.
+    private static readonly IReadOnlyDictionary<string, (string Doing, string Result)> Works = new Dictionary<string, (string, string)>
+    {
+        [Import] = ("importing", ResearchRows.Records), [ResearchRows.Save] = ("exporting", ""), [ResearchRows.ExportObligation] = ("exporting", ResearchRows.Obligations),
+        [ResearchRows.CheckRun] = ("checking", ResearchRows.Runs), [ResearchRows.Reproduce] = ("reproducing", ResearchRows.Runs),
+    };
+
+    private sealed record Ask(string Row, Func<string> Args, string Key, string? Needs = null);
+    private sealed record Sent(Ask Ask, string Command, string Request, ulong Job, double Since);
+
+    private readonly IResearchHost host;
+    private readonly Action<string, bool> say;
+    private readonly Action<string>? copy;
+    private readonly List<Ask> queue = new();
+    private readonly Dictionary<string, string> paths = new(StringComparer.Ordinal);
+    private readonly HashSet<string> known = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> palette = new(StringComparer.Ordinal);
+    private readonly Dictionary<ulong, TaskState> ends = new();
+    private Sent? running;
+    private string folder = "", root = "";
+    private ulong opening;
+    private double now, next;
+    private bool more;
+
+    public ResearchDesk(IResearchHost host, Action<string, bool> say, Action<string>? copy = null) { this.host = host; this.say = say; this.copy = copy; }
+
+    public DeskPhase Phase { get; private set; }
+    /// <summary>Why the last session did not open, or ended by itself.</summary>
+    public string? Why { get; private set; }
+    /// <summary>The place of the session that was open last. The window keeps it and shows it nowhere.</summary>
+    public string? LastFolder { get; set; }
+    public LiveResearch? Model { get; private set; }
+    public IReadOnlyList<ResearchFile> Files { get; private set; } = Array.Empty<ResearchFile>();
+    public event Action? Changed;
+    public event Action<string>? Opened;
+
+    private bool Loading => Files.Any(f => f.State == "loading");
+    public bool Awaits => Phase is DeskPhase.Opening or DeskPhase.Closing || Phase == DeskPhase.Open && (more || running != null || queue.Count > 0 || Loading);
+
+    public string Line => Phase switch
+    {
+        DeskPhase.Closed => Why is { } why ? "not open: " + why : "",
+        DeskPhase.Opening => "opening " + Own(folder),
+        DeskPhase.Closing => "closing",
+        _ => Own(folder) + (Files.Count > 0 ? " · files " + Files.Count : "") + (running is { } at ? $" · {(Works.TryGetValue(at.Ask.Row, out var work) ? work.Doing : "reading")} · {(long)(now - at.Since)} s" : Loading ? " · adding files" : ""),
+    };
+
+    public IReadOnlyList<DeskControl> Controls()
+    {
+        var controls = new List<DeskControl>();
+        if (Phase == DeskPhase.Closed) controls.Add(new("Open…", OpenAction, "Open a research folder, or start one in an empty folder"));
+        if (Phase == DeskPhase.Closed && LastFolder != null) controls.Add(new("Last", LastAction, "Open the last research folder again"));
+        if (Phase == DeskPhase.Open)
+        {
+            controls.Add(new("Files…", FilesAction, "Add files for reading"));
+            controls.Add(new("Import…", ImportAction, "Choose a manifest and import the added files", Files.Any(Readable) ? Unavailable(Import) : "add files first"));
+            controls.Add(new("Close", CloseAction, "Close the research session"));
+            if (Model!.IsStale(ResearchRows.RowOf(Model.Tab))) controls.Add(new("Read again", AgainAction, "Read this list again"));
+        }
+        if (Phase == DeskPhase.Opening || Phase == DeskPhase.Open && (running != null || Loading)) controls.Add(new("Stop", StopAction, "Stop what runs"));
+        return controls;
+    }
+
+    private static bool Readable(ResearchFile file) => !file.Writes && file.Sha256 != null;
+
+    // --- the session ---------------------------------------------------------------------------------------------------
+
+    /// <summary>Opens the folder; <paramref name="again"/> says that a session is in it already. A failure leaves the desk
+    /// closed, with its reason and the same two ways to open.</summary>
+    public void Open(string place, bool again)
+    {
+        if (Phase != DeskPhase.Closed) return;
+        folder = place;
+        ResearchReply told = host.Open(place, again);
+        if ((Why = told.Error is { } error ? Clean(error) : null) == null) { opening = Started(told); Phase = DeskPhase.Opening; next = 0; }
+        Raise();
+    }
+
+    /// <summary>The pane is empty at once. The host's call waits for its worker, so it comes when no job is left.</summary>
+    public void Close()
+    {
+        if (Phase is DeskPhase.Closed or DeskPhase.Closing) return;
+        Halt(); Forget(); Phase = DeskPhase.Closing; next = 0;
+        Raise();
+    }
+
+    /// <summary>The program's end: nothing is drawn after it, so the host's call, which stops what runs, may wait.</summary>
+    public void Shut()
+    {
+        if (Phase != DeskPhase.Closed) host.Close();
+        End(null);
+    }
+
+    /// <summary>Stops the opening, or the row and the files that are on their way.</summary>
+    public void Halt()
+    {
+        var jobs = Files.Where(f => f.State == "loading").Select(f => f.Job).ToList();
+        if (Phase == DeskPhase.Opening) jobs.Add(opening);
+        if (running is { } at) jobs.Add(at.Job);
+        foreach (ulong job in jobs) if (host.Cancel(job).Error is { } why) say("Research: " + Clean(why), true);
+        queue.Clear(); more = true; next = 0;
+    }
+
+    private void Forget() { Model = null; running = null; more = false; queue.Clear(); Files = Array.Empty<ResearchFile>(); known.Clear(); palette.Clear(); root = ""; }
+
+    private void End(string? why) { Why = why; Forget(); Phase = DeskPhase.Closed; paths.Clear(); }
+
+    /// <summary>One look at the host, at most every <see cref="Every"/> seconds, and none while nothing is on its way.</summary>
+    public void Step(double seconds)
+    {
+        now = seconds;
+        if (!Awaits || seconds < next) return;
+        next = seconds + Every;
+        ResearchReply told = host.Status();
+        // The host's worker is gone: a close only takes the session out of the host.
+        if (told.Error is { } gone) { host.Close(); End(Clean(gone)); Raise(); return; }
+        using JsonDocument document = J.Parse(told.Answer!);
+        JsonElement status = document.RootElement;
+        string state = J.Text(status, "state");
+        if (Phase == DeskPhase.Closing)
+        {
+            if (state == "loading" || status.GetProperty("live_jobs").GetInt64() > 0) return;
+            if (state == "open") host.Close();
+            End(null); Raise(); return;
+        }
+        if (Phase == DeskPhase.Opening)
+        {
+            if (state == "loading") return;
+            ends[opening] = state == "open" ? TaskState.Ok : state == "cancelled" ? TaskState.Cancelled : TaskState.Failed;
+            if (state != "open") { End(Told(status, "message") ?? Stopped); Raise(); return; }
+            Phase = DeskPhase.Open; LastFolder = folder; Model = new LiveResearch(this, copy);
+            Safe.Raise(Opened, folder);
+            Read(ResearchRows.RowOf(Model.Tab));
+        }
+        more = false;
+        TakeFiles(status.GetProperty("grants"));
+        Model!.Move(status.GetProperty("revision").GetRawText(), J.Text(status, "research"));
+        if (running is { } at) Settle(at);
+        if (running == null) { TakePalette(); Next(); }
+        Raise();
+    }
+
+    private void Raise() => Safe.Raise(Changed);
+
+    /// <summary>How a job of the research ended, for the window's list of tasks, which may ask before the next look.</summary>
+    public TaskState? EndOf(ulong job)
+    {
+        if (!ends.ContainsKey(job)) { next = 0; Step(now); }
+        return ends.TryGetValue(job, out TaskState end) ? end : null;
+    }
+
+    // --- the files -----------------------------------------------------------------------------------------------------
+
+    /// <summary>Gives the session these files for reading. One that the archive names has that name, and tells where the
+    /// archive lies, so that the others beside it are named as in the archive too; any other has its own file name.</summary>
+    public void Add(IEnumerable<string> files)
+    {
+        if (Phase != DeskPhase.Open) return;
+        foreach (string file in files.OrderBy(f => known.Contains(Named(f)) ? 0 : 1).ToArray()) Grant(Named(file), file, false);
+        Raise();
+    }
+
+    /// <summary>Imports what was added, by the manifest in this file.</summary>
+    public void ImportBy(string file)
+    {
+        if (Phase != DeskPhase.Open || Unavailable(Import) != null) return;
+        string manifest = Named(file);
+        if (Grant(manifest, file, false))
+            queue.Add(new Ask(Import, () => JsonSerializer.Serialize(new { manifest, members = Files.Where(f => Readable(f) && f.Name != manifest).Select(f => f.Name) }), Import, manifest));
+        Raise();
+    }
+
+    /// <summary>Writes a record's check bundle, or an obligation, to this file.</summary>
+    public void Export(string row, string subject, string file)
+    {
+        if (Phase != DeskPhase.Open || Unavailable(row) != null) return;
+        string destination = "out/" + Own(file);
+        object args = row == ResearchRows.Save ? new { records = new[] { subject }, destination } : new { statement = subject, destination };
+        if (Grant(destination, file, true)) queue.Add(new Ask(row, () => JsonSerializer.Serialize(args), row, destination));
+        Raise();
+    }
+
+    private bool Grant(string name, string file, bool writes)
+    {
+        if (paths.TryGetValue(name, out string? earlier) && earlier != file) say($"{Own(file)}: in place of the earlier file of this name", true);
+        paths[name] = file;
+        ResearchReply told = host.Grant(name, file, writes);
+        string? why = told.Error is { } error ? Clean(error) : null;
+        var added = new ResearchFile(name, known.Contains(name) ? name : Own(file), writes, why == null ? Started(told) : 0, why == null ? "loading" : "error", null, why);
+        Files = Files.Where(f => f.Name != name).Append(added).ToArray();
+        if (why != null) say($"{Own(file)}: {why}", true);
+        more = true;
+        return why == null;
+    }
+
+    private void TakeFiles(JsonElement grants)
+    {
+        ResearchFile Now(ResearchFile file)
+        {
+            if (file.State != "loading" || !grants.TryGetProperty(file.Name, out JsonElement grant) || Job(grant) != file.Job) return file;
+            string state = J.Text(grant, "state");
+            if (state == "loading") return file;
+            ends[file.Job] = state == "ready" ? TaskState.Ok : state == "cancelled" ? TaskState.Cancelled : TaskState.Failed;
+            string? why = state == "error" ? Told(grant, "detail") : null;
+            if (why != null) say($"{Own(file.Shown)}: {why}", true);
+            return file with { State = state, Sha256 = Optional(grant, "sha256"), Why = why };
+        }
+        Files = Files.Select(Now).ToArray();
+    }
+
+    // The longest end of the path that the archive names, else the path below the archive's place, else the file's name.
+    private string Named(string file)
+    {
+        string[] parts = file.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+            if (string.Join('/', parts[i..]) is var name && known.Contains(name)) { root = string.Join('/', parts[..i]) + "/"; return name; }
+        string whole = string.Join('/', parts);
+        return root.Length > 1 && whole.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? whole[root.Length..] : parts[^1];
+    }
+
+    /// <summary>The added file that these words name: its whole name, or an end of it that only one has.</summary>
+    public string FileOf(string words)
+    {
+        string[] fits = Files.Where(f => Readable(f) && (f.Name == words || f.Name.EndsWith("/" + words, StringComparison.Ordinal))).Select(f => f.Name).ToArray();
+        return fits.Contains(words) || fits.Length != 1 ? words : fits[0];
+    }
+
+    internal void Knows(IEnumerable<string> names) => known.UnionWith(names);
+
+    // --- the rows ------------------------------------------------------------------------------------------------------
+
+    /// <summary>Whether the row is the live window's: one of the eleven, or an opening or a copy of a research object.</summary>
+    public static bool Handles(string row, string? argument) => Rows.Contains(row) || row is ResearchRows.Open or ResearchRows.Copy && ResearchModel.Handles(row, argument);
+
+    /// <summary>Why the row cannot run now, or null: no session, a job that computes already, or the host's own reason.</summary>
+    public string? Unavailable(string row) => Phase != DeskPhase.Open ? NotOpen
+        : Works.ContainsKey(row) && queue.Select(q => q.Row).Append(running?.Ask.Row ?? "").Any(Works.ContainsKey) ? Busy
+        : palette.TryGetValue(row, out string? code) && code != null ? Words(code) : null;
+
+    /// <summary>Reads a list anew; what stands on the screen stays until the answer is there.</summary>
+    public void Read(string row) { if (Phase == DeskPhase.Open && !Reads(row)) { queue.Insert(0, new Ask(row, () => "{}", row)); more = true; next = 0; Raise(); } }
+
+    public bool Reads(string key) => running?.Ask.Key == key || queue.Any(q => q.Key == key);
+
+    /// <summary>Sends a row with its arguments, or says why not.</summary>
+    public (bool Done, string Words) Do(string row, object args, string key)
+    {
+        if (Unavailable(row) is { } why) return (false, why);
+        if (!Reads(key)) queue.Add(new Ask(row, () => JsonSerializer.Serialize(args), key));
+        more = true; next = 0; Raise();
+        return (true, "Research: " + (Works.TryGetValue(row, out var work) ? work.Doing : "reading"));
+    }
+
+    private void TakePalette()
+    {
+        ResearchReply told = host.Palette();
+        if (told.Error != null) { more |= told.Error.Contains(LaneFull, StringComparison.Ordinal); return; }
+        using JsonDocument document = J.Parse(told.Answer!);
+        foreach (JsonElement entry in document.RootElement.GetProperty("entries").EnumerateArray())
+            palette[J.Text(entry, "row")] = entry.GetProperty("available").GetBoolean() ? null : Optional(entry, "code") ?? RowWords.NotBuilt;
+    }
+
+    private void Next()
+    {
+        while (queue.Count > 0)
+        {
+            Ask ask = queue[0];
+            ResearchFile? needs = ask.Needs == null ? null : Files.FirstOrDefault(f => f.Name == ask.Needs);
+            if (needs?.State == "loading") return;
+            ResearchReply told = needs is { State: not "ready" } ? new(null, needs.Why ?? Stopped) : host.Invoke(ask.Row, ask.Args());
+            // The host is busy with its own work: the same row goes out at the next look.
+            if (told.Error?.Contains(LaneFull, StringComparison.Ordinal) == true) return;
+            queue.RemoveAt(0);
+            if (told.Error is { } error) { Failed(ask, Clean(error)); continue; }
+            using JsonDocument receipt = J.Parse(told.Answer!);
+            running = new Sent(ask, J.Text(receipt.RootElement, "command"), J.Text(receipt.RootElement, "request"), Job(receipt.RootElement), now);
+            return;
+        }
+    }
+
+    private void Settle(Sent at)
+    {
+        ResearchReply told = host.Read(at.Command, at.Request);
+        using JsonDocument? document = told.Answer is { } answer ? J.Parse(answer) : null;
+        JsonElement reading = document?.RootElement ?? default;
+        string state = document == null ? "error" : J.Text(reading, "state");
+        if (state == "loading") return;
+        running = null; more = true;
+        if (state == "busy") { queue.Insert(0, at.Ask); return; }
+        bool stopped = document != null && Optional(reading, "code") == ByUser;
+        ends[at.Job] = state != "error" ? TaskState.Ok : stopped ? TaskState.Cancelled : TaskState.Failed;
+        if (state == "error") { Failed(at.Ask, stopped ? Stopped : document == null ? Clean(told.Error!) : Told(reading, "detail") ?? "no reason given"); return; }
+        try { Model!.Take(at.Ask.Row, at.Ask.Key, reading, state == "stale"); }
+        catch (Exception e) when (e is FormatException or JsonException or InvalidOperationException or KeyNotFoundException) { Failed(at.Ask, "the answer does not read"); return; }
+        if (!Works.TryGetValue(at.Ask.Row, out var work)) return;
+        if (work.Doing == "exporting")
+            Files = Files.Select(f => f.Name == at.Ask.Needs ? f with { State = "written", Sha256 = Optional(reading.GetProperty("answer").GetProperty("answer"), "sha256") } : f).ToArray();
+        say($"Research: {work.Doing} ended", false);
+        foreach (string row in new[] { work.Result, ResearchRows.RowOf(Model.Tab) }.Where(r => r.Length > 0).Distinct()) Read(row);
+    }
+
+    private void Failed(Ask ask, string why)
+    {
+        if (!Works.ContainsKey(ask.Row)) Model!.Fail(ask.Key, why);
+        say("Research: " + why, !why.Equals(Stopped, StringComparison.Ordinal));
+    }
+
+    // --- words ---------------------------------------------------------------------------------------------------------
+
+    private static string? Optional(JsonElement of, string field) => of.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static ulong Job(JsonElement of) => of.TryGetProperty("job", out JsonElement job) && job.ValueKind == JsonValueKind.Number ? job.GetUInt64() : 0;
+    private static ulong Started(ResearchReply told) { using JsonDocument document = J.Parse(told.Answer!); return Job(document.RootElement); }
+    private string? Told(JsonElement of, string field) => Optional(of, field) is { } said ? Clean(said) : Optional(of, "code") is { } code ? Words(code) : null;
+
+    // The host's codes in the pane's own words; one without them keeps its code.
+    private static string Words(string code) => code switch
+    {
+        "LG3:capability.not_granted" => "add its files first", LaneFull => Busy, ByUser => Stopped, "KN4:busy.session_locked" => "another window has it open",
+        "KN5:input.row_not_built" => RowWords.NotBuilt, _ => code,
+    };
+
+    private static string Own(string path) => path[(path.LastIndexOfAny(new[] { '/', '\\' }) + 1)..];
+
+    // What starts at a drive, a share or a root and has a second part, up to a mark that ends it in the host's sentences.
+    private static readonly Regex Place = new(@"(?<![\w#.])(?:[A-Za-z]:[\\/]|\\\\|/(?=[^/\s`]+/))[^`""\r\n:*?<>|]*", RegexOptions.CultureInvariant);
+
+    private static readonly Regex Code = new(@"^(?:[A-Z]+\d|m6h):[\w.]+: ", RegexOptions.CultureInvariant);
+
+    /// <summary>The host's words without its code and without a place of the user's disk: of every path the last name stays.</summary>
+    public string Clean(string words)
+    {
+        words = Code.Replace(words.Replace(@"\\?\", "", StringComparison.Ordinal), "");
+        words = Place.Replace(words, found => Own(found.Value.TrimEnd('/', '\\')));
+        return paths.Keys.Where(n => !known.Contains(n) && n.Contains('/')).Aggregate(words, (said, name) => said.Replace(name, Own(name), StringComparison.Ordinal));
+    }
+}
+
+/// <summary>What one opening of the research session has read. Each list and each word stays until its next answer is there,
+/// and says when the session has moved on since.</summary>
+public sealed class LiveResearch : ResearchModel
+{
+    private sealed record Held(string Revision, string Research, bool Stale, IReadOnlyList<string> Lines);
+    private static readonly IReadOnlyList<(string Field, string Hint)> Fields = Array.AsReadOnly(new[] { ("checker", "checker"), ("certificate", "file"),
+        ("inputs", "role=file, role=file"), ("digest", "64 hex digits"), ("level", "poses or labels"), ("puzzle", "jumbling or full") });
+
+    private readonly ResearchDesk desk;
+    private readonly Dictionary<string, Held> held = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> failed = new(StringComparer.Ordinal), form = new(StringComparer.Ordinal);
+
+    public LiveResearch(ResearchDesk desk, Action<string>? copy) : base(copy) => this.desk = desk;
+
+    public override bool Live => true;
+
+    // --- the answers ---------------------------------------------------------------------------------------------------
+
+    internal void Take(string row, string key, JsonElement reading, bool stale)
+    {
+        JsonElement envelope = reading.GetProperty("answer");
+        J.Keys(envelope, row, AnswerKeys.ToArray());
+        if (J.Text(envelope, "row") != row) throw J.Error(row, "the answer names another row");
+        JsonElement answer = envelope.GetProperty("answer").Clone();
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        if (row == ResearchRows.Claims) Presets(answer);
+        if (ResearchRows.TabOf(row) != null) Put(row, answer);
+        else if (row == ResearchDesk.Word) lines = WordLines(answer);
+        else if (row == ResearchRows.CheckReport) lines = ReportLines(answer);
+        else return;
+        if (row == ResearchRows.Records) desk.Knows(Records.Select(r => r.Name));
+        failed.Remove(key);
+        held[key] = new Held(reading.GetProperty("current_revision").GetRawText(), J.Text(reading, "current_research"), stale, lines);
+        Raise();
+    }
+
+    internal void Fail(string key, string why) { failed[key] = why; Raise(); }
+
+    // The session is at this state now: whatever was read at another one is of an earlier state, and stays so.
+    internal void Move(string revision, string research)
+    {
+        string[] old = held.Where(h => !h.Value.Stale && (h.Value.Revision != revision || h.Value.Research != research)).Select(h => h.Key).ToArray();
+        foreach (string key in old) held[key] = held[key] with { Stale = true };
+        if (old.Length > 0) Raise();
+    }
+
+    // The names of the archive's files, and the one checker of a check that is ready. The roles that the checker takes are
+    // not in the answer: the preflight's are others.
+    private void Presets(JsonElement claims)
+    {
+        foreach (JsonElement row in claims.GetProperty("rows").EnumerateArray())
+        {
+            string claim = ClaimRef + J.Text(row, "group");
+            JsonElement preflight = row.GetProperty("preflight"); bool ready = J.Text(preflight, "kind") == "ready";
+            JsonElement[] files = preflight.GetProperty(ready ? "inputs" : "dependencies").EnumerateArray().Where(i => i.TryGetProperty("path", out _)).ToArray();
+            desk.Knows(files.Select(i => J.Text(i, "path")).Append(claim[(claim.IndexOf(':') + 1)..].Split('#')[0]));
+            if (!ready) continue;
+            JsonElement[] checkers = preflight.GetProperty("checkers").EnumerateArray().ToArray();
+            if (checkers.Length == 1) form.TryAdd(claim + " checker", J.Text(checkers[0], "id"));
+        }
+    }
+
+    private static IReadOnlyList<string> WordLines(JsonElement answer) => answer.GetProperty("rows").EnumerateArray().Select(row => row.GetProperty("word") is var word
+        && word.TryGetProperty("display", out JsonElement display) ? $"word: {display.GetString()} · {J.Text(word, "scope_phrase")}" : "word: none · " + J.Text(word, "code")).ToArray();
+
+    private static IReadOnlyList<string> ReportLines(JsonElement answer)
+    {
+        var lines = new List<string> { $"{J.Text(answer.GetProperty("checker"), "id")} · {J.Text(answer, "outcome")}" };
+        if (answer.GetProperty("report") is not { ValueKind: JsonValueKind.Object } report) { lines.Add("no report"); return lines; }
+        lines.Add("verdict: " + J.Text(report.GetProperty("verdict"), "kind").Replace('_', ' '));
+        lines.AddRange(report.GetProperty("trace").EnumerateArray().Select(t => $"{J.Text(t, "claim")} · {(t.GetProperty("held").GetBoolean() ? "holds" : "does not hold")} · {t.GetProperty("computed").GetString()}"));
+        return lines;
+    }
+
+    // --- what it says --------------------------------------------------------------------------------------------------
+
+    protected override void Ask(string row) { if (!held.TryGetValue(row, out Held? had) || had.Stale) desk.Read(row); }
+    public override void Committed() { }
+    public override bool IsStale(string row) => held.TryGetValue(row, out Held? had) && had.Stale;
+
+    public override string AnswerLine()
+    {
+        string row = ResearchRows.RowOf(Tab);
+        string? state = !held.TryGetValue(row, out Held? had) ? null : had.Stale ? ResearchWords.Earlier : "current";
+        string? news = desk.Reads(row) ? "reading" : failed.TryGetValue(row, out string? why) ? "not read: " + why : null;
+        return string.Join(" · ", new[] { state, news }.OfType<string>().DefaultIfEmpty("not read yet"));
+    }
+
+    public override string HeadLine() => Tab == ResearchTab.Claims && held.ContainsKey(ResearchRows.Claims) ? CountsLine() + " · " + AnswerLine() : AnswerLine();
+    public override string Nothing => held.ContainsKey(ResearchRows.RowOf(Tab)) ? base.Nothing : "";
+
+    protected override void Below(List<ResearchLine> lines, string reference)
+    {
+        foreach (string key in new[] { ResearchDesk.Word + " " + reference }.Concat(Enumerable.Range(0, RunOf(reference)?.CheckItems.Count ?? 0).Select(i => ReportKey(reference, i))))
+        {
+            if (failed.TryGetValue(key, out string? why)) lines.Add(new ResearchLine(ResearchLineKind.Detail, "not read: " + why, reference, 1));
+            if (!held.TryGetValue(key, out Held? had)) continue;
+            if (had.Stale) lines.Add(new ResearchLine(ResearchLineKind.Detail, ResearchWords.Earlier + ":", reference, 1));
+            lines.AddRange(had.Lines.Select(line => new ResearchLine(ResearchLineKind.Detail, line, reference, 1)));
+        }
+        if (reference.StartsWith(ClaimRef, StringComparison.Ordinal)) lines.Add(new ResearchLine(ResearchLineKind.Declare, "check", reference, 1, CheckRefusal(reference) ?? "ready"));
+    }
+
+    protected override void After(List<ResearchLine> lines, ResearchTab tab)
+    {
+        if (tab != ResearchTab.Records || desk.Files.Count == 0) return;
+        lines.Add(new ResearchLine(ResearchLineKind.Stage, "Files · " + desk.Files.Count));
+        lines.AddRange(desk.Files.Select(file => new ResearchLine(ResearchLineKind.Detail, file.Line, null, 1)));
+    }
+
+    // --- its controls --------------------------------------------------------------------------------------------------
+
+    private static string ReportKey(string run, int check) => ResearchRows.CheckReport + " " + run + "@" + check;
+    private string Field(string claim, string field) => form.TryGetValue(claim + " " + field, out string? set) ? set
+        : field switch { "certificate" => claim[(claim.IndexOf(':') + 1)..].Split('#')[0], "level" => "poses", "puzzle" => "jumbling", _ => "" };
+
+    private string? CheckRefusal(string claim) => Fields.FirstOrDefault(f => Field(claim, f.Field).Length == 0 && f.Field != "inputs").Field is { } missing ? "fill in " + missing : desk.Unavailable(ResearchRows.CheckRun);
+
+    public override IReadOnlyList<ResearchControl> Controls(ResearchLine line)
+    {
+        if (line.Ref is not { } reference) return Array.Empty<ResearchControl>();
+        ResearchControl Control(string label, string row, string? argument = null) => new(label, row, argument ?? reference, Why: row == ResearchRows.Copy ? null : desk.Unavailable(row));
+        switch (line.Kind)
+        {
+            case ResearchLineKind.Declare:
+                return Fields.Select(f => new ResearchControl(char.ToUpperInvariant(f.Field[0]) + f.Field[1..], ResearchRows.CheckRun, f.Field + "=", true) { Value = Field(reference, f.Field), Hint = f.Hint })
+                    .Append(new ResearchControl("Check", ResearchRows.CheckRun, reference, Why: CheckRefusal(reference))).ToArray();
+            case ResearchLineKind.Row: return new[] { new ResearchControl(line.Text, ResearchRows.Open, reference) };
+            case ResearchLineKind.Actions when reference.StartsWith(ClaimRef, StringComparison.Ordinal): return new[] { Control("Word", ResearchDesk.Word), Control("Copy", ResearchRows.Copy) };
+            case ResearchLineKind.Actions when RunOf(reference) is { } run:
+                return new[] { Control("Reproduce", ResearchRows.Reproduce) }.Concat(run.CheckItems.Select((_, i) => Control(run.CheckItems.Count == 1 ? "Report" : "Report " + (i + 1), ResearchRows.CheckReport, reference + "@" + i)))
+                    .Append(Control("Copy", ResearchRows.Copy)).ToArray();
+            case ResearchLineKind.Actions when reference.StartsWith(RecordRef, StringComparison.Ordinal): return new[] { Control("Copy", ResearchRows.Copy), Control("Save", ResearchRows.Save) };
+            case ResearchLineKind.Actions: return new[] { Control("Copy", ResearchRows.Copy), Control("Export", ResearchRows.ExportObligation) };
+            default: return Array.Empty<ResearchControl>();
+        }
+    }
+
+    /// <summary>What an export takes of the object and the file name it proposes, or null when the object is not there.</summary>
+    public (string Subject, string File)? Exported(string row, string? reference) =>
+        row == ResearchRows.Save && Records.FirstOrDefault(r => Ref(r) == reference) is { } record ? (record.Name, BundleFile(record))
+        : row == ResearchRows.ExportObligation && Obligations.FirstOrDefault(o => Ref(o) == reference) is { } open ? (open.Statement, "obligation.lean") : null;
+
+    public override (bool Done, string Words) Execute(string row, string? argument)
+    {
+        if (ResearchRows.TabOf(row) is { } tab) { Select(tab); return (true, "Research: " + tab); }
+        if (row is ResearchRows.Open or ResearchRows.Copy) return base.Execute(row, argument);
+        string reference = argument ?? "";
+        if (row == ResearchRows.CheckRun && Fields.FirstOrDefault(f => reference.StartsWith(f.Field + "=", StringComparison.Ordinal)).Field is { } field && Open != null)
+        {
+            form[Open + " " + field] = reference[(field.Length + 1)..].Trim(); Raise();
+            return (true, "check: " + field + " set");
+        }
+        if (row == ResearchRows.CheckRun && Claims.Any(c => Ref(c) == reference)) return CheckRefusal(reference) is { } why ? (false, why) : desk.Do(row, CheckArgs(reference), row);
+        if (row == ResearchDesk.Word && Claims.Any(c => Ref(c) == reference)) return desk.Do(row, new { group = reference[ClaimRef.Length..] }, row + " " + reference);
+        if (row == ResearchRows.Reproduce && RunOf(reference) is { } run) return desk.Do(row, new { run = run.Run }, row);
+        int at = reference.LastIndexOf('@');
+        if (row == ResearchRows.CheckReport && at > 0 && RunOf(reference[..at]) is { } of && int.TryParse(reference[(at + 1)..], out int check)) return desk.Do(row, new { run = of.Run, check }, ReportKey(reference[..at], check));
+        return (false, ResearchDesk.Choose);
+    }
+
+    private object CheckArgs(string claim)
+    {
+        string At(string field) => Field(claim, field);
+        var inputs = At("inputs").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2)).Where(pair => pair.Length == 2)
+            .GroupBy(pair => pair[0].Trim()).ToDictionary(pair => pair.Key, pair => desk.FileOf(pair.First()[1].Trim()));
+        return new { group = claim[ClaimRef.Length..], checker = At("checker"), certificate = desk.FileOf(At("certificate")), inputs, level = At("level"), digest = At("digest"), puzzle = At("puzzle") };
+    }
+}
