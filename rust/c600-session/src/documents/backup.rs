@@ -3,7 +3,7 @@
 use super::*;
 use crate::command_store::{io as storage, Basis};
 use crate::persist::{
-    backup::{Backup, BackupDisk, Folder, Fs, Progress, Publication, Snapshot, Tab, DOCUMENT_FILE},
+    backup::{Backup, BackupDisk, Folder, Fs, Progress, Publication, Snapshot, Tab},
     codes::{DIGEST, FORMAT},
     inventory,
 };
@@ -12,11 +12,10 @@ use std::collections::{hash_map::RandomState, BTreeSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const SELECTED: &str = "recovery.json";
-fn stale() -> Error {
+pub(super) fn stale() -> Error {
     busy("the document or session generation changed")
 }
-fn check_stop(stop: &AtomicBool) -> Result<(), Error> {
+pub(super) fn check_stop(stop: &AtomicBool) -> Result<(), Error> {
     if stop.load(Ordering::Acquire) {
         Err(cancelled())
     } else {
@@ -36,130 +35,83 @@ pub struct Capture {
     basis: Basis,
     snapshot: Snapshot,
     workspace: Option<Arc<Vec<u8>>>,
+    current_workspace: Arc<dyn Fn() -> Option<Arc<Vec<u8>>> + Send + Sync>,
+    head: generation::Head,
+}
+
+impl DocumentStore {
+    pub(super) fn snapshot(&self) -> Result<Snapshot, Error> {
+        let mut ids = BTreeSet::new();
+        let mut active = self.active.clone();
+        let mut ordered: Vec<_> = self.documents.iter().collect();
+        ordered.sort_by_key(|(_, doc)| doc.number);
+        let mut tabs = Vec::new();
+        for (key, doc) in ordered {
+            let id = inventory::key(key, &mut ids);
+            if self.active.as_ref() == Some(key) {
+                active = Some(id.clone());
+            }
+            let name = match &doc.file {
+                Some(file) => Some(
+                    inventory::leaf(&file.name)
+                        .ok_or_else(|| Error::new(FORMAT, format!("invalid name of document {id}")))?
+                        .to_owned(),
+                ),
+                None => doc.detached.clone(),
+            };
+            tabs.push(Tab {
+                id,
+                name,
+                kind: doc.kind,
+                saved: doc.saved.clone(),
+                dirty: doc.dirty(),
+                contents: doc.contents.clone(),
+            });
+        }
+
+        Ok(Snapshot { active, preferences: self.preferences.clone(), tabs })
+    }
 }
 
 impl SharedDocuments {
-    /// The host returns the workspace envelope of the same turn, without
-    /// opening a file. Never call host code with either store mutex held.
-    pub fn capture(&self, workspace: impl FnOnce() -> Option<Arc<Vec<u8>>>) -> Result<Capture, Error> {
-        let mut capture = self.with(|s| {
-            if let Some(error) = &s.drafts.unread {
-                return Err(error.clone());
-            }
-            let basis = s.history.basis()?;
-            let mut ids = BTreeSet::new();
-            let mut active = s.active.clone();
-            let mut ordered: Vec<_> = s.documents.iter().collect();
-            ordered.sort_by_key(|(_, doc)| doc.number);
-            let mut tabs = Vec::new();
-            for (key, doc) in ordered {
-                let id = inventory::key(key, &mut ids);
-                if s.active.as_ref() == Some(key) {
-                    active = Some(id.clone());
-                }
-                let name = match &doc.file {
-                    Some(file) => Some(
-                        inventory::leaf(&file.name)
-                            .ok_or_else(|| Error::new(FORMAT, format!("invalid name of document {id}")))?
-                            .to_owned(),
-                    ),
-                    None => doc.detached.clone(),
-                };
-                tabs.push(Tab {
-                    id,
-                    name,
-                    kind: doc.kind,
-                    saved: doc.saved.clone(),
-                    dirty: doc.dirty(),
-                    contents: doc.contents.clone(),
-                });
+    /// The getter must return the current immutable envelope on every call.
+    /// Bracket the document turn with workspace and journal samples. No call
+    /// into the host or the journal occurs under the document lock.
+    pub fn capture(
+        &self,
+        workspace: impl Fn() -> Option<Arc<Vec<u8>>> + Send + Sync + 'static,
+    ) -> Result<Capture, Error> {
+        let (history, inventory) = self.with(|s| (s.history.clone(), s.inventory));
+        let basis = history.basis()?;
+        let initial = workspace();
+        let capture = self.with(|s| {
+            if s.inventory != inventory {
+                return Err(stale());
             }
             Ok(Capture {
-                history: s.history.clone(),
+                history,
                 opening: Arc::downgrade(&self.0),
                 places: s.places.clone(),
                 kernel: s.model.kernel.clone(),
                 generation: s.inventory,
+                head: s.drafts.opening.ready()?.clone(),
                 basis,
-                snapshot: Snapshot { active, preferences: s.preferences.clone(), tabs },
-                workspace: None,
+                snapshot: s.snapshot()?,
+                workspace: initial,
+                current_workspace: Arc::new(workspace),
             })
         })?;
-        capture.workspace = workspace();
         if !capture.is_current() {
             return Err(stale());
         }
         Ok(capture)
     }
 
-    /// Called on the new, locked opening. A selected generation takes
-    /// precedence over staged tabs and any private native log.
     pub fn restore_with_menu(&self, menu: Option<&IdentityBlock>) -> Result<(), Error> {
         self.restore_stoppable(menu, &AtomicBool::new(false))
     }
     pub fn restore_stoppable(&self, menu: Option<&IdentityBlock>, stop: &AtomicBool) -> Result<(), Error> {
-        check_stop(stop)?;
-        in_turn(&mut self.clone(), 0, |held| {
-            let (read, generation, history, kernel, places) = held.with(|s| {
-                Ok((s.drafts.read, s.inventory, s.history.clone(), s.model.kernel.clone(), s.places.clone()))
-            })?;
-            if read {
-                return Ok(());
-            }
-            let disk = Fs::new(places, crate::fresh::one_name);
-            let loaded = load(&history, &Backup::new(&kernel, menu, &disk), stop);
-            check_stop(stop)?;
-            match loaded {
-                Ok(None) => restore(held, false),
-                Err(error) => held.with(|s| {
-                    s.drafts.unread = Some(error.clone());
-                    Err(error)
-                }),
-                Ok(Some(snapshot)) => {
-                    claim(held, false)?;
-                    let mut prepared = Vec::new();
-                    for tab in snapshot.tabs {
-                        let mut hash = c600_digest::Sha256::new();
-                        for piece in tab.contents.chunks(4 << 20) {
-                            check_stop(stop)?;
-                            hash.update(piece);
-                        }
-                        let digest = c600_digest::hex(&hash.finish());
-                        prepared.push((tab, digest));
-                    }
-                    held.with(|s| {
-                        check_stop(stop)?;
-                        if s.inventory != generation || !s.documents.is_empty() {
-                            return Err(stale());
-                        }
-                        for (tab, digest) in prepared {
-                            let number = s.number();
-                            let sure = !tab.dirty || tab.saved.as_ref() != Some(&digest);
-                            s.drafts.back.push(tab.id.clone());
-                            s.documents.insert(
-                                tab.id,
-                                Doc {
-                                    number,
-                                    edit: number,
-                                    kind: tab.kind,
-                                    file: None,
-                                    detached: tab.name,
-                                    contents: tab.contents,
-                                    saved: tab.saved,
-                                    digest,
-                                    sure,
-                                },
-                            );
-                        }
-                        s.active = snapshot.active;
-                        s.drafts.read = true;
-                        s.drafts.unread = None;
-                        s.inventory += 1;
-                        Ok(())
-                    })
-                }
-            }
-        })
+        in_turn(&mut self.clone(), 0, |held| generation::restore(held, menu, stop, false))
     }
 }
 
@@ -171,10 +123,12 @@ impl Capture {
         &self.snapshot
     }
     pub fn is_current(&self) -> bool {
-        self.opening.upgrade().is_some_and(|store| {
-            let s = store.lock().unwrap_or_else(PoisonError::into_inner);
-            self.generation == s.inventory && self.history.prefix().is_ok_and(|p| self.basis.matches(&self.history, &p))
-        })
+        self.history.prefix().is_ok_and(|p| self.basis.matches(&self.history, &p))
+            && (self.current_workspace)() == self.workspace
+            && self.opening.upgrade().is_some_and(|store| {
+                let s = store.lock().unwrap_or_else(PoisonError::into_inner);
+                self.generation == s.inventory && s.drafts.opening.ready().ok() == Some(&self.head)
+            })
     }
     /// Pass this same snapshot to Meter::refresh.
     pub fn backup<'a>(&'a self, menu: Option<&'a IdentityBlock>, disk: &'a dyn BackupDisk) -> Backup<'a> {
@@ -205,6 +159,9 @@ impl Capture {
         let folder = self.history.recovery_folder()?;
         let files = FsFiles::inside(&folder, "saves").map_err(storage)?;
         let root = files.root(true).map_err(storage)?.unwrap();
+        if !self.head.matches(&root)? {
+            return Err(stale());
+        }
         crate::sync_directory(root.path.parent().unwrap()).map_err(storage)?;
         let disk = private_disk();
         let (name, mut out) = loop {
@@ -217,10 +174,12 @@ impl Capture {
                 Err(e) => return Err(storage(e)),
             }
         };
+        let mut pending = generation::Pending::new(root.file(&name).map_err(storage)?)?;
         let commitment = self.backup(menu, &disk).checkpoint(&self.history, &folder, out.as_mut(), progress, stop)?;
         drop(out);
+        pending.seal()?;
         root.sync().and_then(|_| root.check()).map_err(storage)?;
-        let checkpoint = Checkpoint { capture: self.clone(), menu: menu.cloned(), root, name, commitment };
+        let checkpoint = Checkpoint { capture: self.clone(), menu: menu.cloned(), root, name, commitment, pending };
         checkpoint.verify(stop)?;
         Ok(checkpoint)
     }
@@ -267,10 +226,18 @@ pub struct Checkpoint {
     root: Root,
     name: String,
     commitment: String,
+    pending: generation::Pending,
 }
 impl Checkpoint {
     pub fn name(&self) -> &str {
         &self.name
+    }
+    /// Transfer a verified import checkpoint to the caller. Dropping an
+    /// unselected checkpoint otherwise abandons just its own temporary file.
+    pub fn retain(mut self, stop: &AtomicBool) -> Result<String, Error> {
+        self.verify(stop)?;
+        self.pending.retain();
+        Ok(self.name)
     }
     /// Reopen the named file. The canonical manifest commits to the exact
     /// stored and decoded digest of every member, including the journal.
@@ -283,93 +250,32 @@ impl Checkpoint {
             return Err(Error::new(DIGEST, "checkpoint changed"));
         }
         self.root.check().map_err(storage)?;
-        if !self.capture.is_current() {
+        if !self.capture.is_current() || !self.capture.head.matches(&self.root)? {
             return Err(stale());
         }
         Ok(())
     }
 
-    /// An empty catalogue is an explicit selection too. No earlier generation
-    /// is removed, even on a lost rename acknowledgement or a failed barrier.
-    pub fn select(self, stop: &AtomicBool) -> Result<(), Error> {
+    /// Selection is the same commit as a native save, including an empty set.
+    pub fn select(mut self, stop: &AtomicBool) -> Result<(), Error> {
         let owner = self.capture.opening.upgrade().ok_or_else(stale)?;
-        in_turn(&mut SharedDocuments(owner), 0, |_| {
-            let files = FsFiles::of(self.root.clone());
-            let place = self.capture.places.acquire(&files, SELECTED)?.ok_or_else(stale)?;
-            let stamp = || c600_platform::legacy::entry_metadata(&self.root.file(&self.name)?);
-            let before = stamp().map_err(storage)?;
+        in_turn(&mut SharedDocuments(owner), 0, |held| {
             self.verify(stop)?;
-            let selection = json::object([
-                ("version", Value::Int(1)),
-                ("file", text(&self.name)),
-                ("manifest", text(&self.commitment)),
-            ])
-            .canonical();
-            let mut rejected = None;
-            let mut renamed = false;
-            let done = self.root.whole(&place, selection.as_bytes(), |temp, path| {
-                if stamp()? != before || !self.capture.is_current() {
-                    rejected = Some(stale());
-                }
-                if let Err(e) = check_stop(stop) {
-                    rejected = Some(e);
-                }
-                if rejected.is_some() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                std::fs::rename(temp, path)?;
-                renamed = true;
-                self.root.sync()?;
-                self.root.check()
-            });
-            if let Some(e) = rejected {
-                return Err(e);
-            }
-            done.map_err(|e| {
-                if renamed {
-                    Error::new(layer_code::COMMIT_FATE, "recovery selection durability is uncertain")
-                } else {
-                    storage(e)
-                }
-            })
+            let artifact = generation::Artifact::archive(&self.name, &self.commitment, &self.root, stop)?;
+            generation::publish(
+                held,
+                &self.root,
+                artifact,
+                self.capture.generation,
+                || {
+                    check_stop(stop)?;
+                    if !self.capture.is_current() {
+                        return Err(stale());
+                    }
+                    Ok(())
+                },
+                &mut self.pending,
+            )
         })
     }
-}
-
-fn load(reader: &HistoryReader, b: &Backup<'_>, stop: &AtomicBool) -> Result<Option<Snapshot>, Error> {
-    let Ok(files) = reader.source() else { return Ok(None) };
-    let Some(folder) = files.root() else { return Ok(None) };
-    let saves = FsFiles::inside(folder, "saves").map_err(storage)?;
-    let Some(root) = saves.root(false).map_err(storage)? else { return Ok(None) };
-    let selected = root.file(SELECTED).map_err(storage)?;
-    let snapshot = if selected.try_exists().map_err(storage)? {
-        let bad = || Error::new(FORMAT, "unreadable recovery selection");
-        let mut data = Vec::new();
-        place::open(&selected, crate::fresh::one_name)
-            .map_err(storage)?
-            .take(1025)
-            .read_to_end(&mut data)
-            .map_err(storage)?;
-        let v = json::parse(&data).map_err(|_| bad())?;
-        let field = |key| v.get(key).and_then(Value::as_str).ok_or_else(bad);
-        let name = field("file")?;
-        let id = name.strip_prefix("recovery-").and_then(|s| s.strip_suffix(".zip")).ok_or_else(bad)?;
-        if v.get("version") != Some(&Value::Int(1))
-            || v.as_object().is_none_or(|o| o.len() != 3)
-            || v.canonical().as_bytes() != data
-            || id.len() != 16
-            || !id.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(bad());
-        }
-        b.recover(reader, &root.file(name).map_err(storage)?, field("manifest")?, stop)?
-    } else {
-        let path = root.file(DOCUMENT_FILE.strip_prefix("saves/").unwrap()).map_err(storage)?;
-        if !path.try_exists().map_err(storage)? {
-            return Ok(None);
-        }
-        Snapshot::read_stoppable(&mut place::open(&path, crate::fresh::one_name).map_err(storage)?, stop)?
-    };
-    root.check().map_err(storage)?;
-    Ok(Some(snapshot))
 }

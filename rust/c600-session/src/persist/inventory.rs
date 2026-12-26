@@ -112,9 +112,75 @@ pub(crate) fn portable(value: &Value) -> bool {
     }
 }
 
+// Host preferences are either a settings object or Appearance.Store's
+// newline-separated settings. A lone escape or a tilde is legal in a value.
+// A tab's file is the only structured file reference in the host inventory.
+// Unknown extensions receive no such exemption.
+fn setting(name: &str) -> bool {
+    matches!(name, "theme" | "density" | "scale" | "contrast" | "scene" | "character" | "motion" | "rewards")
+        || name.starts_with("knob.") && leaf(name) == Some(name)
+}
+
+fn local_path(s: &str) -> bool {
+    s.contains(":/")
+        || s.contains(":\\")
+        || s.contains("\\\\")
+        || s.starts_with('/')
+        || s.starts_with("~/")
+        || s.starts_with("~\\")
+        || s.contains("../")
+        || s.contains("..\\")
+        || s.starts_with('\\') && s.len() > 1
+        || crate::place::temporary_name(s)
+}
+
+fn settings(value: &mut Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let n = fields.len();
+            fields.retain(|key, value| {
+                leaf(key) == Some(key)
+                    && match value {
+                        Value::String(s) if setting(key) => !local_path(s),
+                        _ => portable(value),
+                    }
+            });
+            n != fields.len()
+        }
+        Value::String(s) => {
+            let mut omitted = false;
+            let filtered: String = s
+                .split_inclusive('\n')
+                .filter(|line| {
+                    let keep = match line.trim_end().split_once('=') {
+                        Some((key, val)) if setting(key) => !local_path(val),
+                        _ => portable(&Value::String(line.to_string())),
+                    };
+                    omitted |= !keep;
+                    keep
+                })
+                .collect();
+            if omitted {
+                *s = filtered;
+            }
+            omitted
+        }
+        _ if !portable(value) => {
+            *value = Value::Null;
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn preferences(raw: &str) -> Result<Option<String>, Error> {
+    let mut v = json::parse(raw.as_bytes()).map_err(|_| Error::new(FORMAT, "invalid reference preferences"))?;
+    Ok(settings(&mut v).then(|| v.canonical()))
+}
+
 /// Rebuild the envelope after detaching every grant. The saved digest
 /// remains a comparison key and confers no access to the named file.
-pub(super) fn detached(mut stored: Value) -> Result<(Value, bool), Error> {
+pub(super) fn detached(mut stored: Value) -> Result<(Value, bool, bool), Error> {
     let Value::Object(fields) = &mut stored else { unreachable!() };
     let value = fields.get_mut("inventory").unwrap();
     let Value::Object(inventory) = value else { unreachable!() };
@@ -122,6 +188,7 @@ pub(super) fn detached(mut stored: Value) -> Result<(Value, bool), Error> {
     let mut ids = BTreeSet::new();
     let mut selected = None;
     let mut detached = false;
+    let mut omitted = false;
     let Value::Array(tabs) = inventory.get_mut("tabs").unwrap() else { unreachable!() };
     for tab in tabs {
         let Value::Object(tab) = tab else { unreachable!() };
@@ -136,19 +203,38 @@ pub(super) fn detached(mut stored: Value) -> Result<(Value, bool), Error> {
             *file = leaf(file).unwrap_or("document").to_owned();
             detached = true;
         }
-        for (k, v) in tab {
-            if k != "text" && (leaf(k) != Some(k.as_str()) || !portable(v)) {
-                return Err(Error::new(FORMAT, "nonportable tab metadata"));
-            }
-        }
+        tab.retain(|k, v| {
+            let keep =
+                matches!(k.as_str(), "id" | "file" | "text" | "saved" | "dirty") || leaf(k) == Some(k) && portable(v);
+            omitted |= !keep;
+            keep
+        });
     }
     if let Some(id) = selected {
         inventory.insert("active".into(), id);
     }
-    if inventory.iter().any(|(k, v)| k != "tabs" && (leaf(k) != Some(k.as_str()) || !portable(v))) {
-        return Err(Error::new(FORMAT, "nonportable workspace metadata"));
-    }
+    inventory.retain(|k, v| {
+        let keep = match k.as_str() {
+            "tabs" | "active" => true,
+            "preferences" => {
+                omitted |= settings(v);
+                true
+            }
+            "start_actions" => {
+                // Replay data is in the journal. Only retain whole portable descriptions.
+                if let Value::Array(actions) = v {
+                    let n = actions.len();
+                    actions.retain(portable);
+                    omitted |= actions.len() != n;
+                }
+                true
+            }
+            _ => leaf(k) == Some(k) && portable(v),
+        };
+        omitted |= !keep;
+        keep
+    });
     let digest = sha256_hex(value.canonical().as_bytes());
     fields.insert("sha256".into(), Value::String(digest));
-    Ok((stored, detached))
+    Ok((stored, detached, omitted))
 }

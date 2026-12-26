@@ -700,7 +700,7 @@ impl Scan {
         }
     }
 
-    fn inventory(&self, b: &Backup<'_>, bytes: &[u8]) -> Result<(Vec<u8>, bool)> {
+    fn inventory(&self, b: &Backup<'_>, bytes: &[u8]) -> Result<(Vec<u8>, bool, bool)> {
         if !self.measuring {
             b.charge("json_depth", codec::depth(bytes) as u64)?;
         }
@@ -712,8 +712,8 @@ impl Scan {
             menu.menu_id.as_deref().unwrap(),
             menu.menu_order.as_deref().unwrap(),
         )?;
-        let (stored, detached) = inventory::detached(stored)?;
-        Ok((stored.canonical().into_bytes(), detached))
+        let (stored, detached, omitted) = inventory::detached(stored)?;
+        Ok((stored.canonical().into_bytes(), detached, omitted))
     }
     // Count v1 drafts by the native reader's rule. Only a log without
     // local references can also be retained byte for byte in a new carrier.
@@ -806,6 +806,7 @@ const OMIT: &[&str] = &[
 const UNSAVED: &str = "other unsaved documents in memory (not confirmed)";
 const SUPERSEDED: &str = "saves/session.c600log (replaced by supplied drafts)";
 const DETACHED: &str = "external document links detached";
+const LOCAL: &str = "local metadata omitted";
 const UNKNOWN_HANDED: &str = "unknown handed evidence";
 const CRASH: &str = "possible interrupted temporary file";
 const OTHER: &str = "unrelated session entries";
@@ -851,7 +852,10 @@ impl Disclosure {
                 !name.contains(['\\', ':']) && !name.split('/').any(|s| matches!(s, "" | "." | "..")),
                 "private or invalid exclusion",
             )?;
-            check(legacy || matches!(name, DETACHED | UNKNOWN_HANDED | CRASH | OTHER), "unknown exclusion category")?;
+            check(
+                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | OTHER),
+                "unknown exclusion category",
+            )?;
             data.omitted.insert(name.to_owned());
         }
         Ok(data)
@@ -1059,8 +1063,15 @@ impl<'a> Source<'a> {
             let mut handed = vec![];
             if let Some(mut file) = optional(HANDED)? {
                 let end = file.seek(SeekFrom::End(0)).map_err(storage)?;
-                let bytes = slice(&mut *file, 0, end.min(evidence::LIMIT as u64) as usize)?;
-                let (lines, unknown) = evidence::filtered(&bytes, job)?;
+                let start = end.saturating_sub(evidence::LIMIT as u64 + 1);
+                let bytes = slice(&mut *file, start, (end - start) as usize)?;
+                // The extra byte distinguishes a complete first line from a suffix.
+                let tail = if end > evidence::LIMIT as u64 {
+                    bytes.iter().position(|&b| b == b'\n').map_or(&[][..], |i| &bytes[i + 1..])
+                } else {
+                    &bytes
+                };
+                let (lines, unknown) = evidence::filtered(tail, job)?;
                 handed = lines;
                 if unknown || end > evidence::LIMIT as u64 {
                     disclosure.omitted.insert(UNKNOWN_HANDED.into());
@@ -1094,10 +1105,33 @@ impl<'a> Source<'a> {
                     }
                 }
             }
+            let mut documents = b.documents.map(|(s, _)| Cow::Borrowed(s));
             let drafts: Option<Box<dyn Input + 'a>> = match b.drafts {
-                _ if b.documents.is_some() => None,
+                _ if documents.is_some() => None,
                 Drafts::Given(bytes) => Some(Box::new(io::Cursor::new(bytes))),
-                Drafts::Folder if saves.is_some() || files.root().is_none() => optional(LOG)?,
+                Drafts::Folder if saves.is_some() => {
+                    let (tabs, raw) = crate::documents::generation::folder_tabs(reader, b, folder, job.stop)?;
+                    if let Some(tabs) = tabs {
+                        documents = Some(Cow::Owned(tabs));
+                        let mut matching = None;
+                        if let Some(expected) = raw {
+                            if let Ok(Some(mut file)) = optional(LOG) {
+                                let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
+                                if n <= codec::bounds("record_stored").1 {
+                                    let data = slice(&mut *file, 0, n as usize)?;
+                                    if sha256_hex(&data) == expected {
+                                        matching = Some(Box::new(io::Cursor::new(data)) as Box<dyn Input>);
+                                        documents = None;
+                                    }
+                                }
+                            }
+                        }
+                        matching
+                    } else {
+                        optional(LOG)?
+                    }
+                }
+                Drafts::Folder if files.root().is_none() => optional(LOG)?,
                 Drafts::Folder => None,
             };
             let prefix = reader.prefix()?;
@@ -1107,7 +1141,7 @@ impl<'a> Source<'a> {
             {
                 held.extend(saves);
                 return Ok(Self {
-                    documents: b.documents.map(|(s, _)| Cow::Borrowed(s)),
+                    documents,
                     catalogue: Vec::new(),
                     handed,
                     files,
@@ -1145,7 +1179,10 @@ impl<'a> Source<'a> {
             job.check()?;
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             inventory::size(n as usize)?;
-            let (data, detached) = s.inventory(b, &slice(&mut **file, 0, n as usize)?)?;
+            let (data, detached, omitted) = s.inventory(b, &slice(&mut **file, 0, n as usize)?)?;
+            if omitted {
+                self.disclosure.omitted.insert(LOCAL.into());
+            }
             if detached {
                 self.disclosure.omitted.insert(DETACHED.into());
             }
@@ -1162,7 +1199,10 @@ impl<'a> Source<'a> {
                 self.drafts = None;
             }
         }
-        if let Some(docs) = &self.documents {
+        if let Some(docs) = &mut self.documents {
+            if docs.preferences.is_some() && docs.to_mut().filter_settings() {
+                self.disclosure.omitted.insert(LOCAL.into());
+            }
             self.catalogue = docs.catalogue(job, b.piece_size())?;
             s.drafts = Some(docs.tabs.len() as u64);
             self.disclosure.documents = true;
@@ -1488,8 +1528,9 @@ impl Plan {
         job: &mut Job<'_>,
         phase: Phase,
         mut recovery: Option<&mut dyn Input>,
-    ) -> Result<Snapshot> {
+    ) -> Result<(Snapshot, bool)> {
         let mut s = Scan::new();
+        let mut omitted = false;
         let mut parts: Vec<_> = self.parts.values().collect();
         parts.sort_by_key(|p| {
             (
@@ -1564,7 +1605,8 @@ impl Plan {
                     let log = c600_log::read(&bytes).map_err(|_| bad("invalid drafts"))?;
                     if !s.drafts(&log)? {
                         check(self.disclosure.legacy, "nonportable draft metadata")?;
-                        let snapshot = Snapshot::from_log(log)?;
+                        let mut snapshot = Snapshot::from_log(log)?;
+                        omitted |= snapshot.filter_settings();
                         let catalog = snapshot.catalogue(job, b.piece_size())?;
                         snapshot.parts(&catalog, b.piece_size(), |i, _, _, data| {
                             job.check()?;
@@ -1580,7 +1622,8 @@ impl Plan {
                 }
                 INVENTORY => {
                     check(p.index == 0, "duplicate inventory")?;
-                    let (data, detached) = s.inventory(b, &bytes)?;
+                    let (data, detached, filtered) = s.inventory(b, &bytes)?;
+                    omitted |= filtered;
                     if !self.disclosure.legacy {
                         check(
                             data == bytes && (!detached || self.disclosure.omitted.contains(DETACHED)),
@@ -1623,7 +1666,7 @@ impl Plan {
             dest.finish()?
         }
         job.check()?;
-        Ok(docs.snapshot)
+        Ok((docs.snapshot, omitted))
     }
 }
 
@@ -1637,6 +1680,7 @@ struct Stage<'a> {
     journal: Option<Box<dyn Stream>>,
     notes: Option<Box<dyn Stream>>,
     documents: Option<Box<dyn Stream>>,
+    document_hash: Option<c600_digest::Sha256>,
     held: Vec<Box<dyn Folder>>,
     first: Option<Vec<u8>>,
 }
@@ -1652,6 +1696,7 @@ impl<'a> Stage<'a> {
             journal: None,
             notes: None,
             documents: None,
+            document_hash: None,
             held,
             first: None,
         })
@@ -1667,6 +1712,7 @@ impl<'a> Stage<'a> {
             journal: None,
             notes: None,
             documents: None,
+            document_hash: None,
             held: vec![],
             first: None,
         })
@@ -1692,6 +1738,9 @@ impl<'a> Stage<'a> {
         if name == JOURNAL && self.first.is_none() {
             let payload = journal::whole(bytes).ok_or_else(|| bad("missing genesis"))?;
             self.first = Some(bytes[..payload.len() + journal::FRAMING].to_vec());
+        }
+        if name == DOCUMENT_FILE {
+            self.document_hash.get_or_insert_with(Default::default).update(bytes);
         }
         if name == LOG || name == DOCUMENT_FILE && bytes.starts_with(&0u64.to_le_bytes()) {
             self.directory("saves")?
@@ -1739,6 +1788,10 @@ impl<'a> Stage<'a> {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
+        if let Some(hash) = self.document_hash.take() {
+            let selection = crate::documents::generation::staged(hex(&hash.finish()));
+            self.write("saves/recovery.json", &selection)?;
+        }
         if let Some(fresh) = self.owner {
             return fresh.finish_restore().map_err(storage);
         }
@@ -1823,12 +1876,15 @@ impl Backup<'_> {
         let phase = if stage.is_some() { Phase::Unpack } else { Phase::Verify };
         job.report(phase, 0)?;
         let (mut plan, mut manifest) = Plan::read(self, file, job, phase)?;
-        plan.verify(self, file, &manifest, stage, job, phase, None)?;
+        let (_, omitted) = plan.verify(self, file, &manifest, stage, job, phase, None)?;
         if plan.disclosure.legacy {
             // Older manifests listed arbitrary local entries. Never pass those
             // strings on to the caller, even when the old archive is valid.
             for name in std::mem::take(&mut plan.disclosure.omitted) {
                 plan.disclosure.omit(name);
+            }
+            if omitted {
+                plan.disclosure.omitted.insert(LOCAL.into());
             }
             if plan.parts.values().any(|p| matches!(p.role.as_str(), INVENTORY | DRAFTS)) {
                 plan.disclosure.omitted.insert(DETACHED.into());
@@ -1928,6 +1984,7 @@ impl Backup<'_> {
         check(plan.disclosure.documents && plan.disclosure.complete, "incomplete recovery generation")?;
         let mut journal = reader.source()?.open(JOURNAL, self.disk.single()).map_err(storage)?;
         plan.verify(self, file.as_mut(), &manifest, None, &mut job, Phase::Verify, Some(journal.as_mut()))
+            .map(|(tabs, _)| tabs)
     }
     fn publish(
         &self,
@@ -2210,14 +2267,7 @@ impl Tail {
     }
 }
 // Only a held, unchanged file can reuse measured native draft metadata.
-// A supplied slice has no filesystem stamp, even at the same address and length.
-#[derive(Default)]
-struct Sidecar {
-    stamp: Option<c600_platform::legacy::EntryMetadata>,
-    count: u64,
-}
 struct Index {
-    drafts: Sidecar,
     scan: Scan,
     sizes: Sizes,
     journal: Tail,
@@ -2233,7 +2283,6 @@ struct Index {
 impl Index {
     fn new() -> Self {
         Self {
-            drafts: Sidecar::default(),
             scan: Scan { measuring: true, ..Scan::new() },
             sizes: Sizes::default(),
             journal: Tail::default(),
@@ -2350,15 +2399,8 @@ impl Index {
         let mut depth = s.depth;
         let mut inventory_bytes = None;
         job.check()?;
-        let stamp = src.drafts.as_ref().map(|f| f.stamp()).transpose().map_err(storage)?.flatten();
-        let cached = if stamp.is_some() && stamp == self.drafts.stamp { src.drafts.take() } else { None };
+        // Re-run the writer's representation decision, including this call's limits.
         src.prepare(b, s, job)?;
-        if cached.is_some() {
-            src.drafts = cached;
-            s.drafts = Some(self.drafts.count);
-        } else if src.drafts.is_some() {
-            self.drafts = Sidecar { stamp, count: s.drafts.unwrap() };
-        }
         if let Some(file) = &mut src.inventory {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             inventory_bytes = Some(n);

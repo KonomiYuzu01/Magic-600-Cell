@@ -6,6 +6,9 @@
 //! - An older backup must never need a document member or carry old exclusions into a new disclosure.
 //! - A later action or handed-out word must never enter an earlier admission.
 //! - Missing, damaged or foreign evidence must never become authority or a guessed origin.
+//! - A path-like preference must never poison every backup or expose a local name.
+//! - Filtering a long evidence file must never throw away its newest complete lines.
+//! - Reading a folder must never prefer the native drafts to a later selection.
 //! P9. Only fresh sessions in the test target directory. Reopen through the strict pending epoch path.
 //! Meter, in order
 //! - Opening a worker must never borrow a draft or repeat an indexed frame after stop.
@@ -1652,6 +1655,236 @@ fn tabs(bytes: Vec<u8>) -> Snapshot {
             dirty: true,
             contents: Arc::new(bytes),
         }],
+    }
+}
+
+#[test]
+fn newest_handed_lines() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.layer.run_handed_out(vec!["a".repeat(64)], "{}\n", None);
+    let newest = s.layer.store_mut().handed_out(1 << 20);
+    assert!(!newest.is_empty());
+    let mut long = vec![b'x'; (5 << 20) + 1];
+    long.extend_from_slice(&newest);
+    assert!(s.layer.store_mut().hand_out(&long, true));
+    let disk = Fs::default();
+    let k = common::kernel();
+    let b = Backup::new(&k, None, &disk);
+    let path = tmp.file("evidence");
+    s.save(&b, &path);
+    let dir = tmp.empty("copy");
+    b.unpack(&path, &dir, &mut |_| {}, &run()).unwrap();
+    assert_eq!(fs::read(dir.join("handed")).ok(), Some(newest));
+}
+
+#[test]
+fn metadata_is_filtered_by_field() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let m = ctx().identity(Some(&menu()));
+    workspace(&s, Some(r"C:\private-sentinel\~notes.6cs"));
+    let path = s.path.join("workspace.json");
+    let mut envelope = json::parse(&fs::read(&path).unwrap()).unwrap();
+    let Value::Object(fields) = &mut envelope else { panic!() };
+    let Value::Object(inventory) = fields.get_mut("inventory").unwrap() else { panic!() };
+    let look = text("theme=~dawn\ncharacter=\\");
+    inventory.insert("preferences".into(), look.clone());
+    inventory.insert("recent_file".into(), text(r"C:\private-sentinel\mine"));
+    let digest = c600_digest::sha256_hex(fields["inventory"].canonical().as_bytes());
+    fields.insert("sha256".into(), text(&digest));
+    fs::write(&path, envelope.canonical()).unwrap();
+    let b = Backup::new(&k, Some(&m), &disk);
+    let zip = tmp.file("meta");
+    let manifest = s.save(&b, &zip);
+    let dir = tmp.empty("copy");
+    b.unpack(&zip, &dir, &mut |_| {}, &run()).unwrap();
+    let bytes = fs::read(dir.join("workspace.json")).unwrap();
+    let value = json::parse(&bytes).unwrap();
+    let inv = value.get("inventory").unwrap();
+    assert_eq!(inv.get("preferences"), Some(&look));
+    assert_eq!(inv.get("tabs").unwrap().as_array().unwrap()[0].get("file"), Some(&text("~notes.6cs")));
+    assert!(!fs::read(&zip).unwrap().windows(16).any(|w| w == b"private-sentinel"));
+    let Json::List(omitted) = manifest.get("payload").unwrap().get("excluded").unwrap() else { panic!() };
+    assert!(omitted.contains(&Json::text("local metadata omitted")));
+}
+
+#[test]
+fn reference_preferences_keep_settings() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let mut docs = tabs(b"author".to_vec());
+    docs.preferences = Some(
+        object([("theme", text("~dawn")), ("character", text("\\")), ("file", text(r"C:\private-sentinel\mine"))])
+            .canonical(),
+    );
+    let basis = s.layer.store().history_reader().basis().unwrap();
+    let b = Backup::new(&k, None, &disk).documents(&docs, &basis);
+    let zip = tmp.file("preferences");
+    let manifest = s.save(&b, &zip);
+    let dir = tmp.empty("copy");
+    b.unpack(&zip, &dir, &mut |_| {}, &run()).unwrap();
+    let back = Snapshot::read(&mut fs::File::open(dir.join("saves/documents")).unwrap()).unwrap();
+    let settings = json::parse(back.preferences.unwrap().as_bytes()).unwrap();
+    assert_eq!(settings.get("theme"), Some(&text("~dawn")));
+    assert_eq!(settings.get("character"), Some(&text("\\")));
+    assert!(settings.get("file").is_none());
+    let Json::List(omitted) = manifest.get("payload").unwrap().get("excluded").unwrap() else { panic!() };
+    assert!(omitted.contains(&Json::text("local metadata omitted")));
+}
+
+#[test]
+fn folder_uses_selected_tabs() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let mut d = documents(&s);
+    let doc = d.create(DocumentKind::Script).unwrap();
+    let id = doc.get("document").unwrap().as_str().unwrap();
+    d.with(|s| s.edit(id, b"old")).unwrap();
+    d.exit().unwrap();
+    d.with(|s| s.edit(id, b"new")).unwrap();
+    d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap().select(&run()).unwrap();
+    let disk = Fs::default();
+    let k = common::kernel();
+    let b = Backup::new(&k, None, &disk);
+    let zip = tmp.file("selected");
+    s.save(&b, &zip);
+    let dir = tmp.empty("copy");
+    b.unpack(&zip, &dir, &mut |_| {}, &run()).unwrap();
+    let store = JournalStore::open_pending(SessionDisk::existing(&dir).unwrap().prepare()).unwrap();
+    let mut restored = DocumentStore::new(
+        k,
+        Table::h08(),
+        store.history_reader(),
+        Box::new(Folders::new(&dir).unwrap()),
+        "session.c600log",
+    );
+    restored.set_session_files(Box::new(FsFiles::inside(&dir, "saves").unwrap()));
+    let back = SharedDocuments::new(restored);
+    back.restore().unwrap();
+    assert_eq!(back.with(|s| s.document(id)).unwrap().get("contents"), Some(&text("new")));
+}
+
+#[test]
+fn menu_required_before_writing() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let mut d = documents(&s);
+    d.exit().unwrap();
+    let doc = d.create(DocumentKind::Script).unwrap();
+    let id = doc.get("document").unwrap().as_str().unwrap();
+    d.with(|s| s.edit(id, b"selected")).unwrap();
+    workspace(&s, None);
+    let ws = Arc::new(fs::read(s.path.join("workspace.json")).unwrap());
+    let m = ctx().identity(Some(&menu()));
+    let cp = d.capture(move || Some(ws.clone())).unwrap().checkpoint(Some(&m), &mut |_| {}, &run()).unwrap();
+    cp.select(&run()).unwrap();
+    let mut store = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        s.layer.store().history_reader(),
+        Box::new(Folders::new(&s.path).unwrap()),
+        "session.c600log",
+    );
+    store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    let mut next = SharedDocuments::new(store);
+    assert!(next.restore().is_err());
+    assert!(next.exit().is_err());
+    assert!(next.capture(|| None).is_err());
+    next.restore_with_menu(Some(&m)).unwrap();
+    assert_eq!(next.with(|s| s.document(id)).unwrap().get("contents"), Some(&text("selected")));
+}
+
+#[test]
+fn v1_detached_exit_and_reopen() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let mut d = documents(&s);
+    d.create(DocumentKind::Script).unwrap();
+    d.create(DocumentKind::Script).unwrap();
+    let mut log = d.session().unwrap();
+    let old = c600_log::write(&log).unwrap();
+    let path = tmp.file("old");
+    let b = Backup::new(&k, None, &disk);
+    let mut manifest = s.save(&Backup::new(&k, None, &disk).drafts(Drafts::Given(&old), true), &path);
+    // A v1 carrier can contain the entire native log including reference preferences.
+    log.preferences = Some("{}".into());
+    let native = c600_log::write(&log).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let mut entries = zip::read(&bytes).unwrap();
+    let name = format!("objects/{}", c600_digest::sha256_hex(&native));
+    let i = entries.iter().position(|(_, data)| *data == old).unwrap();
+    entries[i] = (&name, &native);
+    entries[1..].sort_by_key(|e| e.0);
+    *field(&mut manifest, "version") = Json::Int(1);
+    let payload = field(&mut manifest, "payload");
+    for key in ["member_stored_bytes", "member_decoded_bytes"] {
+        let n = field(payload, key);
+        *n = codec::nat_text(codec::nat(n).unwrap() - old.len() as u128 + native.len() as u128);
+    }
+    let Json::List(rows) = field(payload, "members") else { panic!() };
+    *field(&mut rows[i - 1], "name") = Json::text(&name);
+    *field(&mut rows[i - 1], "blob") = codec::blob(&native);
+    rows.sort_by_key(|r| r.get("name").unwrap().as_text().unwrap().to_owned());
+    let raw = codec::canonical(&manifest);
+    entries[0].1 = &raw;
+    fs::write(&path, zip::write(&entries).unwrap()).unwrap();
+    let dir = tmp.empty("copy");
+    b.unpack(&path, &dir, &mut |_| {}, &run()).unwrap();
+    let store = JournalStore::open_pending(SessionDisk::existing(&dir).unwrap().prepare()).unwrap();
+    let open = || {
+        let mut d = DocumentStore::new(
+            k.clone(),
+            Table::h08(),
+            store.history_reader(),
+            Box::new(Folders::new(&dir).unwrap()),
+            "session.c600log",
+        );
+        d.set_session_files(Box::new(FsFiles::inside(&dir, "saves").unwrap()));
+        let back = SharedDocuments::new(d);
+        back.restore().unwrap();
+        back
+    };
+    let mut back = open();
+    back.with(|s| s.edit("untitled-1", b"edited")).unwrap();
+    back.close("untitled-2", true).unwrap();
+    back.exit().unwrap();
+    drop(back);
+    let next = open();
+    assert_eq!(next.with(|s| s.document("untitled-1")).unwrap().get("contents"), Some(&text("edited")));
+    assert_eq!(next.with(|s| s.open_documents().len()), 1);
+}
+
+#[test]
+fn repeated_meter_converts_folder_drafts() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let mut log = documents(&s).session().unwrap();
+    log.documents.push(c600_log::OpenDocument {
+        identity: c600_log::DocumentIdentity::Untitled("sample".into()),
+        kind: "script".into(),
+        contents: vec![b'x'; 1_500_000],
+        dirty: true,
+        saved: None,
+    });
+    fs::create_dir(s.path.join("saves")).unwrap();
+    fs::write(s.path.join("saves/session.c600log"), c600_log::write(&log).unwrap()).unwrap();
+    let zip = tmp.file("measured");
+    let reader = s.layer.store().history_reader();
+    let mut meter = Meter::new(reader, &s.path);
+    for limit in [4_000_000, 1_200_000, 1_200_000] {
+        let b = Backup::new(&k, None, &disk).limited("record_decoded", limit);
+        s.save(&b, &zip);
+        let Capacity::Known(rows) = meter.refresh(&b, 0, &run(), &mut |_| {}).capacity else { panic!() };
+        assert_eq!(rows["bundle_stored"].used, zip.metadata().unwrap().len());
     }
 }
 

@@ -44,6 +44,25 @@ fn string(v: &Value, k: &str) -> Result<Option<String>> {
 }
 
 impl Snapshot {
+    /// The same bounded, framed representation as a restored document member.
+    pub(crate) fn write_framed(&self, out: &mut impl Write) -> Result<String> {
+        let stop = AtomicBool::new(false);
+        let job = Job { progress: &mut |_| {}, stop: &stop };
+        let catalogue = self.catalogue(&job, CHUNK)?;
+        let mut hash = Sha256::new();
+        let mut total = 0u128;
+        self.parts(&catalogue, CHUNK, |i, _, _, data| {
+            codec::charge("bundle_members", u128::from(i) + 1).map_err(refusal)?;
+            let bytes = part(i, data);
+            total += bytes.len() as u128;
+            codec::charge("bundle_decoded", total).map_err(refusal)?;
+            hash.update(&bytes);
+            out.write_all(&bytes).map_err(storage)?;
+            Ok(())
+        })?;
+        Ok(hex(&hash.finish()))
+    }
+
     pub(crate) fn from_log(log: c600_log::Log) -> Result<Self> {
         use c600_log::DocumentIdentity::*;
         let mut ids = BTreeSet::new();
@@ -57,6 +76,20 @@ impl Snapshot {
             tabs.push(Tab { id, name, kind, saved: doc.saved, dirty: doc.dirty, contents: Arc::new(doc.contents) });
         }
         Ok(Self { tabs, active: None, preferences: log.preferences })
+    }
+
+    pub(super) fn filter_settings(&mut self) -> bool {
+        if let Some(raw) = &self.preferences {
+            // Old logs can hold opaque preference strings. They are optional
+            // reference data and cannot make the solve itself unrestorable.
+            match inventory::preferences(raw) {
+                Ok(None) => return false,
+                Ok(Some(filtered)) => self.preferences = Some(filtered),
+                Err(_) => self.preferences = None,
+            }
+            return true;
+        }
+        false
     }
 
     pub(super) fn catalogue(&self, job: &Job<'_>, chunk: usize) -> Result<Vec<u8>> {
@@ -176,7 +209,7 @@ impl Decoder {
         let active = string(&v, "active")?;
         let preferences = string(&v, "preferences")?;
         if let Some(p) = &preferences {
-            check(json::parse(p.as_bytes()).is_ok_and(|v| inventory::portable(&v)), "nonportable preferences")?;
+            check(inventory::preferences(p)?.is_none(), "nonportable preferences")?;
         }
         let mut ids = BTreeSet::new();
         let mut tabs = Vec::new();
