@@ -830,6 +830,183 @@ fn a_change_after_a_run_voids_its_result_in_words() {
     }
 }
 
+/// Several commands of one script: a journal read that waits for the next pump, two values, a computation that ends at its
+/// step budget, a text and a word.
+fn several() -> String {
+    let own = SPIN.split_once("fn spin").expect("the function").1.replace("forever", "endless");
+    format!(
+        "{}fn spin{own}\nexport command one() -> Nat effects [] {{\n    return 1;\n}}\n\n\
+         export command two() -> Nat effects [] {{\n    return 2;\n}}\n\n\
+         export command said() -> Text effects [] {{\n    return \"first\\nsecond\";\n}}\n\n\
+         export command shown() -> Word effects [] {{\n    return word[1, 3];\n}}\n",
+        PAGED.replace("paged", "several")
+    )
+}
+
+/// The outputs of `one` and `two`: numbers in their canonical form.
+const ONE: &str = "{\"int\":\"1\"}";
+const TWO: &str = "{\"int\":\"2\"}";
+
+/// The number, the entry, the status, the output and the code of each end.
+fn told(ends: &[Value]) -> Vec<(i64, String, String, String, Option<String>)> {
+    let one = |end: &Value| {
+        let named = |key: &str| field(end, key).to_owned();
+        let code = end.get("code").and_then(Value::as_str).map(str::to_owned);
+        let number = end.get("number").and_then(Value::as_i64).expect("a number");
+        (number, named("entry"), named("status"), named("output").trim_end().to_owned(), code)
+    };
+    ends.iter().map(one).collect()
+}
+
+/// [`told`] of a run that completed.
+fn done(number: i64, entry: &str, output: &str) -> (i64, String, String, String, Option<String>) {
+    (number, entry.to_owned(), "completed".to_owned(), output.to_owned(), None)
+}
+
+/// Pumps the host until the last invocation's run has ended, and looks at no end meanwhile.
+fn unseen(host: &Host, entry: &str) {
+    start(host, &format!("tool.several.{entry}"));
+    host.ran();
+}
+
+/// Invokes `row` as soon as the layer takes it: one program's run holds the lane, and another's is refused until it ends.
+/// The frames meanwhile look at no end.
+fn next(host: &Host, row: &str) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let (receipt, _) = host.invoke(row);
+        let told = receipt.get("status").expect("a status");
+        if field(told, "name") == "running" {
+            return;
+        }
+        let code = told.get("error").map(|error| field(error, "code"));
+        assert_eq!(code, Some("KN7:busy.lane_full"), "{}", receipt.canonical());
+        assert!(Instant::now() < deadline, "{row}: the lane stays full");
+        std::thread::sleep(Duration::from_millis(5));
+        host.present();
+    }
+}
+
+/// The next run may start before the window looks at the end of the one before it. Both ends are there, in order, with what
+/// each run left; a look says up to where the window has them, and gets no end again.
+#[test]
+fn the_end_of_a_run_is_kept_when_the_next_one_starts() {
+    let (host, editor) = (Host::open("ends"), Editor::new());
+    install(&host, &editor, &several());
+    let (session, none) = host.ends(0, 0);
+    assert!(none.is_empty(), "{none:?}");
+    begin(&host, "tool.several.last");
+    next(&host, "tool.several.said");
+    host.ran();
+    let (same, ends) = host.ends(session, 0);
+    let read = told(&ends);
+    assert_eq!(same, session);
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(read[0].3.starts_with("{\"entries\":["), "what the first one read: {read:?}");
+    assert_eq!(read, [done(1, "last", &read[0].3), done(2, "said", "\"first\\nsecond\"")]);
+    for end in &ends {
+        assert_eq!(
+            (field(end, "module"), end.get("cut"), end.get("script")),
+            ("several", Some(&Value::Int(0)), Some(&Value::Null))
+        );
+    }
+    assert!(ends[0].get("job").and_then(Value::as_i64) < ends[1].get("job").and_then(Value::as_i64), "{ends:?}");
+    assert_eq!(told(&host.ends(session, 1).1), read[1..], "the ends after the first");
+    assert!(host.ends(session, 2).1.is_empty(), "an end that the window has comes again");
+
+    // Three short runs between two looks.
+    ["one", "two", "shown"].iter().for_each(|entry| unseen(&host, entry));
+    let read = told(&host.ends(session, 2).1);
+    assert_eq!(read, [done(3, "one", ONE), done(4, "two", TWO), done(5, "shown", "[1,3]")]);
+
+    // Another session has none of them, whatever number the window has.
+    host.switch("ends-next", Puzzle::JumbleOff);
+    let (next, ends) = host.ends(session, 5);
+    assert!(next != session && ends.is_empty(), "{next}: {ends:?}");
+    install(&host, &editor, &several());
+    unseen(&host, "two");
+    assert_eq!(told(&host.ends(session, 5).1), [done(1, "two", TWO)], "a number of the session before hides an end");
+}
+
+/// The reason of an end is kept too: of a run that failed, of one that was stopped, of one that a commit voided, and of one
+/// that no runtime could start.
+#[test]
+fn the_reason_of_an_end_is_kept_when_the_next_run_starts() {
+    let (host, editor) = (Host::open("reasons"), Editor::new());
+    let (document, program) = install(&host, &editor, &several());
+    let session = host.ends(0, 0).0;
+    let ended = |number: i64, entry: &str, status: &str, code: Option<&str>| {
+        (number, entry.to_owned(), status.to_owned(), String::new(), code.map(str::to_owned))
+    };
+    begin(&host, "tool.several.endless");
+    next(&host, "tool.several.one");
+    host.ran();
+    let read = told(&host.ends(session, 0).1);
+    assert_eq!(read, [ended(1, "endless", "failed", Some("KN7:budget.steps")), done(2, "one", ONE)]);
+
+    // Stopped by the solver.
+    begin(&host, "tool.several.endless");
+    let job = host.programs().0.get("job").and_then(Value::as_i64).unwrap();
+    assert!(host.cancel(job as u64), "{}", host.answer().canonical());
+    next(&host, "tool.several.two");
+    host.ran();
+    let read = told(&host.ends(session, 2).1);
+    assert_eq!(read, [ended(3, "endless", "cancelled", None), done(4, "two", TWO)]);
+
+    // Void by a twist that the solver commits while it runs; the next run stands on the new state.
+    start(&host, "tool.several.last");
+    host.present();
+    assert_eq!(host.press("KeyJ").press, M6H_PRESS_COMMITTED);
+    next(&host, "tool.several.one");
+    host.ran();
+    let ends = host.ends(session, 4).1;
+    assert_eq!(told(&ends), [ended(5, "last", "void", Some("KN5:stale.revision_changed")), done(6, "one", ONE)]);
+    assert_eq!(field(&ends[0], "detail"), void("state"));
+
+    // A change after a run's end voids its result, and is no other end of it.
+    host.changed();
+    assert_eq!(field(&host.programs().1, "state"), "void");
+    host.text(&document);
+    assert!(host.ends(session, 6).1.is_empty(), "a run ends twice");
+
+    // No runtime starts the next run.
+    assert_eq!(host.set_program_at(&program, ""), M6H_OK, "{}", host.error());
+    unseen(&host, "one");
+    let ends = host.ends(session, 6).1;
+    assert_eq!((told(&ends)[0].2.as_str(), field(&ends[0], "detail")), ("failed", "no runtime is loaded"), "{ends:?}");
+}
+
+/// An end names the script that its own run came from, by the name at the run's start: another script that gives the module
+/// a new version before the window looks does not take the run over. A text that no open script holds has no name.
+#[test]
+fn an_end_names_the_script_of_its_own_run() {
+    let (host, editor) = (Host::open("end-names"), Editor::new());
+    let folder = fresh("end-names-scripts");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let other = TRY.replace("word[1, 3]", "word[1, 5]");
+    std::fs::write(Path::new(&folder).join("mine.6cs"), TRY).expect("a script's file");
+    std::fs::write(Path::new(&folder).join("other.6cs"), &other).expect("a script's file");
+    let run = || {
+        start(&host, TRY_ROW);
+        host.ran();
+    };
+    install(&host, &editor, TRY);
+    run();
+    host.open_script(&folder, "mine.6cs");
+    install(&host, &editor, TRY);
+    run();
+    host.open_script(&folder, "other.6cs");
+    install(&host, &editor, &other);
+    let session = host.ends(0, 0).0;
+    let names = |after: i64| -> Vec<(Value, bool)> {
+        let of = |end: &Value| (end.get("script").unwrap().clone(), end.get("document") != Some(&Value::Null));
+        host.ends(session, after).1.iter().map(of).collect()
+    };
+    assert_eq!(names(0), [(Value::Null, false), (text("mine.6cs"), true)]);
+    run();
+    assert_eq!(names(2), [(text("other.6cs"), true)]);
+}
+
 /// The host's end stops and joins a run in every phase, so nothing of it is left when the library may be unloaded: while
 /// its child starts and never answers, in a computation with no call, and while it waits for an answer of the frame thread.
 #[test]

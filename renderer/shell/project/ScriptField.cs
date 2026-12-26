@@ -66,6 +66,9 @@ internal sealed class ScriptField
         }
     }
 
+    /// <summary>The open script whose text the field shows as the session has it, or null.</summary>
+    public Document? Shows => _refused != null || _why != null ? null : _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true);
+
     /// <summary>The refused text that is nowhere but here, or null: nothing may replace it, and nobody leaves without a question that
     /// names it.</summary>
     public (string Name, string Text)? Kept => _refused is { Copied: false } text ? (text.Name, text.Text) : null;

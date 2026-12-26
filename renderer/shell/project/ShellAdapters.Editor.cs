@@ -29,6 +29,9 @@ internal sealed class EditorAdapter
     /// <summary>Whether the frame's pane has the live editor: a script is shown there and nowhere else.</summary>
     public bool Here => _panel is { InPane: true, Closed: false };
 
+    /// <summary>The caret goes to the line of a row of Problems, once the pane shows its script.</summary>
+    public void GoTo(Problem row) => _panel?.GoTo(row);
+
     /// <summary>Opens the editor where this window has one, or null. In a frame the pane says why there is none, and the window opens
     /// as usual.</summary>
     public EditorPanel? Open(ShellContext context, bool frame)

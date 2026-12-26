@@ -120,25 +120,38 @@ public sealed class RowsD : IShellRows
 
 /// <summary>
 /// ADR-D03 D3 (D03-E-15): the documents' compile problems in the shared Problems tab (the sample FeedbackModel), each
-/// under its document's name with a script's line. Each report replaces the rows the previous one made; outside sample
-/// mode there is no shared tab and nothing is reported. ShellDocuments calls it after its load and after each document
-/// row.
+/// under its document's name with a script's line. Each report replaces the rows the previous one made. ShellDocuments calls
+/// it after its load and after each document row.
+/// K2 gap package 11: on the live solve the tab is the window's one list (ShellChrome.LiveProblems), whose rows of the open
+/// texts are DocumentSet.Rows, and what a run left goes to the window's Console.
 /// </summary>
 internal static class DocumentProblems
 {
-    private static FeedbackModel? shared;
+    private static FeedbackModel? shared, console;
     private static readonly HashSet<string> Reported = new(StringComparer.Ordinal);
 
-    /// <summary>The shared tab of this run, or none; forgets what an earlier mount reported.</summary>
-    public static void Mount(FeedbackModel? feedback)
+    /// <summary>The shared tab of this run, and the live window's Console; forgets what an earlier mount reported.</summary>
+    public static void Mount(FeedbackModel feedback, FeedbackModel? runs)
     {
-        shared = feedback;
+        (shared, console) = (feedback, runs);
         Reported.Clear();
     }
+
+    /// <summary>What the live editor found in the text of the script that it shows.</summary>
+    public static void Checked(Document? of, IReadOnlyList<TextFinding> found)
+    {
+        if (of == null) return;
+        ShellAdapters.Services.Set.Checked(of, found);
+        Report(ShellAdapters.Services.Set);
+    }
+
+    /// <summary>What one run left (<see cref="RunLines"/>).</summary>
+    public static void Ran(IReadOnlyList<string> lines) => console?.Log(lines);
 
     public static void Report(DocumentSet set)
     {
         if (shared is not { } tab) return;
+        if (console != null) { tab.Texts(set.Rows()); return; }
         foreach (string source in Reported) tab.ClearSource(source);
         Reported.Clear();
         foreach (DocumentFeedback problem in set.Feedback())
