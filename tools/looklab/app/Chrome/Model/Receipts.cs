@@ -40,6 +40,8 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
     public string? Request { get; init; }
     public (string Type, string Digest)? Result { get; init; }
     public string? Document { get; init; }
+    // Where the solve stood after the command, which a reading of it is checked against (SolveRequest.Read).
+    public SolveMoment? Moment { get; init; }
 
     // The command that the answer of a call names (m6h_invoke), or null where it names none or does not read.
     public static string? CommandOf(string answer) => Tried(() =>
@@ -97,6 +99,7 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
             Epoch = after.GetProperty("epoch").GetRawText(), Opening = Given(r, "opening") ?? "", Command = Given(r, "command"), Request = Given(r, "request"),
             Result = r.TryGetProperty("result", out JsonElement made) && made.ValueKind == JsonValueKind.Object && Given(made, "type") is { } type && Given(made, "digest") is { } digest ? (type, digest) : null,
             Document = r.TryGetProperty("document", out JsonElement about) && about.ValueKind == JsonValueKind.Object ? about.GetRawText() : null,
+            Moment = Tried(() => SolveMoment.Of(Given(r, "opening")!, after)),
         };
     }
 

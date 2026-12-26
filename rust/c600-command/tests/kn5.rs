@@ -812,6 +812,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let computing = ["take_preview_job", "finish_preview_job"].map(|name| (name, false));
     // K2 P7-06: the same for a repair list, which is a query.
     let listing = ["take_repair_job", "finish_repair_job"].map(|name| (name, false));
+    // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
+    let library = [("fault_replace_record", true)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("computing.rs", &computing),
@@ -823,7 +825,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("filter_writes.rs", &filter_writes),
         ("filters.rs", &filters),
         ("history.rs", &history),
-        ("library.rs", &[]),
+        ("library.rs", &library),
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
         ("names.rs", &names),

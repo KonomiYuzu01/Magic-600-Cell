@@ -737,7 +737,7 @@ pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOUR
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::computing::{BuiltPreview, PreviewJob};
-pub use layer::library::{LibraryMacro, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
+pub use layer::library::{LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_SELECT_ROW};
 pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
 pub use layer::solving;

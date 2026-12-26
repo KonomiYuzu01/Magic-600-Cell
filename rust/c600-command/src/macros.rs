@@ -168,6 +168,30 @@ impl Macro {
     /// its own identity's puzzle and key contracts, letters of the alphabet, and the length and literal digest of
     /// those letters.
     pub fn from_payload(payload: &Value) -> Option<Macro> {
+        Macro::read(payload).ok()
+    }
+
+    /// [`Macro::from_payload`], or why the record gives no macro.
+    pub fn read(payload: &Value) -> Result<Macro, &'static str> {
+        let read = Macro::fields(payload).ok_or("the record holds no macro")?;
+        if read.keys != read.alphabet.contracts() {
+            return Err("the macro was saved under the key contracts of another version");
+        }
+        let letters_fit = match read.alphabet {
+            Alphabet::Full => read.letters.iter().all(|&letter| letter != 0 && i32::try_from(letter).is_ok()),
+            Alphabet::Menu => read.letters.iter().all(|&code| (0..(POLES * MENU_ITEMS) as i64).contains(&code)),
+        };
+        let whole = letters_fit
+            && read.length == read.letters.len() as u64
+            && read.literal == literal_digest(read.alphabet, &read.letters);
+        if !whole {
+            return Err("the macro is damaged: its turns are not the ones that its digest names");
+        }
+        Ok(read)
+    }
+
+    /// The fields of a macro's payload, each in its form.
+    fn fields(payload: &Value) -> Option<Macro> {
         let fields = payload.as_object().filter(|fields| fields.len() == 9)?;
         let text = |key: &str| fields.get(key)?.as_str().map(str::to_owned);
         let alphabet = Alphabet::from_name(fields.get("alphabet")?.as_str()?)?;
@@ -179,7 +203,8 @@ impl Macro {
         let keys = KeyContracts::from_json(fields.get("keys")?)?;
         let letters: Vec<i64> = fields.get("letters")?.as_array()?.iter().map(Value::as_i64).collect::<Option<_>>()?;
         let length = u64::try_from(fields.get("length")?.as_i64()?).ok()?;
-        let read = Macro {
+        (identity.puzzle == puzzle).then_some(())?;
+        Some(Macro {
             name: text("name")?,
             alphabet,
             identity,
@@ -189,17 +214,7 @@ impl Macro {
             length,
             letters,
             keys,
-        };
-        let letters_fit = match alphabet {
-            Alphabet::Full => read.letters.iter().all(|&letter| letter != 0 && i32::try_from(letter).is_ok()),
-            Alphabet::Menu => read.letters.iter().all(|&code| (0..(POLES * MENU_ITEMS) as i64).contains(&code)),
-        };
-        (read.identity.puzzle == puzzle
-            && read.keys == alphabet.contracts()
-            && letters_fit
-            && read.length == read.letters.len() as u64
-            && read.literal == literal_digest(alphabet, &read.letters))
-        .then_some(read)
+        })
     }
 }
 

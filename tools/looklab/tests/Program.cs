@@ -485,6 +485,8 @@ internal static partial class Program
         tests.AddRange(K2P4WindowTests());
         // K2's packages SM-07 and SM-12: the choice of the puzzle, and the table of sound events.
         tests.AddRange(K2SmTests());
+        // K2 wiring package P4: the window's readings of the open solve.
+        tests.AddRange(K2ReadingsTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
