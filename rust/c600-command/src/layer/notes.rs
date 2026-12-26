@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use c600_jumble::q5::Mat4;
 
 use super::scramble::Scramble;
+use super::setups::TableWay;
 use super::*;
 use crate::documents::LOG_IMPORT_ROW;
 
@@ -52,6 +53,12 @@ pub enum Origin {
     Import,
     /// A scramble that the program drew and the solver committed ([`super::scramble`]).
     Scramble(Scramble),
+    /// A word with ways of the program's table in it ([`TableWay`]), which the solver picked from the list and did not
+    /// type. `from` is where its other turns came from: `None` when it has no others, `Some(None)` when that is not known.
+    Way {
+        ways: Vec<TableWay>,
+        from: Option<Option<Box<Origin>>>,
+    },
     /// The first `first` of the `of` letters of a word from `from`, which is never a part itself ([`Origin::part`]).
     Part {
         first: u64,
@@ -76,7 +83,7 @@ impl Origin {
     pub(super) fn document(&self) -> Option<&str> {
         match self {
             Origin::Script { document, .. } => document.as_deref(),
-            Origin::Part { from, .. } => from.document(),
+            Origin::Part { from, .. } | Origin::Way { from: Some(Some(from)), .. } => from.document(),
             _ => None,
         }
     }
@@ -98,6 +105,11 @@ impl Origin {
             Origin::Scramble(made) => {
                 let known = [("generator", text(&made.generator)), ("length", Value::Int(made.length as i64))];
                 ("scramble", known.into_iter().chain([("seed", Value::Int(made.seed as i64))]).collect())
+            }
+            Origin::Way { ways, from } => {
+                let from = from.as_ref().map(|from| from.as_ref().map_or(Value::Null, |from| from.to_json()));
+                let ways = ("ways", Value::Array(ways.iter().map(TableWay::to_json).collect()));
+                ("way", [ways].into_iter().chain(from.map(|from| ("from", from))).collect())
             }
             Origin::Part { first, of, from } => {
                 let counts = [("first", Value::Int(*first as i64)), ("of", Value::Int(*of as i64))];
@@ -133,6 +145,17 @@ impl Origin {
             "repair" => Origin::Repair,
             "import" => Origin::Import,
             "scramble" => Origin::Scramble(Scramble::read(value)?),
+            "way" => Origin::Way {
+                ways: Some(value.get("ways")?.as_array()?).filter(|ways| !ways.is_empty()).and_then(TableWay::list)?,
+                from: match value.get("from") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    // Only what a draft can hold beside a way.
+                    Some(from) => Some(Some(Origin::from_json(from).map(Box::new).filter(|from| {
+                        matches!(**from, Origin::Macro { .. } | Origin::Typed | Origin::Script { .. } | Origin::Import)
+                    })?)),
+                },
+            },
             "part" => Origin::Part {
                 first: nat("first")?,
                 of: nat("of").filter(|of| nat("first").is_some_and(|first| first < *of))?,
@@ -516,6 +539,33 @@ impl<S: Store> CommandLayer<S> {
         Entered::Inline { caller: caller.clone(), proposed: Arc::clone(&self.ledger.proposed.words) }
     }
 
+    /// The origin of `resolved`, a word from records: what `from` says of it, around the ways of the table that they name.
+    /// `from` is then asked for the word without the ways, and where it knows nothing, the block of a program in the rest
+    /// does.
+    pub(super) fn around_ways(
+        &self,
+        resolved: &ResolvedDraft,
+        from: impl Fn(&ResolvedDraft) -> Option<Origin>,
+    ) -> Option<Origin> {
+        let drafted = resolved.source == solving::draft_ref();
+        let items = match drafted {
+            true => solving::phases(self).map(|(_, items)| items).concat(),
+            false => vec![resolved.source.clone()],
+        };
+        let ways = self.ways_in(&items);
+        if ways.is_empty() {
+            return from(resolved);
+        }
+        let mut rest = resolved.clone();
+        if drafted {
+            let others: Vec<Value> = items.into_iter().filter(|item| TableWay::of(item).is_none()).collect();
+            rest.letters = self.read_phase(&others, None).unwrap_or_default();
+        }
+        let made = || self.block_origin(&self.word_block(resolved)?).filter(|origin| *origin != Origin::Typed);
+        let from = (!rest.letters.is_empty()).then(|| from(&rest).or_else(made).map(Box::new));
+        Some(Origin::Way { ways, from })
+    }
+
     /// The origin of a word that a draft took from records, as far as they say it. A word that a run chose is a script's,
     /// of the program that made it if the records name one.
     pub(super) fn record_origin(&self, caller: &Caller, resolved: &ResolvedDraft) -> Option<Origin> {
@@ -615,7 +665,7 @@ fn saved_origin(resolved: &ResolvedDraft, records: &BTreeMap<String, WorkspaceRe
     (resolved.source == solving::draft_ref()).then_some(Origin::Typed)
 }
 
-fn sha256(text: &str) -> bool {
+pub(super) fn sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -696,6 +746,16 @@ mod tests {
             document: document.map(Into::into),
             source: Some(digest.clone()),
         };
+        let way = TableWay {
+            named: "wanted".into(),
+            orbit: 33,
+            position: 7_914,
+            node: 100,
+            entry: digest.clone(),
+            table: digest.clone(),
+        };
+        let around = |from| Origin::Way { ways: vec![way.clone()], from };
+        assert_eq!(around(Some(Some(Box::new(script(Some("a.6cs")))))).part(1, 9).document(), Some("a.6cs"));
         let origins = [
             Origin::Turn,
             Origin::Typed,
@@ -707,6 +767,10 @@ mod tests {
             Origin::Import,
             Origin::Scramble(Scramble { generator: "g".into(), length: 9, seed: 4 }),
             saved.clone().part(0, 9),
+            around(None),
+            around(Some(None)),
+            around(Some(Some(Box::new(saved.clone())))),
+            around(Some(Some(Box::new(script(Some("a.6cs")))))).part(1, 9),
             Origin::Workspace,
         ];
         for origin in origins.into_iter().map(Some).chain([None]) {
@@ -720,6 +784,12 @@ mod tests {
         let macro_form = r#"{"kind":"macro","record":"macro/flip","version":3}"#;
         let scramble = r#"{"generator":"g","kind":"scramble","length":9,"seed":4}"#;
         let part = format!(r#"{{"first":2,"from":{macro_form},"kind":"part","of":9}}"#);
+        let table = format!(
+            r#"{{"entry":"{digest}","for":"wanted","node":100,"orbit":33,"position":7914,"table":"{digest}"}}"#
+        );
+        let from = |from: &str| format!(r#"{{"from":{from},"kind":"way","ways":[{table}]}}"#);
+        let named = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(around(Some(None))) };
+        assert_eq!(named.line(&digest).unwrap(), form(&from("null")) + "\n");
         let note = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(saved.clone().part(2, 9)) };
         assert_eq!(note.line(&digest).unwrap(), form(&part) + "\n");
         let long = Note {
@@ -739,6 +809,15 @@ mod tests {
             form(&format!(r#"{{"first":9,"from":{macro_form},"kind":"part","of":9}}"#)),
             form(&format!(r#"{{"first":1,"from":{part},"kind":"part","of":3}}"#)),
             form(&format!(r#"{{"first":1,"from":{scramble},"kind":"part","of":9}}"#)),
+            form(&from(&part)),
+            form(&from(&from(macro_form))),
+            form(&from(r#"{"kind":"turn"}"#)),
+            form(r#"{"kind":"way","ways":[]}"#),
+            form(r#"{"kind":"way"}"#),
+            form(&from(macro_form).replace("wanted", "best")),
+            form(&from(macro_form).replace(r#""node":100,"#, "")),
+            form(&from(macro_form).replace(r#""node":100"#, r#""node":-1"#)),
+            form(&from(macro_form).replace(r#""node":100"#, r#""best":1,"node":100"#)),
             form(r#""turn""#),
             form("null").replace(r#""v":1"#, r#""v":2"#),
             form("null").replace("2026", "0026"),

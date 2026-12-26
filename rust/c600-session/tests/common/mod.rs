@@ -342,6 +342,32 @@ pub fn finished(session: &Session, admitted: &Receipt) -> Receipt {
 /// Makes `link` lead to the folder `to`: a junction on Windows, which needs no right of its own, and a symbolic link
 /// elsewhere.
 #[allow(dead_code)]
+/// The rows, with their arguments, that put the way of orbit 33 to position 7914 around the word 3, -4 in Core. The
+/// buffers are named by their row where it is built (`roles`), and else as the records that it writes.
+pub fn a_way_around_core(roles: bool) -> Vec<(&'static str, c600_kernel::json::Value)> {
+    let json = |text: &str| c600_kernel::json::parse(text.as_bytes()).expect("JSON");
+    let buffer = |role: &str, record: &str, at: i64| match roles {
+        true => ("buffer.assign", json(&format!(r#"{{"role": "{role}", "position": {at}}}"#))),
+        false => {
+            let block = String::from_utf8(manual()).unwrap();
+            let mut args = json(&format!(r#"{{"record": "{record}", "payload": {{"position": {at}}}}}"#));
+            let c600_kernel::json::Value::Object(fields) = &mut args else { unreachable!() };
+            fields.insert("provenance".to_owned(), c600_kernel::json::Value::String(block));
+            ("workspace.set", args)
+        }
+    };
+    let mut rows = vec![("orbit.switch", json(r#"{"orbit": 33}"#))];
+    rows.truncate(usize::from(roles));
+    rows.extend([
+        buffer("A", "solving/buffer/a", 2712),
+        buffer("B", "solving/buffer/b", 175_618),
+        ("target.current.set", json(r#"{"piece": 7914, "destination": 7914}"#)),
+        ("operation.phase.edit", json(r#"{"phase": "Core", "word": {"text": "word[3,-4]"}}"#)),
+        ("setup.row.use", json(r#"{"row": {"for": "target", "orbit": 33, "position": 7914, "node": 100}}"#)),
+    ]);
+    rows
+}
+
 pub fn link_folder(link: &Path, to: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(to, link).unwrap();

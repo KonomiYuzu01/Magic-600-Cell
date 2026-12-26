@@ -309,15 +309,23 @@ impl<S: Store> CommandLayer<S> {
                 block
             }
         };
-        Ok(SavedWord { letters, source: crate::macros::stored_source(name, &value.digest()), provenance })
+        let mut source = crate::macros::stored_source(name, &value.digest());
+        let ways = self.ways_in(solving::parts(value).unwrap_or_default());
+        if let (Value::Object(fields), false) = (&mut source, ways.is_empty()) {
+            fields.insert("ways".to_owned(), Value::Array(ways.iter().map(setups::TableWay::to_json).collect()));
+        }
+        Ok(SavedWord { letters, source, provenance })
     }
 
     /// Whether `macro.save` writes `read` with `block` while the records stand as they do: the rule a replay checks
     /// (BND.32; B7). An inline word has an inline block; a stored word and a phase are the source's as it stands.
     pub(super) fn macro_as_saved(&self, read: &Macro, block: &str) -> bool {
-        let Some((record, digest)) = read.stored() else { return inline_block(block) };
+        let Some((record, digest)) = read.stored() else {
+            return inline_block(block) && read.source.get("ways").is_none();
+        };
         let Some(held) = self.record(record).filter(|held| held.digest() == digest) else { return false };
-        if read.alphabet != Alphabet::Full {
+        let ways = solving::parts(held).filter(|_| solving::phase(record)).unwrap_or_default();
+        if read.alphabet != Alphabet::Full || read.ways() != self.ways_in(ways) {
             return false;
         }
         if !solving::phase(record) {
