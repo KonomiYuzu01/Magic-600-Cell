@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Magic600.Chrome;
 
@@ -113,6 +114,15 @@ public sealed class CutSlice
     public NamedTwist? Named { get; private set; }
     public string? Refusal { get; private set; }
 
+    // K2 P7: the turn that was let go and has no verdict yet. It stays in the air where it was let go; Local's line says that
+    // it is checked once that lasts.
+    public const long SaysAfter = 150;
+    public const string NoCheck = "Twist check unavailable.";
+    public LetGo? Checking { get; private set; }
+    public NamedTwist? InAir => Previewing ?? Checking?.Twist;
+    // The refusal that Local's line tells: the last turn's, while its cap and its state stand.
+    private (int Cap, ulong Revision, string Words, IReadOnlyList<int> Crossing)? told;
+
     public void HoldSplit() => Split = true;
     public void ReleaseSplit() => Split = false;
 
@@ -148,7 +158,7 @@ public sealed class CutSlice
 
     public bool Press(int cap, double? angle, string? unavailable = null)
     {
-        Refusal = null;
+        (Refusal, Checking, told) = (null, null, null);
         if (angle is not double a)
         {
             Previewing = null;
@@ -159,7 +169,7 @@ public sealed class CutSlice
         return true;
     }
 
-    // Releasing the preview key names the previewed twist, once; a release with no preview names nothing.
+    // Releasing the preview key names the previewed twist, once; a release with no preview names nothing. No turn is made.
     public NamedTwist? Release()
     {
         var named = Previewing;
@@ -168,14 +178,66 @@ public sealed class CutSlice
         return named;
     }
 
-    public void Cancel() => Previewing = null;
+    public void Cancel() => (Previewing, Checking) = (null, null);
     public void Refuse(string reason) => Refusal = reason;
 
     // K2 P2: another solve is open, in which no turn has been previewed, named or refused.
-    public void Forget() { Cancel(); Named = null; Refusal = null; }
+    public void Forget() { Cancel(); (Named, Refusal, told) = (null, null, null); }
 
-    // The ghost is drawn only while a preview is held at an admissible cap.
-    public bool Ghost => Previewing is not null;
+    // K2 P7: the named turn stays in the air as release `release` until the host has judged it.
+    public void Check(ulong revision, long release, long now)
+    {
+        if (Named is { } turn) Checking = new LetGo(turn, revision, release, now);
+    }
+
+    // The solver has gone on: nothing is in the air, and the kept list is as it was before the release (ADR-D02.36, J-7).
+    // After a new press the release stays in the list, whose next release says that it was not checked.
+    public void Drop(KeptChecks? kept)
+    {
+        if (Checking is { } turn) kept?.Cancel(turn.Release);
+        Cancel();
+    }
+
+    // Once a frame, with the cap whose slice Local draws and the revision on the screen: takes the verdict, once, and only
+    // while both are the turn's own and no later release was made. The turn comes down whatever the answer is, unless it is
+    // pending. True when it came down.
+    public bool Judge(int? cap, ulong revision, KeptChecks? kept, Func<LetGo, SliceAnswer> ask)
+    {
+        if (told is { } last && (last.Cap != cap || last.Revision != revision)) told = null;
+        if (Checking is not { } turn) return false;
+        SliceAnswer answer = turn.Twist.Cap == cap && turn.Revision == revision && kept?.Pending == turn.Release ? ask(turn) : SliceAnswer.Gone;
+        if (answer.State == SliceState.Pending) return false;
+        Checking = null;
+        if (answer is { State: SliceState.Checked, Check: { } check } && (check.TwistedCap, check.Item) == (turn.Twist.Cap, turn.Twist.Item))
+        {
+            kept!.Complete(turn.Release, check);
+            if (!answer.Allowed) Refuse(Blocked(turn.Twist.Item, answer.Crossing?.Count ?? 0), turn.Twist.Cap, revision, answer.Crossing);
+            return true;
+        }
+        kept?.Cancel(turn.Release);
+        if (answer.State != SliceState.Gone) Refuse(NoCheck, turn.Twist.Cap, revision);
+        return true;
+    }
+
+    // A refusal that Local's line tells while `cap` is drawn at `revision`.
+    public void Refuse(string reason, int cap, ulong revision, IReadOnlyList<int>? crossing = null)
+    {
+        Refuse(reason);
+        told = (cap, revision, reason, crossing ?? Array.Empty<int>());
+    }
+
+    private static string Blocked(int item, int crossing) => $"Twist {item} cannot turn" + crossing switch
+    {
+        0 => ".",
+        1 => ": 1 piece crosses the cut.",
+        _ => $": {crossing} pieces cross the cut.",
+    };
+
+    // The pieces that the told refusal counts, every one, for the line's tooltip.
+    public string? Crossing => told is { Crossing: { Count: > 0 } pieces } ? "Pieces that cross the cut: " + string.Join(" ", pieces.Select(OrbitAtlas.Piece)) : null;
+
+    // The ghost is drawn only while a preview is held at an admissible cap, or the turn that was let go is checked.
+    public bool Ghost => InAir is not null;
 
     // Local's panes: one slice pane, or the held split's two linked copies of the same view.
     public IReadOnlyList<SlicePane> Panes(PaneSpec local)
@@ -192,7 +254,7 @@ public sealed class CutSlice
     // Local's line: the layers, the shell and what the keys do now. The acceptance run of 8 December 2026 (A10): Local
     // drew its default cap before any was named and read "(blocked)"; with no cap named the line says so instead.
     public const string NoCapNamed = "no cap is named";
-    public string Line(int? cap, bool blocked, bool named = true)
+    public string Line(int? cap, bool blocked, bool named = true, long now = 0)
     {
         var shell = $"shell {Shell.Min:0.00}–{Shell.Max:0.00} rad";
         if (cap is not int c) return "";
@@ -201,6 +263,8 @@ public sealed class CutSlice
         if (!named) return $"Cut slice at cap {cell}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
         if (blocked) return $"Cut slice at cap {cell} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
         var twist = Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
+        if (Checking is { } turn && turn.Twist.Cap == c && now - turn.At >= SaysAfter) twist += $" · checking twist {turn.Twist.Item}";
+        if (told is { } last && last.Cap == c) twist += " · " + last.Words;
         return $"Cut slice at cap {cell}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
             + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
     }

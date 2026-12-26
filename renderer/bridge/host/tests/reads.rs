@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use c600_command::{code, REPAIR_LIST_ROW};
-use c600_jumble::observe::cuts::repair_list;
+use c600_jumble::observe::cuts::{release_check, repair_list};
 use c600_jumble::observe::table_builds;
 use c600_jumble::state::{State, Status};
 use c600_jumble::twist::{Menu, Twist};
@@ -35,6 +35,12 @@ use common::{functions, Shim};
 const CAPS: [i64; 2] = [57, 86];
 const PAIRS: i64 = 59;
 const MIDDLE: u64 = 9;
+/// A cap and an item of its menu, as the cut slice is let go.
+type Slice = (u32, u64);
+/// Two turns at one cap that can turn after the first two of the journal, and one at another cap.
+const SLICES: [Slice; 3] = [(57, 3), (57, 13), (86, 13)];
+/// The look at which a test holds a release check in its middle.
+const LOOK: u64 = 40;
 
 fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -86,12 +92,17 @@ fn twists(n: usize) -> Vec<Twist> {
 fn letter(twist: &Twist) -> Value {
     let items = menu().for_cap(&exact(), twist.grip).unwrap();
     let item = items.iter().position(|item| item.matrix == twist.matrix).expect("an item of the menu");
+    menu_letter(twist.grip as u32, item as u64)
+}
+
+/// Item `item` at cap `cap` as a letter of the pinned menu.
+fn menu_letter(cap: u32, item: u64) -> Value {
     // The digests of the pinned I_a menu's set and order.
     let set = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c".to_owned();
     let order = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c".to_owned();
     let binding = Binding {
-        request: menu_request(&set, &order, item as u64),
-        cap: twist.grip as u32,
+        request: menu_request(&set, &order, item),
+        cap,
         operation: Operation::MenuDirect,
         menu: Some(MenuPin { set, order }),
     };
@@ -104,13 +115,32 @@ fn letters(word: &[Twist]) -> Value {
     json::object([("letters", Value::Array(word.iter().map(letter).collect()))])
 }
 
-/// The kernel's whole list at `cap` after the first `n` twists of the journal.
-fn kernel_list(n: usize, cap: i64) -> Value {
+/// The state after the first `n` twists of the journal.
+fn kernel_state(n: usize) -> State {
     let mut state = State::new(Some(Arc::new(menu())));
     for twist in twists(n) {
         assert_eq!(state.apply(&exact(), &twist, None, &[]).unwrap().status, Status::Admissible);
     }
-    repair_list(&exact(), &state, cap, None, None, None).expect("no engine error")
+    state
+}
+
+/// The kernel's whole list at `cap` after the first `n` twists of the journal.
+fn kernel_list(n: usize, cap: i64) -> Value {
+    repair_list(&exact(), &kernel_state(n), cap, None, None, None).expect("no engine error")
+}
+
+/// Item `item` of the pinned menu at cap `cap`.
+fn menu_item(cap: u32, item: u64) -> Twist {
+    static MENU: OnceLock<Menu> = OnceLock::new();
+    MENU.get_or_init(menu).item_at(&exact(), cap as usize, item as usize).expect("an item of the menu")
+}
+
+/// The kernel's own check of the slice that is let go as `slice`, after the first `n` twists of the journal.
+fn kernel_check(n: usize, slice: Slice) -> Value {
+    let twist = menu_item(slice.0, slice.1);
+    let cap = i64::from(slice.0);
+    release_check(&exact(), &kernel_state(n), &([cap, slice.1 as i64], twist), Some(cap), None)
+        .expect("no engine error")
 }
 
 struct Run {
@@ -220,7 +250,11 @@ impl Run {
     }
 
     fn turn(&self, twist: &Twist) {
-        let Value::Object(mut args) = letter(twist) else { panic!("a letter is an object") };
+        self.commit(letter(twist));
+    }
+
+    fn commit(&self, letter: Value) {
+        let Value::Object(mut args) = letter else { panic!("a letter is an object") };
         args.insert("revision".to_owned(), self.revision());
         let receipt = self.invoke("jumble.twist.menu", &Value::Object(args));
         assert_eq!(member(&receipt, &["status", "name"]).as_str(), Some("committed"), "{}", receipt.canonical());
@@ -254,6 +288,23 @@ impl Run {
             self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
         }
         key.press
+    }
+
+    /// Posts `chord` for the key thread and does `meanwhile` until its answer is there; what the press did.
+    fn post(&self, chord: &str, meanwhile: impl Fn()) -> u32 {
+        let (mut ticket, mut answer) = (0, M6hKeyAnswer::default());
+        // SAFETY: a live handle, readable chord bytes and writable outputs.
+        unsafe {
+            self.ok(m6h_key_post(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket));
+            while answer.ticket != ticket {
+                std::thread::yield_now();
+                meanwhile();
+                self.ok(m6h_key_poll(self.host, &mut answer));
+            }
+            self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
+        }
+        self.ok(answer.code);
+        answer.press
     }
 
     /// The live lists, as the window reads them.
@@ -318,6 +369,44 @@ impl Run {
 
     fn preview(&self, word: &[Twist]) -> Value {
         self.invoke("operation.preview", &json::object([("draft", letters(word))]))
+    }
+
+    /// The engine revision that the display has adopted, after an [`Run::install`].
+    fn at(&self) -> u64 {
+        let mut row = (vec![0f32; 8], 0f32, vec![0u8; 177_840], 0u32, 0u64);
+        let (plane, moving) = (row.0.as_mut_ptr(), row.2.as_mut_ptr());
+        // SAFETY: a live handle and writable outputs.
+        self.ok(unsafe { m6h_twist_transform(self.host, 57, 3, plane, &mut row.1, moving, &mut row.3, &mut row.4) });
+        row.4
+    }
+
+    /// What the window reads in a frame after the slice was let go as `slice` at revision `at`: the check once it is
+    /// known, `None` while it is pending, or the code of the refusal.
+    fn poll(&self, at: u64, slice: Slice) -> Result<Option<Value>, i32> {
+        // SAFETY: a live handle.
+        match unsafe { m6h_slice_check(self.host, at, slice.0, slice.1) } {
+            M6H_OK => Ok(Some(self.answer()).filter(|answer| word(answer, "status") != Some("pending"))),
+            code => Err(code),
+        }
+    }
+
+    /// The slice is let go: the first answer is always that it is pending.
+    #[track_caller]
+    fn let_go(&self, at: u64, slice: Slice) {
+        assert_eq!(self.poll(at, slice), Ok(None), "{slice:?} waited for its check");
+    }
+
+    /// Reads as the window does, frame by frame, until the check of `slice` ends.
+    fn checked(&self, at: u64, slice: Slice) -> Result<Value, i32> {
+        let asked = Instant::now();
+        loop {
+            if let Some(check) = self.poll(at, slice)? {
+                return Ok(check);
+            }
+            assert!(asked.elapsed() < Duration::from_secs(120), "{slice:?} is left without an answer");
+            std::thread::yield_now();
+            self.pump();
+        }
     }
 
     fn close(&self) {
@@ -415,6 +504,14 @@ impl Hand {
     fn count(&self, of: fn(ReadStep) -> bool) -> usize {
         self.steps.lock().unwrap().iter().filter(|(step, _)| of(*step)).count()
     }
+
+    /// Lets the slice go as `slice` and returns once the worker is held in its check.
+    #[track_caller]
+    fn hold_check(&self, run: &Run, at: u64, slice: Slice) {
+        self.arm();
+        run.let_go(at, slice);
+        self.held();
+    }
 }
 
 fn at_tables(step: ReadStep) -> bool {
@@ -429,8 +526,28 @@ fn at_middle(step: ReadStep) -> bool {
     matches!(step, ReadStep::Pairs(_, MIDDLE))
 }
 
+fn at_pairs(step: ReadStep) -> bool {
+    matches!(step, ReadStep::Pairs(..))
+}
+
 fn at_end(step: ReadStep) -> bool {
     matches!(step, ReadStep::Done(_))
+}
+
+fn check_starts(step: ReadStep) -> bool {
+    step == ReadStep::Check(0)
+}
+
+fn check_at_middle(step: ReadStep) -> bool {
+    step == ReadStep::Check(LOOK)
+}
+
+fn check_ends(step: ReadStep) -> bool {
+    step == ReadStep::Checked
+}
+
+fn check_looks(step: ReadStep) -> bool {
+    matches!(step, ReadStep::Check(_))
 }
 
 /// What happens in the window while a list is computed.
@@ -482,19 +599,7 @@ fn the_window_goes_on_while_a_list_is_computed() {
             match act {
                 Nothing => {}
                 TurnKey => assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED, "{what}"),
-                PostedTurnKey => {
-                    let (chord, mut ticket, mut answer) = ("KeyJ", 0, M6hKeyAnswer::default());
-                    // SAFETY: a live handle, readable chord bytes and writable outputs.
-                    unsafe {
-                        run.ok(m6h_key_post(run.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket));
-                        while answer.ticket != ticket {
-                            std::thread::yield_now();
-                            run.ok(m6h_key_poll(run.host, &mut answer));
-                        }
-                        run.ok(m6h_key_up(run.host, chord.as_ptr(), chord.len()));
-                    }
-                    assert_eq!((answer.code, answer.press), (M6H_OK, M6H_PRESS_COMMITTED), "{what}");
-                }
+                PostedTurnKey => assert_eq!(run.post("KeyJ", || ()), M6H_PRESS_COMMITTED, "{what}"),
                 Undo => assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER, "{what}"),
                 Preview => {
                     let receipt = run.preview(&twists(3)[2..]);
@@ -703,6 +808,212 @@ fn a_build_of_the_tables_that_ends_early_is_made_again() {
     }
 }
 
+/// The release check, never 1, 2 and 3: every call of the window's returns while the worker is held, before the check
+/// reads anything, in its middle and before it answers. What the window goes on to do ends the check of a head that is no
+/// longer the present one, and the check that arrives is the kernel's of the state, the cap and the item that were asked.
+/// A check moves nothing.
+#[test]
+fn the_window_goes_on_while_a_let_go_slice_is_checked() {
+    use Act::*;
+    let slice = SLICES[0];
+    let whole = kernel_check(2, slice);
+    for (moment, holds) in [check_starts, check_at_middle, check_ends].into_iter().enumerate() {
+        let run = Run::after(2);
+        let hand = Hand::on(&run, holds);
+        for act in [Nothing, TurnKey, PostedTurnKey, Undo, Preview, LongPreview, OtherCap] {
+            let what = format!("{act:?} at moment {moment}");
+            let (head, at) = (run.head(), run.at());
+            hand.hold_check(&run, at, slice);
+            for _ in 0..3 {
+                run.install();
+                assert_eq!((run.at(), run.poll(at, slice)), (at, Ok(None)), "{what}: a frame and a drag");
+            }
+            let mut list = None;
+            match act {
+                TurnKey => assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED, "{what}"),
+                PostedTurnKey => {
+                    // While the key thread has the session, the window reads that nothing is known.
+                    let meanwhile =
+                        || assert!(matches!(run.poll(at, slice), Ok(None) | Err(M6H_E_UNAVAILABLE)), "{what}");
+                    assert_eq!(run.post("KeyJ", meanwhile), M6H_PRESS_COMMITTED, "{what}");
+                }
+                Undo => assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER, "{what}"),
+                Preview => drop(run.preview(&twists(3)[2..])),
+                LongPreview => drop(run.preview(&twists(6)[2..])),
+                OtherCap => list = Some(run.ask(CAPS[1])),
+                _ => {}
+            }
+            let moved = matches!(act, TurnKey | PostedTurnKey | Undo);
+            assert_eq!(run.head() != head, moved, "{what}");
+            if moved {
+                // Before the display shows the new head and after it.
+                assert_eq!(run.poll(at, slice), Err(M6H_E_UNAVAILABLE), "{what}");
+                run.install();
+                assert_eq!(run.poll(at, slice), Err(M6H_E_UNAVAILABLE), "{what}");
+            } else {
+                assert_eq!(run.poll(at, slice), Ok(None), "{what}");
+            }
+            hand.go();
+            if moved {
+                // The same turn at the new head has its own check, and the old one went no further.
+                let next = run.checked(run.at(), slice).expect("a check");
+                assert_eq!(word(&next, "start_digest"), Some(run.head().as_str()), "{what}");
+                assert!(act != Undo || next == kernel_check(1, slice), "{what}");
+                assert_eq!(hand.count(check_ends), if moment < 2 { 1 } else { 2 }, "{what}");
+            } else {
+                assert_eq!(run.checked(at, slice), Ok(whole.clone()), "{what}");
+                assert_eq!(run.poll(at, slice), Ok(Some(whole.clone())), "{what}: it is known now");
+                assert_eq!(hand.count(check_ends), 1, "{what}: one check for all the questions");
+                // Another turn makes the next round's check a new one.
+                run.checked(at, SLICES[1]).expect("a check");
+            }
+            hand.steps.lock().unwrap().clear();
+            list.into_iter().for_each(|sent| assert!(run.cancel(&sent), "{what}"));
+            match act {
+                TurnKey | PostedTurnKey => assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER),
+                Undo => run.turn(&twists(2)[1]),
+                _ => {}
+            }
+            run.install();
+            assert_eq!(run.head(), head, "{what}");
+        }
+        assert_eq!(hand.left(), 0, "one thread checks them all");
+        run.close();
+        assert_eq!(hand.left(), 2, "the close leaves neither this thread nor the lists'");
+    }
+}
+
+/// Never 2 and 5: the newest slice that is let go wins. The older check stops at its next look, wherever it is, and gives
+/// nothing; the newer one is of its own cap and item. The older turn, let go again, is checked again.
+#[test]
+fn the_newest_slice_wins() {
+    for holds in [check_starts, check_at_middle, check_ends] {
+        let run = Run::after(2);
+        let (hand, at) = (Hand::on(&run, holds), run.at());
+        for (older, newer) in [(SLICES[0], SLICES[1]), (SLICES[1], SLICES[2]), (SLICES[2], SLICES[0])] {
+            hand.hold_check(&run, at, older);
+            run.let_go(at, newer);
+            let looks = hand.count(check_looks);
+            hand.steps.lock().unwrap().clear();
+            hand.go();
+            assert_eq!(run.checked(at, newer), Ok(kernel_check(2, newer)));
+            let steps = hand.steps.lock().unwrap().clone();
+            assert_eq!(steps[0].0, ReadStep::Check(0), "after {looks} looks the older check made another");
+            assert!(steps.iter().all(|(_, thread)| thread == "c600-shell-checks"));
+            assert_eq!(hand.count(check_ends), 1, "the older check went on to its end");
+            assert_eq!(run.checked(at, older), Ok(kernel_check(2, older)));
+        }
+        assert_eq!(hand.left(), 0);
+    }
+}
+
+/// Never 1 and 2: the end of a session does not wait until its check is done, whether it closes or makes way for another
+/// solve: the check makes no further look. The next solve gets nothing of it, although its numbers begin again.
+#[test]
+fn a_session_that_ends_stops_the_release_check() {
+    for holds in [check_starts, check_at_middle] {
+        for closes in [true, false] {
+            let run = Run::after(2);
+            let (hand, at) = (Hand::on(&run, holds), run.at());
+            hand.hold_check(&run, at, SLICES[0]);
+            let looks = hand.count(check_looks);
+            // The end joins the thread, so another one lets it go on once the end has begun.
+            let go = hand.go.clone();
+            let later = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                go.send(()).expect("the worker waits");
+            });
+            if closes {
+                run.close();
+            } else {
+                // SAFETY: a live handle between two calls.
+                unsafe { &mut *run.host }.retire_session().expect("the session ends");
+            }
+            later.join().expect("the other thread");
+            assert_eq!((hand.count(check_looks), hand.count(check_ends)), (looks, 0), "the end waited for the check");
+            assert_eq!(hand.left(), 1, "the end leaves no thread");
+            assert!(run.poll(at, SLICES[0]).is_err(), "a check without a solve");
+            if !closes {
+                run.next_session(Puzzle::JumbleOn, exact(), "next");
+                run.play(1);
+                run.let_go(run.at(), SLICES[0]);
+                assert_eq!(run.checked(run.at(), SLICES[0]), Ok(kernel_check(1, SLICES[0])));
+            }
+        }
+    }
+}
+
+/// Never 4: a check that panics, or whose thread is lost, is a failure that is told once, never a check; the next slice
+/// that is let go as the same turn is checked, and the session goes on.
+#[test]
+fn a_release_check_that_fails_is_no_yes() {
+    let cases: [(fn(ReadStep) -> bool, _); 3] = [(check_starts, true), (check_at_middle, true), (check_ends, false)];
+    for (holds, panicked) in cases {
+        let run = Run::after(2);
+        let (hand, at) = (Hand::with(&run, holds, || panic!("the test's own panic on the worker")), run.at());
+        hand.hold_check(&run, at, SLICES[0]);
+        hand.go();
+        assert_eq!(run.checked(at, SLICES[0]), Err(M6H_E_SESSION));
+        let why = if panicked { "the turn's check panicked" } else { "the thread that checked the turn ended" };
+        assert_eq!(run.text(m6h_last_error), why);
+        assert_eq!(hand.left(), usize::from(!panicked));
+        run.let_go(at, SLICES[0]);
+        assert_eq!(run.checked(at, SLICES[0]), Ok(kernel_check(2, SLICES[0])));
+        assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+    }
+    // An item that the menu does not have.
+    let run = Run::after(2);
+    assert_eq!(run.checked(run.at(), (57, 60)), Err(M6H_E_SESSION));
+}
+
+/// Never 4: a turn whose cap is blocked is told as that, with every piece that crosses the cut, as the kernel counts them.
+#[test]
+fn a_blocked_turn_names_the_pieces_that_cross_its_cut() {
+    let run = Run::after(2);
+    let mut state = kernel_state(2);
+    let cap =
+        (0..600).find(|&cap| state.classify(&exact(), cap, false, true, None).unwrap().status() == Status::Blocked);
+    let cap = cap.expect("a blocked cap");
+    let crossing = state.straddler_set(&exact(), cap, None).expect("no engine error").pieces;
+    assert!(!crossing.is_empty());
+    let check = run.checked(run.at(), (cap as u32, 13)).expect("a check");
+    assert_eq!(member(&check, &["admissible"]), &Value::Bool(false));
+    assert_eq!(word(&check, "failing_status"), Some("blocked"));
+    let pieces = crossing.iter().map(|&piece| Value::Int(i64::from(piece))).collect();
+    assert_eq!(member(&check, &["blocked_by"]), &Value::Array(pieces));
+}
+
+/// Never 6: a repair list takes many times longer than a release check, and the check does not wait for it: the list is
+/// held between two pairs while three checks begin, end and are read. Then the list goes on from there.
+#[test]
+fn a_running_list_does_not_delay_a_release_check() {
+    let run = Run::after(2);
+    let (hand, at) = (Hand::on(&run, at_middle), run.at());
+    let sent = hand.hold(&run, CAPS[0]);
+    let pairs = hand.count(at_pairs);
+    for slice in SLICES {
+        run.let_go(at, slice);
+        assert_eq!(run.checked(at, slice), Ok(kernel_check(2, slice)));
+    }
+    assert_eq!((hand.count(at_pairs), run.lists().len()), (pairs, 1), "the list is still held");
+    hand.go();
+    run.computed();
+    assert_eq!(run.list(&sent), (kernel_list(2, CAPS[0]), false));
+
+    // A slice that is let go while the tables are still built waits for them off the frame thread.
+    let model = Arc::new(Exact::load(&checkout().join("assets")).expect("the exact model"));
+    let run = Run::over(Puzzle::JumbleOff, Arc::clone(&model));
+    let hand = Hand::on(&run, at_tables);
+    hand.arm();
+    run.cross("jumble.on");
+    hand.held();
+    run.play(2);
+    run.let_go(run.at(), SLICES[0]);
+    hand.go();
+    assert_eq!(run.checked(run.at(), SLICES[0]), Ok(kernel_check(2, SLICES[0])));
+    assert_eq!(table_builds(&model), 1);
+}
+
 /// The longest pump and the longest `m6h_jobs` while a list runs, and how long a cancel, an ask at another cap, a turn and
 /// a close take beside it, on the state after `C600_P7W_TURNS` turns of the journal (40 without it).
 #[test]
@@ -776,5 +1087,84 @@ fn the_frame_threads_longest_call_beside_a_list() {
         longest(&alone),
         pumps.last().unwrap(),
         longest(&lists),
+    );
+}
+
+/// The longest call of the frame thread while a slice that was let go is checked, on the state `C600_P7A_STATE` of
+/// `ej_words.json` (EJ8 without it): the question that starts the check, the questions after it and the pumps, then an undo
+/// and the session's end beside a check, and a newer slice's whole check beside an older one.
+#[test]
+#[ignore = "a measurement"]
+fn the_frame_threads_longest_call_beside_a_release_check() {
+    let name = std::env::var("C600_P7A_STATE").unwrap_or_else(|_| "EJ8".to_owned());
+    let words = std::fs::read(checkout().join("renderer/shell/k2_reference/ej_words.json")).expect("the words");
+    let words = json::parse(&words).expect("the words are JSON");
+    let mut states = member(&words, &["states"]).as_array().expect("states").iter();
+    let made = states.find(|state| word(state, "name") == Some(&name)).expect("the state");
+    let run = Run::over(Puzzle::JumbleOn, exact());
+    let mut state = State::new(Some(Arc::new(menu())));
+    for pair in member(made, &["word"]).as_array().expect("letters") {
+        let pair = pair.as_array().expect("a cap and an item");
+        let (cap, item) = (pair[0].as_i64().unwrap() as u32, pair[1].as_i64().unwrap() as u64);
+        let turn = menu_item(cap, item);
+        assert_eq!(state.apply(&exact(), &turn, None, &[]).unwrap().status, Status::Admissible);
+        run.commit(menu_letter(cap, item));
+    }
+    run.install();
+    assert_eq!(Some(run.head().as_str()), word(made, "state_digest"));
+    let open = (0..600)
+        .filter(|&cap| state.classify(&exact(), cap, false, true, None).unwrap().status() == Status::Admissible);
+    let slices: Vec<Slice> = open.take(4).flat_map(|cap| [3, 13, 29].map(|item| (cap as u32, item))).collect();
+    let ms = |since: Instant| since.elapsed().as_secs_f64() * 1e3;
+    let timed = |work: &dyn Fn()| {
+        let start = Instant::now();
+        work();
+        ms(start)
+    };
+    let longest = |times: &[f64]| times.iter().copied().fold(0.0, f64::max);
+    let at = run.at();
+    let (mut asked, mut polls, mut pumps, mut whole) = (vec![], vec![], vec![], vec![]);
+    for &slice in &slices {
+        let start = Instant::now();
+        asked.push(timed(&|| run.let_go(at, slice)));
+        loop {
+            std::thread::sleep(Duration::from_millis(2));
+            pumps.push(timed(&|| run.pump()));
+            let (poll, known) = (Instant::now(), run.poll(at, slice).expect("a check").is_some());
+            polls.push(ms(poll));
+            if known {
+                break;
+            }
+        }
+        whole.push(ms(start));
+    }
+    let beside = |act: &dyn Fn()| {
+        run.let_go(run.at(), slices[0]);
+        std::thread::sleep(Duration::from_millis(100));
+        timed(act)
+    };
+    let newer = beside(&|| {
+        run.let_go(at, slices[1]);
+        run.checked(at, slices[1]).expect("a check");
+    });
+    let undo = beside(&|| assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER));
+    run.install();
+    let alone = timed(&|| assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER));
+    run.install();
+    // SAFETY: a live handle between two calls.
+    let end = beside(&|| unsafe { &mut *run.host }.retire_session().map(|_| ()).expect("the session ends"));
+    whole.sort_by(f64::total_cmp);
+    println!(
+        "{name}: {} checks, longest {:.0} ms, median {:.0}; the question that starts one, longest {:.2}; {} more questions, longest {:.2}; \
+         {} pumps, longest {:.2}; a newer check beside an older one, whole {newer:.0}; undo beside {undo:.2}, undo alone {alone:.2}; \
+         the session's end beside {end:.2}",
+        whole.len(),
+        longest(&whole),
+        whole[whole.len() / 2],
+        longest(&asked),
+        polls.len(),
+        longest(&polls),
+        pumps.len(),
+        longest(&pumps),
     );
 }

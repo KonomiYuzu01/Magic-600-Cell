@@ -34,6 +34,35 @@ public sealed record TwistCheck(int Item, int TwistedCap, long? Nc, long? Floor,
     }
 }
 
+// K2 P7: what the host says of a turn that was let go (m6h_slice_check): it is still checked, it is checked, the state that it
+// was let go over is gone, or there is no check.
+public enum SliceState { Pending, Checked, Gone, Failed }
+
+// Only a check that says so allows the turn. The check of a blocked one names every piece that crosses its cut. An answer
+// that is neither is a failure, never a yes.
+public sealed record SliceAnswer(SliceState State, TwistCheck? Check = null, bool Allowed = false, IReadOnlyList<int>? Crossing = null)
+{
+    public static readonly SliceAnswer Pending = new(SliceState.Pending), Gone = new(SliceState.Gone), Failed = new(SliceState.Failed);
+
+    public static SliceAnswer Read(string json, int item)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            JsonElement row = document.RootElement;
+            string? status = row.TryGetProperty("status", out JsonElement s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            if (status == "pending") return Pending;
+            if (status != "ok" || !row.TryGetProperty("admissible", out JsonElement yes) || yes.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return Failed;
+            int[] crossing = row.TryGetProperty("blocked_by", out JsonElement by) ? by.EnumerateArray().Select(piece => piece.GetInt32()).ToArray() : Array.Empty<int>();
+            return new SliceAnswer(SliceState.Checked, TwistCheck.Read(row, item), yes.GetBoolean(), crossing);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return Failed; }
+    }
+}
+
+// K2 P7: a turn that was let go at the revision `Revision` as release `Release` of the kept list, `At` ms on the window's clock.
+public sealed record LetGo(NamedTwist Twist, ulong Revision, long Release, long At);
+
 // The kept twist checks' entries, in release order (ADR-D02.35).
 public abstract record KeptEntry(long Release);
 
