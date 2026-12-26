@@ -90,6 +90,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
     /// <summary>The unsaved documents that a yes gives up, each at the text that the solver was shown. With any of them it is the
     /// question that a close of the window asks (<see cref="IServicesAdapter.Asks"/>), about a row.</summary>
     public IReadOnlyList<HeldDocument> Texts { get; init; } = Array.Empty<HeldDocument>();
+
+    /// <summary>The puzzle that a yes makes, by the host's name of it, where the question of a new solve asks for it
+    /// (<see cref="SessionLifecycle.Choose"/>), or null.</summary>
+    public string? Puzzle { get; init; }
 }
 
 internal enum SolveEnd { Asked, Switched, Leaves, Refused }
@@ -301,7 +305,8 @@ internal sealed class SessionLifecycle
     /// Runs a row. session.resume goes to the host, and app.exit asks the window for its close, at the solver's own key or click.
     /// The other three ask first, and only the press of the question's own button sends one, with the confirmation the host asks
     /// for: no other call can confirm. Where the open solve has unsaved texts, that one question names them too, also for
-    /// session.resume.
+    /// session.resume. Only a new solve whose puzzle was not named with the row asks for that first (<see cref="Choose"/>), and
+    /// about the texts after it.
     /// </summary>
     public SolveCall Run(string command, string? argument, UserEvent? asked)
     {
@@ -310,13 +315,14 @@ internal sealed class SessionLifecycle
         if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);
         if (command is Resume or Exit)
             return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : command == Exit ? new SolveCall(SolveEnd.Leaves) : Send(command, given);
-        return Leaving(command, given) ?? Asking(command, given, Array.Empty<HeldDocument>());
+        SolveCall? leaving = Leaving(command, given);
+        return leaving == null || command == New && given == null && leaving.End == SolveEnd.Asked ? Asking(command, given, Array.Empty<HeldDocument>()) : leaving;
     }
 
     private SolveCall Asking(string command, string? given, IReadOnlyList<HeldDocument> texts)
     {
-        questioned = given;
-        Question = new SolveQuestion(SolveAsks.Row, command, Label(command), Tells(command, given), new[] { ConfirmWord, CancelWord }) { Texts = texts };
+        questioned = command == New ? PuzzleOf(given) ?? Standard : given;
+        Question = new SolveQuestion(SolveAsks.Row, command, Label(command), Tells(command, given), new[] { ConfirmWord, CancelWord }) { Texts = texts, Puzzle = command == New && texts.Count == 0 ? questioned : null };
         return new SolveCall(SolveEnd.Asked);
     }
 
@@ -358,6 +364,15 @@ internal sealed class SessionLifecycle
     // The session has other texts than the solver was asked about. They are asked about what it has now, and are told why.
     private SolveCall Anew(string command, string? given, string why) =>
         Leaving(command, given) switch { null => new SolveCall(SolveEnd.Refused, Plain(why)), { End: SolveEnd.Asked } again => again with { Words = Plain(why) }, var stops => stops };
+
+    /// <summary>The solver chose the puzzle of the new solve that <paramref name="of"/> asks about. Nothing is sent: it goes into that
+    /// question, which stands in its place from then on. Null where <paramref name="of"/> does not stand any more.</summary>
+    public SolveQuestion? Choose(SolveQuestion of, string puzzle)
+    {
+        if (!ReferenceEquals(Question, of) || of.Puzzle == null || PuzzleOf(puzzle) is not { } chosen) return null;
+        questioned = chosen;
+        return Question = of with { Puzzle = chosen, Lines = Tells(New, chosen) };
+    }
 
     /// <summary>The solver left the question: nothing is sent.</summary>
     public void Decline() => (Question, questioned) = (null, null);

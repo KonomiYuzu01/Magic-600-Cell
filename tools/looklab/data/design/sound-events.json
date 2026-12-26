@@ -1,0 +1,167 @@
+{
+  "format": "magic600-design-sound-events",
+  "version": 1,
+  "events": [
+    {
+      "id": "solve.finished",
+      "meaning": "Every labelled sticker is home.",
+      "motion": null,
+      "seen": "The sentence of a finished solve.",
+      "cue": "cue.whole",
+      "on": true
+    },
+    {
+      "id": "colours.restored",
+      "meaning": "Every cell shows one colour, and pieces of the same colours are still exchanged.",
+      "motion": "reward.mark",
+      "seen": "The number of pieces that are left, and their marks.",
+      "cue": "cue.milestone",
+      "on": true
+    },
+    {
+      "id": "orbit.finished",
+      "meaning": "Every piece of an orbit is home.",
+      "motion": "orbit.complete",
+      "seen": "The solved mark on the orbit's cell.",
+      "cue": "cue.orbit",
+      "on": true
+    },
+    {
+      "id": "block.joined",
+      "meaning": "A block is joined to what is solved.",
+      "motion": "reward.mark",
+      "seen": "The changed mark.",
+      "cue": "cue.milestone",
+      "on": true
+    },
+    {
+      "id": "piece.placed",
+      "meaning": "A piece is home for the first time.",
+      "motion": "reward.mark",
+      "seen": "The changed mark.",
+      "cue": "cue.milestone",
+      "on": true
+    },
+    {
+      "id": "job.done",
+      "meaning": "A background job ended, in whatever way.",
+      "motion": "task.done",
+      "seen": "The state glyph of the job's row.",
+      "cue": "cue.task",
+      "on": true
+    },
+    {
+      "id": "turn.committed",
+      "meaning": "A turn or a whole operation is committed.",
+      "motion": "twist.committed",
+      "seen": "The stickers in their new places.",
+      "cue": "cue.twist",
+      "on": true
+    },
+    {
+      "id": "turn.back",
+      "meaning": "One step is turned back.",
+      "motion": "twist.committed",
+      "seen": "The stickers in their earlier places.",
+      "cue": "cue.twist",
+      "on": true
+    },
+    {
+      "id": "history.jumped",
+      "meaning": "The puzzle goes to another place in its history, over more than one step.",
+      "motion": "cursor.rollback",
+      "seen": "The cursor at the entry.",
+      "cue": null,
+      "on": false
+    },
+    {
+      "id": "route.switched",
+      "meaning": "Draft and Direct change places.",
+      "motion": "route.switch",
+      "seen": "The mark on its new side.",
+      "cue": "cue.route",
+      "on": false
+    },
+    {
+      "id": "next.activated",
+      "meaning": "Next becomes the Target.",
+      "motion": "next.activate",
+      "seen": "The Target shows the piece's home and Next is unset.",
+      "cue": "cue.next",
+      "on": false
+    },
+    {
+      "id": "lock.set",
+      "meaning": "A lock is set.",
+      "motion": "lock.set",
+      "seen": "The lock mark, partial or whole.",
+      "cue": "cue.lock",
+      "on": false
+    },
+    {
+      "id": "lock.released",
+      "meaning": "A lock is released.",
+      "motion": "lock.release",
+      "seen": "No lock mark.",
+      "cue": "cue.lock",
+      "on": false
+    },
+    {
+      "id": "strip.changed",
+      "meaning": "An item of the strip changed.",
+      "motion": "strip.change",
+      "seen": "The item shows its new value.",
+      "cue": "cue.strip",
+      "on": false
+    },
+    {
+      "id": "preview.shown",
+      "meaning": "A preview is on the screen.",
+      "motion": "twist.preview",
+      "seen": "The preview mark on the frame and the pending chip.",
+      "cue": null,
+      "on": false
+    },
+    {
+      "id": "preview.gone",
+      "meaning": "A preview is dropped or out of date.",
+      "motion": null,
+      "seen": "No preview mark on the frame.",
+      "cue": null,
+      "on": false
+    },
+    {
+      "id": "command.refused",
+      "meaning": "A command did not run.",
+      "motion": null,
+      "seen": "The words of the refusal.",
+      "cue": null,
+      "on": false
+    }
+  ],
+  "jumbling": {
+    "motion": "jumble.sweep",
+    "cue": "cue.jumble_twist"
+  },
+  "repeat": {
+    "events": [
+      "turn.committed",
+      "turn.back"
+    ],
+    "variants": 4,
+    "within": 0.4,
+    "steps": 3
+  },
+  "jobs": [
+    "file.log.export",
+    "file.session.backup",
+    "file.proof.export",
+    "file.certificate.export",
+    "file.macro.export",
+    "research.archive.import",
+    "research.bundle.export",
+    "research.obligation.export",
+    "recording.play",
+    "jumble.scramble"
+  ]
+}
