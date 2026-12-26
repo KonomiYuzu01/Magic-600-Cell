@@ -34,6 +34,7 @@
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
+//! | `moments` | `[{moment, entry, left}]` | The moments of a finished puzzle that the command earned, at most one: `moment` is `colours_restored` or `complete`, `entry` the action that earned it, `left` the pieces still away from home. Each moment stands on one receipt. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
@@ -48,7 +49,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 
 use c600_command::{
-    CancelReason, Error as LayerError, HistoryPosition, Position, Receipt, ResolvedDraft, Revision, Status,
+    CancelReason, Error as LayerError, HistoryPosition, Moment, Position, Receipt, ResolvedDraft, Revision, Status,
 };
 use c600_kernel::json::{self, Value};
 
@@ -350,6 +351,22 @@ fn how(before: &HistoryPosition, after: &HistoryPosition, order: u64) -> Option<
     }
 }
 
+/// The moments the solve earned between two positions. An opening that finds a turn landed whose fate was unknown gives
+/// the turn's moment; another solve's moments, and those from before the handle's first session, are not this step's.
+fn moments_json(before: Option<&Position>, after: &Position) -> Value {
+    let since = before.filter(|before| before.revision.session == after.revision.session).map(|before| before.order);
+    let earned = after.moments.iter().filter(|moment| since.is_some_and(|order| moment.entry > order));
+    Value::Array(earned.map(moment_json).collect())
+}
+
+pub(crate) fn moment_json(moment: &Moment) -> Value {
+    json::object([
+        ("moment", text(Some(moment.kind.name()))),
+        ("entry", number(moment.entry)),
+        ("left", number(moment.left as u64)),
+    ])
+}
+
 fn history_json(before: Option<&Position>, after: &Position) -> Value {
     let place =
         |at: &HistoryPosition| json::object([("cursor", number(at.undo)), ("length", number(at.undo + at.redo))]);
@@ -427,6 +444,7 @@ impl Entry {
             ("preview", count(step.preview)),
             ("job", count(step.job)),
             ("result", result),
+            ("moments", moments_json(step.before.as_ref(), &step.after)),
             ("rollback", step.rollback.clone().unwrap_or(Value::Null)),
             ("document", step.document.clone().unwrap_or(Value::Null)),
             (

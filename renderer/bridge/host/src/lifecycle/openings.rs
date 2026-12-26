@@ -399,5 +399,5 @@ fn nowhere(kernel: &Kernel) -> Position {
         protection: 0,
         digest: none(),
     };
-    Position { revision, order: 0, moves: at, layout: at }
+    Position { revision, order: 0, moves: at, layout: at, moments: Vec::new() }
 }

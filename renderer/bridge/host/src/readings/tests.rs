@@ -336,6 +336,7 @@ fn requests(solve: &mut Solve) -> Vec<Value> {
     let first = solve.value(&page("moves", 200, None));
     let mut requests = vec![page("moves", 3, None), page("layout", 3, None), library(2, None)];
     requests.extend(["macro.selected", "draft.phases"].map(bare));
+    requests.push(completion(3, None));
     for entry in rows(&first, "value.entries") {
         for name in ["undo", "redo", "rollback", "partial", "copy", "preview", "save", "branch"] {
             requests.push(action(&first, get(entry, "entry"), name));
@@ -487,6 +488,57 @@ fn a_long_phase_is_told_as_long_and_not_as_empty() {
     assert_eq!((get(prepare, "turns"), get(prepare, "parts")), (&number(0), &list([])));
 }
 
+fn completion(limit: u64, after: Option<&Value>) -> Value {
+    let (after, at) = after
+        .map_or((Value::Null, Value::Null), |page| (get(page, "value.next").clone(), get(page, "reading").clone()));
+    json::object([("read", text("solve.completion")), ("limit", number(limit)), ("after", after), ("at", at)])
+}
+
+/// `solve.completion`: 35 orbits in their fixed order beside the centres, whose numbers add up; the pieces that are left
+/// once each in the order of their numbers, over pages that stop at a change; and nothing where nothing is known.
+#[test]
+fn the_facts_name_their_head_and_the_pieces_come_in_number_order() {
+    let mut solve = Solve::new();
+    let home = solve.value(&completion(1, None));
+    assert_eq!(get(&home, "value.facts.complete"), &Value::Bool(true));
+    assert_eq!((rows(&home, "value.pieces").len(), get(&home, "value.next")), (0, &Value::Null));
+    assert_eq!(get(&home, "value.solve.start"), &text("home"));
+    solve.commit(&[1]);
+    let facts = solve.value(&completion(0, None));
+    assert_eq!(get(&facts, "revision"), &solve.layer.revision().to_json());
+    let int = |value: &Value, at: &str| get(value, at).as_i64().unwrap();
+    let left = int(&facts, "value.facts.left");
+    let orbits = rows(&facts, "value.facts.orbits");
+    assert!(orbits.iter().map(|row| int(row, "orbit")).eq(0..35));
+    for row in orbits.iter().chain([get(&facts, "value.facts.centres")]) {
+        let parts = ["home", "moved", "turned", "off_lattice"].map(|part| int(row, part));
+        assert_eq!(parts.iter().sum::<i64>(), int(row, "pieces"));
+        assert_eq!(get(row, "solved"), &Value::Bool(parts[1..] == [0, 0, 0]));
+    }
+    assert_eq!(orbits.iter().map(|row| int(row, "pieces") - int(row, "home")).sum::<i64>(), left);
+
+    let (mut pieces, mut page) = (Vec::new(), solve.value(&completion(700, None)));
+    loop {
+        pieces.extend(rows(&page, "value.pieces").iter().map(|piece| int(piece, "piece")));
+        if get(&page, "value.next") == &Value::Null {
+            break;
+        }
+        page = solve.value(&completion(700, Some(&page)));
+    }
+    assert!(pieces.windows(2).all(|two| two[0] < two[1]));
+    assert_eq!(pieces.len() as i64, left);
+    let first = solve.value(&completion(1, None));
+    solve.commit(&[2]);
+    solve.refused(&completion(1, Some(&first)), code::REVISION_CHANGED);
+    for bad in [completion(LEFT_LIMIT as u64 + 1, None), completion(1, Some(&home))] {
+        solve.refused(&bad, code::ARGUMENT_FORM);
+    }
+
+    solve.layer.fault_replace_head(solve.layer.kernel().solved());
+    let unknown = solve.value(&completion(5, None));
+    assert_eq!((get(&unknown, "value.facts"), rows(&unknown, "value.pieces").len()), (&Value::Null, 0));
+}
+
 /// A request of another form is no reading.
 #[test]
 fn a_request_of_another_form_answers_no_reading() {
@@ -533,6 +585,7 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "action save", &action(&first, &entry(1), "save"));
     case(&mut solve, "selected", &bare("macro.selected"));
     case(&mut solve, "phases", &bare("draft.phases"));
+    case(&mut solve, "completion", &completion(2, None));
 
     let good = solve.layer.record("macro/cycle").unwrap().clone();
     let with = |field: &str, value: Value| {
