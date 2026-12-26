@@ -255,8 +255,9 @@ internal static partial class Program
         Equal(panel.Now!.WorkingOrbit, 12); Sequence(panel.Orbits, filtered, "the working orbit changed the focus layer's orbits"); panel.Choose(5); Equal(panel.Now.WorkingOrbit, 12); Equal(host.Told.Count, 1, "the focus layer's orbits changed the working orbit");
         panel.Work(host, null); Equal(host.Told[^1], """{"working_orbit":null}"""); panel.Forget(); Equal(panel.Now, null, "another solve still has the working orbit of the one before");
         string filters = Repo(K2P4Shell + "ShellAdapters.Filters.cs"), shown = Repo(K2P4Shell + "D02/ShellFilter.cs");
-        Equal(filters.Split("_filter.Work(").Length - 1, 1, "the working orbit is set in two ways"); Equal(shown.Split(".Work(").Length - 1, 0, "the panel sets it by itself"); Check(shown.Contains("_orbit.Select(now?.WorkingOrbit is int orbit ? orbit + 1 : 0);", StringComparison.Ordinal), "the panel shows another working orbit than the host has");
-        K2P4InOrder(shown, "the choice", "_orbit.AddItem(\"none\");", "for (int orbit = 0; orbit < SolveFilter.OrbitCount; orbit++) _orbit.AddItem(OrbitAtlas.Name(orbit));", "_orbit.ItemSelected += at => work(at > 0 ? (int)at - 1 : null);");
+        Equal(filters.Split("_filter.Work(").Length - 1, 1, "the working orbit is set in two ways"); Equal(shown.Split(".Work(").Length - 1, 0, "the panel sets it by itself"); Check(shown.Contains("_orbit.Select(now?.WorkingOrbit ?? -1);", StringComparison.Ordinal), "the panel shows another working orbit than the host has");
+        // K2 gap package 5: the rail switches, which asks first; a start without a rail tells the host itself. "None" is no choice.
+        K2P4InOrder(shown, "the choice", "for (int orbit = 0; orbit < SolveFilter.OrbitCount; orbit++) _orbit.AddItem(OrbitAtlas.Name(orbit));", "_orbit.ItemSelected += at => { if (!ShellAdapters.Rail.Switch((int)at)) work((int)at); Refresh(); };"); Check(!shown.Contains("AddItem(\"none\")", StringComparison.Ordinal), "the panel offers no orbit");
         Check(filters.Contains("SolveFilterRows.Working => SolveFilter.WorkingOrbit(argument, out _),", StringComparison.Ordinal), "the row says no reason"); Check(SolveFilterRows.All.Contains("orbit.switch"), "the row has no owner");
     }
 }

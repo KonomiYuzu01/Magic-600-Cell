@@ -127,6 +127,9 @@
   "renderer/shell/project/ShellAdapters.Observation.cs": [
    {"at": "if (!D02.ShellJumble.Solving", "verdict": "live", "what": "the facts of the open jumbled solve are followed"}
   ],
+  "renderer/shell/project/ShellAdapters.Rail.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}
+  ],
   "renderer/shell/project/ShellChrome.cs": [
    {"at": "SampleOn => System", "verdict": "rule", "what": "sample mode"},
    {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},
