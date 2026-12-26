@@ -7,16 +7,26 @@ using Magic600.Chrome;
 
 namespace Magic600.Shell;
 
+/// <summary>K2 gap package 6: what the strip does for the page of the opened orbit.</summary>
+internal interface IStripAdapter : IPartAdapter
+{
+    /// <summary>A press that names a role goes the way of the strip's own (<see cref="SolveStrip.Name"/>).</summary>
+    void Name(string row, string args, Func<bool> stands);
+
+    /// <summary>The model's own tables, or null while they are read.</summary>
+    StripPlaces? Places();
+}
+
 internal static partial class ShellAdapters
 {
-    public static IPartAdapter Strip { get; } = new StripAdapter();
+    public static IStripAdapter Strip { get; } = new StripAdapter();
 }
 
 /// <summary>K2 gap package 8, the first step of solving: the Target, the wanted piece and the buffers of the open solve, the ways
 /// under the Target, and their marks in the views. <see cref="SolveStrip"/> has the rules, and <see cref="RelationStrip"/>
 /// draws it as it draws the sample's. This brings the receipts and at most one reading a frame, and sends what a press comes
 /// to by the one way to the session (<see cref="SessionGate"/>).</summary>
-internal sealed class StripAdapter : IPartAdapter, IRailHost
+internal sealed class StripAdapter : IStripAdapter, IRailHost
 {
     private const string OutOfSight = "its list stands under the Target in the steps, which are not in sight", OnALine = "press Use on one of the ways under the Target";
     private SolveStrip? _model;
@@ -90,8 +100,16 @@ internal sealed class StripAdapter : IPartAdapter, IRailHost
             if (read.Exception is { } error) GD.PushError($"the strip has no table of the positions: {error.InnerException?.Message}");
             model.Placed();
         }
-        if (_marks is { } marks && GodotObject.IsInstanceValid(marks)) Mark(seat, model, marks, seen ? model.Marks() : [], strip.Linked);
+        if (_marks is not { } marks || !GodotObject.IsInstanceValid(marks)) return;
+        // The position that is chosen on the opened orbit's page has its mark beside the strip's.
+        var chosen = ShellAdapters.Rail.Chosen;
+        var named = seen ? model.Marks() : [];
+        Mark(seat, model, marks, chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)], strip.Linked, chosen);
     }
+
+    public void Name(string row, string args, Func<bool> stands) => _model?.Name(row, args, stands);
+
+    public StripPlaces? Places() => Tables();
 
     private StripPlaces? Tables()
     {
@@ -100,26 +118,29 @@ internal sealed class StripAdapter : IPartAdapter, IRailHost
     }
 
     // Each mark stands on the first sticker of its position that a view draws. They are placed again when a view moved.
-    private void Mark(AdapterSeat seat, SolveStrip model, StripMarks marks, IReadOnlyList<(string Slot, int Position)> named, string? linked)
+    private void Mark(AdapterSeat seat, SolveStrip model, StripMarks marks, IReadOnlyList<(string Slot, int Position)> named, string? linked, OrbitPlace? chosen)
     {
+        // What the solver pressed last, in the strip or on the page, is stressed and is looked for in both views.
+        var slot = chosen is null ? model.Pressed : SolveOrbit.Mark;
+        var pressed = chosen is null ? model.Pressed : $"Position {chosen.Position}";
         if (named.Count == 0)
         {
             if (_drawn != 0) marks.Put([]);
-            (_drawn, _sought) = (0, model.Pressed is null ? null : _sought);
+            (_drawn, _sought) = (0, pressed is null ? null : _sought);
             return;
         }
         if (Tables() is not { } tables) return;
         var (views, panes) = seat.Panes(tables.Core);
-        var now = named.Aggregate(HashCode.Combine(views, linked, model.Pressed), HashCode.Combine);
-        if (now == _drawn && _sought == model.Pressed) return;
+        var now = named.Aggregate(HashCode.Combine(views, linked, pressed), HashCode.Combine);
+        if (now == _drawn && _sought == pressed) return;
         _drawn = now;
         var placed = panes.SelectMany(pane => named.Select(one => (Pane: pane.Name, one.Slot, At: Spot(tables, pane, one.Position)))).ToArray();
-        marks.Put(placed.Where(one => one.At is not null).Select(one => (one.Slot, one.At!.Value, one.Slot == model.Pressed || one.Slot == linked)).ToArray());
-        if (_sought == model.Pressed) return;
-        _sought = model.Pressed;
+        marks.Put(placed.Where(one => one.At is not null).Select(one => (one.Slot, one.At!.Value, one.Slot == slot || one.Slot == linked)).ToArray());
+        if (_sought == pressed) return;
+        _sought = pressed;
         // No view turns for a press, so one that does not draw the place is named. Local may have more than one pane.
-        var without = placed.Where(one => one.Slot == _sought).GroupBy(one => one.Pane.Split(' ')[0]).Where(view => view.All(one => one.At is null)).Select(view => view.Key).ToArray();
-        if (without.Length > 0) seat.Frame.Say($"{model.Cells().Single(cell => cell.Slot == _sought).Word}: not in sight in {string.Join(" and ", without)}", true);
+        var without = placed.Where(one => one.Slot == slot).GroupBy(one => one.Pane.Split(' ')[0]).Where(view => view.All(one => one.At is null)).Select(view => view.Key).ToArray();
+        if (without.Length > 0) seat.Frame.Say($"{(slot == SolveOrbit.Mark ? pressed : model.Cells().Single(cell => cell.Slot == slot).Word)}: not in sight in {string.Join(" and ", without)}", true);
     }
 
     private static Vector2? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
@@ -186,6 +207,13 @@ internal sealed partial class StripMarks : Control
         float size = t.Px("icon.small") * 1.2f;
         foreach (var (slot, at, stressed) in _marks)
         {
+            // The chosen position of the orbit page has the ring alone, which no named place looks like.
+            if (slot == SolveOrbit.Mark)
+            {
+                DrawArc(at, size, 0, Mathf.Tau, 32, t.C("window.background", .7f), 4, true);
+                DrawArc(at, size, 0, Mathf.Tau, 32, t.C("strip.link"), 1.5f, true);
+                continue;
+            }
             // The ground of the window under each line keeps a mark readable on a sticker of its own colour.
             StripGlyphs.Mark(this, GetThemeDefaultFont(), slot, at, size + (slot == "wanted" ? 5 : 0), t.C("window.background", .7f), stressed ? 6 : 4, beside: true);
             StripGlyphs.Mark(this, GetThemeDefaultFont(), slot, at, size, t.C("anchor." + slot), stressed ? 3 : 1.6f, beside: true);

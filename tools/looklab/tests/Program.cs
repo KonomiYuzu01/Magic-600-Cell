@@ -517,6 +517,8 @@ internal static partial class Program
         tests.AddRange(K2RailTests());
         // K2 gap package 8: the strip of the open solve and the ways under its Target.
         tests.AddRange(K2StripTests());
+        // K2 gap package 6: one orbit of the open solve, opened on the rail.
+        tests.AddRange(K2OrbitPageTests());
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
