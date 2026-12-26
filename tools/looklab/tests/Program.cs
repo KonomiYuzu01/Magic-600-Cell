@@ -526,6 +526,7 @@ internal static partial class Program
         tests.AddRange(K2EditorTests());
         // K2 gap package 17: a checked log comes into the solve.
         tests.AddRange(K2LogImportTests());
+        tests.AddRange(K2PracticeTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

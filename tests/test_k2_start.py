@@ -165,11 +165,15 @@ class NeverInASolve(unittest.TestCase):
         for start in ("public static void Settle()", "public static void Watch()"):
             body = self.body(self.window, start)
             self.assertLess(body.index("if (!ShellJumble.Watched)"), body.index("Own()"), start)
-        # Nobody else hands the foreground back or places the window.
+        # Nobody else hands the foreground back or places the window. The practice copy's window comes forward at the solver's
+        # press: one import and one call.
         for path in sorted(PROJECT.rglob("*.cs")):
             if path.name not in ("D02Window.cs", "ShellJumble.cs") and not {"obj", "bin", ".godot"} & set(path.parts):
+                own = [line for line in code(path) if path.name == "PracticeWindow.cs" and "SetForegroundWindow(" in line]
+                self.assertIn(len(own), (0, 2), path.name)
                 for line in code(path):
-                    self.assertNotRegex(line, r"SetForegroundWindow|D02Window\.(?!Settle\(\);)", path.name)
+                    if line not in own:
+                        self.assertNotRegex(line, r"SetForegroundWindow|D02Window\.(?!Settle\(\);)", path.name)
 
     def test_the_picks_are_watched_in_both_starts(self):
         # A second click on the same piece is seen by a node that looks every frame: the driver's work in a watched start.

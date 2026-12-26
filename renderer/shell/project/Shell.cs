@@ -158,6 +158,8 @@ public partial class Shell : Control
             D02.D02Window.Settle();
         }
         GetViewport().TransparentBg = true;
+        // K2 gap package 14: a practice copy's window has its title before its solve opens.
+        if (PracticeWindow.Own) GetWindow().Title = PracticeWindow.Titled(GetWindow().Title, true);
         if (InputLog.Requested())
         {
             CreateEcho();
