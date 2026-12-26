@@ -216,7 +216,8 @@ public sealed partial class CommandPalette : ChromeOverlay
         }
         if (key.Keycode == Godot.Key.Down) Move(1);
         else if (key.Keycode == Godot.Key.Up) Move(-1);
-        else if (key.Keycode is Godot.Key.Enter or Godot.Key.KpEnter) Accept();
+        // With Shift the key means the preview of the draft: it never runs the row that happens to be highlighted.
+        else if (key.Keycode is Godot.Key.Enter or Godot.Key.KpEnter) { if (!key.ShiftPressed) Accept(); }
         else if (key.Keycode == Godot.Key.Escape) Close();
         else return;
         Query.AcceptEvent();

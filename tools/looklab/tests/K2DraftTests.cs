@@ -579,6 +579,7 @@ internal static partial class Program
         Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("", "R", "", "G"));
         Equal(Key("operation.preview"), "Ctrl+Enter, Shift+Enter", "a host that does not say where");
         // The place is taken before the list has the keys, and the editor's text is one.
+        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("{ if (!key.ShiftPressed) Accept(); }", StringComparison.Ordinal), "the preview's key runs the highlighted row");
         K2P4InOrder(Read("app/Chrome/Ui/CommandPalette.cs"), "the place of the search", "if (!IsOpen) Model.From = Contexts?.Invoke();", "base.Open();");
         Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("palette.Contexts = () => frame.GetViewport()?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();", StringComparison.Ordinal), "the shell does not say where the keys went");
     }
