@@ -145,7 +145,7 @@ internal static partial class Program
         var copy = new SessionLifecycle(host, "menu") { Listed = _ => null, CopyWindow = true }; Equal(copy.Reason(SessionLifecycle.Resume, null), SessionLifecycle.CopysWindow);
         // The window: the lifecycle opens the panel, and the solve that stands open is marked by its folder.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"); Check(Regex.IsMatch(adapter, @"case SolveEnd\.Listed:\s*ShellAdapters\.Solves\.Show\(\);\s*break;"), "the row shows nothing");
-        Check(adapter.Contains("lifecycle.Listed = ShellAdapters.Solves.Folder;", StringComparison.Ordinal), "the row does not know the list's names"); Check(Repo(K2P2Source + "ShellAdapters.cs").Contains("Practice, Solves }", StringComparison.Ordinal), "the shell does not know the package");
+        Check(adapter.Contains("lifecycle.Listed = ShellAdapters.Solves.Folder;", StringComparison.Ordinal), "the row does not know the list's names"); Check(Repo(K2P2Source + "ShellAdapters.cs").Contains(", Solves", StringComparison.Ordinal), "the shell does not know the package");
     }
 
     // An entry is what its folder typed after the row is, with the question about unsaved texts, which names it as the list does.

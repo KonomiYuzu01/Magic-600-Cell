@@ -1985,12 +1985,18 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
+        // An open file dialog goes first: the engine does not end well over it.
+        if (!FileDialogs.Leaves(BeginClose))
+        {
+            return;
+        }
         // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
         if (!ShellAdapters.Services.Leaves(BeginClose))
         {
             return;
         }
         _closeBegun = true;
+        FileDialogs.Files.Drop();
         // Without a control to run, the quit closes the session (CloseSession).
         if (!ControlOnClose || _hostLibrary is not { } library)
         {

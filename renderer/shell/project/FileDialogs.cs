@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Godot;
 using Magic600.Chrome;
 
@@ -39,6 +40,27 @@ internal static class FileDialogs
             Callable.From((bool chosen, string[] paths, int kind) => answer(chosen ? paths : Array.Empty<string>(), kind)));
         return error == Error.Ok ? null : FileChoice.NoDialog;
     }
+
+    /// <summary>Whether the window can go now, or goes once the dialog is gone (<see cref="FileChoice.Leaves"/>).</summary>
+    public static bool Leaves(Action again) => Files.Leaves(again, Close, step => ((SceneTree)Engine.GetMainLoop()).CreateTimer(.1).Timeout += step);
+
+    // WM_CLOSE, posted, to the system dialogs of this process: the file dialog and its own question over it.
+    private static bool Close()
+    {
+        var there = false;
+        for (IntPtr at = 0; (at = FindWindowExW(0, at, "#32770", null)) != 0;)
+            if (GetWindowThreadProcessId(at, out var process) != 0 && process == System.Environment.ProcessId) there |= PostMessageW(at, 0x0010, 0, 0);
+        return there;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string name, string? title);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wide, IntPtr data);
 
     /// <summary>The folder that was kept under a name, or null. It lies beside the folder of the customisations, so that a run with
     /// its own folder has its own last folders too.</summary>
