@@ -130,6 +130,9 @@
   "renderer/shell/project/ShellAdapters.Rail.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}
   ],
+  "renderer/shell/project/ShellAdapters.Strip.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the relation strip of the open solve in the steps, and its marks in the views"}
+  ],
   "renderer/shell/project/ShellChrome.cs": [
    {"at": "SampleOn => System", "verdict": "rule", "what": "sample mode"},
    {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},

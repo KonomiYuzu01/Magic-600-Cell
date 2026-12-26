@@ -41,6 +41,16 @@ public static class StripGlyphs
         }
     }
 
+    // K2 gap package 8: the marks of an open solve, the same in its strip and in the views (the owner's picks): a named position
+    // is a frame, a buffer's with its letter, and the wanted piece is a dot. beside: the letter stands beside the frame.
+    public static void Mark(CanvasItem on, Font font, string slot, Vector2 centre, float size, Color colour, float width = 1.5f, bool beside = false)
+    {
+        if (slot == "wanted") { on.DrawCircle(centre, size * .25f, colour); return; }
+        on.DrawRect(new Rect2(centre - new Vector2(size, size) / 2, new Vector2(size, size)), colour, false, width);
+        if (slot is "buffer_a" or "buffer_b")
+            on.DrawString(font, centre + new Vector2(beside ? size * .65f : -size / 2, size * .28f), slot == "buffer_a" ? "A" : "B", HorizontalAlignment.Center, size, Math.Max(8, (int)(size * .8f)), colour);
+    }
+
     private static void Bracket(CanvasItem on, Vector2 c, float r, Color colour, float width)
     {
         on.DrawPolyline(new[] { c + new Vector2(-r * .4f, -r), c + new Vector2(-r, -r), c + new Vector2(-r, r), c + new Vector2(-r * .4f, r) }, colour, width, true);
@@ -53,16 +63,19 @@ internal sealed partial class StripCellView : PanelContainer
 {
     public StripCell Cell { get; private set; }
     private readonly Func<TokenSet> tokens; private readonly Control glyph; private readonly Label word, value, detail;
-    private float flash; private bool hovered, held;
+    private float flash; private bool hovered, held, stressed;
     // ADR-D03 B8: the cell's own tooltip, and the edge and the readout of a change the last command made (StripDelta).
     public string Tip { get; set; } = "";
     public const float HeldEdge = .6f;
+    // The item that the solver pressed keeps the edge of the link.
+    public void Stress(bool on) { stressed = on; QueueRedraw(); }
     public void Hold(string? fact) { held = fact != null; TooltipText = fact == null ? Tip : Tip + "\n" + fact; QueueRedraw(); }
     private Tween? flashTween;
     public event Action<string, bool>? Hover;
     public event Action<string>? Chosen;
 
-    public StripCellView(StripCell cell, Func<TokenSet> tokens)
+    // live: the cell of an open solve has the mark that the views have.
+    public StripCellView(StripCell cell, Func<TokenSet> tokens, bool live = false)
     {
         Cell = cell; this.tokens = tokens; Name = "Strip_" + cell.Slot; MouseFilter = MouseFilterEnum.Stop; FocusMode = FocusModeEnum.None;
         AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
@@ -73,7 +86,12 @@ internal sealed partial class StripCellView : PanelContainer
         AddChild(margin);
         var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; row.AddThemeConstantOverride("separation", pad); margin.AddChild(row);
         glyph = new Control { CustomMinimumSize = new Vector2(t.Px("icon.small"), t.Px("icon.small")), MouseFilter = MouseFilterEnum.Ignore, SizeFlagsVertical = SizeFlags.ShrinkCenter };
-        glyph.Draw += () => StripGlyphs.Draw(glyph, Cell.Slot, glyph.Size / 2, Math.Min(glyph.Size.X, glyph.Size.Y) - 3, Colour());
+        glyph.Draw += () =>
+        {
+            float size = Math.Min(glyph.Size.X, glyph.Size.Y) - 3;
+            if (live) StripGlyphs.Mark(glyph, glyph.GetThemeDefaultFont(), Cell.Slot, glyph.Size / 2, size, Colour());
+            else StripGlyphs.Draw(glyph, Cell.Slot, glyph.Size / 2, size, Colour());
+        };
         row.AddChild(glyph);
         var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill }; column.AddThemeConstantOverride("separation", 0); row.AddChild(column);
         word = ChromeWidgets.Text("", "MicroLabel"); column.AddChild(word);
@@ -126,7 +144,7 @@ internal sealed partial class StripCellView : PanelContainer
         TokenSet t = tokens(); var all = new Rect2(Vector2.Zero, Size);
         if (Cell.State == "invalid") DrawRect(all.Grow(-1), t.C("state.invalid"), false, 1);
         else if (Cell.State == "unset") DrawDashedLine(new Vector2(2, Size.Y - 1), new Vector2(Size.X - 2, Size.Y - 1), t.C("panel.border"), 1, 3);
-        if (hovered) DrawRect(all.Grow(-1), t.C("strip.link"), false, 1);
+        if (hovered || stressed) DrawRect(all.Grow(-1), t.C("strip.link"), false, stressed ? 2 : 1);
         // ADR-D03 B8: the edge of a change stays, at a fixed strength, until the next command; the motion settles onto it.
         if (flash > 0 || held) DrawRect(all.Grow(-1), t.C(StripGlyphs.Token(Cell.Slot), Math.Max(flash, held ? HeldEdge : 0f)), false, 2);
     }
@@ -140,7 +158,12 @@ internal sealed partial class StripCellView : PanelContainer
 // The relationship strip: six items and the Next bookmark at its end, on the seam of the pair.
 public sealed partial class RelationStrip : PanelContainer, IPairSeam
 {
-    public SolvingDemo Demo { get; }
+    // K2 gap package 8: the sample or the open solve gives the cells and says what a press comes to.
+    private readonly IStripSource source;
+    // The sample's solve. A live strip has none, so nothing of the sample can stand in it.
+    public SolvingDemo Demo => source.Sample ?? throw new InvalidOperationException("the strip of an open solve has no sample");
+    public const string NoteName = "StripNote", AgainName = "StripNameAgain";
+    private Label? note; private Button? again; private SetupWaysView? ways;
     public MotionTable? Motions { get; set; }
     private readonly Func<TokenSet> tokens; private readonly Func<string, double> seconds;
     private readonly Dictionary<string, StripCellView> cells = new(StringComparer.Ordinal);
@@ -164,11 +187,15 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     public bool Undefined { get; private set; }
     public void SetUndefined(bool on) { if (Undefined == on) return; Undefined = on; Refresh(false); }
 
-    public RelationStrip(SolvingDemo demo, Func<TokenSet> tokens, Func<string, double> seconds)
+    public RelationStrip(SolvingDemo demo, Func<TokenSet> tokens, Func<string, double> seconds) : this(new SampleStrip(demo), tokens, seconds)
     {
-        Demo = demo; this.tokens = tokens; this.seconds = seconds; Name = "RelationStrip"; ThemeTypeVariation = "StripGround";
-        demo.Changed += () => { if (IsInstanceValid(this)) Refresh(true); };
         demo.Settled += () => { if (IsInstanceValid(this)) Refresh(false); };
+    }
+
+    public RelationStrip(IStripSource source, Func<TokenSet> tokens, Func<string, double> seconds)
+    {
+        this.source = source; this.tokens = tokens; this.seconds = seconds; Name = "RelationStrip"; ThemeTypeVariation = "StripGround";
+        source.Changed += () => { if (IsInstanceValid(this)) Refresh(true); };
         Refresh(false);
     }
 
@@ -177,7 +204,9 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
 
     public void Refresh(bool changed)
     {
-        TokenSet t = tokens(); SolvingState state = Demo.State; IReadOnlyList<StripCell> now = state.Cells();
+        TokenSet t = tokens(); IReadOnlyList<StripCell> now = source.Cells();
+        if (source.Sample == null) { Live(t, now); return; }
+        SolvingState state = Demo.State;
         string key = (vertical ? "v" : "h") + t.GetHashCode() + (expanded ? "x" : "");
         if (key != built) Build(t, now);
         built = key;
@@ -189,8 +218,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
                 cells[cell.Slot].Flash(seconds(MotionUses.StripChange), t.System.Curves[Motions?[MotionUses.StripChange].Curve ?? "linear"]);
         }
         demoChip!.Text = vertical ? state.Name : SolvingDemo.Mark + " · " + state.Name;
-        var bad = state.Problems();
-        problems!.Text = string.Join("\n", bad.Select(p => "invalid: " + p.Text)); problems.Visible = bad.Count > 0;
+        Wrong();
         if (classes != null)
         {
             foreach (Node child in classes.GetChildren()) { classes.RemoveChild(child); child.QueueFree(); }
@@ -206,6 +234,49 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     }
 
     public void Recolour() { built = ""; Refresh(false); }
+
+    private void Wrong()
+    {
+        IReadOnlyList<TupleProblem> bad = source.Problems();
+        problems!.Text = string.Join("\n", bad.Select(p => "invalid: " + p.Text)); problems.Visible = bad.Count > 0;
+    }
+
+    private void AddProblems(TokenSet t, int at)
+    {
+        problems = ChromeWidgets.Text("", "MicroLabel"); problems.Name = "TupleProblems"; problems.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        problems.AddThemeColorOverride("font_color", t.C("state.invalid")); box.AddChild(problems); box.MoveChild(problems, at);
+    }
+
+    private void Link(string slot, bool on)
+    {
+        string? to = on ? slot : Linked == slot ? null : Linked;
+        if (to != Linked) { Linked = to; Safe.Raise(LinkChanged); }
+    }
+
+    // The strip of an open solve: one line for what the cells are of, the four cells, and the ways under the Target.
+    private void Live(TokenSet t, IReadOnlyList<StripCell> now)
+    {
+        string key = "live" + t.GetHashCode();
+        if (key != built)
+        {
+            foreach (Node child in GetChildren()) { RemoveChild(child); child.QueueFree(); }
+            cells.Clear(); box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 1); AddChild(box); CustomMinimumSize = new Vector2(t.Px("strip.width"), 0);
+            var line = new HBoxContainer(); box.AddChild(line);
+            note = ChromeWidgets.Text("", "MicroLabel"); note.Name = NoteName; note.AutowrapMode = TextServer.AutowrapMode.WordSmart; note.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(note);
+            again = ChromeWidgets.Tool("Name again", "Name the same Target for the puzzle as it is now"); again.Name = AgainName; again.Pressed += source.NameAgain; line.AddChild(again);
+            // The line has its height while there is nothing to say, so no cell moves.
+            line.CustomMinimumSize = new Vector2(0, t.Px("control.height"));
+            foreach (StripCell cell in now)
+            {
+                var view = new StripCellView(cell, tokens, live: true); view.Hover += Link; view.Chosen += source.Press; cells[cell.Slot] = view; box.AddChild(view);
+                if (cell.Slot == "target" && source.Setup is { } setup) box.AddChild(ways = new SetupWaysView(setup, tokens));
+            }
+            AddProblems(t, 1);
+        }
+        built = key;
+        foreach (StripCell cell in now) { cells[cell.Slot].Tip = source.Tip(cell.Slot); cells[cell.Slot].Set(cell); cells[cell.Slot].Hold(null); cells[cell.Slot].Stress(source.Pressed == cell.Slot); }
+        note!.Text = source.Note ?? ""; again!.Visible = source.Again; Wrong(); ways?.Refresh();
+    }
 
     private void Build(TokenSet t, IReadOnlyList<StripCell> now)
     {
@@ -237,7 +308,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
                 "residual" => "Residual of the working orbit: positions not at Home. Click for the exact classes.",
                 _ => "Next: a bookmarked piece. Click to activate it.",
             };
-            view.Hover += (slot, on) => { string? to = on ? slot : Linked == slot ? null : Linked; if (to != Linked) { Linked = to; Safe.Raise(LinkChanged); } };
+            view.Hover += Link;
             view.Chosen += Choose;
             cells[cell.Slot] = view; box.AddChild(view);
             // ADR-D01.68: the setup slot sits under the Target cell; its buttons ask for their commands like the cells.
@@ -256,8 +327,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
                 inset.AddThemeConstantOverride("margin_left", t.Px("space.3")); inset.AddThemeConstantOverride("margin_right", t.Px("space.2")); inset.AddChild(classes); box.AddChild(inset);
             }
         }
-        problems = ChromeWidgets.Text("", "MicroLabel"); problems.Name = "TupleProblems"; problems.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        problems.AddThemeColorOverride("font_color", t.C("state.invalid")); box.AddChild(problems); box.MoveChild(problems, vertical ? 2 : 1);
+        AddProblems(t, vertical ? 2 : 1);
     }
 
     private void Choose(string slot)

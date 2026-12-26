@@ -1,0 +1,303 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace Magic600.Chrome;
+
+// K2 gap package 8: what the relation strip draws and what a press on it comes to. The sample and the open solve each give a
+// source; the drawing (RelationStrip) is one. This file draws nothing and calls no host.
+public interface IStripSource
+{
+    event Action? Changed;
+    // The sample, or null for an open solve. Only the sample has the six cells of its demo state, and its setup slot.
+    SolvingDemo? Sample => null;
+    IReadOnlyList<StripCell> Cells();
+    IReadOnlyList<TupleProblem> Problems();
+    // One line over the cells: from when they are, or why there are none. Again: whether the Target can be named again there.
+    string? Note => null;
+    bool Again => false;
+    void NameAgain() { }
+    // The item that the solver pressed, which the views stress, and what an item says on hover.
+    string? Pressed => null;
+    void Press(string slot) { }
+    string Tip(string slot) => "";
+    ISetupSource? Setup => null;
+}
+
+// The demo session behind the strip.
+public sealed class SampleStrip(SolvingDemo demo) : IStripSource
+{
+    public event Action? Changed { add => demo.Changed += value; remove => demo.Changed -= value; }
+    public SolvingDemo? Sample => demo;
+    public IReadOnlyList<StripCell> Cells() => demo.State.Cells();
+    public IReadOnlyList<TupleProblem> Problems() => demo.State.Problems();
+}
+
+// The ways under the Target of an open solve (SetupWaysView).
+public interface ISetupSource
+{
+    // Whether the solver pressed for ways in this solve: from then on the list has its room, whatever is in it.
+    bool Opened { get; }
+    StripWays? Ways { get; }
+    // What the list is for, and why there is none.
+    string? Head { get; }
+    string? Reason { get; }
+    // Why no way can be used now, or null.
+    string? NoUse { get; }
+    void Search(string named);
+    void Preview(StripWay way);
+    void Use(StripWay way);
+}
+
+// A position that the solver named and the piece that sits in it: null where the host does not know it.
+public sealed record StripPlace(int Position, int? Piece);
+// Current: whether the Target was named for the puzzle as it is now.
+public sealed record StripTarget(StripPlace Place, int Wanted, int? WantedAt, bool Current);
+public sealed record StripRoles(int? Orbit, StripTarget? Target, StripPlace? A, StripPlace? B);
+
+// A way as the host gave it: its row, which goes back unchanged, and its turns.
+public sealed record StripWay(string Row, IReadOnlyList<int> Word)
+{
+    public string Text => Word.Count == 0 ? "no turns" : string.Join(" ", Word.Select(turn => turn.ToString(CultureInfo.InvariantCulture)));
+}
+
+// The host's list, in its order: the position and the buffers that it is for, and what it covers. Why: there is no list.
+public sealed record StripWays(int Position, IReadOnlyList<int> Buffers, IReadOnlyList<StripWay> Ways, string Covers, string? Why)
+{
+    public bool Same(StripWays? other) => other != null && Position == other.Position && Covers == other.Covers && Ways.Select(way => way.Row).SequenceEqual(other.Ways.Select(way => way.Row));
+}
+
+public static class SolveStripRequests
+{
+    public static readonly SolveRequest<StripRoles> Roles = new("""{"read":"solve.roles"}""", root =>
+    {
+        JsonElement value = root.GetProperty("value"), buffers = value.GetProperty("buffers"), target = value.GetProperty("target");
+        static StripPlace? Place(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null : new(of.GetProperty("position").GetInt32(), Known(of, "occupant"));
+        static int? Known(JsonElement of, string field) => of.GetProperty(field) is { ValueKind: not JsonValueKind.Null } number ? number.GetInt32() : null;
+        return new StripRoles(Known(value, "orbit"), Place(target) is { } place ? new(place, target.GetProperty("wanted").GetInt32(), Known(target, "wanted_at"), target.GetProperty("current").GetBoolean()) : null,
+            Place(buffers.GetProperty("a")), Place(buffers.GetProperty("b")));
+    });
+
+    // named: "target" or "wanted", as in the row of the search.
+    public static SolveRequest<StripWays> Ways(string named) => new($"{{\"read\":\"setup.rows\",\"for\":\"{named}\"}}", root =>
+    {
+        JsonElement value = root.GetProperty("value");
+        if (value.TryGetProperty("why", out JsonElement why)) return new StripWays(-1, [], [], "", RowWords.Plain(why.GetString()) ?? throw J.Error("why", "a reason is missing"));
+        static int[] Numbers(JsonElement of) => of.EnumerateArray().Select(number => number.GetInt32()).ToArray();
+        JsonElement table = value.GetProperty("table");
+        StripWay[] ways = value.GetProperty("rows").EnumerateArray().Select(row => new StripWay(row.GetProperty("row").GetRawText(), Numbers(row.GetProperty("word")))
+            is var way && way.Word.Count == row.GetProperty("letters").GetInt32() ? way : throw J.Error("letters", "a way has another length than its word")).ToArray();
+        if (ways.Length != value.GetProperty("count").GetInt32() || ways.DistinctBy(way => way.Row).Count() != ways.Length) throw J.Error("rows", "a way is missing or stands twice");
+        return new StripWays(value.GetProperty("position").GetInt32(), Numbers(table.GetProperty("buffers")), ways, table.GetProperty("covers").GetString()!, null);
+    });
+}
+
+// The orbit of each position and the slots that show it, from the model's own tables, read once.
+public sealed class StripPlaces
+{
+    private readonly int[] pieces, orbits = new int[CorePlaces.Pieces];
+    private readonly Dictionary<int, IReadOnlyList<int>> slots = new();
+    public CorePlaces Core { get; }
+
+    private StripPlaces(CorePlaces core, int[] pieces)
+    {
+        (Core, this.pieces) = (core, pieces);
+        Array.Fill(orbits, -1);
+        for (int orbit = 0; orbit < core.Orbits; orbit++) for (int at = 0; at < core.PiecesOf(orbit); at++) orbits[pieces[core.Slot(orbit, at)!.Value]] = orbit;
+    }
+
+    // CorePlaces checks the folder's files against the manifest.
+    public static StripPlaces Load(string folder) =>
+        new(CorePlaces.Load(folder), MemoryMarshal.Cast<byte, int>(File.ReadAllBytes(Path.Combine(folder, "slot_piece.u32"))).ToArray());
+
+    public int? Orbit(int position) => position >= 0 && position < orbits.Length && orbits[position] is >= 0 and var orbit ? orbit : null;
+    public IReadOnlyList<int> Slots(int position) => slots.TryGetValue(position, out var known) ? known
+        : slots[position] = Enumerable.Range(0, pieces.Length).Where(slot => pieces[slot] == position).ToArray();
+}
+
+// The strip of the open solve: the Target, the wanted piece and the two buffers as the host tells them (solve.roles), and the
+// ways of the last search that the solver pressed. After a change the places stand as the earlier state's until the next
+// reading. It names what is where and no step that would follow, corrects no role, and asks for nothing without a press.
+public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource
+{
+    public const string TargetRow = "target.current.set", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
+    public const string NotNamed = "not named", Before = "Target: named before the last commit", PressAgain = "Press again for the ways.", Turned = "The puzzle changed. " + PressAgain;
+    // The host's own sentence (setups.rs), said before the press where the draft shows it.
+    public const string EmptyCore = "put your macro into Core first";
+
+    private readonly SolveOne<StripRoles> roles = new(SolveStripRequests.Roles);
+    private readonly SolveOne<SolvePhases> draft = new(SolveRequests.Phases);
+    private SolveOne<StripWays>? ways;
+    private SolveMoment? present;
+    // The place that the last search was for, and why the host refused it or why its list went.
+    private string named = ToTarget;
+    private string? refused;
+    // Whether the shown roles are still the named ones: a turn moves pieces, and no position.
+    private bool placed;
+
+    public event Action? Changed;
+    public bool Opened { get; private set; }
+    public string? Pressed { get; private set; }
+    public bool Again => roles is { Wants: false, Shown.Target.Current: false };
+    public string? Note => present == null ? SessionRows.NoSession : roles.Shown == null ? roles.Untold?.Why ?? SolveRail.NotRead : roles.Wants ? SolveRail.EarlierState : Again ? Before : null;
+    ISetupSource IStripSource.Setup => this;
+
+    // A receipt says where the solve stands. A turn takes the list away, and nothing asks for another one.
+    public void Take(CommandReceipt receipt)
+    {
+        SolveMoment? was = present, now = receipt.Moment;
+        if (now != null && now == was) return;
+        if (now == null || now.Opening != was?.Opening || now.Mode != was.Mode) Forget();
+        else
+        {
+            roles.Due(); draft.Due(); ways?.Due();
+            if ((now.Epoch, now.Identity, now.State, now.Digest) != (was.Epoch, was.Identity, was.State, was.Digest)) (ways, refused) = (null, Opened ? Turned : null);
+            // What was missing may be there now, which only the host can say.
+            else if (refused != null) refused = PressAgain;
+            placed &= now.Workspace == was.Workspace;
+        }
+        present = now;
+        if (now == null) roles.Fail(new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable));
+        Safe.Raise(Changed);
+    }
+
+    public void Close() { Forget(); Safe.Raise(Changed); }
+    // The table of the orbits is there, which says whether a role stands in another one.
+    public void Placed() => Safe.Raise(Changed);
+
+    private void Forget() { (present, ways, refused, Pressed, placed, Opened) = (null, null, null, null, false, false); roles.Forget(); draft.Forget(); }
+
+    // Once a frame, after it was drawn: at most one reading, only after a change or a search, and none while the strip is out
+    // of sight (seen), a turn moves or a key is on its way (waits). The draft matters only beside a list.
+    public void Step(bool seen, bool waits)
+    {
+        if (!seen || waits || present is not { } at) return;
+        if (roles.Wants) { roles.Step(host, at); placed = roles is { Wants: false, Shown: not null }; }
+        else if (ways is { Wants: true }) ways.Step(host, at);
+        else if (Ways != null && draft.Wants) draft.Step(host, at);
+        else return;
+        Safe.Raise(Changed);
+    }
+
+    private static string Number(int number) => number.ToString(CultureInfo.InvariantCulture);
+
+    public IReadOnlyList<StripCell> Cells()
+    {
+        StripRoles? now = roles.Shown; IReadOnlyList<TupleProblem> wrong = Problems();
+        StripCell Cell(string slot, string word, int? value, string detail) => new(slot, word, now == null ? SolveRail.NotKnown : value is { } number ? Number(number) : NotNamed, value == null ? "" : detail,
+            wrong.Any(one => one.Slots.Contains(slot)) ? "invalid" : value == null ? "unset" : "set");
+        static string Holds(StripPlace? place) => place?.Piece is { } piece ? "holds " + Number(piece) : "holds: " + SolveRail.NotKnown;
+        return new[]
+        {
+            Cell("target", "Target", now?.Target?.Place.Position, Holds(now?.Target?.Place)), Cell("wanted", "Wanted", now?.Target?.Wanted, now == null ? "" : Where(now)),
+            Cell("buffer_a", "Buffer A", now?.A?.Position, Holds(now?.A)), Cell("buffer_b", "Buffer B", now?.B?.Position, Holds(now?.B)),
+        };
+    }
+
+    private static string Where(StripRoles now) => now.Target?.WantedAt is not { } at ? "place " + SolveRail.NotKnown
+        : at == now.Target.Place.Position ? "in the Target" : at == now.A?.Position ? "in A" : at == now.B?.Position ? "in B" : "at " + Number(at);
+
+    // The row that names a role checks neither the other two nor the orbit, so the strip says which role is wrong.
+    public IReadOnlyList<TupleProblem> Problems()
+    {
+        if (roles.Shown is not { } now) return [];
+        (string Slot, string Word, int? At)[] all = [("buffer_a", "Buffer A", now.A?.Position), ("buffer_b", "Buffer B", now.B?.Position), ("target", "Target", now.Target?.Place.Position)];
+        var found = new List<TupleProblem>();
+        for (int i = 0; i < all.Length; i++)
+        {
+            foreach (var before in all[..i].Where(one => one.At != null && one.At == all[i].At)) found.Add(new([all[i].Slot, before.Slot], $"{all[i].Word} stands on {before.Word}"));
+            if (all[i].At is { } at && now.Orbit is { } works && orbitOf(at) is { } orbit && orbit != works) found.Add(new([all[i].Slot], $"{all[i].Word} is in {OrbitAtlas.Name(orbit)}, and you work in {OrbitAtlas.Name(works)}"));
+        }
+        return found;
+    }
+
+    public string Tip(string slot)
+    {
+        StripCell cell = Cells().Single(one => one.Slot == slot); string line = $"{cell.Word}: {cell.Value}{(cell.Detail.Length > 0 ? ", " + cell.Detail : "")}";
+        return cell.Value is NotNamed or SolveRail.NotKnown ? line : line + (Pressed == slot ? "\nPress: stress it no more" : "\nPress: show it in both views");
+    }
+
+    // Shows the item in the views, and takes that back. It names, picks and turns nothing.
+    public void Press(string slot)
+    {
+        Pressed = Pressed == slot || Cells().Single(one => one.Slot == slot).State == "unset" ? null : slot;
+        Safe.Raise(Changed);
+    }
+
+    // The marks of the views: a frame stays on its position while a turn moves, and the wanted piece's place is known again
+    // only from the next reading.
+    public IReadOnlyList<(string Slot, int Position)> Marks()
+    {
+        if (!placed || roles.Shown is not { } now) return [];
+        return new (string Slot, int? At)[] { ("target", now.Target?.Place.Position), ("buffer_a", now.A?.Position), ("buffer_b", now.B?.Position), ("wanted", roles.Wants ? null : now.Target?.WantedAt) }
+            .Where(one => one.At != null).Select(one => (one.Slot, one.At!.Value)).ToArray();
+    }
+
+    // The list of the last search, while the strip shows the place and the buffers that it is for.
+    public StripWays? Ways => ways?.Shown is { Why: null } list && roles.Shown is { A: { } a, B: { } b, Target: { } target } && list.Position == (named == ToTarget ? target.Place.Position : target.WantedAt)
+        && list.Buffers.SequenceEqual([a.Position, b.Position]) ? list : null;
+    public string? Head => Ways is { } list ? $"{SolveHistory.Counted(list.Ways.Count, "way")} to {Number(list.Position)}, " + (named == ToTarget ? "the Target" : "where the wanted piece is") : null;
+    public string? Reason => Ways != null ? null : refused ?? ways?.Shown?.Why ?? ways?.Untold?.Why;
+    public string? NoUse => draft.Shown?.Core.Parts is { Count: 0 } ? EmptyCore : null;
+
+    // A press for the ways: the only thing that searches. Why the host refuses is its own sentence, and it stands where the list
+    // would.
+    public void Search(string named)
+    {
+        if (Settled(SetupSearch.Search) == null) return;
+        string opening = present!.Opening;
+        SentCall sent = host.Send(SetupSearch.Search, $"{{\"for\":\"{named}\"}}", false);
+        if (present?.Opening != opening) return;
+        (Opened, this.named, refused) = (true, named, RowWords.Plain(SolveHistory.NotRun(sent)));
+        ways = refused == null ? new(SolveStripRequests.Ways(named)) : null;
+        Safe.Raise(Changed);
+    }
+
+    public void Preview(StripWay way)
+    {
+        if (Stands(PreviewRow, way)) Send(PreviewRow, $"{{\"draft\":{{\"recipe\":[{{\"kind\":\"word\",\"moves\":[{string.Join(",", way.Word.Select(Number))}]}}]}}}}");
+    }
+
+    public void Use(StripWay way) { if (Stands(SetupSearch.Use, way)) Send(SetupSearch.Use, $"{{\"row\":{way.Row}}}"); }
+
+    // The same piece to the same Target, for the puzzle as it is now: the solver's press, never the strip's.
+    public void NameAgain()
+    {
+        if (Settled(TargetRow) is not { } now) return;
+        if (now.Target is { Current: false } target) Send(TargetRow, $"{{\"piece\":{Number(target.Wanted)},\"destination\":{Number(target.Place.Position)}}}");
+        else host.Say(TargetRow, SolveRail.Moved);
+    }
+
+    // Whether the way is in the list of the solve as it stands now: one of a list that was overtaken does nothing.
+    private bool Stands(string row, StripWay way)
+    {
+        if (Settled(row) == null) return false;
+        if (ways is { Wants: true } && present is { } at) { ways.Step(host, at); Safe.Raise(Changed); }
+        if (ways is { Wants: false } && Ways?.Ways.Any(one => one.Row == way.Row) == true) return true;
+        host.Say(row, SolveRail.Moved);
+        return false;
+    }
+
+    // As on the rail: the keys on their way come first, and then the roles as they stand. Null: why was said, and nothing is
+    // to be sent.
+    private StripRoles? Settled(string row)
+    {
+        string? opening = present?.Opening, why = host.Prepare();
+        if (why == null && present?.Opening == opening && roles.Wants && present is { } at) { roles.Step(host, at); if (roles.Wants) why = SolveRail.Moved; else { placed = roles.Shown != null; Safe.Raise(Changed); } }
+        why = present?.Opening != opening ? SessionRows.OtherSession : present == null ? SessionRows.NoSession : why ?? (roles.Shown == null ? roles.Untold?.Why ?? SolveRail.NotRead : null);
+        if (why == null) return roles.Shown;
+        host.Say(row, why);
+        return null;
+    }
+
+    private void Send(string row, string args)
+    {
+        SentCall sent = host.Send(row, args, false);
+        // A receipt says its own refusal.
+        if (sent.Receipt is null && SolveHistory.NotRun(sent) is { } not) host.Say(row, not);
+    }
+}
