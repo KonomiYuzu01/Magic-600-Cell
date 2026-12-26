@@ -37,6 +37,8 @@ public sealed record EffectSignature(IReadOnlyList<(int Orbit, SignatureMark Mar
     }
 
     public static EffectSignature Unknown(IReadOnlyList<int> railOrder) => Of(new Dictionary<int, int>(), railOrder, false);
+    // Of a macro of the open solve: what the host says that it moves, by orbit, or null where that is not known.
+    public static EffectSignature Told(IReadOnlyDictionary<int, int>? moved, IReadOnlyList<int> railOrder) => moved == null ? Unknown(railOrder) : Of(moved, railOrder, false);
     public SignatureMark Mark(int orbit) => Slots.First(s => s.Orbit == orbit).Mark;
 }
 

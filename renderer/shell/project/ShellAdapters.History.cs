@@ -10,6 +10,8 @@ internal interface IHistoryAdapter : IShellAdapter
 {
     /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
     Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window);
+    /// <summary>The macros that the entries name are read.</summary>
+    void Redraw();
 }
 
 internal static partial class ShellAdapters
@@ -33,9 +35,12 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _panel = new SolveHistoryPanel(_history, window, () => frame.Tokens, row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null)
         {
             Unavailable = (row, argument) => _seat is not { } seat ? SessionRows.NoSession : registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt,
+            MacroOf = record => ShellAdapters.Macros.Macro(record),
         };
         return _panel;
     }
+
+    public void Redraw() => _panel?.Refresh();
 
     public void Attach(AdapterSeat seat)
     {
@@ -121,6 +126,10 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         {
             DisplayServer.ClipboardSet(text);
             seat.Frame.Say(SolveHistoryWords.Copied(press.Entry));
+        }
+        else if (press is { Letters: { } letters, Args: { } word })
+        {
+            ShellAdapters.Macros.Name(word, letters);
         }
         else if (press is { Row: { } row, Args: { } args })
         {
