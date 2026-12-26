@@ -1023,7 +1023,7 @@ internal sealed class SessionServices
         {
             return did.Why != null ? did : Unknown();
         }
-        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)));
+        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)) + did.Told.Without);
         return did;
     }
 
@@ -1088,7 +1088,7 @@ internal sealed class SessionServices
             }
             if (SameFolder(job.Folder, FolderOf(job.File)))
             {
-                Tell(job.Row, "saved " + Path.GetFileName(job.File));
+                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value));
             }
             return true;
         }

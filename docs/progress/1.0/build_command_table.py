@@ -36,7 +36,9 @@ DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "comm
                # K2: the program's own settings of sound and of the small marks (SM-01, SM-12; owner, 25 December 2026).
                "command-rows-28a.json",
                # K2: the solver's own words on the record of a solve (SM-03; owner, 25 December 2026).
-               "command-rows-28b.json")
+               "command-rows-28b.json",
+               # K2: the record of a solve as a file (SM-03, SM-11; owner, 25 December 2026).
+               "command-rows-28c.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
 UNDO_ROWS = {"session.undo", "session.redo"}
@@ -72,6 +74,8 @@ DELTA_REQUIRED_ARGUMENTS = {
     "reward.set": {"occasion", "on"},
     # K2: the words on a solve or on the step that finished an orbit; an empty text takes them away (command-rows-28b.json).
     "solve.record.note": {"record", "text"},
+    # K2: the record as a file, with the solver's own words only where they say so (command-rows-28c.json).
+    "file.solve.record.export": {"record", "destination", "words"},
     "jumble.twist.append": {"cap", "letter", "draft", "phase"},
     "jumble.survey": {"snapshot", "max_chunk"},
     "jumble.observe": {"snapshot", "fields", "scope", "max_chunk"},

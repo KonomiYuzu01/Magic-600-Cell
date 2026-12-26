@@ -265,6 +265,7 @@
         "sound.set",
         "reward.set",
         "solve.record.note",
+        "file.solve.record.export",
         "panel.mount",
         "panel.unmount",
         "radial.edit",

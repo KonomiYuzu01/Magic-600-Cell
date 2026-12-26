@@ -18,6 +18,8 @@
 //!   reads the solve's moment and lets the service pin its own and take the destination, all in one call, so no action
 //!   comes between them. What it then holds is the moment of its admission, however the solver goes on. A stop and the
 //!   publication ask one decision ([`JobEnd::decide`]), and the end is told once ([`BackupEnd`]).
+//! - `file.solve.record.export` (K2 SM-11) is an export whose bytes the layer makes at the admission
+//!   (`layer/record_file.rs`): the service takes the destination and writes them, and reads nothing for them.
 //! - `file.log.import` is the explicit commit (ADR-D01.82): its confirm gate and its file check come before the token
 //!   is spent, then the commit steps run as `twist.apply`'s do. Before the commit the recovery checkpoint is written
 //!   and every playback state is stopped; the commit is one retained move whose word is the legal witness from the
@@ -37,7 +39,7 @@ use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation,
 use crate::documents::{
     basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, Reserved, SolveMoment,
     BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::receipt::{code, digest, CancelReason, Completion, CompletionKind, Error, ResultRef, Status};
@@ -293,7 +295,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
-    matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW)
+    matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -457,6 +459,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == BACKUP_ROW {
             return self.backup_gate(row);
         }
+        if row.id == RECORD_FILE_ROW {
+            return self.lifecycle_gate(row);
+        }
         if document_job(&row.id) {
             return self.exclusive_free();
         }
@@ -490,8 +495,11 @@ impl<S: Store> CommandLayer<S> {
         }
         if document_job(&row.id) {
             self.exclusive_free()?;
+            let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
             let service = self.docs.service.as_mut().expect("checked above");
-            let reserved = if row.id == LOG_EXPORT_ROW {
+            let reserved = if let Some(made) = made {
+                service.reserve_made(made, text(args, "destination"))?
+            } else if row.id == LOG_EXPORT_ROW {
                 let format = LogFormat::named(text(args, "format"))
                     .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))?;
                 service.reserve(format, text(args, "destination"))?

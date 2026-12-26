@@ -1,17 +1,19 @@
 //! K2 SM-03 (draft; owner, 25 December 2026): the record of a solve, and the solver's own words on it. Each test is one
 //! case that must never happen; `c600-session`'s `solve_record.rs` has the ones of the disk, a backup and a log.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use c600_command::macros::macro_record;
 use c600_command::{
     code, draft_args, solving, Caller, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error, Fate,
-    HeadlessFrames, ImportPlan, Invocation, JobOutput, LogFormat, MemoryRecorder, MemoryStore, Overlay, Provenance,
-    Receipt, RecordValue, Reserved, Secret, Shell, Status, Table, Transaction, JUMBLE_ON_ROW, LOG_IMPORT_ROW,
-    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW, SCRAMBLE_ROW, TWIST_ROW,
+    HeadlessFrames, ImportPlan, Invocation, JobOutput, LogFormat, Made, MemoryRecorder, MemoryStore, Overlay,
+    Provenance, Receipt, RecordValue, Reserved, Secret, Shell, Status, Table, Transaction, JUMBLE_ON_ROW,
+    LOG_IMPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
+    RECORD_FILE_ROW, RECORD_ROW, SCRAMBLE_ROW, TWIST_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::json::{self, Value};
@@ -93,8 +95,11 @@ fn clock() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_272_000 + CLOCK.fetch_add(1, Ordering::SeqCst))
 }
 
-/// A document service that knows one log, whose line is these letters from solved.
-struct OneLog(Vec<i64>);
+/// The files that a document service wrote, by their places.
+type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+
+/// A document service that knows one log, whose line is these letters from solved, and writes the files of the layer.
+struct OneLog(Vec<i64>, Files);
 
 fn checked() -> CheckedFile {
     CheckedFile { file: "a.c600log".into(), sha256: SHA.into() }
@@ -132,8 +137,13 @@ impl Documents for OneLog {
     fn reserve(&mut self, _: LogFormat, _: &str) -> Result<Reserved, Error> {
         none()
     }
-    fn export_reserved(&mut self, _: &Reserved) -> Result<Value, Error> {
-        none()
+    fn reserve_made(&mut self, made: Made, destination: &str) -> Result<Reserved, Error> {
+        Ok(Reserved::new((made, destination.to_owned())))
+    }
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
+        let Ok(admitted) = reserved.take().unwrap().downcast::<(Made, String)>() else { return none() };
+        self.1.lock().unwrap().insert(admitted.1, admitted.0.bytes);
+        Ok(json::object([("format", text(admitted.0.format)), ("texts", number(admitted.0.texts as u64))]))
     }
     fn import_plan(&mut self, _: &CheckedFile) -> Result<ImportPlan, Error> {
         let k = kernel();
@@ -177,6 +187,7 @@ struct Solve {
     layer: CommandLayer,
     shell: Shell,
     frames: HeadlessFrames,
+    files: Files,
 }
 
 fn landed(receipt: &Receipt) -> bool {
@@ -215,7 +226,7 @@ impl Solve {
         layer.set_settle(std::time::Duration::ZERO);
         layer.set_provenance(Box::new(Reader));
         layer.set_wall_clock(clock);
-        Solve { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() }
+        Solve { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new(), files: Files::default() }
     }
 
     /// The same solve opened again from its journal.
@@ -275,7 +286,7 @@ impl Solve {
     }
 
     fn import(&mut self, letters: &[i64]) -> u64 {
-        self.layer.set_documents(Box::new(OneLog(letters.to_vec())));
+        self.layer.set_documents(Box::new(OneLog(letters.to_vec(), self.files.clone())));
         self.done(LOG_IMPORT_ROW, json::object([("checked", checked().to_json()), ("confirm", Value::Bool(true))]))
     }
 
@@ -800,4 +811,304 @@ fn a_record_says_what_the_solver_did() {
     let read = f.read(0);
     assert_eq!((read.get("puzzle"), read.get("complete")), (Some(&text("jumble-on")), Some(&Value::Bool(true))));
     assert_eq!((read.get("entry"), read.get("start")), (Some(&number(0)), Some(&text("home"))));
+}
+
+// ----- the record as a file (SM-11) -----
+
+/// The letters of a word that moves three pieces of orbit 33 and leaves every colour at home.
+fn colours_word() -> Vec<i64> {
+    let star = |node: i64, sign: i64| {
+        let fields =
+            [("kind", text("star")), ("node", Value::Int(node)), ("orbit", Value::Int(33)), ("sign", Value::Int(sign))];
+        json::object(fields)
+    };
+    let k = kernel();
+    let recipe = k.recipe(&Value::Array(vec![star(132, -1), star(0, 1), star(31, -1), star(132, 1)])).unwrap();
+    k.letters(&recipe).unwrap().into_iter().map(i64::from).collect()
+}
+
+const PLACE: &str = "mine/record.json";
+
+fn file_args(solve: u64, entry: Option<u64>, words: bool) -> Value {
+    json::object([("destination", text(PLACE)), ("record", reference(solve, entry)), ("words", Value::Bool(words))])
+}
+
+impl Solve {
+    /// Runs the jobs, the one that `started` admitted among them, and gives its file and its answer.
+    fn written(&mut self, started: &Receipt) -> (String, Value) {
+        assert!(matches!(started.status, Status::Running(_)), "{:?}", started.status);
+        self.layer.run_jobs();
+        let receipt = self.layer.outcome(&started.command, &started.request).unwrap();
+        let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+        let answer = self.layer.document_result(&done.result.as_ref().unwrap().digest).unwrap().clone();
+        (String::from_utf8(self.files.lock().unwrap().remove(PLACE).unwrap()).unwrap(), answer)
+    }
+
+    fn file(&mut self, solve: u64, entry: Option<u64>, words: bool) -> (String, Value) {
+        self.serve();
+        let started = self.press(RECORD_FILE_ROW, file_args(solve, entry, words));
+        self.written(&started)
+    }
+
+    fn serve(&mut self) {
+        self.layer.set_documents(Box::new(OneLog(Vec::new(), self.files.clone())));
+    }
+}
+
+fn parsed(file: &str) -> Value {
+    json::parse(file.as_bytes()).unwrap()
+}
+
+/// 1. Never: a path, a name of the solver, of the computer or of the solve, a macro's text or a text that nobody chose is in
+/// the file.
+#[test]
+fn a_file_has_no_text_that_the_solver_did_not_choose() {
+    let (k, store) = (kernel(), MemoryStore::default());
+    let start = k.solved();
+    let mut layer = CommandLayer::new(k, Table::h08(), secret(), store, "sess-7f3a", start, ProtectedSet::none());
+    layer.pin_menu(ctx(), menu()).unwrap();
+    let mut f = Solve::over(layer);
+    let begun = 0;
+    f.turn(&[star(33), star(20)].concat());
+    let home = back(&star(20));
+    let save = json::object([
+        ("confirm", Value::Bool(true)),
+        ("name", text("name-7f3a")),
+        ("word", json::object([("recipe", word(&home))])),
+    ]);
+    f.done(MACRO_SAVE_ROW, save);
+    let pin = json::object([("record", text(&macro_record("name-7f3a"))), ("version", Value::Int(1))]);
+    let note = json::object([("note", text("note-7f3a")), ("tile", Value::Null)]);
+    f.done(MACRO_METADATA_ROW, json::object([("macro", pin.clone()), ("metadata", note)]));
+    f.done(RECORD_ROW, kept("kept-7f3a", "payload-7f3a"));
+    f.done("macro.add", json::object([("macro", pin), ("phase", text("Core"))]));
+    let first = f.draft();
+    let last = f.turn(&back(&star(33)));
+    f.say(begun, None, "earlier-7f3a");
+    f.say(begun, None, "of the \"whole\" \u{7b2c}\u{4e00}\nnext line");
+    f.say(begun, Some(first), "of the first step");
+    f.say(begun, Some(last), "taken-7f3a");
+    f.say(begun, Some(last), "");
+
+    let mut never: Vec<String> = ["USERNAME", "USER", "COMPUTERNAME", "HOSTNAME", "USERPROFILE", "HOME"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok().filter(|value| value.len() > 3))
+        .collect();
+    never.push(std::env::current_dir().unwrap().display().to_string());
+    never.push("mine/".to_owned());
+    let silent = |file: &str, but: &str| {
+        let file = file.replace(but, "").to_lowercase();
+        assert!(!never.iter().any(|mark| file.contains(&mark.to_lowercase())), "{file}");
+        assert!(!file.contains("7f3a") && !file.contains('\\') && !file.contains("record.json"), "{file}");
+    };
+    for of in [None, Some(first), Some(last)] {
+        let (file, answer) = f.file(begun, of, false);
+        silent(&file, "-");
+        assert!(!file.contains("of the") && !file.contains("words") && !file.contains("name"), "{file}");
+        assert_eq!(answer.get("texts"), Some(&number(0)));
+    }
+    // The macro of the first step is counted, and nothing says which one it is.
+    assert_eq!(parsed(&f.file(begun, None, false).0).get("macros").unwrap().canonical(), r#"[{"times":1}]"#);
+
+    // The chosen texts are in it as a person reads them, with their number: no earlier one and none that was taken away.
+    let (file, answer) = f.file(begun, None, true);
+    silent(&file.replace("\\\"", "").replace("\\n", ""), "name-7f3a");
+    assert!(file.contains("of the \\\"whole\\\" \u{7b2c}\u{4e00}\\nnext line"), "{file}");
+    let said = parsed(&file).get("words").and_then(Value::as_array).unwrap().to_vec();
+    let of = |step: Option<u64>, said: &str| (step.map_or(Value::Null, number), text(said));
+    assert_eq!(
+        said.iter().map(|row| (row.get("step").unwrap().clone(), row.get("text").unwrap().clone())).collect::<Vec<_>>(),
+        [of(None, "of the \"whole\" \u{7b2c}\u{4e00}\nnext line"), of(Some(first), "of the first step")]
+    );
+    assert_eq!(parsed(&file).get("macros").unwrap().canonical(), r#"[{"name":"name-7f3a","times":1}]"#);
+    // Two words, and the name of a macro, which is a text of the solver's too.
+    assert_eq!(answer.get("texts"), Some(&number(3)));
+    // A stretch has the words on its own step alone.
+    let (file, answer) = f.file(begun, Some(first), true);
+    assert!(file.contains("of the first step") && !file.contains("whole"), "{file}");
+    assert_eq!(answer.get("texts"), Some(&number(2)));
+}
+
+/// 2. Never: a file says that a puzzle is solved when not every label is home, or gives the smaller moment, when every
+/// colour is home, or one orbit's stretch as the whole.
+#[test]
+fn a_file_says_solved_only_when_every_label_is_home() {
+    let three = colours_word();
+    let mut f = Solve::new();
+    let begun = f.import(&[&three[..], &[5]].concat());
+    let solved = |file: &str| parsed(file).get("solved").cloned();
+    let small = f.turn(&[-5]);
+    assert!(f.layer.completion().facts.unwrap().colours_restored);
+    let (file, _) = f.file(begun, None, false);
+    assert_eq!((solved(&file), parsed(&file).get("step")), (Some(Value::Bool(false)), Some(&Value::Null)), "{file}");
+    assert_eq!(parsed(&file).get("unfinished"), Some(&number(1)));
+    let full = f.turn(&back(&three));
+    let (file, _) = f.file(begun, None, false);
+    assert_eq!((solved(&file), parsed(&file).get("step")), (Some(Value::Bool(true)), Some(&number(full))), "{file}");
+    assert_eq!(parsed(&file).get("unfinished"), Some(&number(0)));
+    // The stretch of 34 orbits, and the one that ended with the whole: neither says anything of the whole.
+    for step in [small, full] {
+        let (file, _) = f.file(begun, Some(step), false);
+        assert!(!file.contains("solved") && !file.contains("unfinished"), "{file}");
+        assert_eq!(parsed(&file).get("of"), Some(&text("step")));
+    }
+    // What undo has taken off the line is not known, and is no 0 and no false.
+    f.say(begun, None, "mine");
+    f.undo();
+    f.undo();
+    f.undo();
+    let (file, _) = f.file(begun, None, false);
+    for field in ["solved", "unfinished", "turns", "commits", "days", "macros", "state", "last"] {
+        assert_eq!(parsed(&file).get(field), Some(&Value::Null), "{field}: {file}");
+    }
+    assert_eq!(f.read(begun).get("file"), Some(&text("600-cell-solve.json")));
+    let rows = parsed(&file).get("orbits").and_then(Value::as_array).unwrap().to_vec();
+    assert!(rows.len() == 35 && rows.iter().all(|row| row.get("step") == Some(&Value::Null)), "{file}");
+
+    // A practice copy says so before anything else of it.
+    let mut copy = Solve::new();
+    copy.serve();
+    let args = [("confirm", Value::Bool(true)), ("fixture", text("start")), ("session", text("solve"))];
+    let at = copy.done("session.practice", json::object(args));
+    let (file, _) = copy.file(at, None, false);
+    assert_eq!(file.lines().nth(3), Some("  \"practice\": true,"), "{file}");
+}
+
+/// 3. Never: a file that was begun in one solve has the facts of the next one, or of a later turn.
+#[test]
+fn a_file_is_of_the_solve_that_it_was_begun_in() {
+    let (mut f, begun) = Solve::mixed();
+    f.turn(&back(&star(20)));
+    f.say(begun, None, "then");
+    let (before, _) = f.file(begun, None, true);
+    let started = f.press(RECORD_FILE_ROW, file_args(begun, None, true));
+    f.done(TWIST_ROW, twist(3));
+    let state = f.layer.revision().digest.clone();
+    f.say(begun, None, "later");
+    f.session("session.reset");
+    assert_eq!(f.written(&started).0, before);
+    // The solve that ended keeps its own last state, and not the one of the solve after it.
+    let (after, _) = f.file(begun, None, true);
+    assert!(after != before && after.contains("later"), "{after}");
+    assert_eq!(parsed(&after).get("state"), Some(&text(&state)));
+    f.turn(&[7]);
+    assert_eq!(f.file(begun, None, true).0, after);
+}
+
+/// 5. Never: the time of the timer is in it, or two times of day that give it: a file has days alone.
+#[test]
+fn a_file_has_days_and_no_time() {
+    let (mut f, begun) = (Solve::new(), 0);
+    f.turn(&[star(33), star(20)].concat());
+    let first = f.turn(&back(&star(20)));
+    CLOCK.fetch_add(2 * DAY, Ordering::SeqCst);
+    let last = f.turn(&back(&star(33)));
+    f.say(begun, None, "mine");
+    for of in [None, Some(first), Some(last)] {
+        let (file, _) = f.file(begun, of, true);
+        let file = file.split("\"program\"").next().unwrap();
+        let time = |part: &[u8]| part[0].is_ascii_digit() && part[1] == b':' && part[2].is_ascii_digit();
+        assert!(!file.as_bytes().windows(3).any(time), "{file}");
+        for word in ["timer", "seconds", "duration", "utc"] {
+            assert!(!file.contains(word), "{word}: {file}");
+        }
+    }
+    let day = |utc: &Value| text(&utc.as_str().unwrap()[..10]);
+    let (read, file) = (f.read(begun), parsed(&f.file(begun, None, false).0));
+    assert_eq!((file.get("last"), file.get("days")), (Some(&day(read.get("last").unwrap())), Some(&number(2))));
+    // Nor has the name to propose for it, which is the same for every solve of that day.
+    let name = format!("600-cell-solve-{}.json", &read.get("last").and_then(Value::as_str).unwrap()[..10]);
+    assert_eq!(read.get("file"), Some(&text(&name)));
+    assert_ne!(
+        day(read.get("last").unwrap()),
+        day(read.get("finished").unwrap().as_array().unwrap()[1].get("utc").unwrap())
+    );
+}
+
+/// 6. Never: an export changes the journal, the revision, the layout, or what undo and redo do next; or a run begins one.
+#[test]
+fn a_file_changes_nothing() {
+    let (mut f, begun) = Solve::mixed();
+    f.turn(&back(&star(20)));
+    f.turn(&[9]);
+    f.undo();
+    f.serve();
+    let now = |f: &Solve| {
+        let at = f.layer.position();
+        let hints = [Direction::Undo, Direction::Redo].map(|way| f.layer.undo_hint(way).map(|hint| hint.to_json()));
+        let stands = (f.layer.revision().clone(), at.order, at.moves, at.layout, hints);
+        (stands, f.layer.store().log.len(), f.read(begun))
+    };
+    let before = now(&f);
+    f.file(begun, None, true);
+    let started = f.press(RECORD_FILE_ROW, file_args(begun, None, true));
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+    f.press("job.stop", json::object([("job", number(job))]));
+    f.layer.run_jobs();
+    let stopped = f.layer.outcome(&started.command, &started.request).unwrap().status;
+    assert!(matches!(stopped, Status::Cancelled(_)), "{stopped:?}");
+    assert!(f.files.lock().unwrap().is_empty(), "a stopped export left a file");
+    assert_eq!(now(&f), before);
+
+    let run = Caller::Runtime { run: "tool".into() };
+    let (epoch, args) = (f.layer.revision().epoch, file_args(begun, None, false));
+    let row = RECORD_FILE_ROW.to_owned();
+    let invocation = Invocation { command: "r1".into(), epoch, row, args, token: None, budget: None };
+    assert_eq!(refusal(&f.layer.invoke(&run, invocation)), code::NOT_GRANTED);
+    let overlay = Overlay { module: "tools/mine".into(), entry: "run".into() };
+    assert_eq!(f.layer.serve_row(RECORD_FILE_ROW, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT);
+}
+
+/// What stands in a file: the orbits in the rail's order, each with its step, its day and its pieces, and of a stretch what
+/// the solver did in it. What no record has is refused, before the job and in the row's availability.
+#[test]
+fn a_file_has_the_orbits_in_the_rails_order() {
+    let (mut f, begun) = (Solve::new(), 0);
+    f.turn(&[star(33), star(20)].concat());
+    let first = f.turn(&back(&star(20)));
+    f.turn(&star(33));
+    let mends = back(&star(33));
+    f.turn(&mends);
+    let last = f.turn(&[&mends[..], &[11]].concat());
+    f.inside(last, mends.len());
+    let file = parsed(&f.file(begun, None, false).0);
+    let atlas = json::parse(&std::fs::read(repository().join("assets/seed_atlas.json")).unwrap()).unwrap();
+    let field = |row: &Value, name: &str| row.get(name).and_then(Value::as_i64).unwrap();
+    let mut rail: Vec<Value> = atlas.as_array().unwrap().to_vec();
+    rail.sort_by_key(|row| field(row, "stage"));
+    let rows = file.get("orbits").and_then(Value::as_array).unwrap();
+    let orbits =
+        |rows: &[Value]| rows.iter().map(|row| (field(row, "orbit"), field(row, "pieces"))).collect::<Vec<_>>();
+    assert_eq!(orbits(rows), orbits(&rail));
+    let step = |orbit: i64| rows.iter().find(|row| field(row, "orbit") == orbit).unwrap().get("step").cloned();
+    assert_eq!((step(20), step(33), step(5)), (Some(number(first)), Some(number(last)), Some(number(begun))));
+    assert_eq!(file.get("solve"), Some(&number(begun)));
+    let digest = f.layer.revision().digest.clone();
+    assert_eq!((file.get("state"), file.get("puzzle")), (Some(&text(&digest)), Some(&text("600-cell-Full"))));
+    assert_eq!(file.get("model"), Some(&text(&kernel().identity().model_id)));
+    assert_eq!(file.get("program"), Some(&text(&c600_command::build())));
+
+    // The stretch of orbit 33 begins after the step before it. A step back into its last commit left it as it stands.
+    let file = parsed(&f.file(begun, Some(last), false).0);
+    assert_eq!((file.get("after"), file.get("step")), (Some(&number(first)), Some(&number(last))));
+    assert_eq!((file.get("commits"), file.get("turns")), (Some(&number(3)), Some(&number(3 * mends.len() as u64))));
+    assert_eq!(orbits(file.get("orbits").and_then(Value::as_array).unwrap()), [(33, 2400)]);
+    assert_eq!(file.get("state"), Some(&text(&digest)));
+    let stretch = parsed(&f.file(begun, Some(first), false).0);
+    assert_eq!((stretch.get("after"), stretch.get("commits")), (Some(&number(begun)), Some(&number(2))));
+    assert_ne!(stretch.get("state"), file.get("state"));
+
+    let none = [(begun, Some(begun)), (begun, Some(last - 1)), (last, None), (99, None)];
+    for (solve, entry) in none {
+        let args = file_args(solve, entry, false);
+        let refused = f.press(RECORD_FILE_ROW, args.clone());
+        assert_eq!(refusal(&refused), code::REVISION_GONE, "{solve}, {entry:?}");
+        assert_eq!(f.layer.availability_for(RECORD_FILE_ROW, &args).unwrap_err().code, code::REVISION_GONE);
+    }
+    // Words stand on a step that finishes nothing any more: there is no stretch to write.
+    f.say(begun, Some(last), "mine");
+    f.undo();
+    f.undo();
+    assert_eq!(refusal(&f.press(RECORD_FILE_ROW, file_args(begun, Some(last), true))), code::REVISION_GONE);
+    assert!(f.layer.live_jobs().is_empty());
 }

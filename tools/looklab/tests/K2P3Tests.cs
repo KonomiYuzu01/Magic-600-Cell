@@ -84,6 +84,9 @@ internal static partial class Program
         Equal((host.Said[^1], host.Tabs), ("saved a.6cs", "Session, a.6cs"));
         host.Show("session"); host.Run("file.document.save", "untitled-1"); Equal(host.Sent[^1], """file.document.save {"document":"untitled-1"}""", "a document that the argument names");
         host.Run("file.document.save", null); Equal((host.Sent[^1], host.Said[^1]), ("""file.document.save {"document":"session"}""", "saved Session"), "the session's own log");
+        // The words on solves and macros stay out of a log, and its line says how many, once.
+        host.Change("receipt file.document.save", receipt => receipt["document"]!["left_out"] = 3); int lines = host.Said.Count;
+        host.Run("file.document.save", null); Equal((host.Said[^1], host.Said.Count), ("saved Session, without your words on solves and macros (3)", lines + 1), "a save says nothing of the texts it leaves out");
         host.Run("file.document.close", "untitled-1:true"); Equal(host.Sent[^1], """file.document.close {"document":"untitled-1","discard":true}""");
         Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log or script"); Equal(host.Run("file.document.disk", "keep"), RowWords.NotBuilt);
         ulong jobs = 0;
@@ -132,6 +135,8 @@ internal static partial class Program
         host.Run("file.log.check", host.File("m.c600log", "a good log")); Check(host.Said[^1].Contains("m.c600log", StringComparison.Ordinal), "the answer of a check that ended at once is lost: " + host.Said[^1]);
         host.Run("file.log.export", "solves/x.c600log"); Equal(host.Said[^1], "saved x.c600log", "the answer of an export that ended at once is lost");
         Equal(host.Calls.Count(call => call.StartsWith("result", StringComparison.Ordinal)), 3, "an answer is taken twice");
+        host.Change("result 4", one => one["value"]!["left_out"] = 1); host.Run("file.log.export", "solves/y.c600log");
+        Equal(host.Said[^1], "saved y.c600log, without your words on solves and macros (1)", "an export says nothing of the texts it leaves out");
     }
 
     // Item 3: a job that is stopped by the session's own stop leaves nothing, and the next one is taken.

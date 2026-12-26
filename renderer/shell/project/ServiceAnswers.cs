@@ -19,7 +19,7 @@ internal sealed record ToldInventory(HeldDocument Session, string? Active, IRead
 
 /// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
 /// dropped an unsaved text.</summary>
-internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded);
+internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded, string Without = "");
 
 /// <summary>What an exit kept: the log that has every unsaved document, or null where only the journal is certain, how many
 /// documents were open, and the log that it could not write, with the reason.</summary>
@@ -58,7 +58,11 @@ internal static class ServiceAnswers
 
     /// <summary>What a row's own receipt says of its document, or null where it names none.</summary>
     public static ToldRow? Row(CommandReceipt? receipt) => receipt?.Document is not { } json ? null
-        : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded")));
+        : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded"), Without(of)));
+
+    /// <summary>What the line of a saved log says of the solver's own texts that it leaves out: nothing where it leaves none.</summary>
+    public static string Without(JsonElement of) =>
+        of.TryGetProperty("left_out", out var texts) && texts.ValueKind == JsonValueKind.Number && texts.TryGetInt64(out long count) && count > 0 ? $", without your words on solves and macros ({count})" : "";
 
     /// <summary>What an exit kept, by its own receipt, or null where that is not the answer of one.</summary>
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>

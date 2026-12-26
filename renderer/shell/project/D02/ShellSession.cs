@@ -90,9 +90,10 @@ internal static class ShellSession
 
     public static string? Unavailable(string command) => sampleOn ? null : command switch
     {
-        // Each waits for a K2 service (the practice session, the completion records); the screen names no milestone.
+        // The practice session waits for its K2 service, and the record of a solve, which the engine reads, for its panel; the
+        // screen names no milestone.
         "session.practice" => "the practice session is not in this build yet",
-        "session.completion" => "completion records are not in this build yet",
+        "session.completion" => "your solve keeps its record; this build has no panel to show it yet",
         _ => null,
     };
 

@@ -1673,6 +1673,10 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     let at = |name: &str| format!("{folder}/{name}");
     let save_as = |id: &str, name: &str| args([("document", id), ("destination", &at(name))]);
     let export = |name: &str| args([("format", "c600log"), ("history", "session"), ("destination", &at(name))]);
+    let record = |name: &str| {
+        let of = json::object([("entry", Value::Null), ("solve", Value::Int(0))]);
+        with_fields(&args([("destination", &at(name))]), [("record", of), ("words", truth(false))])
+    };
     run.done("file.document.save_as", save_as(&other, "held.6cs"));
     run.done("file.log.export", export("held.c600log"));
     run.done("file.document.open", args([("file", &at("held.c600log"))]));
@@ -1686,6 +1690,7 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
         ("file.document.save_as", "there.6cs", "held.6cs", &save_as as &dyn Fn(&str, &str) -> Value),
         ("file.document.save_as", "there.c600log", "held.c600log", &save_as),
         ("file.log.export", "export.c600log", "held.c600log", &|_, name| export(name)),
+        ("file.solve.record.export", "record.json", "held.6cs", &|_, name| record(name)),
     ] {
         let id = if there == "there.c600log" { "session" } else { id.as_str() };
         std::fs::write(run.docs.join(there), "there").unwrap();
@@ -1727,7 +1732,7 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     run.done("file.log.export", export("export.c600log"));
     assert_ne!(std::fs::read(run.docs.join("export.c600log")).unwrap(), b"there");
 
-    // Only these two rows know the word, and only as `true`.
+    // Only the rows above know the word, and only as `true`.
     let before = run.observed();
     let (mark, given) = (run.expect("file.document.save", &args([("document", &id)])), save_as(&id, "there.6cs"));
     for (row, given, replace) in [
