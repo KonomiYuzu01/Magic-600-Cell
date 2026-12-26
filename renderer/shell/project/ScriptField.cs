@@ -22,7 +22,7 @@ internal sealed record CodeText(Func<string> Text, Action<ScriptView> Show, stri
 /// The editor's code field as a view of the session's scripts. The session owns every text: each change goes to it in the same
 /// event, against the text that the field showed (<see cref="SessionServices.Edit"/>). The one text that is only here is a
 /// change that the session refused. The field then stops and keeps it until the solver chose. While the session or a log is
-/// shown, the field keeps its script for as long as that is open. With no script it shows the starter, which takes no change.
+/// shown, the field keeps its script for as long as that is open. With no script it is empty and takes no change.
 /// </summary>
 internal sealed class ScriptField
 {
