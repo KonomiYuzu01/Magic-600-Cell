@@ -10,7 +10,7 @@ stops the run, and `finish` alone never passes. The driver's evidence can carry 
 | Check | In the evidence now | Still missing | A trace that has to fail |
 |---|---|---|---|
 | G1 | build, session, epoch, sample mode and services at every start | model, kernel, tables, overlay, display and graphics card, from the program | another build at the second start |
-| G2 | the journal's length and digest at every picture, and its bytes at the end | the replay is there for one closed session (`rust/c600-k2-judge`); how it is held against the pictures is not | one changed state digest |
+| G2 | the journal's length and digest at every picture, and its digest at the end (the bytes stay in the unit's world) | the replay is there for one closed session (`rust/c600-k2-judge`); how it is held against the pictures is not, nor what writes its `EXPECT.json`, which always names the `jumble` block, because a single turn needs that menu too | one changed state digest |
 | G3 | the count of prepared entries, pinned at the start | the target of each undo, from the replay | an undo that takes back a prepared entry |
 | G4 | every input with its time, between two positions of the journal; for every decision the picture that the solver had, and how many previews had come up before it | the event that each commit belongs to, the preview that it binds, and that this preview was whole on that picture, from the program | two commits after one event; a commit without a presented preview |
 | G5 | the journal around every list of inputs | each refusal with its reason, from the program | a refused action that adds an entry |
