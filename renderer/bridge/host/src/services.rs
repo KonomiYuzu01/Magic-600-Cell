@@ -10,7 +10,8 @@
 //! The documents lie in the folders the solver opened ([`m6h_open_folder`]) and nowhere else. The live session's log and
 //! its recovery checkpoints lie in [`SAVES`] in the session's own folder, which no document names. All sessions of the
 //! program share one table of the files that a document, a save, an export or a session's log has ([`Places`]), and the
-//! unsaved documents that a session's last exit kept in its log are open again when the session is. An export has its file
+//! documents that a session's last exit kept are open again when the session is, each with its file where that is there
+//! still (`saves/places.json` has the folders, for this machine alone). An export has its file
 //! from the moment that its row is admitted, so one whose file is another's is refused at once, and no job begins.
 //!
 //! ## A document in an answer
@@ -434,7 +435,7 @@ pub unsafe extern "C" fn m6h_services(handle: *mut ShellHost) -> i32 {
 /// Opens the folder at `folder` (an absolute path, UTF-8, `folder_len` bytes) to the session's documents: the solver
 /// picked it, or a file in it. `{"version", "folder"}` gives the name its documents begin with: a file in it is
 /// `<folder>/<path in it>`, with `/` and spelled as the file system spells it. The folders are the open session's: another
-/// session starts with none. A folder that is, holds or lies in a session's folder answers [`M6H_E_HOST`].
+/// session starts with those of the documents that came back. A folder that is, holds or lies in a session's folder answers [`M6H_E_HOST`].
 ///
 /// # Safety
 ///
@@ -459,7 +460,8 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
 /// "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
 /// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
-/// closed; each document is the module's object; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// closed; each document is the module's object, with `detached` and `place` while it has no file, or none that has its text,
+/// for a reason that lies outside the program (`DocumentStore::listed`): the path in `place` is for the window alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
 /// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
 /// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
@@ -481,7 +483,7 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
             let (folders, documents) = services.documents()?;
             let names = folders.names().iter().map(|name| text(name)).collect();
             let fields = documents.with(|store| {
-                let rows = store.open_documents().into_iter().map(|id| store.told(Some(id), None)).collect();
+                let rows = store.open_documents().into_iter().filter_map(|id| store.listed(id).ok()).collect();
                 json::object([
                     ("session", text(&revision.session)),
                     ("epoch", Value::Int(revision.epoch as i64)),

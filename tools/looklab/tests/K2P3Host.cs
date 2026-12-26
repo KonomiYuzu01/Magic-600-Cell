@@ -24,11 +24,13 @@ internal static partial class Program
         public required string Kind { get; init; }
         public required long Number { get; init; }
         public string? File, Saved;
+        // K2 P4-30 (documents/links.rs): the whole path of a file that it does not have now, and why it has none or none with its text.
+        public string? Link, Note;
         public byte[] Bytes = Array.Empty<byte>();
         public long Edit;
         public string Text => Encoding.UTF8.GetString(Bytes);
         public string Hash => Document.Hash(Bytes);
-        public bool Dirty => Saved != Hash;
+        public bool Dirty => File == null || Note != null || Saved != Hash;
         public bool Readable { get { try { Strict.GetString(Bytes); return true; } catch (DecoderFallbackException) { return false; } } }
     }
 
@@ -112,13 +114,16 @@ internal static partial class Program
         public SolveTexts Solve { get; }
 
         // Moved: each solve has a step to undo and one to redo. Log: what the last exit left in the log of the solve that opens.
-        public K2P3Host(bool open = true, bool moved = false, Func<string, (string Id, string File)[]>? starts = null, Action<K2P3Disk>? files = null, IReadOnlyList<(string Id, string Kind, byte[] Bytes)>? log = null)
+        // Places: what stands beside its texts of their files, and Gone: the folders that do not open.
+        public K2P3Host(bool open = true, bool moved = false, Func<string, (string Id, string File)[]>? starts = null, Action<K2P3Disk>? files = null, IReadOnlyList<(string Id, string Kind, byte[] Bytes)>? log = null,
+            IReadOnlyDictionary<string, (string Path, string? Saved)>? places = null, params string[] gone)
         {
-            (cursor, length) = moved ? (1, 2) : (0, 0); session = new K2P1Session(cursor, length); this.starts = starts; files?.Invoke(Disk);
+            (cursor, length) = moved ? (1, 2) : (0, 0); session = new K2P1Session(cursor, length); this.starts = starts; files?.Invoke(Disk); Gone.UnionWith(gone);
+            Files = new FileChoice((question, folder, taken) => { (Dialog, DialogFolder, answer) = (question, folder, taken); Dialogs++; return null; });
             Gate = new SessionGate(K2P3Registry.Value, Feed, this);
             Feed.Said += (text, _) => Said.Add(text);
             if (open) Begins();
-            Restores(log);
+            Restores(log, places);
             Open = open;
             Read();
             Services = new SessionServices(SessionServices.Documents(), Feed, this);
@@ -206,16 +211,27 @@ internal static partial class Program
         // and without a file.
         public void Opens(string name)
         {
-            drafts[session.Name] = Docs.Where(one => one.Value.Dirty).Select(one => (one.Key, one.Value.Kind, one.Value.Bytes)).ToList();
+            (drafts[session.Name], linked[session.Name]) = (Docs.Where(one => one.Value.Dirty).Select(one => (one.Key, one.Value.Kind, one.Value.Bytes)).ToList(), Places());
             session = session.Next(name, cursor, length);
             Docs.Clear(); Folders.Clear(); Further.Clear(); live.Clear(); (job, untitled, numbers, commands, sessionFile, sessionSaved, capture, active) = (0, 0, 0, 0, null, null, null, null);
             Begins();
-            Restores(drafts.GetValueOrDefault(name));
+            Restores(drafts.GetValueOrDefault(name), linked.GetValueOrDefault(name));
         }
-        private void Restores(IReadOnlyList<(string Id, string Kind, byte[] Bytes)>? kept)
+        // saves/places.json, and every text of the session as it lies beside it (links.rs, generation.rs).
+        private readonly Dictionary<string, IReadOnlyDictionary<string, (string Path, string? Saved)>> linked = new();
+        public IReadOnlyDictionary<string, (string Path, string? Saved)> Places() => Docs.Where(one => (one.Value.File ?? one.Value.Link) != null).ToDictionary(one => one.Key, one => (one.Value.Link ?? Place(one.Value.File!), one.Value.Saved));
+        public IReadOnlyList<(string Id, string Kind, byte[] Bytes)> Texted => Docs.Select(one => (one.Key, one.Value.Kind, one.Value.Bytes)).ToArray();
+        private void Restores(IReadOnlyList<(string Id, string Kind, byte[] Bytes)>? kept, IReadOnlyDictionary<string, (string Path, string? Saved)>? places)
         {
-            foreach (var (id, kind, bytes) in kept ?? Array.Empty<(string, string, byte[])>()) Insert(id, kind, null, bytes, null);
-            back = Docs.Where(one => one.Value.File == null).Select(one => one.Key).ToArray();
+            foreach (var (id, kind, bytes) in kept ?? Array.Empty<(string, string, byte[])>())
+            {
+                Insert(id, kind, null, bytes, null);
+                if (places == null || !places.TryGetValue(id, out var place)) continue;
+                K2P3Doc doc = Docs[id]; (doc.Link, doc.Saved, doc.Note) = (place.Path, place.Saved, "folder"); string folder = Path.GetDirectoryName(place.Path)!;
+                if (Gone.Any(gone => Same(gone, folder))) continue;
+                string file = Granted(folder) + "/" + Path.GetFileName(place.Path); if (Holder(place.Path) != null) doc.Note = "held"; else Attach(doc, file);
+            }
+            back = (kept ?? Array.Empty<(string Id, string Kind, byte[] Bytes)>()).Select(one => one.Id).ToArray();
         }
         public void Switch(string name) { Opens(name); Read(); Services.Settle(); }
 
@@ -339,6 +355,12 @@ internal static partial class Program
         private byte[] Bytes(string file) => Disk.Raw.TryGetValue(Place(file), out byte[]? bytes) ? bytes : throw K2P3Refusal.Form($"`{file.Split('/', 2)[1]}` does not read: not found");
         private static string? Kind(string file) => file.EndsWith(".c600log", StringComparison.Ordinal) ? "log" : file.EndsWith(".6cs", StringComparison.Ordinal) ? "script" : null;
         // The document whose file lies there, the session's own log among them, and a write that would go over it.
+        // Gives a document its file again: its text stays, and it is saved where the file has it or what the document read or saved last.
+        private void Attach(K2P3Doc doc, string file)
+        {
+            string? found = Disk.Raw.TryGetValue(Place(file), out byte[]? there) ? Document.Hash(there) : null;
+            (doc.File, doc.Link, doc.Note) = (file, null, found == null ? "file" : found == doc.Hash || found == doc.Saved ? null : "changed"); if (doc.Note == null) doc.Saved = found;
+        }
         private string? Holder(string at) => sessionFile != null && Place(sessionFile) == at ? "session" : Docs.FirstOrDefault(one => one.Value.File is { } file && Place(file) == at).Key;
         private void Free(string? document, string file) { if (Holder(Place(file)) is { } holder && holder != document) throw K2P3Refusal.Form($"`{file}` is the file of another open document"); }
         // A file that is there and not the document's own stays, where the solver is asked first (documents.rs, unused).
@@ -361,6 +383,12 @@ internal static partial class Program
             };
             if (made is { } new_) told["made"] = new_;
             return told;
+        }
+        // What the list and a document's own reading say more: where its file is, where that is not as it was (DocumentStore::listed).
+        private Dictionary<string, object?> Listed(string id)
+        {
+            Dictionary<string, object?> told = Told(id); K2P3Doc doc = Docs[id]; if (doc.Link != null) told["detached"] = Path.GetFileName(doc.Link);
+            if (doc.Note != null) told["place"] = new { state = doc.Note, path = doc.Link }; return told;
         }
         private object Refused(JsonElement args)
         {
@@ -392,6 +420,7 @@ internal static partial class Program
                     string file = Arg("file"), kind = Kind(file) ?? throw K2P3Refusal.Form($"`{file}` is not a log or a script"); Did.Add("opened " + Path.GetFileName(file));
                     // One file is one document: the open one is the answer.
                     if (Holder(Place(file)) is { } open) { active = open; return open == "session" ? Log(sessionFile!, sessionSaved != K2P3Hash(Snapshot())) : Told(open, made: false); }
+                    if (Docs.FirstOrDefault(one => one.Value.Link is { } link && Same(link, Place(file))) is { Key: { } detached } one) { Attach(one.Value, file); active = detached; return Told(detached, made: false); }
                     byte[] bytes = Bytes(file); string id = starts?.Invoke(session.Name).FirstOrDefault(one => one.File == file).Id ?? file;
                     for (int n = 2; Docs.ContainsKey(id); n++) id = file + "-" + n;
                     Insert(id, kind, file, bytes, Document.Hash(bytes)); active = id; return Told(id, made: true);
@@ -401,7 +430,7 @@ internal static partial class Program
                     bool own = Arg("document") == "session"; string to = Arg("destination");
                     if (Kind(to) != (own ? "log" : Held(Arg("document")).Kind)) throw K2P3Refusal.Form(own ? "the live session is saved as a `.c600log`" : "the destination names another kind of document");
                     Free(Arg("document"), to); Unused(own ? sessionFile : Held(Arg("document")).File, to, asks);
-                    if (!own) return Save(Arg("document"), to);
+                    if (!own) return Save(Arg("document"), to, asks && Held(Arg("document")).File == to);
                     Place(to); return Write(sessionFile = to);
                 case "file.log.export": Free(null, Arg("destination")); Unused(null, Arg("destination"), asks); break;
                 case "file.document.close" when Arg("document") == "session": throw K2P3Refusal.Form("the live session does not close");
@@ -460,9 +489,15 @@ internal static partial class Program
             }
         }
 
-        private object Save(string id, string file)
+        private object Save(string id, string file, bool looks = true)
         {
-            K2P3Doc doc = Held(id); Disk.Raw[Place(file)] = doc.Bytes; (doc.File, doc.Saved) = (file, doc.Hash); Did.Add("saved " + Path.GetFileName(file)); return Told(id, made: false);
+            K2P3Doc doc = Held(id);
+            // Bytes that are neither its text nor what it read or saved last are another's (links.rs, changed).
+            if (looks && Disk.Raw.TryGetValue(Place(file), out byte[]? there) && Document.Hash(there) is { } found && found != doc.Hash && found != doc.Saved)
+            {
+                doc.Note = "changed"; throw new K2P3Refusal(ServiceAnswers.Confirm, $"`{file}` changed on disk since this document read or saved it");
+            }
+            Disk.Raw[Place(file)] = doc.Bytes; (doc.File, doc.Saved, doc.Link, doc.Note) = (file, doc.Hash, null, null); Did.Add("saved " + Path.GetFileName(file)); return Told(id, made: false);
         }
 
         // An export of services.rs: without a session, or without the service, it gives the reason after its code.
@@ -485,21 +520,25 @@ internal static partial class Program
         public (bool, string, string) OpenFolder(string folder) => Give("folder " + folder, "documents", () =>
         {
             if (Gone.Any(gone => Same(gone, folder))) throw K2P3Refusal.Form("the folder does not open: not found");
-            if (Folders.FirstOrDefault(one => Same(one.Value, folder)).Key is { } known) return new { version = 1, folder = known };
+            return new { version = 1, folder = Granted(folder) };
+        });
+        private string Granted(string folder)
+        {
+            if (Folders.FirstOrDefault(one => Same(one.Value, folder)).Key is { } known) return known;
             // The disk's own spelling of the path.
             string full = Disk.Raw.Keys.Select(file => Path.GetDirectoryName(file)!).FirstOrDefault(one => Same(one, folder)) ?? Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), own = Path.GetFileName(full), name = own;
             for (int n = 2; Folders.ContainsKey(name); n++) name = own + "-" + n;
-            Folders[name] = full; return new { version = 1, folder = name };
-        });
+            Folders[name] = full; return name;
+        }
         public (bool, string, string) Documents() => Give("documents", "documents", () => new
         {
             version = 1, opening = Opening, session = session.Name, epoch = 1, moved = false, folders = Folders.Keys.Order(StringComparer.Ordinal), session_file = sessionFile ?? "session.c600log", active = active == "session" || active != null && Docs.ContainsKey(active) ? active : null,
-            documents = Docs.Keys.Select(id => Told(id)).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null },
+            documents = Docs.Keys.Select(Listed).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null },
             recordings = Absent.ContainsKey("recording") ? null : Recordings.Select(one => new { name = one.Key, steps = one.Value, playable = !Unplayable.ContainsKey(one.Key), why = Unplayable.TryGetValue(one.Key, out string? why) ? new { code = "EV4:input.recording_state", message = why } : null }).ToArray(),
         });
         (bool, string, string) IServiceHost.Document(string document) => Give("document " + document, "documents", () =>
         {
-            K2P3Doc doc = Held(document); Dictionary<string, object?> told = Told(document); (told["version"], told["opening"], told["contents"]) = (1, Opening, doc.Readable ? doc.Text : null); return told;
+            K2P3Doc doc = Held(document); Dictionary<string, object?> told = Listed(document); (told["version"], told["opening"], told["contents"]) = (1, Opening, doc.Readable ? doc.Text : null); return told;
         });
         // An edit answers no key: with one on its way it does nothing.
         public (bool, string, string) Edit(string expect, string contents)
@@ -528,6 +567,21 @@ internal static partial class Program
             });
         }
         public SentCall Send(string row, string args, UserEvent? asked, string expect) => Gate.Send(row, args, asked, expect);
+
+        // K2 P4-30: the window's file dialog. It stands until the test answers it, and the window goes on meanwhile. Dialogs: how many opened.
+        private Action<IReadOnlyList<string>, int>? answer;
+        public FileChoice Files { get; }
+        public FileQuestion? Dialog { get; private set; }
+        public string? DialogFolder { get; private set; }
+        public int Dialogs { get; private set; }
+        // A row as the solver runs it in the window (ServicesAdapter.Execute). Why nothing happened, or null.
+        public string? Picks(string row, string? argument = null)
+        {
+            if (Services.Reason(row, argument) is { } why) return why;
+            if (Services.Choose(row, argument, K2P3Registry.Value.Commands[row].Label) is var (question, chosen)) return Files.Ask(question, paths => chosen(paths[0]));
+            Services.Run(row, argument, K2P3Press); return null;
+        }
+        public void Picked(string? path, int kind = 0) { Dialog = null; answer!(path == null ? Array.Empty<string>() : new[] { path }, kind); }
 
         // A row as the palette runs it: its reason first.
         public string? Run(string row, string? argument, UserEvent? asked = null)

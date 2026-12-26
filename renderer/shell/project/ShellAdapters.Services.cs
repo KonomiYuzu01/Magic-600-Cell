@@ -148,7 +148,30 @@ internal sealed class ServicesAdapter : IServicesAdapter
             D02.ShellDocuments.Search(argument!);
             return;
         }
+        // A program names its files; the solver may choose them.
+        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label) is var (question, chosen))
+        {
+            var why = FileDialogs.Files.Ask(question, paths =>
+            {
+                // The answer comes later: the window may have another host by then.
+                if (ReferenceEquals(_services, services))
+                {
+                    chosen(paths[0]);
+                    Ran(services, command);
+                }
+            });
+            if (why != null)
+            {
+                seat.Frame.Say(why, true);
+            }
+            return;
+        }
         services.Run(command, argument, asked);
+        Ran(services, command);
+    }
+
+    private void Ran(SessionServices services, string command)
+    {
         Show(services, DocumentSet.Handles(command));
         if (services.Asks)
         {
@@ -176,7 +199,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         if (_services is { } services && _seat is { } seat && services.TakeQuestion() is { } file)
         {
-            Sheet(seat).Ask(QuestionSheet.Replace, new[] { $"`{file.File}` is there already." }, Array.Empty<QuestionSheet.Row>(),
+            Sheet(seat).Ask(QuestionSheet.Replace, new[] { file.Words }, Array.Empty<QuestionSheet.Row>(),
                 new(QuestionSheet.ReplaceWord, () => services.Replace(file, UserEvent.Click("replace file"))));
         }
     }
@@ -236,16 +259,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
             loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left);
 
-        // The line asks for the path; the row's own answer says what became of it.
-        void SaveAs(string document)
-        {
-            if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette)
-            {
-                palette.Open();
-                palette.Type($"> {SaveAsRow} {document}:");
-                palette.Query.CaretColumn = palette.Query.Text.Length;
-            }
-        }
+        // The file dialog asks for the path; the row's own answer says what became of it.
+        void SaveAs(string document) => Execute(SaveAsRow, document + ":", UserEvent.Click("save as in a question"));
     }
 
     public void Views(bool global, bool local) => _services?.ViewsChanged();

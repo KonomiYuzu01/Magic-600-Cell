@@ -528,11 +528,25 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     run.done("view.open", view("chart"));
     run.done("operation.preview", draft("own"));
 
-    let (code, _) = run.refused("file.document.open", args([("file", &file)]));
-    assert_eq!(code, "LG3:capability.not_granted", "the folder is not open in this session yet");
-    assert_eq!(run.docs(), folder);
-    run.done("file.document.open", args([("file", &file)]));
-    assert_eq!(field(&run.document(&file), "contents"), string("// two\n"));
+    // The document has its file again (K2 P4-30): its folder is open, the file goes to its tab, and a save knows what it
+    // last read there.
+    assert_eq!(field(&run.documents(), "folders"), Value::Array(vec![string(&folder)]));
+    let back = run.document(&id);
+    assert_eq!((field(&back, "file"), field(&back, "dirty")), (string(&file), Value::Bool(false)));
+    assert_eq!((field(&back, "contents"), back.get("place")), (string("// two\n"), None));
+    let again = run.told("file.document.open", args([("file", &file)]));
+    assert_eq!((word(&again, "document"), field(&again, "made")), (id.clone(), Value::Bool(false)));
+    run.edit(&id, "// three\n");
+    std::fs::write(run.docs.join("a.6cs"), "// theirs\n").expect("another program's file");
+    let (code, _) = run.refused("file.document.save", args([("document", &id)]));
+    assert_eq!(code, "KN5:input.confirmation_required");
+    assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// theirs\n");
+    assert_eq!(word(&run.document(&id), "place/state"), "changed");
+    // The solver's yes goes as a Save As onto the document's own file.
+    let over = args([("document", &id), ("destination", &file)]);
+    let yes = with_fields(&run.expect("file.document.save_as", &over), [("replace", truth(true))]);
+    run.ok(run.checked(&yes.canonical(), "file.document.save_as", &over).0);
+    assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// three\n");
 
     // The recording was kept, and it plays with the version of the module that its step names, not with another.
     run.tool();
