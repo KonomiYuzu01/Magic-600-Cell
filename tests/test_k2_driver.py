@@ -1,10 +1,11 @@
 """The driver of K2's solver-agent runs (renderer/shell/k2_reference: driver.py, record.py, window.py, surroundings.py, paid.py, serve.py,
-play.py, cards.py, feel.py, tools.json), played by scripted models on the stand-ins of fakes.py: no window, no input, no network, no model.
-The spending ledger is a temporary one, and time passes only where a test lets it, except with the processes of the subscription's
-channel. R3-01 to R3-14 are the findings of the driver's third read, R4-01 to R4-19 those of the fourth, R5-1 to R5-5 those of the
+play.py, private_record.py, cards.py, feel.py, tools.json), played by scripted models on the stand-ins of fakes.py: no window, no input, no
+network, no model. The spending ledger is a temporary one, and time passes only where a test lets it, except with the processes of the
+subscription's channel and with the pipe of the private record. R3-01 to R3-14 are the findings of the driver's third read, R4-01 to R4-19 those of the fourth, R5-1 to R5-5 those of the
 fifth. Standard library only.
 """
 import ast
+import base64
 import contextlib
 import copy
 import http.client
@@ -14,6 +15,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -38,6 +40,7 @@ import feel  # noqa: E402
 import fixtures  # noqa: E402
 import paid  # noqa: E402
 import play  # noqa: E402
+import private_record  # noqa: E402
 import record  # noqa: E402
 import serve  # noqa: E402
 import solve_test  # noqa: E402
@@ -139,13 +142,14 @@ class Case(unittest.TestCase):
         return [unit.serve(block["id"])[0] for block in whole["content"] if block["type"] == "tool_use"][0]
 
     def play(self, unit, *turns, ask=None):
-        """Plays the turns on the port itself; `told` is then every message to the solver, the prompt first."""
+        """Plays the turns on the port itself; one may be a function that is called when its time comes. `told` is then every message to
+        the solver, the prompt first."""
         self.told = [unit.prompt]
 
         def talk():
             self.told.append(unit.begin())
             for turn in turns:
-                self.told.append(self.answer(unit, turn))
+                self.told.append(self.answer(unit, turn() if callable(turn) else turn))
         return unit.played(talk, ask)
 
     def hidden(self, *said):
@@ -2200,17 +2204,748 @@ class Channels(Case):
             "1 done."])
 
 
+def canon(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+class Host:
+    """The program's half of the private record as J3 has to speak it: a row for all that it does, and at the end its own count of what
+    began. `lost` are rows, by their kind and their number of this kind, that get their `seq` and never arrive; work that is `untold` is
+    counted at its admission and has no row at all."""
+
+    def __init__(self, write, launch, lost=()):
+        self.write, self.launch, self.lost = write, launch, lost
+        self.works, self.rows, self.last, self.told = {"dispatch": 0, "job": 0}, 0, "", []
+
+    def row(self, kind, **fields):
+        self.rows, self.told = self.rows + 1, [*self.told, kind]
+        body = {"at": time.perf_counter_ns(), "from": "host", "kind": kind, "launch": self.launch, "seq": self.rows, **fields}
+        self.last = record.sha(canon(body))
+        if (kind, self.told.count(kind)) not in self.lost:
+            self.write(canon(body) + b"\n")
+
+    def work(self, kind, fate, opening=1, actions=(), untold=False):
+        self.works[kind] += 1
+        if untold:
+            return
+        number = {"id": self.works[kind], "work": kind}
+        command = record.sha(actions[0]["command"].encode()) if actions else None
+        self.row("begin", **number, command=command, opening=opening)
+        for one in actions:
+            self.row("action", **number, order=one["order"], state=one["post"])
+        self.row("end", **number, fate=fate)
+
+    def stop(self):
+        self.row("stop", lost=0)
+        self.write(canon({"last": self.last, "rows": self.rows, "works": self.works}) + b"\n")
+
+
+class Solve:
+    """A journal with just what the reader of the stream looks at."""
+    EPOCHS = itertools.count(1)
+
+    def __init__(self, folder):
+        self.path, self.epoch = folder / "journal", next(self.EPOCHS)
+        folder.mkdir(parents=True, exist_ok=True)
+        if not self.path.exists():
+            self.add({"record": "command_session", "epoch": self.epoch, "start": record.sha(b"solved"), "session": folder.name})
+        else:
+            self.add({"record": "command_epoch", "epoch": self.epoch})
+        frames = self.frames()
+        self.genesis, self.order = record.sha(canon(frames[0])), sum("transaction" in frame for frame in frames)
+
+    def frames(self):
+        data, at, found = self.path.read_bytes(), 0, []
+        while at < len(data):
+            size = struct.unpack_from("<I", data, at)[0]
+            found.append(json.loads(data[at + 8:at + 8 + size]))
+            at += size + 40
+        return found
+
+    def add(self, frame):
+        text = canon(frame)
+        with open(self.path, "ab") as file:
+            file.write(struct.pack("<II", len(text), len(text) ^ 0xFFFFFFFF) + text + record.hashlib.sha256(text).digest())
+
+    def turn(self, name):
+        self.order += 1
+        done = {"command": f"{name}#{self.order}", "order": self.order, "post": record.sha(f"{name} {self.order}".encode()), "row": "twist.apply"}
+        self.add({"record": "command_action", "transaction": done})
+        return done
+
+
+class Recorded(fakes.Program):
+    """The fake program with a solve that the reader can read. It starts and ends as window.py does it, and tells the record what it does."""
+    lost, untold, silent_end = (), False, False
+
+    def open(self):
+        self.host, line = None, self.record.launch()
+        if line:
+            self.host = Host(getattr(line, "write", lambda data, end=getattr(line, "end", None): os.write(end, data)), line.launch, self.lost)
+        self.line, self.solve = line, Solve(self.journal.parent)
+        answer = super().open()
+        if self.host:
+            self.host.row("opening", opening=1, genesis=self.solve.genesis, epoch=self.solve.epoch)
+            self.host.work("job", "failed", untold=self.untold)
+        return answer
+
+    def turns(self):
+        return [frame["transaction"]["command"].split("#")[0] for frame in (self.solve.frames() if self.journal.exists() else []) if "transaction" in frame]
+
+    def turn(self, name):
+        done = self.solve.turn(name)
+        if self.host:
+            self.host.work("dispatch", "committed", actions=[done])
+
+    def do(self, action, until):
+        done = super().do(action, until)
+        if not self.running:
+            self.ends()
+        return done
+
+    def ends(self):
+        if self.host and not self.silent_end:
+            self.host.row("closing", opening=1)
+            self.host.stop()
+        self.host = None
+        if self.line:
+            self.line.close()
+        self.line = None
+        self.record.exit(self.code)
+
+    def close(self):
+        if self.running:
+            self.ends()
+        return super().close()
+
+
+class Straight:
+    """A line without pipe and thread: what the program hands over is heard before it does anything more."""
+
+    def __init__(self, launch, hear):
+        self.launch, self.write, self.thread, self.close = launch, hear, mock.Mock(is_alive=lambda: False), lambda: None
+
+
+def verdict(stream, ends, folders):
+    """What the record's reader says, 0, 2 or 4, by the rules that c600-k2-judge has for the form of the stream and for its ends. The real
+    one is asked too if M600_K2_JUDGE names its program, and has to say the same."""
+    def rule():
+        *lines, rest = stream.read_bytes().split(b"\n")
+        rows, before = [json.loads(line) for line in lines[1:]], record.sha(lines[0])
+        for number, (line, row) in enumerate(zip(lines[1:], rows), 1):
+            if (row["n"], row["prev"], canon(row)) != (number, before, line):
+                return 2
+            before = record.sha(line)
+        if rest:
+            return 2
+        kept, at, before = json.loads(ends.read_bytes()), 0, {number: record.sha(line) for number, line in enumerate(lines)}
+        if kept["header"] != json.loads(lines[0]) or len(kept["solves"]) != len(folders):
+            return 4
+        for number, launch in enumerate(kept["launches"], 1):
+            heads, begun, last = {"driver": [0, ""], "host": [0, ""]}, {"dispatch": 0, "job": 0}, None
+            while last != "exit":
+                if at == len(rows) or rows[at]["body"]["launch"] != number:
+                    return 4
+                body = rows[at]["body"]
+                if (last is None) != (body["kind"] == "launch"):
+                    return 2
+                head, stopped, last, at = heads[body["from"]], last == "stop", body["kind"], at + 1
+                head[:] = [head[0] + 1, record.sha(canon(body))]
+                begun[body.get("work", "job")] += last == "begin"
+                if body["seq"] != head[0] or last == "launch" and body["nonce"] != launch["nonce"] or last == "exit" and (
+                        not stopped or body["code"] != launch["exit"]):
+                    return 4
+            if heads != {name: [one["rows"], one["last"]] for name, one in launch["producers"].items()} \
+                    or [at, before[at]] != [launch["rows"], launch["last"]] or begun != launch["works"]:
+                return 4
+        opened = [row["body"]["genesis"] for row in rows if row["body"]["kind"] == "opening"]
+        for folder, solve in zip(folders, kept["solves"]):
+            frames = Solve.frames(mock.Mock(path=folder / "journal"))
+            if record.sha(canon(frames[0])) != solve["genesis"] or record.sha((folder / "journal").read_bytes()) != solve["journal"] \
+                    or sum("transaction" not in frame for frame in frames[solve["start"]:]) != opened.count(solve["genesis"]):
+                return 4
+        return 0 if at == len(rows) else 4
+    said, real = rule(), os.environ.get("M600_K2_JUDGE")
+    if real:
+        done = subprocess.run([real, "evidence", str(stream), "--ends", str(ends), *map(str, folders)], capture_output=True, text=True, timeout=300)
+        assert done.returncode == said, (done.returncode, said, done.stderr)
+    return said
+
+
+class Private(Case):
+    """private_record.py. What must never happen, by the numbers of its brief: 1 the solver's side gets to the record, or it holds more than
+    digests and numbers; 2 a decision is tied to a picture that the solver had not received; 3 an action that was left out at a preview is
+    done later, or lost without a word; 4 the ends agree with the stream because one was copied from the other; 5 the ledger, the limits or
+    what the solver reads change; 6 a record that cannot be written passes for one that was kept, or the unit goes on without it; 7 without a record anything is different."""
+
+    def setUp(self):
+        super().setUp()
+        place = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(place.cleanup)
+        self.root = Path(place.name).resolve() / "records"
+        self.root.mkdir()
+
+    def recorded(self, task="M1", kept=True, **more):
+        """A unit with a record of its own, as play.py puts them together."""
+        with mock.patch.object(fakes, "Program", Recorded):
+            unit = self.unit(task, **more)
+        self.program.record = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {
+            "build": "a" * 64, "fixture": "c" * 64, "unit": unit.name}, {"kernel": "k", "identity": {}, "jumble": {}}, self.world)
+        unit.record = self.program.record if kept else None
+        if not kept:
+            self.program.record = mock.Mock(launch=lambda: None)
+        return unit
+
+    def place(self, segment=1):
+        return next(self.root.glob(f"run1.M1.1.evidence-{segment}-*"))
+
+    def choices(self, *kinds, segment=1):
+        """The bodies of the driver's own rows, whose chain has to hold."""
+        head, *lines = (self.place(segment) / "choices.jsonl").read_bytes().splitlines()
+        self.assertEqual(json.loads(head)["format"], "c600-k2-choices-1")
+        before, found = record.sha(head), []
+        for number, line in enumerate(lines, 1):
+            row = json.loads(line)
+            self.assertEqual((row["n"], row["prev"], canon(row)), (number, before, line))
+            before = record.sha(line)
+            found.append(row["body"])
+        return [body for body in found if not kinds or body["kind"] in kinds]
+
+    def read(self, segment=1, folders=None, stream=None):
+        return verdict(stream or self.place(segment) / "stream.jsonl", self.folder / "evidence" / f"ends-{segment}.json",
+                       folders or sorted(path.parent for path in self.world.rglob("journal")))
+
+    def states(self):
+        return [row["state"] for row in self.rows("record")]
+
+    def straight(self):
+        """From here on the program's rows are heard at once, so that a test knows when the record is lost."""
+        patch = mock.patch.object(private_record, "Line", Straight)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def lose(self):
+        """The record is lost, and no row of the unit is written just then: the program hands over a text."""
+        self.program.host.row("closing", opening="quiet")
+        self.assertTrue(self.program.record.lost)
+
+    # -- 1 --
+
+    def test_1_the_record_holds_digests_and_numbers(self):
+        words = "The Secret of /home/ada, and C:\\Users\\Ada"
+        unit = self.recorded(long=True)
+        self.play(unit, act({"do": "type", "text": words}, press("U")), ["note", {"text": words}], act(click(5_000, 0)), finish(words))
+        self.assertEqual(self.states(), ["began", "kept"])
+        for name in ("stream.jsonl", "choices.jsonl"):
+            for line in (self.place() / name).read_bytes().splitlines()[1:]:
+                for field, value in json.loads(line)["body"].items():
+                    self.assertTrue(type(value) in (int, type(None)) or re.fullmatch(r"[0-9a-f]{64}|[a-z]+", value), (field, value))
+        for path in [*self.place().iterdir(), self.folder / "evidence" / "ends-1.json"]:
+            for text in (words, words[4:10], str(self.root), str(self.folder), "Users", "toolu_", "msg_"):
+                self.assertNotIn(json.dumps(text)[1:-1].encode(), path.read_bytes(), path.name)
+
+    def test_1_what_the_program_hands_over_is_no_text(self):
+        """A path, a name or a sentence in a row of the program ends the record before it is written down."""
+        for field in ("C:\\Users\\Ada", "/home/ada", "Quiet corner", "quiet", "f" * 65, ["a"], {"a": 1}, True, 1.5):
+            with self.subTest(field):
+                self.setUp()
+                unit = self.recorded()
+                self.play(unit, lambda: self.program.host.row("closing", opening=field) or finish())
+                self.assertEqual(self.states(), ["began", "lost"])
+                self.assertNotIn(json.dumps(field).encode(), (self.place() / "stream.jsonl").read_bytes())
+        self.setUp()  # nor in the name of a field, nor in what it counted itself, which goes into the ends
+        unit = self.recorded()
+        self.play(unit, lambda: self.program.host.row("closing", opening=1, quiet=1) or finish())
+        self.assertEqual(self.states(), ["began", "lost"])
+        for word in ({"last": "quiet"}, {"works": {"quiet": 1}}, {"rows": "quiet"}):
+            self.setUp()
+            unit = self.recorded()
+
+            def stop(host):
+                host.write(canon({"last": host.last, "rows": host.rows, "works": host.works} | word) + b"\n")
+            with mock.patch.object(Host, "stop", stop):
+                self.ends(self.play(unit, finish()), "finish", "finished")
+            self.assertEqual(self.states(), ["began", "lost"])
+            self.assertNotIn(b"quiet", (self.folder / "evidence" / "ends-1.json").read_bytes())
+
+    # -- 2 --
+
+    def test_2_a_look_is_no_delivery_and_finish_delivers_nothing(self):
+        self.ends(self.play(self.recorded(), act(press("U")), [], act(click(5_000, 0)), finish()), "finish", "finished")
+        self.assertEqual([(row["look"], row["frame"]) for row in self.choices("look")], list(enumerate([row["frame"] for row in self.rows("seen")], 1)))
+        self.assertEqual([(row["delivery"], row["look"]) for row in self.choices("delivery")], [(1, 1), (2, 2)])
+        self.assertEqual([(row["decision"], row["delivery"], row["handed"]) for row in self.choices("decision")], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 2)])  # no channel says here that it carried the second one
+        self.assertEqual([row["kind"] for row in self.choices()][-2:], ["decision", "look"])
+        rows = {row["n"]: row["kind"] for row in self.rows()}
+        for body in self.choices("look", "delivery", "decision", "press"):  # each names its row of the evidence
+            self.assertEqual(rows[body["row"]], {"look": "seen", "delivery": "told", "press": "input"}.get(body["kind"], body["kind"]))
+
+    def talked(self, *script, faults=None):
+        """The subscription's channel, with what its client says: `see` is its report that the solver got the picture of these turns."""
+        unit, box, answers = self.recorded(faults=faults), queue.Queue(), queue.Queue()
+        self.talk = serve.Talk(unit.tools, box, queue.Queue(), answers, unit.note, self.clock)
+        self.talk.proven = True
+        for one in [*script, ("gone", "the script is over")]:
+            for item in one if isinstance(one, list) else [one]:
+                box.put(item)
+        unit.played(lambda: (unit.begin(), self.talk.until(unit)))
+        return [(row["delivery"], row["handed"]) for row in self.choices("decision")]
+
+    @staticmethod
+    def see(*content):
+        return "report", {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": list(content)}]}}
+
+    def test_2_an_answer_that_the_client_threw_away_was_not_delivered(self):
+        """The client takes its call back while the program works on it. The picture was taken and handed over, and nobody got it."""
+        image = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(fakes.picture("U")).decode()}
+        script = [Subscription.asks(1), Subscription.says(used(1)), self.see(image), Subscription.says(used(2, "finish", finish()[1])), Subscription.asks(2, "finish")]
+        self.assertEqual(self.talked(*script), [(1, 1), (2, 2)])
+        for said in ([], [self.see({"type": "text", "text": "The call was cancelled."})], [self.see(image | {"data": base64.b64encode(fakes.picture()).decode()})]):
+            self.setUp()
+            script[2:3] = [said]
+            self.assertEqual(self.talked(*script, faults={"do 1": lambda: self.talk.cancelled.add(1)}), [(1, 1), (1, 2)])
+
+    def test_2_a_request_that_was_lost_delivered_nothing(self):
+        """The decision after it names the picture of the request that was answered."""
+        unit, turns, asked = self.recorded(), iter([[act(press("U"))], None, [finish()]]), []
+
+        def send(body):
+            asked.append(body)
+            turn = next(turns)
+            if turn is None:
+                raise spend.NoReply("lost")
+            return fakes.reply(turn, next(NUMBERS)), {"id": "r", "nano": 1, "known": 1, "stop": None, "scope": None}
+        self.ends(paid.play(unit, send), "finish", "finished")
+        self.assertEqual([(row["delivery"], row["handed"]) for row in self.choices("decision")], [(1, 1), (2, 2)])
+        self.setUp()  # and a request that carried another picture than the last one ties the decision to neither
+        unit, turns = self.recorded(), iter([[act(press("U"))], [finish()]])
+        with mock.patch.object(paid, "picture", lambda messages: record.sha(fakes.picture())):
+            self.ends(paid.play(unit, send), "finish", "finished")
+        self.assertEqual([(row["delivery"], row["handed"]) for row in self.choices("decision")], [(1, 1), (1, 2)])
+
+    def test_2_both_channels_say_what_they_carried(self):
+        for name in ("paid", "subscription"):
+            with self.subTest(name):
+                self.setUp()
+                unit = self.recorded(clock=Subscription.Real)
+                result = Channels.carried(self, name, unit, [[act(press("U"))], [], [act(press("R")), act(press("F"))], [finish()]])
+                self.ends(result, "finish", "finished")
+                self.assertEqual([(row["delivery"], row["handed"]) for row in self.choices("decision")], [(1, 1), (2, 2), (2, 2), (3, 3)])
+                self.assertEqual((result["record"], self.read()), ("kept", 0))
+
+    # -- 3 --
+
+    def test_3_what_was_left_out_at_a_preview_is_written_down_and_never_done(self):
+        unit = self.recorded()
+        self.play(unit, act(press("U"), PREVIEW, COMMIT, press("R")), act(COMMIT), finish())
+        self.assertEqual(self.program.done, [press("U"), PREVIEW, COMMIT])
+        self.assertEqual([(row["kind"], row["decision"]) for row in self.choices("press", "dropped")],
+                         [("press", 1), ("press", 1), ("dropped", 1), ("press", 2)])
+        self.assertEqual([row["actions"] for row in self.choices("dropped")], [2])
+        self.assertEqual(self.told[2][1].split("\n")[0], f"1 done; 2 done; 3 not done; 4 not done. {UNSEEN}")
+        self.assertEqual([(row["press"], row["outcome"], row["events"]) for row in self.choices("pressed")], [(1, "done", 2), (2, "done", 2), (3, "done", 2)])
+        self.assertEqual(self.read(), 0)
+
+    def test_the_form_of_the_choices_is_the_one_in_the_head_of_the_file(self):
+        """Who reads them builds on that text: the names of each kind and of the header, and how rows and launches are counted."""
+        self.play(self.recorded("M4"), act(press("U"), PREVIEW, COMMIT), act(CLOSE), act({"do": "wait", "ms": 5}), finish())
+        rows, table = self.choices(), dict(re.findall(r"^    ([a-z]+) {3,}((?:[a-z]+, )+[a-z]+) {3,}", private_record.__doc__.split("Every body has")[1], re.M))
+        self.assertEqual(sorted(table), ["decision", "delivery", "dropped", "look", "press", "pressed"])
+        self.assertEqual({row["kind"]: sorted(row) for row in rows}, {
+            kind: sorted([*names.split(", "), "at", "from", "kind", "launch", "seq"]) for kind, names in table.items()})
+        header = json.loads((self.place() / "choices.jsonl").read_bytes().split(b"\n")[0])
+        self.assertIn("{" + ", ".join(f'"{name}"' for name in sorted(header)) + "}", private_record.__doc__)
+        self.assertEqual(header["attempt"], record.sha(b"run1.M1.1.evidence-1"))
+        for launch in (1, 2):
+            found = [row["seq"] for row in rows if row["launch"] == launch]
+            self.assertEqual(found, list(range(1, len(found) + 1)))
+        self.assertEqual([launch for launch, _ in itertools.groupby(row["launch"] for row in rows)], [1, 2])
+        for kind in ("look", "delivery", "decision", "press"):
+            self.assertEqual([row[kind] for row in rows if row["kind"] == kind], list(range(1, sum(row["kind"] == kind for row in rows) + 1)))
+        self.assertEqual([(row["kind"], row["press"]) for row in rows if "press" in row], [(kind, press) for press in range(1, 5) for kind in ("press", "pressed")])
+        self.assertEqual([(row["outcome"], row["events"] > 0) for row in rows if row["kind"] == "pressed"][-1], ("done", False))
+        for before, row in itertools.pairwise(rows):
+            if row["kind"] == "delivery":
+                self.assertEqual((before["kind"], row["look"]), ("look", before["look"]))
+
+    # -- 4 --
+
+    def test_4_a_whole_record_is_read_as_one(self):
+        self.ends(self.play(self.recorded("M4"), act(press("U"), press("R")), act(CLOSE), act(press("F")), finish()), "finish", "finished")
+        kept = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+        self.assertEqual([(launch["exit"], launch["works"]) for launch in kept["launches"]], [(0, {"dispatch": 2, "job": 1}), (0, {"dispatch": 1, "job": 1})])
+        self.assertEqual([(solve["start"], solve["length"], solve["frames"], solve["session"], solve["kernel"]) for solve in kept["solves"]], [(0, 3, 5, "session", "k")])
+        self.assertEqual((self.read(), len({launch["nonce"] for launch in kept["launches"]})), (0, 2))
+
+    def test_4_what_is_missing_is_missed(self):
+        """Work that no row tells of, rows that did not arrive, a last row and a launch that are gone, and a folder in the place of another."""
+        for change in ({"untold": True}, {"lost": (("end", 1),)}, {"lost": (("stop", 1),)}, {"silent_end": True}):
+            with self.subTest(change):
+                self.setUp()
+                with mock.patch.multiple(Recorded, **change):
+                    self.ends(self.play(self.recorded(), act(press("U")), finish()), "finish", "finished")
+                self.assertEqual((self.states(), self.read()), (["began", "kept"], 4))
+        self.setUp()
+        self.play(self.recorded("M4"), act(press("U")), act(CLOSE), finish())
+        whole, other = (self.place() / "stream.jsonl").read_bytes().splitlines(), self.folder / "other"
+        second = next(number for number, line in enumerate(whole) if b'"kind":"launch"' in line and number > 1)
+        for lines in (whole[:-1], whole[:second], whole[:1], whole + self.chained(whole, {"at": 1, "from": "driver", "kind": "launch", "launch": 3, "nonce": "0" * 64, "seq": 1})):
+            other.write_bytes(b"".join(line + b"\n" for line in lines))
+            self.assertEqual(self.read(stream=other), 4)
+        self.assertEqual(self.read(), 0)
+        for folder in (self.folder / "exchanged" / "session", self.folder / "empty" / "session"):  # the same turn, or none, in another solve
+            solve = Solve(folder)
+            solve.turn("U") if "exchanged" in str(folder) else None
+            self.assertEqual(self.read(folders=[folder]), 4)
+
+    @staticmethod
+    def chained(lines, body):
+        return [canon({"body": body, "n": len(lines), "prev": record.sha(lines[-1])})]
+
+    def test_4_the_ends_are_not_copied_from_the_stream(self):
+        """A row that the writer drops without a word, of either side and before it had a number there, is in the ends all the same."""
+        for kind in ("launch", "opening", "begin", "end", "closing", "stop", "exit"):
+            with self.subTest(kind):
+                self.setUp()
+                real = private_record.Chain.put
+
+                def put(chain, body):
+                    return None if body["kind"] == kind else real(chain, body)
+                with mock.patch.object(private_record.Chain, "put", put):
+                    self.play(self.recorded(), act(press("U")), finish())
+                self.assertEqual(self.read(), 2 if kind == "launch" else 4)
+        for kind in ("decision", "press"):  # these two the unit counts by itself
+            self.setUp()
+            real = private_record.Record.heard
+
+            def heard(kept, one, *given):
+                return None if one == {"press": "input"}.get(kind, kind) else real(kept, one, *given)
+            with mock.patch.object(private_record.Record, "heard", heard):
+                result = self.play(self.recorded(), act(press("U")), finish())
+            self.assertEqual((self.states(), result["record"]), (["began", "lost"], "lost"))
+
+    # -- 5 and 7 --
+
+    def test_5_with_and_without_a_record_the_solver_gets_the_same(self):
+        turns = [act(press("U"), PREVIEW, COMMIT), [], act(COMMIT), "cut", act(click(5_000, 0)), act(CLOSE), finish()]
+        found = []
+        for kept in (True, False):
+            self.setUp()
+            result = self.play(self.recorded("M4", kept=kept), *turns)
+            rows = [{name: value for name, value in row.items() if name not in ("before", "n", "at", "seen", "on", "reply", "ids", "ready", "journal", "record", "head", "files")}
+                    for row in self.rows() if row["kind"] != "record"]
+            found.append((self.told, rows, result["used"], result["refused"], result["minutes"], self.program.done))
+            self.assertEqual("record" in result, kept)
+        self.assertEqual(*found)
+        self.assertEqual((self.rows("record"), list(self.root.iterdir()), list((self.folder / "evidence").glob("ends*"))), ([], [], []))
+
+    # -- 6 --
+
+    def test_6_nothing_is_pressed_or_answered_after_a_row_that_could_not_be_written(self):
+        """Wherever the disk is full, from the folder to the last seal. A unit that had finished by then has finished all the same."""
+        self.straight()
+        found = set()
+        for step in itertools.count(0):
+            self.setUp()
+            count, then, over = itertools.count(1), [], []
+
+            def full(real):
+                def call(*given, **more):
+                    if next(count) == step:
+                        then.append((len(self.told), list(self.program.done), len(self.program.calls)))
+                        raise OSError(28, "No space left on the device C:\\private")
+                    return real(*given, **more)
+                return call
+            unit, made = self.recorded("M4"), {True: full(Path.mkdir), False: Path.mkdir}
+            with mock.patch.object(private_record.Chain, "add", full(private_record.Chain.add)), \
+                    mock.patch.object(Path, "mkdir", lambda path, *given, **more: made[self.root in path.parents](path, *given, **more)), \
+                    mock.patch.object(private_record, "replaced", full(spend.replaced)), \
+                    mock.patch.object(private_record.Chain, "seal", full(private_record.Chain.seal)):
+                result = self.play(unit, act(press("U"), press("F")), act(CLOSE), act(press("R")), lambda: over.append(1) or finish(),
+                                   ask=lambda *_: over.append(2) or "Fine.")
+            if step and not then:
+                break
+            if not step:
+                self.ends(result, "finish", "finished")
+                self.assertEqual((result["record"], self.states(), over[:2]), ("kept", ["began", "kept"], [1, 2]))
+                continue
+            self.ends(result, "finish" if over else "incomplete evidence", "finished" if over else "infrastructure")
+            self.assertEqual((result["record"], self.states().count("lost"), "kept" in self.states(), 2 in over), ("lost", 1, False, False), step)
+            self.assertEqual((len(self.told), self.program.done), then[0][:2], step)  # nothing more went in, and nothing more was said
+            self.assertFalse({"do", *["open"] * (not then[0][2])} & set(self.program.calls[then[0][2]:]), step)  # nor is the program started for nothing
+            self.assertEqual(self.program.turns(), [action["key"] for action in self.program.done if action["key"] != "F4"])
+            self.assertNotIn("No space", json.dumps(self.rows("record")))
+            found.add((result["reason"], len(self.program.done)))
+        self.assertGreater(step, 40)
+        self.assertEqual(found, {*(("incomplete evidence", done) for done in range(5)), ("finish", 4)})
+
+    def test_6_a_lost_record_costs_no_further_request(self):
+        """Wherever the loss falls, what was sent is booked, what was not sent costs nothing, and the ledger stops neither unit nor run."""
+        self.straight()
+        reserve = spend.Ledger._reserve
+
+        def reserved(ledger, *given):
+            if (name := reserve(ledger, *given)) == "r2":
+                self.lose()
+            return name
+        for name, faults, second, sent, still, done, reason in (
+                ("in an action", {"do 1": self.lose}, act(press("R")), 1, [], 1, "incomplete evidence"),
+                ("before the request leaves", {}, act(press("R")), 1, [], 1, "incomplete evidence"),
+                ("before the line stands", {"connect 2": self.lose}, act(press("R")), 1, ["r2"], 1, "incomplete evidence"),
+                ("while the solver thinks", {"messages 2": self.lose}, act(press("R")), 2, [], 1, "incomplete evidence"),
+                ("before a reply without a call", {"messages 2": self.lose}, None, 2, [], 1, "incomplete evidence"),
+                ("before the last reply", {"messages 2": self.lose}, finish(), 2, [], 1, "finish")):
+            with self.subTest(name):
+                self.setUp()
+                spend.Ledger().create()
+                unit = self.recorded("M6", faults=faults)
+                line = fakes.Connection([[act(press("U"))], [second] if second else [], [act(press("F"))], [finish()]], faults)
+                with mock.patch.object(spend.Ledger, "_reserve", reserved if not faults else reserve):
+                    result = paid.play(unit, paid.channel(unit, "the-key", line))
+                self.ends(result, reason, "finished" if reason == "finish" else "infrastructure")
+                self.assertEqual((result["record"], len(line.bodies), len(self.program.done)), ("lost", sent, done))
+                status, booked = spend.Ledger().status(), [row["booked"]["nano"] for row in self.rows("reply")]
+                self.assertEqual((len(booked), status["settled"], status["open"], status["reserved"] > 0), (sent, sum(booked) / spend.USD, still, bool(still)))
+                self.assertEqual((status["stopped"], status["units"][unit.name]["stopped"]), (None, None))
+                self.assertEqual(self.rows("question"), [])
+
+    def test_6_a_lost_record_gives_the_client_no_further_turn(self):
+        self.straight()
+        unit, began = self.recorded(), []
+        self.root.rename(self.root.with_name("gone"))
+        self.ends(unit.played(lambda: began.append(1)), "incomplete evidence")
+        self.assertEqual((began, self.program.calls.count("open"), self.states()), ([], 0, ["lost"]))  # not even a greeting
+        for script in ([Subscription.asks(1), Subscription.says(used(1))],
+                       [Subscription.says({"type": "text", "text": "Hm."}, why="end_turn"), ("report", {"type": "result", "subtype": "success"})],
+                       [Subscription.says(used(1, "Bash"))]):  # this call the client answers by itself, and would go on
+            self.setUp()
+            with mock.patch.object(serve.Talk, "begins", lambda *_: self.lose()):
+                self.talked(("report", {"type": "system", "subtype": "init"}), *script)
+            row = self.rows("result")[0]
+            self.assertEqual((row["reason"], row["record"], self.program.done), ("incomplete evidence", "lost", []))
+            self.assertTrue(self.talk.answers.empty() and self.talk.messages.empty())
+        self.setUp()  # and this end is stronger than a limit that is used up by then
+        self.ends(self.play(self.recorded(faults={"do 1": self.lose}, limits={"decisions": 1}), act(press("U"))), "incomplete evidence")
+        self.assertEqual((len(self.rows("told")), self.program.done), (1, [press("U")]))
+
+    def test_6_a_unit_whose_record_is_lost_does_not_go_on_another_time(self):
+        """It does not rest, whether the loss is found at the pause or at the last seal, and a driver that dies right after it is the last."""
+        for step, reason in (("seal", "paused"), ("seal", "lost focus"), ("put", "paused")):
+            self.setUp()
+            faults = {"do 1": Stop("lost focus")} if reason == "lost focus" else None
+            unit = self.recorded(long=True, faults=faults, rest=lambda: bool(self.program.calls.count("do")))
+            real = getattr(private_record.Chain, step)
+
+            def fails(chain, *given):
+                if step == "seal" or given[0]["kind"] == "pressed":
+                    raise OSError
+                return real(chain, *given)
+            with mock.patch.object(private_record.Chain, step, fails):
+                result = self.play(unit, act(press("U")))
+            self.ends(result, "lost focus" if faults else "incomplete evidence", "infrastructure")
+            self.assertEqual(result["record"], "lost")
+            self.assertRaisesRegex(Stop, "the unit has ended", self.recorded, long=True)
+        self.setUp()
+        unit = self.recorded(long=True)
+
+        def dies():
+            self.lose()
+            unit.note("trial")
+            self.die()
+        self.straight()
+        self.assertRaises(Died, self.play, unit, act(press("U")), dies)
+        self.assertEqual(self.states(), ["began", "lost"])
+        self.ends(self.play(self.recorded(long=True), act(press("R"))), "driver died")
+        self.assertEqual((len(self.told), self.program.calls.count("open")), (1, 0))
+
+    def test_6_a_folder_that_is_gone_and_a_file_that_somebody_else_writes_to(self):
+        def gone():
+            for path in self.place().iterdir():
+                path.unlink()
+            self.place().rmdir()
+
+        def another():
+            with open(self.place() / "stream.jsonl", "ab") as file:
+                file.write(b"x")
+        self.straight()
+        for harm, turns in ((gone, ["U"]), (another, ["U", "R"])):  # the second one is found in the row of the next turn
+            self.setUp()
+            result = self.play(self.recorded(), act(press("U")), lambda: harm() or act(press("R"), press("F")), finish())
+            self.ends(result, "incomplete evidence")
+            self.assertEqual((result["record"], self.program.turns(), len(self.told), self.states()), ("lost", turns, 3, ["began", "lost"]))
+
+    def test_6_a_file_and_a_row_have_their_bounds(self):
+        unit = self.recorded()
+        with mock.patch.object(private_record, "WHOLE", 3_000):
+            self.assertEqual(self.play(unit, *[act(press("U"))] * 9, finish())["record"], "lost")
+        self.assertTrue(all(path.stat().st_size <= 3_000 for path in self.place().iterdir()))
+        self.setUp()
+        unit = self.recorded()
+        self.play(unit, lambda: self.program.host.row("begin", command="0" * 5_000) or finish())
+        self.assertEqual(self.states(), ["began", "lost"])
+        self.assertLessEqual(max(map(len, (self.place() / "stream.jsonl").read_bytes().splitlines(True))), 4_096)
+
+    # -- a pause, a kill and what goes on --
+
+    def test_a_clean_pause_goes_on_in_the_chain(self):
+        for reason in ("paused", "lost focus"):
+            self.setUp()
+            faults = {"do 1": Stop("lost focus")} if reason == "lost focus" else None
+            self.ends(self.play(self.recorded(long=True, faults=faults, rest=lambda: bool(self.program.done)), act(press("U"))), reason, "paused")
+            before = (self.place() / "stream.jsonl").read_bytes(), (self.place() / "choices.jsonl").read_bytes()
+            self.assertEqual(self.read(), 0)
+            result = self.play(self.recorded(long=True), act(press("R")), finish())
+            self.ends(result, "finish", "finished")
+            self.assertEqual((self.states(), result["record"], len(list(self.root.iterdir())), self.read()), (["began", "kept", "goes on", "kept"], "kept", 1, 0))
+            for name, data in zip(("stream.jsonl", "choices.jsonl"), before):
+                self.assertTrue((self.place() / name).read_bytes().startswith(data))
+            self.assertEqual([row["decision"] for row in self.choices("decision")], [1, 2, 3])  # each number once
+            self.assertEqual([row["look"] for row in self.choices("look")], list(range(1, len(self.rows("seen")) + 1)))
+
+    def test_a_driver_that_dies_leaves_its_segment_open(self):
+        """And with half a row at its end. The next one begins a segment of its own, and nobody touches what the first one left."""
+        self.straight()
+        for torn in (b"", b'{"body":{"at"'):
+            self.setUp()
+            unit = self.recorded(long=True)
+
+            def talk():
+                unit.begin()
+                self.answer(unit, act(press("U")))
+                self.die()
+            self.assertRaises(Died, unit.played, talk)
+            stream = self.place() / "stream.jsonl"
+            stream.write_bytes(stream.read_bytes() + torn)
+            left = {path: path.read_bytes() for path in [*self.place().iterdir(), self.folder / "evidence" / "ends-1.json"]}
+            self.assertIn(self.read(), (2, 4))
+            result = self.play(self.recorded(long=True), act(press("R")), finish())
+            self.ends(result, "finish", "finished")
+            self.assertEqual({path: path.read_bytes() for path in left}, left)
+            self.assertEqual((self.states(), result["record"]), (["began", "began", "kept"], "open"))
+            self.assertEqual(json.loads((self.folder / "evidence" / "ends-2.json").read_bytes())["solves"][0]["start"], 2)
+            self.assertEqual([row["decision"] for row in self.choices("decision", segment=2)], [2, 3])
+            self.assertEqual((self.read(segment=2), self.read() in (2, 4)), (0, True))
+        self.setUp()  # a unit that cannot go on says that its record was left open
+        self.assertRaises(Died, self.play, self.recorded(), self.die)
+        result = self.play(self.recorded(), finish())
+        self.assertEqual((result["reason"], result["record"], self.states()), ("driver died", "open", ["began", "open"]))
+
+    def test_a_segment_goes_on_only_as_it_was_left(self):
+        """Not after somebody changed it, and not after a driver that kept no record."""
+        def paused(kept=True):
+            self.play(self.recorded(long=True, kept=kept, rest=lambda: bool(self.program.done)), act(press("U")))
+
+        def changed(name):
+            path = self.place() / name if name != "ends-1.json" else self.folder / "evidence" / name
+            path.write_bytes(path.read_bytes().replace(b'"seq":1', b'"seq":2').replace(b'"exit":0', b'"exit":1'))
+        for harm in (lambda: changed("stream.jsonl"), lambda: changed("choices.jsonl"), lambda: changed("ends-1.json"), lambda: paused(False)):
+            self.setUp()
+            paused()
+            harm()
+            result = self.play(self.recorded(long=True), finish())
+            self.assertEqual((result["reason"], result["record"], self.states()), ("finish", "open", ["began", "kept", "began", "kept"]))
+
+    def test_a_program_that_crashes_leaves_its_launch_unprovable(self):
+        unit = self.recorded()
+
+        def crash():
+            self.program.running, self.program.code = False, 3
+            self.program.silent_end = True
+            self.program.ends()
+            return act(press("U"))
+        self.ends(self.play(unit, act(press("R")), crash), "crash")
+        self.assertEqual((self.states(), self.read()), (["began", "kept"], 4))
+        self.assertEqual([launch["exit"] for launch in json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())["launches"]], [3])
+
+    def test_a_program_that_does_not_start_is_a_launch_all_the_same(self):
+        self.ends(self.play(self.recorded(faults={"open 1": OSError()})), "driver error")
+        self.assertEqual((self.states(), self.read(folders=[self.world / "session"])), (["began", "kept"], 4))
+        self.assertEqual([launch["exit"] for launch in json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())["launches"]], [None])
+
+    # -- the way from the program to the record --
+
+    CHILD = """
+import json, os, sys
+launch, end = map(int, os.environ["M600_EVIDENCE"].split())
+if sys.platform == "win32":
+    import msvcrt
+    end = msvcrt.open_osfhandle(end, os.O_WRONLY)
+for row in json.loads(sys.argv[1]):
+    os.write(end, json.dumps(row, sort_keys=True, separators=(",", ":")).encode() + b"\\n")
+"""
+
+    def test_a_real_program_hands_its_rows_over(self):
+        """And one that hands over far more than the pipe holds, after the record is lost, is kept waiting by nobody."""
+        for many in (1, 5_000):
+            self.setUp()
+            (self.folder / "evidence").mkdir()
+            kept = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "u"}, {}, self.world)
+            self.world.mkdir()
+            self.assertEqual(kept.begin([])["state"], "began")
+            line, job = kept.launch(), window.Job()
+            stop = {"at": 1, "from": "host", "kind": "stop", "launch": 1, "lost": 0, "seq": 1}
+            last = {"last": record.sha(canon(stop)), "rows": 1, "works": {"dispatch": 0, "job": 0}}
+            rows = "[" + ",".join([json.dumps(stop)] * many + [json.dumps(last)]) + "]"
+            code = self.CHILD.replace("json.loads(sys.argv[1])", f"({rows[1:-1]},)" if many == 1 else f"[{stop!r}] * {many}")
+            if many > 1:
+                kept.stream.size += 1  # as if somebody else had written to it
+            process = job.start([sys.executable, "-c", code], env=dict(os.environ) | line.environment, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **line.given)
+            line.close()
+            self.assertEqual(process.wait(300), 0)
+            job.end()
+            kept.exit(0)
+            state = kept.close({"decisions": 0, "actions": 0})
+            self.assertEqual(state["state"], "kept" if many == 1 else "lost", state)
+            if many == 1:
+                self.assertEqual(self.read(), 0)
+
+    def test_a_window_with_a_record_starts_and_ends_each_launch_with_it(self):
+        calls, api, ready = [], fakes.Windows(), self.folder / "ready.json"
+        ready.write_text(json.dumps(fakes.READY), encoding="utf-8")
+        line = mock.Mock(environment={"M600_EVIDENCE": "1 5"}, given={"pass_fds": (5,)}, close=lambda: calls.append("closed"))
+        real = api.start
+
+        def starts(*given):
+            calls.append(given)
+            api.exit = None
+            return real(*given[:3])
+        api.start = starts
+        seat = window.Window(lambda: (["game.exe"], {"A": "b"}, self.folder, ready), api, self.clock)
+        seat.record = mock.Mock(launch=lambda: calls.append("launch") or line, exit=lambda code: calls.append(("exit", code)))
+        seat.open()
+        api.exit = 0
+        seat.open()
+        api.exit = 7
+        seat.close()
+        seat.close()
+        start = (["game.exe"], {"A": "b", "M600_EVIDENCE": "1 5"}, self.folder, {"pass_fds": (5,)})
+        self.assertEqual(calls, ["launch", start, "closed", ("exit", 0), "launch", start, "closed", ("exit", 7)])
+        calls.clear()  # a lost record, or none, starts the program as ever
+        for kept in (mock.Mock(launch=lambda: None), None):
+            seat.record, api.exit = kept, None
+            seat.open()
+            api.exit = 0
+            seat.close()
+        self.assertEqual(calls, [(["game.exe"], {"A": "b"}, self.folder)] * 2)
+        api.start = mock.Mock(side_effect=OSError)  # a program that does not start leaves no open end
+        seat.record = mock.Mock(launch=lambda: line)
+        self.assertRaises(OSError, seat.open)
+        self.assertEqual(calls[2:], ["closed"])
+
+
 class Play(Case):
     """play.py: a unit from its file, on the fake Windows. The channel is one that plays turns on the port itself."""
 
     def setUp(self):
         super().setUp()
         spend.Ledger().create()
-        self.api, self.started, self.killed, self.places = fakes.Windows(), [], None, []
+        self.api, self.started, self.given, self.killed, self.places = fakes.Windows(), [], [], None, []
         self.api.pixels = [Windows.drawn(1)]
         real = self.api.start
 
-        def start(command, environment, folder):
+        def start(command, environment, folder, *given):
+            self.given.append(given)
             self.started.append((command, environment, folder, sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())))
             (Path(environment["M600_EVENTS_DIR"]) / "ready.json").write_text(json.dumps(fakes.READY), encoding="utf-8")
             (Path(environment["M600_EVENTS_DIR"]) / "previews").write_bytes(b"")
@@ -2680,6 +3415,99 @@ class Play(Case):
         self.assertEqual(len({body["system"][0]["text"] for body in line.bodies}), 2)  # two conversations, and neither knows the other
         self.assertIsNone(status["stopped"] or status["units"]["run1/M6/1"]["stopped"])
 
+    def option(self, **more):
+        """What the unit's file says of the private record, whose folder lies nowhere near the others."""
+        if not hasattr(self, "root"):
+            place = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+            self.addCleanup(place.cleanup)
+            self.root = Path(place.name).resolve() / "records"
+            self.root.mkdir()
+        return {"record": {"folder": str(self.root), "identity": {}, "kernel": "k", "jumble": {}} | more}
+
+    def test_1_each_attempt_has_a_folder_of_its_own_and_nothing_names_it(self):
+        words = "what the solver typed"
+        result = self.plays(self.file(**self.option()), act({"do": "type", "text": words}), finish(words))
+        self.assertEqual((result["reason"], result["record"], result["entry"]["record"]), ("finish", "kept", "kept"), self.log("evidence", "record"))
+        folders = sorted(self.root.iterdir())
+        self.assertEqual([re.sub("[0-9a-f]{32}$", "*", folder.name) for folder in folders], ["run1.M1.1.entry-1-1-*", "run1.M1.1.evidence-1-*"])
+        self.assertEqual({path.name for folder in folders for path in folder.iterdir()}, {"stream.jsonl", "choices.jsonl"})
+        self.assertEqual([(set(environment) - {"M600_EVENTS_DIR"} >= {"M600_EVIDENCE"}, len(given)) for (_, environment, *_), given in zip(self.started, self.given)], [(True, 1)] * 2)
+        names = [str(self.root), self.root.as_posix(), *(folder.name for folder in folders), "records", "stream.jsonl", "choices.jsonl", "ends-1"]
+        reach = [json.dumps(self.said, default=str), json.dumps(self.started, default=str), *(path.read_text("latin-1") for path in self.folder.rglob("*")
+                 if path.is_file() and "world" in path.relative_to(self.folder).parts[0]), *map(str, self.folder.glob("world*/**/*"))]
+        reach += [row["text"] for part in ("evidence", "entry-1") for row in self.log(part, "told")]
+        for name in names:
+            self.assertFalse([text for text in reach if json.dumps(name)[1:-1] in text or name in text], name)
+        for folder in folders:
+            head = json.loads((folder / "stream.jsonl").read_bytes().split(b"\n")[0])
+            self.assertEqual((head["unit"], head["build"], head["fixture"]), ("run1/M1/1", spend.Ledger().marked("run1.program")[1], fixtures.digest(self.folder / "made" / "M1")))
+        self.assertEqual(len({(folder / "stream.jsonl").read_bytes().split(b"\n")[0] for folder in folders}), 2)
+
+    def test_1_a_program_that_shows_where_the_record_lies_stops_the_run(self):
+        def tells():
+            (self.world / "session" / "history").write_text(f"saved in {self.root.as_posix()}/x", encoding="utf-8")
+            return act(press("U"))
+        result = self.plays(self.file(**self.option()), tells, finish())
+        self.assertEqual((result["reason"], result["stops_run"], len(self.log("evidence", "seen"))), ("private text in reach", True, 1))
+
+    def test_1_the_record_lies_apart_from_all_that_the_solvers_side_reaches(self):
+        path, beside = self.file(**self.option()), self.folder / "beside the world"
+        beside.mkdir()
+        for place in (self.folder, beside, self.folder / "program", self.folder / "login", self.folder / "made" / "M1", self.folder.parent, ROOT / "renderer", ROOT):
+            with self.subTest(place.name), self.assertRaisesRegex(Stop, "private record"):
+                self.plays(self.file(**self.option(folder=str(place))))
+        far = self.root / "far"
+        far.mkdir()
+        for name in ("world", "program", "login"):  # and each of them alone, somewhere else than the unit's folder
+            with self.assertRaisesRegex(Stop, "private record"):
+                private_record.apart(far, [self.folder / "unit", far / name if name == "world" else far.parent])
+        self.assertEqual(private_record.apart(far, [self.folder]), far)
+        for more in ({"folder": str(self.root / "nowhere")}, {"folder": "relative"}, {"kernel": 1}, {"more": 1}):
+            with self.assertRaisesRegex(Stop, "fixture"):
+                self.plays(self.file(**self.option(**more)))
+        self.assertEqual((path.exists(), self.started, self.world.exists(), list(self.root.iterdir())), (True, [], False, [far]))
+
+    def test_6_a_record_that_is_lost_in_the_entry_ends_the_unit(self):
+        """No task begins after it, now or at another start, however the entry itself ended."""
+        def harm():
+            for folder in self.root.iterdir():
+                shutil.rmtree(folder)
+        for long, turn, reason in ((False, act(press("U"), press("R")), "incomplete evidence"), (True, act(press("U")), "incomplete evidence"),
+                                   (False, finish(), "finish"), (True, finish(), "finish")):
+            with self.subTest(long=long, reason=reason):
+                self.setUp()
+                path = self.file(long=long, **self.option())
+                result = self.plays(path, finish(), entry=[lambda: harm() or turn, finish()], ask=lambda *_: self.fail("a question is a request too"))
+                self.assertEqual((result["reason"], result["class"], result["stops_run"], result["record"]), ("incomplete evidence", "infrastructure", False, "lost"))
+                self.assertEqual("finish" in [one for one, _ in result["also"]], reason == "finish")
+                self.assertEqual([row["reason"] for row in self.log("entry-1", "result")], [reason])
+                self.assertEqual(self.log("entry-1", "became"), [])
+                self.assertEqual(([part for part, *_ in self.said], (self.folder / "evidence" / "log-1.jsonl").exists()), (["entry"], False))
+                self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+                self.assertEqual(len(self.started), 1)
+
+        def stops():
+            harm()
+            raise Stop("interrupted")
+        self.setUp()  # a person's stop is no pause of such a unit
+        path = self.file(long=True, **self.option())
+        result = self.plays(path, entry=[stops])
+        self.assertEqual((result["reason"], result["class"], result["stops_run"], result["record"]), ("interrupted", "infrastructure", True, "lost"))
+        self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+
+    def test_6_a_task_that_finished_and_lost_its_record_is_not_played_again(self):
+        path = self.file(**self.option())
+        result = self.plays(path, act(press("U")), lambda: [shutil.rmtree(folder) for folder in self.root.iterdir()] and finish())
+        self.assertEqual((result["reason"], result["class"], result["stops_run"], result["record"], result["entry"]["record"]), ("finish", "finished", False, "lost", "kept"))
+        self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+        self.assertEqual(len(self.started), 2)
+
+    def test_7_without_the_option_nothing_is_there(self):
+        self.option()
+        self.assertEqual(self.plays(self.file(), act(press("U")), finish())["reason"], "finish")
+        self.assertEqual((self.given, [name for _, environment, *_ in self.started for name in environment if "EVIDENCE" in name]), ([(), ()], []))
+        self.assertEqual((self.log("evidence", "record"), list(self.root.iterdir())), ([], []))
+
     def test_a_file_that_does_not_hold_what_it_has_to(self):
         for more in ({"channel": "api"}, {"unit": "M1"}, {"unit": "run1/M99/1"}, {"world": "relative"}, {"long": 1}, {"more": 1},
                      {"login": str(self.folder / "nowhere")}, {"command": []}, {"command": ["C:/other.exe"]}, {"command": ["{program}/../other.exe"]}):
@@ -2701,7 +3529,10 @@ class Play(Case):
     def test_what_the_command_line_answers(self):
         path = self.file()
         for result, code in (({"class": "finished", "stops_run": False}, 0), ({"class": "paused", "stops_run": False}, 0),
-                             ({"class": "solver", "stops_run": False}, 1), ({"class": "infrastructure", "stops_run": True}, 2)):
+                             ({"class": "solver", "stops_run": False}, 1), ({"class": "infrastructure", "stops_run": True}, 2),
+                             ({"class": "finished", "stops_run": False, "record": "kept", "entry": {"record": "kept"}}, 0),
+                             ({"class": "finished", "stops_run": False, "record": "lost", "entry": {"record": "kept"}}, 1),
+                             ({"class": "finished", "stops_run": False, "record": "kept", "entry": {"record": "open"}}, 1)):
             with mock.patch.object(play, "play", lambda *_: result), mock.patch("builtins.print"):
                 self.assertEqual(play.main([str(path)]), code)
         with mock.patch("builtins.print"):

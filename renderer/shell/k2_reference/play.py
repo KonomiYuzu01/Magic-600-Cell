@@ -24,12 +24,17 @@ to be there for every unit, because it holds the marks of the evidence. The file
     private       the list of the person's private texts (surroundings.py)
     client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription). It lies
                   outside of the person's home folder, whose path names the person: the client's environment holds the path
+    record        only for a unit with a private record (private_record.py): its `folder`, which is there already and lies apart from the
+                  unit's folder, from the one that holds the world, and from program, start, login and this checkout; and the build's
+                  `identity`, `kernel` and `jumble`, as c600-k2-judge wants them. The result says in `record` whether it was `kept`; a
+                  unit that loses it ends, and after an entry that lost it no task begins
 
 `{world}`, `{program}` and `{events}` stand in command and environment for the folders; each start of the program has a new folder
 {events}, into which the program writes `ready.json` (driver.READY) once it takes input. The program's window opens on this
 desktop and gets real input: nobody uses the machine while a unit plays.
 
-Exit 0 if the unit finished or rests, 1 if it ended otherwise, 2 if the run stops with it. Standard library only.
+Exit 0 if the unit finished or rests, 1 if it ended otherwise or a private record that it has is not whole, 2 if the run stops with it.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -50,12 +55,13 @@ sys.path.insert(0, str(HERE))
 import cards  # noqa: E402
 import check  # noqa: E402
 import paid  # noqa: E402
+import private_record  # noqa: E402
 import record  # noqa: E402
 import serve  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
-from driver import ENTRY, REASONS, Stop, Unit, fault  # noqa: E402
+from driver import ENTRY, REASONS, UNPROVEN, Stop, Unit, fault, unproven  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
 SEAL = "m600-k2-program/1"  # the format of the list of a program's files
@@ -73,8 +79,10 @@ CLIENT = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
 def read(path: Path) -> tuple[dict, dict, dict]:
     """The unit's file, its task and the record of its start state, if they hold what they have to."""
     config = check.load(path)
-    if {name: type(value) for name, value in config.items()} != FIELDS or config["channel"] not in ("paid", "subscription") \
-            or not (named := spend.UNIT.fullmatch(config["unit"])):
+    kept = config.get("record")
+    if {name: type(value) for name, value in config.items()} != FIELDS | ({"record": dict} if "record" in config else {}) \
+            or kept is not None and {name: type(value) for name, value in kept.items()} != private_record.OPTION \
+            or config["channel"] not in ("paid", "subscription") or not (named := spend.UNIT.fullmatch(config["unit"])):
         raise Stop("fixture", "the unit's file does not hold what it has to")
     task = next((task for task in check.load(HERE / "tasks.json")["tasks"] if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
@@ -85,6 +93,9 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         raise Stop("fixture", f"{KEY} is not set, or it is not one line of printable ASCII characters without spaces and quotation marks")
     if config["channel"] == "subscription":
         surroundings.signed(Path(config["login"]))
+    if kept:
+        reached = [path.parent, Path(config["world"]).parent, check.ROOT, *(Path(config[name]) for name in ("program", "start", "login") if config[name])]
+        kept["folder"] = str(private_record.apart(Path(kept["folder"]), reached))
     state = check.load(Path(config["start"]) / f"{task['id']}.json")
     practice = state.get("practice_fixture")  # the program opens it inside the unit's own copy, and it has to be part of that
     if practice and not (practice.startswith(f"{task['id']}/") and ".." not in Path(practice).parts
@@ -137,6 +148,7 @@ class Parts:
         self.start, self.world, self.program = (Path(config[name]) for name in ("start", "world", "program"))
         self.ledger = spend.Ledger()
         texts = [*surroundings.private(Path(config["private"])), str(self.start)]  # nothing of the start state but the unit's copy
+        texts += [config["record"]["folder"]] if "record" in config else []
         self.search = surroundings.Search(texts, self.program, {
             "the start state's record": (self.start / f"{task['id']}.json").read_text(encoding="utf-8")})
         self.known = {name: state.get(name) for name in ("named", "history", "practice_fixture", "state_digest", "files_digest")} | {
@@ -164,8 +176,12 @@ class Parts:
             events.mkdir(parents=True)
             command, added = filled(events)
             return command, surroundings.environment(world, added), world, events / "ready.json"
-        unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, window.Window(started, self.api, self.clock),
-                    evidence, long=long, rest=rest, clock=self.clock)
+        seat = window.Window(started, self.api, self.clock)
+        unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock)
+        if kept := self.config.get("record"):
+            unit.record = seat.record = private_record.Record(Path(kept["folder"]), self.named(evidence.folder.name), evidence.folder, {
+                "build": self.known["program"], "fixture": self.state["files_digest"], "unit": self.config["unit"]},
+                {name: value for name, value in kept.items() if name != "folder"}, world)
         unit.back = unit.back if back is None else back
         unit.same = lambda: sealed(self.config["unit"].split("/")[0], self.program)
         unit.search = self.search.at(world, *filled(world / "events"), {"the prompt": unit.prompt, "the note": unit.back or ""})
@@ -222,12 +238,13 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         if not parts.begun(part):
             break
         kept = parts.evidence(part, place)
+        lost = unproven(kept.rows)
         asked |= {row["moment"] for row in kept.rows if row["kind"] == "answer"}
         if kept.rows and kept.rows[-1]["kind"] != "result":
             parts.unit(ENTRY, place, kept).played(None)
-        elif kept.rows and kept.rows[-1]["stops_run"] and not (long and rested(kept.rows[-1])):
+        elif lost or kept.rows and kept.rows[-1]["stops_run"] and not (long and rested(kept.rows[-1])):
             raise Stop("incomplete evidence", "the unit has ended")
-        if kept.rows and not long and not whole.dead:
+        if kept.rows and (lost or not long) and not whole.dead:
             whole.dead = Stop("driver died", "in the entry or right after it")
     if whole.dead:
         return whole.played(None)
@@ -239,8 +256,12 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         for world in (parts.world, place)[number > 1:]:
             surroundings.prepare(world, parts.start / task["id"], state)
     first = plays(parts.unit(ENTRY, place, parts.evidence(part, place), whole.back))
+    lost = first.get("record") == "lost"
     if first["stops_run"]:
-        return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" and not first["also"] else {})
+        return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" and not first["also"] and not lost else {})
+    if lost:  # nobody could prove the unit, however its entry ended
+        return first | {"class": "infrastructure", "reason": "incomplete evidence", "note": UNPROVEN, "also": [
+            *first["also"], *[[first["reason"], first["note"]]] * (first["reason"] != "incomplete evidence")]}
     asked |= {row["moment"] for row in record.read(path.parent / part)[0] if row["kind"] == "answer"}
     whole.moments |= dict.fromkeys(asked)
     return plays(whole) | {"entry": first}
@@ -278,7 +299,8 @@ def main(argv: list[str]) -> int:
     except Exception as error:
         result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}
     print(json.dumps(result, indent=1))
-    return 2 if result["stops_run"] else 0 if result["class"] in ("finished", "paused", "sealed") else 1
+    whole = all(part.get("record", "kept") == "kept" for part in (result, result.get("entry", {})))
+    return 2 if result["stops_run"] else 0 if whole and result["class"] in ("finished", "paused", "sealed") else 1
 
 
 if __name__ == "__main__":

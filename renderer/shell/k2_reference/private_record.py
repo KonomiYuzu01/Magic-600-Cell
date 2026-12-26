@@ -1,0 +1,383 @@
+"""The private record of one attempt, an entry or a task: what neither a journal nor the program alone can show of it. It is the driver's
+half of what `c600-k2-judge evidence` reads (the README of that crate has the form of the stream and of its ends). play.py makes it only if
+the unit's file asks for one, in a folder that lies near nothing that the program or the solver's client gets to.
+
+    <folder>/<run>.<task>.<number>.<part>-<segment>-<32 hex digits>/     `part` is `evidence` or `entry-<number>`, like the evidence's folder
+        stream.jsonl     launches and exits, and between them the rows that the program hands over
+        choices.jsonl    the driver's own rows, whose form is below
+    <the evidence's folder>/ends-<segment>.json     the ends, from what was counted beside the rows and not from the rows
+
+A driver that ends in good order closes its segment, and the next one goes on in it. After any other end the segment stays as it is, open, and
+the next driver begins another. A record that something goes wrong with is lost: the unit ends as "incomplete evidence" before its next press
+and before its next request, and never goes on; one that had finished by then stays finished, with `lost` in its result. The files of a lost
+record or of an open segment may end anywhere, also inside of a line.
+
+The evidence says in rows of the kind `record` what became of each segment, by `state`:
+    began, goes on    segment, starts               how many frames each solve's journal had when the segment began
+    kept              segment, counts, solves, files    counts: {looks, deliveries, decisions, presses} of the attempt up to here; solves: their
+                                                    folders in the world, in the order of the ends; files: {stream, choices, ends: [bytes, SHA-256]}
+    lost              segment, why
+    open              segment 0                     another driver was killed, and this one only writes down the unit's end
+Only `files` of the last row `kept` proves that a file is whole. The unit's result is `kept` if one segment holds the whole attempt.
+
+The form of choices.jsonl, `c600-k2-choices-1`. A line is one object in canonical JSON (names in order, no spaces, UTF-8, whole numbers only)
+and a line feed, 4,096 bytes at most; the file has 256 MiB at most. The first line is the header, and each line after it is a row:
+    {"attempt", "build", "fixture", "format", "unit"}    as in the stream of the same segment, but for `format`; `attempt` is the SHA-256 of
+                                                         `<run>.<task>.<number>.<part>-<segment>`
+    {"body", "n", "prev"}    `n` counts the rows from 1, and `prev` is the SHA-256 of the line before, the header too, without its line feed
+Every body has `at` (nanoseconds of the performance counter, which starts again with the machine: compare them inside of one launch only),
+`from` ("driver"), `kind`, `launch` (the last launch in the stream, from 1, also after its exit) and `seq` (from 1 in each launch, and
+counted apart from the stream's), and these of its kind:
+    look       look, frame, previews, row         a picture was taken: its SHA-256, and how many previews had come up by then
+    delivery   delivery, look, row                the answer with the picture of this look, the last one, was handed to the channel
+    decision   decision, delivery, handed, row    a reply was counted: the last delivery that the solver had for certain, or 0, and the last one
+                                                  that was handed over; `delivery` <= `handed`
+    press      press, decision, row               an action of this decision, the last one, begins; a wait is one too
+    pressed    press, events, outcome             it is over: how many events went in, and `done`, `undone` (nothing went in) or `unknown`.
+                                                  It comes before the next press; without it nobody knows
+    dropped    decision, actions, row             so many actions of this decision were left out at a preview, and nobody does them later
+The first field of the kinds look, delivery, decision and press is its own number: from 1, without a gap, through all segments of the attempt;
+only at the end of an open segment may the last one be missing.
+`row` is the number `n` of the row in the evidence that says the same: `seen`, `told`, `decision`, `input` or `left out`.
+
+A decision had a picture for certain if the channel says that it carried it: a paid request with it in it had its reply, or the client reports
+that the solver got it as the answer to a call. A message that is no such answer needs no word, because the reply answers it.
+
+The program gets no name of any file. It inherits the one end of a pipe, and M600_EVIDENCE holds the number of the launch and that of the handle.
+It hands over the bodies of its rows, one canonical JSON object a line, and as its last line {"last", "rows", "works"}: what it counted itself.
+
+No row holds anything but whole numbers, digests and the words of its format. Standard library only.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import secrets
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from driver import DONE, NOTHING, Stop, fault  # noqa: E402
+from record import JOURNAL, Damaged, sha  # noqa: E402
+from spend import replaced  # noqa: E402
+
+STREAM, CHOICES, ENDS = "c600-k2-evidence-1", "c600-k2-choices-1", "c600-k2-ends-1"
+WHOLE, LINE = 256 << 20, 4_096  # the bytes of a file, and of a line with its end
+WAIT = 10  # seconds for the last rows of a program that has ended
+VARIABLE = "M600_EVIDENCE"
+WORKS = ("dispatch", "job")
+# All names and words that a row may hold beside numbers and digests: those of the two formats, and nobody's own.
+WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit code opening epoch genesis closing begin command id work action order
+    state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
+    decision handed press pressed events outcome done undone unknown dropped actions last rows""".split()))
+DIGEST = re.compile("[0-9a-f]{64}")
+# What the unit's file says of the record: its folder, and what the judge's `replay` has to be told of the build.
+OPTION = {"folder": str, "identity": dict, "kernel": str, "jumble": dict}
+
+
+def apart(folder: Path, others: list[Path]) -> Path:
+    """The folder for private records, if it is there, lies in none of the others and holds none of them."""
+    place = folder.resolve()
+    if not folder.is_absolute() or not place.is_dir() or any(
+            place.is_relative_to(one) or one.is_relative_to(place) for one in (other.resolve() for other in others)):
+        raise Stop("fixture", "the folder of the private record is not there, or not apart from all others of the unit")
+    return place
+
+
+def canonical(value: dict) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def fit(fields: dict) -> dict:
+    """The fields, if none of them holds a text of anybody."""
+    if not all(name in WORDS and (type(value) in (int, type(None)) or type(value) is str and (value in WORDS or DIGEST.fullmatch(value)))
+               for name, value in fields.items()):
+        raise Damaged("a row of the private record holds more than numbers, digests and its own words")
+    return fields
+
+
+def solve(journal: bytes) -> dict:
+    """What a solve's journal comes to, up to its last whole frame: this is what a copy of it is held against later."""
+    found, at = {"frames": 0, "genesis": "", "last": "", "length": 0, "session": "", "journal": sha(journal)}, 0
+    while len(journal) >= at + 40:
+        size, complement = struct.unpack_from("<II", journal, at)
+        text = journal[at + 8:at + 8 + size]
+        if size ^ complement != 0xFFFFFFFF or hashlib.sha256(text).digest() != journal[at + 8 + size:at + 40 + size]:
+            break
+        try:
+            frame = dict(json.loads(text))
+        except (ValueError, TypeError):
+            frame = {}
+        if not found["frames"]:
+            found |= {"genesis": sha(text), "last": frame.get("start", ""), "session": frame.get("session", "")}
+        if action := frame.get("transaction"):
+            found |= {"last": action["post"], "length": found["length"] + 1}
+        found["frames"] += 1
+        at += size + 40
+    return found
+
+
+class Chain:
+    """A file of rows that only grows. Here alone a row gets its number and its link to the line before."""
+
+    def __init__(self, path: Path, data: bytes = b"") -> None:
+        """A new file, or the one that holds this."""
+        self.path, self.size, self.whole, self.n = path, len(data), hashlib.sha256(data), data.count(b"\n") - 1
+        self.last = sha(data.split(b"\n")[-2]) if data else ""
+
+    def put(self, body: dict) -> None:
+        self.add({"body": body, "n": self.n + 1, "prev": self.last})
+
+    def add(self, row: dict) -> None:
+        line = canonical(row) + b"\n"
+        if len(line) > LINE or self.size + len(line) > WHOLE:
+            raise Damaged("the private record has no room for a row")
+        with open(self.path, "ab" if self.size else "xb", buffering=0) as file:
+            if file.tell() != self.size:
+                raise Damaged("somebody else wrote to the private record")
+            if file.write(line) != len(line):
+                raise Damaged("a row of the private record was cut off")
+        self.size, self.n, self.last = self.size + len(line), self.n + 1, sha(line[:-1])
+        self.whole.update(line)
+
+    def seal(self) -> list:
+        """The size and the digest of all that was written here, once it is on the disk."""
+        with open(self.path, "rb+") as file:
+            os.fsync(file.fileno())
+        return [self.size, self.whole.hexdigest()]
+
+
+class Line:
+    """The way from one launch of the program to the record: a pipe, whose writing `end` only this launch inherits. It is read to its end
+    whatever becomes of the record, so that it never keeps the program waiting. `given` is for subprocess.Popen."""
+
+    def __init__(self, launch: int, hear: Callable[[bytes], None]) -> None:
+        read, self.end = os.pipe()
+        self.launch, self.ours = launch, True
+        if sys.platform == "win32":
+            import msvcrt
+            handle = msvcrt.get_osfhandle(self.end)
+            os.set_handle_inheritable(handle, True)
+            self.given = {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})}
+        else:
+            handle, self.given = self.end, {"pass_fds": (self.end,)}
+        self.environment = {VARIABLE: f"{launch} {handle}"}
+
+        def reads() -> None:
+            with open(read, "rb") as rows:
+                while row := rows.readline(LINE):
+                    hear(row)
+        self.thread = threading.Thread(target=reads, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        """Lets go of the driver's own hold on the writing end, so that the line ends with the program."""
+        if self.ours:
+            self.ours = False
+            os.close(self.end)
+
+
+class Record:
+    """The record of the attempt `name`, as one driver keeps it. `evidence` is the folder of the unit's evidence, where the ends lie, apart
+    from the rows; `header` holds build, fixture and unit, and `pins` what `replay` has to be told of every solve. The unit tells `begin`,
+    `heard` and `close`, and the window `launch` and `exit`. The rows of the program come in a thread of their own."""
+
+    def __init__(self, root: Path, name: str, evidence: Path, header: dict, pins: dict, world: Path, ticks: Callable[[], int] = time.perf_counter_ns) -> None:
+        self.root, self.name, self.evidence, self.header, self.pins, self.world, self.ticks = root, name, evidence, header, pins, world, ticks
+        self.segment, self.lock, self.lost, self.said, self.begun, self.over = 0, threading.RLock(), None, False, False, False
+        self.stream = self.choices = self.line = self.word = None
+        self.launches, self.given, self.starts, self.numbers = [], {}, {}, {}
+        self.looked, self.frame, self.carried, self.answering, self.received = 0, None, False, False, 0
+
+    def safe(self, step: Callable, *given: object):
+        """Whatever goes wrong with a step, the record is lost. The unit asks for that itself (`Unit.proven`): this may be the pipe's thread."""
+        with self.lock:
+            if self.lost is None:
+                try:
+                    return step(*given)
+                except Exception as error:
+                    self.lost = fault(error)
+        return None
+
+    def unkept(self) -> dict | None:
+        """What the evidence has to say once of a record that is lost."""
+        if self.lost is None or self.said:
+            return None
+        self.said = True
+        return {"state": "lost", "segment": self.segment, "why": self.lost}
+
+    def state(self) -> str:
+        """For the unit's result: only one whole segment from its first launch to its last is a record of the attempt."""
+        return "lost" if self.lost else "kept" if self.over and self.segment == 1 else "open"
+
+    # -- its files --
+
+    def head(self, form: str) -> dict:
+        return self.header | {"attempt": sha(f"{self.name}-{self.segment}".encode()), "format": form}
+
+    def files(self, folder: Path) -> dict[str, Path]:
+        return {"stream": folder / "stream.jsonl", "choices": folder / "choices.jsonl", "ends": self.evidence / f"ends-{self.segment}.json"}
+
+    def journals(self) -> dict[str, dict]:
+        """Every solve that lies in the world now, by its folder. Nobody asks while the program runs."""
+        return {path.parent.relative_to(self.world).as_posix(): solve(path.read_bytes()) for path in sorted(self.world.rglob(JOURNAL)) if path.is_file()}
+
+    def new(self) -> None:
+        folder = self.root / f"{self.name}-{self.segment}-{secrets.token_hex(16)}"
+        folder.mkdir(mode=0o700)  # for this user alone, and never one that is there already
+        self.paths = self.files(folder)
+        self.starts = {name: found["frames"] for name, found in self.journals().items()}
+        self.stream, self.choices = Chain(self.paths["stream"]), Chain(self.paths["choices"])
+        self.stream.add(self.head(STREAM))
+        self.choices.add(self.head(CHOICES))
+        self.write()
+
+    def again(self, left: dict) -> bool:
+        """Whether the last segment goes on, because all its files are as they were `left`."""
+        for folder in self.root.glob(f"{self.name}-{self.segment}-*"):
+            paths = self.files(folder)
+            with contextlib.suppress(OSError):
+                found = {name: path.read_bytes() for name, path in paths.items()}
+                if {name: [len(data), sha(data)] for name, data in found.items()} == left \
+                        and (ends := json.loads(found["ends"]))["header"] == self.head(STREAM):
+                    self.paths, self.launches = paths, ends["launches"]
+                    self.stream, self.choices = (Chain(paths[name], found[name]) for name in ("stream", "choices"))
+                    return True
+        return False
+
+    def write(self) -> list[str]:
+        """The ends as they are now, and the folders of the solves in their order."""
+        journals = self.journals()
+        replaced(self.paths["ends"], {"format": ENDS, "header": self.head(STREAM), "launches": self.launches, "solves": [
+            self.pins | found | {"start": self.starts.get(name, 0)} for name, found in journals.items()]})
+        return list(journals)
+
+    # -- what the unit tells --
+
+    def begin(self, rows: list[dict]) -> dict:
+        """Goes on with the last segment, if the driver before this one closed it, or begins another. `rows` is the evidence before this
+        driver. The answer is what the evidence has to say of it."""
+        kinds = [row["kind"] for row in rows if row["kind"] != "told" or row["frame"]]
+        self.numbers = {name: kinds.count(kind) for name, kind in (("looks", "seen"), ("deliveries", "told"), ("decisions", "decision"), ("presses", "input"))}
+        own, began = [row for row in rows if row["kind"] == "record"], max((row["n"] for row in rows if row["kind"] == "began"), default=0)
+        self.segment, self.begun = max((row["segment"] for row in own), default=0), True
+        last = own[-1] if own and own[-1]["n"] > began else {}  # a driver without a record left none
+        if goes_on := last.get("state") == "kept" and self.again(last["files"]):
+            self.starts = next(row["starts"] for row in reversed(own) if "starts" in row)
+        else:
+            self.segment += 1
+            self.safe(self.new)
+        return self.unkept() or {"state": "goes on" if goes_on else "began", "segment": self.segment, "starts": self.starts}
+
+    def heard(self, kind: str, n: int, fields: dict) -> dict | None:
+        """Hears of each row of the evidence, and answers once that the record is lost. Nothing comes after a unit's result."""
+        if self.begun and not self.over:
+            self.safe(self.saw, kind, n, fields)
+        return self.unkept() if kind != "result" else None
+
+    def saw(self, kind: str, n: int, fields: dict) -> None:
+        numbers = self.numbers
+        if kind == "seen":
+            numbers["looks"], self.looked = numbers["looks"] + 1, n
+            self.put("choices", "look", look=numbers["looks"], frame=fields["frame"], previews=fields["previews"], row=n)
+        elif kind == "told" and fields["frame"]:
+            if fields["seen"] != self.looked:
+                raise Damaged("another picture was handed over than the last one that was taken")
+            numbers["deliveries"], self.frame, self.carried = numbers["deliveries"] + 1, fields["frame"], not self.answering
+            self.put("choices", "delivery", delivery=numbers["deliveries"], look=numbers["looks"], row=n)
+        elif kind == "asked":
+            self.carried = self.carried or fields["picture"] == self.frame
+        elif kind == "client" and fields["report"].get("type") == "user":  # serve.py put each picture's digest in its place
+            self.carried = self.carried or f'"data": "{self.frame}"' in json.dumps(fields["report"])
+        elif kind == "decision":
+            numbers["decisions"], self.answering = numbers["decisions"] + 1, fields["what"] == "call"
+            self.received = numbers["deliveries"] if self.carried else self.received
+            self.put("choices", "decision", decision=numbers["decisions"], delivery=self.received, handed=numbers["deliveries"], row=n)
+        elif kind == "input":
+            numbers["presses"] += 1
+            self.put("choices", "press", press=numbers["presses"], decision=numbers["decisions"], row=n)
+        elif kind == "became":
+            self.put("choices", "pressed", press=numbers["presses"], events=len(fields["events"]),
+                     outcome={DONE: "done", NOTHING: "undone"}.get(fields["outcome"], "unknown"))
+        elif kind == "left out":
+            self.put("choices", "dropped", decision=numbers["decisions"], actions=len(fields["actions"]), row=n)
+
+    def close(self, used: dict) -> dict | None:
+        """Closes the segment once the program has ended. `used` is what the unit counted by itself. The answer is for the evidence."""
+        if not self.begun:  # a driver that only writes down the end of one that was killed
+            return {"state": "open", "segment": 0}
+        self.exit(None)  # of a launch whose end nobody saw
+        done = self.safe(self.closed, used)
+        self.over = True
+        return done or self.unkept()
+
+    def closed(self, used: dict) -> dict:
+        if (self.numbers["decisions"], self.numbers["presses"]) != (used["decisions"], used["actions"]):
+            raise Damaged("the unit counted other decisions or actions than the private record")
+        solves, ends = self.write(), self.paths["ends"].read_bytes()
+        return {"state": "kept", "segment": self.segment, "counts": self.numbers, "solves": solves,
+                "files": {"stream": self.stream.seal(), "choices": self.choices.seal(), "ends": [len(ends), sha(ends)]}}
+
+    # -- what the window tells --
+
+    def put(self, file: str, kind: str, **fields: object) -> None:
+        """A row of the driver. It is counted here, before the file has it."""
+        given = self.given[file]
+        body = fit({"at": self.ticks(), "from": "driver", "kind": kind, "launch": len(self.launches), "seq": given["rows"] + 1, **fields})
+        given |= {"rows": given["rows"] + 1, "last": sha(canonical(body))}
+        getattr(self, file).put(body)
+
+    def launch(self) -> Line | None:
+        """The program is about to start: what it gets for the record, or None if there is no record any more."""
+        return self.safe(self.launched)
+
+    def launched(self) -> Line:
+        self.given, self.word = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None
+        self.launches.append({"nonce": secrets.token_hex(32)} | self.ended(None))
+        self.put("stream", "launch", nonce=self.launches[-1]["nonce"])
+        self.write()  # so a driver that dies has said that this launch was
+        self.line = Line(len(self.launches), lambda line: self.safe(self.handed, line))
+        return self.line
+
+    def handed(self, line: bytes) -> None:
+        """A line of the program: a row, or last of all what it counted itself, which goes into the ends and not into the stream."""
+        body = json.loads(line)
+        if self.word or canonical(body) + b"\n" != line:
+            raise Damaged("the program handed over something else than a row")
+        if set(body) == {"last", "rows", "works"}:
+            fit({name: value for name, value in body.items() if name != "works"} | body["works"])
+            self.word = body
+        elif (body.get("from"), body.get("launch")) != ("host", len(self.launches)):
+            raise Damaged("the program handed over a row that is not its own")
+        else:
+            self.stream.put(fit(body))
+
+    def ended(self, code: int | None) -> dict:
+        """The end of a launch, as far as anybody counted it. A program that was killed has said nothing of itself."""
+        word = self.word or {"rows": 0, "last": "", "works": dict.fromkeys(WORKS)}
+        return {"exit": code, "rows": self.stream.n, "last": self.stream.last, "works": word["works"],
+                "producers": {"driver": dict(self.given["stream"]), "host": {name: word[name] for name in ("rows", "last")}}}
+
+    def exit(self, code: int | None) -> None:
+        """The program has ended with this code."""
+        line, self.line = self.line, None
+        if line:
+            line.close()
+            line.thread.join(WAIT)
+            self.safe(self.exited, code, line.thread.is_alive())
+
+    def exited(self, code: int | None, waits: bool) -> None:
+        if waits:
+            raise Damaged("the program has ended, and its line has not")
+        self.put("stream", "exit", code=code)
+        self.launches[-1] |= self.ended(code)
+        self.write()

@@ -20,6 +20,7 @@ the solver. Never give a solver this packet or any file beside it.
 | `paid.py`, `spend.py` | The paid channel, and the spending guard that every request goes through | driver |
 | `serve.py`, `relay.py` | The subscription's channel: a local MCP server for Claude Code | driver |
 | `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one | whoever drives the runs |
+| `private_record.py` | The private record of an attempt, if the unit's file asks for one | driver, checker |
 
 State of these files on 25 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
 All of it was tested without the program's window, a model or money, on stand-ins for them. Ten of the eleven tasks have a start state;
@@ -223,6 +224,7 @@ before the action is sent, and the row of its outcome before the next one.
 | `sealed` | after the exit, size and digest of every file that the program had or left |
 | `moment`, `question`, `answer`, `no answer` | the pictures of the fixed moments, the neutral questions and the answers |
 | `report` | the report on the feel as the form wants it, or what keeps the answer from being it |
+| `record` | only with a private record: that it began, goes on, was kept (sizes and digests of its files), was lost (why) or stayed open |
 | `result` | the last row: class, reason, what else went wrong, what was used |
 
 So each delivered picture is tied to the decision after it. That a preview was whole and in sight on that picture, and that the commit
@@ -260,6 +262,9 @@ first one, until somebody has looked at it.
 - A unit with rows and no `result` was killed. The next start gives it the end "driver died", beside the reason that it had written down
   before, and plays nothing. Only a long unit that nothing had stopped goes on.
 - An end of the entry that stops the run ends the unit too; any other lets the task begin.
+- A unit whose file asks for a private record ends as "incomplete evidence" once that is lost, before its next request and its next
+  press, and never goes on; a record that is lost in the entry ends the unit too. One that had finished stays finished, without the
+  questions, and its result says `lost`.
 - A commit whose fate is unclear to the solver ends nothing: the solver looks. The checker compares journal, inputs and pictures
   afterwards, and a unit in which they contradict each other stops the run.
 - Every scheduled unit stays in the count; a stopped one counts as failed until its class is proven. A unit that began is never begun
