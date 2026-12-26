@@ -97,6 +97,18 @@ public static class ShellPick
         _hover = at;
     }
 
+    /// <summary>K2 gap package 12: the solver named a piece, or a place (null). It is a click on its sticker, or on none, and the
+    /// clicks before it pick nothing any more.</summary>
+    public static void Choose(Picked? found)
+    {
+        DropClicks();
+        Clicks++;
+        if (Selection == found) return;
+        Selection = found;
+        SelectionChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
     /// <summary>Clears the selection (a key or the chrome may ask for it).</summary>
     public static void Clear()
     {

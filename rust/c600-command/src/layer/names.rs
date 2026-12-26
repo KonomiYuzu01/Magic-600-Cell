@@ -320,7 +320,29 @@ fn kind_of(object: Object) -> Option<NameKind> {
     }
 }
 
+/// The table of names, made apart from the layer that keeps it ([`CommandLayer::names_build`]).
+pub struct NamesTable(Result<Names, NamesError>);
+/// The making of a [`NamesTable`], which a thread of the host may run.
+pub type NamesBuild = Box<dyn FnOnce() -> NamesTable + Send>;
+
 impl<S: Store> CommandLayer<S> {
+    /// What makes this layer's table of names, which takes longer than a frame has. `None` once the layer has it, or while
+    /// it has no exact model to make it from: then [`CommandLayer::read_object`] waits for nothing.
+    pub fn names_build(&self) -> Option<NamesBuild> {
+        let context = self.exact_context().filter(|_| !self.names_ready())?;
+        let kernel = self.kernel.clone();
+        Some(Box::new(move || NamesTable(Names::new(kernel, context))))
+    }
+
+    /// Keeps a table that [`CommandLayer::names_build`] made. The one that the layer has stays, and so one of another
+    /// model never comes in.
+    pub fn take_names(&self, table: NamesTable) {
+        let own = table.0.as_ref().map_or(true, |names| names.model_id() == self.revision.identity);
+        if own && self.names.table.set(table.0).is_ok() {
+            self.names.builds.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Installs the exact model `context` for the names queries and `object.copy` without pinning a twist menu.
     /// If a twist menu is already pinned via [`CommandLayer::pin_menu`], the layer also uses its context automatically.
     /// Does not build the names tables until they are first needed.
@@ -464,7 +486,8 @@ impl<S: Store> CommandLayer<S> {
 
     // ----- internal helpers & command dispatch -----
 
-    fn exact_context(&self) -> Option<Arc<Context>> {
+    /// The exact model of the names, `None` while the layer was given none.
+    pub fn exact_context(&self) -> Option<Arc<Context>> {
         self.names.exact.clone().or_else(|| self.twists.as_ref().map(|t| t.context.clone()))
     }
 

@@ -194,8 +194,8 @@ pub mod solving;
 use computing::Held;
 use listing::Listing;
 pub use names::{
-    object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
-    ResolvedObject, FIND_LIMIT, OBJECT_COPY_ROW,
+    object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, NamesBuild,
+    NamesTable, Object, ResolvedObject, FIND_LIMIT, OBJECT_COPY_ROW,
 };
 pub use notes::Origin;
 use preview::{Drafted, Ends, Slot, WordDraft};

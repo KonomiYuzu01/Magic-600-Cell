@@ -122,6 +122,7 @@ pub mod computing;
 mod deferred;
 mod evidence;
 pub mod filters;
+mod find;
 pub mod fixture;
 mod grip;
 pub mod jumble;

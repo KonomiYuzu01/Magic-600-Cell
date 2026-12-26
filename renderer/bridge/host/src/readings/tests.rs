@@ -16,6 +16,8 @@ use c600_tools::workspace;
 
 use super::*;
 
+mod find;
+
 const SECRET: [u8; 32] = [7; 32];
 
 fn checkout() -> PathBuf {
@@ -52,8 +54,9 @@ fn named(name: &str, version: u64) -> Value {
     json::object([("record", text(&format!("macro/{name}"))), ("version", number(version))])
 }
 
-fn beside(effects: &Effects) -> Beside {
-    Beside { setups: Default::default(), effects: effects.clone(), route: Route::START }
+fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
+    let (effects, names) = (effects.clone(), names.clone());
+    Beside { setups: Default::default(), effects, names, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.
@@ -103,6 +106,7 @@ fn bare(read: &str) -> Value {
 
 struct Solve {
     effects: Effects,
+    names: crate::find::Names,
     layer: CommandLayer,
     shell: Shell,
     frames: HeadlessFrames,
@@ -133,8 +137,14 @@ impl Solve {
     fn over(mut layer: CommandLayer) -> Solve {
         workspace::install(&mut layer);
         layer.set_wall_clock(noon);
-        let effects = Effects::default();
-        Solve { effects, layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
+        let (effects, names) = (Effects::default(), Default::default());
+        Solve {
+            effects,
+            names,
+            layer,
+            shell: Shell::new(Secret::fixed(SECRET), "shell"),
+            frames: HeadlessFrames::new(),
+        }
     }
 
     #[track_caller]
@@ -210,7 +220,7 @@ impl Solve {
     /// The whole answer, as the export gives it for opening `o1`.
     #[track_caller]
     fn read(&mut self, request: &Value) -> Value {
-        stamped(answer(&mut self.layer, beside(&self.effects), &request.canonical()).unwrap(), "o1")
+        stamped(answer(&mut self.layer, beside(&self.effects, &self.names), &request.canonical()).unwrap(), "o1")
     }
 
     /// The answer once every effect in it is worked out.
@@ -697,7 +707,7 @@ fn a_request_of_another_form_answers_no_reading() {
     ];
     for request in forms {
         assert_eq!(
-            answer(&mut solve.layer, beside(&solve.effects), request).unwrap_err().0,
+            answer(&mut solve.layer, beside(&solve.effects, &solve.names), request).unwrap_err().0,
             M6H_E_INVALID_ARGUMENT,
             "{request}"
         );
@@ -718,7 +728,10 @@ fn the_tracked_answers_are_this_modules() {
         let (epoch, revision) = (format!("\"epoch\":{}", revision.epoch), revision.to_json());
         // The effects are worked out first, so that the kept answers have them.
         solve.settled(request);
-        let answer = stamped(answer(&mut solve.layer, beside(&solve.effects), &request.canonical()).unwrap(), opening);
+        let answer = stamped(
+            answer(&mut solve.layer, beside(&solve.effects, &solve.names), &request.canonical()).unwrap(),
+            opening,
+        );
         let steps = json::object([("cursor", number(moves.undo)), ("length", number(moves.undo + moves.redo))]);
         let case = json::object([
             ("name", text(name)),
@@ -744,6 +757,10 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "selected", &bare("macro.selected"));
     case(&mut solve, "phases", &bare("draft.phases"));
     case(&mut solve, "completion", &completion(2, None));
+    let names = ["O30.C1.bad", "@O30.C1.bad", "C3", "C1.bad", "O30.C1.zzz"];
+    for (name, what) in ["find piece", "find place", "find cell", "find short", "find none"].into_iter().zip(names) {
+        case(&mut solve, name, &find::asked(what));
+    }
 
     let good = solve.layer.record("macro/cycle").unwrap().clone();
     let with = |field: &str, value: Value| {
@@ -776,6 +793,10 @@ fn the_tracked_answers_are_this_modules() {
     ] {
         case(&mut fresh, name, &request);
     }
+    fresh.cross("jumble.on");
+    let off = fresh.jumbled(|pose| pose.is_none());
+    let off = fresh.name(off);
+    case(&mut fresh, "find off the lattice", &find::asked(&off));
 
     // A preview that is computed changes no revision, and yet it ends the reading of the pages before it.
     let mut solve = told();
@@ -836,7 +857,7 @@ fn measured_pages() {
         let mut told = (Value::Null, 0);
         for _ in 0..9 {
             let start = Instant::now();
-            let answer = answer(&mut solve.layer, beside(&solve.effects), &request.canonical()).unwrap();
+            let answer = answer(&mut solve.layer, beside(&solve.effects, &solve.names), &request.canonical()).unwrap();
             let bytes = answer.canonical().len();
             taken.push(start.elapsed());
             told = (answer, bytes);
