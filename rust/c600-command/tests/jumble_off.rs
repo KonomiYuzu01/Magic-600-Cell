@@ -1265,3 +1265,60 @@ fn a_reopen_of_many_episodes_does_nothing_twice() {
         assert_eq!(g.layer.position().order, at as u64, "{what}");
     }
 }
+
+/// Each exit names the letters that lead to it and no others: after an exit was undone and another way taken, when two
+/// exits follow each other, and after the undo went back past an earlier exit. Every one of them opens again.
+#[test]
+fn an_exit_after_another_way_names_only_its_own_letters() {
+    let mut f = fixture(&[]);
+    let mut path = Vec::new();
+    let first: Vec<i64> = (0..9).map(|j| 1 + j * 179 % 1200).collect();
+    let second: Vec<i64> = (0..10).map(|j| 1 + (31 + j * 181) % 1200).collect();
+    let checked = |f: &Fixture, path: &[Twist], what: &str| {
+        let log = &f.layer.store().log;
+        let exit = log.iter().rfind(|t| t.kind == TransactionKind::Exit).expect("an exit");
+        let named = exit.crossing.as_ref().and_then(|record| record.get("journal")).expect("its journal");
+        let expected = [("letters", Value::Int(path.len() as i64)), ("word", text(&levels::word_digest(path)))];
+        assert_eq!(*named, json::object(expected), "{what}");
+        let g = reopen_with(&f.layer, Some(pinned()));
+        assert!(g.layer.recovery().is_none(), "{what}: {:?}", g.layer.recovery());
+        assert_eq!(restored(&g.layer), restored(&f.layer), "{what}");
+    };
+
+    assert!(committed(&f.commit(&word(&first))));
+    path.extend(primitives(&first));
+    assert!(committed(&f.enter()));
+    let entered = path.clone();
+    assert!(committed(&f.menu_twist(&item(6))));
+    path.push(resolved(&item(6)));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "the first exit");
+
+    // The exit and its twist are undone, and another twist leads to the next exit.
+    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.step(Direction::Undo)));
+    path = entered.clone();
+    assert!(committed(&f.menu_twist(&item(7))));
+    path.push(resolved(&item(7)));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "another twist after an undone exit");
+
+    // An exit with nothing between it and the one before.
+    assert!(committed(&f.enter()));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "two exits in a row");
+
+    // Back past both exits and the entry, and on with other letters.
+    for _ in 0..5 {
+        assert!(committed(&f.step(Direction::Undo)));
+    }
+    assert_eq!(f.layer.revision().mode, MODE);
+    path.truncate(first.len());
+    assert!(committed(&f.commit(&word(&second))));
+    path.extend(primitives(&second));
+    assert!(committed(&f.enter()));
+    assert!(committed(&f.menu_twist(&item(6))));
+    path.push(resolved(&item(6)));
+    assert!(committed(&f.exit()));
+    checked(&f, &path, "other letters after an undo past two exits");
+}
