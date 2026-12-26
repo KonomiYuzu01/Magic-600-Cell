@@ -66,7 +66,7 @@ internal sealed class SessionServices
 {
     private const string New = "file.document.new", Open = "file.document.open", Save = "file.document.save",
         SaveAs = "file.document.save_as", Compile = "file.document.compile", Close = "file.document.close",
-        Export = "file.log.export", Check = "file.log.check",
+        Export = "file.log.export", Check = "file.log.check", Import = LogImport.Row,
         Start = RecordingCall.Start, Stop = RecordingCall.Stop, Play = RecordingCall.Play, Convert = RecordingCall.Convert,
         OpenView = "view.open", CloseView = "view.close", Exit = "app.exit";
     private const string Discard = "discard";
@@ -96,6 +96,8 @@ internal sealed class SessionServices
     private sealed record Awaited(string Row, ulong Job, HeldDocument? Of, string? File, string? Folder, string? Format, bool Quiet)
     {
         public CommandReceipt? End { get; set; }
+        // The log whose import waits for this check of its file.
+        public HeldDocument? For { get; init; }
     }
 
     // A folder that the solver opened, as they spelled it last, and its name in the open session, or null where it did not open.
@@ -136,9 +138,9 @@ internal sealed class SessionServices
     // The files that are there and that a row of this opening did not write over, in the order of their questions (Asking).
     private readonly List<Replacing> _there = new();
 
-    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host)
+    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null)
     {
-        (Set, _feed, _host) = (set, feed, host);
+        (Set, _feed, _host, Question) = (set, feed, host, question ?? new LogImport());
         Field = new ScriptField(this);
         _seen = (long)feed.Latest;
         Enter(feed.Last?.Opening);
@@ -157,6 +159,9 @@ internal sealed class SessionServices
 
     /// <summary>The open documents of the session's store, as the window shows them.</summary>
     public DocumentSet Set { get; }
+
+    /// <summary>The question of a log's import, on the log's pane, and the checks that it rests on.</summary>
+    public LogImport Question { get; }
 
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
@@ -190,7 +195,7 @@ internal sealed class SessionServices
     }
 
     public static bool Handles(string command) =>
-        DocumentSet.Handles(command) || command is Export or Check or Start or Stop or Play or Convert or OpenView or CloseView;
+        DocumentSet.Handles(command) || command is Export or Check or Import or Start or Stop or Play or Convert or OpenView or CloseView;
 
     /// <summary>Why a row cannot run now, or null. It reads nothing of the host.</summary>
     public string? Reason(string command, string? argument)
@@ -227,6 +232,12 @@ internal sealed class SessionServices
                 return string.IsNullOrWhiteSpace(Destination(argument).File) ? NoPath : null;
             case Check:
                 return string.IsNullOrWhiteSpace(argument) && Set.Active is not { Kind: DocumentKind.Log, Path: not null } ? NoPath : null;
+            // A log comes into the retained puzzle alone, so with Jumble on the solver is told before they are asked.
+            case Import:
+                return Question.LiveReason(Set.Active, argument)
+                    ?? (LogImport.Word(argument) != null ? null
+                        : _feed.Last?.Moment is { Mode: not "jumble_off" } ? LogImport.JumbleOn
+                        : _awaited.Exists(job => job.For is { } log && log.Is(Set.Active.Held)) ? LogImport.Checking : null);
             case Stop when string.IsNullOrEmpty(argument):
                 return Recording == null ? Document.NotRecording : null;
             case Start or Stop or Play or Convert:
@@ -329,6 +340,7 @@ internal sealed class SessionServices
         {
             return $"no open document `{id}`";
         }
+        Question.Shown(Set.Active);
         Field.Bind();
         _changed = true;
         return null;
@@ -465,6 +477,8 @@ internal sealed class SessionServices
                 Await(Compile, new { document = log.Id }, null, log, log.File, null, true);
             }
         }
+        // Another document, or other bytes of the log: the question was about what is shown no more.
+        Question.Shown(Set.Active);
         Field.Bind();
     }
 
@@ -551,6 +565,7 @@ internal sealed class SessionServices
         _logs.Clear();
         _there.Clear();
         _views.Clear();
+        Question.Forget();
         foreach (var grant in _grants)
         {
             grant.Name = null;
@@ -768,6 +783,8 @@ internal sealed class SessionServices
             case Check:
                 var (read, unopened) = FileOf(rest!);
                 return read == null ? new Did(unopened) : Await(command, new { file = read }, asked, null, read, null, false, expect);
+            case Import:
+                return Imported(LogImport.Word(argument), asked, expect);
             case Export:
                 var (format, named) = Destination(rest);
                 var (written, unplaced) = FileOf(named);
@@ -786,6 +803,75 @@ internal sealed class SessionServices
                 return Send(command, new { recording = recording.Name, target = recording.Beside }, asked, expect);
             default:
                 return Send(command, new { view = rest!.Trim() }, asked, expect);
+        }
+    }
+
+    // The import of the log shown: the check of its file, the question on its pane, and the bar's answer. The host makes one entry
+    // of it and keeps the solve from before; nothing else is sent, and the receipt brings the new state as any commit's does.
+    private Did Imported(string? word, UserEvent? asked, string expect)
+    {
+        var log = Set.Active;
+        if (word == LogImport.CancelWord)
+        {
+            Question.Close();
+            Tell(Import, LogImport.CancelledLine(log));
+            return default;
+        }
+        if (word == null)
+        {
+            if (!Question.Stands(log))
+            {
+                return Await(Check, new { file = log.Held!.File }, asked, null, log.Held.File, null, false, expect, log.Held);
+            }
+            Tell(Import, Question.AskLive(log));
+            return default;
+        }
+        if (Question.Take(log, asked) is not { } told)
+        {
+            return new Did(LogImport.SolversOwn);
+        }
+        var did = Send(Import, new { @checked = new { file = told.File, sha256 = told.Digest }, confirm = true }, asked! with { Confirms = true }, expect);
+        if (did.Why == null && did.Call is not { Receipt.Outcome: CommandOutcome.Committed })
+        {
+            did = Unknown();
+        }
+        if (did.Why != null)
+        {
+            // The file or the solve may be another one by now: the next question comes from a new check.
+            Question.Drop(told.File, told.Digest);
+            return did;
+        }
+        Tell(Import, LogImport.DoneLine(log, LogImport.Kept(did.Call!.Answer)));
+        return did;
+    }
+
+    // A check of a file ended. One that passed stands for an import of these bytes; an import that waits for it asks, where its log
+    // is still the document shown at these bytes.
+    private void Checked(Awaited job, ToldFinding found)
+    {
+        var passes = found is { State: not null, Problems.Count: 0 } && found.Gates.All(gate => gate.Passed);
+        if (passes)
+        {
+            Question.Pass(found.Of, found.Digest);
+        }
+        if (job.For is not { } asked || Find(asked.Id) is not { } log || !asked.Is(log.Held) || log.Held!.Edit != asked.Edit)
+        {
+            return;
+        }
+        if (found.Digest != asked.Digest)
+        {
+            Tell(Import, LogImport.OtherFile, true);
+            return;
+        }
+        Set.Compiled(asked, found.Problems, found.Gates, found.State);
+        _changed = true;
+        if (!passes)
+        {
+            Tell(Import, LogImport.Failed(log), true);
+        }
+        else if (log == Set.Active)
+        {
+            Tell(Import, Question.AskLive(log));
         }
     }
 
@@ -854,13 +940,13 @@ internal sealed class SessionServices
         _recordings?.FirstOrDefault(one => one.Name == call.Name) is not { } recording ? null
         : recording.Why ?? (call.Step >= recording.Steps ? $"`{call.Name}` has no step {call.Step}; its steps are counted from 0" : null);
 
-    private Did Await(string row, object args, UserEvent? asked, HeldDocument? of, string? file, string? format, bool quiet, string? expect = null)
+    private Did Await(string row, object args, UserEvent? asked, HeldDocument? of, string? file, string? format, bool quiet, string? expect = null, HeldDocument? import = null)
     {
         var folder = FolderOf(file);
         var did = Send(row, args, asked, expect ?? Expect.Document(of!));
         if (did.Why == null && did.Call is { Job: { } job } call)
         {
-            _awaited.Add(new Awaited(row, job, of, file, folder, format, quiet) { End = call.State == SentState.Ended ? call.Receipt : null });
+            _awaited.Add(new Awaited(row, job, of, file, folder, format, quiet) { End = call.State == SentState.Ended ? call.Receipt : null, For = import });
         }
         return did;
     }
@@ -920,7 +1006,8 @@ internal sealed class SessionServices
         }
         if (job.Of is not { } asked)
         {
-            if (SameFolder(job.Folder, FolderOf(job.File)))
+            Checked(job, found);
+            if (job.For == null && SameFolder(job.Folder, FolderOf(job.File)))
             {
                 // The file may have changed since its check read it, so the message names the bytes.
                 Tell(job.Row, $"{job.File} as read · {found.Digest} · {found.Problems.Concat(found.Gates.Select(gate => gate.Detail)).FirstOrDefault() ?? CompileLamp.Clean.Word()}");

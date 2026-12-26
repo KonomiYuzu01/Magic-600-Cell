@@ -1061,13 +1061,17 @@ fn an_unreadable_checkpoint_stops_the_import_and_is_not_overwritten() {
     let before = run.state();
     let (code, message) = run.refused("file.log.import", import());
     assert_eq!(code, "KN4:resource_limit.disk_full", "{message}");
+    let (refused, _) = run.send("file.log.import", import());
+    assert_eq!(run.answer().get("checkpoint"), None, "the answer names no checkpoint");
+    assert_eq!(field(&run.ended(&refused), "outcome"), string("refused"));
     assert_eq!(run.state(), before, "the refused import changes nothing");
     assert!(checkpoint.join("held").is_dir());
     assert_eq!(std::fs::read_dir(run.session.join(SAVES)).expect("the saves").count(), 1, "no other checkpoint");
 
     std::fs::remove_dir_all(&checkpoint).expect("the folder is gone");
-    let imported = run.done("file.log.import", import());
-    assert_eq!((field(&imported, "outcome"), run.state()), (string("committed"), exported));
+    let (command, _) = run.send("file.log.import", import());
+    assert_eq!(field(&run.answer(), "checkpoint"), string("session.checkpoint-1.c600log"));
+    assert_eq!((field(&run.ended(&command), "outcome"), run.state()), (string("committed"), exported));
     let kept = std::fs::read(&checkpoint).expect("the checkpoint");
     assert!(!kept.is_empty());
 }
