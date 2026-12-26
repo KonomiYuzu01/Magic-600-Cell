@@ -2577,6 +2577,15 @@ class Private(Case):
         self.assertEqual([(solve["start"], solve["length"], solve["frames"], solve["session"], solve["kernel"]) for solve in kept["solves"]], [(0, 3, 5, "session", "k")])
         self.assertEqual((self.read(), len({launch["nonce"] for launch in kept["launches"]})), (0, 2))
 
+    def test_4_a_copy_that_the_program_keeps_is_no_solve(self):
+        """The program keeps copies of solves in a solve's folder: the start, the solve before it, a recovery. No row tells of what is in them."""
+        record = self.recorded().record
+        real = {"session", "previous", "notes/start", "session/mine", f"session/recovery-{'a' * 63}"}
+        for name in real | {"session/start", "session/previous", f"session/recovery-{'a' * 64}", "previous/start"}:
+            (self.world / name).mkdir(parents=True, exist_ok=True)
+            (self.world / name / "journal").write_bytes(b"")
+        self.assertEqual(set(record.journals()), real)
+
     def test_4_what_is_missing_is_missed(self):
         """Work that no row tells of, rows that did not arrive, a last row and a launch that are gone, and a folder in the place of another."""
         for change in ({"untold": True}, {"lost": (("end", 1),)}, {"lost": (("stop", 1),)}, {"silent_end": True}):

@@ -80,6 +80,8 @@ WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit co
     state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
     decision handed press pressed events outcome done undone unknown dropped actions last rows""".split()))
 DIGEST = re.compile("[0-9a-f]{64}")
+# The copies of a solve that the program keeps in a solve's folder (`renderer/bridge/host/src/lifecycle.rs`).
+COPY = re.compile("start|previous|recovery-[0-9a-f]{64}")
 # What the unit's file says of the record: its folder, and what the judge's `replay` has to be told of the build.
 OPTION = {"folder": str, "identity": dict, "kernel": str, "jumble": dict}
 
@@ -228,8 +230,12 @@ class Record:
         return {"stream": folder / "stream.jsonl", "choices": folder / "choices.jsonl", "ends": self.evidence / f"ends-{self.segment}.json"}
 
     def journals(self) -> dict[str, dict]:
-        """Every solve that lies in the world now, by its folder. Nobody asks while the program runs."""
-        return {path.parent.relative_to(self.world).as_posix(): solve(path.read_bytes()) for path in sorted(self.world.rglob(JOURNAL)) if path.is_file()}
+        """Every solve that lies in the world now, by its folder. Nobody asks while the program runs. A copy that the program keeps in a
+        solve's folder is none: no row tells of its actions, and its first frame is that of the solve that it was made from. Who goes on in
+        such a copy has no proof, because no journal goes on with that opening."""
+        folders = [path.parent for path in sorted(self.world.rglob(JOURNAL)) if path.is_file()]
+        return {folder.relative_to(self.world).as_posix(): solve((folder / JOURNAL).read_bytes()) for folder in folders
+                if not (COPY.fullmatch(folder.name) and (folder.parent / JOURNAL).is_file())}
 
     def new(self) -> None:
         folder = self.root / f"{self.name}-{self.segment}-{secrets.token_hex(16)}"
