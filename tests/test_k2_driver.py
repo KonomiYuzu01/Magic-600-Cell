@@ -303,6 +303,11 @@ class Turns(Case):
             "began", "opened", "seen", "told", "decision", "input", "became", "input", "became", "seen", "moment", "told", "decision", "seen",
             "end", "closed", "sealed", "result"])
 
+    def test_what_the_solver_reads_about_typing_is_what_the_driver_does(self):
+        said = (ROOT / "renderer/shell/k2_reference/tools.json").read_text(encoding="utf-8")
+        self.assertIn("without a line break: press Enter as an action of its own", said)
+        self.assertIn("control character", driver.refusal([{"do": "type", "text": "a\n"}], 10))
+
     def test_a_list_that_is_not_allowed_does_nothing(self):
         many, hold, let = [press("U")] * 9, {"do": "hold", "key": "Shift"}, {"do": "release", "key": "Shift"}
         lists = [

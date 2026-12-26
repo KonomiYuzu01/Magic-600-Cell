@@ -44,7 +44,7 @@
          "do": {"type": "string", "enum": ["type"], "description": "Types a text where the focus is."},
          "text": {
           "type": "string",
-          "description": "One line of at most 1000 characters. A line break is a press of Enter."
+          "description": "One line of at most 1000 characters, without a line break: press Enter as an action of its own."
          }
         },
         "required": ["do", "text"],
