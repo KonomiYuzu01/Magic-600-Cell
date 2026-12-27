@@ -54,7 +54,7 @@ fn identity(menu_id: &str) -> MenuIdentity {
 fn entry_policy(class: AuthorClass) -> EntryPolicy {
     let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
     EntryPolicy {
-        identity: PolicyTable::v1().unwrap().identity().to_string(),
+        identity: PolicyTable::v2().unwrap().identity().to_string(),
         class,
         shipped: names(&["a", "b"]).into_iter().collect(),
         lineage: names(&["z", "a"]),

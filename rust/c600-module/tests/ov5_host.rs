@@ -73,7 +73,7 @@ fn preview_with(modules: &Modules, word: Vec<u8>) -> Answer {
 fn lp6_04_the_ordinary_host_admits_an_own_preview_under_version_1() {
     let package = package(&module("m", &[], &[], BODY), &[]);
     let host = modules();
-    assert_eq!(host.policy().map(HostPolicy::identity), Some(c600_check::PolicyTable::v1().unwrap().identity()));
+    assert_eq!(host.policy().map(HostPolicy::identity), Some(c600_check::PolicyTable::v2().unwrap().identity()));
     install(&host, &package, &[solving("preview_word", Author::Own)]).unwrap();
     assert!(matches!(preview(&host), Answer::Previewed(_)), "version 1 admits an own word");
 
@@ -190,7 +190,7 @@ fn shipped_customisation_export_needs_tier_admission() {
     install(&host, &package(&module("m", &[], &[], &own), &[]), &[solving("go", Author::Own)]).unwrap();
     let approval = host.bind("m", "go").unwrap().approval().clone();
     assert!(approval.entry.grant.capabilities.is_empty() && approval.admitted.open_cells.is_empty(), "{approval:?}");
-    let table = c600_check::PolicyTable::v1().unwrap();
+    let table = c600_check::PolicyTable::v2().unwrap();
     assert_eq!(approval.policy.as_ref().map(HostPolicy::identity), Some(table.identity()));
 }
 

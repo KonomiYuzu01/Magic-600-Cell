@@ -1,5 +1,5 @@
 {
-  "policy_table": 1,
+  "policy_table": 2,
   "entries": [
     {
       "kind": "function",
@@ -1112,6 +1112,159 @@
       ],
       "reason": "The kernel's reading of a twist request, the same chooser that resolves the solver's own live twists (c600-jumble rotation.rs:8, 526-563). A request reaches a program only from the host or as an exact literal, and nothing computes one (LG2.4; c600-ir lib.rs:386-392), so the letter is a fixed function of a request the solver made or the source states: entering a twist (BND.1), executing nothing (BND.5). The drag's minimum is the distance from the request's own rotation to the items of the cap it names, the same at every state; it ranks no twist by its effect on the puzzle, and a reading of BND.64 that covered it would also cover twist.apply's drags. The binding names the menu by its two digests, so the answer depends on no state, and a mismatch or Jumble off stops the run (c600-jumble rotation.rs:531-539): state-independent, so any run may read it (OV-5). A row of its own kind (BND.57).",
       "lean": "For a menu binding β whose set and order digests are those of the head's pinned menu M, resolve β = [c, i] with c = β.cap and i the direct member's index, or for a drag i = min {j | d (R β) (M_c j) = min_k d (R β) (M_c k)}, d the squared Frobenius distance in Q(√5); so resolve h β = resolve h′ β for heads h, h′ with Jumble on and that menu, and otherwise the read stops."
+    },
+    {
+      "kind": "row",
+      "row": "heights",
+      "source": "rust/c600-jumble-tool/src/rows.rs:322",
+      "definition": "heights() gives JI.6's per-pose height table of the open jumbled solve at the head: the lattice key, each distinct pose's piece count, domain, tree heights and branches, max_left_height, phi and height_counts.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.66",
+        "OV-5",
+        "JI.6"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read heights of the open jumbled solve to observe and draw (BND.4, BND.63 tracking, BND.66). It ranks or selects no twist, word or cap, gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "heights s maps each occupied pose class to its piece count, domain and icosian tree heights and branches at state s; max_left_height is the maximum left height over all pieces, and the answer names no twist, word or cap."
+    },
+    {
+      "kind": "row",
+      "row": "height_counts",
+      "source": "rust/c600-jumble-tool/src/rows.rs:323",
+      "definition": "height_counts() gives the height_counts projection of JI.6's heights table at the head of the open jumbled solve: piece counts n_0, n_2, n_4, n_6, n_above_6 and max_above_6.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.66",
+        "OV-5",
+        "JI.6"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read height counts of the open jumbled solve to observe and draw (BND.4, BND.63 tracking, BND.66). It is a summary projection of heights that selects no twist, word or cap, gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "height_counts s = (heights s).height_counts, with n_0 + n_2 + n_4 + n_6 + n_above_6 equal to the piece count of the model and no twist, word or cap named."
+    },
+    {
+      "kind": "row",
+      "row": "nu",
+      "source": "rust/c600-jumble-tool/src/rows.rs:369",
+      "definition": "nu() gives KN2.4's 45-component invariant vector ν of the open jumbled solve's witnessed base in A5's fixed C5 convention (43 F2 bits and 2 F5 coordinates), or null with its reason when ν is undefined off the lattice.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.11",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LB3.1"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read ν of the open jumbled solve to observe and draw (BND.4, BND.63 tracking). It returns the invariant alone and no correction combination (linalg.solve_f2 and linalg.solve_f5 stay out, BND.11, LB3.1), gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "When s is on the lattice with a witnessed base, nu s returns the 45-entry vector in F2^43 × F5^2 determined by s alone, and no correction combination; off the lattice it returns undefined with its reason."
+    },
+    {
+      "kind": "row",
+      "row": "rim_summary",
+      "source": "rust/c600-jumble-tool/src/rows.rs:385",
+      "definition": "rim_summary() gives KN2.4's rim summary at the head of the open jumbled solve: status, digest, completeness, uncertain cap count, grip_n (sum of N_c over admissible caps) and one row per cap in cap-ID order with status, blocked, N_c, In_c, Out_c, A_c, F_c, at_floor and undefined.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.64",
+        "BND.66",
+        "OV-5"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read per-cap rim counts and N_c with its floor of the open jumbled solve to observe and draw (BND.4, BND.66). It lists every cap alike in fixed cap-ID order, never ranks, selects or skips caps (BND.64), gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "rim_summary s lists rows[c] for every cap c in 0..599 in increasing cap order, with N_c and at_floor for admissible caps and null with cap_not_admissible for blocked caps, and grip_n = Σ N_c over admissible caps."
+    },
+    {
+      "kind": "row",
+      "row": "covers",
+      "source": "rust/c600-jumble-tool/src/rows.rs:393",
+      "definition": "covers(c) gives KN2.4's cover table at the named cap c of the open jumbled solve: for each of the 80 meeting caps d in cap-ID order, both directions (c covers d and d covers c) with their inside, outside and aligned counts, face-piece flag and straddlers, or not-applicable reason, and status error when c is blocked or closed.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.64",
+        "OV-5"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read covers at a named cap of the open jumbled solve to observe and draw (BND.4, BND.63 analysis). It lists the 80 meeting caps in fixed cap-ID order, marks no covering cap or top-cap verdict (BND.64), gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "For an open admissible cap c, covers s c lists both directional count records for every meeting cap d of c in increasing cap order, marking no preferred cap or twist."
+    },
+    {
+      "kind": "row",
+      "row": "straddlers",
+      "source": "rust/c600-jumble-tool/src/rows.rs:447",
+      "definition": "straddlers(c) gives every certified straddler of the named cap c at the head of the open jumbled solve: status, piece IDs in ascending order, exact Q5 point-pair certificates and the uncertain piece count.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.64",
+        "OV-5"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read certified straddlers of a named cap of the open jumbled solve to observe and draw (BND.4, BND.63 tracking). It lists straddling pieces in ascending ID order with exact certificates, selects no twist, word or cap (BND.64), gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "straddlers s c returns pieces in strictly ascending piece-ID order, one exact certificate per certified straddler of cap c at state s, and uncertain = #{p | straddling status at c is undecided}."
+    },
+    {
+      "kind": "row",
+      "row": "units",
+      "source": "rust/c600-jumble-tool/src/rows.rs:458",
+      "definition": "units(a) gives JI.9's off-lattice pose units at the head of the open jumbled solve: for a named list of pieces, that unit's record; for \"all\", every exact-pose equivalence class of off-lattice pieces ordered by smallest member, each with members, pose, domain, heights and branches.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "classes": [
+        "own",
+        "forked_built_in"
+      ],
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.64",
+        "BND.66",
+        "OV-5",
+        "JI.9"
+      ],
+      "reason": "Owner's ruling of 27 December 2026: a solver's own script may read off-lattice units of the open jumbled solve to observe and draw (BND.4, BND.63 tracking, BND.66). It groups pieces by exact pose in smallest-member order, ranks or selects no twist, word or cap (BND.64), gives no repair suggestion, and is restricted to admitted solver classes (own, forked_built_in). State-dependent, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "units s \"all\" partitions {p | pose_s p is off the lattice} into exact-pose equivalence classes ordered by least piece ID, each carrying its pose, domain, heights and branches, and names no twist, word or cap."
     }
   ]
 }

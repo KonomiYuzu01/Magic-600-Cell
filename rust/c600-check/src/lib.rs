@@ -34,7 +34,7 @@
 //!   case on a verdict takes `unknown` alone (LG2.1, LG2.9). A fault of a declared sum type is an [`IrError`].
 //! - The flow rule (BND.33) stays off until LQ2 sets it, so the checker never emits `LG3:capability.flow_refused`
 //!   (CT-BND-24, CT-ERR-15). [`separation`] computes how capability separation sees a program (BND.41).
-//! - [`PolicyTable`] loads OV-5's policy table version 1 and its base tier. [`admit_under`] applies version 1 to
+//! - [`PolicyTable`] loads OV-5's policy table version 2 and its base tier. [`admit_under`] applies version 2 to
 //!   own, forked, imported and unknown tools in the solving profile and reports a capability separation refusal
 //!   with [`NOT_GRANTED`]. The interim [`Policy`] and [`admit`] serve records that name the interim table and hosts
 //!   that still use it. Tool authoring and research use [`admit`] with [`PolicyTable::policy`] (BND.60).
@@ -95,7 +95,7 @@ mod stage;
 
 pub use policy::{
     admit_fork_under, admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable,
-    PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V1, TABLE_V1,
+    PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V2, TABLE_V2,
 };
 pub use stage::{admit_stage, CheckedStage, StageAdmission, StageLimits, STAGE_RULE_VIOLATION};
 

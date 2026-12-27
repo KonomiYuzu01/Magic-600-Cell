@@ -82,7 +82,7 @@ impl HostPolicy {
     /// The shipped table with `c600-library`'s shipped modules and research tier, no recorded lineage and no fixed
     /// list.
     pub fn v1() -> HostPolicy {
-        let table = PolicyTable::v1().expect("the shipped policy table loads");
+        let table = PolicyTable::v2().expect("the shipped policy table loads");
         let shipped = SHIPPED.iter().map(|(name, source)| (name.to_string(), sha256(source.as_bytes()))).collect();
         let research =
             c600_library::research::research_tier_rows().into_iter().map(|row| row.module.to_string()).collect();

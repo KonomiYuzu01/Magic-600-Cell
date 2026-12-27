@@ -227,7 +227,7 @@ fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Re
     if job.options.profile != Profile::Solving {
         return refuse("policy table version 1's author classes are the solving profile's (OV-5)");
     }
-    let table = PolicyTable::v1().map_err(|e| IrError(e.to_string()))?;
+    let table = PolicyTable::v2().map_err(|e| IrError(e.to_string()))?;
     if table.identity() != v1.identity {
         return refuse("the job names another policy table than the runtime's (BND.27, BND.28)");
     }
