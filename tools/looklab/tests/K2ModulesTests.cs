@@ -251,6 +251,6 @@ internal static partial class Program
         Equal(OwnModules.Rows.Single().Id, OwnModules.OpenRow); string adapter = Repo("renderer/shell/project/ShellAdapters.Modules.cs"), editor = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), sheet = Repo("tools/looklab/app/Chrome/Ui/OwnModulesSheet.cs");
         Check(!Regex.IsMatch(adapter + sheet, @"Commit\(|ApplyRow|Activate\(|SetProgram|RegisterRow|Services\.Invoke|\.Send\("), "the list does more than prepare"); K2P4InOrder(adapter, "the row", "public void Execute(", "asked == null", "SessionGate.SolverOnly");
         K2P4InOrder(adapter, "a call to the host", "OverlayCopies(", "Answer(", "Follow()"); K2P4InOrder(adapter, "a step", "public void Step(ulong adopted)", "Step();"); K2P4InOrder(editor, "the button", "Press(ModulesRow, ", "UserEvent.Click(\"editor\")");
-        K2P4InOrder(Repo(K2ModulesPanel).Split("private void Keep()")[1], "the offer to keep", "Held() ?? ShellAdapters.Overlay.Session.Off", "return;", "ShellAdapters.Modules.Keep("); Check(Repo("renderer/shell/project/ShellAdapters.cs").Contains("Solves, Modules }", StringComparison.Ordinal), "the list has no seat");
+        K2P4InOrder(Repo(K2ModulesPanel).Split("private void Keep()")[1], "the offer to keep", "Held() ?? ShellAdapters.Overlay.Session.Off", "return;", "ShellAdapters.Modules.Keep("); Check(Repo("renderer/shell/project/ShellAdapters.cs").Split("IShellAdapter[] { ")[1].Split(" }")[0].Split(", ").Contains("Modules"), "the list has no seat");
     }
 }
