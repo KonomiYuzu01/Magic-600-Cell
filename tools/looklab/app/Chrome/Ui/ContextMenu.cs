@@ -32,7 +32,7 @@ public sealed partial class ContextMenuOverlay : ChromeOverlay
         list.MinimumSizeChanged += Place;
     }
 
-    public void Open(ContextMenu menu, Keymap keys, Vector2 at)
+    public void Open(ContextMenu menu, Keymap keys, Vector2 at, bool byKeyboard = false)
     {
         pointer = at;
         entries = menu.Menu.Entries;
@@ -77,7 +77,7 @@ public sealed partial class ContextMenuOverlay : ChromeOverlay
             list.AddChild(row);
         }
         selected = -1;
-        base.Open();
+        base.Open(byKeyboard);
         Place();
         scroll.ScrollVertical = 0;
         GrabFocus();

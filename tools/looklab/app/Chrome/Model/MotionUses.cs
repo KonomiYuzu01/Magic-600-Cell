@@ -11,6 +11,7 @@ public static class MotionUses
 {
     public const string JumbleSweep = "jumble.sweep", QueuedSweep = "twist.queued", HalfTurn = "jumble.half_turn";
     public const string ViewTransition = "view.transition", DockOpen = "dock.open", StripChange = "strip.change";
+    public const string PanelOpen = "panel.open", PanelClose = "panel.close";
     public const string RewardMark = "reward.mark", OrbitComplete = "orbit.complete", Result = "slot.fill";
 
     public static IReadOnlyList<MotionUse> All { get; } = Array.AsReadOnly(new MotionUse[]

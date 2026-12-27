@@ -52,6 +52,18 @@ public sealed class MotionTable
     // a reserved row that is off.
     public double Seconds(string id, DesignSystem system, bool reduced) => reduced || this[id].Off ? 0 : system.Durations[this[id].Duration] / 1000;
 
+    // K2 hooks: by keyboard a panel, a dialog or a list is in place at once; puzzle turns and in-place marks keep their time.
+    public static bool IsTurn(string id) => id is "twist.committed" or "twist.queued" or "twist.preview" or "slice.turn" or "jumble.sweep" or "jumble.half_turn";
+    public static bool IsInstantByKeyboard(string id) => id is "dock.open" or "panel.open" or "panel.close" or "cursor.rollback";
+
+    // The one motion function: id and whether caused by the keyboard, answering seconds and curve; reduced motion wins over all.
+    public (double Seconds, double[] Curve) Resolve(string id, DesignSystem system, bool reduced, bool byKeyboard = false)
+    {
+        MotionEntry entry = this[id];
+        double seconds = reduced || entry.Off || (byKeyboard && IsInstantByKeyboard(id)) ? 0 : system.Durations[entry.Duration] / 1000;
+        return (seconds, system.Curves[entry.Curve]);
+    }
+
     // The eased share of the way at a share of the time, for a curve token (a cubic Bezier through 0,0 and 1,1).
     public static double Ease(double[] curve, double time)
     {

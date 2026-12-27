@@ -97,14 +97,14 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     {
         SessionWidgets.Clear(copy); MacroBlocks open = macros.Blocks; blocks.Refresh(t); var line = new HFlowContainer { Name = "MacroBlockTools" };
         void Tool(string words, string tip, Action act) { Button tool = ChromeWidgets.Tool(words, tip); tool.Pressed += act; line.AddChild(tool); }
-        void Change(string words, string tip, string what) => line.AddChild(Press(t, "", tip, SolveMacros.EmptyRow, open.Of(what), words));
+        void Change(string place, string tip, string what) => line.AddChild(Press(t, SolveMacros.EmptyRow, tip, open.Of(what), place));
         if ((open.Asked?.Text ?? open.Words) is { Length: > 0 } said) copy.AddChild(Line(said, open.Asked == null ? "MicroLabel" : "AccentLabel"));
         copy.AddChild(line);
-        if (open.Asked is { } asked) { Tool("Open a copy", asked.Text, () => Send(MacroBlocks.CopyRow, asked.Argument)); Tool(SolveMacroWords.Stay, "Open no copy", macros.Stay); return; }
+        if (open.Asked is { } asked) { line.AddChild(SessionWidgets.RowTool(MacroBlocks.CopyRow, asked.Text, t, Send, asked.Argument, "open")); Tool(SolveMacroWords.Stay, "Open no copy", macros.Stay); return; }
         if (open.At is { } at)
         {
-            Change("Take out", "Take the chosen turn out (Delete)", $"out:{at}"); Change(open.Blocks[at].Muted ? "Unmute" : "Mute", "A muted turn keeps its place and does not count (M)", $"mute:{at}");
-            Change("Earlier", "Move the chosen turn one place back (Ctrl+Left)", $"move:{at}:{at - 1}"); Change("Later", "Move the chosen turn one place on (Ctrl+Right)", $"move:{at}:{at + 1}");
+            Change("out", "Take the chosen turn out (Delete)", $"out:{at}"); Change(open.Blocks[at].Muted ? "unmute" : "mute", "A muted turn keeps its place and does not count (M)", $"mute:{at}");
+            Change("earlier", "Move the chosen turn one place back (Ctrl+Left)", $"move:{at}:{at - 1}"); Change("later", "Move the chosen turn one place on (Ctrl+Right)", $"move:{at}:{at + 1}");
         }
         if (open.Name != null) Tool("Close the blocks", "The turns stay in the draft; muted ones go", () => { open.Close(); Refresh(); });
     }
@@ -152,8 +152,8 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     }
 
     // A control for a row: off, with the reason, while the row cannot run.
-    private Button Press(TokenSet t, string icon, string tip, string row, string? argument, string? text = null) =>
-        SessionWidgets.Gate(SessionWidgets.Tool(icon, tip, t, () => Send(row, argument), text), Unavailable, row, argument);
+    private Button Press(TokenSet t, string row, string tip, string? argument = null, string? place = null, string? text = null, bool textSize = false) =>
+        SessionWidgets.Gate(SessionWidgets.RowTool(row, tip, t, Send, argument, place, text, textSize: textSize), Unavailable, row, argument);
 
     // The keys of the search field. A key that acts reads the text as it is typed; a held key adds nothing more.
     private void Key(InputEvent e)
@@ -213,7 +213,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     private Control MacroRow(TokenSet t, SolveMacro macro)
     {
         string argument = SolveMacros.Of(macro);
-        Control row = Row(t, macros.IsChosen(macro), macro, Press(t, "preview.moves", "Preview this macro alone; nothing is committed", PreviewWords.BuildRow, argument), Press(t, "step.forward", $"Add to {macros.Active}", SolveMacros.AddRow, argument));
+        Control row = Row(t, macros.IsChosen(macro), macro, Press(t, PreviewWords.BuildRow, "Preview this macro alone; nothing is committed", argument), Press(t, SolveMacros.AddRow, $"Add to {macros.Active}", argument));
         row.SetMeta("macro", argument);
         row.GuiInput += e =>
         {
@@ -270,8 +270,8 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         if (chosen.Macro is not { } macro) { below.AddChild(Line(chosen.Gone?.Why ?? SolveMacroWords.NoneChosen, "DimLabel")); return; }
         var line = new HBoxContainer { Name = "MacroChosen" }; below.AddChild(line);
         Label name = ChromeWidgets.Text(macro.Name, "", true); name.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(name);
-        line.AddChild(Press(t, "step.forward", $"Add the chosen macro to {macros.Active}", SolveMacros.AddRow, null, "Add to " + macros.Active));
-        line.AddChild(Press(t, "", $"Put a copy of it into {macros.Active} and change its turns one by one; the library keeps the macro as it is", MacroBlocks.CopyRow, SolveMacros.Of(macro), "Edit a copy"));
+        line.AddChild(Press(t, SolveMacros.AddRow, $"Add the chosen macro to {macros.Active}", text: "Add to " + macros.Active));
+        line.AddChild(Press(t, MacroBlocks.CopyRow, $"Put a copy of it into {macros.Active} and change its turns one by one; the library keeps the macro as it is", SolveMacros.Of(macro)));
         below.AddChild(Line(SolveMacroWords.Detail(macro, macros.Draft.Shown), "MicroLabel")); below.AddChild(Line(SolveMacroWords.Effect(macro), "MicroLabel")); below.AddChild(Tile(t, macro));
     }
 
@@ -292,9 +292,9 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
             Button active = ChromeWidgets.Tool(name, "Add macros to " + name, true, "TabButton"); active.SetPressedNoSignal(macros.Active == name);
             active.Pressed += () => Send(SolveMacros.PhaseRow, name); line.AddChild(active); MacroTile.Before(line, SolveMacroWords.Names(phase), macros.Macro, t);
             Label holds = ChromeWidgets.Text(SolveMacroWords.Holds(phase), "MicroLabel", true); holds.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(holds);
-            line.AddChild(Press(t, "preview.promote", $"Save {name} as a macro", LibraryModel.SaveRow, SolveMacros.PhasePrefix + name));
-            line.AddChild(Press(t, "preview.discard", $"Empty {name}", SolveMacros.EmptyRow, SolveMacros.EmptyPrefix + name));
+            line.AddChild(Press(t, LibraryModel.SaveRow, $"Save {name} as a macro", SolveMacros.PhasePrefix + name));
+            line.AddChild(Press(t, SolveMacros.EmptyRow, $"Empty {name}", SolveMacros.EmptyPrefix + name));
         }
-        below.AddChild(Press(t, "preview.moves", "Preview the draft; nothing is committed until you commit it", PreviewWords.BuildRow, null, "Preview"));
+        below.AddChild(Press(t, PreviewWords.BuildRow, "Preview the draft; nothing is committed until you commit it", place: "draft", textSize: true));
     }
 }

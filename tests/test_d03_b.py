@@ -1105,7 +1105,7 @@ class B15Promote(unittest.TestCase):
         self.assertIn('    public const string PromoteField = "PromoteName";\n', bar)
         # Promote raises the row (A6 re-check N-7: a control sends a row and never acts by itself); the host asks for
         # the name through AskName, and Enter raises the row with the name. The field stays until the host lets it go.
-        self.assertIn('row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));', bar)
+        self.assertIn('row.AddChild(Gate(SessionWidgets.FaceTool(LibraryModel.SaveRow, "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));', bar)
         self.assertNotIn(", t, AskName)", bar)
         self.assertIn("        if (Model.Pending is { WholeOnly: false } p) { naming = p; named = \"\"; }\n", bar)
         self.assertIn("        if (naming != null && text.Trim() is { Length: > 0 } name) Safe.Raise(Command, LibraryModel.SaveRow, name);\n", bar)

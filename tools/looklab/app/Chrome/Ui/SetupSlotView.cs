@@ -46,8 +46,7 @@ public sealed partial class SetupSlotView : VBoxContainer
         AddChild(new ToolSlotBox(search.Slot, "Setup", null, tokens, search.Word));
         named = Line("SetupNamed", "MicroLabel"); AddChild(named);
         var buttons = new HBoxContainer { Name = "SetupButtons" };
-        Button run = ChromeWidgets.Tool("Run", "Setup search for the Target you named (setup.search)"); run.Name = "SetupRun";
-        run.Pressed += () => Safe.Raise(Command, SetupSearch.Search, null);
+        Button run = SessionWidgets.RowTool(SetupSearch.Search, "Setup search for the Target you named (setup.search)", tokens(), (c, a) => Safe.Raise(Command, c, a)); run.Name = "SetupRun";
         Button wanted = ChromeWidgets.Tool("Wanted's place", "Setup search for the Wanted piece's present place (setup.search wanted)"); wanted.Name = "SetupWanted";
         wanted.Pressed += () => Safe.Raise(Command, SetupSearch.Search, SetupSearch.WantedArgument);
         buttons.AddChild(run); buttons.AddChild(wanted); AddChild(buttons);

@@ -62,6 +62,8 @@ public sealed class Appearance
     public SoundChoice Sound { get; } = new();
     // K2: whether the four buttons show beside the selected piece (PieceButtons).
     public bool PieceButtons { get; set; } = true;
+    // K2 hooks: how much of each command row's face controls show; Quiet matches today's picture.
+    public FaceStep FaceStep { get; set; } = FaceStep.Quiet;
     // The scale of the display the window is on, set by the host and not stored: the user's display scale
     // multiplies it, so the same stored appearance reads the same on a dense and on a plain screen.
     public double SystemScale { get; private set; } = 1;
@@ -119,7 +121,7 @@ public sealed class Appearance
     public void ResetOverrides() => overrides.Remove(Theme);
 
     public TokenSet Resolve() => new(system, Family, Density, EffectiveScale,
-        ThemeFamily.KnobIds.ToDictionary(id => id, Knob), Overrides.Count > 0 ? Overrides : null, HighContrast) { OtherCharacter = OtherCharacter, ReducedMotion = ReducedMotion };
+        ThemeFamily.KnobIds.ToDictionary(id => id, Knob), Overrides.Count > 0 ? Overrides : null, HighContrast) { OtherCharacter = OtherCharacter, ReducedMotion = ReducedMotion, FaceStep = FaceStep };
 
     private static string N(double v) => v.ToString("R", CultureInfo.InvariantCulture);
 
@@ -135,6 +137,7 @@ public sealed class Appearance
         if (Sound.Level is { } level) lines.Add("sound.level=" + level.ToString(CultureInfo.InvariantCulture));
         foreach (var cue in Sound.Cues) lines.Add($"{cue.Key}={(cue.Value ? "on" : "off")}");
         if (!PieceButtons) lines.Add("buttons=off");
+        if (FaceStep != FaceStep.Quiet) lines.Add("faces=" + FaceStep.ToString().ToLowerInvariant());
         foreach (var family in knobs) foreach (var knob in family.Value) lines.Add($"knob.{family.Key}.{knob.Key}={N(knob.Value)}");
         foreach (var family in overrides) foreach (var o in family.Value) lines.Add($"override.{family.Key}.{o.Key}={N(o.Value.L)} {N(o.Value.C)} {N(o.Value.H)}");
         return string.Join("\n", lines);
@@ -146,7 +149,7 @@ public sealed class Appearance
     {
         Appearance kept = Parse(stored, system, themes);
         Theme = kept.Theme; Density = kept.Density; DisplayScale = kept.DisplayScale; HighContrast = kept.HighContrast; SceneLook = kept.SceneLook;
-        OtherCharacter = kept.OtherCharacter; ReducedMotion = kept.ReducedMotion; Rewards = kept.Rewards; PieceButtons = kept.PieceButtons;
+        OtherCharacter = kept.OtherCharacter; ReducedMotion = kept.ReducedMotion; Rewards = kept.Rewards; PieceButtons = kept.PieceButtons; FaceStep = kept.FaceStep;
         unmarked.Clear(); unmarked.UnionWith(kept.unmarked); Sound.Take(kept.Sound);
         knobs.Clear();
         foreach (var family in kept.knobs) knobs[family.Key] = new SortedDictionary<string, double>(family.Value, StringComparer.Ordinal);
@@ -180,6 +183,7 @@ public sealed class Appearance
             else if (name == "sound.level") result.Sound.Level = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int loud) ? loud : throw J.Error(name, "expected a level");
             else if (SoundChoice.IsCue(name) && value is "on" or "off") result.Sound.Set(name, value == "on");
             else if (name == "buttons" && value == "off") result.PieceButtons = false;
+            else if (name == "faces" && value is "quiet" or "named" or "full") result.FaceStep = value == "named" ? FaceStep.Named : value == "full" ? FaceStep.Full : FaceStep.Quiet;
             else if (parts.Length == 3 && parts[0] == "knob" && themes.FirstOrDefault(t => t.Id == parts[1]) is { } family) result.SetKnob(family, parts[2], Number());
             // A role name has dots of its own: override.<family>.<role>=L C h.
             else if (parts.Length >= 3 && parts[0] == "override" && themes.FirstOrDefault(t => t.Id == parts[1]) is { } tuned)
