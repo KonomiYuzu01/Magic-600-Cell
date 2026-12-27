@@ -401,8 +401,16 @@ impl<S: Store> CommandLayer<S> {
         self.ledger.noting = self.note(adoption.transaction.order, self.origin_of(adoption), import);
     }
 
+    /// The mark of entry `order`. A note is a help beside the journal and can be lost: then the block of the entry's own
+    /// record says it, and of a partial undo the word that it steps back in.
     pub(super) fn import_at(&self, order: u64) -> Option<Import> {
-        self.ledger.notes.get(&order).and_then(|note| note.import)
+        if let Some(note) = self.ledger.notes.get(&order) {
+            return note.import.or_else(|| matches!(note.origin, Some(Origin::Import)).then_some(Import::Whole));
+        }
+        match self.nodes.get(&order).and_then(|node| node.partial) {
+            Some((whole, _)) => self.import_at(whole).map(|_| Import::Parts),
+            None => self.block_import(self.ledger.block(order)?),
+        }
     }
 
     /// `None` when the clock names no time that a note can hold. An origin too long for a line is one not known.

@@ -875,6 +875,11 @@ impl Fixture {
         assert!(matches!(r.status, Status::Completed(_)), "{row}: {:?}", r.status);
     }
 
+    fn write_committed(&mut self, row: &str, args: Value) {
+        let r = self.press(row, args);
+        assert!(matches!(r.status, Status::Committed(_)), "{row}: {:?}", r.status);
+    }
+
     fn save_word(&mut self, name: &str, source: Value) {
         self.write(
             "macro.save",
@@ -896,6 +901,13 @@ impl Fixture {
     }
 
     fn history_preview(&mut self) -> (Value, Value, Value) {
+        let (entry, action) = self.history_word("operation.execute", "preview");
+        self.preview(action.get("args").unwrap().get("draft").unwrap().clone());
+        (entry, action, self.layer.preview().unwrap().effect_json())
+    }
+
+    /// The newest entry of `row` in the history, and what the history gives for `action` on it.
+    fn history_word(&mut self, row: &str, action: &str) -> (Value, Value) {
         let page = self
             .layer
             .history_page(&json::object([
@@ -911,20 +923,31 @@ impl Fixture {
             .as_array()
             .unwrap()
             .iter()
-            .find(|e| e.get("row") == Some(&text("operation.execute")))
+            .find(|e| e.get("row") == Some(&text(row)))
             .unwrap()
             .clone();
         let action = self
             .layer
             .history_action(&json::object([
-                ("action", text("preview")),
+                ("action", text(action)),
                 ("at", page.get("reading").unwrap().clone()),
                 ("entry", entry.get("entry").unwrap().clone()),
                 ("history", text("moves")),
             ]))
             .unwrap();
-        self.preview(action.get("args").unwrap().get("draft").unwrap().clone());
-        (entry, action, self.layer.preview().unwrap().effect_json())
+        (entry, action)
+    }
+
+    /// Commits the shown preview and saves its entry as `name`: what the library then says of it.
+    fn commit_and_save(&mut self, name: &str) -> Option<Import> {
+        let id = self.layer.preview().unwrap().id;
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        let exec = self.press("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+        assert!(matches!(exec.status, Status::Committed(_)), "{name}: {:?}", exec.status);
+        let (entry, _) = self.history_word("operation.execute", "preview");
+        let order = entry.get("entry").unwrap().clone();
+        self.save_word(name, json::object([("history", json::object([("first", order.clone()), ("last", order)]))]));
+        self.layer.macro_library().into_iter().find(|m| m.name == name).unwrap().import
     }
 }
 
@@ -1118,6 +1141,44 @@ fn repair_1_import_table() {
         }
     }
     assert!(failures.is_empty(), "wrong import cells: {}", failures.join(", "));
+}
+
+/// A whole imported macro is one entry. Its note is lost with the solve closed, some of its turns are taken back, and what
+/// the history hands out of it is mixed with a turn of the solver's: none of these clears the mark or makes it a whole one.
+#[test]
+fn a_lost_note_a_partial_undo_and_a_pasted_copy_keep_the_mark() {
+    let files = one_file();
+    let mut f = Fixture::new("s-dst", Box::new(files.clone()));
+    let answer = f.check("set/in.c600macros");
+    assert!(matches!(f.import(&answer), Status::Completed(_)));
+    f.preview(json::object([("macro", f.macro_ref("brought"))]));
+    assert_eq!(f.commit_and_save("again"), Some(Import::Whole));
+
+    f.disk.overwrite("notes", b"");
+    let mut f = f.reopen(&files);
+    assert!(f.layer.store_mut().notes().is_empty(), "the notes are still there");
+    let (entry, action, again) = f.history_preview();
+    let whole = Some(text("whole"));
+    assert_eq!([&entry, &action, &again].map(|v| v.get("import").cloned()), [&whole, &whole, &whole].map(Clone::clone));
+
+    let (_, copy) = f.history_word("operation.execute", "copy");
+
+    // One turn of it is taken back, and that turn is handed out again.
+    let order = entry.get("entry").unwrap().clone();
+    f.write_committed("session.undo.partial", json::object([("entry", order), ("move", Value::Int(1))]));
+    let (part, action) = f.history_word("session.undo.partial", "preview");
+    assert_eq!(part.get("import"), Some(&text("parts")));
+    f.preview(action.get("args").unwrap().get("draft").unwrap().clone());
+    assert_eq!(f.commit_and_save("part"), Some(Import::Parts), "the turns of a partial undo");
+
+    // A copy of it goes into a phase beside a typed turn.
+    let core = |word| json::object([("phase", text("Core")), ("word", word)]);
+    f.write("operation.phase.edit", core(copy));
+    let typed = json::object([("text", text("word[+3]"))]);
+    f.write("macro.add", json::object([("macro", typed), ("phase", text("Core"))]));
+    f.preview(c600_command::solving::draft_ref());
+    assert_eq!(f.layer.preview().unwrap().summary().get("import"), Some(&text("parts")), "a copy beside a typed turn");
+    assert_eq!(f.commit_and_save("pasted"), Some(Import::Parts), "a copy beside a typed turn");
 }
 
 #[test]

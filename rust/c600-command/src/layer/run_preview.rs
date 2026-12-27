@@ -161,6 +161,17 @@ impl<S: Store> CommandLayer<S> {
     /// The block of `p`'s word as a captured commit step keeps it (EV4.10, EV4.23), so that the step never reads as a word
     /// that the solver typed (BND.21).
     pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
+        let block = self.word_maker(p)?;
+        // A word with only a part of an imported macro keeps that macro's block as a part, never as its own: whoever reads
+        // the journal later, a saved entry or a log, would call the whole word an import.
+        if p.import == Some(Import::Parts) && self.block_import(&block) == Some(Import::Whole) {
+            let blocks = [block.clone()];
+            return self.provenance.as_ref().and_then(|r| r.assemble("draft", None, &blocks).ok()).or(Some(block));
+        }
+        Some(block)
+    }
+
+    fn word_maker(&self, p: &Preview) -> Option<String> {
         // A block that names no program would say of a way of the table that the solver alone wrote it.
         let table = matches!(p.head.origin, Some(Origin::Way { .. }));
         if let Some(block) = &p.block {
@@ -168,14 +179,6 @@ impl<S: Store> CommandLayer<S> {
         }
         let word = p.resolved.as_ref()?;
         let blocks = self.kept_blocks(word.reads.iter().map(|r| r.record.as_str()));
-        // A cut or a mixed phase can read just one block. Saving this entry later must
-        // keep that block as a part, even when the other letters were typed.
-        let composed = word.source == solving::draft_ref() || word.source.get("part").is_some();
-        if composed && p.import == Some(Import::Parts) && blocks.len() == 1 {
-            if let Some(block) = self.provenance.as_ref().and_then(|r| r.assemble("draft", None, &blocks).ok()) {
-                return Some(block);
-            }
-        }
         self.joined(&blocks).filter(|b| !table || p.import.is_some() || self.block_source(b).is_some())
     }
 }
