@@ -62,9 +62,35 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     }
     let first = rows.iter().find(|r| is(r,"handed")).unwrap();
     assert_eq!(num(v(first, "order")), prepared as u64);
-    if matches!(twin,"M4_unbroken"|"M4_twice") {
+    if matches!(twin,"M4_unbroken"|"M4_twice"|"M4_reopen") {
         let (all,lines) = c600_k2_judge::m1::m4(&report,&rows,&choices,&pictures,Ok(initial));
-        assert_eq!((all,lines),(Failed,[Passed,Passed,Passed,Failed,Passed]));
+        assert_eq!((all,lines),(Failed,[Passed,Passed,Passed,Failed,Passed]),"{twin}");
+        return
+    }
+    if matches!(twin,"M3_undo"|"M3_undo_auto"|"M3_import") {
+        let (all,lines) = c600_k2_judge::m1::m3(&report,&rows,&choices,&pictures,Ok(initial),&info[2]);
+        if twin == "M3_undo" {
+            assert_eq!((all,lines),(Passed,[Passed;5]),"{twin}");
+            // A value that the program chose must not pass because a solver undo or redo stands behind it.
+            for row_name in ["macro.add", "setup.row.use"] {
+                let mut stream = rows.to_vec();
+                let r = stream.iter_mut().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(row_name.as_bytes()))).unwrap();
+                *change(r,"press") = int(0);
+                let (a, l) = c600_k2_judge::m1::m3(&report,&stream,&choices,&pictures,Ok(initial),&info[2]);
+                assert_eq!((a, l[0]), (Failed, Failed), "{twin} program-chosen {row_name}");
+            }
+        } else {
+            assert_eq!((all, lines[0]), (Failed, Failed), "{twin} got {lines:?}");
+        }
+        return
+    }
+    if matches!(twin,"M4_undo"|"M4_undo_auto"|"M4_import") {
+        let (all,lines) = c600_k2_judge::m1::m4(&report,&rows,&choices,&pictures,Ok(initial));
+        match twin {
+            "M4_undo" => assert_eq!((all,lines),(Passed,[Passed;5]),"{twin}"),
+            "M4_undo_auto" => assert_eq!((all,lines[3]),(Failed,Failed),"{twin} got {lines:?}"),
+            _ => assert_eq!((all,lines[2]),(Failed,Failed),"{twin} got {lines:?}"),
+        }
         return
     }
     if matches!(task,"M3"|"M4") {
@@ -120,6 +146,13 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
 #[test] fn joint_library_m4() { play("M4", Passed); }
 #[test] fn joint_library_same_epoch() { play("M4_unbroken", Failed); }
 #[test] fn joint_library_two_uses() { play("M4_twice", Failed); }
+#[test] fn joint_m4_reopen_same_launch() { play("M4_reopen", Failed); }
+#[test] fn joint_m3_undo_mistake() { play("M3_undo", Passed); }
+#[test] fn joint_m4_undo_mistake() { play("M4_undo", Passed); }
+#[test] fn joint_m3_undo_automatic() { play("M3_undo_auto", Failed); }
+#[test] fn joint_m4_undo_automatic() { play("M4_undo_auto", Failed); }
+#[test] fn joint_m3_import_from_history() { play("M3_import", Failed); }
+#[test] fn joint_m4_import_recorded() { play("M4_import", Failed); }
 
 fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
                   pictures: &[c600_k2_judge::m1::Picture], initial: &Value, operands: &Value) {
@@ -176,7 +209,7 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
     }
     ticket.insert(at,late);
     test("posted key",1,Passed,report,&ticket);
-    test("imported part",preview,Failed,&alter("word","imported_parts",Value::Bool(true)),rows);
+    test("imported part",preview,Failed,&alter("word","import",text("parts")),rows);
     if task=="M3" {
         let mut missed = report.clone();
         let Value::Array(entries) = change(&mut missed,"entries") else { unreachable!() };
@@ -192,13 +225,34 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("wrong conjugate",2,Failed,&alter("word","steps",Value::Array(vec![int(1)])),rows);
         test("release then relock",3,Failed,&alter("macro.add","orbits",Value::Array(vec![])),rows);
         test("automatic target",4,Failed,report,&zero("target.current.set"));
+        let mut commit_target = report.clone();
+        let Value::Array(entries) = change(&mut commit_target,"entries") else { unreachable!() };
+        let word = entries.iter_mut().rev().find(|e| is(e,"word")).unwrap();
+        let Value::Object(recs) = change(word,"records") else { unreachable!() };
+        recs.insert("solving/target".into(), object([("pin", object([])), ("value", object([("piece", v(operands,"Z").clone()), ("destination", v(operands,"Z").clone())]))]));
+        test("commit sets next target",4,Failed,&commit_target,rows);
         test("wrong solved digest",5,Failed,&alter("genesis","after",initial.clone()),rows);
+        let mut swapped = operands.clone();
+        *change(&mut swapped,"A") = v(operands,"B").clone();
+        *change(&mut swapped,"B") = v(operands,"A").clone();
+        let (all,lines) = m3(report,rows,choices,pictures,Ok(initial),&swapped);
+        if (all,lines) != (Passed,[Passed;5]) {
+            errors.push(format!("M3.1 swapped buffers got {all:?} {lines:?}, wanted Passed"));
+        }
+        let mut dup = operands.clone();
+        *change(&mut dup,"B") = v(operands,"A").clone();
+        let (all,lines) = m3(report,rows,choices,pictures,Ok(initial),&dup);
+        if (all,lines[0]) != (Failed,Failed) {
+            errors.push(format!("M3.1 duplicate buffer got {all:?} {lines:?}, wanted Failed"));
+        }
     } else {
         test("identity",1,Failed,&alter("recording","effect_size",int(0)),rows);
         test("one turn repeated",1,Failed,&alter("recording","steps",Value::Array(vec![int(2),int(2)])),rows);
         test("intervening turn",2,Failed,&alter("recording.convert","kind",text("turn")),rows);
         test("unsaid",3,Failed,&alter("macro.save","recording",text("unsaid")),rows);
-        test("import",3,Failed,&alter("macro.save","imported",Value::Bool(true)),rows);
+        test("import",3,Failed,&alter("macro.save","import",text("whole")),rows);
+        test("automatic convert",3,Failed,report,&zero("recording.convert"));
+        test("automatic save",3,Failed,report,&zero("macro.save"));
         test("no library add",4,Failed,report,&zero("macro.add"));
         test("wrong content",5,Failed,&alter("word","origin_digest",text(&sha256_hex(b"other"))),rows);
         test("typed copy",5,Failed,&alter("word","origin",object([("kind",text("typed"))])),rows);

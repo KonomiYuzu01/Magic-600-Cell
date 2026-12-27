@@ -51,7 +51,7 @@ def play(folder, twin, host, maker):
                     dict(identity=genesis["identity"], kernel=sys.argv[3]), world)
     record.begin([])
     assert not record.lost, record.lost
-    pictures, n, pending = [], 0, False
+    pictures, n, pending, presses = [], 0, False, 0
 
     def tell(kind, **fields):
         nonlocal n
@@ -59,7 +59,7 @@ def play(folder, twin, host, maker):
         record.saw(kind, n, fields)
 
     phases = ["save", "use"] if task == "M4" else ["play"]
-    if twin == "M4_unbroken":
+    if twin in ("M4_unbroken", "M4_reopen"):
         phases = ["save"]
     for phase in phases:
         line = record.launched()
@@ -74,6 +74,7 @@ def play(folder, twin, host, maker):
                 if message.strip() == ">> press":
                     tell("decision", what="act")
                     tell("input")
+                    presses += 1
                     pending = True
                 else:
                     if pending:
@@ -90,7 +91,6 @@ def play(folder, twin, host, maker):
             code = window.wait(timeout=30)
         record.exit(code)
         assert not code and not record.lost, (code, record.lost)
-    presses = len(pictures) - len(phases)
     assert record.close(dict(decisions=presses, actions=presses))["state"] == "kept"
     print(json.dumps([solve(data)["last"] if task in ("M3", "M8") else genesis["start"], pictures, operands]))
 

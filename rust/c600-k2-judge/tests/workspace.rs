@@ -35,30 +35,96 @@ fn draft() -> Value {
 }
 
 #[test]
-fn imported_origin_reaches_chronology() {
-    let copy = Copy::new("imported-origin");
+fn sixth_key_import_note_reads_and_old_origin_fields_are_refused() {
+    let copy = Copy::new("sixth-key-import");
     let mut s = Solve::new(&copy.folder);
-    s.play(&[1,2]);
+    s.play(&[1, 2]);
     let expect = s.close();
     let path = copy.folder.join("notes");
     let notes = fs::read_to_string(&path).unwrap();
-    let mut marked = String::new();
-    for (i,line) in notes.lines().enumerate() {
+    let mut with_sixth = String::new();
+    for (i, line) in notes.lines().enumerate() {
         let mut note = json::parse(line.as_bytes()).unwrap();
-        let Value::Object(origin) = change(&mut note,"origin") else { panic!() };
-        if i==0 { origin.insert("imported".into(),Value::Bool(true)); }
-        if origin["kind"]==text("macro") {
-            origin.insert("imported".into(),Value::Bool(true));
-            origin.insert("imported_parts".into(),Value::Bool(true));
+        let Value::Object(fields) = &mut note else { panic!() };
+        if i == 0 {
+            fields.insert("import".into(), text("whole"));
+        } else if fields["origin"].get("kind") == Some(&text("macro")) {
+            fields.insert("import".into(), text("parts"));
         }
-        marked.push_str(&note.canonical());
-        marked.push('\n');
+        with_sixth.push_str(&note.canonical());
+        with_sixth.push('\n');
     }
-    fs::write(path,marked).unwrap();
-    let report = copy.judge(&expect,0);
-    assert_eq!(actions(&report)[1].get("imported_parts"),Some(&Value::Bool(true)), "pin of imported macro");
-    let word = actions(&report).into_iter().find(|e| v(e,"kind")==&text("word")).unwrap();
-    for mark in ["imported","imported_parts"] { assert_eq!(word.get(mark),Some(&Value::Bool(true))); }
+    fs::write(&path, &with_sixth).unwrap();
+    let report = copy.judge(&expect, 0);
+    assert_eq!(actions(&report)[0].get("import"), Some(&text("whole")));
+    assert_eq!(actions(&report)[1].get("import"), Some(&text("parts")));
+    let word = actions(&report).into_iter().find(|e| v(e, "kind") == &text("word")).unwrap();
+    assert_eq!(word.get("import"), Some(&text("parts")));
+
+    // Old origin.imported / origin.imported_parts fields are refused (exit 2).
+    let first = notes.lines().next().unwrap();
+    for old in ["imported", "imported_parts"] {
+        let mut note = json::parse(first.as_bytes()).unwrap();
+        let Value::Object(origin) = change(&mut note, "origin") else { panic!() };
+        origin.insert(old.into(), Value::Bool(true));
+        fs::write(&path, notes.replacen(first, &note.canonical(), 1)).unwrap();
+        copy.judge(&expect, 2);
+    }
+}
+
+#[test]
+fn imported_origin_reaches_chronology() {
+    let copy = Copy::new("imported-origin");
+    let mut s = Solve::new(&copy.folder);
+    let import_block = object([
+        ("author", text("imported")),
+        ("block", text("fp17/1")),
+        ("declassified", Value::Array(vec![])),
+        ("depends", object([("read_state", text("no"))])),
+        ("legacy", Value::Null),
+        ("parts", Value::Array(vec![])),
+        ("pick", Value::Null),
+        ("producer", object([("kind", text("import"))])),
+        ("profile", text("none")),
+    ])
+    .canonical()
+        + "\n";
+    s.send(
+        "workspace.set",
+        object([
+            ("record", text("stored/in")),
+            ("payload", Value::Array(vec![Value::Int(1), Value::Int(2)])),
+            ("provenance", text(&import_block)),
+        ]),
+    );
+    s.save("m", object([("record", text("stored/in"))]));
+    s.play_saved("m");
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    assert_eq!(a[0].get("import"), Some(&text("whole")), "imported stored word");
+    assert_eq!(a[1].get("import"), Some(&text("whole")), "saved macro keeps import block");
+    assert_eq!(a[2].get("import"), Some(&text("parts")), "pin of imported macro");
+    let word = a.into_iter().find(|e| v(e, "kind") == &text("word")).unwrap();
+    assert_eq!(word.get("import"), Some(&text("whole")));
+
+    // Strip the sixth key from the notes: the judge still takes the mark from provenance blocks through their parts.
+    let notes_path = copy.folder.join("notes");
+    let stripped: String = fs::read_to_string(&notes_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut note = json::parse(line.as_bytes()).unwrap();
+            if let Value::Object(fields) = &mut note {
+                fields.remove("import");
+            }
+            note.canonical() + "\n"
+        })
+        .collect();
+    fs::write(&notes_path, stripped).unwrap();
+    let report = copy.judge(&expect, 0);
+    let word = actions(&report).into_iter().find(|e| v(e, "kind") == &text("word")).unwrap();
+    assert_eq!(word.get("import"), Some(&text("whole")));
 }
 
 #[test]

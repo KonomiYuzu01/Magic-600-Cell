@@ -42,7 +42,7 @@ Full steps are signed primitive letters. Jumble steps carry the cap and exact ma
 
 Origins come from payload-bound notes, read as the program reads them. A line counts for an action only if it is whole and fits the action's order and digest. A write that failed leaves a cut line or a blank line, and the last line may lack its end; none of these is a fault by itself. An action that no line fits, or two, has no known origin. `ignored_notes` in a complete report counts the lines within the read limit that are not blank and fit no action; it is null in a failed one. A missing or unknown origin, an unrecognised row or an auxiliary record of an unknown kind gives exit 4. A note is an attribution by the producer. It cannot prove the solver saw, selected or authored anything.
 
-An origin has its `kind`, the fields below and optional marks `imported` and `imported_parts` whose only value is true. A missing required field, a wrong type, an out-of-range value or an unknown field gives exit 2.
+A note has the five keys `digest`, `order`, `origin`, `utc` and `v` in canonical order, plus an optional sixth key `import` whose only values are `whole` and `parts`. An origin has its `kind` and the fields below, with no other fields. A missing required field, a wrong type, an out-of-range value or an unknown field gives exit 2.
 
 | `kind` | Fields |
 | --- | --- |
@@ -97,7 +97,7 @@ The predicate itself must ask for two different turns and for a word that change
 | --- | --- |
 | `home`, `orbits` | Replay at each action gives home position by requested piece number in Full, and the checked lock set. Replay checks each locked label during composition. |
 | `records` | Replay at a role, phase or macro write gives the record pin and role value, phase parts or macro letters. The pin names the record, version and content digest. |
-| `origin_digest`, `imported`, `imported_parts` | Replay resolves the macro in the action note at its version, including inside a way. It carries import marks from the note, provenance and pinned parts. |
+| `origin_digest`, `import` | Replay resolves the macro in the action note at its version, including inside a way. It carries the import mark (`whole`, `parts` or null) from the note and, where absent, from provenance blocks through their parts and pinned records. |
 | `steps`, `effect_size` on a recording | Replay at the auxiliary frame composes the surviving letters on fresh labels and counts moved slots. These fields are null on playback frames. Neither frame advances the action number. |
 
 No new host row is needed. A successful `macro.select` marks the view. The solver's `macro.add` or `macro.replace` writes the chosen pin, including for a direct command. The judge checks the input behind these choices and the writes of roles and setups. It rebuilds the draft digest from the letters, library read and three phase reads, including absent phases, and compares it with `previews.command`. The existing whole frame, confirmation, picture match and press must belong to that preview. An epoch proves a reopening. Separate launch and exit receipts establish a program restart.

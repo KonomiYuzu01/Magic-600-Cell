@@ -102,37 +102,41 @@ impl Notes {
         Ok(Self { file, lines, written, counted: 0 })
     }
 
-    fn origin(&mut self, hash: &str, order: u64) -> Result<Value> {
+    fn origin(&mut self, hash: &str, order: u64) -> Result<(Value, Option<String>)> {
         let first = self.lines.partition_point(|line| line.0 < order);
         let mut found = None;
         for &(_, at) in self.lines[first..].iter().take_while(|line| line.0 == order) {
             self.file.seek(SeekFrom::Start(at))?;
             let mut line = Vec::new();
             (&mut self.file).take(LINE + 1).read_until(b'\n', &mut line)?;
-            let (_, digest, origin) = note(&line).ok_or_else(|| bad("the notes changed"))?;
-            if digest == hash && found.replace(origin).is_some() {
+            let (_, digest, origin, import) = note(&line).ok_or_else(|| bad("the notes changed"))?;
+            if digest == hash && found.replace((origin, import)).is_some() {
                 return Err(missing(format!("the origin of action {order} has two notes")));
             }
         }
-        let origin = found
-            .filter(|origin| *origin != Value::Null)
+        let (origin, import) = found
+            .filter(|(origin, _)| *origin != Value::Null)
             .ok_or_else(|| missing(format!("the origin of action {order} is not recorded")))?;
         check_origin(&origin)?;
         self.counted += 1;
-        Ok(origin)
+        Ok((origin, import))
     }
 }
 
-/// The order, the digest and the origin of a line, with or without its end. A line in any other form is none.
-fn note(line: &[u8]) -> Option<(u64, String, Value)> {
+/// The order, the digest, the origin and optional import mark of a line, with or without its end.
+fn note(line: &[u8]) -> Option<(u64, String, Value, Option<String>)> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let note = json::parse(Some(line).filter(|line| line.len() as u64 <= LINE)?).ok()?;
-    let fits = note.as_object()?.len() == 5
+    let import = match note.get("import") {
+        None => None,
+        Some(v) => Some(v.as_str().filter(|s| matches!(*s, "whole" | "parts"))?.to_owned()),
+    };
+    let fits = note.as_object()?.len() == 5 + usize::from(import.is_some())
         && note.canonical().as_bytes() == line
         && note.get("utc")?.as_str()?.len() == 20
         && note.get("v")? == &Value::Int(1);
     let order = u64::try_from(note.get("order")?.as_i64()?).ok()?;
-    fits.then_some((order, note.get("digest")?.as_str()?.to_owned(), note.get("origin")?.clone()))
+    fits.then_some((order, note.get("digest")?.as_str()?.to_owned(), note.get("origin")?.clone(), import))
 }
 
 pub(crate) struct Input {
@@ -180,7 +184,7 @@ impl Input {
     }
 
     // Notes are separate, fallible evidence. Do not guess an origin from the row.
-    pub fn origin(&mut self, hash: &str, order: u64) -> Result<Value> {
+    pub fn origin(&mut self, hash: &str, order: u64) -> Result<(Value, Option<String>)> {
         self.notes.as_mut().ok_or_else(|| missing("missing origin notes"))?.origin(hash, order)
     }
 
@@ -245,8 +249,7 @@ fn check_origin(origin: &Value) -> Result<()> {
         }
         kind => return Err(missing(format!("unknown origin {kind}"))),
     };
-    let marks = ["imported","imported_parts"].iter().filter(|k| origin.get(k)==Some(&Value::Bool(true))).count();
-    ensure(origin.as_object().is_some_and(|o| o.len() == fields + marks), "origin fields")
+    ensure(origin.as_object().is_some_and(|o| o.len() == fields), "origin fields")
 }
 
 /// The form of what a way of the program's table says of itself, in an origin and in a phase of the draft.
