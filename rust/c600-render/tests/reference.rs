@@ -5,7 +5,7 @@ use c600_display::host::Backend;
 use c600_display::plan::ViewId;
 use c600_display::produce;
 use c600_render::abi::*;
-use c600_render::{CoreAbi, EngineImage, FakeCore, PaneSpec, PoseArrays, RenderBackend};
+use c600_render::{CoreAbi, EngineImage, FakeCore, PaneSpec, PoseArrays, PreparationInput, RenderBackend};
 use support::{bundle, frame_input, geometry, limits, twisted, CAMERA, SIZE, V1};
 
 fn image(labels: &[u32], revision: u64) -> EngineImage<'_> {
@@ -162,6 +162,49 @@ fn a_pick_in_a_second_pane_follows_its_own_view() {
         let (row, source) = core.pick_poll_reference(ticket).unwrap();
         assert_eq!((row.view, row.publication_generation, source.slot), (2, 0, slot));
         assert_eq!(row.state, if newer == 1 { PICK_READY } else { PICK_STALE });
+    }
+}
+
+/// Two live panes: the second one's pick names its own set's publication, and an answer that nobody read yet is stale once
+/// a frame drew a newer generation of its view.
+#[test]
+fn a_pick_in_a_second_live_pane_names_its_own_set() {
+    let labels: Vec<_> = (0..SLOTS as u32).collect();
+    let all = vec![1u8; SLOTS];
+    for moved in [false, true] {
+        let mut core = FakeCore::new(SIZE);
+        core.engine_adopt(&image(&labels, 2)).unwrap();
+        let (mut input, mut panes) = frame();
+        for (pane, publication) in panes.iter_mut().zip([7, 8]) {
+            let ticket = core
+                .prepare(&PreparationInput {
+                    command: 1,
+                    view: pane.view,
+                    view_generation: 1,
+                    publication_generation: publication,
+                    device_epoch: 1,
+                    base_revision: 2,
+                    visibility: &all,
+                    interaction: &all,
+                    instances: &labels,
+                    input_digest: [0; 32],
+                })
+                .unwrap();
+            core.complete();
+            pane.resource_set = core.poll(ticket).unwrap().resource_set;
+            core.activate(pane.resource_set, &[0; 32]).unwrap();
+        }
+        (input.publication_generation, input.resource_set) = (7, panes[0].resource_set);
+        let id = core.frame_submit_panes(&input, &panes).unwrap();
+        let ticket = core.pick_request(id, SIZE.0 / 2 + 1, 1).unwrap();
+        core.complete();
+        if moved {
+            (input.sequence, panes[1].view_generation, panes[1].resource_set) = (2, 2, 0);
+            core.frame_submit_panes(&input, &panes).unwrap();
+        }
+        let row = core.pick_poll(ticket).unwrap();
+        assert_eq!((row.view, row.publication_generation), (2, 8));
+        assert_eq!((row.state, row.stale), if moved { (PICK_STALE, PICK_STALE_VIEW) } else { (PICK_READY, 0) });
     }
 }
 

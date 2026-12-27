@@ -602,7 +602,7 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
             let mut frame = M6hFrame::default();
             // SAFETY: a live handle and a writable row. A pane outside the window fails the frame.
             unsafe { m6h_frame(run.host, &mut frame) };
-            assert!(way != "Local is hidden" || (frame.held, frame.panes) == (1, 0), "{frame:?}");
+            assert!(way != "Local is hidden" || (frame.held, frame.panes) == (1, 1), "the frame that stays: {frame:?}");
         }
         let mut told = run.execute(preview);
         if is_refused(&told, code::NO_FRESH_PREVIEW) {
