@@ -3022,6 +3022,7 @@ class Play(Case):
         for (command, environment, folder, files), place in zip(self.started, places, strict=True):
             self.assertEqual((command, folder), ([f"{self.folder / 'program'}/game.exe", "--session", f"{place}/session"], place))
             self.assertEqual(environment["M600_EVENTS_DIR"], str(place / "events" / "1"))
+            self.assertEqual(environment["M600_UNIT"], "1", "without it the program never says that it is ready")
             self.assertNotIn("USERNAME", environment)
             self.assertEqual(files, ["session/journal"])  # the task begins with the start state, whatever was done in the entry
         self.assertIn("events/1/ready.json", self.log("evidence", "sealed")[0]["files"])

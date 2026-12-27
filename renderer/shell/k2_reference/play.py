@@ -169,7 +169,8 @@ class Parts:
         def filled(events: Path) -> tuple[list[str], dict[str, str]]:
             def fill(text: str) -> str:
                 return text.replace("{world}", str(world)).replace("{program}", str(self.program)).replace("{events}", str(events))
-            return [fill(text) for text in self.config["command"]], {name: fill(text) for name, text in self.config["environment"].items()}
+            # A unit's window has one size, writes ready.json and previews, and closes without a question (renderer/shell/README.md).
+            return [fill(text) for text in self.config["command"]], {name: fill(text) for name, text in self.config["environment"].items()} | {"M600_UNIT": "1"}
 
         def started() -> tuple[list[str], dict[str, str], Path, Path]:
             events = next(one for number in itertools.count(1) if not (one := world / "events" / str(number)).exists())
