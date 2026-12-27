@@ -195,6 +195,16 @@ fn classes(block: &Value, kept: &BTreeMap<String, String>) -> BTreeSet<String> {
     reached(block, kept).into_iter().map(|f| f.map_or_else(|| "unknown".into(), |f| f.author)).collect()
 }
 
+/// Whether `block` itself was imported (`producer == "import"`), or has a nested imported part (`!direct` and any part
+/// has `producer == "import"`), through `kept`.
+pub fn import_flags(block: &[u8], kept: &BTreeMap<String, String>) -> (bool, bool) {
+    let Some(value) = read(block) else { return (false, false) };
+    let found = reached(&value, kept);
+    let direct = found[0].as_ref().is_some_and(|f| f.producer == "import");
+    let parts = !direct && found[1..].iter().flatten().any(|f| f.producer == "import");
+    (direct, parts)
+}
+
 /// Whether a word with `block` reached its preview through the admitted-class declassifier under a policy that admits
 /// `admitted` (BND.53; OV-5): the block or a part is a program's output whose author class the policy admits. A
 /// built-in tool's output passes BND.84 by itself and uses no declassifier.

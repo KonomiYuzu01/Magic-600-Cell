@@ -871,7 +871,7 @@ pub(super) unsafe fn invoke(
                 None => None,
             };
             let replace = expected.as_ref().and_then(|e| e.get("replace")).cloned();
-            let asks = replaces(row) && expected.is_some() && replace.is_none();
+            let asks = (replaces(row) && expected.is_some() || row == MACRO_EXPORT_ROW) && replace.is_none();
             shell.drain_keys()?;
             admission.after_drain(&shell.opening);
             let services = shell.turns.as_mut().map(|turns| turns.services());

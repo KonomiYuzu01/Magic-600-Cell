@@ -263,7 +263,10 @@ fn args_of(row: &str) -> Value {
         ]),
         MACRO_CHECK_ROW => json::object([("file", text("logs/set.c600macros"))]),
         MACRO_IMPORT_ROW => json::object([
-            ("checked", CheckedFile { file: "logs/set.c600macros".to_owned(), sha256: SHA.to_owned() }.to_json()),
+            (
+                "checked",
+                json::object([("check", Value::Int(1)), ("file", text("logs/set.c600macros")), ("sha256", text(SHA))]),
+            ),
             ("confirm", Value::Bool(true)),
         ]),
         other => panic!("not a document row: {other}"),

@@ -90,7 +90,10 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "CanonicalObjectRefs" => value.as_array().is_some_and(|members| members.iter().all(piece)),
         "Bool" => matches!(value, Value::Bool(_)),
         "FileRef" | "FileDigestRef" | "DocumentRef" => value.as_str().is_some_and(|name| !name.is_empty()),
-        "CheckedFileRef" => crate::documents::CheckedFile::from_json(value).is_some(),
+        "CheckedFileRef" => {
+            crate::documents::CheckedFile::from_json(value).is_some()
+                || crate::documents::CheckedFile::from_macro_json(value).is_some()
+        }
         "LogFormat" => value.as_str().and_then(crate::documents::LogFormat::named).is_some(),
         "JournalRangeRef" => value.as_str() == Some(crate::documents::WHOLE_SESSION),
         _ => {

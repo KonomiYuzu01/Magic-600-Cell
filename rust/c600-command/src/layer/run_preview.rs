@@ -162,7 +162,10 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
         // A block that names no program would say of a way of the table that the solver alone wrote it.
         let table = matches!(p.head.origin, Some(Origin::Way { .. }));
-        let word = || self.word_block(p.resolved.as_ref()?).filter(|b| !table || self.block_source(b).is_some());
+        let word = || {
+            self.word_block(p.resolved.as_ref()?)
+                .filter(|b| !table || self.block_source(b).is_some() || self.import_flags(b) != (false, false))
+        };
         p.block.clone().or_else(word)
     }
 }

@@ -42,6 +42,14 @@ pub enum Origin {
         record: String,
         version: u64,
     },
+    /// One saved macro whose block was imported (`parts: false`) or has nested imported parts (`parts: true`).
+    ImportedMacro {
+        record: String,
+        version: u64,
+        parts: bool,
+    },
+    /// A typed/composed draft word that includes an imported part.
+    ImportedParts,
     /// A script's result, by its document's name, if the host knows one, and the SHA-256 of its source, as the word's
     /// provenance block names it ([`script`]). `None` for what neither says.
     Script {
@@ -88,13 +96,30 @@ impl Origin {
         }
     }
 
+    /// Whether this origin carries an import mark (direct or nested parts).
+    pub(super) fn is_imported(&self) -> bool {
+        match self {
+            Origin::Import | Origin::ImportedMacro { .. } | Origin::ImportedParts => true,
+            Origin::Part { from, .. } | Origin::Way { from: Some(Some(from)), .. } => from.is_imported(),
+            _ => false,
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         let text = |s: &str| Value::String(s.to_owned());
         let (kind, fields) = match self {
             Origin::Turn => ("turn", vec![]),
             Origin::Typed => ("typed", vec![]),
+            Origin::ImportedParts => ("typed", vec![("imported_parts", Value::Bool(true))]),
             Origin::Macro { record, version } => {
                 ("macro", vec![("record", text(record)), ("version", Value::Int(*version as i64))])
+            }
+            Origin::ImportedMacro { record, version, parts } => {
+                let flag = if *parts { "imported_parts" } else { "imported" };
+                (
+                    "macro",
+                    vec![(flag, Value::Bool(true)), ("record", text(record)), ("version", Value::Int(*version as i64))],
+                )
             }
             Origin::Script { document, source } => {
                 let known = |value: &Option<String>| value.as_deref().map_or(Value::Null, text);
@@ -130,10 +155,22 @@ impl Origin {
         let nat = |key: &str| u64::try_from(value.get(key)?.as_i64()?).ok();
         let origin = match value.get("kind")?.as_str()? {
             "turn" => Origin::Turn,
-            "typed" => Origin::Typed,
+            "typed" => match value.get("imported_parts") {
+                Some(Value::Bool(true)) => Origin::ImportedParts,
+                _ => Origin::Typed,
+            },
             "macro" => {
-                let record = value.get("record")?.as_str().filter(|name| name.starts_with(MACRO_PREFIX))?;
-                Origin::Macro { record: record.to_owned(), version: nat("version")? }
+                let record = value.get("record")?.as_str().filter(|name| name.starts_with(MACRO_PREFIX))?.to_owned();
+                let version = nat("version")?;
+                match (
+                    value.get("imported") == Some(&Value::Bool(true)),
+                    value.get("imported_parts") == Some(&Value::Bool(true)),
+                ) {
+                    (true, false) => Origin::ImportedMacro { record, version, parts: false },
+                    (false, true) => Origin::ImportedMacro { record, version, parts: true },
+                    (false, false) => Origin::Macro { record, version },
+                    (true, true) => return None,
+                }
             }
             "script" => {
                 let known = |key: &str| match value.get(key)? {
@@ -156,7 +193,15 @@ impl Origin {
                     Some(Value::Null) => Some(None),
                     // Only what a draft can hold beside a way.
                     Some(from) => Some(Some(Origin::from_json(from).map(Box::new).filter(|from| {
-                        matches!(**from, Origin::Macro { .. } | Origin::Typed | Origin::Script { .. } | Origin::Import)
+                        matches!(
+                            **from,
+                            Origin::Macro { .. }
+                                | Origin::ImportedMacro { .. }
+                                | Origin::Typed
+                                | Origin::ImportedParts
+                                | Origin::Script { .. }
+                                | Origin::Import
+                        )
                     })?)),
                 },
             },
@@ -407,7 +452,10 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn origin_at(&self, order: u64) -> Option<Origin> {
         let noted = self.ledger.notes.get(&order).and_then(|note| note.origin.clone());
         noted
-            .or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
+            .or_else(|| {
+                self.block_origin(self.ledger.block(order)?)
+                    .filter(|o| matches!(o, Origin::Script { .. } | Origin::Import | Origin::ImportedParts))
+            })
             .or_else(|| self.scramble_at(order).cloned().map(Origin::Scramble))
     }
 
@@ -580,6 +628,24 @@ impl<S: Store> CommandLayer<S> {
             return Some(script(&self.source_of(Some(resolved)).unwrap_or(Value::Null), None));
         }
         let origin = saved_origin(resolved, &self.records).or_else(|| self.kept_origin(resolved))?;
+        let origin = match origin {
+            Origin::Macro { record, version } => match self.record(&record).map(|v| self.import_flags(&v.provenance)) {
+                Some((true, _)) => Origin::ImportedMacro { record, version, parts: false },
+                Some((false, true)) => Origin::ImportedMacro { record, version, parts: true },
+                _ => Origin::Macro { record, version },
+            },
+            Origin::Typed => {
+                let any_imp = resolved.reads.iter().filter(|r| !solving::reserved(&r.record)).any(|r| {
+                    self.record(&r.record).is_some_and(|v| self.import_flags(&v.provenance) != (false, false))
+                });
+                if any_imp {
+                    Origin::ImportedParts
+                } else {
+                    Origin::Typed
+                }
+            }
+            other => other,
+        };
         let proposed = || {
             let word = crate::macros::literal_digest(Alphabet::Full, &resolved.letters);
             self.ledger.proposed.get(&word).is_some()
@@ -607,7 +673,9 @@ impl<S: Store> CommandLayer<S> {
             Some("import") => Some(Origin::Import),
             Some("program") => Some(made().unwrap_or_else(|| script(&Value::Null, None))),
             _ if picked && made().is_some() => made(),
-            Some("manual") if !picked && text(read.get("author")).as_deref() == Some("own") => Some(Origin::Typed),
+            Some("manual") if !picked && text(read.get("author")).as_deref() == Some("own") => {
+                Some(if self.import_flags(block).1 { Origin::ImportedParts } else { Origin::Typed })
+            }
             _ => None,
         }
     }

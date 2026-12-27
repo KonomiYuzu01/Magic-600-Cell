@@ -100,9 +100,8 @@ pub(super) struct SavedWord {
 
 /// Whether `block` is canonical text of FP.17's nine fields.
 fn block_form(block: &str) -> Option<Value> {
-    let read = json::parse(block.as_bytes()).ok()?;
-    let nine = read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block"));
-    (nine && read.canonical() + "\n" == block).then_some(read)
+    let read = crate::store::block_reads(block).then(|| json::parse(block.as_bytes()).ok()).flatten()?;
+    read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block")).then_some(read)
 }
 
 /// The content digests of the parts of the host's block of a word the solver wrote (BND.23, BND.24): a manual word of the
@@ -242,12 +241,17 @@ impl<S: Store> CommandLayer<S> {
             (_, None) => "typed",
         };
         let label = if own { None } else { self.block_source(block).map(|(label, _)| label) };
-        json::object([
+        let (_, imp_parts) = self.import_flags(block);
+        let mut out = json::object([
             ("kind", text(kind)),
             ("phase", phase.map_or(Value::Null, text)),
             ("entries", entries.cloned().unwrap_or(Value::Null)),
             ("label", label.unwrap_or(Value::Null)),
-        ])
+        ]);
+        if let (Value::Object(fields), true) = (&mut out, imp_parts && kind != "imported") {
+            fields.insert("imported_parts".to_owned(), Value::Bool(true));
+        }
+        out
     }
 
     /// A page of the turns of one macro: `{"macro", "after", "limit"}` asks for up to `limit` of them, 1 to [`WORD_LIMIT`],
@@ -556,8 +560,8 @@ impl<S: Store> CommandLayer<S> {
             && as_written
     }
 
-    pub(super) fn macro_library_snapshot(&self) -> crate::documents::MacroSnap {
-        let (mut rows, mut ex) = (Vec::new(), BTreeMap::new());
+    pub(super) fn macro_library_snapshot(&self, check: u64) -> crate::documents::MacroSnap {
+        let (mut rows, mut existing) = (Vec::new(), BTreeMap::new());
         for (n, r) in &self.records {
             if n.starts_with(MACRO_PREFIX) || n.starts_with(super::macro_notes::NOTE_PREFIX) {
                 let d = r.value.as_ref().map_or(Value::Null, |v| Value::String(v.digest()));
@@ -566,11 +570,17 @@ impl<S: Store> CommandLayer<S> {
             }
             if let (Some(short), Some(v)) = (n.strip_prefix(MACRO_PREFIX), &r.value) {
                 let w = Macro::read(&v.payload).ok().map(|m| (m.alphabet, m.identity, m.literal));
-                ex.insert(short.to_owned(), w);
+                existing.insert(short.to_owned(), w);
             }
         }
-        let menu = self.twists.as_ref().map(|t| (t.context.identity(Some(&*t.menu)), t.menu.items.len()));
-        (menu, digest(&Value::Array(rows)), ex)
+        let menu = self.twists.as_ref().map(|t| crate::documents::MenuCheck(t.context.clone(), t.menu.clone()));
+        crate::documents::MacroSnap {
+            check,
+            solve: self.completion.solve,
+            menu,
+            library: digest(&Value::Array(rows)),
+            existing,
+        }
     }
 
     pub(super) fn macro_export(&self, macros: &Value, dest: &str) -> Result<crate::documents::MacroExport, Error> {

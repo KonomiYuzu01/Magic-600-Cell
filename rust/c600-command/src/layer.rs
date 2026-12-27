@@ -420,6 +420,10 @@ impl Preview {
         if let (Value::Object(fields), Some(source)) = (&mut summary, &self.source) {
             fields.insert("source".to_owned(), source.clone());
         }
+        if let (Value::Object(fields), Some(origin)) = (&mut summary, self.origin.as_ref().filter(|o| o.is_imported()))
+        {
+            fields.insert("origin".to_owned(), origin.to_json());
+        }
         summary
     }
 }
@@ -3798,10 +3802,16 @@ impl<S: Store> CommandLayer<S> {
             let classes = sources.iter().filter_map(|source| source.get("classes")?.as_array()).flatten();
             let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
             let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            let any_imp = sources.iter().any(|s| {
+                s.get("imported") == Some(&Value::Bool(true)) || s.get("imported_parts") == Some(&Value::Bool(true))
+            });
             if let Value::Object(fields) = &mut source {
                 fields.insert("classes".to_owned(), Value::Array(classes));
                 fields.insert("tools".to_owned(), Value::Array(tools.into_values().collect()));
                 fields.insert("sources".to_owned(), Value::Array(sources));
+                if any_imp && fields.get("imported") != Some(&Value::Bool(true)) {
+                    fields.insert("imported_parts".to_owned(), Value::Bool(true));
+                }
             }
         }
         Some(source)
@@ -3851,7 +3861,18 @@ impl<S: Store> CommandLayer<S> {
         if let (Value::Object(fields), false) = (&mut source, tools.len() == 1 && made) {
             fields.insert("tools".to_owned(), Value::Array(tools.clone()));
         }
+        if let Value::Object(fields) = &mut source {
+            match crate::assistance::import_flags(block.as_bytes(), &parts) {
+                (true, _) => _ = fields.insert("imported".to_owned(), Value::Bool(true)),
+                (false, true) => _ = fields.insert("imported_parts".to_owned(), Value::Bool(true)),
+                _ => {}
+            }
+        }
         Some((source, tools))
+    }
+
+    pub(super) fn import_flags(&self, block: &str) -> (bool, bool) {
+        crate::assistance::import_flags(block.as_bytes(), &self.parts_of(&[block]))
     }
 
     /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the

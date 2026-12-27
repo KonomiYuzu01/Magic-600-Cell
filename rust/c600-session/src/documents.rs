@@ -893,20 +893,24 @@ fn with_ways(note: String, ways: &[String]) -> String {
 
 fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
     let imported = t.row == c600_command::LOG_IMPORT_ROW;
-    let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let Some(block) = t.block.as_deref() else {
+        let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
         let assistance = if t.commits_word() { "unknown" } else { "manual" };
         return (origin, assistance.to_owned(), String::new());
     };
+    let (direct_import, imported_parts) = c600_command::assistance::import_flags(block.as_bytes(), kept);
+    let origin = if imported || direct_import { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let label = json::parse(c600_command::assistance::label(block.as_bytes(), kept).as_bytes()).unwrap_or(Value::Null);
     let field = |key: &str| label.get(key).and_then(Value::as_str).unwrap_or("unknown");
     let classes = label.get("classes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
     let classes = classes.collect::<Vec<_>>().join(", ");
     let picked = json::parse(block.as_bytes()).is_ok_and(|b| b.get("pick").is_some_and(|pick| *pick != Value::Null));
     let assistance = match (field("producer"), &*classes) {
-        ("manual", "own") if !picked => "manual".to_owned(),
+        ("manual", "own") if !picked && !imported_parts => "manual".to_owned(),
         ("unknown", "unknown") => "unknown".to_owned(),
+        (producer, classes) if picked && imported_parts => format!("{producer} pick with imported parts ({classes})"),
         (producer, classes) if picked => format!("{producer} pick ({classes})"),
+        (producer, classes) if imported_parts => format!("{producer} with imported parts ({classes})"),
         (producer, classes) => format!("{producer} ({classes})"),
     };
     match label.get("program").and_then(|program| program.get("module")).and_then(Value::as_str) {
@@ -964,7 +968,10 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     }
     let mut c = Conversion::default();
     let goes = |write: &&RecordWrite| !words(write);
-    let blocks = history.transactions.iter().flat_map(|t| t.blocks.iter().chain(&t.block));
+    let blocks = history.transactions.iter().flat_map(|t| {
+        let recs = t.record.iter().chain(&t.records).filter_map(|w| Some(&w.value.as_ref()?.provenance));
+        t.blocks.iter().chain(&t.block).chain(recs)
+    });
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     for t in &history.transactions {
         let workspace = |what: &str, value: Value| (what.to_owned(), value);
@@ -1315,7 +1322,7 @@ pub struct DocumentStore {
     /// One exclusive document job can be live. Only the host pins its input at admission.
     admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
-    macro_checks: BTreeMap<(String, String), Result<MacroImportPlan, Error>>,
+    macro_checks: BTreeMap<(u64, String, String), Result<MacroImportPlan, Error>>,
     inventory: u64,
 }
 
@@ -2505,14 +2512,14 @@ fn check_macros(held: &mut impl Held, file: &str, snap: &MacroSnap) -> Result<Va
     let (answer, plan) = crate::persist::macro_set::check(file, &bytes, &model.kernel, snap);
     held.decide()?;
     held.with(|s| {
-        s.macro_checks.insert((file.to_owned(), sha256_hex(&bytes)), plan);
+        s.macro_checks.insert((snap.check, file.to_owned(), sha256_hex(&bytes)), plan);
         Ok(answer)
     })
 }
 
-fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile) -> Result<MacroImportPlan, Error> {
+fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile, check: u64) -> Result<MacroImportPlan, Error> {
     let (files, plan) = held.with(|s| {
-        let r = s.macro_checks.get(&(ch.file.clone(), ch.sha256.clone()));
+        let r = s.macro_checks.get(&(check, ch.file.clone(), ch.sha256.clone()));
         Ok((s.files.clone(), r.ok_or_else(|| Error::new(layer_code::RESULT_GONE, "no check"))?.clone()?))
     })?;
     let b = read_bounded(&*files, &ch.file, crate::persist::macro_set::MAX_BYTES)?;
@@ -2616,7 +2623,7 @@ macro_rules! documents {
                 reserve_for(self, name, |_| Ok(Input::MacroSet(Arc::new(b), n)))
             }
             fn check_macros(&mut self, file: &str, snap: &MacroSnap) -> Result<Value, Error> { check_macros(self, file, snap) }
-            fn macro_import_plan(&mut self, checked: &CheckedFile) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked) }
+            fn macro_import_plan(&mut self, checked: &CheckedFile, check: u64) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked, check) }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
             fn checkpoint(&mut self) -> Result<String, Error> { checkpoint(self) }

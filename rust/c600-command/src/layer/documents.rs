@@ -79,8 +79,8 @@ pub(super) struct Docs {
     backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
-    /// Macro checks `(file, sha256)` run in this solve and epoch.
-    pub(super) macro_checks: BTreeSet<(String, String)>,
+    /// Macro checks `(check_id, file, sha256)` run in this opening.
+    pub(super) macro_checks: BTreeSet<(u64, String, String)>,
 }
 
 type Answer = (CompletionKind, Result<Value, Error>);
@@ -513,22 +513,23 @@ impl<S: Store> CommandLayer<S> {
             let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
             let dest = text(args, "destination");
             let m_exp = (row.id == MACRO_EXPORT_ROW).then(|| self.macro_export(&args["macros"], dest)).transpose()?;
-            let m_snap = (row.id == MACRO_CHECK_ROW).then(|| self.macro_library_snapshot());
-            let service = self.docs.service.as_mut().expect("checked above");
-            let reserved = if let Some(made) = made {
-                service.reserve_made(made, dest)?
+            let (id, reserved) = if let Some(made) = made {
+                let r = self.docs.service.as_mut().expect("checked above").reserve_made(made, dest)?;
+                (self.next_job(), r)
             } else if let Some(export) = m_exp {
-                service.reserve_macro_export(export, dest)?
-            } else if let Some(snap) = m_snap {
-                Reserved::new(snap)
+                let r = self.docs.service.as_mut().expect("checked above").reserve_macro_export(export, dest)?;
+                (self.next_job(), r)
+            } else if row.id == MACRO_CHECK_ROW {
+                let id = self.next_job();
+                (id, Reserved::new(self.macro_library_snapshot(id)))
             } else if row.id == LOG_EXPORT_ROW {
                 let format = LogFormat::named(text(args, "format"))
                     .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))?;
-                service.reserve(format, dest)?
+                let r = self.docs.service.as_mut().expect("checked above").reserve(format, dest)?;
+                (self.next_job(), r)
             } else {
-                Reserved::default()
+                (self.next_job(), Reserved::default())
             };
-            let id = self.next_job();
             return Ok(self.queue_document_job(id, caller, invocation, invocation.args.clone(), reserved));
         }
         if row.id == EXIT_ROW {
@@ -674,9 +675,10 @@ impl<S: Store> CommandLayer<S> {
             }
             Ok(answer) => {
                 if row == MACRO_CHECK_ROW {
+                    let chk = answer.get("check").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok());
                     let pair =
                         answer.get("file").and_then(Value::as_str).zip(answer.get("sha256").and_then(Value::as_str));
-                    self.docs.macro_checks.extend(pair.map(|(f, s)| (f.to_owned(), s.to_owned())));
+                    self.docs.macro_checks.extend(chk.zip(pair).map(|(c, (f, s))| (c, f.to_owned(), s.to_owned())));
                 }
                 self.document_answer(kind, Some(id), answer)
             }
@@ -784,21 +786,22 @@ impl<S: Store> CommandLayer<S> {
 
     fn import_macros(&mut self, caller: &Caller, inv: &Invocation, req: &str) -> Result<(Option<u64>, Status), Error> {
         let ok = |c: bool, k: &'static str, m: &str| c.then_some(()).ok_or_else(|| Error::new(k, m));
-        let ch = inv.args.get("checked").and_then(CheckedFile::from_json);
-        let checked = ch.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "bad `checked`"))?;
+        let ch = inv.args.get("checked").and_then(CheckedFile::from_macro_json);
+        let (checked, check_id) = ch.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "bad `checked`"))?;
         ok(inv.args.get("confirm") == Some(&Value::Bool(true)), code::CONFIRMATION_REQUIRED, "needs confirm")?;
         let (leave, rename) = parse_resolutions(&inv.args)?;
-        let key = (checked.file.clone(), checked.sha256.clone());
-        ok(self.docs.macro_checks.contains(&key), code::RESULT_GONE, "no check in this solve")?;
-        let (p_ch, p_lib, full_id, menu_id, entries, parts) =
-            self.docs.service.as_mut().expect("checked").macro_import_plan(&checked)?;
+        let key = (check_id, checked.file.clone(), checked.sha256.clone());
+        ok(self.docs.macro_checks.contains(&key), code::RESULT_GONE, "no such check")?;
+        let (p_ch, p_chk, p_solve, p_lib, full_id, menu_id, entries, parts) =
+            self.docs.service.as_mut().expect("checked").macro_import_plan(&checked, check_id)?;
         let menu = self.twists.as_ref().map(|t| t.context.identity(Some(&*t.menu)));
-        ok(p_ch == checked, code::STATE_HASH_MISMATCH, "plan mismatch")?;
-        ok(p_lib == self.macro_library_snapshot().1, code::REVISION_CHANGED, "library changed")?;
+        ok(p_ch == checked && p_chk == check_id, code::STATE_HASH_MISMATCH, "plan mismatch")?;
+        ok(p_solve == self.completion.solve, code::REVISION_CHANGED, "solve changed")?;
+        ok(p_lib == self.macro_library_snapshot(0).library, code::REVISION_CHANGED, "library changed")?;
         ok(full_id == self.kernel.identity() && menu_id == menu, c600_kernel::codes::IDENTITY_MISMATCH, "wrong model")?;
         let names: BTreeSet<&str> = entries.iter().map(|((m, _, _), _)| m.name.as_str()).collect();
         ok(leave.iter().chain(rename.keys()).all(|n| names.contains(n.as_str())), code::ARGUMENT_FORM, "unknown name")?;
-        let (mut records, mut blocks, mut targets) = (Vec::new(), Vec::new(), BTreeSet::new());
+        let (mut records, mut kept, mut targets) = (Vec::new(), BTreeMap::<&str, &Arc<str>>::new(), BTreeSet::new());
         for ((m, note, prov), needed) in &entries {
             if leave.contains(&m.name) {
                 continue;
@@ -814,13 +817,17 @@ impl<S: Store> CommandLayer<S> {
             }
             if let Some(r) = &self.provenance {
                 r.check(prov.as_bytes())?;
-                for d in needed {
-                    let p = parts.get(d).ok_or_else(|| Error::new(code::PROVENANCE_INCOMPATIBLE, "no part"))?;
-                    r.check(p.as_bytes())?;
+            }
+            for d in needed {
+                let p = parts.get(d).ok_or_else(|| Error::new(code::PROVENANCE_INCOMPATIBLE, "no part"))?;
+                if kept.insert(d.as_str(), p).is_none() {
+                    self.provenance.as_ref().map_or(Ok(()), |r| r.check(p.as_bytes()))?;
                 }
             }
-            let src = json::object([("import", Value::String(checked.sha256.clone()))]);
-            let mac = Macro { name: target.clone(), start: self.state_digest().to_owned(), source: src, ..m.clone() };
+            let mut src = BTreeMap::from([("import".into(), Value::String(checked.sha256.clone()))]);
+            src.extend(m.source.get("ways").map(|w| ("ways".into(), w.clone())));
+            let start = if m.start.is_empty() { self.state_digest().to_owned() } else { m.start.clone() };
+            let mac = Macro { name: target.clone(), start, source: Value::Object(src), ..m.clone() };
             let val = RecordValue { payload: mac.to_payload(), provenance: prov.clone() };
             records.push(RecordWrite { name: rec, value: Some(val) });
             if note.tile.is_some() || !note.note.is_empty() {
@@ -830,8 +837,12 @@ impl<S: Store> CommandLayer<S> {
                 let provenance = format!("{MACRO_METADATA_ROW}/{nr}/{}", digest(&payload));
                 records.push(RecordWrite { name: nr, value: Some(RecordValue { payload, provenance }) });
             }
-            blocks.extend(needed.iter().filter_map(|d| parts.get(d).cloned()));
         }
+        let blocks: Vec<String> = kept
+            .into_iter()
+            .filter(|(d, _)| !self.blocks.contains_key(*d))
+            .map(|(_, p)| p.as_ref().to_owned())
+            .collect();
         records.sort_by(|a, b| a.name.cmp(&b.name));
         let res = digest(&Value::Array(records.iter().map(RecordWrite::to_json).collect()));
         let writes = self.checked_writes(MACRO_IMPORT_ROW, &res, Cow::Owned(records))?;

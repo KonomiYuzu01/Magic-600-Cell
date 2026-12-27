@@ -1977,7 +1977,11 @@ fn macro_set_export_check_import_and_overwrite_ask_through_host() {
     assert_eq!((word(&rows[0], "name"), word(&rows[0], "action")), ("alpha".into(), "new".into()));
     assert_eq!((word(&rows[1], "name"), word(&rows[1], "action")), ("beta".into(), "conflict".into()));
 
-    let checked = args([("file", &b_file), ("sha256", &word(&ans, "sha256"))]);
+    let checked = json::object([
+        ("check", field(&ans, "check")),
+        ("file", string(&b_file)),
+        ("sha256", string(&word(&ans, "sha256"))),
+    ]);
     // Conflict refuses import until resolved.
     let (code, _) =
         b.refused("file.macro.import", json::object([("checked", checked.clone()), ("confirm", truth(true))]));
@@ -2002,4 +2006,40 @@ fn macro_set_export_check_import_and_overwrite_ask_through_host() {
     let chk2 = b.done("file.macro.check", args([("file", &b_file)]));
     let rows2 = field(&b.result(&chk2), "macros").as_array().unwrap().to_vec();
     assert_eq!((word(&rows2[0], "name"), word(&rows2[0], "action")), ("alpha".into(), "same".into()));
+}
+
+/// Repair #7: `file.macro.export` via `m6h_invoke` (without an expectation) still refuses to overwrite an existing
+/// destination with `KN5:input.confirmation_required` and `exists: true`, while `m6h_invoke_on` with `replace: true`
+/// overwrites, and other file rows (`file.log.export`) keep their existing behavior.
+#[test]
+fn repair_7_macro_export_without_expectation_refuses_overwrite() {
+    let a = Run::open("macro-export-no-expect");
+    let file = format!("{}/pack.c600macros", a.docs());
+    let word_val = json::object([(
+        "recipe",
+        Value::Array(vec![json::object([("kind", string("word")), ("moves", Value::Array(vec![int(1), int(2)]))])]),
+    )]);
+    a.done("macro.save", json::object([("confirm", truth(true)), ("name", string("alpha")), ("word", word_val)]));
+    let export_args = json::object([
+        ("destination", string(&file)),
+        ("macros", Value::Array(vec![json::object([("record", string("macro/alpha")), ("version", int(1))])])),
+    ]);
+
+    // First export via plain `m6h_invoke` succeeds.
+    a.done("file.macro.export", export_args.clone());
+    let first_bytes = std::fs::read(a.docs.join("pack.c600macros")).unwrap();
+
+    // Second export via plain `m6h_invoke` (no expectation) MUST be refused with `exists: true` and not overwrite.
+    let _ = a.send("file.macro.export", export_args);
+    let asked = a.answer();
+    assert_eq!(word(&asked, "status/name"), "refused", "plain m6h_invoke must refuse overwrite: {asked:?}");
+    assert_eq!(word(&asked, "status/error/code"), "KN5:input.confirmation_required");
+    assert_eq!(field(&asked, "exists"), truth(true));
+    assert_eq!(std::fs::read(a.docs.join("pack.c600macros")).unwrap(), first_bytes);
+
+    // Other file rows (`file.log.export`) via plain `m6h_invoke` still overwrite as before.
+    let log_file = format!("{}/out.c600log", a.docs());
+    let log_args = args([("destination", &log_file), ("format", "c600log"), ("history", "session")]);
+    a.done("file.log.export", log_args.clone());
+    a.done("file.log.export", log_args);
 }

@@ -27,6 +27,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, ProtectionMode};
 
@@ -160,6 +162,14 @@ impl CheckedFile {
         Some(CheckedFile { file: file.to_owned(), sha256: sha256.to_owned() })
     }
 
+    pub fn from_macro_json(value: &Value) -> Option<(CheckedFile, u64)> {
+        let fields = value.as_object().filter(|fields| fields.len() == 3)?;
+        let file = fields.get("file")?.as_str().filter(|file| !file.is_empty())?;
+        let sha256 = fields.get("sha256")?.as_str().filter(|digest| hex64(digest))?;
+        let check = u64::try_from(fields.get("check")?.as_i64()?).ok().filter(|&n| n > 0)?;
+        Some((CheckedFile { file: file.to_owned(), sha256: sha256.to_owned() }, check))
+    }
+
     pub fn to_json(&self) -> Value {
         json::object([("file", Value::String(self.file.clone())), ("sha256", Value::String(self.sha256.clone()))])
     }
@@ -272,14 +282,36 @@ pub struct Made {
     pub texts: usize,
 }
 
+/// Pinned menu handle carried into a macro-set check job so menu words use the preview's resolver.
+#[derive(Clone)]
+pub struct MenuCheck(pub(crate) Arc<Context>, pub(crate) Arc<Menu>);
+
+impl MenuCheck {
+    pub fn identity(&self) -> IdentityBlock {
+        self.0.identity(Some(&*self.1))
+    }
+
+    pub fn check_word(&self, codes: &[i64]) -> Result<(), Error> {
+        crate::layer::preview::check_menu_word(&self.0, &self.1, codes)
+    }
+}
+
+/// Snapshot captured at `file.macro.check` admission.
+#[derive(Clone, Default)]
+pub struct MacroSnap {
+    pub check: u64,
+    pub solve: u64,
+    pub menu: Option<MenuCheck>,
+    pub library: String,
+    pub existing: BTreeMap<String, Option<(Alphabet, IdentityBlock, String)>>,
+}
+
 /// Macro export/check/import payload aliases (K2).
 pub type MacroEntry = (Macro, MacroNote, String);
-pub type MacroParts = BTreeMap<String, String>;
-pub type MacroExport = (IdentityBlock, Vec<MacroEntry>, MacroParts);
-pub type MacroSnap =
-    (Option<(IdentityBlock, usize)>, String, BTreeMap<String, Option<(Alphabet, IdentityBlock, String)>>);
+pub type MacroParts = BTreeMap<String, Arc<str>>;
+pub type MacroExport = (IdentityBlock, Vec<MacroEntry>, BTreeMap<String, String>);
 pub type MacroImportPlan =
-    (CheckedFile, String, IdentityBlock, Option<IdentityBlock>, Vec<(MacroEntry, Vec<String>)>, MacroParts);
+    (CheckedFile, u64, u64, String, IdentityBlock, Option<IdentityBlock>, Vec<(MacroEntry, Vec<String>)>, MacroParts);
 
 fn no_backup<T>() -> Result<T, Error> {
     Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
@@ -322,7 +354,7 @@ pub trait Documents: Send {
     fn check_macros(&mut self, _file: &str, _snap: &MacroSnap) -> Result<Value, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "no macro sets"))
     }
-    fn macro_import_plan(&mut self, _checked: &CheckedFile) -> Result<MacroImportPlan, Error> {
+    fn macro_import_plan(&mut self, _checked: &CheckedFile, _check: u64) -> Result<MacroImportPlan, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "no macro sets"))
     }
     /// Only the issuing service can redeem this admission.

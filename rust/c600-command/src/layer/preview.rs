@@ -384,6 +384,27 @@ fn moves_nothing() -> Error {
     Error::new(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece")
 }
 
+/// Validates a menu macro's `60*grip + item` codes using the same rotation resolver and identity check as [`resolved`].
+pub(crate) fn check_menu_word(ctx: &Context, menu: &c600_jumble::twist::Menu, codes: &[i64]) -> Result<(), Error> {
+    use c600_kernel::request::{menu_request, MenuPin, Operation};
+    let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+    let mut seen = BTreeSet::new();
+    for &c in codes.iter().filter(|&&c| seen.insert(c)) {
+        let (cap, item) =
+            ((c as usize / crate::macros::MENU_ITEMS) as u32, (c as usize % crate::macros::MENU_ITEMS) as u64);
+        let b = Request {
+            request: menu_request(&pin.set, &pin.order, item),
+            cap,
+            operation: Operation::MenuDirect,
+            menu: Some(pin.clone()),
+        };
+        if *rotation::resolve(ctx, Some(menu), &b)?.twist.matrix == identity4() {
+            return Err(moves_nothing());
+        }
+    }
+    Ok(())
+}
+
 /// The letters of a menu word, bound and resolved against the pinned menu at their caps as `jumble.twist.menu` resolves
 /// its own. `go_on` is asked before every letter; `None` once it says no.
 pub(super) fn resolved(

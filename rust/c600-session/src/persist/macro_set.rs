@@ -1,10 +1,12 @@
 //! Canonical `c600-macro-set` and `c600-macro` export and check over FP.5 and FP.17 (K2).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use c600_command::documents::{CheckedFile, MacroEntry, MacroImportPlan, MacroSnap, MACRO_SET_SUFFIX};
+use c600_command::documents::{CheckedFile, MacroEntry, MacroImportPlan, MacroSnap, MenuCheck, MACRO_SET_SUFFIX};
 use c600_command::layer::macro_notes::{MacroNote, Tile, NOTE_LENGTH};
-use c600_command::macros::{literal_digest, Alphabet, Macro, MENU_ITEMS};
+use c600_command::layer::setups::TableWay;
+use c600_command::macros::{literal_digest, Alphabet, Macro};
 use c600_command::{assistance, code as cmd_code, identity_from_json, identity_json, Error};
 use c600_digest::sha256_hex;
 use c600_kernel::{
@@ -34,9 +36,57 @@ fn obj<'a>(v: &'a Value, k: &[&str]) -> Result<&'a BTreeMap<String, Value>, Erro
     v.as_object().filter(ok).ok_or_else(|| Error::new(FORMAT, "bad fields"))
 }
 
-fn collect_parts(root: &Json, parts: &BTreeMap<String, String>) -> Result<(Vec<String>, bool), Error> {
+fn hex64(t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+fn utf8_block(v: &Json) -> String {
+    String::from_utf8(provenance::canonical(v)).expect("UTF-8")
+}
+
+fn check_top_counts(b: &[u8]) -> Result<(), Error> {
+    let (mut i, mut d, mut in_p, mut tgt, mut n) = (0, 0usize, false, 0u8, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let s = i + 1;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += 1 + usize::from(b[i] == b'\\');
+                }
+                let k = &b[s..i.min(b.len())];
+                i += 1;
+                let mut j = i;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b':') {
+                    if d == 1 {
+                        in_p = k == b"payload";
+                    } else if d == 2 && in_p {
+                        (tgt, n) = (if k == b"entries" { 1 } else { u8::from(k == b"parts") * 2 }, 0);
+                    }
+                }
+            }
+            b'{' | b'[' => (d, i) = (d + 1, i + 1),
+            b'}' | b']' => {
+                (tgt, in_p, d, i) =
+                    (if d == 3 { 0 } else { tgt }, if d == 2 { false } else { in_p }, d.saturating_sub(1), i + 1);
+            }
+            b',' if d == 3 && tgt != 0 => {
+                n += 1;
+                req(n < if tgt == 1 { MAX_ENTRIES } else { MAX_BLOCKS }, SIZE, "entry or part limit")?;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+fn collect_parts(root: &Json, parts: &BTreeMap<String, String>) -> Result<(Vec<String>, bool, bool), Error> {
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
     let mut prog = field::producer(root) == "program" || field::has_pick(root);
+    let mut imp_part = false;
     let mut todo: Vec<([u8; 32], usize)> = field::parts(root).into_iter().map(|d| (d, 1)).collect();
     while let Some((d, depth)) = todo.pop() {
         req(depth <= 64, PROVENANCE, "part depth > 64")?;
@@ -45,11 +95,12 @@ fn collect_parts(root: &Json, parts: &BTreeMap<String, String>) -> Result<(Vec<S
             let raw = parts.get(&hex).ok_or_else(|| Error::new(PROVENANCE, "missing part"))?;
             let b = provenance::read(raw.as_bytes()).map_err(|c| Error::new(c, "bad part"))?;
             prog |= field::producer(&b) == "program" || field::has_pick(&b);
+            imp_part |= field::producer(&b) == "import";
             out.push(hex);
             todo.extend(field::parts(&b).into_iter().map(|p| (p, depth + 1)));
         }
     }
-    Ok((out, prog))
+    Ok((out, prog, imp_part))
 }
 
 fn wrap_import(orig: &Json, orig_sha: &str, file_sha: &str) -> Result<String, Error> {
@@ -83,6 +134,14 @@ pub fn write(id: &IdentityBlock, entries: &[MacroEntry], parts: &BTreeMap<String
         let Value::Object(mut p) = m.to_payload() else { unreachable!() };
         let mid = p.remove("identity").unwrap();
         p.retain(|k, _| k != "source" && k != "start");
+        if !m.start.is_empty() {
+            req(hex64(&m.start), FORMAT, "bad start digest")?;
+            p.insert("start".into(), s(&m.start));
+        }
+        let ways = m.ways();
+        if !ways.is_empty() {
+            p.insert("ways".into(), Value::Array(ways.iter().map(TableWay::to_json).collect()));
+        }
         p.extend([("note".into(), s(&note.note)), ("tile".into(), note.tile.map_or(Value::Null, Tile::to_json))]);
         let pv = json::parse(prov.as_bytes()).map_err(|_| Error::new(PROVENANCE, "bad block"))?;
         let mut r = BTreeMap::from([("format".into(), s("c600-macro")), ("identity".into(), mid)]);
@@ -103,33 +162,40 @@ pub fn check(file: &str, bytes: &[u8], kernel: &Kernel, snap: &MacroSnap) -> (Va
     let (sha, full_id) = (sha256_hex(bytes), kernel.identity());
     let ans = |macros: Vec<Value>, probs: Vec<Value>| {
         let mut m = BTreeMap::from([
+            ("check".into(), Value::Int(snap.check as i64)),
             ("file".into(), s(file)),
             ("format".into(), s(FORMAT_SET)),
-            ("library".into(), s(&snap.1)),
+            ("library".into(), s(&snap.library)),
         ]);
         m.extend([("macros".into(), Value::Array(macros)), ("passed".into(), Value::Bool(probs.is_empty()))]);
         m.extend([("problems".into(), Value::Array(probs)), ("sha256".into(), s(&sha))]);
         Value::Object(m)
     };
-    let (raw_entries, parts) = match (|| -> Result<(Vec<Value>, BTreeMap<String, String>), Error> {
+    let (raw_entries, json_entries, parts) = match (|| -> Result<_, Error> {
         req(file.ends_with(MACRO_SET_SUFFIX), FORMAT, "not a `.c600macros` file")?;
         req(bytes.len() <= MAX_BYTES, SIZE, "file exceeds byte limit")?;
-        let rec = read_record(bytes, FORMAT_SET).map_err(|r| Error::new(r.code, r.to_string()))?;
-        req(matches!(rec, Read::Active(_)), VERSION, "unsupported version")?;
+        check_top_counts(bytes)?;
+        let Read::Active(doc) = read_record(bytes, FORMAT_SET).map_err(|r| Error::new(r.code, r.to_string()))? else {
+            return Err(Error::new(VERSION, "unsupported version"));
+        };
         let root = json::parse(bytes).map_err(|_| Error::new(FORMAT, "bad JSON"))?;
         req(root.get("identity").and_then(identity_from_json).as_ref() == Some(&full_id), IDENTITY, "another model")?;
         let p = obj(root.get("payload").unwrap_or(&Value::Null), &["entries", "parts"])?;
         let es = p["entries"].as_array().ok_or_else(|| Error::new(FORMAT, "bad entries"))?;
-        let ps = p["parts"].as_object().ok_or_else(|| Error::new(FORMAT, "bad parts"))?;
-        req(es.len() <= MAX_ENTRIES && ps.len() <= MAX_BLOCKS, SIZE, "entry or part limit")?;
+        let (Some(Json::List(jes)), Some(Json::Object(jps))) =
+            (doc.get("payload").and_then(|v| v.get("entries")), doc.get("payload").and_then(|v| v.get("parts")))
+        else {
+            return Err(Error::new(FORMAT, "bad payload"));
+        };
+        req(es.len() <= MAX_ENTRIES && jps.len() <= MAX_BLOCKS, SIZE, "entry or part limit")?;
         let mut parts = BTreeMap::new();
-        for (k, v) in ps {
-            let raw = format!("{}\n", v.canonical());
+        for (k, v) in jps {
+            let raw = utf8_block(v);
             provenance::read(raw.as_bytes()).map_err(|c| Error::new(c, "bad part"))?;
             req(sha256_hex(raw.as_bytes()) == *k, DIGEST, "part digest mismatch")?;
             parts.insert(k.clone(), raw);
         }
-        Ok((es.to_vec(), parts))
+        Ok((es.to_vec(), jes.clone(), parts))
     })() {
         Ok(ok) => ok,
         Err(e) => {
@@ -138,13 +204,15 @@ pub fn check(file: &str, bytes: &[u8], kernel: &Kernel, snap: &MacroSnap) -> (Va
         }
     };
     let (mut rows, mut probs, mut entries, mut seen, mut total) = (vec![], vec![], vec![], BTreeSet::new(), 0);
-    let (mut plan_parts, mut first_err) = (parts.clone(), None);
-    for (i, entry) in raw_entries.iter().enumerate() {
+    let mut plan_parts: BTreeMap<String, Arc<str>> =
+        parts.iter().map(|(k, v)| (k.clone(), Arc::<str>::from(v.as_str()))).collect();
+    let mut first_err = None;
+    for (i, (entry, jentry)) in raw_entries.iter().zip(&json_entries).enumerate() {
         let hint = entry.get("payload").and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
         let at = if hint.is_empty() { format!("entries[{i}]") } else { hint.to_owned() };
-        match check_entry(entry, (&sha, kernel, &full_id, snap, &parts), (&mut seen, &mut total)) {
+        match check_entry(entry, jentry, (&sha, kernel, &full_id, snap, &parts), (&mut seen, &mut total)) {
             Ok((row, built, needed, orig_sha, orig_raw)) => {
-                plan_parts.entry(orig_sha).or_insert(orig_raw);
+                plan_parts.entry(orig_sha).or_insert_with(|| Arc::<str>::from(orig_raw));
                 rows.push(row);
                 entries.push((built, needed));
             }
@@ -157,7 +225,8 @@ pub fn check(file: &str, bytes: &[u8], kernel: &Kernel, snap: &MacroSnap) -> (Va
         }
     }
     let checked = CheckedFile { file: file.to_owned(), sha256: sha.clone() };
-    let ok = Ok((checked, snap.1.clone(), full_id, snap.0.as_ref().map(|(id, _)| id.clone()), entries, plan_parts));
+    let menu_id = snap.menu.as_ref().map(MenuCheck::identity);
+    let ok = Ok((checked, snap.check, snap.solve, snap.library.clone(), full_id, menu_id, entries, plan_parts));
     (ans(rows, probs), first_err.map_or(ok, Err))
 }
 
@@ -166,6 +235,7 @@ type EntryOut = (Value, MacroEntry, Vec<String>, String, String);
 
 fn check_entry(
     entry: &Value,
+    jentry: &Json,
     (file_sha, kernel, full_id, snap, parts): Ctx<'_>,
     (seen, total): (&mut BTreeSet<String>, &mut usize),
 ) -> Result<EntryOut, Error> {
@@ -173,7 +243,30 @@ fn check_entry(
     let e = obj(entry, &["format", "identity", "payload", "provenance", "version"])?;
     req(e["format"].as_str() == Some("c600-macro"), FORMAT, "bad format")?;
     req(e["version"].as_i64() == Some(1), VERSION, "unsupported version")?;
-    let p = obj(&e["payload"], &["alphabet", "keys", "length", "letters", "literal", "name", "note", "tile"])?;
+    let p = e["payload"].as_object().ok_or_else(|| fmt("bad payload"))?;
+    let rk = ["alphabet", "keys", "length", "letters", "literal", "name", "note", "tile"];
+    req(
+        rk.iter().all(|k| p.contains_key(*k))
+            && p.keys().all(|k| rk.contains(&k.as_str()) || matches!(k.as_str(), "start" | "ways")),
+        FORMAT,
+        "bad fields",
+    )?;
+    let start = p
+        .get("start")
+        .map(|v| v.as_str().filter(|t| hex64(t)).ok_or_else(|| fmt("bad start")))
+        .transpose()?
+        .unwrap_or("");
+    let ways = p
+        .get("ways")
+        .map(|v| {
+            let a = v.as_array().filter(|a| !a.is_empty()).ok_or_else(|| fmt("bad ways"))?;
+            a.iter()
+                .map(|x| TableWay::from_json(x).map(|w| w.to_json()))
+                .collect::<Option<Vec<_>>>()
+                .map(Value::Array)
+                .ok_or_else(|| fmt("bad way"))
+        })
+        .transpose()?;
     let name = p["name"].as_str().filter(|n| !n.is_empty()).ok_or_else(|| fmt("bad name"))?;
     req(seen.insert(name.to_owned()), FORMAT, "duplicate macro name")?;
     let len = p["length"].as_i64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| fmt("bad length"))?;
@@ -195,7 +288,11 @@ fn check_entry(
         _ => return Err(fmt("bad alphabet")),
     };
     let id = identity_from_json(&e["identity"]).ok_or_else(|| fmt("bad identity"))?;
-    let id_ok = if alpha == Alphabet::Full { id == *full_id } else { snap.0.as_ref().map(|(m, _)| m) == Some(&id) };
+    let id_ok = if alpha == Alphabet::Full {
+        id == *full_id
+    } else {
+        snap.menu.as_ref().map(MenuCheck::identity) == Some(id.clone())
+    };
     req(id_ok, IDENTITY, "wrong model or menu")?;
     let k = alpha.contracts();
     let want = json::object([("relation", s(&k.relation)), ("trace", s(&k.trace)), ("word", s(&k.word))]);
@@ -205,8 +302,9 @@ fn check_entry(
     let lit = literal_digest(alpha, &letters);
     req(p["literal"].as_str() == Some(&lit), DIGEST, "literal digest mismatch")?;
     let mut m_obj = p.clone();
-    m_obj.retain(|k, _| k != "note" && k != "tile");
-    m_obj.extend([("identity".into(), e["identity"].clone()), ("source".into(), Value::Null), ("start".into(), s(""))]);
+    m_obj.retain(|k, _| !matches!(k.as_str(), "note" | "tile" | "start" | "ways"));
+    let src = ways.map_or(Value::Null, |w| json::object([("ways", w)]));
+    m_obj.extend([("identity".into(), e["identity"].clone()), ("source".into(), src), ("start".into(), s(start))]);
     let mac = Macro::read(&Value::Object(m_obj)).map_err(fmt)?;
     let effect = if alpha == Alphabet::Full {
         let ef = kernel.effect(&kernel.word(&mac.letters)?).map_err(|e| fmt(&e.to_string()))?;
@@ -216,14 +314,16 @@ fn check_entry(
         m.extend([("net_sha256".into(), s(&ef.net_sha256)), ("support".into(), sup)]);
         Value::Object(m)
     } else {
-        let items = snap.0.as_ref().map_or(0, |(_, n)| *n).min(MENU_ITEMS);
-        req(mac.letters.iter().all(|&c| (c as usize % MENU_ITEMS) < items), FORMAT, "bad menu letter")?;
+        snap.menu.as_ref().ok_or_else(|| Error::new(IDENTITY, "no pinned menu"))?.check_word(&mac.letters)?;
         Value::Null
     };
-    req(!matches!(e["provenance"], Value::Null), PROVENANCE, "no provenance")?;
-    let orig_raw = format!("{}\n", e["provenance"].canonical());
+    let jprov = jentry
+        .get("provenance")
+        .filter(|v| !matches!(v, Json::Null))
+        .ok_or_else(|| Error::new(PROVENANCE, "no provenance"))?;
+    let orig_raw = utf8_block(jprov);
     let prov = provenance::read(orig_raw.as_bytes()).map_err(|c| Error::new(c, "bad block"))?;
-    let (mut needed, prog) = collect_parts(&prov, parts)?;
+    let (mut needed, prog, imp_part) = collect_parts(&prov, parts)?;
     let orig_sha = sha256_hex(orig_raw.as_bytes());
     let import_block = wrap_import(&prov, &orig_sha, file_sha)?;
     needed.push(orig_sha.clone());
@@ -235,7 +335,7 @@ fn check_entry(
         (_, "manual", "own") if own => "own",
         _ => "unknown",
     };
-    let action = match snap.2.get(name) {
+    let action = match snap.existing.get(name) {
         None => "new",
         Some(v) if v.as_ref() == Some(&(alpha, id.clone(), lit.clone())) => "same",
         Some(_) => "conflict",
@@ -245,5 +345,8 @@ fn check_entry(
     row.extend([("note".into(), s(note)), ("problem".into(), Value::Null), ("provenance".into(), label)]);
     row.extend([("tile".into(), tile.map_or(Value::Null, Tile::to_json)), ("turns".into(), Value::Int(len as i64))]);
     row.insert("who".into(), s(who));
+    if field::producer(&prov) != "import" && imp_part {
+        row.insert("imported_parts".into(), Value::Bool(true));
+    }
     Ok((Value::Object(row), (mac, MacroNote { tile, note: note.into() }, import_block), needed, orig_sha, orig_raw))
 }

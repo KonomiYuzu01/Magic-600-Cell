@@ -9,16 +9,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use c600_command::{
-    code, draft_args, Caller, CheckedFile, CommandLayer, Completion, Direction, Error, HeadlessFrames, PickOrigin,
-    Provenance, Receipt, Secret, Shell, Status, Table,
+    code, draft_args, Caller, CommandLayer, Completion, Direction, Error, HeadlessFrames, PickOrigin, Provenance,
+    Receipt, RecordValue, Secret, Shell, Status, Table,
 };
 use c600_digest::{sha256, sha256_hex};
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_run::boundary::{admit_preview_under, BoundaryPolicy, Pins, Store as RunStore};
 use c600_run::provenance::{self, Author, Pin, Producer, Profile};
 use c600_session::disk::MemDisk;
-use c600_session::documents::{DocumentStore, FilePlace, Files, FsFiles, MemFiles, Place, SharedDocuments};
+use c600_session::documents::{
+    session_log, DocumentStore, FilePlace, Files, FsFiles, MemFiles, Place, SharedDocuments,
+};
 use c600_session::JournalStore;
 
 const SECRET: [u8; 32] = [7; 32];
@@ -58,6 +62,7 @@ struct TestReader {
     pins: Pins,
     policy: BoundaryPolicy,
     kept: Arc<Mutex<RunStore>>,
+    checked_blocks: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
 impl TestReader {
@@ -75,16 +80,26 @@ impl TestReader {
             pins: Pins { contracts: vec![contract_pin()], checkers: Vec::new() },
             policy,
             kept: Arc::default(),
+            checked_blocks: Arc::default(),
         }
     }
 
     fn keep(&self, block: &str) -> [u8; 32] {
         self.kept.lock().unwrap().keep(block.as_bytes())
     }
+
+    fn check_count(&self, sha: &str) -> usize {
+        self.checked_blocks.lock().unwrap().get(sha).copied().unwrap_or(0)
+    }
+
+    fn clear_counts(&self) {
+        self.checked_blocks.lock().unwrap().clear();
+    }
 }
 
 impl Provenance for TestReader {
     fn check(&self, block: &[u8]) -> Result<(), Error> {
+        *self.checked_blocks.lock().unwrap().entry(sha256_hex(block)).or_default() += 1;
         provenance::read(block).map(|_| ()).map_err(|c| Error::new(c, "unreadable FP.17 block"))
     }
 
@@ -244,6 +259,29 @@ impl Fixture {
         assert!(matches!(receipt.status, Status::Completed(_)), "check: {:?}", receipt.status);
         answer.expect("check answer")
     }
+
+    fn preview_and_commit(&mut self, draft: Value) -> (Value, Value, Receipt) {
+        let started = self.press("operation.preview", json::object([("draft", draft)]));
+        let Status::Running(pid) = started.status else { panic!("preview: {:?}", started.status) };
+        assert_eq!(self.layer.run_jobs(), 1);
+        let effect = self.layer.preview().expect("pending preview").effect_json();
+        let status = self.layer.preview_status();
+        self.frames.present(&mut self.shell, &mut self.layer, pid).unwrap();
+        let exec = self.press("operation.execute", json::object([("preview", Value::Int(pid as i64))]));
+        assert!(matches!(exec.status, Status::Committed(_)), "execute: {:?}", exec.status);
+        (effect, status, exec)
+    }
+}
+
+fn checked_ref(ans: &Value) -> Value {
+    let mut obj = BTreeMap::from([
+        ("file".into(), ans.get("file").unwrap().clone()),
+        ("sha256".into(), ans.get("sha256").unwrap().clone()),
+    ]);
+    if let Some(check) = ans.get("check") {
+        obj.insert("check".into(), check.clone());
+    }
+    Value::Object(obj)
 }
 
 /// Must never happen #1:
@@ -277,10 +315,7 @@ fn never_1_program_word_stays_program_and_round_trip_keeps_every_block_byte_for_
     assert_eq!(by_name("tool_foreign").get("who"), Some(&text("program")));
     assert!(by_name("mine").get("effect").unwrap().get("moved_pieces").unwrap().as_i64().unwrap() > 0);
 
-    let import_args = json::object([
-        ("checked", CheckedFile { file: "set/round.c600macros".into(), sha256: file_sha.clone() }.to_json()),
-        ("confirm", Value::Bool(true)),
-    ]);
+    let import_args = json::object([("checked", checked_ref(&checked)), ("confirm", Value::Bool(true))]);
     let r = dst.press(IMPORT_ROW, import_args);
     assert!(matches!(r.status, Status::Completed(_)), "import: {:?}", r.status);
 
@@ -344,13 +379,8 @@ fn never_2_rejects_foreign_model_alphabet_contract_or_changed_letter_and_all_or_
             assert_ne!(beta.get("problem"), Some(&Value::Null), "{tag}: {beta:?}");
         }
         // Import takes all or none: even valid alpha must NOT come in.
-        let imp = dst.press(
-            IMPORT_ROW,
-            json::object([
-                ("checked", CheckedFile { file: path, sha256: sha }.to_json()),
-                ("confirm", Value::Bool(true)),
-            ]),
-        );
+        let _ = sha;
+        let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
         assert!(matches!(imp.status, Status::Refused(_)), "{tag} must refuse import: {:?}", imp.status);
         assert!(dst.layer.macro_library().is_empty(), "{tag} imported a macro from damaged file!");
     };
@@ -443,14 +473,10 @@ fn never_3_rejects_bytes_changed_after_check_other_solve_or_changed_library() {
     let mut dst = Fixture::new("s-dst", Box::new(files.clone()));
     let ans = dst.check("set/one.c600macros");
     assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
+    let _ = sha1;
+    let ch1 = checked_ref(&ans);
     files.put("set/one.c600macros", &bytes2);
-    let r = dst.press(
-        IMPORT_ROW,
-        json::object([
-            ("checked", CheckedFile { file: "set/one.c600macros".into(), sha256: sha1.clone() }.to_json()),
-            ("confirm", Value::Bool(true)),
-        ]),
-    );
+    let r = dst.press(IMPORT_ROW, json::object([("checked", ch1.clone()), ("confirm", Value::Bool(true))]));
     assert_eq!(r.status.code(), Some(DIGEST_MISMATCH), "changed bytes: {:?}", r.status);
     assert!(dst.layer.macro_library().is_empty());
 
@@ -459,26 +485,14 @@ fn never_3_rejects_bytes_changed_after_check_other_solve_or_changed_library() {
 
     // (b) Check used in another solve -> refused (result_gone).
     let mut other = Fixture::new("s-other", Box::new(files.clone()));
-    let r = other.press(
-        IMPORT_ROW,
-        json::object([
-            ("checked", CheckedFile { file: "set/one.c600macros".into(), sha256: sha1.clone() }.to_json()),
-            ("confirm", Value::Bool(true)),
-        ]),
-    );
+    let r = other.press(IMPORT_ROW, json::object([("checked", ch1), ("confirm", Value::Bool(true))]));
     assert_eq!(r.status.code(), Some(code::RESULT_GONE), "other solve: {:?}", r.status);
 
     // (c) Library changed after check -> KN5:stale.revision_changed.
     let ans = dst.check("set/one.c600macros");
     assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
     dst.save_own_macro("gamma", &[7], None, "");
-    let r = dst.press(
-        IMPORT_ROW,
-        json::object([
-            ("checked", CheckedFile { file: "set/one.c600macros".into(), sha256: sha1 }.to_json()),
-            ("confirm", Value::Bool(true)),
-        ]),
-    );
+    let r = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
     assert_eq!(r.status.code(), Some(code::REVISION_CHANGED), "changed library: {:?}", r.status);
     assert_eq!(dst.layer.macro_library().len(), 1);
 }
@@ -504,12 +518,15 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
     let exec = dst.press("operation.execute", json::object([("preview", Value::Int(pid as i64))]));
     assert!(matches!(exec.status, Status::Committed(_)));
 
-    // Set locks, draft, existing macros, and selection.
+    // Set locks, real draft (`solving/draft/core`), existing macros, and selection.
     let lock =
         dst.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0), Value::Int(1)]))]));
     assert!(matches!(lock.status, Status::Completed(_)));
-    let draft = dst.press("operation.phase.edit", json::object([("phase", text("macro")), ("text", text("c0 t1"))]));
-    let _ = draft; // even if draft text form differs, set via solving/phase/macro if admitted:
+    let edit = dst.press(
+        "operation.phase.edit",
+        json::object([("phase", text("Core")), ("word", json::object([("text", text("word[+1, -2]"))]))]),
+    );
+    assert!(matches!(edit.status, Status::Completed(_)), "phase edit: {:?}", edit.status);
     let keep_ref = dst.save_own_macro("keep", &[1, 2], Some((1, 0)), "local note stays");
     let _ = dst.save_own_macro("clash", &[11, 12], Some((2, 1)), "local clash stays");
     let sel = dst.press("macro.select", json::object([("macro", keep_ref.clone())]));
@@ -522,7 +539,12 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
     let keep_before = (dst.layer.record("macro/keep").cloned(), dst.layer.macro_note("macro/keep"));
     let clash_before = (dst.layer.record("macro/clash").cloned(), dst.layer.macro_note("macro/clash"));
     let sel_before = dst.layer.selected_macro().unwrap().unwrap().reference;
-    let draft_before = dst.layer.record("solving/phase/macro").cloned();
+    let draft_before = (
+        dst.layer.record("solving/draft/prepare").cloned(),
+        dst.layer.record("solving/draft/core").cloned(),
+        dst.layer.record("solving/draft/cleanup").cloned(),
+    );
+    assert!(draft_before.1.is_some(), "solving/draft/core must be populated before import");
 
     let ans = dst.check("set/mix.c600macros");
     assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
@@ -535,15 +557,16 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
     assert_eq!(action("added"), "new");
 
     // Unresolved conflict refuses before writing anything.
-    let checked = CheckedFile { file: "set/mix.c600macros".into(), sha256: sha };
-    let bad = dst.press(IMPORT_ROW, json::object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]));
+    let _ = sha;
+    let checked = checked_ref(&ans);
+    let bad = dst.press(IMPORT_ROW, json::object([("checked", checked.clone()), ("confirm", Value::Bool(true))]));
     assert_eq!(bad.status.code(), Some(code::SAVED_SET_EXISTS), "conflict must refuse: {:?}", bad.status);
 
     // Resolve conflict by rename -> one undoable workspace step.
     let ok = dst.press(
         IMPORT_ROW,
         json::object([
-            ("checked", checked.to_json()),
+            ("checked", checked),
             ("confirm", Value::Bool(true)),
             ("rename", json::object([("clash", text("clash_2"))])),
         ]),
@@ -554,7 +577,14 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
     assert_eq!(dst.layer.protected().orbits(), prot_before.as_slice());
     assert_eq!(dst.layer.revision().protection, prot_rev_before);
     assert_eq!(dst.layer.selected_macro().unwrap().unwrap().reference, sel_before);
-    assert_eq!(dst.layer.record("solving/phase/macro").cloned(), draft_before);
+    assert_eq!(
+        (
+            dst.layer.record("solving/draft/prepare").cloned(),
+            dst.layer.record("solving/draft/core").cloned(),
+            dst.layer.record("solving/draft/cleanup").cloned(),
+        ),
+        draft_before
+    );
     assert_eq!((dst.layer.record("macro/keep").cloned(), dst.layer.macro_note("macro/keep")), keep_before);
     assert_eq!((dst.layer.record("macro/clash").cloned(), dst.layer.macro_note("macro/clash")), clash_before);
     assert!(dst.layer.record("macro/added").is_some());
@@ -577,7 +607,7 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
     let left_out = dst.press(
         IMPORT_ROW,
         json::object([
-            ("checked", checked.to_json()),
+            ("checked", checked_ref(&ans2)),
             ("confirm", Value::Bool(true)),
             ("leave_out", Value::Array(vec![text("clash")])),
         ]),
@@ -588,12 +618,19 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
 }
 
 /// Must never happen #5:
-/// The file holds a path, a session's name, a user's name or a macro that was not marked.
+/// The file holds a path, a session's name, a user's name or a macro that was not marked, while still keeping a
+/// transitive part-of-a-part block of a marked macro without exporting that part as a macro entry.
 #[test]
 fn never_5_file_holds_no_path_session_name_user_name_or_unmarked_macro() {
     let files = MemFiles::new();
     let mut src = Fixture::new("secret-session-xyz", Box::new(files.clone()));
-    let marked = src.save_own_macro("marked", &[1, 2], Some((1, 0)), "ok");
+    let leaf = program_block(Author::BuiltIn, "leaf_part_helper", &[]);
+    let leaf_sha = src.reader.keep(&leaf);
+    let mid = program_block(Author::BuiltIn, "mid_part_helper", &[leaf_sha]);
+    let mid_sha = src.reader.keep(&mid);
+    let top = program_block(Author::BuiltIn, "top_tool_entry", &[mid_sha]);
+    let _unchosen_mid_macro = src.save_program_macro("unchosen_mid_macro", &[4, 5], &mid);
+    let marked = src.save_program_macro("marked", &[1, 2], &top);
     let _unmarked = src.save_own_macro("unmarked_secret", &[9, 10], Some((2, 1)), "never export");
     let dest = "private-folder/user-alice/my-export.c600macros";
     src.export(vec![marked], dest);
@@ -605,11 +642,18 @@ fn never_5_file_holds_no_path_session_name_user_name_or_unmarked_macro() {
         "user-alice",
         "my-export.c600macros",
         "unmarked_secret",
+        "unchosen_mid_macro",
         "never export",
     ] {
         assert!(!raw.contains(forbidden), "file leaked `{forbidden}`:\n{raw}");
     }
-    assert!(raw.contains("\"marked\""));
+    let parsed = json::parse(raw.as_bytes()).unwrap();
+    let entries = parsed.get("payload").unwrap().get("entries").unwrap().as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].get("payload").unwrap().get("name"), Some(&text("marked")));
+    let parts = parsed.get("payload").unwrap().get("parts").unwrap().as_object().unwrap();
+    assert!(parts.contains_key(&sha256_hex(mid.as_bytes())), "mid part must be kept");
+    assert!(parts.contains_key(&sha256_hex(leaf.as_bytes())), "part-of-a-part leaf must be kept");
 }
 
 /// Counting wrapper proving reading runs inside the job, not during invoke admission.
@@ -668,7 +712,8 @@ fn never_6_limits_first_100mb_and_100k_entries_and_reading_in_job() {
     assert!(elapsed.as_secs() < 5, "100 MB took too long: {elapsed:?}");
     let _ = std::fs::remove_dir_all(&dir);
 
-    // (b) 100,000 entries rejected immediately by entry limit, and reading happens in job, not invoke.
+    // (b) 100,000 entries rejected BEFORE building the whole JSON tree (invalid JSON after entry 1,005 still hits
+    // SIZE_LIMIT rather than canonical/syntax parse error), and reading happens in the job, not invoke.
     let mem = MemFiles::new();
     let reads = Arc::new(AtomicUsize::new(0));
     let mut entries = String::with_capacity(320_000);
@@ -680,6 +725,10 @@ fn never_6_limits_first_100mb_and_100k_entries_and_reading_in_job() {
     for i in 0..100_000 {
         if i > 0 {
             entries.push(',');
+        }
+        if i == 1_005 {
+            entries.push_str("{{{not-valid-json");
+            break;
         }
         entries.push_str("{}");
     }
@@ -718,13 +767,8 @@ fn never_7_reopen_replays_imported_macros_and_blocks_identically() {
     let mut dst = Fixture::new("s-reopen", Box::new(files.clone()));
     let ans = dst.check("set/reopen.c600macros");
     assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
-    let imp = dst.press(
-        IMPORT_ROW,
-        json::object([
-            ("checked", CheckedFile { file: "set/reopen.c600macros".into(), sha256: sha }.to_json()),
-            ("confirm", Value::Bool(true)),
-        ]),
-    );
+    let _ = sha;
+    let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
     assert!(matches!(imp.status, Status::Completed(_)));
     let before_lib = dst.layer.macro_library();
     let before_blocks = dst.layer.blocks().clone();
@@ -745,4 +789,490 @@ fn never_7_reopen_replays_imported_macros_and_blocks_identically() {
     let undone = shell.invoke(&mut reopened, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
     assert!(matches!(undone.status, Status::Committed(_)));
     assert!(reopened.macro_library().is_empty());
+}
+
+/// Repair #1 (a, b, c):
+/// - Direct imported macro preview, receipt/effect, history_page, history_action, and log mark the import.
+/// - Composed phase & macro with nested imported parts keep `own` + `imported_parts: true` in library, preview,
+///   history, second export check, and exported/saved log.
+#[test]
+fn repair_1_import_mark_survives_preview_history_composition_and_log() {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-src", Box::new(files.clone()));
+    let r_own = src.save_own_macro("brought", &[1, 2], None, "from friend");
+    src.export(vec![r_own], "set/in.c600macros");
+
+    let mut dst = Fixture::new("s-dst", Box::new(files.clone()));
+    let ans = dst.check("set/in.c600macros");
+    assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
+    let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
+    assert!(matches!(imp.status, Status::Completed(_)), "import: {:?}", imp.status);
+
+    // (1a) Preview and commit of the imported macro carries `"imported": true` in origin, preview_status, history_page,
+    // and history_action preserves the import block when re-previewed.
+    let mref = dst.macro_ref("brought");
+    let (effect, status, _) = dst.preview_and_commit(json::object([("macro", mref.clone())]));
+    let expected_origin = json::object([
+        ("imported", Value::Bool(true)),
+        ("kind", text("macro")),
+        ("record", text("macro/brought")),
+        ("version", Value::Int(1)),
+    ]);
+    assert_eq!(effect.get("origin"), Some(&expected_origin), "preview effect origin: {effect:?}");
+    assert_eq!(status.get("origin"), Some(&expected_origin), "preview status origin: {status:?}");
+
+    let page = dst
+        .layer
+        .history_page(&json::object([
+            ("at", Value::Null),
+            ("before", Value::Null),
+            ("history", text("moves")),
+            ("limit", Value::Int(10)),
+        ]))
+        .unwrap();
+    let entries = page.get("entries").unwrap().as_array().unwrap();
+    let direct_entry = entries[0].get("entry").unwrap().as_i64().unwrap();
+    assert_eq!(entries[0].get("origin"), Some(&expected_origin), "history page origin: {:?}", entries[0]);
+
+    let hist_prev = dst
+        .layer
+        .history_action(&json::object([
+            ("action", text("preview")),
+            ("at", page.get("reading").unwrap().clone()),
+            ("entry", Value::Int(direct_entry)),
+            ("history", text("moves")),
+        ]))
+        .unwrap();
+    let hist_draft = hist_prev.get("args").unwrap().get("draft").unwrap().clone();
+    let started = dst.press("operation.preview", json::object([("draft", hist_draft)]));
+    assert!(matches!(started.status, Status::Running(_)));
+    assert_eq!(dst.layer.run_jobs(), 1);
+    let hist_origin = dst.layer.preview().unwrap().effect_json().get("origin").unwrap().clone();
+    assert_eq!(hist_origin, json::object([("kind", text("import"))]), "history_action preview origin: {hist_origin:?}");
+
+    // (1b) Composed phase (imported macro + typed turn) -> saved as macro -> composed again (nested parts!).
+    let add = dst.press("macro.add", json::object([("macro", mref), ("phase", text("Core"))]));
+    assert!(matches!(add.status, Status::Completed(_)), "macro.add: {:?}", add.status);
+    let add_typed = dst.press(
+        "macro.add",
+        json::object([("macro", json::object([("text", text("word[+3]"))])), ("phase", text("Core"))]),
+    );
+    assert!(matches!(add_typed.status, Status::Completed(_)), "macro.add typed: {:?}", add_typed.status);
+
+    // Previewing the composed draft carries `"imported_parts": true`.
+    let started = dst.press("operation.preview", json::object([("draft", c600_command::solving::draft_ref())]));
+    assert!(matches!(started.status, Status::Running(_)));
+    assert_eq!(dst.layer.run_jobs(), 1);
+    let draft_origin = dst.layer.preview().unwrap().effect_json().get("origin").unwrap().clone();
+    assert_eq!(
+        draft_origin.get("imported_parts"),
+        Some(&Value::Bool(true)),
+        "composed draft origin must carry imported_parts: {draft_origin:?}"
+    );
+
+    // Save the composed phase as `comp1`, then nest it inside `comp2` (nested part-of-part).
+    let save1 = dst.press(
+        "macro.save",
+        json::object([
+            ("confirm", Value::Bool(true)),
+            ("name", text("comp1")),
+            ("word", json::object([("record", text("solving/draft/core"))])),
+        ]),
+    );
+    assert!(matches!(save1.status, Status::Completed(_)), "save comp1: {:?}", save1.status);
+    let comp1_ref = dst.macro_ref("comp1");
+    let rep = dst.press("macro.replace", json::object([("macro", comp1_ref), ("phase", text("Core"))]));
+    assert!(matches!(rep.status, Status::Completed(_)));
+    let add_more = dst.press(
+        "macro.add",
+        json::object([("macro", json::object([("text", text("word[+4]"))])), ("phase", text("Core"))]),
+    );
+    assert!(matches!(add_more.status, Status::Completed(_)));
+    let save2 = dst.press(
+        "macro.save",
+        json::object([
+            ("confirm", Value::Bool(true)),
+            ("name", text("comp2")),
+            ("word", json::object([("record", text("solving/draft/core"))])),
+        ]),
+    );
+    assert!(matches!(save2.status, Status::Completed(_)), "save comp2: {:?}", save2.status);
+
+    // Library reading for `comp2` carries `"imported_parts": true`.
+    let comp2_lib = dst.layer.macro_library().into_iter().find(|m| m.name == "comp2").unwrap();
+    assert_eq!(
+        comp2_lib.origin.get("imported_parts"),
+        Some(&Value::Bool(true)),
+        "library origin for comp2: {:?}",
+        comp2_lib.origin
+    );
+
+    // Preview and commit `comp2` carries `"imported_parts": true` in preview and history.
+    let comp2_ref = dst.macro_ref("comp2");
+    let (comp_effect, _, _) = dst.preview_and_commit(json::object([("macro", comp2_ref.clone())]));
+    assert_eq!(
+        comp_effect.get("origin"),
+        Some(&json::object([
+            ("imported_parts", Value::Bool(true)),
+            ("kind", text("macro")),
+            ("record", text("macro/comp2")),
+            ("version", Value::Int(1)),
+        ])),
+        "comp2 preview origin: {comp_effect:?}"
+    );
+
+    // Second export + check reports `comp2` as `who: "own"` with `imported_parts: true`.
+    dst.export(vec![comp2_ref], "set/second.c600macros");
+    let mut third = Fixture::new("s-third", Box::new(files.clone()));
+    let ans2 = third.check("set/second.c600macros");
+    assert_eq!(ans2.get("passed"), Some(&Value::Bool(true)), "{ans2:?}");
+    let row = &ans2.get("macros").unwrap().as_array().unwrap()[0];
+    assert_eq!(row.get("who"), Some(&text("own")), "comp2 who: {row:?}");
+    assert_eq!(row.get("imported_parts"), Some(&Value::Bool(true)), "comp2 check row: {row:?}");
+
+    // (1c) Exported and saved `.c600log` keeps BOTH the direct import and the composed imported-parts mark.
+    let history = dst.layer.store().history_reader().history().unwrap();
+    let log = session_log(&common::kernel(), &Table::h08().with_drafts(), &history).unwrap();
+    let commits: Vec<_> = log
+        .moves
+        .iter()
+        .filter_map(|e| match &e.action {
+            c600_log::MoveAction::Commit(c) => Some((c.origin.as_str(), c.assistance.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commits.len(), 2, "expected 2 commits in log: {commits:?}");
+    assert_eq!(commits[0].0, "import", "direct imported commit in log must have origin import: {:?}", commits[0]);
+    assert!(commits[0].1.contains("import"), "direct imported commit assistance: {:?}", commits[0]);
+    assert!(
+        commits[1].1.contains("imported"),
+        "composed commit with imported parts must not read plain manual in log: {:?}",
+        commits[1]
+    );
+}
+
+/// Repair #2:
+/// `source.ways` and recording `start` digest survive export -> check -> import in library, notes, and log,
+/// while forbidden fields of `source` (`record`, `digest`, `history`, `import`) never leave the session.
+#[test]
+fn repair_2_setup_ways_and_start_digest_round_trip_without_leaking_source_fields() {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-way-src", Box::new(files.clone()));
+    // Move once so the recording start digest is a distinct non-solved state.
+    src.preview_and_commit(json::object([("recipe", word(&[7]))]));
+    let expected_start = src.layer.snapshot().digest().to_owned();
+
+    // Set up orbit 0 buffers, target, Core word, and invoke `setup.row.use`.
+    let k = common::kernel();
+    let [buf_a, buf_b] = k.orbit_buffers(0).unwrap().map(|b| b as i64);
+    let place = (0..c600_kernel::PIECES as i64)
+        .find(|&p| {
+            p != buf_a
+                && p != buf_b
+                && k.positions(&k.solved(), &[p]).is_ok_and(|v| v[0].orbit == 0)
+                && k.setup_nodes(0, p).is_ok_and(|ns| ns.iter().any(|&n| n > 0))
+        })
+        .expect("orbit 0 setup position");
+    let node = *k.setup_nodes(0, place).unwrap().iter().find(|&&n| n > 0).unwrap() as i64;
+    src.press("orbit.switch", json::object([("orbit", Value::Int(0))]));
+    for (role, pos, rec) in [("A", buf_a, "solving/buffer/a"), ("B", buf_b, "solving/buffer/b")] {
+        let r = src.press("buffer.assign", json::object([("position", Value::Int(pos)), ("role", text(role))]));
+        if r.status.code() == Some(code::ROW_NOT_BUILT) {
+            src.layer.fault_replace_record(
+                rec,
+                RecordValue {
+                    payload: json::object([("position", Value::Int(pos))]),
+                    provenance: "buffer.assign".into(),
+                },
+            );
+        }
+    }
+    let t = src
+        .press("target.current.set", json::object([("destination", Value::Int(place)), ("piece", Value::Int(place))]));
+    assert!(matches!(t.status, Status::Completed(_)), "target: {:?}", t.status);
+    let core = src.press(
+        "operation.phase.edit",
+        json::object([("phase", text("Core")), ("word", json::object([("text", text("word[+1, -2]"))]))]),
+    );
+    assert!(matches!(core.status, Status::Completed(_)), "core: {:?}", core.status);
+    let used = src.press(
+        "setup.row.use",
+        json::object([(
+            "row",
+            json::object([
+                ("for", text("target")),
+                ("node", Value::Int(node)),
+                ("orbit", Value::Int(0)),
+                ("position", Value::Int(place)),
+            ]),
+        )]),
+    );
+    assert!(matches!(used.status, Status::Completed(_)), "setup.row.use: {:?}", used.status);
+
+    // Save the Prepare phase (which holds the `setup.row.use` way and source.record/digest/ways).
+    let saved = src.press(
+        "macro.save",
+        json::object([
+            ("confirm", Value::Bool(true)),
+            ("name", text("with_way")),
+            ("word", json::object([("record", text("solving/draft/prepare"))])),
+        ]),
+    );
+    assert!(matches!(saved.status, Status::Completed(_)), "save with_way: {:?}", saved.status);
+    let src_lib = src.layer.macro_library().into_iter().find(|m| m.name == "with_way").unwrap();
+    assert!(!src_lib.ways.is_empty(), "source macro must carry setup ways");
+
+    let mref = src.macro_ref("with_way");
+    src.export(vec![mref], "set/ways.c600macros");
+    let raw = String::from_utf8(files.get("set/ways.c600macros").unwrap()).unwrap();
+    let doc = json::parse(raw.as_bytes()).unwrap();
+    let payload = doc.get("payload").unwrap().get("entries").unwrap().as_array().unwrap()[0].get("payload").unwrap();
+
+    // Only `ways` from `source` and `start` go out; internal `source` fields (`record`, `digest`, `history`, `import`)
+    // never appear in the entry payload or raw file.
+    assert!(payload.get("ways").is_some(), "file entry must carry ways: {payload:?}");
+    assert_eq!(payload.get("start"), Some(&text(&expected_start)), "file entry must carry start digest: {payload:?}");
+    for forbidden in ["source", "record", "digest", "history", "import"] {
+        assert!(payload.get(forbidden).is_none(), "entry payload must not carry `{forbidden}`: {payload:?}");
+    }
+    for forbidden in ["solving/draft/prepare", "\"record\"", "\"history\"", "\"import\""] {
+        assert!(!raw.contains(forbidden), "file must not leak `{forbidden}`:\n{raw}");
+    }
+
+    // Bad `ways` or bad `start` in the file is refused on check.
+    let good_json = provenance::parse(raw.as_bytes()).unwrap();
+    for (tag, bad_key, bad_val) in [
+        ("bad_start", "start", provenance::Json::text("not-a-digest")),
+        ("bad_ways", "ways", provenance::Json::List(vec![])),
+    ] {
+        let mut mutated = good_json.clone();
+        if let provenance::Json::Object(m) = &mut mutated {
+            if let Some(provenance::Json::Object(p)) = m.get_mut("payload") {
+                if let Some(provenance::Json::List(es)) = p.get_mut("entries") {
+                    if let provenance::Json::Object(e) = &mut es[0] {
+                        if let Some(provenance::Json::Object(ep)) = e.get_mut("payload") {
+                            ep.insert(bad_key.into(), bad_val);
+                        }
+                    }
+                }
+            }
+        }
+        let path = format!("set/{tag}.c600macros");
+        files.put(&path, &provenance::canonical(&mutated));
+        let mut chk_fx = Fixture::new("s-bad", Box::new(files.clone()));
+        let bad_ans = chk_fx.check(&path);
+        assert_eq!(bad_ans.get("passed"), Some(&Value::Bool(false)), "{tag} must fail check: {bad_ans:?}");
+    }
+
+    // Import into a fresh solve: library, preview/commit notes, and exported log all keep the setup ways and start!
+    let mut dst = Fixture::new("s-way-dst", Box::new(files.clone()));
+    let ans = dst.check("set/ways.c600macros");
+    assert_eq!(ans.get("passed"), Some(&Value::Bool(true)), "{ans:?}");
+    let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
+    assert!(matches!(imp.status, Status::Completed(_)), "import ways: {:?}", imp.status);
+
+    let dst_lib = dst.layer.macro_library().into_iter().find(|m| m.name == "with_way").unwrap();
+    assert_eq!(dst_lib.ways, src_lib.ways, "library must keep setup ways after import");
+    let dst_rec = dst.layer.record("macro/with_way").unwrap();
+    assert_eq!(dst_rec.payload.get("start"), Some(&text(&expected_start)), "imported record must keep start digest");
+
+    // Preview and commit keeps Origin::Way in notes (seen via history_page) and the table note in the exported log.
+    let dst_ref = dst.macro_ref("with_way");
+    let (effect, _, _) = dst.preview_and_commit(json::object([("macro", dst_ref)]));
+    assert_eq!(effect.get("origin").unwrap().get("kind"), Some(&text("way")), "preview origin must be way: {effect:?}");
+    let page = dst
+        .layer
+        .history_page(&json::object([
+            ("at", Value::Null),
+            ("before", Value::Null),
+            ("history", text("moves")),
+            ("limit", Value::Int(5)),
+        ]))
+        .unwrap();
+    let last_origin = page.get("entries").unwrap().as_array().unwrap()[0].get("origin").unwrap();
+    assert_eq!(last_origin.get("kind"), Some(&text("way")), "history note must keep way origin: {last_origin:?}");
+    let doc_store = SharedDocuments::new(DocumentStore::new(
+        common::kernel(),
+        Table::h08().with_drafts(),
+        dst.layer.store().history_reader(),
+        Box::new(files.clone()),
+        SESSION_FILE,
+    ));
+    let log = doc_store.session().unwrap();
+    let commit = log
+        .moves
+        .iter()
+        .find_map(|e| match &e.action {
+            c600_log::MoveAction::Commit(c) => Some(c),
+            _ => None,
+        })
+        .expect("commit in log");
+    assert!(commit.note.contains("way from the program's table"), "log note must keep setup way: {:?}", commit.note);
+}
+
+/// Repair #3:
+/// Check plan is bound to the solve (changes at reset / scramble / new solve / log import) and to its own check id,
+/// so a second check of the same bytes does NOT silently renew the first check's plan.
+#[test]
+fn repair_3_check_bound_to_solve_and_check_id_not_silently_renewed() {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-src", Box::new(files.clone()));
+    let r = src.save_own_macro("alpha", &[1, 2], None, "");
+    src.export(vec![r], "set/one.c600macros");
+
+    let mut dst = Fixture::new("s-dst", Box::new(files.clone()));
+    // Make a turn so reset begins a new solve.
+    dst.preview_and_commit(json::object([("recipe", word(&[3]))]));
+    let ans1 = dst.check("set/one.c600macros");
+    assert_eq!(ans1.get("passed"), Some(&Value::Bool(true)));
+    assert!(
+        ans1.get("check").and_then(Value::as_i64).is_some_and(|n| n > 0),
+        "check answer must name its check id: {ans1:?}"
+    );
+    let checked1 = checked_ref(&ans1);
+
+    // Reset begins a new solve (`completion.solve` changes).
+    let reset = dst.press("session.reset", json::object([("confirm", Value::Bool(true)), ("session", text("s-dst"))]));
+    assert!(matches!(reset.status, Status::Committed(_)), "reset: {:?}", reset.status);
+
+    // Importing with check #1 must answer KN5:stale.revision_changed.
+    let stale1 = dst.press(IMPORT_ROW, json::object([("checked", checked1.clone()), ("confirm", Value::Bool(true))]));
+    assert_eq!(stale1.status.code(), Some(code::REVISION_CHANGED), "check outlived reset: {:?}", stale1.status);
+
+    // A second check of the exact same bytes gets a new check id and must NOT silently renew check #1.
+    let ans2 = dst.check("set/one.c600macros");
+    assert_eq!(ans2.get("passed"), Some(&Value::Bool(true)));
+    assert_ne!(ans2.get("check"), ans1.get("check"), "second check must have distinct check id");
+    let checked2 = checked_ref(&ans2);
+
+    let still_stale = dst.press(IMPORT_ROW, json::object([("checked", checked1), ("confirm", Value::Bool(true))]));
+    assert_eq!(
+        still_stale.status.code(),
+        Some(code::REVISION_CHANGED),
+        "second check must not renew first check: {:?}",
+        still_stale.status
+    );
+
+    // Check #2 succeeds.
+    let ok = dst.press(IMPORT_ROW, json::object([("checked", checked2), ("confirm", Value::Bool(true))]));
+    assert!(matches!(ok.status, Status::Completed(_)), "check #2 should import: {:?}", ok.status);
+}
+
+/// Repair #4:
+/// A menu macro containing the menu's identity item is refused as `damaged` by the same resolver as preview.
+#[test]
+fn repair_4_menu_macro_with_identity_item_is_damaged() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ctx = Arc::new(Context::load(&repo.join("assets")).unwrap());
+    let menu_json = json::parse(&std::fs::read(repo.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+    let load_menu = || Menu::from_record(&ctx, menu_json.get("menu").unwrap()).unwrap();
+
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-menu-src", Box::new(files.clone()));
+    src.layer.pin_menu(ctx.clone(), load_menu()).unwrap();
+
+    // Save a valid non-identity menu macro (cap 0, item 1) and an identity menu macro (cap 0, item 0).
+    let save_menu = |fx: &mut Fixture, name: &str, pair: [i64; 2]| {
+        let r = fx.press(
+            "macro.save",
+            json::object([
+                ("confirm", Value::Bool(true)),
+                ("name", text(name)),
+                (
+                    "word",
+                    json::object([(
+                        "menu",
+                        Value::Array(vec![Value::Array(vec![Value::Int(pair[0]), Value::Int(pair[1])])]),
+                    )]),
+                ),
+            ]),
+        );
+        assert!(matches!(r.status, Status::Completed(_)), "save menu {name}: {:?}", r.status);
+        fx.macro_ref(name)
+    };
+    let good_ref = save_menu(&mut src, "menu_good", [0, 1]);
+    let id_ref = save_menu(&mut src, "menu_id", [0, 0]);
+    src.export(vec![good_ref, id_ref], "set/menu.c600macros");
+
+    let mut dst = Fixture::new("s-menu-dst", Box::new(files.clone()));
+    dst.layer.pin_menu(ctx.clone(), load_menu()).unwrap();
+    let ans = dst.check("set/menu.c600macros");
+    assert_eq!(ans.get("passed"), Some(&Value::Bool(false)), "identity menu item must fail check: {ans:?}");
+    let rows = ans.get("macros").unwrap().as_array().unwrap();
+    let by = |n: &str| rows.iter().find(|r| r.get("name") == Some(&text(n))).unwrap();
+    assert_eq!(by("menu_good").get("action"), Some(&text("new")), "valid menu item: {:?}", by("menu_good"));
+    assert_eq!(by("menu_id").get("action"), Some(&text("damaged")), "identity menu item: {:?}", by("menu_id"));
+    assert_eq!(
+        by("menu_id").get("problem").and_then(|p| p.get("code")),
+        Some(&text(c600_kernel::codes::RECIPE_SHAPE)),
+        "identity menu item must carry preview resolver code: {:?}",
+        by("menu_id")
+    );
+}
+
+/// Repair #5:
+/// Non-ASCII UTF-8 text (Chinese) in macro notes and provenance producer entries survives export -> check -> import -> reopen.
+#[test]
+fn repair_5_non_ascii_chinese_note_and_producer_entry_round_trip() {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-zh-src", Box::new(files.clone()));
+    let part = program_block(Author::BuiltIn, "辅助零件", &[]);
+    let part_sha = src.reader.keep(&part);
+    let block = program_block(Author::BuiltIn, "中文求解器", &[part_sha]);
+    let mref = src.save_program_macro("zh_macro", &[1, -2], &block);
+    let set_note = src.press(
+        "macro.metadata.set",
+        json::object([
+            ("macro", mref.clone()),
+            ("metadata", json::object([("note", text("中文备注测试")), ("tile", Value::Null)])),
+        ]),
+    );
+    assert!(matches!(set_note.status, Status::Completed(_)));
+    src.export(vec![mref], "set/zh.c600macros");
+
+    let mut dst = Fixture::new("s-zh-dst", Box::new(files.clone()));
+    let ans = dst.check("set/zh.c600macros");
+    assert_eq!(ans.get("passed"), Some(&Value::Bool(true)), "Chinese check failed: {ans:?}");
+    let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
+    assert!(matches!(imp.status, Status::Completed(_)), "Chinese import failed: {:?}", imp.status);
+    assert_eq!(dst.layer.macro_note("macro/zh_macro").note, "中文备注测试");
+    assert_eq!(dst.layer.blocks().get(&sha256_hex(block.as_bytes())).map(String::as_str), Some(block.as_str()));
+    assert_eq!(dst.layer.blocks().get(&sha256_hex(part.as_bytes())).map(String::as_str), Some(part.as_str()));
+
+    let disk = dst.disk.clone();
+    drop(dst);
+    let store = JournalStore::open(Box::new(disk)).unwrap();
+    let reopened =
+        CommandLayer::open(common::kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert!(reopened.recovery().is_none(), "reopen with Chinese failed: {:?}", reopened.recovery());
+    assert_eq!(reopened.macro_note("macro/zh_macro").note, "中文备注测试");
+}
+
+/// Repair #6:
+/// Shared part blocks are kept once by digest and checked once during import, not cloned/rechecked per macro.
+#[test]
+fn repair_6_shared_part_block_not_cloned_or_rechecked_per_macro() {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-shared-src", Box::new(files.clone()));
+    let shared = program_block(Author::BuiltIn, "shared_leaf", &[]);
+    let shared_sha = src.reader.keep(&shared);
+    let shared_hex = sha256_hex(shared.as_bytes());
+    let mut refs = Vec::new();
+    for i in 0..20 {
+        let top = program_block(Author::BuiltIn, &format!("tool_{i}"), &[shared_sha]);
+        refs.push(src.save_program_macro(&format!("m_{i:02}"), &[1, (i + 2) as i64], &top));
+    }
+    src.export(refs, "set/shared.c600macros");
+
+    let mut dst = Fixture::new("s-shared-dst", Box::new(files.clone()));
+    let ans = dst.check("set/shared.c600macros");
+    assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
+    dst.reader.clear_counts();
+    let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
+    assert!(matches!(imp.status, Status::Completed(_)), "import shared: {:?}", imp.status);
+    assert_eq!(
+        dst.reader.check_count(&shared_hex),
+        1,
+        "shared part block must be checked once by digest, not once per macro"
+    );
 }
