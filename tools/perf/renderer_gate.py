@@ -230,6 +230,18 @@ def run_frames(directory, run, columns, timing):
     return values, ticks, [], reasons
 
 
+def edges_missing(times, ticks, begin, end):
+    """Whether traced frames at an end of [begin, end) have no captured present, which no pair of presents shows.
+
+    A frame's present follows its entry and comes before the next entry, so at most the first present's own entry lies
+    before it, and after the last present at most one whose own present falls behind the end."""
+    if not ticks:
+        return True
+    within = [bisect.bisect_left(times, begin), bisect.bisect_left(times, end)]
+    return (bisect.bisect_right(times, ticks[0]) - within[0] > 1
+            or within[1] - bisect.bisect_right(times, ticks[-1]) > 1)
+
+
 def trace_step_reasons(entries, run, frame_ticks):
     """Exactly one entry per measured present step, with trace coverage of the interval."""
     begin, end = interval_ticks(run)
@@ -241,6 +253,7 @@ def trace_step_reasons(entries, run, frame_ticks):
     times = [entry['qpc'] for entry in entries]
     steps = zip(frame_ticks, frame_ticks[1:])
     if (any(bisect.bisect_right(times, after) - bisect.bisect_right(times, before) != 1 for before, after in steps)
+            or edges_missing(times, frame_ticks, begin, end)
             or window[0]['qpc'] > begin + edge or window[-1]['qpc'] < end - edge):
         reasons.add('trace-incomplete')
     return sorted(reasons)

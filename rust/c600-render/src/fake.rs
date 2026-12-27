@@ -303,7 +303,7 @@ impl FakeCore {
             let stale = newest.and_then(|n| {
                 if n.surface == pick.row.surface && n.surface_generation > pick.row.surface_generation {
                     Some(PICK_STALE_SURFACE)
-                } else if n.view == pick.row.view && n.view_generation > pick.row.view_generation {
+                } else if self.views.get(&pick.row.view).is_some_and(|&newest| newest > pick.row.view_generation) {
                     Some(PICK_STALE_VIEW)
                 } else {
                     None
@@ -898,7 +898,8 @@ impl CoreAbi for FakeCore {
             surface_generation: i.surface_generation,
             view,
             view_generation,
-            publication_generation: i.publication_generation,
+            // The core gives the frame's publication to its first pane alone.
+            publication_generation: if pane.unwrap_or(0) == 0 { i.publication_generation } else { 0 },
             camera: i.camera,
             visibility: i.visibility,
             interaction: i.interaction,

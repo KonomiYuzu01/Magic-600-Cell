@@ -1623,6 +1623,19 @@ void run_cpu(Suite& suite, const Options& options) {
         expect(!released && full(), "ID pass in flight lost its reference");
         product.collect_references(3, 5, release);
         expect(released == 1 && product.pick_source(1).digest[0] == 2, "completed slot leaked or lost pick metadata");
+        // A pick in a one-view frame says the whole state that it hit, as one in a composite frame does.
+        sa2::Product single;
+        EngineArrays state(8, 2);
+        std::fill(std::begin(state.image.digest), std::end(state.image.digest), uint8_t(9));
+        single.adopt(sa2::engine_image(&state.image));
+        auto view = frame_input(1, 1);
+        view.engine_revision = 8;
+        single.commit(view, single.plan(view, 256, 256), 1, 0);
+        single.pick_commit(1, single.pick_plan(1, 0, 0), 0);
+        const auto hit = single.pick_source(1);
+        expect(!hit.slot && hit.revision == 8 && hit.pose_count == 2 && hit.digest[0] == 9 && hit.digest[31] == 9,
+               "a one-view pick lost its state");
+        expect(!single.holds_references() && product.holds_references(), "only a product with slots asks their fences");
         product.create_reference(13, 0);
         product.observe_removal(int32_t(0x887A0005));
         const auto lost = [&] { return failure([&] { product.reference(13, false); }) == SA2_E_REFERENCE_LOST; };

@@ -980,6 +980,8 @@ void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64
     if (ring < unharvested_.size() && unharvested_[ring]) produced(unharvested_[ring], 0, 0, SA2_E_D3D12);
     Frame record;
     record.input = input;
+    record.source = {sizeof(sa2_reference_row), plan.image->pose_count, 0, plan.image->revision};
+    std::memcpy(record.source.digest, plan.image->digest.data(), 32);
     record.id = frame;
     record.target_generation = target_generation_;
     record.set_ticket = plan.set_ticket;
@@ -1210,7 +1212,7 @@ void Product::pick_commit(uint64_t ticket, const PickPlan& plan, uint64_t fence)
     state(record != nullptr, "frame is not retained");
     Pick pick;
     if (plan.pane >= 0) pick.source = record->panes[size_t(plan.pane)].source;
-    else pick.source = {sizeof(sa2_reference_row), 0, 0, record->input.engine_revision};
+    else pick.source = record->source;
     pick.binding = pane_binding(*record, plan.pane);
     pick.frame = plan.frame;
     pick.fence = fence;

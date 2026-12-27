@@ -142,6 +142,29 @@ fn in_flight_capture_holds_budget_and_stale_tickets_cannot_read() {
     assert_eq!(core.reference_read(next, &mut rgba), Err(Status::WRONG_STATE));
 }
 
+/// As the core does it: a pick in a second pane carries no publication, and a newer generation of that pane's view makes
+/// it stale, whatever the first pane's view did.
+#[test]
+fn a_pick_in_a_second_pane_follows_its_own_view() {
+    let labels: Vec<_> = (0..SLOTS as u32).collect();
+    for newer in [1, 2] {
+        let mut core = FakeCore::new(SIZE);
+        core.engine_adopt(&image(&labels, 2)).unwrap();
+        let slot = core.reference_create(0).unwrap();
+        core.reference_prepare(slot, &image(&labels, 1)).unwrap();
+        let (mut input, mut panes) = frame();
+        input.publication_generation = 7;
+        let id = core.frame_submit_references(&input, &panes, &[0, slot]).unwrap();
+        let ticket = core.pick_request(id, SIZE.0 / 2 + 1, 1).unwrap();
+        (input.sequence, panes[1].view_generation) = (2, newer);
+        core.frame_submit_references(&input, &panes, &[0, slot]).unwrap();
+        core.complete();
+        let (row, source) = core.pick_poll_reference(ticket).unwrap();
+        assert_eq!((row.view, row.publication_generation, source.slot), (2, 0, slot));
+        assert_eq!(row.state, if newer == 1 { PICK_READY } else { PICK_STALE });
+    }
+}
+
 #[test]
 fn jumbled_arrays_are_owned_and_loss_requires_fresh_handles() {
     let mut core = FakeCore::on_surface(SIZE);

@@ -1363,6 +1363,15 @@ fn a_reference_never_holds_the_head_or_speaks_for_a_live_pane() {
         (*run.host).set_pane_reference(0, 0).unwrap();
         assert_eq!(run.frame().held, 1, "the delayed Global is live again");
         assert_eq!(run.fake().submitted.len(), submitted);
+        // What a held frame tells is the frame that stays on the screen, not the panes that are set now.
+        (*run.host).set_pane_reference(0, slot).unwrap();
+        assert_eq!(m6h_clear_pane(run.host, 1), M6H_OK);
+        let held = run.frame();
+        assert_eq!((held.held, held.panes, held.sequence), (1, 2, shown.sequence));
+        let (w, h) = (SIZE.0 / 2, SIZE.1);
+        assert_eq!(m6h_set_pane(run.host, 1, LOCAL.0, w as i32, 0, w, h, 0), M6H_OK, "{}", last_error(run.host));
+        (*run.host).set_pane_reference(1, slot).unwrap();
+        (*run.host).set_pane_reference(0, 0).unwrap();
         let mut ticket = 0;
         assert_eq!(m6h_pick_request(run.host, 1, 1, &mut ticket), M6H_E_UNAVAILABLE, "last drawn reference");
         run.fake().hold_view = None;

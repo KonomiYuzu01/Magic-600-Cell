@@ -1560,7 +1560,7 @@ impl ShellHost {
             });
         }
         if live.is_empty() || specs.len() < drawn.len() {
-            return Ok(M6hFrame { panes: drawn.len() as u32, held: 1, ..self.last_frame });
+            return Ok(M6hFrame { held: 1, ..self.last_frame });
         }
         let first = specs[0].view;
         if references.is_empty() {

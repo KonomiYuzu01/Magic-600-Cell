@@ -653,7 +653,7 @@ void release(sa2_context* ctx, sa2::Scene& scene) {
         scene.product_release_picks();
         scene.product_release_spares();
     }
-    scene.collect_references(completed(ctx->ready.Get()));
+    if (scene.product.holds_references()) scene.collect_references(completed(ctx->ready.Get())); // else no fence is asked
     scene.product_collect();
 }
 void write_json(const std::string& text, char* buffer, uint32_t buffer_size, uint32_t* out_size) {

@@ -966,6 +966,17 @@ class RouteBFinalizerTests(unittest.TestCase):
         early = [row for row in presented_rows() if row["display_qpc"] >= T0 + 10 * FREQ]
         self.assertEqual(finalize(surface_run(self.base / "early", "c9-early", presented=early)), 0)
 
+    def test_a_capture_that_lost_its_first_or_last_rows_is_no_measurement(self):
+        # No pair of presents shows such a gap: a run with slow frames at an end was judged without them.
+        begin, end = T0 + 10 * FREQ, min(T0 + 190 * FREQ, STOP)
+        inside = [i for i in range(FRAMES) if begin <= T0 + i * STEP + PRESENT < end]
+        for name, lost in (("tail", range(inside[-3], FRAMES)), ("head", range(inside[3]))):
+            with self.subTest(lost=name):
+                shown = [row for row in presented_rows() if row["frame"] not in lost]
+                run = surface_run(self.base / name, f"c9-{name}", presented=shown, missing=tuple(lost))
+                self.assertEqual(finalize(run), 5)
+                self.assertIn("trace-steps", read(run / "refusal.json")["reasons"])
+
     def test_route_b_presented_refusals(self):
         def changed(frame, **values):
             return [{**row, **values} if row["frame"] == frame else row for row in presented_rows()]

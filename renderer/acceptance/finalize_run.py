@@ -830,6 +830,8 @@ def check_trace_steps(rows, n, entries):
     # Match renderer_gate.trace_step_reasons: (previous present, next present].
     require(all(bisect.bisect_right(times, after) - bisect.bisect_right(times, before) == 1
                 for before, after in zip(ticks, ticks[1:])))
+    # A capture that lost its first or last rows shows no gap between two presents.
+    require(not gate.edges_missing(times, ticks, begin, end))
 
 
 def sha256_hex(value):

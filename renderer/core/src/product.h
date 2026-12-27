@@ -352,6 +352,7 @@ public:
     const Reference& reference(uint64_t slot, bool ready = true) const;
     void prepared_reference(uint64_t slot, const sa2_engine_image& image);
     void retire_reference(uint64_t slot);
+    bool holds_references() const { return !references_.empty(); }
     void read_reference(uint64_t slot, uint64_t fence);
     void collect_references(uint64_t frame, uint64_t fence, const std::function<void(uint64_t)>& release);
     sa2_reference_row frame_reference(uint64_t id, uint32_t pane) const;
@@ -450,6 +451,7 @@ private:
     };
     struct Frame {
         sa2_frame_input input{};
+        sa2_reference_row source{}; // ABI 12: the state that a one-view frame drew, for its picks
         std::vector<PaneRecord> panes; // ABI 8: a composite frame's panes
         uint64_t id = 0, target_generation = 0, set_ticket = 0;
         uint32_t ring = 0, copy = 0;
