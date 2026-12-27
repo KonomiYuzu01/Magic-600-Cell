@@ -10,6 +10,7 @@ use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecyc
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::research::{m6h_research_open, m6h_research_palette};
 use c600_shell_host::results::*;
+use c600_shell_host::services::m6h_open_folder;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use c600_tools::tool::named_word_block;
@@ -386,6 +387,9 @@ fn m1(root: &Path) {
         show();
     };
     show();
+    if matches!(task, "M3" | "M4") {
+        return library(&run, root, task, press, show);
+    }
     if task != "M1" {
         return jumble(&run, &twin, press, show);
     }
@@ -478,6 +482,215 @@ fn m1(root: &Path) {
         run.key("KeyJ");
         show();
     }
+}
+
+fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: impl Fn()) {
+    let case = std::env::var("J4_CASE").unwrap();
+    let send = |press: &mut dyn FnMut(), row: &str, args| {
+        press();
+        if row.starts_with("Key") {
+            run.key(row);
+        } else {
+            run.invoke(row, args);
+            let receipt = run.answer();
+            assert_ne!(word(&receipt,"status/name"), "refused", "{row} {}", receipt.canonical());
+        }
+        show();
+    };
+    let send_job = |press: &mut dyn FnMut(), row: &str, args| -> Value {
+        press();
+        let job = run.invoke(row, args);
+        assert!(job > 0, "{row} {}", run.answer().canonical());
+        let command = word(&run.answer(), "command").to_owned();
+        let start = Instant::now();
+        while !run.ended(job as i64) {
+            assert!(start.elapsed() < Duration::from_secs(300));
+            run.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let receipt = run.receipts().into_iter().find(|r| word(r, "command") == command).unwrap();
+        let digest = word(&receipt, "result/digest").to_owned();
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe {
+            m6h_job_result(run.host, command.as_ptr(), command.len(), ptr::null(), 0, digest.as_ptr(), digest.len())
+        });
+        let value = at(&run.answer(), "value").clone();
+        show();
+        value
+    };
+    let open_docs = |run: &Run, dir: &Path| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = path(dir);
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe { m6h_open_folder(run.host, p.as_ptr(), p.len()) });
+        word(&run.answer(), "folder").to_owned()
+    };
+    let undo_last = |run: &Run, auto: bool, press: &mut dyn FnMut()| {
+        let last = run.receipts().pop().unwrap();
+        let hint = at(&last, "history/mechanical/undo").clone();
+        if auto {
+            m6h_evidence(1, 0, 0);
+        } else {
+            press();
+        }
+        run.invoke("session.undo", json::object([("hint", hint)]));
+        assert_eq!(word(&run.answer(), "status/name"), "committed", "{}", run.answer().canonical());
+        show();
+    };
+    let fixture = json::parse(std::env::var("J5_OPERANDS").unwrap().as_bytes()).unwrap();
+    let mut m3_macro: Option<String> = None;
+    if case == "M3_import" {
+        let docs = root.parent().unwrap().join("docs");
+        let folder = open_docs(run, &docs);
+        let file = format!("{folder}/pack.c600macros");
+        let s_name = word(&fixture, "S");
+        let s_short = s_name.strip_prefix("macro/").unwrap();
+        let s_ref = json::object([("record", text(s_name)), ("version", Value::Int(1))]);
+        send_job(&mut press, "file.macro.export", json::object([("destination", text(&file)), ("macros", Value::Array(vec![s_ref]))]));
+        let ans = send_job(&mut press, "file.macro.check", args([("file", &file)]));
+        let checked = json::object([
+            ("check", at(&ans, "check").clone()),
+            ("file", text(&file)),
+            ("sha256", at(&ans, "sha256").clone()),
+        ]);
+        send(&mut press, "file.macro.import", json::object([
+            ("checked", checked),
+            ("confirm", Value::Bool(true)),
+            ("rename", json::object([(s_short, text("brought"))])),
+        ]));
+        let brought = json::object([("record", text("macro/brought")), ("version", Value::Int(1))]);
+        send(&mut press, "macro.select", json::object([("macro", brought.clone())]));
+        send(&mut press, "macro.add", json::object([("macro", brought), ("phase", text("Core"))]));
+        play_draft(run, &mut press, &show);
+        let committed = run.receipts().pop().unwrap();
+        let entry = at(&committed, "history/mechanical/undo/target").clone();
+        undo_last(run, false, &mut press);
+        let hist = json::object([("history", json::object([("first", entry.clone()), ("last", entry)]))]);
+        send(&mut press, "macro.save", json::object([("name", text("laundered")), ("word", hist), ("confirm", Value::Bool(true))]));
+        m3_macro = Some("macro/laundered".into());
+    }
+    if task == "M3" {
+        send(&mut press, "orbit.switch", json::object([("orbit", Value::Int(33))]));
+        for role in ["A", "B"] {
+            send(&mut press, "buffer.assign", json::object([("role",text(role)), ("position",at(&fixture,role).clone())]));
+        }
+        let x = at(&fixture,"X").clone();
+        send(&mut press, "target.current.set", json::object([("piece",x.clone()), ("destination",x)]));
+        send(&mut press, "setup.search", args([("for","target")]));
+    } else if std::env::var("J5_PHASE").unwrap() == "save" {
+        if case == "M4_import" {
+            let docs = root.parent().unwrap().join("docs");
+            let folder = open_docs(run, &docs);
+            let file = format!("{folder}/pack.c600macros");
+            let recipe = Value::Array(vec![json::object([
+                ("kind", text("word")),
+                ("moves", Value::Array(vec![Value::Int(1), Value::Int(2)])),
+            ])]);
+            send(&mut press, "macro.save", json::object([
+                ("name", text("brought")),
+                ("word", json::object([("recipe", recipe)])),
+                ("confirm", Value::Bool(true)),
+            ]));
+            let mref = json::object([("record", text("macro/brought")), ("version", Value::Int(1))]);
+            send_job(&mut press, "file.macro.export", json::object([
+                ("destination", text(&file)),
+                ("macros", Value::Array(vec![mref])),
+            ]));
+            undo_last(run, false, &mut press);
+            let ans = send_job(&mut press, "file.macro.check", args([("file", &file)]));
+            let checked = json::object([
+                ("check", at(&ans, "check").clone()),
+                ("file", text(&file)),
+                ("sha256", at(&ans, "sha256").clone()),
+            ]);
+            send(&mut press, "file.macro.import", json::object([("checked", checked), ("confirm", Value::Bool(true))]));
+            send(&mut press, "recording.start", args([("name", "take")]));
+            let brought = json::object([("record", text("macro/brought")), ("version", Value::Int(3))]);
+            send(&mut press, "macro.select", json::object([("macro", brought.clone())]));
+            send(&mut press, "macro.add", json::object([("macro", brought), ("phase", text("Core"))]));
+            play_draft(run, &mut press, &show);
+            send(&mut press, "recording.stop", args([("recording", "take")]));
+        } else {
+            send(&mut press, "recording.start", args([("name","take")]));
+            send(&mut press, "KeyK", Value::Null);
+            send(&mut press, "KeyL", Value::Null);
+            send(&mut press, "recording.stop", args([("recording","take")]));
+        }
+        send(&mut press, "recording.convert", args([("recording","take"), ("target","draft")]));
+        let word = args([("record","draft/recording/take")]);
+        send(&mut press, "macro.save", json::object([("name",text("mine")), ("word",word), ("confirm",Value::Bool(true))]));
+        if case == "M4_reopen" {
+            run.close();
+            run.resume(&root.join(task).join("session"));
+            show();
+        } else if case != "M4_unbroken" {
+            return;
+        }
+    }
+    let name = m3_macro.as_deref().unwrap_or(if task == "M3" { word(&fixture,"S") } else { "macro/mine" });
+    let reference = json::object([("record",text(name)), ("version",Value::Int(1))]);
+    send(&mut press, "macro.select", json::object([("macro",reference.clone())]));
+    if matches!(case.as_str(), "M4_undo" | "M4_undo_auto") {
+        send(&mut press, "macro.add", json::object([("macro", reference.clone()), ("phase", text("Prepare"))]));
+        undo_last(run, case == "M4_undo_auto", &mut press);
+    }
+    let add_row = if matches!(case.as_str(), "M3_import" | "M4_import") { "macro.replace" } else { "macro.add" };
+    send(&mut press, add_row, json::object([("macro",reference.clone()), ("phase",text("Core"))]));
+    if matches!(case.as_str(), "M3_undo" | "M3_undo_auto" | "M4_undo") {
+        send(&mut press, "macro.add", json::object([("macro", reference), ("phase", text("Core"))]));
+        undo_last(run, case == "M3_undo_auto", &mut press);
+    }
+    if task == "M3" {
+        let setup = json::parse(word(&fixture,"K").as_bytes()).unwrap();
+        let row = json::object([("for",text("target")), ("orbit",Value::Int(33)),
+            ("node",at(&setup,"node").clone()), ("position",at(&fixture,"X").clone())]);
+        send(&mut press, "setup.row.use", json::object([("row",row)]));
+        if case == "M3_undo" {
+            undo_last(run, false, &mut press);
+            let redo_hint = at(&run.receipts().pop().unwrap(), "history/mechanical/redo").clone();
+            send(&mut press, "session.redo", json::object([("hint", redo_hint)]));
+            send(&mut press, "operation.phase.edit", json::object([("phase", text("Prepare")), ("word", args([("text", "word[+1]")]))]));
+            undo_last(run, false, &mut press);
+        }
+    }
+    play_draft(run, &mut press, &show);
+    if case == "M4_twice" {
+        play_draft(run, &mut press, &show);
+    }
+    if task == "M3" {
+        press();
+        let z = at(&fixture,"Z").clone();
+        run.invoke("target.current.set",json::object([("piece",z.clone()),("destination",z)]));
+        assert_ne!(word(&run.answer(),"status/name"),"refused");
+        show();
+    }
+}
+
+fn play_draft(run: &Run, press: &mut impl FnMut(), show: &impl Fn()) {
+    use c600_render::abi::PANE_PREVIEW;
+    press();
+    let id = run.invoke("operation.preview", json::object([("draft",c600_command::solving::draft_ref())]));
+    assert!(id > 0, "{}", run.answer().canonical());
+    let start = Instant::now();
+    while !run.ended(id as i64) {
+        assert!(start.elapsed() < Duration::from_secs(300));
+        run.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run.settle();
+    // SAFETY: same live handle and fake pane throughout the scene.
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+    }
+    show();
+    m6h_evidence(3,id,0);
+    press();
+    run.invoke("operation.execute", json::object([("preview",Value::Int(id as i64))]));
+    assert_eq!(word(&run.answer(),"status/name"), "committed", "{}",run.answer().canonical());
+    // SAFETY: restore the live pane on the same handle.
+    run.ok(unsafe { m6h_set_pane_flags(run.host, 0, 0) });
+    show();
 }
 
 fn jumble(run: &Run, task: &str, mut press: impl FnMut(), show: impl Fn()) {

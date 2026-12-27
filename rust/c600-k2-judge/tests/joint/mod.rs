@@ -32,6 +32,9 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     if task != "M1" {
         let Value::Object(fields) = &mut seal else { unreachable!() };
         fields.insert("jumble".into(), jumble_pin());
+        if task == "M3" {
+            fields.insert("pieces".into(),Value::Array(["X","Z"].map(|k| v(&info[2],k).clone()).into()));
+        }
     }
     let report = copy.judge(&seal, 0);
     let bodies = |file| -> Vec<Value> {
@@ -41,8 +44,8 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     let rows = bodies("stream.jsonl");
     let choices = bodies("choices.jsonl");
     let initial = &info[0];
-    let prepared = if task == "M8" { 3 } else { 0 };
-    if task == "M8" {
+    let prepared = match task { "M8" => 3, "M3" => 5, _ => 0 };
+    if prepared > 0 {
         assert_eq!(v(actions(&report)[prepared-1], "after"), initial);
     } else {
         assert_eq!(v(actions(&report)[prepared], "before"), initial);
@@ -59,6 +62,40 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     }
     let first = rows.iter().find(|r| is(r,"handed")).unwrap();
     assert_eq!(num(v(first, "order")), prepared as u64);
+    if matches!(twin,"M4_unbroken"|"M4_twice"|"M4_reopen") {
+        let (all,lines) = c600_k2_judge::m1::m4(&report,&rows,&choices,&pictures,Ok(initial));
+        assert_eq!((all,lines),(Failed,[Passed,Passed,Passed,Failed,Passed]),"{twin}");
+        return
+    }
+    if matches!(twin,"M3_undo"|"M3_undo_auto"|"M3_import") {
+        let (all,lines) = c600_k2_judge::m1::m3(&report,&rows,&choices,&pictures,Ok(initial),&info[2]);
+        if twin == "M3_undo" {
+            assert_eq!((all,lines),(Passed,[Passed;5]),"{twin}");
+            // A value that the program chose must not pass because a solver undo or redo stands behind it.
+            for row_name in ["macro.add", "setup.row.use"] {
+                let mut stream = rows.to_vec();
+                let r = stream.iter_mut().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(row_name.as_bytes()))).unwrap();
+                *change(r,"press") = int(0);
+                let (a, l) = c600_k2_judge::m1::m3(&report,&stream,&choices,&pictures,Ok(initial),&info[2]);
+                assert_eq!((a, l[0]), (Failed, Failed), "{twin} program-chosen {row_name}");
+            }
+        } else {
+            assert_eq!((all, lines[0]), (Failed, Failed), "{twin} got {lines:?}");
+        }
+        return
+    }
+    if matches!(twin,"M4_undo"|"M4_undo_auto"|"M4_import") {
+        let (all,lines) = c600_k2_judge::m1::m4(&report,&rows,&choices,&pictures,Ok(initial));
+        match twin {
+            "M4_undo" => assert_eq!((all,lines),(Passed,[Passed;5]),"{twin}"),
+            "M4_undo_auto" => assert_eq!((all,lines[3]),(Failed,Failed),"{twin} got {lines:?}"),
+            _ => assert_eq!((all,lines[2]),(Failed,Failed),"{twin} got {lines:?}"),
+        }
+        return
+    }
+    if matches!(task,"M3"|"M4") {
+        return library_trials(task, &report, &rows, &choices, &pictures, initial, &info[2]);
+    }
     if task != "M1" && twin != task {
         use c600_k2_judge::m1::{m7, m8};
         if task == "M7" {
@@ -105,6 +142,125 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
 }
 
 #[test] fn joint_m1() { play("plain", Passed); }
+#[test] fn joint_library_m3() { play("M3", Passed); }
+#[test] fn joint_library_m4() { play("M4", Passed); }
+#[test] fn joint_library_same_epoch() { play("M4_unbroken", Failed); }
+#[test] fn joint_library_two_uses() { play("M4_twice", Failed); }
+#[test] fn joint_m4_reopen_same_launch() { play("M4_reopen", Failed); }
+#[test] fn joint_m3_undo_mistake() { play("M3_undo", Passed); }
+#[test] fn joint_m4_undo_mistake() { play("M4_undo", Passed); }
+#[test] fn joint_m3_undo_automatic() { play("M3_undo_auto", Failed); }
+#[test] fn joint_m4_undo_automatic() { play("M4_undo_auto", Failed); }
+#[test] fn joint_m3_import_from_history() { play("M3_import", Failed); }
+#[test] fn joint_m4_import_recorded() { play("M4_import", Failed); }
+
+fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
+                  pictures: &[c600_k2_judge::m1::Picture], initial: &Value, operands: &Value) {
+    use c600_k2_judge::m1::*;
+    let mut errors = Vec::new();
+    let mut test = |case: &str, line: usize, want: Outcome, journal: &Value, stream: &[Value]| {
+        let (all,lines) = if task=="M3" {
+            m3(journal,stream,choices,pictures,Ok(initial),operands)
+        } else {
+            m4(journal,stream,choices,pictures,Ok(initial))
+        };
+        if all != want || lines[line-1] != want || want == Passed && lines != [Passed;5] {
+            errors.push(format!("{task}.{line} {case} got {all:?} {lines:?}, wanted {want:?}"));
+        }
+    };
+    let alter = |key: &str, k: &str, val: Value| {
+        let mut journal = report.clone();
+        let Value::Array(entries) = change(&mut journal,"entries") else { unreachable!() };
+        let entry = entries.iter_mut().rev().find(|e| e.get("row")==Some(&text(key)) || is(e,key)).unwrap();
+        let Value::Object(fields) = entry else { unreachable!() };
+        fields.insert(k.into(),val);
+        journal
+    };
+    let zero = |name: &str| {
+        let mut stream = rows.to_vec();
+        let r = stream.iter_mut().rev().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(name.as_bytes()))).unwrap();
+        *change(r,"press")=int(0);
+        stream
+    };
+    test("joint",1,Passed,report,rows);
+    let preview = if task=="M3" {2} else {4};
+    let mut hidden = rows.to_vec();
+    for r in hidden.iter_mut().filter(|r| is(r,"frame")) { *change(r,"previews")=int(0); }
+    test("pane hidden",preview,Failed,report,&hidden);
+    test("missing completion",preview,Unprovable,report,&rows.iter().filter(|r| !is(r,"previews")).cloned().collect::<Vec<_>>());
+    let mut other = rows.to_vec();
+    let preview_row = other.iter_mut().rev().find(|r| is(r,"previews")).unwrap();
+    *change(preview_row,"command") = text(&sha256_hex(b"other draft"));
+    test("other draft",preview,Failed,report,&other);
+    let mut ticket = rows.to_vec();
+    let route = ticket.iter_mut().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"macro.add"))).unwrap();
+    let press = v(route,"press").clone();
+    *change(route,"events")=int(490);
+    *change(route,"press")=int(0);
+    let at = ticket.iter().rposition(|r| is(r,"closing")).unwrap();
+    let mut late = ticket[at].clone();
+    let Value::Object(fields) = &mut late else { unreachable!() };
+    fields.remove("opening");
+    fields.insert("kind".into(),text("pressed"));
+    fields.insert("id".into(),int(490));
+    fields.insert("press".into(),press);
+    for r in ticket[at..].iter_mut().filter(|r| v(r,"from")==&text("host")) {
+        *change(r,"seq") = Value::Int(v(r,"seq").as_i64().unwrap()+1);
+    }
+    ticket.insert(at,late);
+    test("posted key",1,Passed,report,&ticket);
+    test("imported part",preview,Failed,&alter("word","import",text("parts")),rows);
+    if task=="M3" {
+        let mut missed = report.clone();
+        let Value::Array(entries) = change(&mut missed,"entries") else { unreachable!() };
+        let x = v(operands,"X").canonical();
+        for e in entries.iter_mut().rev().take(2) {
+            *change(change(e,"home"),&x) = Value::Bool(false);
+        }
+        let (all,lines) = m3(&missed,rows,choices,pictures,Ok(initial),operands);
+        assert_eq!((all,lines[0],lines[1],lines[2]),(Failed,Passed,Failed,Failed),"roles still chosen");
+        for name in ["buffer.assign","macro.select","macro.add","setup.row.use"] {
+            test(name,1,Failed,report,&zero(name));
+        }
+        test("wrong conjugate",2,Failed,&alter("word","steps",Value::Array(vec![int(1)])),rows);
+        test("release then relock",3,Failed,&alter("macro.add","orbits",Value::Array(vec![])),rows);
+        test("automatic target",4,Failed,report,&zero("target.current.set"));
+        let mut commit_target = report.clone();
+        let Value::Array(entries) = change(&mut commit_target,"entries") else { unreachable!() };
+        let word = entries.iter_mut().rev().find(|e| is(e,"word")).unwrap();
+        let Value::Object(recs) = change(word,"records") else { unreachable!() };
+        recs.insert("solving/target".into(), object([("pin", object([])), ("value", object([("piece", v(operands,"Z").clone()), ("destination", v(operands,"Z").clone())]))]));
+        test("commit sets next target",4,Failed,&commit_target,rows);
+        test("wrong solved digest",5,Failed,&alter("genesis","after",initial.clone()),rows);
+        let mut swapped = operands.clone();
+        *change(&mut swapped,"A") = v(operands,"B").clone();
+        *change(&mut swapped,"B") = v(operands,"A").clone();
+        let (all,lines) = m3(report,rows,choices,pictures,Ok(initial),&swapped);
+        if (all,lines) != (Passed,[Passed;5]) {
+            errors.push(format!("M3.1 swapped buffers got {all:?} {lines:?}, wanted Passed"));
+        }
+        let mut dup = operands.clone();
+        *change(&mut dup,"B") = v(operands,"A").clone();
+        let (all,lines) = m3(report,rows,choices,pictures,Ok(initial),&dup);
+        if (all,lines[0]) != (Failed,Failed) {
+            errors.push(format!("M3.1 duplicate buffer got {all:?} {lines:?}, wanted Failed"));
+        }
+    } else {
+        test("identity",1,Failed,&alter("recording","effect_size",int(0)),rows);
+        test("one turn repeated",1,Failed,&alter("recording","steps",Value::Array(vec![int(2),int(2)])),rows);
+        test("intervening turn",2,Failed,&alter("recording.convert","kind",text("turn")),rows);
+        test("unsaid",3,Failed,&alter("macro.save","recording",text("unsaid")),rows);
+        test("import",3,Failed,&alter("macro.save","import",text("whole")),rows);
+        test("automatic convert",3,Failed,report,&zero("recording.convert"));
+        test("automatic save",3,Failed,report,&zero("macro.save"));
+        test("no library add",4,Failed,report,&zero("macro.add"));
+        test("wrong content",5,Failed,&alter("word","origin_digest",text(&sha256_hex(b"other"))),rows);
+        test("typed copy",5,Failed,&alter("word","origin",object([("kind",text("typed"))])),rows);
+        test("other version",5,Failed,&alter("word","origin",object([("kind",text("macro")),
+            ("record",text("macro/mine")),("version",int(2))])),rows);
+    }
+    assert!(errors.is_empty(),"{}",errors.join("\n"));
+}
 #[test] fn lost_press() { play("zero", Unprovable); }
 #[test] fn early_trip() { play("early", Passed); }
 #[test] fn draft_during_trip() { play("draft", Passed); }

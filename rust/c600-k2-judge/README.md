@@ -26,6 +26,7 @@ The caller must supply a trusted JSON object from the run boundary. Deriving the
 | `frames` | Total frames including genesis and every reopening, even an opening with no actions |
 | `last` | Last state digest, labels with Jumble off or exact poses with Jumble on |
 | `journal` | Lowercase SHA-256 of the whole journal file, needed by every solve with a recording or a playback |
+| `pieces` | Optional array of Full piece numbers to follow. For M3 supply X and Z from the checked start fixture. |
 
 Always supply `jumble`. A single turn (`twist.apply`) keeps its exact rotation with the menu that it was chosen from, also with Jumble off, so a solve with one turn ends with 4 without the block. The block belongs to the program's build, not to the solve, so one value serves a whole run.
 
@@ -41,7 +42,7 @@ Full steps are signed primitive letters. Jumble steps carry the cap and exact ma
 
 Origins come from payload-bound notes, read as the program reads them. A line counts for an action only if it is whole and fits the action's order and digest. A write that failed leaves a cut line or a blank line, and the last line may lack its end; none of these is a fault by itself. An action that no line fits, or two, has no known origin. `ignored_notes` in a complete report counts the lines within the read limit that are not blank and fit no action; it is null in a failed one. A missing or unknown origin, an unrecognised row or an auxiliary record of an unknown kind gives exit 4. A note is an attribution by the producer. It cannot prove the solver saw, selected or authored anything.
 
-An origin is an object with its `kind` and exactly the fields of that kind. A field that is missing, of another type, out of its range or not of the kind gives exit 2:
+A note has the five keys `digest`, `order`, `origin`, `utc` and `v` in canonical order, plus an optional sixth key `import` whose only values are `whole` and `parts`. An origin has its `kind` and the fields below, with no other fields. A missing required field, a wrong type, an out-of-range value or an unknown field gives exit 2.
 
 | `kind` | Fields |
 | --- | --- |
@@ -87,6 +88,19 @@ M4 records at least two turns, keeps them, closes the program, comes back and us
 4. An action with the origin `macro` and that digest: its whole word is the word of that version, letter for letter, from the macro and version in `origin`. Its steps, digests and effect size are the judge's own. To count the uses, count these rows.
 
 The predicate itself must ask for two different turns and for a word that changes the puzzle, and must decide about `unsaid` and null. Neither ties a use to a recording, so M4 should not pass on them. A use of an older version is a good use of that version. The replay says nothing of a preview that was looked at, of the library on the screen, or that the program was closed and not only the solve. Those need the stream or the receipts of the program. The version of a use rests on the note, as every origin does.
+
+### M3 and M4
+
+`m1::m3` and `m1::m4` take the checked inputs of `m1::judge` through the start digest and return an overall verdict and five sentences in task order. M3 also takes the fixture's `operands` with X, Z, A and B. The first five actions prepare its state. Genesis gives the solved digest. M4 starts at solved, with no prepared actions. Picture numbers span launches. Device frame keys, events and preview numbers are scoped to their launch and opening.
+
+| Chronology fields | Writer and moment |
+| --- | --- |
+| `home`, `orbits` | Replay at each action gives home position by requested piece number in Full, and the checked lock set. Replay checks each locked label during composition. |
+| `records` | Replay at a role, phase or macro write gives the record pin and role value, phase parts or macro letters. The pin names the record, version and content digest. |
+| `origin_digest`, `import` | Replay resolves the macro in the action note at its version, including inside a way. It carries the import mark (`whole`, `parts` or null) from the note and, where absent, from provenance blocks through their parts and pinned records. |
+| `steps`, `effect_size` on a recording | Replay at the auxiliary frame composes the surviving letters on fresh labels and counts moved slots. These fields are null on playback frames. Neither frame advances the action number. |
+
+No new host row is needed. A successful `macro.select` marks the view. The solver's `macro.add` or `macro.replace` writes the chosen pin, including for a direct command. The judge checks the input behind these choices and the writes of roles and setups. It rebuilds the draft digest from the letters, library read and three phase reads, including absent phases, and compares it with `previews.command`. The existing whole frame, confirmation, picture match and press must belong to that preview. An epoch proves a reopening. Separate launch and exit receipts establish a program restart.
 
 ## Witnesses and limits
 

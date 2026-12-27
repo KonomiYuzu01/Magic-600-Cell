@@ -6,6 +6,15 @@ use input::{Frame, Input};
 use std::collections::{BTreeMap, BTreeSet};
 
 const UNSAID: &str = "unsaid";
+const MAX_DEPTH: usize = 64;
+
+fn merge_mark(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
+    match (a, b) {
+        (Some("parts"), _) | (_, Some("parts")) => Some("parts"),
+        (Some("whole"), _) | (_, Some("whole")) => Some("whole"),
+        _ => None,
+    }
+}
 
 /// The recording that stands under a name, and the literal digest of the word that a conversion of it gives.
 struct Held {
@@ -16,6 +25,11 @@ struct Held {
 /// Every name stands here as its digest: the solver typed it.
 #[derive(Default)]
 pub(crate) struct Versions {
+    /// Provenance blocks seen in the journal, by SHA-256, for walking `parts`.
+    blocks: BTreeMap<String, String>,
+    /// Content pins retain the mark across a rename, another phase or a recording.
+    imports: BTreeSet<String>,
+    imported_actions: BTreeSet<u64>,
     held: BTreeMap<String, Held>,
     /// The last playback of each name, and the recording that it plays.
     plays: BTreeMap<String, (String, String)>,
@@ -26,6 +40,158 @@ pub(crate) struct Versions {
 }
 
 impl Versions {
+    fn keep_block(&mut self, block: &str) {
+        if block.starts_with('{') {
+            self.blocks.insert(sha256_hex(block.as_bytes()), block.to_owned());
+        }
+    }
+
+    /// Mirrors `Import::of` for one provenance block through its kept parts: `"whole"` if the root is an import,
+    /// `"parts"` if any transitive part is an import or unreadable/missing, or `None` if free of imported material.
+    fn block_import(&self, block: &str) -> Option<&'static str> {
+        fn producer(v: &Value) -> Option<&str> {
+            v.get("producer").and_then(|p| p.get("kind")).and_then(Value::as_str)
+        }
+        let parse = |s: &str| json::parse(s.as_bytes()).ok().filter(|v| v.as_object().is_some());
+        let Some(root) = parse(block) else { return Some("parts") };
+        match producer(&root) {
+            Some("import") => return Some("whole"),
+            Some("manual" | "program") => {}
+            _ => return Some("parts"),
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![(root, 0usize)];
+        while let Some((node, depth)) = pending.pop() {
+            let Some(parts) = node.get("parts").and_then(Value::as_array) else { return Some("parts") };
+            for part in parts {
+                let Some(sha) = part.get("sha256").and_then(Value::as_str).filter(|s| digest(s)) else {
+                    return Some("parts");
+                };
+                if !seen.insert(sha.to_owned()) { continue }
+                let Some(val) = self.blocks.get(sha).filter(|b| sha256_hex(b.as_bytes()) == sha).and_then(|b| parse(b)) else {
+                    return Some("parts");
+                };
+                match producer(&val) {
+                    Some("import") => return Some("parts"),
+                    Some("manual" | "program") => {}
+                    _ => return Some("parts"),
+                }
+                if depth + 1 >= MAX_DEPTH { return Some("parts") }
+                pending.push((val, depth + 1));
+            }
+        }
+        None
+    }
+
+    /// Keep the phase pins, never the recording name, provenance text or a macro's free-form metadata.
+    pub fn facts(
+        &mut self,
+        input: &Input,
+        index: &mut Index,
+        tx: &Value,
+        origin: &Value,
+        note_import: Option<&str>,
+        row: Value,
+    ) -> Result<Value> {
+        if let Some(list) = tx.get("blocks").and_then(Value::as_array) {
+            for b in list.iter().filter_map(Value::as_str) { self.keep_block(b); }
+        }
+        if let Some(b) = tx.get("block").and_then(Value::as_str) { self.keep_block(b); }
+        let mut records = BTreeMap::new();
+        let mut written_hashes = Vec::new();
+        let mut direct = match note_import {
+            Some("whole") => Some("whole"),
+            Some("parts") => Some("parts"),
+            _ => None,
+        };
+        let mut pin_mark = row.get("recording").and_then(Value::as_str).is_some_and(|d| self.imports.contains(d));
+        let mut source = origin;
+        let mut depth = 0usize;
+        loop {
+            if source.get("kind") == Some(&text("import")) {
+                direct = merge_mark(direct, Some(if depth == 0 { "whole" } else { "parts" }));
+            }
+            let Some(inner) = source.get("from") else { break };
+            source = inner;
+            depth += 1;
+        }
+        if let Some(b) = tx.get("block").and_then(Value::as_str) {
+            direct = merge_mark(direct, self.block_import(b));
+        }
+        let has_writes = history::writes(tx).next().is_some();
+        if !has_writes {
+            if let Some(t) = tx.get("target").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+                pin_mark |= self.imported_actions.contains(&t);
+            }
+            if let Some(e) = row.get("partial").and_then(|p| p.get("entry")).and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+                pin_mark |= self.imported_actions.contains(&e);
+            }
+        }
+        for write in history::writes(tx) {
+            let name = string(write, "name")?;
+            let hash = field(write, "value")?.get("object").and_then(Value::as_str).unwrap_or("");
+            if !hash.is_empty() { written_hashes.push(hash.to_owned()); }
+            let content = if hash.is_empty() { Value::Null } else { input.object(hash)? };
+            if !hash.is_empty() {
+                pin_mark |= self.imports.contains(hash);
+            }
+            if let Some(prov) = content.get("provenance").and_then(Value::as_str) {
+                self.keep_block(prov);
+                let check_block = (name.starts_with("macro/") && prov != "macro.save")
+                    || name.starts_with("draft/recording/")
+                    || name.starts_with("source/recording/")
+                    || prov.starts_with('{');
+                if check_block {
+                    direct = merge_mark(direct, self.block_import(prov));
+                }
+            }
+            let payload = content.get("payload").unwrap_or(&Value::Null);
+            let marked = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|d| self.imports.contains(d));
+            pin_mark |= marked(payload.get("source").and_then(|s| s.get("digest")));
+            pin_mark |= payload.get("parts").and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|item| marked(item.get("digest"))));
+            if let Some(run) = payload.get("source").and_then(|s| s.get("history")) {
+                let (first, mut at) = (nat(run, "first")?, nat(run, "last")?);
+                loop {
+                    if self.imported_actions.contains(&at) { pin_mark = true; break }
+                    if at == first { break }
+                    let parent = index.get(at)?.parent;
+                    if parent < first || parent == 0 { break }
+                    at = parent;
+                }
+            }
+            if !name.starts_with("macro/") && !name.starts_with("solving/draft/")
+                && !matches!(name, "solving/target" | "solving/buffer/a" | "solving/buffer/b") { continue }
+            let data = if name.starts_with("macro/") {
+                payload.get("letters").unwrap_or(&Value::Null)
+            } else { payload };
+            let pin = object([("record", text(name)), ("version", int(index.version(name))), ("digest", text(hash))]);
+            records.insert(name.to_owned(), object([("pin", pin), ("value", data.clone())]));
+        }
+        let mut origin_digest = Value::Null;
+        if source.get("kind") == Some(&text("macro")) {
+            let name = string(source, "record")?;
+            if let Some(at) = index.write(name, nat(source, "version")?)? {
+                let saved = index.action(at)?;
+                origin_digest = history::writes(&saved).find(|w| w.get("name") == source.get("record"))
+                    .and_then(|w| w.get("value")?.get("object")).cloned().unwrap_or(Value::Null);
+            }
+        }
+        pin_mark |= origin_digest.as_str().is_some_and(|d| self.imports.contains(d));
+        let mark = direct.or_else(|| pin_mark.then_some("parts"));
+        if mark.is_some() {
+            self.imported_actions.insert(nat(tx, "order")?);
+            for hash in written_hashes {
+                self.imports.insert(hash);
+            }
+        }
+        Ok(extend(row, [
+            ("records", Value::Object(records)),
+            ("origin_digest", origin_digest),
+            ("import", mark.map_or(Value::Null, text)),
+        ]))
+    }
+
     /// A recording or the state of a playback, which stand outside the order of the actions. It is read whole, with
     /// the object that it names, and held against the actions before it; it moves nothing. Gives its row, made from
     /// `row`.
@@ -35,9 +201,10 @@ impl Versions {
         input: &Input,
         index: &mut Index,
         kernel: &Kernel,
+        full: &Full,
         genesis: &Value,
         actions: u64,
-    ) -> Result<(&'static str, [(&'static str, Value); 2])> {
+    ) -> Result<(&'static str, [(&'static str, Value); 4])> {
         let (name, value) = (sha256_hex(string(&frame.value, "id")?.as_bytes()), field(&frame.value, "value")?);
         let kind = match string(&frame.value, "kind")? {
             "c600-recording-draft" => "recording",
@@ -53,7 +220,8 @@ impl Versions {
                 return Err(missing("a playback of another recording than the one that stood when it began"));
             }
             self.plays.insert(name, (play, plays.into()));
-            return Ok((kind, [("recording", text(plays)), ("replaces", Value::Null)]));
+            return Ok((kind, [("recording", text(plays)), ("replaces", Value::Null),
+                ("steps",Value::Null), ("effect_size",Value::Null)]));
         }
         let digest = string(value, "object")?;
         let recording = input.object(digest)?;
@@ -81,10 +249,17 @@ impl Versions {
                 _ => drop(words.insert(order, (turns, true))),
             }
         }
+        if words.iter().any(|(at,(letters,kept))| *kept && !letters.is_empty() && self.imported_actions.contains(at)) {
+            self.imports.insert(digest.to_owned());
+        }
         let whole: Vec<i32> = words.into_values().filter(|word| word.1).flat_map(|word| word.0).collect();
         let held = Held { recording: digest.into(), literal: labels_hash(&whole) };
         let before = self.held.insert(name, held).map(|held| held.recording).filter(|before| before != digest);
-        Ok((kind, [("recording", text(digest)), ("replaces", before.map_or(Value::Null, |before| text(&before)))]))
+        let mut labels: Vec<_> = (0..c600_kernel::SLOTS as i32).collect();
+        let size = full.apply(&mut labels, &whole, &[], false)?;
+        let steps = Value::Array(whole.into_iter().map(|m| Value::Int(m.into())).collect());
+        Ok((kind, [("recording", text(digest)), ("replaces", before.map_or(Value::Null, |before| text(&before))),
+            ("steps",steps), ("effect_size",int(size as u64))]))
     }
 
     /// The recording that an action comes from: its digest, `unsaid`, or null when nothing leads to one.

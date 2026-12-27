@@ -154,10 +154,6 @@ impl Provenance for Reader {
         Ok(())
     }
     fn assemble(&self, _: &str, _: Option<&str>, parts: &[String]) -> Result<String, Error> {
-        // As the tools' reader has it: a draft of the solver's own steps is the solver's own word.
-        if parts.is_empty() {
-            return Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into());
-        }
         let part =
             |block: &String| object([("role", text("content")), ("sha256", text(&sha256_hex(block.as_bytes())))]);
         let block = object([
