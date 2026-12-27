@@ -148,7 +148,8 @@ internal static partial class Program
         Check(!take.Contains("Frame.Press(", StringComparison.Ordinal) && take.Contains("_ownKey?.Invoke(key, name, binding);", StringComparison.Ordinal), "a key of the preview runs past the keys that wait");
         K2P4InOrder(K2P4Body(seen, "internal void OwnKey(InputEventKey key, string name, Binding binding)\n    {"), "a key of the preview", "new OwnPress(name, binding, Seen())", "D02.ShellMotion.TryQueue(input, SendTurn)", "SendTurn(input, false);");
         string send = K2P4Body(shell, "private void SendTurn(Magic600.Chrome.MotionKey key, bool staticMotion)\n    {");
-        K2P4InOrder(send, "a key that has its turn", "if (key.Own is { } own)", "_chrome?.RunOwn?.Invoke(own);", "return;", "library.KeyUp(_host, key.Code);", "library.KeyPost(");
+        Check(K2P4Body(Repo(K2P4Shell + "Shell.Evidence.cs"), "private void RunOwnKey(OwnPress own, long at)\n    {").Contains("_chrome?.RunOwn?.Invoke(own);", StringComparison.Ordinal), "the own key runs its row");
+        K2P4InOrder(send, "a key that has its turn", "if (key.Own is { } own)", "RunOwnKey(own, key.Qpc);", "return;", "library.KeyUp(_host, key.Code);", "library.KeyPost(");
         Check(chrome.Contains("RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });", StringComparison.Ordinal), "the key's row is looked up anew at its turn");
         // The one call of a word's commit is the gate's, with the solver's action behind it.
         string commit = preview.Split("private void Commit(UserEvent? asked)")[1].Split("\n        }\n")[0];
