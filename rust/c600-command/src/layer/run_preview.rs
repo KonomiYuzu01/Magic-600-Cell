@@ -126,8 +126,9 @@ impl<S: Store> CommandLayer<S> {
         // The note's origin is read from the block's own label, so the two name one program.
         let label = self.block_source(&word.block).map_or(Value::Null, |(label, _)| label);
         let origin = notes::Entered::Known(Some(script(&label, word.document.clone())));
+        let import = self.block_import(&word.block);
         let block = Some(word.block.clone());
-        let drafted = Drafted { digest: draft, resolved: None, origin, whole: None, prepared: true, block };
+        let drafted = Drafted { digest: draft, resolved: None, origin, import, whole: None, prepared: true, block };
         let caller = Caller::Runtime { run };
         let (command, scope) = (program.command.clone(), caller.scope());
         let kind = JobKind::Preview { recipe, drafted, caller };
@@ -160,9 +161,29 @@ impl<S: Store> CommandLayer<S> {
     /// The block of `p`'s word as a captured commit step keeps it (EV4.10, EV4.23), so that the step never reads as a word
     /// that the solver typed (BND.21).
     pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
+        Some(self.part_block(self.word_maker(p)?, p.import))
+    }
+
+    /// The block for a word of which `import` says what a file has in it. A word with only a part of an imported macro keeps
+    /// that macro's block as a part, never as its own: whoever reads the block later, a saved macro, an entry or a log, would
+    /// call the whole word an import.
+    pub(super) fn part_block(&self, block: String, import: Option<Import>) -> String {
+        if import != Some(Import::Parts) || self.block_import(&block) != Some(Import::Whole) {
+            return block;
+        }
+        let blocks = [block];
+        let made = self.provenance.as_ref().and_then(|r| r.assemble("draft", None, &blocks).ok());
+        made.unwrap_or_else(|| blocks.into_iter().next().unwrap_or_default())
+    }
+
+    fn word_maker(&self, p: &Preview) -> Option<String> {
         // A block that names no program would say of a way of the table that the solver alone wrote it.
         let table = matches!(p.head.origin, Some(Origin::Way { .. }));
-        let word = || self.word_block(p.resolved.as_ref()?).filter(|b| !table || self.block_source(b).is_some());
-        p.block.clone().or_else(word)
+        if let Some(block) = &p.block {
+            return Some(block.clone());
+        }
+        let word = p.resolved.as_ref()?;
+        let blocks = self.kept_blocks(word.reads.iter().map(|r| r.record.as_str()));
+        self.joined(&blocks).filter(|b| !table || p.import.is_some() || self.block_source(b).is_some())
     }
 }

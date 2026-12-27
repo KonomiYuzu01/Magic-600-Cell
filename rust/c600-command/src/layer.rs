@@ -128,6 +128,7 @@ use c600_kernel::{
     Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
 };
 
+use crate::assistance::Import;
 use crate::availability::Availability;
 use crate::budget::Budget;
 use crate::customisation::{self, OverlayStep, OVERLAY_PREFIX, OVERLAY_RECORD};
@@ -420,7 +421,7 @@ impl Preview {
         if let (Value::Object(fields), Some(source)) = (&mut summary, &self.source) {
             fields.insert("source".to_owned(), source.clone());
         }
-        summary
+        Import::mark(summary, self.import)
     }
 }
 
@@ -982,8 +983,12 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     }
     // `jumble.word.commit` names the preview it commits beside its row's arguments (K2 P4, rule 2; draft).
     let shown = row.id == JUMBLE_WORD_ROW;
+    let macro_import = row.id == crate::documents::MACRO_IMPORT_ROW;
     let names = args.keys().map(String::as_str).filter(|name| {
-        !(confirmable && *name == "confirm") && !(replaceable && *name == REPLACE) && !(shown && *name == PREVIEW)
+        !(confirmable && *name == "confirm")
+            && !(replaceable && *name == REPLACE)
+            && !(shown && *name == PREVIEW)
+            && !(macro_import && matches!(*name, "leave_out" | "rename"))
     });
     if !forms::names_fit(row, names) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{}` takes {:?}", row.id, row.arguments)));
@@ -1684,11 +1689,15 @@ impl<S: Store> CommandLayer<S> {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
                 let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
-                if stored.records.iter().any(|write| note(write).is_some()) {
+                if stored.row != crate::documents::MACRO_IMPORT_ROW
+                    && stored.records.iter().any(|write| note(write).is_some())
+                {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
                 if stored.row == JUMBLE_SCRAMBLE_ROW {
                     self.replay_jumble_scramble(stored)?;
+                } else if stored.row == crate::documents::MACRO_IMPORT_ROW {
+                    self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
                 } else if !roles::switches(&stored.row)
@@ -2828,6 +2837,9 @@ impl<S: Store> CommandLayer<S> {
         let documents = documents.map(|job| (job.scope.clone(), job.command.clone()));
         let documents: Vec<Key> = documents.chain(self.awaited_document().cloned()).collect();
         self.end_document_jobs();
+        for (_, digest) in self.docs.macro_checks.drain(..) {
+            self.docs.results.remove(&digest);
+        }
         self.jobs.clear();
         self.running.clear();
         self.fenced.clear();
@@ -3200,9 +3212,9 @@ impl<S: Store> CommandLayer<S> {
     /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
     /// backup vouches for it.
     fn mutates(row: &Row) -> bool {
-        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW};
+        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
@@ -3668,14 +3680,16 @@ impl<S: Store> CommandLayer<S> {
             // Letters that the solver enters need no admission, whoever made the word first (BND.13, BND.84): when the preview
             // lands, the block says whose it is, in its label, the journal and the assistance.
             let (recipe, origin) = (self.kernel.recipe(recipe)?, self.entered(caller));
-            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared, block: None })
+            let digest = digest(draft);
+            (recipe, Drafted { digest, resolved: None, origin, import: None, whole: None, prepared, block: None })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             self.record_draft(caller, draft, name)?
         } else if let Some(reference) = only("macro") {
             let (recipe, resolved) = self.resolve_macro(caller, draft, reference)?;
             let origin = notes::Entered::Known(self.around_ways(&resolved, |word| self.record_origin(caller, word)));
+            let import = self.word_import(&resolved, None);
             let (digest, resolved) = (resolved.digest(), Some(resolved));
-            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block: None })
+            (recipe, Drafted { digest, resolved, origin, import, whole: None, prepared, block: None })
         } else {
             let detail = "a draft is `{\"recipe\": [...]}`, `{\"record\": name}` or `{\"macro\": reference}`";
             return refused(code::ARGUMENT_FORM, detail);
@@ -3698,9 +3712,10 @@ impl<S: Store> CommandLayer<S> {
             None => self.record_origin(caller, word),
         });
         let block = again.map(|(_, block)| block);
+        let import = self.word_import(&resolved, block.as_deref());
         let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
         let prepared = matches!(caller, Caller::Runtime { .. });
-        Ok((recipe, Drafted { digest, resolved, origin, whole: None, prepared, block }))
+        Ok((recipe, Drafted { digest, resolved, origin, import, whole: None, prepared, block }))
     }
 
     /// Queues a preview's job on the exclusive lane. The solver's preview takes the place of one that a worker still
@@ -3843,6 +3858,29 @@ impl<S: Store> CommandLayer<S> {
             fields.insert("tools".to_owned(), Value::Array(tools.clone()));
         }
         Some((source, tools))
+    }
+
+    fn block_import(&self, block: &str) -> Option<Import> {
+        Import::of(&[block], true, &self.parts_of(&[block]))
+    }
+
+    fn word_import(&self, word: &ResolvedDraft, extra: Option<&str>) -> Option<Import> {
+        let reads = word.reads.iter().filter(|r| !solving::reserved(&r.record));
+        let records: Vec<_> = reads.map(|r| (&r.record, self.record(&r.record))).collect();
+        let unchanged = match records.as_slice() {
+            [(_, Some(value))] => {
+                let letters = value.operation().or_else(|| Macro::from_payload(&value.payload).map(|m| m.letters));
+                letters.as_ref() == Some(&word.letters)
+            }
+            _ => false,
+        };
+        let blocks = records.iter().filter_map(|(name, value)| {
+            let block = value.map_or("", |v| v.provenance.as_str());
+            // Pre-library inline macros have a marker in place of a block.
+            (!(name.starts_with(MACRO_PREFIX) && block == MACRO_PROVENANCE)).then_some(block)
+        });
+        let blocks: Vec<_> = blocks.chain(extra).collect();
+        Import::of(&blocks, unchanged, &self.parts_of(&blocks))
     }
 
     /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
@@ -4182,6 +4220,7 @@ impl<S: Store> CommandLayer<S> {
                 state: PreviewState::Ready,
                 replaced: self.replacing(),
                 source: self.source_of(Some(&resolved)),
+                import: self.word_import(&resolved, None),
                 origin: self.around_ways(&resolved, |word| self.record_origin(caller, word)),
             },
             resolved: Some(resolved),
@@ -4361,6 +4400,9 @@ impl<S: Store> CommandLayer<S> {
         let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
         let written = written.map(|value| &value.provenance).chain(&transaction.block);
         let mut new = self.parts_of(&written.map(String::as_str).collect::<Vec<_>>());
+        for block in &transaction.blocks {
+            new.entry(sha256_hex(block.as_bytes())).or_insert_with(|| block.clone());
+        }
         new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
@@ -7054,6 +7096,9 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     }
     if solving::reserved(name) {
         return solving::row(&transaction.row) || setups::row(&transaction.row);
+    }
+    if transaction.row == crate::documents::MACRO_IMPORT_ROW {
+        return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
     }
     match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
         Some((_, row)) => transaction.row == row,
