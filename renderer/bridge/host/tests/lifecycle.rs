@@ -494,6 +494,36 @@ fn the_timer_stays_with_the_solve_across_practice_and_close() {
     run.close();
 }
 
+/// The solver's window sends only the exit row, and its host is dropped: no close runs after it. An unsaved text is kept
+/// by the exit and stays unsaved.
+#[test]
+fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
+    let tmp = Temp::new("timer-exit");
+    let folder = tmp.0.join("solve");
+    let mut run = Run::new();
+    run.create(&folder);
+    for (round, draft) in [false, true, true].into_iter().enumerate() {
+        if round == 1 {
+            run.draft();
+        }
+        run.invoke("session.timer.start", json::object([]));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+        run.invoke("app.exit", json::object([]));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false), "round {round}");
+        // The last round ends with the close and its second replay as well.
+        if round == 2 {
+            run.close();
+        }
+        drop(run);
+        run = Run::new();
+        run.resume(&folder);
+        let time = solve_time(&run);
+        assert_eq!(at(&time, "interrupted"), &Value::Bool(false), "round {round}");
+        assert!(time.get("notice").is_none(), "round {round}");
+        assert_eq!(run.documents().len(), usize::from(draft), "round {round}");
+    }
+}
+
 #[test]
 fn a_dropped_host_leaves_one_interruption_on_accepted_resume() {
     let tmp = Temp::new("timer-drop");
