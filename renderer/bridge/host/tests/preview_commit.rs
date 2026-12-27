@@ -11,8 +11,9 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
-use c600_command::code;
+use c600_command::{code, SETTLE_DRAFT};
 use c600_jumble::levels;
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context as Exact;
@@ -867,12 +868,19 @@ fn a_preview_that_ended_never_commits() {
     let new = run.preview(letters(&[3]));
     assert!(old < new);
     assert!(run.execute(old).map(|(status, _)| status).as_deref() != Ok("committed"));
+    let since = Instant::now();
     run.shown();
     draws(&[3]);
-    refused(run.execute(new), code::PREVIEW_SETTLING);
-    assert_eq!(run.head(), before);
-    run.wait();
-    committed(run.execute(new));
+    let mut told = run.execute(new);
+    // `since` lies before the frame that showed it. A slow machine can let the interval pass before the press, which then
+    // commits by right; `c600-command/tests/settle.rs` holds the exact times with a clock of its own.
+    if since.elapsed() < SETTLE_DRAFT || is_refused(&told, code::PREVIEW_SETTLING) {
+        refused(told, code::PREVIEW_SETTLING);
+        assert_eq!(run.head(), before);
+        run.wait();
+        told = run.execute(new);
+    }
+    committed(told);
     assert_eq!(run.end(), (new, "committed".to_owned(), None));
     assert!(member(&run.state(), &["end", "event"]).as_str().is_some());
 }

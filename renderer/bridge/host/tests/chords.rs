@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use c600_command::code;
+use c600_command::{code, SETTLE_DRAFT};
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::preview::m6h_preview_bind;
@@ -405,9 +405,15 @@ fn a_press_before_the_preview_had_its_time_commits_nothing_later() {
         run.focus(focus);
         run.click_preview(3);
         run.show();
-        run.click_preview(5);
-        run.show();
-        let early = run.facts();
+        // A slow machine can let the 250 ms pass before it looks: then another preview comes up and is looked at.
+        let early = (0..20).find_map(|round| {
+            run.click_preview([5, 3][round % 2]);
+            let since = Instant::now();
+            run.show();
+            let facts = run.facts();
+            (since.elapsed() < SETTLE_DRAFT || facts.screen == M6H_SCREEN_SETTLING).then_some(facts)
+        });
+        let early = early.expect("a machine that looks within 250 ms once in 20 times");
         std::thread::sleep(Duration::from_millis(300));
         let settled = run.facts();
         assert_eq!((early.place, early.preview), (settled.place, settled.preview));
