@@ -181,7 +181,6 @@ public static class ShellSlice
     {
         FocusLost();
         Model.Forget();
-        ShellTurn.Sent.Clear();
     }
 
     public static byte[]? MovingAt(ulong revision) =>

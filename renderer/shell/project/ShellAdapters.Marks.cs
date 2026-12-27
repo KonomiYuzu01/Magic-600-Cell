@@ -20,23 +20,18 @@ internal sealed class PuzzleMarksOverlay
     private int _colourVersion = 1, _lineColour;
     private StripPlaces? _stepTables;
     private IReadOnlyList<D02.ShellGrip.GripPane>? _stepPanes;
-    private ulong _stepAdopted;
 
     public PuzzleMarksOverlay()
     {
         _getPanes = () => _stepPanes!;
-        _spotPane = (panes, p, pos) => Spot(_stepTables!, panes[p], pos, _stepAdopted);
+        _spotPane = (panes, p, pos) => Spot(_stepTables!, panes[p], pos);
     }
 
     public bool Hidden => _model.Hidden;
     public void ToggleHidden() => _model.ToggleHidden();
 
-    /// <summary>Shared split-Local visibility check for puzzle marks and strip squares (styled.hlsl:42).</summary>
-    internal static bool PaneDraws(D02.ShellGrip.GripPane pane, int position, ulong adopted) =>
-        PuzzleMarks.PaneDrawsSlot(pane.Name, D02.ShellSlice.Split && !D02.ShellRaw.On, position, D02.ShellTurn.Sent.At(adopted));
-
-    /// <summary>The views' number together with the layer that they draw at the adopted state.</summary>
-    internal static int Drawn(long views, ulong adopted) => HashCode.Combine(views, adopted, D02.ShellTurn.Sent.Version);
+    /// <summary>One question for the marks, the strip's squares and the ring: does this view carry them now?</summary>
+    internal static bool Carries(D02.ShellGrip.GripPane pane) => PuzzleMarks.Carries(pane.Name, D02.ShellSlice.Split && !D02.ShellRaw.On);
 
     public void Attach(AdapterSeat seat)
     {
@@ -73,9 +68,9 @@ internal sealed class PuzzleMarksOverlay
         if (layer.GetIndex() != 0) seat.Frame.Overlays.MoveChild(layer, 0);
         // The views are read in each step while marks stand, as for the strip's squares: what they are decides, no memory of it.
         (long views, _stepPanes) = seat.Panes(tables.Core);
-        (_stepTables, _stepAdopted) = (tables, adopted);
+        _stepTables = tables;
         Vector2 mouse = layer.GetLocalMousePosition();
-        if (_model.Step(Drawn(views, adopted), view.Focus, mouse.X, mouse.Y, _colourVersion, _getPanes, CountPanes, _spotPane))
+        if (_model.Step(views, view.Focus, mouse.X, mouse.Y, _colourVersion, _getPanes, CountPanes, _spotPane))
             layer.Put(_model.Marks, _model.Edges, _model.HoveredIndex);
         SyncLine(seat);
     }
@@ -86,9 +81,9 @@ internal sealed class PuzzleMarksOverlay
             ViewLine.Set(seat.Frame.Global, "PuzzleMarksLine", _line, _line, seat.Frame.Tokens.C("text.dim"));
     }
 
-    private (double X, double Y)? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position, ulong adopted)
+    private (double X, double Y)? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
     {
-        if (!PaneDraws(pane, position, adopted)) return null;
+        if (!Carries(pane)) return null;
         if (_head is null)
         {
             (_head, _next) = (new int[CorePlaces.Pieces], new int[CorePlaces.Slots]); Array.Fill(_head, -1);

@@ -20,7 +20,7 @@ internal static partial class Program
         K2MarksNeverWaitsTruncatesOrRebuildsUnchangedFrame,
         K2MarksRefuseNonSolverAuthor,
         K2MarksExistingThreeLayoutsUnchanged,
-        K2MarksSplitLocalMarksOnlyDrawnHalf,
+        K2MarksSplitLocalCarriesNoMarks,
         K2MarksResizedGlobalTracksDrawnRect,
         K2MarksEveryFactOfAViewCounts,
         K2MarksStillStepsNeverPlaceOrAllocate,
@@ -313,38 +313,16 @@ internal static partial class Program
         }
     }
 
-    // Repair 1: split Local marks only the half whose slice layer draws the slot; both marks and strip ask one function.
-    private static void K2MarksSplitLocalMarksOnlyDrawnHalf()
+    // While Local is split nothing stands in its halves, and one question answers for the marks, the squares and the ring:
+    // the half that draws a sticker goes by the piece (TwistRow.Moving), and a mark knows its place only.
+    private static void K2MarksSplitLocalCarriesNoMarks()
     {
-        var inside = new byte[200];
-        inside[42] = 1; // position 42 is in the inside layer; position 99 is in the outside layer.
-        Check(!PuzzleMarks.PaneDrawsSlot("Local", split: true, 42, inside), "inside piece marked in Local outside half");
-        Check(PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 42, inside), "inside piece missing from Local inside half");
-        Check(PuzzleMarks.PaneDrawsSlot("Local", split: true, 99, inside), "outside piece missing from Local outside half");
-        Check(!PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 99, inside), "outside piece marked in Local inside half");
-        Check(PuzzleMarks.PaneDrawsSlot("Local", split: false, 42, inside) && PuzzleMarks.PaneDrawsSlot("Local", split: false, 99, inside), "unsplit Local draws both");
-        Check(PuzzleMarks.PaneDrawsSlot("Global", split: true, 42, inside) && PuzzleMarks.PaneDrawsSlot("Global", split: true, 99, inside), "Global draws both");
-        // Blocked cap (inside == null): outside draws all, inside draws none (styled.hlsl:42).
-        Check(PuzzleMarks.PaneDrawsSlot("Local", split: true, 42, null) && !PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 42, null), "null inside layer wrong");
-        // The marks, the strip's squares and the ring of what was found ask the same function, at the adopted state.
-        Check(Repo(K2MarksAdapterPath).Contains("PaneDrawsSlot(", StringComparison.Ordinal), "the marks do not ask which half draws a place");
-        foreach (var other in new[] { "Strip", "Find" })
-            Check(Repo($"renderer/shell/project/ShellAdapters.{other}.cs").Contains("PaneDraws(pane, position, adopted)", StringComparison.Ordinal), other + " does not ask which half draws a place");
-        // A press sends the coming state's layer while the earlier picture still stands: each picture keeps its own layer.
-        var turned = new byte[200]; turned[99] = 1;
-        var sent = new SentLayers();
-        sent.Took(6, inside); sent.Took(7, turned);
-        Check(PuzzleMarks.PaneDrawsSlot("Local inside", true, 42, sent.At(6)) && !PuzzleMarks.PaneDrawsSlot("Local inside", true, 99, sent.At(6)), "the picture of 6 took the layer of 7");
-        Check(PuzzleMarks.PaneDrawsSlot("Local inside", true, 99, sent.At(7)) && !PuzzleMarks.PaneDrawsSlot("Local inside", true, 42, sent.At(7)), "the picture of 7 kept the layer of 6");
-        int version = sent.Version;
-        sent.Took(7, null);
-        Check(sent.At(7) is null && ReferenceEquals(sent.At(6), inside) && sent.Version != version, "a layer that was sent again did not replace the first");
-        for (ulong r = 8; r < 30; r++) sent.Took(r, turned);
-        Check(sent.At(6) is null && ReferenceEquals(sent.At(29), turned), "the layers are kept without a bound");
-        sent.Clear();
-        Check(sent.At(29) is null, "a layer outlived its solve");
-        string turnSrc = Repo("renderer/shell/project/D02/ShellTurn.cs");
-        Equal(turnSrc.Split("HostLibrary.StyleSlice").Length, turnSrc.Split("Took(library.SetPieceStyle(host, ").Length, "a layer is sent without a note of it");
+        Check(PuzzleMarks.Carries("Global", split: true) && PuzzleMarks.Carries("Global", split: false), "Global lost its marks");
+        Check(PuzzleMarks.Carries("Local", split: false) && PuzzleMarks.Carries("Local antipode", split: false), "a whole Local lost its marks");
+        Check(!PuzzleMarks.Carries("Local", split: true) && !PuzzleMarks.Carries("Local inside", split: true), "a half of Local carries marks");
+        Check(Repo(K2MarksAdapterPath).Contains("if (!Carries(pane)) return null;", StringComparison.Ordinal), "the marks do not ask");
+        Check(Repo("renderer/shell/project/ShellAdapters.Strip.cs").Contains("if (!PuzzleMarksOverlay.Carries(pane)) return null;", StringComparison.Ordinal), "the squares do not ask");
+        Check(Repo("renderer/shell/project/ShellAdapters.Find.cs").Contains("Panes.Where(PuzzleMarksOverlay.Carries)", StringComparison.Ordinal), "the ring does not ask");
     }
 
     // Repair 2: Local hidden, Global resized -> GripPanes hands out the drawn rectangle (_area), not the ahead opening.
