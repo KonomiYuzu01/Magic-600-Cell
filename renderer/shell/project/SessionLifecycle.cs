@@ -213,8 +213,10 @@ internal sealed class SessionLifecycle
     /// run's does, and the window cannot switch.</summary>
     public string? Runs { get; set; }
     public bool Measured => Runs != null;
+    private int _exitCode;
+    internal static bool UnitUnsaved { get; set; }
     /// <summary>What the window exits with: 0, or <see cref="UnsavedExit"/>.</summary>
-    public int ExitCode { get; private set; }
+    public int ExitCode => UnitUnsaved ? UnsavedExit : _exitCode;
     /// <summary>Why the window has no solve although the host went over to one: that one could not be read. Null at any other
     /// time. <see cref="Follows"/> asks for it again.</summary>
     public string? Unread { get; private set; }
@@ -572,7 +574,7 @@ internal sealed class SessionLifecycle
     public string? Passes(Parting parting)
     {
         if (!Measured) return null;
-        if (parting.Losses.Any(loss => loss.Text)) ExitCode = UnsavedExit;
+        if (parting.Losses.Any(loss => loss.Text)) _exitCode = UnsavedExit;
         return string.Join("; ", parting.Words.Concat(parting.Losses.Select(loss => loss.Words)));
     }
 
@@ -581,7 +583,7 @@ internal sealed class SessionLifecycle
     public bool Abandons(bool stays, string error)
     {
         if (!Measured || !stays || !error.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal)) return false;
-        ExitCode = UnsavedExit;
+        _exitCode = UnsavedExit;
         return true;
     }
 

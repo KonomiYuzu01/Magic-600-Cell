@@ -250,3 +250,13 @@ carry out leaves its key to the session.
 without the core's picture) five seconds after the start. Checked so far: this picture and the run's logs, with the
 core presenting throughout. Not checked: keys, which a window started from a background process does not receive,
 and the picture on the screen with the core beneath the opening. Start it from a PowerShell on the desktop.
+
+## K2 unit starts (`--unit`, `M600_UNIT=1`)
+
+`launch.py --session DIR --unit --out NEW_FOLDER` starts the solver's window for a K2 driver unit (`M600_UNIT=1`,
+`M600_EVENTS_DIR=<out>`), after checking that a .NET 10 runtime is installed. `UnitSignals.cs` and `Shell.Unit.cs`
+create an empty `previews` file (shared reading, no platter flush) at start and append each committable preview's id
+when its whole frame is submitted, write `ready.json` atomically once the solve is confirmed on screen and takes keys
+(naming `build`, `session`, device `epoch`, `sample`, and answering `services`), keep the window opaque with an exact
+1280 x 720 client area across DPI scales, open a sibling `files` folder once when present, and exit quietly with code 0
+on an external `WM_CLOSE` while saving drafts via `app.exit` (keeping the question for the solver's own `app.exit`).
