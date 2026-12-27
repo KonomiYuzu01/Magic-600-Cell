@@ -37,6 +37,10 @@ public sealed record SolveMoment(string Opening, string Session, long Epoch, str
     public string Revision() => JsonSerializer.Serialize(new { session = Session, epoch = Epoch, identity = Identity, mode = Mode, head = Head, state = State, workspace = Workspace, protection = Protection, digest = Digest });
 }
 
+// A place that the solver marked, by the action that saved it: how many turns a return is and which orbits it makes better or
+// worse, or Why there is none now. The Newest has the name; an older place of the name stays.
+public sealed record SolveMark(long Saved, string Name, string Reference, bool Newest, long Entry, long? Finished, string? Utc, long Turns, string Better, string Worse, string? Why);
+
 // Why the host, or this file, gives something not: the code and the words for the screen.
 public sealed record SolveRefusal(string Code, string Why);
 
@@ -225,6 +229,23 @@ public static class SolveRequests
         if (!phases.Select(phase => phase.Phase).SequenceEqual(new[] { "Prepare", "Core", "Cleanup" })) throw J.Error("phases", "the draft has three phases");
         return new SolvePhases(phases[0], phases[1], phases[2]);
     });
+
+    // The marked places, the newest first, as many as a page has.
+    public static readonly SolveRequest<SolveMark[]> Marks = new($"{{\"read\":\"checkpoints\",\"limit\":{PageLimit},\"after\":null}}", root =>
+        root.GetProperty("value").GetProperty("marks").EnumerateArray().Select(Mark).ToArray());
+
+    private static SolveMark Mark(JsonElement of)
+    {
+        JsonElement way = of.GetProperty("return");
+        string? why = way.TryGetProperty("unavailable", out JsonElement none) ? none.GetString() ?? throw J.Error("return", "a reason is missing") : null;
+        string Orbits(string side) => why != null ? "" : Runs(way.GetProperty(side).EnumerateArray().Select(orbit => orbit.GetInt32()));
+        return new(of.GetProperty("saved").GetInt64(), Words(of, "name")!, of.GetProperty("checkpoint").GetRawText(), of.GetProperty("current").GetBoolean(), of.GetProperty("entry").GetInt64(),
+            Number(of, "finished"), Words(of, "utc"), why == null ? way.GetProperty("turns").GetInt64() : 0, Orbits("better"), Orbits("worse"), why);
+    }
+
+    // Numbers in their order, a run of three or more by its ends: 0 to 4, 7.
+    private static string Runs(IEnumerable<int> numbers) => string.Join(", ", numbers.Select((n, at) => (N: n, Run: n - at)).GroupBy(one => one.Run, one => one.N)
+        .Select(run => run.Count() < 3 ? string.Join(", ", run) : $"{run.First()} to {run.Last()}"));
 
     internal static SolveRefusal? Refusal(JsonElement of)
     {
