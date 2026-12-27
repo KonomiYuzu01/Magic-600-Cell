@@ -952,10 +952,7 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     // `jumble.scramble` takes `{seed?, length?}` per K2 task contract (superseding frozen table's `policy`).
     if row.id == JUMBLE_SCRAMBLE_ROW {
         if !args.keys().all(|name| matches!(name.as_str(), "seed" | "length")) {
-            return Err(Error::new(
-                code::ARGUMENT_FORM,
-                format!("`{JUMBLE_SCRAMBLE_ROW}` takes `seed` and `length`"),
-            ));
+            return Err(Error::new(code::ARGUMENT_FORM, format!("`{JUMBLE_SCRAMBLE_ROW}` takes `seed` and `length`")));
         }
         return Ok(args);
     }
@@ -3890,9 +3887,7 @@ impl<S: Store> CommandLayer<S> {
                 | JobKind::Computing(_)
                 | JobKind::Listing(_)
                 | JobKind::Scrambling(_)
-                | JobKind::Check(_) => {
-                    keep.push_back(job)
-                }
+                | JobKind::Check(_) => keep.push_back(job),
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -6510,6 +6505,10 @@ impl<S: Store> CommandLayer<S> {
                 (p.word.clone(), p.rotations.clone())
             }
         };
+        // The scramble begins a solve: the time that runs stops first and stays with the solve that ends.
+        if hidden_scramble && self.timer_open() {
+            self.pause_timer()?;
+        }
         let mut adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
         adoption.preview = Some(id);
         if adoption.transaction.post != post {

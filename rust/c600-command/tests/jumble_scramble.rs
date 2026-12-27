@@ -112,7 +112,8 @@ fn reopen(store: MemoryStore) -> CommandLayer {
 
 fn twist_args(cap: u32, item: u64, revision: Value) -> Value {
     let pin = MenuPin { set: SET.into(), order: ORDER.into() };
-    let binding = Binding { request: menu_request(SET, ORDER, item), cap, operation: Operation::MenuDirect, menu: Some(pin) };
+    let binding =
+        Binding { request: menu_request(SET, ORDER, item), cap, operation: Operation::MenuDirect, menu: Some(pin) };
     let Value::Object(mut letter) = binding.to_json() else { panic!("binding") };
     let cap = letter.remove("cap").unwrap();
     json::object([("cap", cap), ("letter", Value::Object(letter)), ("revision", revision)])
@@ -495,7 +496,16 @@ fn inv7_nonempty_draft_locked_orbit_and_jumble_off_refused() {
     // 2. Non-empty retained draft (written before jumble.on) blocks jumble.scramble and is never replaced.
     let edit = json::object([
         ("phase", text("Core")),
-        ("word", json::object([("recipe", Value::Array(vec![json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(5)]))])]))])),
+        (
+            "word",
+            json::object([(
+                "recipe",
+                Value::Array(vec![json::object([
+                    ("kind", text("word")),
+                    ("moves", Value::Array(vec![Value::Int(5)])),
+                ])]),
+            )]),
+        ),
     ]);
     assert!(matches!(off.call("operation.phase.edit", edit).status, Status::Completed(_)));
     let rev = off.layer.revision().to_json();
@@ -510,14 +520,21 @@ fn inv7_nonempty_draft_locked_orbit_and_jumble_off_refused() {
     assert!(matches!(staged.status, Status::Completed(_)));
     let first_meta = f.layer.staged_jumble_scramble().unwrap();
     let second = f.call(JUMBLE_SCRAMBLE_ROW, jscramble_args(Value::Int(2), Value::Int(4)));
-    assert_eq!(second.status.code(), Some(code::NAMED_OBJECT_INVALID), "staged scramble must not be replaced: {second:?}");
+    assert_eq!(
+        second.status.code(),
+        Some(code::NAMED_OBJECT_INVALID),
+        "staged scramble must not be replaced: {second:?}"
+    );
     assert_eq!(f.layer.staged_jumble_scramble(), Some(first_meta));
 
     // 4. Locked orbit is never crossed under Net or Strict protection.
     for policy in ["net", "strict"] {
         let mut f = fixture(true);
         if policy == "strict" {
-            let p = f.call("protection.policy.set", json::object([("policy", text("strict")), ("confirm", Value::Bool(true))]));
+            let p = f.call(
+                "protection.policy.set",
+                json::object([("policy", text("strict")), ("confirm", Value::Bool(true))]),
+            );
             assert!(matches!(p.status, Status::Completed(_)));
         }
         let lock = f.call("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
@@ -542,4 +559,26 @@ fn inv7_nonempty_draft_locked_orbit_and_jumble_off_refused() {
         assert_eq!(refused.status.code(), Some(PIECE_WOULD_MOVE), "{policy}: {refused:?}");
         assert_eq!(f.layer.revision().digest, before_digest, "{policy}: locked orbit must not move");
     }
+}
+
+/// The kept time: a jumbled scramble begins a solve, so the running time stops before it and stays with the solve that
+/// ended; its undo gives that solve and its time back.
+#[test]
+fn a_jumbled_scramble_ends_the_running_time() {
+    let mut f = fixture(true);
+    let before = f.layer.completion().solve;
+    let started = f.call("session.timer.start", json::object([]));
+    assert_eq!(started.status.code(), None, "{:?}", started.status);
+    assert_eq!(f.layer.solve_time().get("running"), Some(&Value::Bool(true)));
+    f.stage_sync(Value::Int(3), Value::Int(2));
+    let preview = f.preview_scramble();
+    let committed = f.commit_scramble(preview);
+    assert!(matches!(committed.status, Status::Committed(_)), "{:?}", committed.status);
+    assert_ne!(f.layer.completion().solve, before, "the scramble begins a solve");
+    let time = f.layer.solve_time();
+    assert_eq!((time.get("running"), time.get("seconds")), (Some(&Value::Bool(false)), Some(&Value::Int(0))));
+    let undone = f.step(Direction::Undo);
+    assert_eq!(undone.status.code(), None, "{:?}", undone.status);
+    assert_eq!(f.layer.completion().solve, before);
+    assert_eq!(f.layer.solve_time().get("running"), Some(&Value::Bool(false)));
 }
