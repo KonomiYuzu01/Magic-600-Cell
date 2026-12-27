@@ -42,7 +42,7 @@ internal static partial class Program
         ("K2P1ARunningJobIsEchoedOnceAtItsEnd", K2P1ARunningJobIsEchoedOnceAtItsEnd),
         ("K2P1TheRecoveryNeedsNoSession", K2P1TheRecoveryNeedsNoSession),
         ("K2P1AGapEmptiesTheHistoryFirst", K2P1AGapEmptiesTheHistoryFirst),
-    }.Concat(K2MixedTests());
+    }.Concat(K2MixedTests()).Concat(K2JumbleMixedTests());
 
     // A session as the host keeps it: the numbers of its history and its engine revision, from which each receipt is made.
     private sealed class K2P1Session
@@ -550,7 +550,8 @@ internal static partial class Program
     {
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"), shell = Repo("renderer/shell/project/Shell.cs");
         foreach (string gone in new[] { "void Committed(", "void Stepped(", "void Refused(", "Moves.Commit(", "Moves.Undo(", "Moves.Redo(" }) Check(!chrome.Contains(gone, StringComparison.Ordinal), "ShellChrome.cs still has " + gone);
-        string answered = shell.Split("private void Answered(")[1].Split("\n    }\n")[0];
+        // The answer's body stands in two functions since the private record names the press of each answer.
+        string answered = shell.Split("private void Answered(")[1].Split("\n    }\n")[0] + shell.Split("private void ApplyAnswer(")[1].Split("\n    }\n")[0];
         Check(!answered.Contains("_chrome", StringComparison.Ordinal) && Regex.Matches(answered, @"TakeReceipts\(\);").Count == 3, "a key's answer tells the chrome something its receipt does not");
     }
 

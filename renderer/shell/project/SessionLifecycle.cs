@@ -107,6 +107,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
 
     /// <summary>How that solve is mixed once it is made, or null: it starts solved.</summary>
     public MixWish? Mix { get; init; }
+
+    /// <summary>Whether it is the standing question with other lines: its buttons stay, so that a press on one is not lost.</summary>
+    public bool OnlyLinesOf(SolveQuestion? standing) => standing != null && (Asks, Row, Title) == (standing.Asks, standing.Row, standing.Title)
+        && Puzzle == null && standing.Puzzle == null && Texts.Count == 0 && standing.Texts.Count == 0 && Answers.SequenceEqual(standing.Answers);
 }
 
 internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside, Listed }
@@ -171,8 +175,12 @@ internal sealed class SessionLifecycle
     public const string AgainArgument = "again", AgainWord = "Open the copy again", AnotherWord = "A new copy";
     /// <summary>The host's names of the two puzzles of a new solve.</summary>
     public const string Standard = "jumble-off", Jumbling = "jumble-on";
-    // The row that mixes a new solve of a puzzle. A puzzle that has none here starts solved.
-    private static readonly IReadOnlyDictionary<string, string> Mixers = new Dictionary<string, string> { [Standard] = "session.scramble" };
+    // The way that mixes a new solve of each puzzle. A puzzle that has none here starts solved.
+    private static readonly IReadOnlyDictionary<string, MixWay> Mixers = new Dictionary<string, MixWay>
+    {
+        [Standard] = MixWay.Standard,
+        [Jumbling] = MixWay.Jumbling,
+    };
     // The host's own refusals (lifecycle.rs) of what the window knows already, so that a row says why before it is run.
     public const string NeedsFolder = "a session folder is required", NeedsFixture = "a practice fixture is required",
         NeedsSolve = "practice requires an open solve", InPractice = "leave practice with a confirmed practice action first",
@@ -213,8 +221,10 @@ internal sealed class SessionLifecycle
     /// run's does, and the window cannot switch.</summary>
     public string? Runs { get; set; }
     public bool Measured => Runs != null;
+    private int _exitCode;
+    internal static bool UnitUnsaved { get; set; }
     /// <summary>What the window exits with: 0, or <see cref="UnsavedExit"/>.</summary>
-    public int ExitCode { get; private set; }
+    public int ExitCode => UnitUnsaved ? UnsavedExit : _exitCode;
     /// <summary>Why the window has no solve although the host went over to one: that one could not be read. Null at any other
     /// time. <see cref="Follows"/> asks for it again.</summary>
     public string? Unread { get; private set; }
@@ -473,7 +483,7 @@ internal sealed class SessionLifecycle
     // What the question of a row says that the row does.
     private IReadOnlyList<string> Tells(string command, string? given, MixWish? mix = null) => (command switch
     {
-        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + mix.Words }.Where(line => line.Length > 0).ToArray(),
+        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + (WayOf(PuzzleOf(given) ?? Standard) ?? MixWay.Standard).Words(mix.Turns ?? MixWish.Usual, mix.Seed) }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
@@ -505,8 +515,11 @@ internal sealed class SessionLifecycle
         return Question = of with { Puzzle = chosen, Mix = starts, Lines = Tells(New, chosen, starts) };
     }
 
+    /// <summary>How a new solve of this puzzle starts mixed, or null.</summary>
+    public static MixWay? WayOf(string? puzzle) => puzzle != null && Mixers.TryGetValue(puzzle, out MixWay? way) ? way : null;
+
     /// <summary>Why a new solve of this puzzle cannot start mixed, or null.</summary>
-    public static string? NoMix(string? puzzle) => puzzle != null && Mixers.ContainsKey(puzzle) ? null : RowWords.NotBuilt;
+    public static string? NoMix(string? puzzle) => WayOf(puzzle) != null ? null : RowWords.NotBuilt;
 
     /// <summary>What the window asks about <see cref="Mix"/> now: its stop while it runs, and the one thing that is left to do where it
     /// ended before it was whole. Null for a solve that is mixed whole, and without a mix. It says of the solve only what is so.
@@ -516,13 +529,13 @@ internal sealed class SessionLifecycle
         get
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
-            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? "The scramble still stands in the draft: " + Plain(still) : null;
+            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? (mix.UsesDraft ? "The scramble still stands in the draft: " : "The staged scramble could not be cleared: ") + Plain(still) : null;
             var (title, lines, answers) = mix.At switch
             {
                 MixAt.Mixed => ("The solve is mixed", new[] { left }, new[] { ClearWord, CloseWord }),
                 MixAt.Unknown => ("It is not known whether the solve is mixed", new[] { why }, new[] { CloseWord }),
                 MixAt.Failed or MixAt.Stopped => ("The solve is there and still solved", new[] { why, left }, new[] { MixWord, CloseWord }),
-                _ => ("Mixing", new[] { mix.Words, mix.Held }, new[] { StopWord }),
+                _ => ("Mixing", new[] { mix.Words, mix.Status, mix.Held }, new[] { StopWord }),
             };
             return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers);
         }
@@ -572,7 +585,7 @@ internal sealed class SessionLifecycle
     public string? Passes(Parting parting)
     {
         if (!Measured) return null;
-        if (parting.Losses.Any(loss => loss.Text)) ExitCode = UnsavedExit;
+        if (parting.Losses.Any(loss => loss.Text)) _exitCode = UnsavedExit;
         return string.Join("; ", parting.Words.Concat(parting.Losses.Select(loss => loss.Words)));
     }
 
@@ -581,7 +594,7 @@ internal sealed class SessionLifecycle
     public bool Abandons(bool stays, string error)
     {
         if (!Measured || !stays || !error.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal)) return false;
-        ExitCode = UnsavedExit;
+        _exitCode = UnsavedExit;
         return true;
     }
 

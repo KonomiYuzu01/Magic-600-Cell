@@ -131,7 +131,7 @@ SHELL_VARIABLES = ("M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS
                    "M600_LX4_DLL", "M600_LX4_FIXTURES", "M600_SESSION_FIXTURE", "M600_RUNTIME",
                    "M600_EXIT_AT_FIRST_FRAME", "M600_LX2", "M600_CHROME", "M600_EDITOR", "M600_EDITOR_DLL",
                    "M600_D02", "M600_D02_STATE", "M600_D02_FIXTURE", "M600_D02_SCRIPT", "M600_D02_FOREGROUND",
-                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE", "M600_MEASURED", "M600_PRACTICE")
+                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE", "M600_MEASURED", "M600_PRACTICE", "M600_UNIT")
 # The file of an LX-4 fixture folder that the launcher checks and records (renderer/bridge/lx4's fixtures.rs).
 LX4_MANIFEST = "MANIFEST.json"
 # LX-2's fault variables, which the injection child reads at its start: a run starts with them unset, and only LX-2's
@@ -227,7 +227,7 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
                 puzzle: str = PUZZLES[0], lx4: Path | None = None, cold_start: bool = False,
                 lx2_injection: Path | None = None, frame: bool = False, editor: bool = False,
                 d02: dict | None = None, sample: bool = False, solve: Path | None = None,
-                no_session: bool = False, safe_mode: bool = False) -> dict:
+                no_session: bool = False, safe_mode: bool = False, unit: bool = False) -> dict:
     """The process environment: `base` (default: this process's) without any shell variable or LX-2 fault variable,
     then the launch's. `lx4` is LX-4's fixture folder, which turns its module on with the build's library.
     `lx2_injection` replaces the build's runtime with LX-2's injection child. A `frame` has the live editor, with
@@ -255,6 +255,8 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
         env["M600_SAMPLE"] = "1"
     if safe_mode:
         env["M600_SAFE_MODE"] = "1"
+    if unit:
+        env["M600_UNIT"] = "1"
     if frame or editor:
         env["M600_EDITOR_DLL"] = str(build / build_product.EDITOR_DLL)
     if editor:
@@ -367,6 +369,22 @@ class Machine:
             finally:
                 self._kernel.CloseHandle(handle)
         return images
+
+
+    def has_dotnet10(self, env: dict[str, str]) -> bool:
+        return has_dotnet10_runtime(env)
+
+
+def has_dotnet10_runtime(env: dict[str, str]) -> bool:
+    """Whether a .NET 10 runtime (shared/Microsoft.NETCore.App/10.*) is in DOTNET_ROOT, PATH or ProgramFiles."""
+    roots = [Path(r) for r in (env.get("DOTNET_ROOT"),) if r]
+    if found := shutil.which("dotnet", path=env.get("PATH", "")):
+        roots.append(Path(found).resolve().parent)
+    if pf := (env.get("ProgramFiles") or env.get("PROGRAMFILES")):
+        roots.append(Path(pf) / "dotnet")
+    return any((r / "shared" / "Microsoft.NETCore.App").is_dir()
+               and any(p.is_dir() and p.name.startswith("10.") for p in (r / "shared" / "Microsoft.NETCore.App").iterdir())
+               for r in roots)
 
 
 def seconds_since_previous_exit(machine, state: Path) -> float | None:
@@ -492,6 +510,8 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                              "opens the frame too")
     parser.add_argument("--solve", action="store_true",
                         help="the solver's start: the frame, which opens the solve that was open last, or where one is made")
+    parser.add_argument("--unit", action="store_true",
+                        help="K2 unit start: M600_UNIT=1, fixed 1280x720 opaque window, ready.json and previews; needs --session DIR")
     parser.add_argument("--dry-run", action="store_true", help="check and print; create and start nothing")
     args = parser.parse_args(argv)
     args.frame = args.frame or args.session is not None or args.solve
@@ -543,9 +563,13 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
         solve = solve_folder(args.session, build, own)
         if args.solve:
             solver_start(own + (["--session"] if solve is not None else []), args.puzzle)
+        if args.unit:
+            if solve is None: raise LaunchError("--unit needs --session DIR")
+            if args.d02: raise LaunchError("--unit runs a solver unit, not a watched --d02 start")
+            if args.resolution and args.resolution != "1280x720": raise LaunchError("--unit keeps the window at 1280x720")
         out = check_out(args.out)
         run_id = args.run_id or run_id_now()
-        arguments = command(product, build, out, args.resolution, args.position)
+        arguments = command(product, build, out, args.resolution or ("1280x720" if args.unit else None), args.position)
         d02 = None
         if args.d02:
             fixture_record = None if d02_fixture is None else str(d02_fixture / D02_FIXTURE)
@@ -558,7 +582,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
         env = environment(product, build, out, run_id, args.echo, puzzle=args.puzzle, lx4=fixtures,
                           cold_start=args.cold_start, lx2_injection=child, frame=args.frame, editor=args.editor,
                           d02=d02, sample=args.sample, solve=solve, no_session=args.solve,
-                          safe_mode=args.safe_mode)
+                          safe_mode=args.safe_mode, unit=args.unit)
     except (LaunchError, build_product.ProductError, OSError) as error:
         out_stream(f"launch: {error}")
         return 2
@@ -573,6 +597,8 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                 out_stream(f"env: {key}={env[key]}")
         return 0
     machine = machine or Machine()
+    if not getattr(machine, "has_dotnet10", lambda _env: True)(env):
+        out_stream("launch: no .NET 10 runtime found in DOTNET_ROOT, PATH or ProgramFiles (Microsoft.NETCore.App 10.x); starting anyway")
     out.mkdir(parents=True)
     try:
         if solve is None and not args.solve:
@@ -616,7 +642,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                                          "sha256": injection_record(d02_fixture / D02_FIXTURE)["sha256"]},
                                      "script": None if script is None else injection_record(script),
                                      "data_reload": args.d02_data is not None},
-                                 "existing_solve": solve is not None, "solver_start": args.solve, "opened": opened(out),
+                                 "existing_solve": solve is not None, "solver_start": args.solve, "unit": args.unit, "opened": opened(out),
                                  "cold_start": args.cold_start, "command": sanitized(arguments, build, out),
                                  "started_utc": started.strftime("%Y-%m-%dT%H:%M:%SZ"), "seconds": seconds,
                                  "exit_code": code}, indent=2) + "\n")

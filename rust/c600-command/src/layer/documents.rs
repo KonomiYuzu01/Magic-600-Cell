@@ -509,6 +509,9 @@ impl<S: Store> CommandLayer<S> {
             let id = self.next_job();
             return Ok(self.queue_document_job(id, caller, invocation, invocation.args.clone(), reserved));
         }
+        if row.id == EXIT_ROW {
+            self.pause_before_exit();
+        }
         let service = self.docs.service.as_mut().expect("checked above");
         let (kind, answer) = match row.id.as_str() {
             DOCUMENT_NEW_ROW => {

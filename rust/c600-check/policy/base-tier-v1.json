@@ -834,6 +834,22 @@
     },
     {
       "kind": "row",
+      "row": "choices",
+      "source": "rust/c600-tools/src/kernel_rows.rs:2181",
+      "definition": "choices(()) reads the solver's buffers, locked orbits, working orbit, picked pieces, target and wanted piece at the start of the run with Jumble off.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5"
+      ],
+      "reason": "A solver's script can track the names the solver supplied. The row chooses nothing. It is unavailable to shipped code and to a run that prepares a preview.",
+      "lean": "Each list projects the solver's choices in the same copy as the state. A missing choice gives the empty list. Each buffer has a list of its own, which is empty while the solver has not assigned it. Locks and at most 1,000 picks are in increasing order."
+    },
+    {
+      "kind": "row",
       "row": "snapshot",
       "source": "rust/c600-ir/src/lib.rs:654",
       "definition": "snapshot<P>() gives a handle to the run's state of puzzle P at its revision: on 600-cell-Full the head's labelling with Jumble off, on the jumbling puzzle the head's poses with Jumble on, kept in the value store as a root under the revision (session, head event and state digest).",

@@ -145,7 +145,8 @@ public sealed class RecordModel
     {
         if (writes is { } file && receipt.Job == file.Job)
         {
-            writes = null; bool saved = receipt.Outcome == CommandOutcome.Committed;
+            // A file changes no state of the solve: the host's word for one that was written is "no effect".
+            writes = null; bool saved = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
             host.Say(saved ? "Saved " + file.Name : $"{file.Name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
         }
         if (receipt.Moment is { } same && same == present) return;

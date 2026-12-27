@@ -796,8 +796,9 @@ impl ShellHost {
             self.host.ctx = ctx;
         }
         self.revision = revision;
+        // A direct opening can install before begin_session assigns the revision.
+        if revision <= self.assigned { self._recorded.adopted(revision, &digest); }
         self.assigned = self.assigned.max(revision);
-        self._recorded.adopted(revision, &digest);
         self.digests.insert(revision, digest);
         // ADR-D02 B22 item 1: the revision's chart channel, fixed by the build. A refusal only leaves Global's charts
         // to the core's Hopf-coordinate choice for this revision.
@@ -965,6 +966,7 @@ impl ShellHost {
                 let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
                 self.assigned += 1;
                 let revision = self.assigned;
+                turns.solve.handed(turns.position().order, revision);
                 self.again.push(revision);
                 let adopted = self.adopt(&head, revision);
                 self.picture(revision, adopted);
@@ -984,7 +986,7 @@ impl ShellHost {
         turns.begin(&self.bench, self.lifecycle.of_the_solver());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         turns.solve.handed(opening.after.order, revision);
-        if revision == ENGINE_REVISION { self._recorded.adopted(revision, &opening.after.revision.digest); }
+        if revision == self.revision { self._recorded.adopted(revision, &opening.after.revision.digest); }
         self.lifecycle.describe_opening(&mut opening);
         self.start = revision;
         self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
@@ -1958,7 +1960,7 @@ pub unsafe extern "C" fn m6h_set_camera(handle: *mut ShellHost, matrix: *const f
             shell.host.set_camera(VIEW);
             let version = shell.host.view(VIEW).map_or(0, |v| v.camera);
             shell.host.backend.set_camera_matrix(VIEW, version, matrix);
-            if let Some(view) = &mut shell._recorded.1 { view[..16].copy_from_slice(&matrix.map(f32::to_bits)); }
+            if let Some(view) = &mut shell._recorded.1 { **view = matrix.map(f32::to_bits); }
             Ok(())
         })
     }
@@ -2014,9 +2016,6 @@ pub unsafe extern "C" fn m6h_set_view_shape(handle: *mut ShellHost, view: u64, s
                 ));
             }
             shell.host.backend.set_view_shape(id, shape).map_err(host_error)?;
-            if let Some(view) = shell._recorded.1.as_mut().filter(|_| id == VIEW) {
-                view[16] = shape.map_or(0, |shape| shape.zoom.to_bits());
-            }
             Ok(())
         })
     }
@@ -2213,9 +2212,6 @@ pub unsafe extern "C" fn m6h_set_view_pan(handle: *mut ShellHost, view: u64, dx:
                 ));
             }
             shell.host.backend.set_view_pan(id, dx, dy).map_err(host_error)?;
-            if let Some(view) = shell._recorded.1.as_mut().filter(|_| id == VIEW) {
-                view[17..].copy_from_slice(&[dx as u32, dy as u32]);
-            }
             Ok(())
         })
     }
@@ -2565,7 +2561,7 @@ pub unsafe extern "C" fn m6h_set_view_camera(handle: *mut ShellHost, view: u64, 
             let version = shell.host.view(id).map_or(0, |v| v.camera);
             shell.host.backend.set_camera_matrix(id, version, matrix);
             if let Some(view) = shell._recorded.1.as_mut().filter(|_| id == VIEW) {
-                view[..16].copy_from_slice(&matrix.map(f32::to_bits));
+                **view = matrix.map(f32::to_bits);
             }
             Ok(())
         })

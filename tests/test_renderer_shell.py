@@ -624,6 +624,17 @@ class ShellProject(unittest.TestCase):
                        '"C600_LX2_CEILING"', '"C600_LX2_FAULT"'):
             self.assertIn(needle, lx2)
 
+    def test_evidence_release_and_nested_key_restore_their_press(self):
+        evidence = text(PROJECT / "Shell.Evidence.cs")
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("key.PhysicalKeycode", evidence)
+        self.assertIn("_downs.Remove(", evidence)
+        self.assertIn("_downs?.Clear()", shell)
+        self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", evidence)
+        self.assertIn("RunOwnKey(own, key.Qpc)", shell)
+        self.assertIn("_received = posted.Qpc", shell)
+        self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", shell)
+
     def test_the_shell_routes_physical_keys_in_c600_inputs_chord_form(self):
         # The chord tables are c600_command::keys::chord's since LP4-8; c600-input re-exports them.
         chord = text(ROOT / "rust" / "c600-command" / "src" / "keys" / "chord.rs")
@@ -5191,6 +5202,104 @@ class K2Hooks(unittest.TestCase):
     def test_k2_repair_7_relabel_without_faces_keeps_existing(self):
         commands = text(self.MODEL / "Commands.cs")
         self.assertIn('if (d.RootElement.TryGetProperty("faces", out _)) Faces = RowFaces.Parse(text, this);', commands)
+
+
+class K2UnitSignals(unittest.TestCase):
+    """K2 unit signals: --unit in launch.py, .NET 10 runtime check, and shell wiring."""
+
+    def setUp(self):
+        self.build_product = shell_module("build_product")
+        self.launch = shell_module("launch")
+        self.temp = fixture_folder(self, "k2-unit-")
+        self.build = self.temp / "20261226T000000Z"
+        files = {"native/sa2_interop.dll": b"core", "native/draw_vs.dxil": b"vs",
+                 "host/c600_shell_host.dll": b"host", "lx4/c600_shell_lx4.dll": b"lx4",
+                 "editor/c600_shell_editor.dll": b"editor",
+                 f"shell/project/{self.build_product.build_shell.ASSEMBLY}": b"asm",
+                 "shell/project/Main.tscn": b"scene", "assets/manifest.json": b"{}",
+                 "menu/wj-I_a.json": b"{}", "runtime/c600-runtime.exe": b"runtime",
+                 "session-fixture/fixture.json": b"{}", "session-fixture/session/lock": b"",
+                 "session-fixture/session/journal": b"journal",
+                 "session-fixture-jumble-on/fixture.json": b"{}", "session-fixture-jumble-on/session/lock": b"",
+                 "session-fixture-jumble-on/session/journal": b"jumbled journal"}
+        for name, data in files.items():
+            (self.build / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.build / name).write_bytes(data)
+        self.godot = self.temp / "godot" / self.build_product.prepare_host.GODOT_EXE
+        self.godot.parent.mkdir()
+        self.godot.write_bytes(b"godot")
+        (self.build / self.build_product.KERNEL_LIST).write_text(
+            json.dumps(self.build_product.kernel_list(self.build)), encoding="utf-8")
+        record = self.build_product.record(self.build, self.godot, "0" * 40, False)
+        (self.build / "product.json").write_text(json.dumps(record), encoding="utf-8")
+        self.solve = self.temp / "world" / "session"
+        self.solve.mkdir(parents=True)
+        (self.solve / "journal").write_bytes(b"solve")
+
+    def test_unit_flag_sets_env_resolution_and_rejects_bad_combinations(self):
+        def refuse(*args, **kwargs):
+            raise AssertionError("a refused launch started a process")
+        lines = []
+        out = self.temp / "unit-dry"
+        code = self.launch.main(["--out", str(out), "--build", str(self.build), "--session", str(self.solve),
+                                 "--unit", "--dry-run"], popen=refuse, out_stream=lines.append)
+        self.assertEqual(code, 0, lines)
+        self.assertIn("env: M600_UNIT=1", lines)
+        self.assertIn("env: M600_CHROME=1", lines)
+        self.assertIn(f"env: M600_EVENTS_DIR={out.resolve()}", lines)
+        self.assertIn("--resolution 1280x720", next(line for line in lines if line.startswith("command: ")))
+        self.assertIn("M600_UNIT", self.launch.SHELL_VARIABLES)
+        for bad, says in ((["--unit"], "--unit needs --session DIR"),
+                          (["--session", str(self.solve), "--unit", "--d02"], "--d02"),
+                          (["--session", str(self.solve), "--unit", "--resolution", "800x600"], "1280x720")):
+            err = []
+            self.assertEqual(self.launch.main(["--out", str(self.temp / "bad"), "--build", str(self.build), *bad],
+                                              popen=refuse, out_stream=err.append), 2)
+            self.assertIn(says, err[-1])
+
+    def test_missing_dotnet10_runtime_reports_one_line_before_start(self):
+        empty = self.temp / "no-dotnet"
+        empty.mkdir()
+        self.assertFalse(self.launch.has_dotnet10_runtime({"DOTNET_ROOT": str(empty), "PATH": ""}))
+        net8 = self.temp / "dotnet8"
+        (net8 / "shared" / "Microsoft.NETCore.App" / "8.0.10").mkdir(parents=True)
+        self.assertFalse(self.launch.has_dotnet10_runtime({"DOTNET_ROOT": str(net8), "PATH": ""}))
+        net10 = self.temp / "dotnet10"
+        (net10 / "shared" / "Microsoft.NETCore.App" / "10.0.0").mkdir(parents=True)
+        self.assertTrue(self.launch.has_dotnet10_runtime({"DOTNET_ROOT": str(net10), "PATH": ""}))
+
+        class NoDotnet10(FakeMachine):
+            def has_dotnet10(self, env):
+                return False
+
+        started = []
+
+        class FakeProcess:
+            def __init__(self, command, **kwargs):
+                started.append((command, kwargs.get("env")))
+            def wait(self):
+                return 0
+
+        lines = []
+        out = self.temp / "run-no-net10"
+        code = self.launch.main(["--out", str(out), "--build", str(self.build), "--session", str(self.solve), "--unit"],
+                                popen=FakeProcess, out_stream=lines.append, machine=NoDotnet10(),
+                                state=self.temp / "last-exit.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(started), 1)
+        self.assertTrue(any(".NET 10" in line for line in lines), lines)
+
+    def test_shell_unit_wiring_and_chrome_env_line_preserved(self):
+        shell = text(PROJECT / "Shell.cs")
+        unit = text(PROJECT / "Shell.Unit.cs")
+        model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "UnitSignals.cs")
+        self.assertIn('System.Environment.GetEnvironmentVariable("M600_CHROME") == "1" ? ShellChrome.DesignFolder() : null;', shell)
+        self.assertLess(shell.index("NoteUnitFrame(frame);"), shell.index("ReadPresented(_host"))
+        self.assertIn("NoteUnitReady(library);", shell)
+        self.assertIn("AdjustWindowRectExForDpi", unit)
+        self.assertIn("Flush(false)", model)
+        self.assertNotIn("Flush(true)", model)
+        self.assertNotIn("WriteThrough", model)
 
 
 if __name__ == "__main__":

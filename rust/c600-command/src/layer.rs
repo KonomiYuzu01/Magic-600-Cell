@@ -3477,6 +3477,7 @@ impl<S: Store> CommandLayer<S> {
             }
             "app.exit" if self.journal_only_exit(&row) => {
                 self.lifecycle_gate(&row)?;
+                self.pause_before_exit();
                 Ok((
                     None,
                     Status::Completed(Completion {
@@ -4437,7 +4438,12 @@ impl<S: Store> CommandLayer<S> {
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
+        let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        // A picked piece is a choice of the solve in which it was picked.
+        if self.completion.solve != solve && self.selected_piece().is_some() {
+            self.set_selected_piece(None).expect("clearing the selection is always valid");
+        }
         self.follow_timer(&transaction);
         self.follow_marks(&transaction);
         match tree {

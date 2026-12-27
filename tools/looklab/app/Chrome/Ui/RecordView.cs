@@ -40,7 +40,7 @@ public sealed partial class RecordView : ScrollContainer
         head.Text = head.TooltipText = model.Head; counts.Text = r == null ? "" : RecordText.Counts(r); ends.Text = r == null ? "" : RecordText.Ends(r);
         foreach (Button one in orbits.GetChildren().OfType<Button>()) one.SetPressedNoSignal(one.HasMeta("entry") && model.Place == new RecordPlace(r!.Solve, one.GetMeta("entry").AsInt64()));
         foreach (Node old in loose.GetChildren()) { loose.RemoveChild(old); old.QueueFree(); }
-        foreach (RecordPlace place in model.Loose) { Button other = ChromeWidgets.Tool("Other words", RecordText.Title(r, place, zone), true); other.SetPressedNoSignal(place == model.Place); other.Pressed += () => Choose(place); loose.AddChild(other); }
+        foreach (RecordPlace place in model.Loose) { Button other = ChromeWidgets.Tool("Other words", RecordText.Title(r!, place, zone), true); other.SetPressedNoSignal(place == model.Place); other.Pressed += () => Choose(place); loose.AddChild(other); }
         title.Text = title.TooltipText = r == null ? "" : RecordText.Title(r, model.Place, zone); field.Visible = save.Visible = model.Writes; if (field.Text != model.Text) field.Text = model.Text;
         why.Text = why.TooltipText = model.Why ?? ""; why.Visible = model.Why != null; file.Visible = words.Visible = model.Files; words.SetPressedNoSignal(model.WithWords); if (window != null) window.Visible = model.Now && r!.Whole;
     }

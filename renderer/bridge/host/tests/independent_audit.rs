@@ -62,6 +62,8 @@ fn fresh(tag: &str) -> PathBuf {
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
     let _ = std::fs::remove_dir_all(&folder);
+    // A test that runs first in a new checkout finds nothing here.
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
     folder
 }
 

@@ -201,6 +201,12 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// Every road out of the solve goes through the exit row, and a solver's window may drop its host right after it. A
+    /// pause that cannot be written does not keep the solver in: the next opening ends the stretch as an interruption.
+    pub(super) fn pause_before_exit(&mut self) {
+        let _ = self.pause_timer();
+    }
+
     pub(super) fn pause_before_steps(&mut self, direction: Direction, count: u64) -> Result<(), Error> {
         let steps = self.stack(History::Moves, direction).iter().rev().take(count as usize);
         if self.timer_open() && steps.into_iter().any(|&n| self.crosses_solve(n)) {

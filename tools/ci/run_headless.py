@@ -371,6 +371,9 @@ _OWN_TARGETS = ("tests", "examples", "benches")
 _PYTHON_SNIPPETS: dict[str, tuple[str, ...]] = {
     "rust/c600-overlay/tests/kernel.rs": ("renderer/shell/build_product.py",),
     "rust/c600-migrate/tests/convert.rs": (),  # its snippet imports the standard library only
+    # Its script plays the real host beside the driver's record.
+    "rust/c600-k2-judge/tests/joint/mod.rs": ("renderer/bridge/host/tests/evidence/joint.py",
+                                              "renderer/shell/k2_reference/private_record.py"),
 }
 # A folder or script that a Python source spells, as in ROOT / "renderer" / "acceptance".
 _PY_CHAIN = re.compile(r'''(?:/\s*["'][\w.-]+["']\s*)+''')
@@ -1021,7 +1024,7 @@ def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -
 # Seconds of a crate's tests in a debug build on the Windows runner, by the full run on main of 26 December 2026; a crate
 # that is not here counts as DEFAULT_RUST_CRATE_SECONDS. The times only balance the parts.
 WINDOWS_RUST_SECONDS = {
-    "c600-command": 650, "c600-jumble": 336, "c600-session": 246, "c600-k2-judge": 230, "c600-jumble-tool": 227,
+    "c600-command": 650, "c600-jumble": 336, "c600-session": 246, "c600-k2-judge": 1100, "c600-jumble-tool": 227,
     "c600-research": 177, "c600-library": 167, "c600-tools": 157, "c600-display": 153, "c600-migrate": 45,
 }
 

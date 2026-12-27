@@ -274,13 +274,13 @@ internal static partial class Program
     // Never 5: a puzzle that has a row can be mixed, and any other says why not, on the question itself.
     private static void K2MixedAPuzzleThatCannotBeMixedSaysWhy()
     {
-        Equal(SessionLifecycle.NoMix(SessionLifecycle.Standard), null); Equal(SessionLifecycle.NoMix(SessionLifecycle.Jumbling), RowWords.NotBuilt); Equal(SessionLifecycle.NoMix(null), RowWords.NotBuilt);
+        Equal(SessionLifecycle.NoMix(SessionLifecycle.Standard), null); Equal(SessionLifecycle.NoMix(SessionLifecycle.Jumbling), null); Equal(SessionLifecycle.NoMix(null), RowWords.NotBuilt); Equal(SessionLifecycle.NoMix("other"), RowWords.NotBuilt);
         (_, SessionLifecycle life) = K2P2Open(); life.Run(SessionLifecycle.New, null, UserEvent.Key("Enter"));
         SolveQuestion mixed = life.Choose(life.Question!, SessionLifecycle.Standard, new MixWish(20, 7))!; Sequence(mixed.Lines, new[] { "Puzzle: Standard", "Mixed: 20 turns, seed 7" }, "the question's lines");
-        SolveQuestion other = life.Choose(mixed, SessionLifecycle.Jumbling, mixed.Mix)!; Equal(other.Mix, null, "a puzzle that has no scramble starts mixed"); Sequence(other.Lines, new[] { "Puzzle: Jumbling" }, "the question's lines");
-        // The rows of the table are the window's rows, and one that can be mixed is one line.
-        string source = Repo(K2P2Source + "SessionLifecycle.cs"), table = Regex.Match(source, @"Mixers = new Dictionary<string, string> \{(.*?)\};").Groups[1].Value;
-        string[] rows = Regex.Matches(table, "\"([a-z.]+)\"").Select(row => row.Groups[1].Value).ToArray(); Check(rows.Length == 1, table); foreach (string row in rows) Check(LabRegistry().Commands.ContainsKey(row), row + " is no row");
+        SolveQuestion other = life.Choose(mixed, SessionLifecycle.Jumbling, mixed.Mix)!; Equal(other.Mix, mixed.Mix, "jumbling should keep the mix wish"); Sequence(other.Lines, new[] { "Puzzle: Jumbling", "Mixed: 10,000 turns, then 20 jumble steps, seed 7" }, "the question's lines");
+        // The rows of the table are the window's rows, and each puzzle that can be mixed is one entry.
+        string source = Repo("tools/looklab/app/Chrome/Model/SolveMix.cs");
+        string[] rows = Regex.Matches(source, @"new\(""([a-z.]+)""").Select(row => row.Groups[1].Value).ToArray(); Check(rows.Length == 2, string.Join(", ", rows)); foreach (string row in rows) Check(LabRegistry().Commands.ContainsKey(row), row + " is no row");
         string view = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("class SolveStartView")[1].Split("\ninternal ")[0];
         foreach (string part in new[] { "var missing = SessionLifecycle.NoMix(puzzle);", "_mixed.Disabled = missing is not null;", "_confirm.Disabled = why is not null;", "_solved.ButtonPressed = true;" }) Check(view.Contains(part, StringComparison.Ordinal), "the view lacks " + part);
     }

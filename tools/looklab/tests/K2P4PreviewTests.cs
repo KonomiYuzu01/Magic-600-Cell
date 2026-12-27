@@ -333,6 +333,11 @@ internal static partial class Program
         K2P4InOrder(openings, "the preview's panes", "DisplayServer.WindowGetSize()", "ViewPanes.Inside(room, p.Rect)", "preview.Room(fits);", "if (!fits) return (area, main);", "ViewPanes.Layout(");
         Check(set.Contains("rect.X, rect.Y, (uint)rect.Width, (uint)rect.Height, PreviewSlot)", StringComparison.Ordinal) && source.Contains("private const uint PreviewSlot = 4;", StringComparison.Ordinal), "a preview's pane has another style");
         Check(Repo(K2P4Shell + "D02/ShellStyle.cs").Contains("library.SetViewStyle(host, 4, PreviewStyle(", StringComparison.Ordinal), "style slot 4 is not the preview's");
+        // The host has no picture between a commit and the first frame of the new state: the pane is left out and asked again, and the step goes on.
+        K2P4InOrder(set, "a pane without a picture", "library.SetPaneFlags(_host, first, flags) != HostLibrary.Ok", "library.ClearPane(_host, first)", "previewWaits = true;");
+        Check(!set.Contains("Require(library, \"m6h_set_pane_flags\"", StringComparison.Ordinal), "a refused picture ends the step");
+        K2P4InOrder(K2P4Between(Repo(K2P4Shell + "Shell.cs"), "private void SetPanes(", "\n    }\n"), "the panes stand", "panedPreview.SequenceEqual(previewPanes))", "if (previewWaits) SetPreviewPanes(library, previewFirst);", "return;");
+        Check(Repo(K2P4Shell + "Shell.Unit.cs").Contains("bool hasAfter = !previewWaits && panedPreview.Any(", StringComparison.Ordinal), "an empty pane counts as a shown preview");
         // A long word's list of letters shows a part around the place, and says how many it leaves out.
         Equal(PreviewWords.Rows(3, 3), (0, 3)); Equal(PreviewWords.Rows(500, 500), (460, 500)); Equal(PreviewWords.Rows(500, 0), (0, 40)); Equal(PreviewWords.Rows(500, 100), (80, 120));
     }

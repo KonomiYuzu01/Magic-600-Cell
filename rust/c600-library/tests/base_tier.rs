@@ -73,6 +73,7 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
             "structure.layer",
             "orbits",
             "journal",
+            "choices",
             // The identity tower's rows (LP6 tower rows), one per name the checker matches (`KernelOp::row`).
             "snapshot",
             "project",

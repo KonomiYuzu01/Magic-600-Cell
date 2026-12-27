@@ -66,6 +66,10 @@ namespace Magic600.Shell.D02
         // ADR-D03.17 by a key: the model whose stage the flip row flips (RowsC.Compared).
         internal PreviewModel Stage => Model;
         internal bool Pending => Model.Pending != null;
+        internal ulong? WholePreview(ulong shownRevision) => UnitSignals.WholePreview(
+            Model.Done, Model.Working is not null, Model.Pending?.Status, preview.Facts?.Id ?? 0,
+            preview.Facts?.Refusal is not null, (ulong)(Model.Pending?.Head ?? -1), shownRevision,
+            sent.Prefix, Model.Pending?.Moves.Count ?? 0, sent.Phase, Model.WholeCommit?.Invoke());
         private bool Unshown => unread != 0 && !Pending;
         /// <summary>Whether the preview's keys are read: a preview stands, also one that cannot be shown, or the host works a word out.</summary>
         internal bool Holds => Pending || Model.Working != null || unread != 0;
@@ -655,6 +659,9 @@ namespace Magic600.Shell
         // The style slot that no filter and no slice uses, so that a preview's pane leaves out nothing.
         private const uint PreviewSlot = 4;
         private PaneSpec[] previewPanes = Array.Empty<PaneSpec>(), panedPreview = Array.Empty<PaneSpec>();
+        // The host's first pane for the preview, and whether it had no picture for them when they were asked last.
+        private uint previewFirst;
+        private bool previewWaits;
 
         internal D02.ShellPreview? AttachPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar,
             Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute, Func<string, string, UserEvent?, SentCall?> send) =>
@@ -688,8 +695,12 @@ namespace Magic600.Shell
             return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
         }
 
+        // The host gives a preview's picture only for the state that it draws: not between a commit and the first frame of the new state,
+        // and not once the preview is stale. Panes that are laid out anew just then stay empty and are asked again at each step. The step
+        // itself goes on: a frame has to be drawn, or the new state never comes.
         private void SetPreviewPanes(HostLibrary library, uint first)
         {
+            previewFirst = first; previewWaits = false;
             foreach (var pane in previewPanes)
             {
                 var rect = pane.Rect;
@@ -697,7 +708,12 @@ namespace Magic600.Shell
                     rect.X, rect.Y, (uint)rect.Width, (uint)rect.Height, PreviewSlot));
                 uint flags = HostLibrary.PanePreview;
                 if (pane.View == "Preview before") flags |= HostLibrary.PanePreviewBefore;
-                Require(library, "m6h_set_pane_flags", library.SetPaneFlags(_host, first++, flags));
+                if (library.SetPaneFlags(_host, first, flags) != HostLibrary.Ok)
+                {
+                    Require(library, "m6h_clear_pane", library.ClearPane(_host, first));
+                    previewWaits = true;
+                }
+                first++;
             }
             panedPreview = previewPanes;
         }
