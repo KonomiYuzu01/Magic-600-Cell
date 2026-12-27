@@ -146,6 +146,7 @@ public sealed class ShellChrome
         ChromeFonts.SetRoots(PackageFolders(folder));
         var iconSet = IconSet.Load(Path.Combine(folder, "icons.json"));
         ChromeIcons.Use(iconSet);
+        ChromeIcons.Faces = RowFaces.Parse(File.ReadAllText(Path.Combine(folder, "command-labels.json")), null, iconSet);
         var design = DesignSystem.Load(Path.Combine(folder, "system.json"));
         var themes = Directory.GetFiles(Path.Combine(folder, "themes"), "*.json").OrderBy(p => p, StringComparer.Ordinal)
             .Select(p => ThemeFamily.Load(p, design)).ToArray();
@@ -156,7 +157,7 @@ public sealed class ShellChrome
         ChromeBody.Commands = commandIcons;
         var look = new Appearance(design, themes);
         // ADR-D02 B18 rest: the sweep and the half-turn read their rows' seconds (none under reduced motion) and curves.
-        D02.ShellTurn.MotionRow = id => (motions.Seconds(id, design, look.ReducedMotion), design.Curves[motions[id].Curve]);
+        D02.ShellTurn.MotionRow = id => motions.Resolve(id, design, look.ReducedMotion);
         if (ShellJumble.On && parent is Shell shell) ShellMotion.ApplyRawClip = shell.FollowRawClip;
         if (DisplayServer.IsDarkModeSupported())
         {
@@ -165,7 +166,7 @@ public sealed class ShellChrome
         look.SetSystemScale(Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3));
         string startTheme = look.Theme;
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
-        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On };
+        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
@@ -248,6 +249,7 @@ public sealed class ShellChrome
         {
             ShellJumble.AddRows(registry, folder);
             d03Drafts = ShellRows.AddDrafts(registry, folder);
+            ChromeIcons.Faces = registry.Faces;
         }
         // Sample mode registers the draft rows Look Lab registers (Library branches, replay, preview sides, History and the
         // layout roll), so the sample's controls reach a row; the palette marks each one "draft row" (owner's bug list,
@@ -559,6 +561,7 @@ public sealed class ShellChrome
             bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
             if (script) Echo(command, argument);
             long sentBefore = Sent() - besides;
+            foreach (ChromeOverlay overlay in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) overlay.ByKeyboard = asked?.Kind == "key";
             switch (command)
             {
                 case var built when ShellAdapters.Owner(built, argument) is { } package: package.Execute(command, argument, asked); break;
@@ -640,6 +643,7 @@ public sealed class ShellChrome
                     else if (sample != null ? (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest()) : (Feed.Jobs.Feedback.ArmsFirst ? EscStops(Feed.Jobs.Feedback) : Feed.Jobs.Feedback.CancelLatest())) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
                     else if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
+                    else if (ShellExplore.State.On) ShellExplore.State.Set(false);
                     break;
                 case "workspace.set" when argument == "layout:focus": frame.Model.SetFocusMode(!frame.Model.FocusMode); break;
                 case "workspace.set" when argument == "layout:maximise": frame.Model.SetPairMaximised(!frame.Model.PairMaximised); break;
@@ -959,16 +963,16 @@ public sealed class ShellChrome
         bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
-        var find = SessionWidgets.Tool("search", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, palette.Open);
+        var find = SessionWidgets.RowTool("command.find", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, (_, _) => palette.Open());
         find.Name = "FindButton";
         HelpTopics.Mark(find, "command.find");
         // ADR-D01.74: the shortcuts button pins the key map, or lets it go, as a short press of its key does.
         string KeysTip() => $"Key map: hold {keyMap?.ShowKey ?? keymap.KeysFor("help.open", HelpCatalog.Keys)} to see it, press it shortly to pin it";
-        var help = SessionWidgets.Tool("help.keys", KeysTip(), frame.Tokens, () => Execute("help.open", HelpCatalog.Keys));
+        var help = SessionWidgets.RowTool("help.open", KeysTip(), frame.Tokens, Execute, HelpCatalog.Keys);
         help.Name = "ShortcutsButton";
         HelpTopics.Mark(help, "help.open");
         keysTaken += k => { find.TooltipText = $"Find a command ({k.KeysFor("command.find", null)})"; help.TooltipText = KeysTip(); };
-        var preset = SessionWidgets.Tool("preset.next", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, NextPreset);
+        var preset = SessionWidgets.RowTool("theme.select", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, (_, _) => NextPreset(), "preset.next", "preset.next");
         preset.Name = "PresetButton";
         HelpTopics.Mark(preset, "theme.select");
         _revision = new Readout("RevisionReadout", "readout.revision", "Engine revision the core last showed", () => frame.Tokens);
@@ -1018,7 +1022,7 @@ public sealed class ShellChrome
             if (sample == null && parent is Shell owner)
             {
                 _preview = preview = owner.AttachPreview(frame, host, bar,
-                    () => (motions.Seconds("twist.preview", design, look.ReducedMotion), design.Curves[motions["twist.preview"].Curve]),
+                    () => motions.Resolve("twist.preview", design, look.ReducedMotion),
                     (_, _) => owner.TakeReceipts(), (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")),
                     (row, args, asked) =>
                     {
@@ -1162,8 +1166,8 @@ public sealed class ShellChrome
         void Icons()
         {
             _revision.Dress(); _position.Dress(); _queue?.Dress();
-            ChromeIcons.Apply(find, "search", frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.keys", frame.Tokens.Px("icon.small"));
-            ChromeIcons.Apply(preset, "preset.next", frame.Tokens.Px("icon.small"));
+            ChromeIcons.Apply(find, "command.find", frame.Tokens, frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.open", frame.Tokens, frame.Tokens.Px("icon.small"));
+            ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
         frame.Rebuilt += () => { Icons(); Dress(); };
         frame.Recoloured += Dress;
@@ -1482,6 +1486,7 @@ public sealed class ShellChrome
         _stray.Clear();
         Routes.LetGo();
         _stopArm?.Disarm();
+        ShellExplore.State.Set(false);
         Frame.EndCapture();
     }
 

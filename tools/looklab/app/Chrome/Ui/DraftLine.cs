@@ -47,7 +47,8 @@ public sealed partial class DraftLine : PanelContainer
         bool draft = Draft.Route == InputRoute.Draft;
         Button Route(string word, bool on, string tip)
         {
-            var b = new Button { Text = word, ToggleMode = true, ButtonPressed = on, ThemeTypeVariation = "ToolButton", TooltipText = tip, FocusMode = FocusModeEnum.None, Name = "Route" + word };
+            var b = new Button { ToggleMode = true, ButtonPressed = on, ThemeTypeVariation = "ToolButton", TooltipText = tip, FocusMode = FocusModeEnum.None, Name = "Route" + word };
+            ChromeIcons.Apply(b, "input.destination.set", t, t.Px("icon.small"), word == "Draft" ? "draft" : "sample_live");
             b.AddThemeColorOverride("font_color", t.C(on ? (word == "Draft" ? "mark.route.draft" : "mark.route.direct") : "text.dim"));
             b.AddThemeColorOverride("font_pressed_color", t.C(word == "Draft" ? "mark.route.draft" : "mark.route.direct"));
             b.Pressed += () => Safe.Raise(Command, "input.destination.set", word == "Draft" ? "draft" : "live"); row.AddChild(b); return b;
@@ -97,7 +98,7 @@ public sealed partial class DraftLine : PanelContainer
     private readonly HBoxContainer offer = new();
     private Label note = null!, offered = null!, undo = null!;
     private Button yes = null!, no = null!;
-    private readonly List<(Button Button, string Icon)> icons = new();
+    private readonly List<(Button Button, string Row, string? Place)> icons = new();
     private DraftOffer? asks;
     private TokenSet? dressed;
 
@@ -109,19 +110,19 @@ public sealed partial class DraftLine : PanelContainer
         return words;
     }
 
-    private Button Icon(string icon, string name, string tip, string command, string? argument)
+    private Button Icon(string command, string name, string tip, string? argument, string? place = null)
     {
-        Button button = SessionWidgets.Tool(icon, tip, tokens(), () => Send(command, argument)); button.Name = name;
-        icons.Add((button, icon)); return button;
+        Button button = SessionWidgets.RowTool(command, tip, tokens(), Send, argument, place); button.Name = name;
+        icons.Add((button, command, place)); return button;
     }
 
     private void Column()
     {
         AddChild(column);
         var head = new HBoxContainer { Name = "DraftRoute" }; column.AddChild(head);
-        Button Way(string word, string argument, string tip)
+        Button Way(string name, string argument, string tip)
         {
-            Button way = ChromeWidgets.Tool(word, tip, true, "TabButton"); way.Name = "Route" + word; way.Pressed += () => Send(SolveDraft.RouteRow, argument); head.AddChild(way); return way;
+            Button way = SessionWidgets.RowTool(SolveDraft.RouteRow, tip, tokens(), Send, argument, argument, variation: "TabButton", toggle: true); way.Name = "Route" + name; head.AddChild(way); return way;
         }
         RouteDirect = Way("Live", "live", "Turns go to the puzzle"); RouteDraft = Way("Draft", "draft", "Turns go to the active phase, and the puzzle stays");
         // How the phases stand has its place in this line, so that the rows below never jump for a frame.
@@ -131,7 +132,7 @@ public sealed partial class DraftLine : PanelContainer
         yes = ChromeWidgets.Tool("", ""); yes.Name = "DraftYes"; yes.Pressed += () => Send(asks!.Row, asks.Argument); offer.AddChild(yes);
         no = ChromeWidgets.Tool("", ""); no.Name = "DraftNo"; no.Pressed += () => Send(asks!.Row, asks.NoArgument); offer.AddChild(no);
         foreach (string name in SolveDraft.Names) boxes.Add(Box(name));
-        Preview = ChromeWidgets.Tool("Preview", ""); Preview.Name = "DraftPreview"; Preview.Pressed += () => Send(SolveDraft.PreviewRow, null); column.AddChild(Preview);
+        Preview = ChromeWidgets.Tool("", ""); ChromeIcons.Apply(Preview, SolveDraft.PreviewRow, tokens(), tokens().Px("icon.small"), "draft"); Preview.Name = "DraftPreview"; Preview.Pressed += () => Send(SolveDraft.PreviewRow, null); column.AddChild(Preview);
         undo = Words("MicroLabel"); undo.Name = "DraftUndo"; column.AddChild(undo);
     }
 
@@ -140,10 +141,10 @@ public sealed partial class DraftLine : PanelContainer
         var top = new HBoxContainer { Name = "Phase" + name }; column.AddChild(top);
         Button head = ChromeWidgets.Tool(name, "", true, "TabButton"); head.Name = "Choose"; head.Alignment = HorizontalAlignment.Left; head.SizeFlagsHorizontal = SizeFlags.ExpandFill; head.ClipText = true;
         head.Pressed += () => Send(SolveDraft.PhaseRow, SolveDraft.Opens + name); top.AddChild(head);
-        if (name == "Cleanup") top.AddChild(Icon("step.back", "FromPrepare", "Fill Cleanup with Prepare undone", SolveDraft.CleanupRow, null));
+        if (name == "Cleanup") top.AddChild(Icon(SolveDraft.CleanupRow, "FromPrepare", "Fill Cleanup with Prepare undone", null));
         var tools = new HBoxContainer { Name = "Tools" }; top.AddChild(tools);
-        tools.AddChild(Icon("preview.promote", "Save", $"Save {name} as a macro", SolveDraft.SaveRow, SolveDraft.Draws + name));
-        tools.AddChild(Icon("preview.discard", "Empty", $"Empty {name}", SolveDraft.EditRow, SolveDraft.Clears + name));
+        tools.AddChild(Icon(SolveDraft.SaveRow, "Save", $"Save {name} as a macro", SolveDraft.Draws + name));
+        tools.AddChild(Icon(SolveDraft.EditRow, "Empty", $"Empty {name}", SolveDraft.Clears + name));
         var held = new HBoxContainer { Name = "Holds" }; column.AddChild(held); var tiles = new HBoxContainer(); held.AddChild(tiles);
         Label holds = Words("MicroLabel"); holds.SizeFlagsHorizontal = SizeFlags.ExpandFill; held.AddChild(holds);
         var entry = new HBoxContainer { Name = "Entry" }; column.AddChild(entry);
@@ -158,8 +159,8 @@ public sealed partial class DraftLine : PanelContainer
             if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) }) return;
             if (!field.Editable) field.AcceptEvent(); else if (!field.IsEditing()) field.Edit();
         };
-        entry.AddChild(Icon("step.forward", "Write", $"Write this word into {name}", SolveDraft.EditRow, SolveDraft.Enters + name));
-        Button drop = Icon("preview.discard", "Drop", "Throw the typed word away", SolveDraft.EditRow, SolveDraft.Drops + name); entry.AddChild(drop);
+        entry.AddChild(Icon(SolveDraft.EditRow, "Write", $"Write this word into {name}", SolveDraft.Enters + name, "write"));
+        Button drop = Icon(SolveDraft.EditRow, "Drop", "Throw the typed word away", SolveDraft.Drops + name); entry.AddChild(drop);
         Label refused = Words("AccentLabel"); column.AddChild(refused);
         return new(name, head, tiles, holds, tools, entry, field, drop, refused);
     }
@@ -176,7 +177,7 @@ public sealed partial class DraftLine : PanelContainer
     private void Follow(TokenSet t)
     {
         if (source.View is not { } now) return;
-        if (!ReferenceEquals(t, dressed)) { dressed = t; column.AddThemeConstantOverride("separation", t.Px("space.1")); foreach ((Button button, string icon) in icons) ChromeIcons.Apply(button, icon, t.Px("icon.small")); }
+        if (!ReferenceEquals(t, dressed)) { dressed = t; column.AddThemeConstantOverride("separation", t.Px("space.1")); foreach ((Button button, string row, string? place) in icons) ChromeIcons.Apply(button, row, t, t.Px("icon.small"), place); }
         bool on = now.Off == null;
         RouteDraft.SetPressedNoSignal(now.Drafts == true); RouteDirect.SetPressedNoSignal(now.Drafts == false); RouteDraft.Disabled = RouteDirect.Disabled = !on || now.Drafts == null;
         RouteDraft.AddThemeColorOverride("font_pressed_color", t.C("mark.route.draft")); RouteDirect.AddThemeColorOverride("font_pressed_color", t.C("mark.route.direct"));
@@ -187,7 +188,7 @@ public sealed partial class DraftLine : PanelContainer
             CheckChip.AddThemeColorOverride("font_color", t.C(CheckChipWords.Colour(check)));
         }
         note.Text = note.TooltipText = now.Off ?? now.Note ?? ""; Tell(undo, now.Undo);
-        foreach ((Button button, _) in icons) button.Disabled = !on;
+        foreach ((Button button, _, _) in icons) button.Disabled = !on;
         (Preview.Disabled, Preview.TooltipText) = (now.NoPreview != null, now.NoPreview ?? "Preview the three phases; nothing is committed");
         (asks, offer.Visible) = (now.Offer, now.Offer != null); offered.Text = asks?.Words ?? ""; yes.Text = asks?.Yes ?? ""; no.Text = asks?.No ?? ""; no.Visible = asks?.No != null;
         foreach ((PhaseBox box, DraftPhaseView phase) in boxes.Zip(now.Phases))

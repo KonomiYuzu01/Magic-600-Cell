@@ -40,6 +40,21 @@ internal static class SessionWidgets
         return button;
     }
 
+    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false)
+    {
+        Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
+        ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place);
+        if (text != null) { button.Text = text; button.RemoveThemeFontOverride("font"); }
+        button.Pressed += pressed;
+        return button;
+    }
+
+    public static Button FaceToolAt(string command, string place, string tooltip, TokenSet tokens, Action pressed) =>
+        FaceTool(command, tooltip, tokens, pressed, place);
+
+    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false) =>
+        FaceTool(command, tooltip, tokens, () => send(command, argument), place, text, variation, toggle);
+
     // ADR-D03 A1: a control whose row the host cannot carry out now is off, with the host's reason (RowGate).
     public static Button Gate(Button button, Func<string, string?, string?>? unavailable, string command, string? argument = null)
     {
@@ -241,7 +256,7 @@ public sealed partial class CommitBar : PanelContainer
     private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
 
     // K2 P4-05: while a word is worked out the cancel row ends that work alone; the older preview is dropped by the next one.
-    private Button StopWork(TokenSet t) => Gate(SessionWidgets.Tool("preview.discard", "Stop working the word out (Esc); nothing else is dropped", t, () => Send("operation.preview.cancel"), "Stop"), "operation.preview.cancel");
+    private Button StopWork(TokenSet t) => Gate(SessionWidgets.RowTool("operation.preview.cancel", "Stop working the word out (Esc); nothing else is dropped", t, Send, null, "stop"), "operation.preview.cancel");
 
     // The host's answer to the save row with no name: the name field opens for the pending preview.
     public void AskName()
@@ -296,7 +311,7 @@ public sealed partial class CommitBar : PanelContainer
                 row.AddChild(done);
             }
             row.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
-            Commit = ChromeWidgets.Tool("Commit", Model.Working is { } word ? "Commit is off: " + HostPreview.AtWork(word.Letters) : "There is no preview"); Commit.Disabled = true;
+            Commit = ChromeWidgets.Tool(ChromeIcons.FaceOf("operation.execute", t).Text ?? "Commit", Model.Working is { } word ? "Commit is off: " + HostPreview.AtWork(word.Letters) : "There is no preview"); Commit.Disabled = true;
         }
         else
         {
@@ -348,7 +363,7 @@ public sealed partial class CommitBar : PanelContainer
                 Reason.AddThemeColorOverride("font_color", t.C(colour)); row.AddChild(Reason);
             }
             row.AddChild(refusal);
-            row.AddChild(Gate(SessionWidgets.Tool("preview.moves", "Open the preview view with the move strip", t, () => Send("view.preview.open")), "view.preview.open"));
+            row.AddChild(Gate(SessionWidgets.FaceTool("view.preview.open", "Open the preview view with the move strip", t, () => Send("view.preview.open")), "view.preview.open"));
             if (!p.WholeOnly && naming != null)
             {
                 var field = new LineEdit { Name = PromoteField, Text = named, CaretColumn = named.Length, PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength,
@@ -362,11 +377,11 @@ public sealed partial class CommitBar : PanelContainer
                 row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
             }
             else if (!p.WholeOnly)
-                row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
-            if (Model.Working == null) row.AddChild(Gate(SessionWidgets.Tool("preview.discard", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), "Discard"), "operation.preview.cancel"));
-            string label = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : "Commit";
-            Commit = SessionWidgets.Tool("preview.commit", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
-                () => Safe.Raise(Command, "operation.execute", null), label);
+                row.AddChild(Gate(SessionWidgets.FaceTool(LibraryModel.SaveRow, "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
+            if (Model.Working == null) row.AddChild(Gate(SessionWidgets.FaceTool("operation.preview.cancel", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel")), "operation.preview.cancel"));
+            string? prefix = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : null;
+            Commit = SessionWidgets.FaceTool("operation.execute", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
+                () => Safe.Raise(Command, "operation.execute", null), text: prefix);
             Commit.Disabled = p.Status != PreviewStatus.Ready || (!p.WholeOnly && Model.Scrub == 0);
             FollowSettle();
             if (!Commit.Disabled) Commit.AddThemeColorOverride("font_color", t.C("accent.strong"));
@@ -532,8 +547,8 @@ public sealed partial class PreviewPanel : VBoxContainer
             }
         }
         head.AddChild(ChromeWidgets.Text($"{Model.Scrub} of {p.Moves.Count}", "DimLabel"));
-        head.AddChild(SessionWidgets.Tool("step.back", "One move back (Left)", t, () => Safe.Raise(Command, "view.preview.scrub", "back")));
-        head.AddChild(SessionWidgets.Tool("step.forward", "One move forward (Right)", t, () => Safe.Raise(Command, "view.preview.scrub", "forward")));
+        head.AddChild(SessionWidgets.FaceTool("view.preview.scrub", "One move back (Left)", t, () => Safe.Raise(Command, "view.preview.scrub", "back"), "back"));
+        head.AddChild(SessionWidgets.FaceTool("view.preview.scrub", "One move forward (Right)", t, () => Safe.Raise(Command, "view.preview.scrub", "forward"), "forward"));
         if (!drawn)
             stageNote.Text = p.Status == PreviewStatus.Ready
                 ? $"after move {Model.Scrub} of {p.Moves.Count}"
@@ -741,7 +756,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         string word = HistoryWord.Of(entry);
         var row = new HBoxContainer { Name = ToolsName }; row.SetMeta("tools_of", entry.Id);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.4"), 0) });
-        row.AddChild(Gate(SessionWidgets.Tool("history.copy", "Copy this entry's moves as script text", t, () => Send(HistoryWord.CopyRow, word)), HistoryWord.CopyRow, word));
+        row.AddChild(Gate(SessionWidgets.FaceTool(HistoryWord.CopyRow, "Copy this entry's moves as script text", t, () => Send(HistoryWord.CopyRow, word)), HistoryWord.CopyRow, word));
         if (NamingAt(entry.Id))
         {
             var field = new LineEdit { Name = NameField, Text = named, CaretColumn = named.Length, PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength,
@@ -755,8 +770,8 @@ public sealed partial class HistoryPanel : VBoxContainer
             row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
         }
         else
-            row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Save this entry's moves as a macro: it asks for the name", t, () => Send(LibraryModel.SaveRow, word)), LibraryModel.SaveRow, word));
-        row.AddChild(Gate(SessionWidgets.Tool("history.replay", "Bring this entry's moves back as a preview you commit; the replay itself never commits", t, () => Send("operation.preview", word)), "operation.preview", word));
+            row.AddChild(Gate(SessionWidgets.FaceTool(LibraryModel.SaveRow, "Save this entry's moves as a macro: it asks for the name", t, () => Send(LibraryModel.SaveRow, word)), LibraryModel.SaveRow, word));
+        row.AddChild(Gate(SessionWidgets.FaceToolAt("operation.preview", "history", "Bring this entry's moves back as a preview you commit; the replay itself never commits", t, () => Send("operation.preview", word)), "operation.preview", word));
         return row;
     }
 
@@ -780,14 +795,15 @@ public sealed partial class HistoryPanel : VBoxContainer
         SessionWidgets.Clear(head); SessionWidgets.Clear(List);
         foreach ((bool layout, string title, string tip) in new[] { (false, "Moves", "The move history: committed transactions"), (true, "Layout", "The layout history: views, workspaces and appearance") })
         {
-            Button tab = ChromeWidgets.Tool(title, tip, true, "TabButton"); tab.SetPressedNoSignal(ShowLayout == layout); tab.SetMeta("history", title);
-            tab.Pressed += () => Send("history.show", layout ? "layout" : "moves"); head.AddChild(Gate(tab, "history.show", layout ? "layout" : "moves"));
+            string argument = layout ? "layout" : "moves";
+            Button tab = SessionWidgets.FaceTool("history.show", tip, t, () => Send("history.show", argument), argument, variation: "TabButton", toggle: true); tab.SetPressedNoSignal(ShowLayout == layout); tab.SetMeta("history", title);
+            head.AddChild(Gate(tab, "history.show", argument));
         }
         head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         if (ShowLayout)
         {
-            head.AddChild(Gate(SessionWidgets.Tool("history.undo", "Undo the last layout change (Ctrl+Alt+Z)", t, () => Send("layout.undo")), "layout.undo"));
-            head.AddChild(Gate(SessionWidgets.Tool("history.redo", "Redo the layout change (Ctrl+Alt+Y)", t, () => Send("layout.redo")), "layout.redo"));
+            head.AddChild(Gate(SessionWidgets.FaceTool("layout.undo", "Undo the last layout change (Ctrl+Alt+Z)", t, () => Send("layout.undo")), "layout.undo"));
+            head.AddChild(Gate(SessionWidgets.FaceTool("layout.redo", "Redo the layout change (Ctrl+Alt+Y)", t, () => Send("layout.redo")), "layout.redo"));
             for (int i = Layout.Steps.Count - 1; i >= 0; i--)
             {
                 int index = i;
@@ -799,9 +815,9 @@ public sealed partial class HistoryPanel : VBoxContainer
             shown = null;
             return;
         }
-        head.AddChild(Gate(SessionWidgets.Tool("history.partial", "Step back one move inside the last entry", t, () => Send("session.undo.partial")), "session.undo.partial"));
-        head.AddChild(Gate(SessionWidgets.Tool("history.undo", "Undo the last entry (Ctrl+Z)", t, () => Send("session.undo")), "session.undo"));
-        head.AddChild(Gate(SessionWidgets.Tool("history.redo", "Redo (Ctrl+Y)", t, () => Send("session.redo")), "session.redo"));
+        head.AddChild(Gate(SessionWidgets.FaceTool("session.undo.partial", "Step back one move inside the last entry", t, () => Send("session.undo.partial")), "session.undo.partial"));
+        head.AddChild(Gate(SessionWidgets.FaceTool("session.undo", "Undo the last entry (Ctrl+Z)", t, () => Send("session.undo")), "session.undo"));
+        head.AddChild(Gate(SessionWidgets.FaceTool("session.redo", "Redo (Ctrl+Y)", t, () => Send("session.redo")), "session.redo"));
         ILookup<string?, CompletionEntry>? completedAfter = null; earner = null;
         if (Completions is { Entries.Count: > 0 } log)
         {
@@ -855,19 +871,19 @@ public sealed partial class HistoryPanel : VBoxContainer
             if (Asking == at)
             {
                 Label ask = ChromeWidgets.Text("Switch lines?", "AccentLabel"); tools.AddChild(ask);
-                Button yes = ChromeWidgets.Tool("Confirm", "Make this branch the line. The later entries of the current line are kept as a branch."); yes.Name = "BranchConfirm";
                 string confirm = "confirm " + at.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                yes.Pressed += () => Send("session.branch.select", confirm); tools.AddChild(Gate(yes, "session.branch.select", confirm));
-                Button no = ChromeWidgets.Tool("Cancel", "Keep the current line"); no.Name = "BranchCancel"; no.Pressed += () => Send("session.branch.select", "cancel"); tools.AddChild(Gate(no, "session.branch.select", "cancel"));
+                Button yes = SessionWidgets.FaceTool("session.branch.select", "Make this branch the line. The later entries of the current line are kept as a branch.", t, () => Send("session.branch.select", confirm), "confirm"); yes.Name = "BranchConfirm";
+                tools.AddChild(Gate(yes, "session.branch.select", confirm));
+                Button no = SessionWidgets.FaceTool("session.branch.select", "Keep the current line", t, () => Send("session.branch.select", "cancel"), "cancel"); no.Name = "BranchCancel"; tools.AddChild(Gate(no, "session.branch.select", "cancel"));
             }
             else
             {
-                Button replay = ChromeWidgets.Tool("Replay", "Bring this branch's moves back as a preview you commit; the replay itself never commits"); replay.Name = "BranchReplay";
                 string branchAt = at.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                replay.Pressed += () => Send("session.branch.replay", branchAt); tools.AddChild(Gate(replay, "session.branch.replay", branchAt));
+                Button replay = SessionWidgets.FaceTool("session.branch.replay", "Bring this branch's moves back as a preview you commit; the replay itself never commits", t, () => Send("session.branch.replay", branchAt)); replay.Name = "BranchReplay";
+                tools.AddChild(Gate(replay, "session.branch.replay", branchAt));
                 string? why = Moves.SelectRefusal(at);
-                Button swap = ChromeWidgets.Tool("Switch", why == null ? "Switch to this branch; it asks first" : "Not now: " + why); swap.Name = "BranchSwitch"; swap.Disabled = why != null;
-                swap.Pressed += () => Send("session.branch.select", branchAt); tools.AddChild(why == null ? Gate(swap, "session.branch.select", branchAt) : swap);
+                Button swap = SessionWidgets.FaceTool("session.branch.select", why == null ? "Switch to this branch; it asks first" : "Not now: " + why, t, () => Send("session.branch.select", branchAt)); swap.Name = "BranchSwitch"; swap.Disabled = why != null;
+                tools.AddChild(why == null ? Gate(swap, "session.branch.select", branchAt) : swap);
             }
             List.AddChild(line); List.AddChild(tools);
         }
@@ -1026,7 +1042,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; words.AddChild(label);
         if (detail.Length > 0) words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));
         line.AddChild(words);
-        Button here = SessionWidgets.Tool("history.roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(rollRow is { } rolled ? Gate(here, rolled.Command, rolled.Argument) : here);
+        Button here = rollRow is { } rolled ? Gate(SessionWidgets.FaceTool(rolled.Command, "Roll to here", t, roll), rolled.Command, rolled.Argument) : SessionWidgets.Tool("history.roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(here);
         return holder;
     }
 }

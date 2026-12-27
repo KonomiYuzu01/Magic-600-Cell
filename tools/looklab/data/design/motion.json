@@ -210,6 +210,22 @@
       "curve": "linear",
       "static": "The line that says so beside the views.",
       "cue": null
+    },
+    {
+      "id": "panel.open",
+      "meaning": "A docked panel opens.",
+      "duration": "instant",
+      "curve": "enter",
+      "static": "The panel is open.",
+      "cue": null
+    },
+    {
+      "id": "panel.close",
+      "meaning": "A docked panel closes.",
+      "duration": "instant",
+      "curve": "exit",
+      "static": "The panel is closed.",
+      "cue": null
     }
   ]
 }

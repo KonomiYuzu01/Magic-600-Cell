@@ -13,6 +13,7 @@ public static class ChromeIcons
     // The size of the glyph of a drawn empty state; the frame sets it from the token set.
     public static int EmptySize { get; set; } = 48;
     public static IconSet? Set { get; private set; }
+    public static RowFaces? Faces { get; set; }
     public static bool Installed => font != null;
     private static FontFile? font;
     private static readonly Dictionary<string, int> Codepoints = new(StringComparer.Ordinal);
@@ -47,4 +48,16 @@ public static class ChromeIcons
 
     public static void Apply(Button button, string icon, int size) { button.Text = Dress(button, icon, size); button.SetMeta("icon", icon); }
     public static void Apply(Label label, string icon, int size) { label.Text = Dress(label, icon, size); label.SetMeta("icon", icon); }
+
+    public static RowFace FaceOf(string row, TokenSet tokens, string? place = null) =>
+        (Faces ?? RowFaces.Empty).Face(row, tokens.FaceStep, place);
+
+    public static void Apply(Button button, string row, TokenSet tokens, int size, string? place = null)
+    {
+        RowFace face = FaceOf(row, tokens, place);
+        if (face.Icon != null) Apply(button, face.Icon, size);
+        else { button.RemoveThemeFontOverride("font"); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon"); }
+        if (face.Text != null) { button.Text = face.Text; if (face.Icon != null) button.RemoveThemeFontOverride("font"); }
+        button.SetMeta("row", row);
+    }
 }

@@ -543,6 +543,8 @@ internal static partial class Program
         tests.AddRange(K2RecordTests());
         // K2 gap 26w: the solver's own copies of the program's modules, and the editor's line and buttons.
         tests.AddRange(K2ModulesTests());
+        // K2 hooks: command row faces, scene value, and unified keyboard-aware motion.
+        tests.AddRange(K2HooksTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

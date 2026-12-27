@@ -215,7 +215,13 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
             cells[cell.Slot].Set(cell, Undefined, Reads);
             cells[cell.Slot].Hold(Reads ? Demo.Delta?.Fact(cell.Slot) : null);
             if (changed && Demo.LastChanged.Contains(cell.Slot))
-                cells[cell.Slot].Flash(seconds(MotionUses.StripChange), t.System.Curves[Motions?[MotionUses.StripChange].Curve ?? "linear"]);
+            {
+                bool byKeyboard = Demo.By != null;
+                (double time, double[] curve) = Motions is { } table
+                    ? table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion, byKeyboard)
+                    : (byKeyboard ? 0 : seconds(MotionUses.StripChange), t.System.Curves["linear"]);
+                cells[cell.Slot].Flash(time, curve);
+            }
         }
         demoChip!.Text = vertical ? state.Name : SolvingDemo.Mark + " · " + state.Name;
         Wrong();

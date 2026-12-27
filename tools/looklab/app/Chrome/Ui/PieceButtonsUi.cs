@@ -49,7 +49,8 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     // The icons and colours of the theme.
     public void Dress()
     {
-        foreach (var (id, _, icon, _) in PieceButtons.All) ChromeIcons.Apply(buttons[id], icon, tokens().Px("icon.small"));
+        TokenSet t = tokens();
+        foreach (var (id, row, _, _) in PieceButtons.All) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
         Refresh();
     }
 

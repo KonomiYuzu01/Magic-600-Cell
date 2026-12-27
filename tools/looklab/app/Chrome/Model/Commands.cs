@@ -34,6 +34,7 @@ public sealed class CommandRegistry
     // The acceptance run of 8 December 2026 (A14): a row's help showed the table's spec text ("H5: atomic workspace
     // edit ..."). The host's display words give such rows plain help, and a row added after they were read takes it too.
     private readonly Dictionary<string, string> helps = new(StringComparer.Ordinal);
+    public RowFaces Faces { get; private set; } = RowFaces.Empty;
 
     public void Add(ChromeCommand command)
     {
@@ -72,6 +73,7 @@ public sealed class CommandRegistry
             string words = label.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(label.Name, "an empty label");
             commands[label.Name] = command with { Label = words };
         }
+        Faces = RowFaces.Parse(text, this);
     }
 
     public static string Location(string id) => id.Contains('.') ? id.Substring(0, id.IndexOf('.')) : id;
