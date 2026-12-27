@@ -653,7 +653,7 @@ public partial class Shell : Control
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.
         staticMotion |= !D02.ShellMotion.Sweeps;
         _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now());
-        _evidence?.Evidence(2, key.Echo ? 0 : qpc, ticket);
+        _evidence?.Evidence(2, qpc, ticket);
         D02.ShellMotion.KeyPosted(staticMotion);
         FollowSolve();
     }
@@ -688,6 +688,15 @@ public partial class Shell : Control
             if (answer.Code != HostLibrary.Ok) GD.PushWarning($"m6h_key_up {answer.Ticket}: {answer.Code}: {library.LastError(_host)}");
             return;
         }
+        if (_evidence == null) { ApplyAnswer(library, answer, posted); return; }
+        var previous = _received;
+        _evidence.Evidence(8, _received = posted.Qpc);
+        try { ApplyAnswer(library, answer, posted); }
+        finally { _evidence?.Evidence(8, _received = previous); }
+    }
+
+    private void ApplyAnswer(HostLibrary library, HostLibrary.KeyAnswer answer, PostedKey posted)
+    {
         var (chord, qpc) = (posted.Chord, posted.Qpc);
         var handled = EventLog.Now();
         if (answer.Code != HostLibrary.Ok)
@@ -790,7 +799,7 @@ public partial class Shell : Control
             GetViewport().SetInputAsHandled();
             return;
         }
-        var qpc = _evidence != null && @event is InputEventKey { Pressed: true, Echo: false } ? _received : EventLog.Now();
+        var qpc = _evidence != null && @event is InputEventKey { Pressed: true } ? _received : EventLog.Now();
         // K2 P2: the question about a solve holds the pointer as the menu does, so its buttons pick nothing under them.
         bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet or QuestionSheet;
         bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;
@@ -943,6 +952,7 @@ public partial class Shell : Control
     /// router lets its keys go as well, for their releases never arrive.</summary>
     private void LetGo()
     {
+        _downs?.Clear();
         EndGestures();
         _held.LetGo();
         if (GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
@@ -1316,7 +1326,7 @@ public partial class Shell : Control
     {
         if (_gripPress is not int press || press != D02.ShellGrip.Gesture || !up.CtrlPressed || !CanClickGrip()) return false;
         var revision = _adoptedRevision;
-        var qpc = EventLog.Now();
+        var qpc = _evidence == null ? EventLog.Now() : _received;
         var view = ViewAt(up.Position);
         // K2 P4-02: the click is the press. Its pick is answered some frames later, so what the solver saw is taken now, and a
         // click that is too old by then turns nothing and says so.
@@ -1325,12 +1335,12 @@ public partial class Shell : Control
         {
             if (press != D02.ShellGrip.Gesture || !CanClickGrip())
             {
-                RefuseClick(view, Magic600.Chrome.Presses.GripMoved);
+                RefuseClick(view, Magic600.Chrome.Presses.GripMoved, qpc);
                 return true;
             }
             if (revision != _adoptedRevision)
             {
-                RefuseClick(view, Magic600.Chrome.Presses.TurnMoved);
+                RefuseClick(view, Magic600.Chrome.Presses.TurnMoved, qpc);
                 return true;
             }
             if (!D02.ShellGrip.ClickHits(pick, revision)) return false;
@@ -1472,7 +1482,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
-        _evidence?.Evidence(1, 0);
+        _evidence?.Evidence(1, _received = 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();
         if (_uiFrames)

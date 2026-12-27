@@ -2,6 +2,7 @@
 //! and the driver would write them, beside real solves; the counts of the ends come from the work itself.
 mod support;
 mod m1;
+mod joint;
 use c600_digest::sha256_hex;
 use c600_k2_judge::{evidence, Failure};
 use c600_session::journal::scan;
@@ -226,6 +227,26 @@ fn unprovable(read: Result<Value, Failure>, what: &str) {
 fn refused(read: Result<Value, Failure>, what: &str) {
     let failure = read.expect_err(what);
     assert!(failure.exit == 2 && failure.detail.contains(what), "{what}: {}", failure.detail);
+}
+
+#[test]
+fn j4_reader_needs_causes() {
+    let run = Run::new("j4-causes");
+    let twins = [
+        row(1, "done", [("id", int(7)), ("state", text(&sha256_hex(b"state")))]),
+        row(1, "delivery", [("epoch", int(2)), ("id", int(3)), ("row", int(4)), ("frame", int(5))]),
+        row(1, "pressed", [("id", int(1)), ("press", int(10))]),
+    ];
+    let mut accepted = Vec::new();
+    for orphan in twins {
+        let mut rows = run.rows.clone();
+        rows.insert(2, orphan.clone());
+        match run.told(&rows) {
+            Ok(_) => accepted.push(v(&orphan,"kind").clone()),
+            Err(error) => assert_eq!(error.exit, 4, "{}", error.detail),
+        }
+    }
+    assert!(accepted.is_empty(), "orphans accepted: {accepted:?}");
 }
 
 #[test]

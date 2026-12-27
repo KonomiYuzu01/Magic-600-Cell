@@ -612,6 +612,17 @@ class ShellProject(unittest.TestCase):
                        '"C600_LX2_CEILING"', '"C600_LX2_FAULT"'):
             self.assertIn(needle, lx2)
 
+    def test_evidence_release_and_nested_key_restore_their_press(self):
+        evidence = text(PROJECT / "Shell.Evidence.cs")
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("key.PhysicalKeycode", evidence)
+        self.assertIn("_downs.Remove(", evidence)
+        self.assertIn("_downs?.Clear()", shell)
+        self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", evidence)
+        self.assertIn("RunOwnKey(own, key.Qpc)", shell)
+        self.assertIn("_received = posted.Qpc", shell)
+        self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", shell)
+
     def test_the_shell_routes_physical_keys_in_c600_inputs_chord_form(self):
         # The chord tables are c600_command::keys::chord's since LP4-8; c600-input re-exports them.
         chord = text(ROOT / "rust" / "c600-command" / "src" / "keys" / "chord.rs")
