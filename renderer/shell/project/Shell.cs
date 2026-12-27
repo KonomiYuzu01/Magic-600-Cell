@@ -158,6 +158,7 @@ public partial class Shell : Control
             D02.D02Window.Settle();
         }
         GetViewport().TransparentBg = true;
+        InitUnit();
         WindowIcon.Show();
         // K2 gap package 14: a practice copy's window has its title before its solve opens.
         if (PracticeWindow.Own) GetWindow().Title = PracticeWindow.Titled(GetWindow().Title, true);
@@ -542,6 +543,7 @@ public partial class Shell : Control
         {
             _modules.Add(new Lx2.Lx2Module(new ShellContext(window, this, _log, hostLibrary, _host)));
         }
+        AttachUnitModule(window);
         if (_modules.Count > 0)
         {
             WindowHook.Install(window, _modules);
@@ -1279,6 +1281,7 @@ public partial class Shell : Control
         if (what == NotificationWMWindowFocusOut) LetGo();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
         {
+            _unitClose = TakeUnitExternalClose();
             // Outside the window procedure that delivered the request, so the window can leave the screen at once.
             Callable.From(BeginClose).CallDeferred();
             return;
@@ -1479,6 +1482,7 @@ public partial class Shell : Control
         }
         FollowSolve();
         FollowFocus();
+        StepUnitWindow();
         if (_host == IntPtr.Zero || _hostLibrary is not { } library || _surface is not { } surface)
         {
             return;
@@ -1630,6 +1634,7 @@ public partial class Shell : Control
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
             _adoptedRevision = frame.EngineRevision;
+            NoteUnitFrame(frame);
             _picture.Submitted(frame.EngineRevision, frame.PublicationRevision);
             _chrome?.Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);
             repairPreview?.Follow();
@@ -1679,6 +1684,7 @@ public partial class Shell : Control
                 Confirmed(_presented[i].Sequence);
                 if (_firstShown is null && _firstSubmitted is { } first && _presented[i].Sequence >= first)
                 {
+                    _deviceEpoch = _presented[i].DeviceEpoch;
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);
                     if (_exitAtFirstFrame)
                     {
@@ -1769,6 +1775,7 @@ public partial class Shell : Control
         }
         Note(Mark.Bind);
         StepPackages();
+        NoteUnitReady(library);
         if (_uiFrames)
         {
             _nodesAtBind = Count(Performance.Monitor.ObjectNodeCount);
@@ -1999,10 +2006,15 @@ public partial class Shell : Control
             return;
         }
         // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
-        if (!ShellAdapters.Services.Leaves(BeginClose))
+        if (!PrepareUnitClose()) return;
+        try
         {
-            return;
+            if (!ShellAdapters.Services.Leaves(BeginClose))
+            {
+                return;
+            }
         }
+        finally { FinishUnitLeave(); }
         _closeBegun = true;
         FileDialogs.Files.Drop();
         // Without a control to run, the quit closes the session (CloseSession).
@@ -2081,6 +2093,7 @@ public partial class Shell : Control
     /// quits. A session that the host kept open runs on behind the sheet. A measured run is not told: it ends.</summary>
     private bool TellClose(ClosedSession closed)
     {
+        if (_unitClose) { NoteUnitCloseResult(closed.Code == HostLibrary.SessionRefused, closed.Error); return false; }
         var stays = closed.Code == HostLibrary.SessionRefused;
         try
         {
@@ -2181,6 +2194,7 @@ public partial class Shell : Control
     {
         if (D02.ShellJumble.On) D02.ShellGrip.Disconnect();
         StopFrameRows();
+        CloseUnit();
         // The modules go before the log closes, so that their last rows reach it.
         WindowHook.Remove();
         EachModule(module => module.Dispose());

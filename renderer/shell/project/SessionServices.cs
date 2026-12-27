@@ -77,6 +77,10 @@ internal sealed class SessionServices
     private const int LongestPause = 64;
     /// <summary>The live session's name among the documents.</summary>
     public const string SessionId = "session";
+    internal static bool UnitClose { get; set; }
+    internal static bool UnitUnsaved { get; set; }
+    internal static Func<string, string?>? UnitSaveUnsaved { get; set; }
+    internal static string? StartFolder { get; set; }
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
         NoStep = "a step is a whole number, counted from 0", BusyWords = "the session is busy",
         OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
@@ -491,6 +495,7 @@ internal sealed class SessionServices
                 return new Parting(words, losses, null);
             }
         }
+        bool unitExitFailed = false;
         if (_opening is { } opening && !_absent.ContainsKey("documents"))
         {
             var shown = decided?.Next ?? new ToldUnsaved(opening, Unsaved.Select(UnsavedMark.Of).ToArray());
@@ -505,29 +510,48 @@ internal sealed class SessionServices
                 {
                     losses.AddRange(now.Documents.Select(mark => Find(mark.Document) is { } document ? new Loss(document.Name, document.Id, Saved: true) : new Loss(mark.Document, Saved: true)));
                     losses.AddRange(Rest(others));
-                    return new Parting(words, losses, Mark(others), now);
+                    var retry = new Parting(words, losses, Mark(others), now);
+                    if (UnitClose && decided is null) return Leave(asked, others, retry);
+                    if (UnitClose) return UnitLeaveFallback(true, now.Documents.Count > 0 || shown.Documents.Count > 0, others);
+                    return retry;
                 }
                 if (_failed is { } failed)
                 {
                     words.Add($"Its documents cannot be read, and more may be unsaved: {failed}");
                 }
                 losses.AddRange(Set.Documents.Where(document => document.Dirty).Select(document => new Loss(document.Name, document.Id)));
+                unitExitFailed = true;
             }
             else
             {
                 if (told.Unwritten is { } file)
                 {
                     words.Add($"`{file}` was not written: {told.Why}");
+                    unitExitFailed = true;
                 }
                 // The session has kept every text, and the solver decided on the rest.
                 if (decided?.Next != null && decided.Mark == Mark(others))
                 {
-                    return new Parting(words, losses, State(others));
+                    return UnitClose ? UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others) : new Parting(words, losses, State(others));
                 }
             }
+            if (UnitClose) return UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others);
         }
         losses.AddRange(Rest(others));
-        return new Parting(words, losses, State(others));
+        return UnitClose ? UnitLeaveFallback(false, false, others) : new Parting(words, losses, State(others));
+    }
+
+    private Parting UnitLeaveFallback(bool exitFailed, bool hadUnsaved, IReadOnlyList<Loss> others)
+    {
+        if (exitFailed)
+        {
+            var dirty = Set.Documents.Where(d => d.Dirty).ToArray();
+            foreach (var doc in dirty) UnitSaveUnsaved?.Invoke(doc.Text);
+            if (dirty.Length > 0 || hadUnsaved) UnitUnsaved = true;
+        }
+        if (Field.Kept is { } kept) { UnitSaveUnsaved?.Invoke(kept.Text); UnitUnsaved = true; }
+        if (others.Any(l => l.Text)) UnitUnsaved = true;
+        return new Parting(Array.Empty<string>(), Array.Empty<Loss>(), null);
     }
 
     // What the session cannot keep: the field's refused text and the other parts' losses.
@@ -703,10 +727,9 @@ internal sealed class SessionServices
     // What a new session gets: the folders in their order, and the modules' versions.
     private string? Begin()
     {
-        if (ReadServices() is { } why)
-        {
-            return why;
-        }
+        if (ReadServices() is { } why) return why;
+        if (StartFolder is { Length: > 0 } start && Directory.Exists(start) && !_grants.Any(one => SameFolder(one.Folder, start)))
+            _grants.Add(new Grant { Folder = start });
         foreach (var grant in _absent.ContainsKey("documents") ? Array.Empty<Grant>() : _grants.ToArray())
         {
             var (taken, answer, _) = _host.OpenFolder(grant.Folder);

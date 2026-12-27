@@ -66,6 +66,10 @@ namespace Magic600.Shell.D02
         // ADR-D03.17 by a key: the model whose stage the flip row flips (RowsC.Compared).
         internal PreviewModel Stage => Model;
         internal bool Pending => Model.Pending != null;
+        internal ulong? WholePreview(ulong shownRevision) => UnitSignals.WholePreview(
+            Model.Done, Model.Working is not null, Model.Pending?.Status, preview.Facts?.Id ?? 0,
+            preview.Facts?.Refusal is not null, (ulong)(Model.Pending?.Head ?? -1), shownRevision,
+            sent.Prefix, Model.Pending?.Moves.Count ?? 0, sent.Phase, Model.WholeCommit?.Invoke());
         private bool Unshown => unread != 0 && !Pending;
         /// <summary>Whether the preview's keys are read: a preview stands, also one that cannot be shown, or the host works a word out.</summary>
         internal bool Holds => Pending || Model.Working != null || unread != 0;
