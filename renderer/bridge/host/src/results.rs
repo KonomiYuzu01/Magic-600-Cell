@@ -180,7 +180,7 @@ pub struct KeyInput {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed {
     /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
-    /// job's.
+    /// job's; `check` for the check of a draft.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,
@@ -582,6 +582,7 @@ impl ResultRow {
     /// Whether the result speaks of what is open `now`. A solve's does while its opening, its session and its state are
     /// open, a preview's only under the same protection and records. A research job's belongs to no opening of a solve and
     /// is judged against the research session's data.
+    /// A check's does only while nothing that it was made from was changed, not even there and back.
     fn current(&self, now: &Now<'_>) -> bool {
         if self.owner == M6H_JOB_RESEARCH {
             return now.data.as_deref() == Some(&self.state) && self.revision.as_ref() == now.research;
@@ -592,6 +593,7 @@ impl ResultRow {
             && at.digest == self.state
             && (&at.session, at.epoch) == (&made.session, made.epoch)
             && (!self.kind.starts_with("preview") || at.protection == made.protection)
+            && (self.kind != "check" || turns.session().is_some_and(|now| now.layer.checked(self.job).is_some()))
             && self.reads.as_ref().is_none_or(|reads| turns.reads_current(reads))
     }
 
@@ -974,7 +976,7 @@ pub unsafe extern "C" fn m6h_receipts(handle: *mut ShellHost, after: u64, out_la
 /// The live jobs of every owner and the finished jobs' results ([`crate::m6h_answer`]): `{"version", "jobs", "results"}`.
 /// A job is `{"owner", "job", "command", "request", "row", "state", "progress"}` (`waiting` or `running`; `row` is null
 /// for a job no row started; `progress` is `{"done", "total"}` in pairs for a repair list that runs and in transactions
-/// for a solve that is being opened, once they are counted, and null otherwise), a result
+/// for a solve that is being opened, once they are counted, and null otherwise; a check's is in letters), a result
 /// `{"owner", "job", "command", "request", "row", "type", "digest", "state_digest", "session", "epoch", "stale",
 /// "dropped"}`, where `session` and `epoch` say where it was made.
 ///

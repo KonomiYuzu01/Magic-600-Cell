@@ -501,24 +501,34 @@ public sealed class IconSet
     private IconSet(string font, string codepoints, IReadOnlyDictionary<string, IconEntry> icons) { Font = font; Codepoints = codepoints; Icons = icons; }
 }
 
-// The shipped workspace presets (ADR-D01.38): Solve, Script, Analyse, Reference.
+// The shipped workspace presets (ADR-D01.38): Solve, Script, Analyse, Reference, and Finish (K2 gap package 8a). The id of Finish ends
+// in a hyphen, which no layout that a solver saved has (LayoutKeeps.FileId): theirs may have its name, and neither hides the other.
 public sealed class WorkspaceSet
 {
     public IReadOnlyList<string> Order { get; }
     public IReadOnlyDictionary<string, string> Stored { get; }
     public IReadOnlyDictionary<string, string> Names { get; }
+    // K2 gap package 8a: a layout with "bar": false has no tab in the bar while another one is shown: the Gallery, a page of the
+    // program's own parts. Only the program's file says it, so the frame asks the set that the program ships.
+    public bool InBar(string id) => !unlisted.Contains(id);
+    private readonly IReadOnlySet<string> unlisted;
+    // Whether a stored arrangement has this pane. It holds no text but the names of panes and panels.
+    public static bool Holds(string? arrangement, string pane) => arrangement?.Contains('"' + pane + '"', StringComparison.Ordinal) == true;
 
     public static WorkspaceSet Load(string path) => Parse(File.ReadAllText(path));
     public static WorkspaceSet Parse(string text)
     {
         using JsonDocument d = J.Parse(text);
         JsonElement root = J.Root(d, "magic600-design-workspaces", "workspaces");
-        var order = new List<string>(); var stored = new Dictionary<string, string>(StringComparer.Ordinal); var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var order = new List<string>(); var stored = new Dictionary<string, string>(StringComparer.Ordinal); var names = new Dictionary<string, string>(StringComparer.Ordinal); var unlisted = new HashSet<string>(StringComparer.Ordinal);
         if (root.GetProperty("workspaces").ValueKind != JsonValueKind.Array) throw J.Error("workspaces", "expected a list");
         foreach (JsonElement w in root.GetProperty("workspaces").EnumerateArray())
         {
-            J.Keys(w, "workspace", "id", "name", "arrangement");
+            JsonElement bar = default; bool says = w.ValueKind == JsonValueKind.Object && w.TryGetProperty("bar", out bar);
+            J.Keys(w, "workspace", says ? new[] { "id", "name", "arrangement", "bar" } : new[] { "id", "name", "arrangement" });
             string id = J.Text(w, "id");
+            if (says && bar.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw J.Error(id, "bar is true or false");
+            if (bar.ValueKind == JsonValueKind.False) unlisted.Add(id);
             if (!stored.TryAdd(id, w.GetProperty("arrangement").GetRawText())) throw J.Error(id, "repeated workspace");
             names.Add(id, J.Text(w, "name")); order.Add(id);
             var probe = new FrameModel();
@@ -527,12 +537,12 @@ public sealed class WorkspaceSet
             if (!probe.Apply(stored[id])) throw J.Error(id, probe.Refusal!);
         }
         if (order.Count == 0) throw J.Error("workspaces", "at least one workspace required");
-        return new WorkspaceSet(order, stored, names);
+        return new WorkspaceSet(order, stored, names, unlisted);
     }
 
-    private WorkspaceSet(List<string> order, Dictionary<string, string> stored, Dictionary<string, string> names)
+    private WorkspaceSet(List<string> order, Dictionary<string, string> stored, Dictionary<string, string> names, HashSet<string> unlisted)
     {
-        Order = order.AsReadOnly(); Stored = stored; Names = names;
+        Order = order.AsReadOnly(); Stored = stored; Names = names; this.unlisted = unlisted;
     }
 }
 

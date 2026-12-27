@@ -28,6 +28,9 @@ internal static partial class Program
         (nameof(K2DraftAPolicyIsAskedForOnce), K2DraftAPolicyIsAskedForOnce),
         (nameof(K2DraftTheWindowSendsNothingByItself), K2DraftTheWindowSendsNothingByItself),
         (nameof(K2DraftWithJumbleOnItIsOffAndSaysWhy), K2DraftWithJumbleOnItIsOffAndSaysWhy),
+        (nameof(K2CheckAPressSendsACheckAndNothingElse), K2CheckAPressSendsACheckAndNothingElse),
+        (nameof(K2CheckTheMarkSaysWhatTheHostSaid), K2CheckTheMarkSaysWhatTheHostSaid),
+        (nameof(K2CheckTheMarkOutlivesNoChange), K2CheckTheMarkOutlivesNoChange),
         (nameof(K2DraftALongWordNeverStandsInTheFieldWhole), K2DraftALongWordNeverStandsInTheFieldWhole),
         (nameof(K2DraftARefusalStandsAtItsPhase), K2DraftARefusalStandsAtItsPhase),
         (nameof(K2DraftTheNextUndoIsNamedBefore), K2DraftTheNextUndoIsNamedBefore),
@@ -93,6 +96,20 @@ internal static partial class Program
         HostPreview? IDraftHost.Preview() => new(Preview, true, 0, null, Works ? new WordAtWork(99, 5000) : null);
         private int[] Letters(IEnumerable<JsonObject> parts) => parts.SelectMany(part => part["letters"] is JsonArray turns ? turns.Select(one => (int)one!) : new[] { 1, 2, 3, 4 }).ToArray();
         public string? Result(ulong preview) => Answer;
+
+        // The checks: the job of the newest one, and the host's typed result for its command, its request and its digest.
+        public ulong Job = 50;
+        public JsonObject? CheckAnswer;
+        string? IDraftHost.Checked(string command, string request, string digest) => (command, request, digest) == ("c" + Job, "r" + Job, "d" + Job) ? CheckAnswer?.ToJsonString() : null;
+        public string? Mark => Line.Mark?.Text;
+        // The check that runs ends, as its job's receipt tells.
+        public void Ends(CommandOutcome outcome = CommandOutcome.NoEffect, ulong? job = null, params int[] moves)
+        {
+            CheckAnswer = new JsonObject { ["type"] = "check", ["stale"] = false, ["dropped"] = false, ["value"] = new JsonObject {
+                ["verdict"] = moves.Length == 0 ? "clear" : "moves", ["mode"] = PolicyName, ["letters"] = 4, ["first_refused_prefix"] = PolicyName == "strict" && moves.Length > 0 ? 3 : null, ["source"] = null,
+                ["conflicts"] = new JsonArray(moves.Select(orbit => (JsonNode)new JsonObject { ["orbit"] = orbit, ["pieces"] = 1, ["stickers"] = 1 }).ToArray()) } };
+            Line.Take(Receipt(SolveDraft.CheckRow, outcome) with { Job = job ?? Job, Command = "c" + Job, Request = "r" + Job, Result = outcome == CommandOutcome.NoEffect ? ("check", "d" + Job) : null });
+        }
         void IDraftHost.Library(string phase, bool quiet) => Library.Add(phase + (quiet ? " quietly" : ""));
         public void OpenLibrary() => Library.Add("open");
         public string? Naming(string phase) { if (NamingWhy == null) Library.Add("name " + phase); return NamingWhy; }
@@ -125,6 +142,7 @@ internal static partial class Program
                         break;
                     // Its own draft, as it stands now. The answer comes later, as a job's receipt (Previews).
                     case SolveDraft.PreviewRow: Equal(args, SolveDraft.DraftRecord); Previewed.Add(string.Join(" | ", Names.Select(name => string.Join(",", Letters(Phases[name]))))); break;
+                    case SolveDraft.CheckRow: Job++; return new SentCall(SentState.Running, Job);
                     default: throw new InvalidOperationException("the draft sent " + row);
                 }
             if (writes) { Workspace++; Entry++; }
@@ -383,6 +401,70 @@ internal static partial class Program
         foreach ((string row, string? argument) in new (string, string?)[] { (SolveDraft.RouteRow, "draft"), (SolveDraft.PhaseRow, "open:Core"), (SolveDraft.EditRow, "typed:Core"), (SolveDraft.CleanupRow, null), (SolveDraft.PolicyRow, null), (SolveDraft.SaveRow, "draft:Core"), (SolveDraft.PreviewRow, null), (SolveDraft.PreviewRow, "typed:Core") })
         { Equal(host.Line.Why(row, argument), SolveDraft.JumbleOff, row); host.Line.Press(row, argument); Check(host.Said[^1].EndsWith(SolveDraft.JumbleOff, StringComparison.Ordinal), row + " says nothing"); }
         Sequence(host.Sent, Array.Empty<string>()); host.Mode = "jumble_off"; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal((host.View.Off, host.Phase("Core").Holds, host.Line.Field("Core").Text), (null, "+1", "word[2]"), "after Jumble");
+    }
+
+    private static K2DraftHost K2Checked(params int[] moves)
+    {
+        var host = new K2DraftHost(); host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(host.Mark, "Draft · unchecked");
+        host.Line.Press(SolveDraft.CheckRow, null); Equal(host.Mark, "Draft · checking"); host.Ends(moves: moves); host.Settle();
+        return host;
+    }
+
+    // K2 gap package 15, never 1 and 5: a check opens a preview, or the window asks for one by itself.
+    private static void K2CheckAPressSendsACheckAndNothingElse()
+    {
+        var host = new K2DraftHost(); Equal(host.Mark, null, "there is no draft"); host.Line.Press(SolveDraft.CheckRow, null); Equal((host.Sent.Count, host.Said[^1]), (0, SolveDraft.CheckRow + ": " + SolveMacros.NoDraft));
+        host.Writes("Core", K2DraftHost.Turns(1, 2)); host.Settle(); Equal(host.Sent.Count, 0, "the window asked for a check by itself");
+        host.Line.Press(SolveDraft.CheckRow, null);
+        Equal(host.Sent.Single(), SolveDraft.CheckRow + " {\"draft\":{\"record\":\"solving/draft\"},\"snapshot\":" + host.Moment.Revision() + ",\"fields\":[\"first_refused_prefix\"],\"max_chunk\":250}");
+        Equal(SolveMoment.Of(host.Opening, host.Moment.Revision()), host.Moment, "the snapshot is another moment"); Equal((host.Previewed.Count, host.Chip), (0, "Net · unchecked"));
+        // One at a time: the second press says why.
+        host.Line.Press(SolveDraft.CheckRow, null); Equal((host.Sent.Count, host.Said[^1]), (1, SolveDraft.CheckRow + ": " + SolveDraft.Checking));
+        // The host holds no preview of it, and none that the check could commit.
+        host.Ends(); host.Settle(); Equal((host.Mark, host.Preview, host.Sent.Count), ("Draft · checked: clear", null, 1));
+        // A preview that is worked out holds no check back, and a typed word does, since it would be in none.
+        host.Works = true; host.Settle(); Equal(host.Line.Why(SolveDraft.CheckRow, null), null); host.Works = false; host.Settle(); host.Types("Core", "word[9]");
+        Equal(host.Line.Why(SolveDraft.CheckRow, null), "Core: " + SolveDraft.NotEntered);
+    }
+
+    // Never 2: the mark says "clear" where the host said something else, or nothing.
+    private static void K2CheckTheMarkSaysWhatTheHostSaid()
+    {
+        var clear = K2Checked(); Equal((clear.Mark, clear.Chip, clear.Line.Mark!.Value.Colour), ("Draft · checked: clear", "Net · passed", "chip.check_mode.net"));
+        var moves = K2Checked(7); Equal((moves.Mark, moves.Chip, moves.Line.Mark!.Value.Colour), ("Draft · checked: moves O07", "Net · failed", "state.invalid"));
+        Equal(K2Checked(7, 20, 33).Mark, "Draft · checked: moves O07, O20, O33"); Equal(K2Checked(1, 2, 3, 4, 5).Mark, "Draft · checked: moves O01, O02, O03 and 2 more");
+        var strict = new K2DraftHost { PolicyName = "strict" }; strict.Protection++; strict.Writes("Core", K2DraftHost.Turns(1, 2, -1, -2)); strict.Settle(); strict.Line.Press(SolveDraft.CheckRow, null); strict.Ends(moves: 7); strict.Settle();
+        Equal((strict.Mark, strict.Chip), ("Draft · checked: moves O07", "Strict · failed")); Check(strict.Line.Mark!.Value.Tip.Contains("Turn 3 is the first", StringComparison.Ordinal), strict.Line.Mark!.Value.Tip);
+        foreach ((string what, Action<JsonObject> change) in new (string, Action<JsonObject>)[] { ("two verdicts", a => a["value"]!["verdict"] = "moves"), ("no policy", a => a["value"]!["mode"] = "none"), ("no value", a => a["value"] = null), ("an old state", a => a["stale"] = true) })
+        {
+            var of = K2Checked(); of.Line.Press(SolveDraft.CheckRow, null); of.Ends(); change(of.CheckAnswer!); of.Settle(); Equal((of.Mark, of.Chip), ("Draft · unchecked", "Net · unchecked"), "an answer with " + what);
+        }
+        foreach (CommandOutcome outcome in new[] { CommandOutcome.Cancelled, CommandOutcome.Refused, CommandOutcome.Unknown })
+        {
+            var of = K2Checked(); of.Line.Press(SolveDraft.CheckRow, null); of.Ends(outcome); of.Settle(); Equal(of.Mark, "Draft · unchecked", "a check that ended as " + outcome);
+        }
+        // The end of an older check is not the one of the check that runs.
+        var two = K2Checked(); two.Line.Press(SolveDraft.CheckRow, null); two.Ends(CommandOutcome.Cancelled, two.Job - 1); two.Settle(); Equal(two.Mark, "Draft · checking");
+    }
+
+    // Never 3: the mark outlives a change of anything that it depends on. The host says for each whether the answer is still of now.
+    private static void K2CheckTheMarkOutlivesNoChange()
+    {
+        void Gone(string what, Action<K2DraftHost> change)
+        {
+            K2DraftHost of = K2Checked(); change(of); Equal(of.Mark, "Draft · unchecked", what + ", at once"); of.CheckAnswer!["stale"] = true; of.Settle(); Equal((of.Mark, of.Chip.Split(' ')[^1]), ("Draft · unchecked", "unchecked"), what);
+            // Taken back, and even if the host called the old answer fresh again: it is forgotten.
+            of.CheckAnswer["stale"] = false; of.Workspace++; of.Line.Take(of.Receipt()); of.Settle(); Equal(of.Mark, "Draft · unchecked", what + ", there and back");
+        }
+        void Told(K2DraftHost of) { of.Workspace++; of.Line.Take(of.Receipt()); }
+        Gone("another draft", of => of.Writes("Core", K2DraftHost.Turns(5))); Gone("a turn", of => of.Turn()); Gone("the locks", of => { of.Protection++; Told(of); }); Gone("the policy", of => { (of.PolicyName, of.Protection) = ("strict", 1); Told(of); });
+        // Another solve has none, nor has the same one that is opened again.
+        var other = K2Checked(); other.Opening = "o2"; other.Line.Take(other.Receipt()); other.Settle(); Equal(other.Mark, "Draft · unchecked", "another opening");
+        var closed = K2Checked(); closed.Line.Close(); Equal(closed.Mark, null); var jumble = K2Checked(); jumble.Mode = "jumble_on"; jumble.State++; jumble.Line.Take(jumble.Receipt()); jumble.Settle(); Equal(jumble.Mark, null, "with Jumble on");
+        // What is typed and not entered is no part of what was checked.
+        var typed = K2Checked(); typed.Types("Core", "word[9]"); Equal((typed.Mark, typed.Chip), ("Draft · unchecked", "Net · unchecked")); typed.Line.Press(SolveDraft.EditRow, "drop:Core"); Equal(typed.Mark, "Draft · checked: clear");
+        // A write beside the draft takes the mark for the moment, and the host gives the answer again. The line need not be in sight.
+        var beside = K2Checked(); Told(beside); Equal(beside.Mark, "Draft · unchecked"); beside.Line.Step(false, false); Equal(beside.Mark, "Draft · checked: clear");
     }
 
     // Never 9: a word of 12,286 letters stops the frames. The measured times are in the package's report.

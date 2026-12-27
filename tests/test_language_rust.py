@@ -5,11 +5,17 @@ so the run needs no network, and a lockfile that does not match the manifests fa
 runs in release in its own check, `tests/test_kernel_oracle.py`, and LP5's KN6 checker crate, `c600-checkers`, runs
 in its own check, `tests/test_language_rust_checkers.py`, so that the two land on different Windows shards: on 24
 November 2026 the one run of the whole workspace went over its limit, about half of it the checkers' mutation gates.
+
+`--part N` runs one of PARTS parts of the other crates (`rust_parts` in tools/ci/run_headless.py deals them out by their
+recorded time). CI runs each part as a check of its own; without the option the run holds all of them. On 26 December
+2026 that run went over its limit too. When the parts grow long, raise PARTS and the list in tools/ci/run_headless.py.
+
 A missing Rust toolchain fails the check: a test that did not run is no pass (PHS.63). A pass is headless source and
 fixture evidence, not Windows/DirectX, input, long-session or performance evidence.
 """
 from __future__ import annotations
 
+import argparse
 import shutil
 import subprocess
 import sys
@@ -23,7 +29,9 @@ WORKSPACE = ROOT / "rust"
 # LP5 landed, and over 3500 s with LP5's checkers in it.
 TIME_LIMIT_SECONDS = 3500
 # This check's packages: the workspace without the checker crate, which its own check runs.
-PACKAGES = ["--workspace", "--exclude", "c600-checkers"]
+CHECKERS = "c600-checkers"
+PACKAGES = ["--workspace", "--exclude", CHECKERS]
+PARTS = 3
 
 
 def version(tool: str) -> str:
@@ -58,7 +66,19 @@ def run(packages: list[str], limit: int = TIME_LIMIT_SECONDS) -> int:
 
 
 def main() -> int:
-    return run(PACKAGES)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--part", type=int, choices=range(1, PARTS + 1), help="run this part alone")
+    part = parser.parse_args().part
+    if part is None:
+        return run(PACKAGES)
+    sys.path.insert(0, str(ROOT / "tools" / "ci"))
+    from run_headless import rust_parts
+    parts = rust_parts(PARTS, frozenset({CHECKERS}))
+    if parts is None or not all(parts):
+        print("FAIL: Cargo does not say which crates the Rust workspace has, so no part of its tests ran")
+        return 1
+    print(f"part {part} of {PARTS}: {' '.join(parts[part - 1])}", flush=True)
+    return run([word for name in parts[part - 1] for word in ("-p", name)])
 
 
 if __name__ == "__main__":

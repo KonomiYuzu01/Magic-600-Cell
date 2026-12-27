@@ -23,6 +23,8 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
     private Func<string, bool>? _held;
     // The solver's action behind the row that runs now, or null for a call that none stands behind: the session takes none of those.
     private UserEvent? _asked;
+    private CommitBar? _bar;
+    private (string Text, string Tip, string Colour)? _mark;
 
     public string? Missing => null;
     /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
@@ -54,10 +56,18 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
         seat.Frame.Recoloured += line.Refresh;
         var held = _held = seat.Frame.KeyHeldBack;
         seat.Frame.KeyHeldBack = key => held?.Invoke(key) == true || DraftLine.InText(seat.Frame, key);
+        _bar = seat.Frame.FindChild("CommitBar", true, false) as CommitBar;
+        if (_bar is { } bar) bar.DraftMark = () => model.Mark;
+        model.Changed += Marked;
         if (seat.Feed.Last is { } last)
         {
             model.Take(last);
         }
+    }
+
+    private void Marked()
+    {
+        if (_bar is { } bar && _model?.Mark is var mark && mark != _mark) { _mark = mark; bar.Refresh(); }
     }
 
     public void Detach()
@@ -70,7 +80,10 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
             seat.Frame.Rebuilt -= line.Refresh;
             seat.Frame.Recoloured -= line.Refresh;
             seat.Frame.KeyHeldBack = _held;
+            model.Changed -= Marked;
         }
+        if (_bar is { } bar) bar.DraftMark = null;
+        (_bar, _mark) = (null, null);
         // The host ends: no call of it from here on.
         _seat = null;
         _model?.Close();
@@ -114,6 +127,8 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
     HostPreview? IDraftHost.Preview() => _seat is { Library: { } library } seat && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
 
     string? IDraftHost.Result(ulong preview) => _seat is { Library: { } library } seat && library.PreviewResult(seat.Host, preview) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
+
+    string? IDraftHost.Checked(string command, string request, string digest) => _seat is { Library: { } library } seat && library.JobResult(seat.Host, command, request, digest) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
 
     /// <summary>The library says its phase on the status line. Where no press chose it, the line that stood there comes back.</summary>
     void IDraftHost.Library(string phase, bool quiet)

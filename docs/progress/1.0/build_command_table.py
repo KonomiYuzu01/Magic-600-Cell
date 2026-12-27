@@ -34,7 +34,11 @@ DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "comm
                # jumbling delta is pinned by the closure's P7 manifest. The setup slot's two rows (ADR-D01.68) are here too.
                "command-rows-d02.json",
                # K2: the program's own settings of sound and of the small marks (SM-01, SM-12; owner, 25 December 2026).
-               "command-rows-28a.json")
+               "command-rows-28a.json",
+               # K2: the solver's own words on the record of a solve (SM-03; owner, 25 December 2026).
+               "command-rows-28b.json",
+               # K2: the record of a solve as a file (SM-03, SM-11; owner, 25 December 2026).
+               "command-rows-28c.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
 UNDO_ROWS = {"session.undo", "session.redo"}
@@ -68,6 +72,10 @@ DELTA_REQUIRED_ARGUMENTS = {
     # K2: the program's own settings. The level belongs to all sound together, and without one it stays (command-rows-28a.json).
     "sound.set": {"cue", "on"},
     "reward.set": {"occasion", "on"},
+    # K2: the words on a solve or on the step that finished an orbit; an empty text takes them away (command-rows-28b.json).
+    "solve.record.note": {"record", "text"},
+    # K2: the record as a file, with the solver's own words only where they say so (command-rows-28c.json).
+    "file.solve.record.export": {"record", "destination", "words"},
     "jumble.twist.append": {"cap", "letter", "draft", "phase"},
     "jumble.survey": {"snapshot", "max_chunk"},
     "jumble.observe": {"snapshot", "fields", "scope", "max_chunk"},
@@ -1243,6 +1251,10 @@ def build_table(*, base_rows=None, join=None, aliases=None, sources=None,
         changed = set()
         for part in delta if isinstance(delta, list) else [delta]:
             apply_delta(candidate, part, changed)
+        for row in candidate:
+            if row["id"] == "operation.check":  # K2, gap package 15: PrefixField's names; the row's delta is pinned.
+                row["note"] = (f"{row['note'] or ''} The names in fields are exactly first_refused_prefix, net, support, "
+                               "gains, losses and end, each at most once; an unknown name is refused.").strip()
     by_id = validate_rows(candidate, inventory_ids)
     validate_join(join, sources, by_id)
     validate_aliases(aliases, sources, by_id)

@@ -103,6 +103,13 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(settings["dotnet/project/assembly_name"], '"Magic600Shell"')
         self.assertTrue(text(SHELL / "build_shell.py").count('ASSEMBLY = ".godot/mono/temp/bin/Debug/Magic600Shell.dll"'))
 
+    def test_the_window_has_the_program_s_icon_in_every_size(self):
+        named = godot_settings(text(PROJECT / "project.godot"))["application/config/windows_native_icon"].strip('"')
+        data = (PROJECT / named.removeprefix("res://")).read_bytes()
+        count = int.from_bytes(data[4:6], "little")
+        sizes = {data[6 + 16 * at] or 256 for at in range(count)}
+        self.assertEqual((data[:4], sizes), (b"\0\0\1\0", {16, 20, 24, 32, 40, 48, 64, 128, 256}))
+
     def test_packages_come_from_the_godot_install_only(self):
         root = ET.fromstring(text(PROJECT / "nuget.config"))
         sources = root.find("packageSources")
@@ -1732,7 +1739,7 @@ class ShellDocks(unittest.TestCase):
             for side, panel in layout["arrangement"]["docks"].items():
                 if panel is not None:
                     self.assertIn(side, placed.get(panel, set()), f"{layout['name']}: {panel} is not in the {side} dock")
-        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Gallery"])
+        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Finish", "Gallery"])
 
 class SampleMode(unittest.TestCase):
     """B4a: ADR-D01's whole frame in the product shell on sample data (launch.py --sample), with Look Lab's sample
@@ -4280,7 +4287,7 @@ class OverlayShellTests(unittest.TestCase):
         rust_exports = re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_overlay_[a-z_]+)\(', module)
         self.assertEqual(rust_exports, [
             "m6h_overlay_open", "m6h_overlay_state", "m6h_overlay_shown", "m6h_overlay_lay",
-            "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit",
+            "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit", "m6h_overlay_copies",
         ])
         self.assertEqual(csharp_list("OverlayExports", "HostLibrary.Overlay.cs"), rust_exports)
         partial = text(PROJECT / "HostLibrary.Overlay.cs")
@@ -4292,6 +4299,7 @@ class OverlayShellTests(unittest.TestCase):
             ("public int OverlayPreview(IntPtr host, string request, out ulong id)", "m6h_overlay_preview"),
             ("public int OverlayUndo(IntPtr host, out ulong id)", "m6h_overlay_undo"),
             ("public int OverlayCommit(IntPtr host, ulong id)", "m6h_overlay_commit"),
+            ("public int OverlayCopies(IntPtr host, string request)", "m6h_overlay_copies"),
         ):
             self.assertIn(method, partial)
             self.assertIn(f'"{export}"', partial)

@@ -548,9 +548,9 @@ class FixWorkspaceLabels(unittest.TestCase):
             if layout in names:
                 self.assertEqual(row["label"], "Workspace: " + names[layout], row["argument"])
                 checked += 1
-        self.assertEqual(checked, 10)
+        self.assertEqual(checked, 11)
         keys = {b["argument"]: b["key"] for b in keymap["bindings"] if b["command"] == "workspace.set"}
-        self.assertEqual([keys["layout:" + i] for i in ("solve", "script", "analyse", "reference", "gallery")], list("12345"))
+        self.assertEqual([keys["layout:" + i] for i in ("solve", "script", "analyse", "reference", "finish-")], list("12345"))
 
 
 class FixRadialTip(unittest.TestCase):

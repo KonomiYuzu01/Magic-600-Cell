@@ -1,0 +1,189 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Magic600.Chrome;
+
+// K2 gap package 9a (the owner's pick F2.4, SM-09): the editor, the analysis, the history or the textbook may stand in a second window of
+// the program, one of them at a time. The views, checking and commit stay in the main window.
+//
+// A surface has one control for as long as its frame or its core stands (ISurfaceBody). It moves; it is never made a second time. So it
+// takes along what it shows, its caret, its selection, its place and its text's own undo, and an answer that comes late meets it where it
+// is. Its text is the session's document in either window: a way only sees to it that the document has the last of it first.
+//
+// Nothing here is kept in a solve's folder, in a log or in a layout, and the host is told of no window.
+
+public enum SurfacePlace { Main, Second }
+
+// Why the second window gives back what stands in it: its X, a key or the row; its screen is gone; it failed; the program closes; another
+// solve is open. The way is the same for each.
+public enum SurfaceEnd { Asked, ScreenGone, Failed, Closing, OtherSolve }
+
+public interface ISurfaceBody
+{
+    // What was typed and not told yet, and a text in the middle of an input method, go to the document. The control stays where it is.
+    void Settle();
+    // The control leaves the window where it stands. Where it stands nowhere, nothing happens.
+    void Leave();
+    // It stands in its place in the main window: whether it does.
+    bool Home();
+}
+
+// The window itself. Whatever ends it calls Surfaces.Home first, while the control in it still lives, and it calls it once more where it
+// goes without having been asked. Close is also called on a window that is not open.
+public interface ISecondWindow
+{
+    // Opens where it is not open, and takes the control in. Why not, or null.
+    string? Take(string surface, ISurfaceBody body);
+    void Front();
+    void Close();
+}
+
+public sealed class Surfaces
+{
+    public const string Editor = "editor", Analysis = "analysis", History = "history", Textbook = "textbook";
+    // The rows work.surface.show {surface} and work.surface.close {surface}. A SurfaceId is one of the four names above. The row that
+    // closes means the surface that is there where none is named.
+    public const string ShowRow = "work.surface.show", CloseRow = "work.surface.close";
+    public const string NeedsName = "name one of editor, analysis, history and textbook", NoWindow = "there is no second window here", Moves = "a surface is on its way",
+        MainOnly = "only in the main window: the second one edits, reads and saves";
+    public static readonly IReadOnlyList<string> All = Array.AsReadOnly(new[] { Editor, Analysis, History, Textbook });
+
+    // What may run from the second window: it edits a text or a field there, reads, chooses, or saves by the main window's file dialog.
+    // Every other row, also one that is made later, is refused there: nothing there turns, checks, previews, commits, undoes or travels.
+    private static readonly HashSet<string> There = new(StringComparer.Ordinal)
+    {
+        ShowRow, CloseRow, "file.document.save", "file.document.save_as", "session.history", SolveHistory.ShowRow, SolveHistory.ToggleRow, "learn.card.open",
+        ResearchRows.Records, ResearchRows.Claims, ResearchRows.Runs, ResearchRows.Obligations, ResearchRows.RecordRead, ResearchRows.Open, ResearchRows.Copy, ResearchRows.Declare,
+        ResearchRows.Save, ResearchRows.ExportObligation,
+    };
+
+    private readonly Dictionary<string, ISurfaceBody> bodies = new(StringComparer.Ordinal);
+    private bool moving;
+    // The window ended while a surface was on its way.
+    private SurfaceEnd? due;
+
+    public ISecondWindow? Window { get; set; }
+    // The surface that stands in the second window, or null: every other one is at home.
+    public string? Second { get; private set; }
+    // A way is done: who has the keys, and what the main window shows in the surface's place, depend on it.
+    public event Action? Changed;
+
+    // As the main window calls the surface's pane.
+    public static string Label(string surface) => surface switch { Editor => "Editor", Analysis => "Research", History => "History", _ => "Learn" };
+    public static string NotOpen(string surface) => Label(surface) + " is not open here";
+    public static string IsMain(string surface) => Label(surface) + " is in the main window already";
+    public static string NotMoved(string surface) => Label(surface) + " could not be moved and stays where it is";
+
+    public SurfacePlace Of(string surface) => Second == surface ? SurfacePlace.Second : SurfacePlace.Main;
+
+    // Whether the main window's keys are the surface's text. focused: its field has the caret in the window where it stands.
+    public bool Typing(string surface, bool focused) => focused && Of(surface) == SurfacePlace.Main;
+
+    // Whether the commit key acts: it went down in the main window, and it is there still.
+    public static bool Acts(SurfacePlace down, SurfacePlace now) => (down, now) == (SurfacePlace.Main, SurfacePlace.Main);
+
+    // The control of a surface, which stands at home, or null where there is none any more. An earlier one comes home first.
+    public void Put(string surface, ISurfaceBody? body)
+    {
+        if (Second == surface && bodies.GetValueOrDefault(surface) != body)
+        {
+            Home(SurfaceEnd.Asked);
+            if (Second == surface) Second = null;
+        }
+        if (body == null) bodies.Remove(surface); else bodies[surface] = body;
+    }
+
+    // A question about all texts comes: each surface tells of its own, wherever it stands.
+    public void Settle() { foreach (ISurfaceBody body in bodies.Values.ToArray()) Safe.Raise(body.Settle); }
+
+    // The surface goes to the second window, and what stood there comes home. Why it did not, or null.
+    public string? Show(string surface)
+    {
+        if (Why(ShowRow, surface) is { } no) return no;
+        if (Second == surface) { Front(surface); return null; }
+        string? why;
+        moving = true;
+        try { why = Go(surface, bodies[surface]); }
+        finally { moving = false; }
+        if (Second == null) Safe.Raise(Window!.Close);
+        Safe.Raise(Changed);
+        if (due is not { } end) return why;
+        due = null;
+        return Home(end) ?? why;
+    }
+
+    private string? Go(string surface, ISurfaceBody body)
+    {
+        if (Second is { } other && !Back(other, bodies[other])) return NotMoved(other);
+        Safe.Raise(body.Settle);
+        // The host got the text, and it answers the keys on their way first: one of them may have opened another solve.
+        if (due != null || bodies.GetValueOrDefault(surface) != body)
+        {
+            bool solve = due is null or SurfaceEnd.OtherSolve; due = null;
+            return solve ? SessionRows.OtherSession : NotMoved(surface);
+        }
+        Second = surface;
+        string? why;
+        try { body.Leave(); why = Window!.Take(surface, body); }
+        catch (Exception error) { Safe.Report(error); why = NotMoved(surface); }
+        if (why == null) return null;
+        Safe.Raise(body.Leave); Safe.Raise(() => body.Home());
+        Second = null;
+        return why;
+    }
+
+    // The one way back, whatever ends the second window: the text is in the session's document, or stands refused in its field, then the
+    // control leaves, stands at home, and only then the window goes. What there is to say of it, or null.
+    public string? Home(SurfaceEnd end)
+    {
+        if (moving) { due ??= end; return null; }
+        if (Second is not { } surface) return null;
+        bool came;
+        moving = true;
+        try { came = Back(surface, bodies[surface]); }
+        finally { (moving, due) = (false, null); }
+        if (!came) return NotMoved(surface);
+        Safe.Raise(Window!.Close);
+        Safe.Raise(Changed);
+        string back = Label(surface) + " is back in the main window: ";
+        return end switch
+        {
+            SurfaceEnd.ScreenGone => back + "the screen of the second one is gone", SurfaceEnd.Failed => back + "the second one failed",
+            SurfaceEnd.OtherSolve => back + SessionRows.OtherSession, _ => null,
+        };
+    }
+
+    // A control that cannot come home goes back into its window, which then stays: it is never in a window that goes.
+    private bool Back(string surface, ISurfaceBody body)
+    {
+        Safe.Raise(body.Settle);
+        bool left = false;
+        try
+        {
+            body.Leave(); left = true;
+            if (body.Home()) { Second = null; return true; }
+        }
+        catch (Exception error) { Safe.Report(error); }
+        if (left) Safe.Raise(() => Window!.Take(surface, body));
+        return false;
+    }
+
+    // Something for the surface came, as the line of a problem: its window comes forward where that is the second one.
+    public void Front(string surface) { if (Second == surface) Safe.Raise(Window!.Front); }
+
+    public static bool Handles(string row) => row is ShowRow or CloseRow;
+
+    private string? Named(string row, string? argument) =>
+        argument?.Trim() is { Length: > 0 } name ? All.Contains(name) ? name : null : row == CloseRow ? Second : null;
+
+    // Why one of the two rows cannot run, or null.
+    public string? Why(string row, string? argument) => Named(row, argument) is not { } surface ? NeedsName : moving ? Moves : Window == null ? NoWindow
+        : row == CloseRow ? Of(surface) == SurfacePlace.Main ? IsMain(surface) : null : bodies.ContainsKey(surface) ? null : NotOpen(surface);
+
+    public string? Run(string row, string? argument) => Why(row, argument) ?? (row == CloseRow ? Home(SurfaceEnd.Asked) : Show(Named(row, argument)!));
+
+    // Why a row does not run from a control or a key of this surface, or null: at home every one goes its usual way.
+    public string? Refuses(string surface, string row, string? argument = null) =>
+        Of(surface) == SurfacePlace.Main || There.Contains(row) || row == ResearchRows.Name && ResearchRows.ParseName(argument) != null ? null : MainOnly;
+}

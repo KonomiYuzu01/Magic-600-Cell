@@ -37,6 +37,7 @@
     "workspace.set layout:script": "workspace.script",
     "workspace.set layout:analyse": "workspace.analyse",
     "workspace.set layout:reference": "workspace.reference",
+    "workspace.set layout:finish-": "workspace.finish-",
     "workspace.set layout:gallery": "workspace.gallery"
   },
   "labelOnly": [
@@ -81,6 +82,7 @@
     "file.macro.import",
     "file.proof.export",
     "file.session.backup",
+    "file.solve.record.export",
     "filter.apply",
     "filter.edit",
     "filter.load",
@@ -225,6 +227,7 @@
     "setup.row.use",
     "setup.search",
     "solve.open",
+    "solve.record.note",
     "sound.set",
     "structure.adjacency",
     "structure.compare",

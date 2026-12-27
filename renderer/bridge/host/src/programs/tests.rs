@@ -287,6 +287,7 @@ fn the_ends_that_are_kept_have_bounds() {
         document: None,
         draws: false,
         takes: None,
+        uses: Vec::new(),
     };
     let mut ends = Ends::default();
     let push = |ends: &mut Ends, output: &str| {

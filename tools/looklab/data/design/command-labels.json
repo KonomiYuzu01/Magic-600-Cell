@@ -166,6 +166,8 @@
     "card.track": "Pins a card that follows a piece. Argument: a piece number; without one, the selected piece.",
     "setup.search": "Runs the built-in setup search for the target you name: the Target, or with wanted the Wanted piece's present place. Rows come in a neutral order with their lengths; you pick one.",
     "setup.row.use": "Fills Prepare and Cleanup around your macro in Core with the setup row you picked and its inverse. Argument: the row.",
+    "solve.record.note": "Keeps your own words on a solve, or on a step that finished an orbit. They stay in the solve and its backup; no log has them.",
+    "file.solve.record.export": "Writes the record of a solve, or of the stretch that finished an orbit, into a file. Your own words are in it only if you say so.",
     "look.sticker_palette.set": "Sets a sticker palette that passes the colour checks. Argument: the palette.",
     "view.preset.global.chart": "Applies the ring sheet to Global, unless you picked the Hopf rings. Not shipped yet.",
     "view.preset.global.chain": "Returns Global to the projection chain of 600-cell-Full.",

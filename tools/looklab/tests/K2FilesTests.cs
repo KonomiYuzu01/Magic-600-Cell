@@ -17,8 +17,22 @@ internal static partial class Program
         K2FilesOnlyTheNamedFileIsWritten, K2FilesAnImportOpensItsLog, K2FilesADocumentKeepsItsFile, K2FilesAFolderThatIsGoneIsSaid,
         K2FilesAFileThatChangedOutsideStays, K2FilesAnotherWindowsTextStays, K2FilesTheImportSaysWhatIsTrue, K2FilesNoPathIsShownOrSent,
         K2FilesTheWindowHasOneDialog, K2FilesSavedMeansInItsFile, K2FilesTheWindowGoesAfterItsDialog, K2FilesADialogThatDoesNotAnswerKeepsNoWindow,
-        K2FilesEveryWayOutWaitsForTheDialog,
+        K2FilesEveryWayOutWaitsForTheDialog, K2FilesTheIconIsTheOneDrawnForTheSize,
     }.Select(run => (run.Method.Name, run));
+
+    // Windows asks for a size by the screen's scale (100 %: 16 and 32; 125 %: 20 and 40), and each was drawn for itself.
+    private static void K2FilesTheIconIsTheOneDrawnForTheSize()
+    {
+        byte[] file = File.ReadAllBytes(Path.Combine(Root, "renderer/shell/project/icon/magic600.ico"));
+        int Width(int size)
+        {
+            byte[] picture = file[IconFile.For(file, size)!.Value];
+            bool png = picture[0] == 0x89;
+            return png ? (picture[18] << 8) | picture[19] : BitConverter.ToInt32(picture, 4);
+        }
+        foreach ((int asked, int given) in new[] { (16, 16), (20, 20), (28, 32), (32, 32), (40, 40), (48, 48), (60, 64), (96, 128), (256, 256), (400, 256) }) Equal(Width(asked), given);
+        Check(IconFile.For([], 32) == null && IconFile.For(file.AsSpan(0, 40), 32) == null && IconFile.For(new byte[64], 32) == null, "a file that is no icon file, or a cut one, gives no picture");
+    }
 
     private const string K2Open = "file.document.open", K2SaveAs = "file.document.save_as", K2Save = "file.document.save", K2Export = "file.log.export", K2Import = "file.log.import";
 

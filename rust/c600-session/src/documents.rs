@@ -48,17 +48,20 @@ pub mod backup;
 pub(crate) mod generation;
 mod links;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use c600_command::documents::{
-    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
+    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved, SESSION_DOCUMENT,
 };
+use c600_command::layer::macro_notes::NOTE_PREFIX;
+use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
-    code as layer_code, Error, History, Note, Origin, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+    code as layer_code, Error, History, Note, Origin, RecordWrite, Table, Transaction, TransactionKind, UndoClass,
+    PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -906,8 +909,29 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// completion of the move history as a workspace node, and each layout-history step and its undo and redo in the
 /// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
 /// model and a session with Jumble on are refused.
+///
+/// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
+/// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
+}
+
+/// The records of the solver's own words: on a solve, on a step of it and on a macro.
+const WORDS: [&str; 2] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX];
+
+/// How many texts of the solver's own words stand at the end of the history: not those that the solver or an undo took away.
+fn texts(history: &History) -> usize {
+    let mut stand = BTreeSet::new();
+    for write in history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)).filter(|w| words(w)) {
+        let said = write.value.as_ref().and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")));
+        stand.remove(&write.name);
+        stand.extend(said.filter(|said| said.as_str() != Some("")).map(|_| &write.name));
+    }
+    stand.len()
+}
+
+fn words(write: &RecordWrite) -> bool {
+    WORDS.iter().any(|words| write.name.starts_with(words))
 }
 
 /// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
@@ -924,6 +948,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
+    let goes = |write: &&RecordWrite| !words(write);
     let blocks = history.transactions.iter().flat_map(|t| t.blocks.iter().chain(&t.block));
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     for t in &history.transactions {
@@ -958,17 +983,22 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 continue;
             }
             TransactionKind::Workspace if table.row(&t.row).is_some_and(|row| row.undo == UndoClass::Layout) => {
-                let records = Value::Array(t.records.iter().map(|r| r.to_json()).collect());
+                let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
             }
             TransactionKind::Workspace => {
-                let records = Value::Array(t.records.iter().map(|r| r.to_json()).collect());
+                let records: Vec<_> = t.records.iter().filter(goes).map(|r| r.to_json()).collect();
+                // No undo or redo names the row that writes them alone.
+                if t.row == SOLVE_NOTE_ROW {
+                    continue;
+                }
+                let records = Value::Array(records);
                 let result = t.result.clone().map_or(Value::Null, Value::String);
                 workspace("workspace", json::object([("row", text(&t.row)), ("records", records), ("result", result)]))
             }
             TransactionKind::Record => {
-                let record = t.record.as_ref().map_or(Value::Null, |r| r.to_json());
+                let record = t.record.as_ref().filter(goes).map_or(Value::Null, |r| r.to_json());
                 workspace("record", json::object([("row", text(&t.row)), ("record", record)]))
             }
             TransactionKind::Protection => {
@@ -996,6 +1026,10 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     }
     let state = c.state(&genesis.digest);
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
+    let left = texts(history);
+    if left > 0 {
+        log.workspace = json::object([("left_out", Value::Int(left as i64))]);
+    }
     Ok(log)
 }
 
@@ -1217,6 +1251,9 @@ struct Model {
     table: Table,
     profile: Option<NativeProfile>,
 }
+
+/// A log's bytes, and how many of the solver's texts it leaves out.
+type Written = (Vec<u8>, Option<Value>);
 
 /// What the live session's log is made of, as the store held it when an answer began.
 struct Live {
@@ -1622,9 +1659,9 @@ impl DocumentStore {
 }
 
 /// `value`, an object, with `fields` in place of its own of these names.
-fn filled<const N: usize>(mut value: Value, fields: [(&str, Value); N]) -> Value {
+fn filled(mut value: Value, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     if let Value::Object(held) = &mut value {
-        held.extend(fields.map(|(name, value)| (name.to_owned(), value)));
+        held.extend(fields.into_iter().map(|(name, value)| (name.to_owned(), value)));
     }
     value
 }
@@ -1698,8 +1735,14 @@ impl Live {
         Ok(log)
     }
 
+    /// The log's bytes, and how many of the solver's texts it leaves out, if any.
+    fn written(self) -> Result<Written, Error> {
+        let log = self.log()?;
+        Ok((c600_log::write(&log).map_err(from_problem)?, log.workspace.get("left_out").cloned()))
+    }
+
     fn bytes(self) -> Result<Vec<u8>, Error> {
-        c600_log::write(&self.log()?).map_err(from_problem)
+        self.written().map(|(bytes, _)| bytes)
     }
 }
 
@@ -2176,10 +2219,11 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
         Some(place) => (place, None),
         None => (claim(held, true)?.unwrap(), Some(live.unsaved() > 0)),
     };
-    let bytes = live.bytes()?;
+    let (bytes, left_out) = live.written()?;
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, &mut Vec::new())?;
-    logged(held, Some((&place.name, &bytes)))
+    let answer = logged(held, Some((&place.name, &bytes)))?;
+    Ok(filled(answer, left_out.map(|n| ("left_out", n))))
 }
 
 /// A draft's name, kind and contents.
@@ -2324,44 +2368,68 @@ fn check(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     })
 }
 
+/// What an export writes, of the moment of its admission.
+#[derive(Clone)]
+enum Input {
+    /// The live session's log, and the form that it is to have.
+    Log(LogFormat, Result<Arc<Written>, Error>),
+    /// A file that the layer made (K2 SM-11).
+    Made(Arc<Made>),
+}
+
 /// The issuing store, the agreed conversion and the only name publication can use.
 struct Export {
     issuer: Weak<Queue<u64>>,
-    format: LogFormat,
     place: Place,
     /// Whether no file may be there ([`unused`]), asked at the admission and again before the write.
     new: bool,
-    input: Result<Arc<Vec<u8>>, Error>,
+    input: Input,
 }
 
 fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
-    let (files, issuer) = held.with(|store| match format {
+    held.with(|store| match format {
         LogFormat::Mpult if store.model.profile.is_none() => Err(no_profile()),
-        _ => Ok((store.files.clone(), Arc::downgrade(&store.turns))),
+        _ => Ok(()),
     })?;
+    reserve_for(held, destination, |held| {
+        let written = held.with(|s| Ok(s.live()))?.written();
+        Ok(Input::Log(format, written.map(Arc::new)))
+    })
+}
+
+/// Takes the place first, and then reads what goes there.
+fn reserve_for<H: Held>(
+    held: &mut H,
+    destination: &str,
+    input: impl FnOnce(&mut H) -> Result<Input, Error>,
+) -> Result<Reserved, Error> {
+    let (files, issuer) = held.with(|store| Ok((store.files.clone(), Arc::downgrade(&store.turns))))?;
     let at = self::destination(held, files.as_ref(), destination)?;
     let (place, new) = held.with(|s| Ok((s.take(None, destination, at)?, s.asks)))?;
     pass(Point::Placed);
     unused(files.as_ref(), destination, new)?;
-    let input = held.with(|s| Ok(s.live()))?.bytes().map(Arc::new);
+    let input = input(held)?;
     pass(Point::Taken);
-    Ok(Reserved::new(Export { issuer, format, place, new, input }))
+    Ok(Reserved::new(Export { issuer, place, new, input }))
 }
 
 fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
     let (files, model, issuer) = held.with(|s| Ok((s.files.clone(), s.model.clone(), Arc::downgrade(&s.turns))))?;
-    let (format, destination, new, input) = reserved
-        .inspect(|e: &Export| {
-            e.issuer.ptr_eq(&issuer).then(|| (e.format, e.place.name.clone(), e.new, e.input.clone()))
-        })
+    let (destination, new, input) = reserved
+        .inspect(|e: &Export| e.issuer.ptr_eq(&issuer).then(|| (e.place.name.clone(), e.new, e.input.clone())))
         .flatten()
         .ok_or_else(cancelled)?;
-    let bytes = model.export((*input?).clone(), format, destination.ends_with(".gz"))?;
-    let answer = json::object([
-        ("format", text(format.name())),
-        ("file", text(&destination)),
-        ("sha256", text(&sha256_hex(&bytes))),
-    ]);
+    let (format, bytes, texts) = match input {
+        Input::Log(format, log) => {
+            let (log, left_out) = &*log?;
+            let bytes = model.export(log.clone(), format, destination.ends_with(".gz"))?;
+            (format.name(), bytes, left_out.clone().map(|n| ("left_out", n)))
+        }
+        Input::Made(made) => (made.format, made.bytes.clone(), Some(("texts", Value::Int(made.texts as i64)))),
+    };
+    let fields = [("format", text(format)), ("file", text(&destination)), ("sha256", text(&sha256_hex(&bytes)))];
+    let fields = fields.into_iter().chain(texts);
+    let answer = Value::Object(fields.map(|(key, value)| (key.to_owned(), value)).collect());
     unused(files.as_ref(), &destination, new)?;
     held.decide()?;
     let export = reserved.take().and_then(|e| e.downcast::<Export>().ok()).ok_or_else(cancelled)?;
@@ -2488,6 +2556,9 @@ macro_rules! documents {
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
             fn reserve(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
                 reserve(self, format, name)
+            }
+            fn reserve_made(&mut self, made: Made, name: &str) -> Result<Reserved, Error> {
+                reserve_for(self, name, |_| Ok(Input::Made(Arc::new(made))))
             }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }

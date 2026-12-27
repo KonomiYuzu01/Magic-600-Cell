@@ -81,6 +81,12 @@ internal interface ISolveHost
     /// <summary>Whether this is the host that the window holds now.</summary>
     bool Is(object? library, IntPtr handle);
     (bool Taken, string Answer, string Why) Lifecycle(string request);
+
+    /// <summary>Begins to open a solve beside the frame (m6h_lifecycle_start): its job, or 0 for none, and the answer, or why not.
+    /// </summary>
+    (ulong Job, string? Answer, string? Why) Begin(string request) => (0, null, SessionRows.NoSession);
+    /// <summary>The answer of the solve that the job opened, or why it opened none. Both null while it is at work.</summary>
+    (string? Answer, string? Why) Take(ulong job) => (null, SessionRows.NoSession);
 }
 
 /// <summary>What a question is about: a row that waits for the solver's confirmation, how a close ended, the mix of a new
@@ -175,6 +181,10 @@ internal sealed class SessionLifecycle
     /// <summary>And the window's own: what a copy's window does not do, and what no copy starts from.</summary>
     public const string CopysWindow = "this window is a practice copy: close it to return to your solve", NoWindow = "a practice copy opens from the solver's own window",
         NoCopy = "the folder holds no practice copy, so this window does not open it";
+    /// <summary>A plain start's: why no other solve is made or opened meanwhile, and what stands over the list where it opened none.</summary>
+    public const string OpensLast = "the last solve is being opened: stop it first", NotOpened = "The last solve did not open: ";
+    // The steps from one look at the opening to the next.
+    private const int Every = 10;
     /// <summary>The exit code of a measured run that ended over unsaved text. The others are 0, 1 for a script that stopped
     /// (ShellJumble.cs) and 3 for a close that did not answer (Shell.cs); 2 is a wrong launch (launch.py).</summary>
     public const int UnsavedExit = 4;
@@ -190,6 +200,9 @@ internal sealed class SessionLifecycle
     private bool choosing;
     // The frame of the last try to read what the host went over to.
     private ulong tried;
+    // Whether the start names no session and has not asked for the last solve yet, and the steps of its opening.
+    private bool plain;
+    private int steps;
 
     /// <param name="host">The host's calls.</param>
     /// <param name="menu">The twist menu's record file, or null: the host then takes the open solve's, or says it needs one.</param>
@@ -227,6 +240,11 @@ internal sealed class SessionLifecycle
     public string? Recovery => copy != null && Path.GetDirectoryName(copy) == Open.Folder ? copy : null;
     /// <summary>The folder of the solve that the window's start names, until that solve is opened (<see cref="Start"/>).</summary>
     public string? Named { get; set; }
+    /// <summary>The host's job that opens the last solve now, and the solve's short name, or null.</summary>
+    public (ulong Job, string Name)? Opening { get; private set; }
+    /// <summary>Whether a plain start is still at the last solve (<see cref="Step"/>). A window that may have no practice copy beside it
+    /// is a watched one, a measured run's or a copy's, and starts without it.</summary>
+    public bool Starts => plain && Beside != null || Opening != null;
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open. The host keeps
     /// the fixture's digest only (<see cref="OpenSolve.PracticeFixture"/>).</summary>
     public string? Fixture => Open.Practice ? practised : null;
@@ -253,7 +271,7 @@ internal sealed class SessionLifecycle
     {
         host = null;
         Open = OpenSolve.None;
-        (practised, copy, Named, Unread, Mix) = (null, null, null, null, null);
+        (practised, copy, Named, Unread, Mix, Opening, plain) = (null, null, null, null, null, null, false);
         Decline();
     }
 
@@ -281,6 +299,7 @@ internal sealed class SessionLifecycle
     {
         if (measured) Runs = menu != null ? folder : null;
         else Named = folder;
+        plain = !measured && folder == null && menu != null && !CopyWindow;
     }
 
     /// <summary>The fixture file that a practice copy of a level of Learn is made from, or why there is none, which names it.
@@ -316,6 +335,7 @@ internal sealed class SessionLifecycle
             Exit => null,
             _ when host == null => SessionRows.NoSession,
             New or Resume or Practice when CopyWindow => CopysWindow,
+            New or Resume when Starts => OpensLast,
             Practice when given == null && !Open.Practice && Beside is { Stands: true } => null,
             Practice when Measured || !Open.IsOpen => Unread ?? NeedsSolve,
             Reset when !Open.IsOpen => Measured ? NoSolve : Unread ?? SessionRows.NoSession,
@@ -339,6 +359,32 @@ internal sealed class SessionLifecycle
         // A copy's window never opens a solve: it reads what is in the folder before it opens it.
         if (CopyWindow && NoCopyIn(folder) is { } why) return new SolveCall(SolveEnd.Refused, why);
         return Send(Resume, folder);
+    }
+
+    /// <summary>One step of the window, once a frame was drawn. A plain start asks the host once for the solve that stood open last, and
+    /// takes it over when it stands. What there is to show then: the solve, or the list with the reason. Null at every other step,
+    /// and for a user without a solve. Nothing waits here, and nothing is tried again.</summary>
+    public SolveCall? Step()
+    {
+        if (!Starts || host == null) return null;
+        string? answer, why;
+        if (Opening is not { } opening)
+        {
+            plain = false;
+            (ulong job, answer, why) = host.Begin(Request(Resume, null));
+            if (why != null) return new SolveCall(SolveEnd.Listed, NotOpened + Plain(why));
+            using JsonDocument document = JsonDocument.Parse(answer!);
+            Opening = OpenSolve.Text(document.RootElement, "last") is { } name ? (job, SolveFolders.Short(name)) : null;
+            return null;
+        }
+        if (++steps % Every != 0) return null;
+        (answer, why) = host.Take(opening.Job);
+        if (answer == null && why == null) return null;
+        Opening = null;
+        if (answer == null) return new SolveCall(SolveEnd.Listed, NotOpened + Plain(why!));
+        string? notice = Notice(answer);
+        Adopt(OpenSolve.Read(answer), true);
+        return new SolveCall(SolveEnd.Switched, notice);
     }
 
     // Why there is no practice copy in this folder, or null. The first row of a copy's journal made it.
@@ -604,7 +650,8 @@ internal sealed class SessionLifecycle
         switch (command)
         {
             case New: json.WriteString("puzzle", PuzzleOf(given) ?? Standard); break;
-            // The question and the Console know a solve of the list by its name alone.
+            // Only a plain start names no folder. The question and the Console know a solve of the list by its name alone.
+            case Resume when given == null: json.WriteBoolean("last", true); break;
             case Resume: json.WriteString("session", Listed?.Invoke(given!) ?? given); break;
             case Reset: json.WriteString("session", Open.Session); break;
             case Practice when beside != null: json.WriteString("session", beside); json.WriteBoolean("open", false); break;

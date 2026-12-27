@@ -184,16 +184,18 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     [_LANGUAGE + "claim-matrix/check_matrix.py"],
     [_LANGUAGE + "kernel-interface/check_annex.py"],
     # The Rust workspace of the language (LP2): cargo test --locked --offline in rust/, without LP5's KN6 checker
-    # crate, whose tests run in the next check so that the two land on different shards.
-    ["tests/test_language_rust.py"],
+    # crate, whose tests run in a check of their own, and in three parts by crate, so that they land on different shards.
+    ["tests/test_language_rust.py", "--part", "1"],
+    ["tests/test_language_rust.py", "--part", "2"],
+    ["tests/test_language_rust.py", "--part", "3"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
     # --locked --offline --workspace in renderer/bridge, in five parts, each on a shard of its own in a pull request.
-    ["tests/test_render_ffi.py", "--part", "lifecycle"],
-    ["tests/test_render_ffi.py", "--part", "independent_audit"],
-    ["tests/test_render_ffi.py", "--part", "writes"],
-    ["tests/test_render_ffi.py", "--part", "flows"],
-    ["tests/test_render_ffi.py", "--part", "rest"],
+    ["tests/test_render_ffi.py", "--part", "1"],
+    ["tests/test_render_ffi.py", "--part", "2"],
+    ["tests/test_render_ffi.py", "--part", "3"],
+    ["tests/test_render_ffi.py", "--part", "4"],
+    ["tests/test_render_ffi.py", "--part", "5"],
     # The renderer core's CPU self-test (S-A2, C9): Visual Studio's C++ tools and the Windows SDK's dxc build the core
     # in an ignored folder under work/build, and its self-test runs the device-free checks. It creates no D3D12 device,
     # so a pass is source and build evidence, not Windows/DirectX evidence; --gpu, --stages and --poses are the owner's.
@@ -250,10 +252,12 @@ TIME_LIMIT_SECONDS = 1200
 # A check that needs longer, with its own limit. `cargo test` on the whole Rust workspace took 1045 s on the
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
-# runs as a check of its own with the same limit. The shard job's own limit is 120 minutes.
+# runs as a check of its own with the same limit. The rest went over that limit on 26 December 2026 and runs in three
+# parts since (rust_parts), each with the same limit. The shard job's own limit is 120 minutes.
 LONG_CHECK_SECONDS = {
     "tests/test_language_rust.py": 3600,
     "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_render_ffi.py": 2100,  # each of its parts builds the bridge first
     "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
 }
 # Extra environment variables passed to a check only in the full tier.
@@ -670,9 +674,11 @@ SECONDS = {
     "tests/test_stop_gate.py": 16, "tests/test_checkout_bytes.py": 15,
     "tests/test_print_identity.py": 14, "tests/test_b412_fixture.py": 13,
     "tests/test_log_workflow.py": 13, "tests/test_core.py": 12,
-    # Medians: the workspace without c600-checkers (1347 to 1765 s on those runs) and the checker crate on its own
-    # (1120 to 2052 s).
-    "tests/test_language_rust.py": 1460,
+    # Estimates until a CI run measures them: a third of the 2,700 s that the tests of the workspace without c600-checkers
+    # took on 26 December 2026, and 500 s of building each.
+    "tests/test_language_rust.py --part 1": 1400, "tests/test_language_rust.py --part 2": 1400,
+    "tests/test_language_rust.py --part 3": 1400,
+    # Median of the checker crate on its own (1120 to 2052 s).
     "tests/test_language_rust_checkers.py": 1557,
     "tests/test_ci_rust_cuts.py": 240,  # an estimate: one cold debug build of the checker crate
     "tests/test_kernel_oracle.py": 90,  # an estimate until a CI run measures it
@@ -691,13 +697,11 @@ SECONDS = {
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there. The lifecycle's time
-    # is an estimate, after 305 s of its tests. The writes (243 s and 110 s) left the rest when that ran over its 1100 s
-    # the same evening, with about 450 s of other tests. The flows (365 s) left it on 26 December, when a build of
-    # 314 s and more than 786 s of tests ran over the limit again.
-    "tests/test_render_ffi.py --part lifecycle": 750, "tests/test_render_ffi.py --part independent_audit": 590,
-    "tests/test_render_ffi.py --part writes": 600, "tests/test_render_ffi.py --part flows": 680,
-    "tests/test_render_ffi.py --part rest": 800,
+    # Estimates until a CI run measures them: a debug build of 245 s to 314 s and a fifth of 1,900 s of tests, by the runs
+    # of 26 December 2026. The parts are even (tests/test_render_ffi.py), so they grow together.
+    "tests/test_render_ffi.py --part 1": 680, "tests/test_render_ffi.py --part 2": 680,
+    "tests/test_render_ffi.py --part 3": 680, "tests/test_render_ffi.py --part 4": 680,
+    "tests/test_render_ffi.py --part 5": 680,
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.
@@ -1012,6 +1016,35 @@ def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -
         else:
             raw_shards[idx]["name"] = f"{pkg} (part {pos}/{len(other_indices)})"
     return raw_shards
+
+
+# Seconds of a crate's tests in a debug build on the Windows runner, by the full run on main of 26 December 2026; a crate
+# that is not here counts as DEFAULT_RUST_CRATE_SECONDS. The times only balance the parts.
+WINDOWS_RUST_SECONDS = {
+    "c600-command": 650, "c600-jumble": 336, "c600-session": 246, "c600-k2-judge": 230, "c600-jumble-tool": 227,
+    "c600-research": 177, "c600-library": 167, "c600-tools": 157, "c600-display": 153, "c600-migrate": 45,
+}
+
+
+def rust_parts(count: int, without: frozenset[str], root: Path = ROOT) -> list[list[str]] | None:
+    """Every crate of the Rust workspace but those in `without`, as Cargo lists them, in `count` parts of similar time.
+    Crates that one `cargo test` call must hold together stay together. None if Cargo cannot say which crates there are
+    or which belong together, so that no crate is left out unseen."""
+    members = rust_workspace(root)
+    by_name = {package["name"]: package for package in (members or {}).values()}
+    if not by_name or not without <= set(by_name):
+        return None
+    groups = _feature_groups(by_name, sorted(set(by_name) - without))
+    if groups is None:
+        return None
+    parts: list[list[str]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+    weighed = [(sum(WINDOWS_RUST_SECONDS.get(name, DEFAULT_RUST_CRATE_SECONDS) for name in group), group) for group in groups]
+    for seconds, group in sorted(weighed, key=lambda one: (-one[0], one[1])):
+        index = min(range(count), key=lambda k: (loads[k], k))
+        parts[index].extend(group)
+        loads[index] += seconds
+    return [sorted(part) for part in parts]
 
 
 def rust_shards(

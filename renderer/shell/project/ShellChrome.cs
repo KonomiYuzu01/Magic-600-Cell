@@ -38,6 +38,7 @@ public sealed class ShellChrome
     private static readonly (string Id, string Title)[] Panes =
     {
         ("editor", "Editor"), ("preview", "Preview"), ("canvas", "Canvas"), ("scriptview", "Script view"), ("greybox", "Greybox"),
+        ("orbits", "Orbits"), ("record", "Record"),
     };
     public const string NotHere = "not in this build yet";
 

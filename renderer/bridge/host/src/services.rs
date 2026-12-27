@@ -50,7 +50,8 @@
 //! A Save As and an export that a window sends write over no file by themselves. When the file is there and is not the
 //! document's own, nothing is written, and the answer is the refused receipt with `KN5:input.confirmation_required` in
 //! `status` and `"exists": true` beside it. The window asks the solver, and sends the row again with `"replace": true` in the
-//! expectation, which only these two rows know. A file that another document or operation has is refused in every case, with
+//! expectation, which only the rows that write a file know. The record of a solve as a file (`file.solve.record.export`) is
+//! such an export. A file that another document or operation has is refused in every case, with
 //! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
 //!
 //! `filter.save` writes over no saved filter by itself either. Where one has the name, the refused receipt
@@ -64,7 +65,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
     DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::{
@@ -560,7 +561,8 @@ palette.alias explore.set view.preview.open view.pin view.compare.wipe history.d
 session.undo.partial operation.preview.commit session.rollback research.archive.inventory research.claims
 research.check.report evidence.word research.runs research.obligations research.archive.import research.check.run
 research.run.reproduce research.bundle.export research.obligation.export file.document.new file.document.open
-jumble.word.commit setup.search setup.row.use sound.set reward.set";
+jumble.word.commit setup.search setup.row.use sound.set reward.set
+solve.record.note file.solve.record.export";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {
@@ -612,7 +614,7 @@ fn numbered(d: &Value) -> bool {
 
 /// Whether `row` writes to a file that it names, so that its expectation may say `replace` (the module's words).
 fn replaces(row: &str) -> bool {
-    matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW)
+    matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW | RECORD_FILE_ROW)
 }
 
 /// Whether the expectation of `row` may say `replace` with `given`.

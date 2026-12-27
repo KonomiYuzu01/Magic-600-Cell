@@ -568,13 +568,13 @@ internal static partial class Program
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
         RadialEntry[] workspaces = keys.Radials["radial.workspace"].Entries.ToArray();
-        Check(workspaces.Length == 5 && workspaces.All(e => e.Label != null), "the workspace radial's entries carry their own labels");
+        Check(workspaces.Length == 6 && workspaces.All(e => e.Label != null), "the workspace radial's entries carry their own labels");
         foreach (RadialEntry e in workspaces)
         {
             Equal(registry.TipOf(e), e.Label!, "the tooltip of " + e.Argument);
             Check(registry.TipOf(e) != registry.Commands[e.Command].Help, "the tooltip of " + e.Argument + " is the command's note");
         }
-        Equal(workspaces.Select(registry.TipOf).Distinct().Count(), 5, "the workspace items' tooltips are told apart");
+        Equal(workspaces.Select(registry.TipOf).Distinct().Count(), 6, "the workspace items' tooltips are told apart");
         RadialEntry plain = keys.Radials["radial.view"].Entries.First(e => e.Label == null);
         Equal(registry.TipOf(plain), registry.Commands[plain.Command].Help, "an entry with no label keeps the command's help");
     }

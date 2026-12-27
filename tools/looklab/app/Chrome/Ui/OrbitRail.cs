@@ -46,7 +46,7 @@ public sealed partial class OrbitRail : PanelContainer
 
     public OrbitRail(IRailSource source, Func<TokenSet> tokens)
     {
-        this.source = source; this.tokens = tokens; Name = "OrbitRail"; ThemeTypeVariation = "RailGround";
+        this.source = source; this.tokens = tokens; wish = new OrbitWish(source); Name = "OrbitRail"; ThemeTypeVariation = "RailGround";
         HelpTopics.Mark(this, "orbit");
         column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 0); AddChild(column);
         var top = new HBoxContainer(); column.AddChild(top);
@@ -89,15 +89,30 @@ public sealed partial class OrbitRail : PanelContainer
     {
         // D-F5: raised on every click, the one that only opens or closes the working orbit's cell too: the facts follow the
         // cell the solver last clicked, and that click names the same orbit, so the entry shown is the same one.
-        Safe.Raise(Chosen, orbit);
+        wish.Drop(); Safe.Raise(Chosen, orbit);
         RailPress came = source.Press(orbit);
         if (came == RailPress.Open && (source.Sample != null || Opened != null)) Expanded = Expanded == orbit ? null : orbit;
         Refresh();
         if (came == RailPress.Switch) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
     }
 
+    // K2 gap package 8a: a press on the map of the orbits: the same press, with the same question, and the orbit's page then opens
+    // here. A page that is open stays.
+    private readonly OrbitWish wish;
+    public void Open(int orbit)
+    {
+        wish.Drop(); Safe.Raise(Chosen, orbit);
+        if (source.Press(orbit) == RailPress.Switch) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
+        wish.Ask(orbit); Refresh();
+    }
+
     private void Decline() { source.Answer(false); Refresh(); }
-    private void Confirm() { int? orbit = source.Answer(true); Refresh(); if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to)); }
+    private void Confirm()
+    {
+        int? page = wish.Drop(), orbit = source.Answer(true); Refresh();
+        if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to));
+        if (page is { } asked) { wish.Ask(asked); Refresh(); }
+    }
 
     // The question's row, built when a question opens and taken away when it closes. Confirm takes the keyboard: Enter
     // confirms, Tab goes to Cancel, Escape declines. The control that had the keyboard before gets it back.
@@ -153,6 +168,7 @@ public sealed partial class OrbitRail : PanelContainer
         typed.AddThemeColorOverride("font_color", t.C(Jump.Held || !Undefined ? "rail.cell.working" : Numeral.Undefined.Role));
         finished.Text = source.FinishedWords; finished.Visible = finishedLock.Visible = source.Finished != null;
         cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();
+        if (wish.Met() is { } met && (source.Sample != null || Opened != null)) Expanded = met;
         // In an open solve the opened cell is the working orbit's, so it goes over to the next one with a switch.
         if (source.Sample == null && Expanded != null && Cells().FirstOrDefault(cell => cell.Working) is { } works) Expanded = works.Orbit;
         Control? next = Expanded is { } open ? source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open) : null;

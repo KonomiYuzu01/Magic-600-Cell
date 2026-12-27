@@ -10,6 +10,8 @@
 //!   the host's module set (`c600_module::Modules`, LP4-2), in the solving profile and in the author class that
 //!   [`m6e_set_author`] gave the document, the solver's own at first. A check creates a candidate and grants nothing; it never activates (EV1.8,
 //!   EV1.11).
+//! - **Imports:** a script imports a module that may be copied by its name (`import w "words";`). [`m6e_set_modules`] says
+//!   which copies are in use, and the check's answer says which text each import uses. An import by a digest stays literal.
 //! - **Activate:** [`m6e_activate`] is the explicit switch (EV1.11, EV1.13): the panel passes the candidate digest and
 //!   the check reference that the check answered and the active digest it expects. The panel offers it as a palette
 //!   entry with no default key (LP4 plan, integrator default).
@@ -29,18 +31,24 @@ use std::ptr;
 
 use c600_check::{Grant, Policy};
 use c600_digest::{hex, sha256};
-use c600_editor::{complete, diagnose, parse, Document, Envelope, ModuleContext, OutlineKind, Stage, Units, Verdict};
+use c600_editor::{complete, diagnose, parse, Document, Envelope, OutlineKind, SourceRange, Stage, Units, Verdict};
 use c600_kernel::json::{self, Value as Json};
-use c600_module::code::MODULE_NOT_CHECKED;
+use c600_module::code::{DEPENDENCY_MISSING, MODULE_NOT_CHECKED};
+use c600_module::fork::{Materialized, Misplaced, Stands};
 use c600_module::{resolve, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, Modules, Refusal};
 use c600_run::provenance::{Author, Profile};
+use c600_tools::tool::{checker, contract};
 
 pub mod customisation;
+mod imports;
+
+use imports::Read;
 
 /// The version of this C interface. The shell refuses a library that answers another. Version 2 runs no program: the
 /// host does (`m6h_set_program`), on the active version that [`m6e_activate`] answers. Version 3 checks every exported
-/// command at once, so [`m6e_check`] names no entry, and [`m6e_set_author`] takes a fork's lineage.
-pub const M6E_ABI_VERSION: u32 = 3;
+/// command at once, so [`m6e_check`] names no entry, and [`m6e_set_author`] takes a fork's lineage. Version 4 adds
+/// [`m6e_set_modules`].
+pub const M6E_ABI_VERSION: u32 = 4;
 
 pub const M6E_OK: i32 = 0;
 /// A null or malformed argument, or a buffer too small for a text.
@@ -94,14 +102,16 @@ fn digest(digest: &[u8; 32]) -> Json {
 const AUTHORS: [Author; 4] = [Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown];
 
 fn modules(policy: &HostPolicy) -> Modules {
-    Modules::new(Identity::full(), c600_tools::tool::contract(), c600_tools::tool::checker(), Grant::none())
-        .with_policy(Some(policy.clone()))
+    Modules::new(Identity::full(), contract(), checker(), Grant::none()).with_policy(Some(policy.clone()))
 }
 
 /// A handle: the panel's document and the solver's modules as the editor checked them.
 pub struct ShellEditor {
     document: Document,
-    context: ModuleContext,
+    /// The copies in the place of shipped modules, as the host told them last.
+    stands: Stands,
+    /// The document with the texts of its imports.
+    read: Read,
     modules: Modules,
     /// The policy of the module set, with the lineage of every fork checked here.
     policy: HostPolicy,
@@ -120,9 +130,11 @@ impl ShellEditor {
     /// A handle with an empty document in `units`.
     pub fn new(units: Units) -> ShellEditor {
         let policy = HostPolicy::v1();
+        let (document, stands) = (Document::open(Vec::new(), units), Stands::new());
         ShellEditor {
-            document: Document::open(Vec::new(), units),
-            context: ModuleContext::new(),
+            read: Read::of(&document, &stands),
+            document,
+            stands,
             modules: modules(&policy),
             policy,
             author: Author::Own,
@@ -136,6 +148,7 @@ impl ShellEditor {
 
     fn set_text(&mut self, bytes: Vec<u8>) {
         self.document = Document::open(bytes, self.document.units());
+        self.read = Read::of(&self.document, &self.stands);
         self.answer = json::object([("digest", text(self.document.digest()))]).canonical();
     }
 
@@ -150,8 +163,9 @@ impl ShellEditor {
 
     /// A source range as `{"start", "end", "line", "column"}`: the endpoints in the declared units, the start's line
     /// and column (1-based, the column in scalars).
-    fn place(&self, range: &c600_editor::SourceRange) -> Json {
-        let Ok(host) = self.document.host(range) else { return Json::Null };
+    fn place(&self, range: &SourceRange) -> Json {
+        let range = self.read.place(&self.document, range);
+        let Ok(host) = self.document.host(&range) else { return Json::Null };
         let head = self.document.text().and_then(|t| t.get(..range.start)).unwrap_or("");
         let line = head.matches('\n').count() + 1;
         let column = head.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
@@ -160,9 +174,9 @@ impl ShellEditor {
     }
 
     fn diagnose(&mut self) -> Result<(), Failure> {
-        let digest = self.document.digest().to_owned();
-        let diagnosis = diagnose(&self.document, &digest, &self.context).map_err(envelope)?;
-        let parsed = parse(&self.document, &self.context.edition);
+        let (digest, read) = (self.document.digest().to_owned(), &self.read);
+        let diagnosis = diagnose(&read.document, read.document.digest(), &read.context).map_err(envelope)?;
+        let parsed = parse(&read.document, &read.context.edition);
         let exports: Vec<Json> = parsed
             .outline
             .iter()
@@ -178,14 +192,15 @@ impl ShellEditor {
                 Some(json::object([("name", text(item.name.clone()?)), ("at", self.place(&item.range))]))
             })
             .collect();
-        let diagnostics: Vec<Json> = diagnosis
-            .diagnostics
-            .iter()
-            .map(|d| {
-                let at = d.span.as_ref().map_or(Json::Null, |span| self.place(span));
-                json::object([("code", text(d.code)), ("summary", text(d.summary.clone())), ("at", at)])
-            })
-            .collect();
+        let told = |code: &str, summary: &str, span: Option<&SourceRange>| {
+            let at = span.map_or(Json::Null, |span| self.place(span));
+            json::object([("code", text(code)), ("summary", text(summary)), ("at", at)])
+        };
+        // What is wrong with an import says more than the services, which only miss its text.
+        let at = |why: &Misplaced| SourceRange::new(&*digest, why.at.start, why.at.end);
+        let wrong = read.wrong.iter().map(|why| told(why.code, &why.words, Some(&at(why))));
+        let found = diagnosis.diagnostics.iter().filter(|d| read.wrong.is_empty() || d.code != DEPENDENCY_MISSING);
+        let diagnostics = wrong.chain(found.map(|d| told(d.code, &d.summary, d.span.as_ref()))).collect();
         let (verdict, stage, module) = match &diagnosis.verdict {
             Verdict::Checked(candidate) => ("checked", Json::Null, text(candidate.module.clone())),
             Verdict::Refused => ("refused", Json::Null, Json::Null),
@@ -213,7 +228,9 @@ impl ShellEditor {
     }
 
     fn complete(&mut self, position: usize) -> Result<(), Failure> {
-        let answer = complete(&self.document, self.document.digest(), position, &self.context).map_err(envelope)?;
+        let read = &self.read;
+        let position = read.position(&self.document, position).map_err(envelope)?;
+        let answer = complete(&read.document, read.document.digest(), position, &read.context).map_err(envelope)?;
         let candidates: Vec<Json> = answer
             .candidates
             .iter()
@@ -234,7 +251,7 @@ impl ShellEditor {
     /// The entries of a check, in the document's order: the exported commands, or the exported functions of a document
     /// that has none (the host's rule, `m6h_set_program`).
     fn entries(&self) -> Vec<String> {
-        let parsed = parse(&self.document, &self.context.edition);
+        let parsed = parse(&self.read.document, &self.read.context.edition);
         let of = |kind: OutlineKind| -> Vec<String> {
             let exported = parsed.outline.iter().filter(|item| item.exported && item.kind == kind);
             exported.filter_map(|item| item.name.clone()).collect()
@@ -247,24 +264,27 @@ impl ShellEditor {
         }
     }
 
-    /// Checks the buffer as the single-file module its header names, with its [`Self::entries`].
-    fn check(&mut self) -> Result<(), Failure> {
-        let current = self.document.digest().to_owned();
-        let diagnosis = diagnose(&self.document, &current, &self.context).map_err(envelope)?;
-        let module = match diagnosis.verdict {
-            Verdict::Checked(candidate) => candidate.module,
+    /// The module that the buffer's header names, once its diagnosis is `checked`.
+    fn diagnosed(&self) -> Result<String, Failure> {
+        let read = &self.read;
+        let diagnosis = diagnose(&read.document, read.document.digest(), &read.context).map_err(envelope)?;
+        match diagnosis.verdict {
+            Verdict::Checked(candidate) => Ok(candidate.module),
             _ => {
-                let (code, summary) = diagnosis
-                    .diagnostics
-                    .first()
-                    .map_or((MODULE_NOT_CHECKED, String::new()), |d| (d.code, d.summary.clone()));
-                return Err(refused(code, format!("the draft does not check yet: {summary}")));
+                let wrong = read.wrong.first().map(|why| (why.code, why.words.clone()));
+                let first = || diagnosis.diagnostics.first().map(|d| (d.code, d.summary.clone()));
+                let (code, summary) = wrong.or_else(first).unwrap_or((MODULE_NOT_CHECKED, String::new()));
+                Err(refused(code, format!("the draft does not check yet: {summary}")))
             }
-        };
+        }
+    }
+
+    /// The buffer as the single file of the module `module`, which imports nothing.
+    fn alone(&self, module: &str) -> Result<Materialized, Failure> {
         let bytes = self.document.bytes().to_vec();
         let manifest = Manifest {
-            module: module.clone(),
-            edition: self.context.edition.clone(),
+            module: module.to_owned(),
+            edition: self.read.context.edition.clone(),
             source: sha256(&bytes),
             dependencies: Vec::new(),
             capabilities: Vec::new(),
@@ -275,6 +295,18 @@ impl ShellEditor {
         .bytes();
         let files = Files::new().with(SOURCE_FILE, &bytes);
         let lock = resolve(&manifest, &files).map_err(refusal)?.bytes();
+        Ok(Materialized { files, manifest, lock, effective: Vec::new() })
+    }
+
+    /// Checks the buffer as the module its header names, with the texts that it imports and its [`Self::entries`].
+    fn check(&mut self) -> Result<(), Failure> {
+        let module = self.diagnosed()?;
+        let script = self.read.script.as_ref();
+        let script = script.map(|script| script.assemble(self.author, &self.stands, contract(), checker()));
+        let script = script.transpose().map_err(|why| refused(why.code, why.words))?;
+        let alone = if script.is_none() { Some(self.alone(&module)?) } else { None };
+        let package = script.as_ref().map(|script| &script.package).or(alone.as_ref());
+        let Materialized { files, manifest, lock, .. } = package.expect("a script or a single file");
         let names = self.entries();
         if names.is_empty() {
             return Err(refused(MODULE_NOT_CHECKED, "the draft exports no command and no function"));
@@ -294,7 +326,11 @@ impl ShellEditor {
             policy: Policy::interim(),
         };
         let entries: Vec<Entry> = names.iter().map(entry).collect();
-        let candidate = self.modules.check(&manifest, &lock, &files, &entries).map_err(refusal)?;
+        let candidate = match &script {
+            Some(script) => self.modules.check_script(script, &entries),
+            None => self.modules.check(manifest, lock, files, &entries),
+        }
+        .map_err(refusal)?;
         let active = self.modules.active(&module).map_or(Json::Null, |d| digest(&d));
         let utf8 = |bytes: &[u8]| text(String::from_utf8_lossy(bytes));
         let program = json::object([
@@ -302,22 +338,23 @@ impl ShellEditor {
             ("entries", Json::Array(names.iter().map(text).collect())),
             ("author", text(self.author.name())),
             ("closure", digest(&candidate.digest)),
-            ("source", digest(&candidate.source)),
+            ("source", text(self.document.digest())),
             ("file", text(SOURCE_FILE)),
-            ("manifest", utf8(&manifest)),
-            ("lock", utf8(&lock)),
-            ("text", utf8(&bytes)),
+            ("manifest", utf8(manifest)),
+            ("lock", utf8(lock)),
+            ("text", utf8(self.document.bytes())),
         ]);
         self.programs.insert(module.clone(), program);
-        self.answer = json::object([
+        let answer = json::object([
             ("module", text(module)),
             ("entries", Json::Array(names.iter().map(text).collect())),
             ("candidate", digest(&candidate.digest)),
             ("reference", digest(&candidate.reference.0)),
-            ("source", digest(&candidate.source)),
+            ("source", text(self.document.digest())),
             ("active", active),
-        ])
-        .canonical();
+        ]);
+        let answer = script.iter().fold(answer, |answer, script| imports::with_imports(answer, &script.used));
+        self.answer = answer.canonical();
         Ok(())
     }
 
@@ -567,13 +604,38 @@ pub unsafe extern "C" fn m6e_set_author(
     }
 }
 
+/// Tells the library which texts the solver's imports by name use: `stands` (UTF-8 JSON, `stands_len` bytes) is the host's
+/// answer to `{"do": "stands"}` (`m6h_overlay_copies`), or empty when nothing stands in for a shipped module. The panel
+/// gives it before each diagnosis and check. Each copy is read with its whole record; anything else answers
+/// [`M6E_E_INVALID_ARGUMENT`] and changes nothing. An import by a digest never asks it.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `stands` is null with length 0 or points to its readable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6e_set_modules(handle: *mut ShellEditor, stands: *const u8, stands_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_editor(handle, |editor| {
+            let told = imports::stands(utf8(stands, stands_len, "list of modules")?);
+            editor.stands = told.ok_or_else(|| invalid("this is not the host's list of the modules in use"))?;
+            editor.read = Read::of(&editor.document, &editor.stands);
+            Ok(())
+        })
+    }
+}
+
 /// Checks the buffer as the single-file module its header names, with every exported command as an entry (every exported
 /// function when it has no command), in the document's author class ([`m6e_set_author`]) and the solving profile (EV1.2,
 /// EV1.11). A draft whose diagnosis is not `checked` or that exports neither, and a check the module set refuses, answer
 /// [`M6E_E_REFUSED`] with the first code. A successful check
 /// creates the module's candidate and activates nothing. [`m6e_answer`] gives `{"module", "entries", "candidate",
 /// "reference", "source", "active"}` in hex: the candidate's closure digest and check reference, which
-/// [`m6e_activate`] takes, its source digest, and the active version's digest or null.
+/// [`m6e_activate`] takes, the digest of the buffer's text, and the active version's digest or null. For a text with an
+/// import it has `imports` too, in the text's order: `{"alias", "module", "copy", "digest", "pinned"}`, with the shipped
+/// module, the name and the digest of the solver's copy that is used in its place (both null for the shipped text), and
+/// whether the import names its text by a digest.
 ///
 /// # Safety
 ///

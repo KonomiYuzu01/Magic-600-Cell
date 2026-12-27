@@ -719,10 +719,10 @@ pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved,
+    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved,
     SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    LOG_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
     decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
@@ -742,6 +742,7 @@ pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::check::{BuiltCheck, CheckJob, CHECK_ROW};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::library::{
@@ -820,6 +821,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/layout.rs", include_bytes!("keys/layout.rs")),
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
+    ("c600-command/src/layer/check.rs", include_bytes!("layer/check.rs")),
     ("c600-command/src/layer/completion.rs", include_bytes!("layer/completion.rs")),
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
@@ -839,10 +841,12 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
+    ("c600-command/src/layer/record_file.rs", include_bytes!("layer/record_file.rs")),
     ("c600-command/src/layer/roles.rs", include_bytes!("layer/roles.rs")),
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
+    ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),

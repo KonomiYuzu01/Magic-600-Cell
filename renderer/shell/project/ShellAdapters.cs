@@ -122,7 +122,7 @@ internal static partial class ShellAdapters
         frame.Model.Changed += steps.Follow;
         // A layout as the program ships it knows no steps, so each one gets them when it is shown or reset. One that the solver
         // edited gets them beside what they have, once.
-        void show() { if (steps.Stand(frame.Workspace, frame.WorkspaceModified)) frame.Furnished(SolvingSteps.Pane); }
+        void show() { if (steps.Stand(frame.Workspace, frame.WorkspaceModified, frame.OwnHolds(OrbitMap.Pane))) frame.Furnished(SolvingSteps.Pane); }
         frame.WorkspaceSelected += _ => show();
         // After every handler of the rebuild, so that the pane is a step of the layout history by itself.
         frame.Rebuilt += () => { show(); if (steps.Owed) Callable.From(() => steps.Give(frame.Workspace)).CallDeferred(); };

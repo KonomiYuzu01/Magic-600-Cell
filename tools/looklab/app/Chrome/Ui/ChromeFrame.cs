@@ -569,6 +569,8 @@ public sealed partial class ChromeFrame : Control
     public bool HasWorkspace(string id) => OwnArrangement(id) != null;
     public string WorkspaceName(string id) => Workspaces.Names.TryGetValue(id, out string? name) ? name : keeps?.Name(id) ?? id;
     public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Workspaces);
+    // K2 gap package 8a: whether the layout in use has this pane of its own, wherever the solver has it now.
+    public bool OwnHolds(string pane) => WorkspaceSet.Holds(OwnArrangement(Workspace), pane);
     private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
 
     // ADR-D03 C20 (ADR-D03.6): a layout that a program prepared, for a host that holds layout previews (the shell with
@@ -1188,6 +1190,8 @@ public sealed partial class ChromeFrame : Control
         row.AddChild(new VSeparator());
         foreach (string id in Workspaces.Order)
         {
+            // A layout with no place in the bar has its tab while it is the one in use.
+            if (!shipped.InBar(id) && id != Workspace) continue;
             bool modified = id == Workspace && WorkspaceModified;
             Button tab = ChromeWidgets.Tool(Workspaces.Names[id] + (modified ? " •" : ""), Hint("Workspace: " + Workspaces.Names[id] + (modified ? " (rearranged)" : ""), "workspace.set", "layout:" + id), true, "TabButton");
             if (!Labels && ChromeIcons.Glyph("workspace." + id) != null) ChromeIcons.Apply(tab, "workspace." + id, Tokens.Px("icon.medium"));

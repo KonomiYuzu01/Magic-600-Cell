@@ -32,6 +32,9 @@ public sealed record SolveMoment(string Opening, string Session, long Epoch, str
         long Number(string field) => r.GetProperty(field).GetInt64();
         return new(opening, Text("session"), Number("epoch"), Text("identity"), Text("mode"), Text("head"), Number("state"), Number("workspace"), Number("protection"), Text("digest"));
     }
+
+    // The revision, as a row that reads the present state names it.
+    public string Revision() => JsonSerializer.Serialize(new { session = Session, epoch = Epoch, identity = Identity, mode = Mode, head = Head, state = State, workspace = Workspace, protection = Protection, digest = Digest });
 }
 
 // Why the host, or this file, gives something not: the code and the words for the screen.

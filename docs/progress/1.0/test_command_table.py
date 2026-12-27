@@ -45,10 +45,15 @@ class CommandTableTests(unittest.TestCase):
         cls.lp4 = builder.load(HERE / "command-rows-lp4.json")
         # ADR-D02's word commit (finding D02-01; ADR-D01.12, revision 6).
         cls.d02 = builder.load(HERE / "command-rows-d02.json")
-        # K2's settings of sound and of the small marks, the last delta (SM-01, SM-12; owner, 25 December 2026).
+        # K2's settings of sound and of the small marks (SM-01, SM-12; owner, 25 December 2026).
         cls.own = builder.load(HERE / "command-rows-28a.json")
+        # K2's words on the record of a solve (SM-03; owner, 25 December 2026).
+        cls.record = builder.load(HERE / "command-rows-28b.json")
+        # K2's record of a solve as a file, the last delta (SM-03, SM-11; owner, 25 December 2026).
+        cls.record_file = builder.load(HERE / "command-rows-28c.json")
         cls.table = builder.build_table(
-            delta=[cls.delta, cls.language, cls.design, cls.commit, cls.research, cls.lp4, cls.d02, cls.own])
+            delta=[cls.delta, cls.language, cls.design, cls.commit, cls.research, cls.lp4, cls.d02, cls.own, cls.record,
+                   cls.record_file])
         cls.by_id = {r["id"]: r for r in cls.table["commands"]}
 
     def build(self, **overrides):
@@ -461,7 +466,8 @@ class CommandTableTests(unittest.TestCase):
 
     def test_each_delta_row_rejects_each_missing_or_optional_required_argument(self):
         required = builder.DELTA_REQUIRED_ARGUMENTS
-        deltas = (self.delta, self.language, self.design, self.commit, self.lp4, self.d02, self.own)
+        deltas = (self.delta, self.language, self.design, self.commit, self.lp4, self.d02, self.own, self.record,
+                  self.record_file)
         self.assertEqual(set(required), {r["id"] for part in deltas for group in ("add", "amend") for r in part[group]})
         for position, part in enumerate(deltas):
             for group in ("add", "amend"):
@@ -519,10 +525,11 @@ class CommandTableTests(unittest.TestCase):
         # queries, three file rows and two workspace rows; then LP4's six document rows in command-rows-lp4.json
         # (ADR-D01.84): two app, three file and one query row; then ADR-D02's commit row, jumble.word.commit, in
         # command-rows-d02.json, and there too the setup slot's query and workspace row (ADR-D01.68); then the two
-        # workspace rows of the program's own settings in command-rows-28a.json.
-        self.assertEqual(len(self.table["commands"]), 220)
-        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (88, 47, 20))
-        self.assertEqual((counts["query"], counts["file"], counts["app"]), (46, 12, 7))
+        # workspace rows of the program's own settings in command-rows-28a.json, the one of the words on a record in
+        # command-rows-28b.json, and the file row of the record in command-rows-28c.json.
+        self.assertEqual(len(self.table["commands"]), 222)
+        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (89, 47, 20))
+        self.assertEqual((counts["query"], counts["file"], counts["app"]), (46, 13, 7))
         for name in ("twist.apply", "jumble.twist.menu"):
             row = self.by_id[name]
             self.assertEqual(row["preview"], "none")
@@ -561,7 +568,7 @@ class CommandTableTests(unittest.TestCase):
         # what ran, which no undo removes (LB5.7).
         self.assertEqual(none, {"session.timer.start", "session.timer.stop", "operation.preview.cancel", "grip.select",
                                 "input.destination.set", "recording.start", "recording.stop", "recording.play",
-                                "research.check.run", "research.run.reproduce"})
+                                "research.check.run", "research.run.reproduce", "solve.record.note"})
 
     def test_adr_d01_view_and_workspace_rows_are_data_only(self):
         # Owner, 22 November 2026, item 3: ordinary edits after the LP3 freeze, data only, no gate and no commit row.
@@ -602,10 +609,12 @@ class CommandTableTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in self.table["commands"] if r["id"].endswith((".undo", ".redo"))},
                          builder.UNDO_ROWS | builder.LAYOUT_UNDO_ROWS)
         # The research delta, command-rows-research.json, comes after the commit delta (item 3.1), then LP4's
-        # command-rows-lp4.json, ADR-D02's command-rows-d02.json and K2's command-rows-28a.json.
+        # command-rows-lp4.json, ADR-D02's command-rows-d02.json and K2's command-rows-28a.json, command-rows-28b.json and
+        # command-rows-28c.json.
         self.assertEqual(builder.DELTA_FILES[2:],
                          ("command-rows-design.json", "command-rows-commit.json", "command-rows-research.json",
-                          "command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json"))
+                          "command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json",
+                          "command-rows-28b.json", "command-rows-28c.json"))
         mutant = deepcopy(self.design)
         next(r for r in mutant["add"] if r["id"] == "explore.set")["kind"] = "commit"
         with self.assertRaisesRegex(builder.TableError, "commit requires commit lane"):
@@ -916,7 +925,8 @@ class CommandTableTests(unittest.TestCase):
         # LP4-14 (owner decisions of 23 November 2026): the six document rows are ordinary additions in
         # command-rows-lp4.json, each with ADR-D01.84 as its source; the three log rows are amended under ADR-D01.82.
         # Only ADR-D02's delta and K2's come after it.
-        self.assertEqual(builder.DELTA_FILES[-3:], ("command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json"))
+        self.assertEqual(builder.DELTA_FILES[-5:], ("command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json",
+                                                    "command-rows-28b.json", "command-rows-28c.json"))
         expected = {
             "file.document.new": ("app", "none", False, {"kind": "log | script"}),
             "file.document.open": ("file", "none", False, {"file": "FileRef"}),
@@ -961,7 +971,7 @@ class CommandTableTests(unittest.TestCase):
     def test_d02_word_commit_row(self):
         # ADR-D02 finding D02-01 and ADR-D01.12 (revision 6): the word the solver picked commits whole, as one journal
         # transaction on the solver's action, with every recheck before any write. It is its delta's only commit.
-        self.assertEqual(builder.DELTA_FILES[-2], "command-rows-d02.json")
+        self.assertEqual(builder.DELTA_FILES[-4], "command-rows-d02.json")
         self.assertEqual(([r["id"] for r in self.d02["add"]], self.d02["amend"]),
                          (["jumble.word.commit", "setup.search", "setup.row.use"], []))
         row, menu = self.by_id["jumble.word.commit"], self.by_id["jumble.twist.menu"]
@@ -980,7 +990,7 @@ class CommandTableTests(unittest.TestCase):
     def test_rows_of_the_programs_own_settings(self):
         # K2 SM-01 and SM-12 (owner, 25 December 2026): sound and the small marks. They change the window only, so they take
         # no gate, no lane, no preview and no token, and the layout history undoes them as it does motion.preset.set.
-        self.assertEqual(builder.DELTA_FILES[-1], "command-rows-28a.json")
+        self.assertEqual(builder.DELTA_FILES[-3], "command-rows-28a.json")
         self.assertEqual(([r["id"] for r in self.own["add"]], self.own["amend"]), (["sound.set", "reward.set"], []))
         model = self.by_id["motion.preset.set"]
         for name, arguments, optional in (
@@ -995,6 +1005,33 @@ class CommandTableTests(unittest.TestCase):
                 self.assertIn("The solver's hand only", row["note"])
         # The draft row that the marks had before is no second name for the same thing.
         self.assertNotIn("appearance.rewards.set", self.by_id)
+
+    def test_the_row_of_the_words_on_a_record(self):
+        # K2 SM-03 (owner, 25 December 2026): the words are the solver's alone, and no undo or redo reaches them. An undoable
+        # write would drop the redo of the turns. It names what session.completion reads.
+        self.assertEqual(builder.DELTA_FILES[-2], "command-rows-28b.json")
+        self.assertEqual(([r["id"] for r in self.record["add"]], self.record["amend"]), (["solve.record.note"], []))
+        row, read = self.by_id["solve.record.note"], self.by_id["session.completion"]
+        self.assertEqual((row["kind"], row["lane"], row["undo"], row["gates"], row["contexts"], row["job"], row["key_0_4"]),
+                         ("workspace", "none", "none", [], ["any"], False, None))
+        self.assertEqual(row["arguments"], {"record": read["arguments"]["completion"], "text": "Text"})
+        self.assertEqual(builder.DELTA_REQUIRED_ARGUMENTS["solve.record.note"], set(row["arguments"]))
+        self.assertIn("The solver's hand only", row["note"])
+
+    def test_the_row_of_the_record_as_a_file(self):
+        # K2 SM-03 and SM-11 (owner, 25 December 2026): a file job as file.log.export is, of the record that
+        # session.completion reads. Whether the solver's own words go into it has no default: the press says it.
+        self.assertEqual(builder.DELTA_FILES[-1], "command-rows-28c.json")
+        self.assertEqual(([r["id"] for r in self.record_file["add"]], self.record_file["amend"]),
+                         (["file.solve.record.export"], []))
+        row, log = self.by_id["file.solve.record.export"], self.by_id["file.log.export"]
+        for field in ("kind", "lane", "preview", "undo", "job", "repeat", "contexts", "gates"):
+            self.assertEqual(row[field], log[field], field)
+        self.assertEqual((row["kind"], row["lane"], row["undo"], row["job"], row["key_0_4"]), ("file", "exclusive", "none", True, None))
+        self.assertEqual(row["arguments"], {"record": self.by_id["session.completion"]["arguments"]["completion"],
+                                            "destination": "FileRef", "words": "Bool"})
+        self.assertEqual(builder.DELTA_REQUIRED_ARGUMENTS["file.solve.record.export"], set(row["arguments"]))
+        self.assertIn("The solver's hand only", row["note"])
 
     def test_setup_rows(self):
         # ADR-D01.68: a search answers for the place that the solver names, and a row goes into the draft as one change

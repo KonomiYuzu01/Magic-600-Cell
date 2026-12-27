@@ -172,6 +172,10 @@ internal sealed class SessionServices
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
 
+    /// <summary>What the window's own controls have not told of yet, each wherever it stands, also in the middle of an input method,
+    /// goes to its document (<see cref="Surfaces.Settle"/>): before a question that is about all texts.</summary>
+    public Action? Gather { get; set; }
+
     /// <summary>The open documents with text that is in no file, as the window shows them.</summary>
     public IReadOnlyList<HeldDocument> Unsaved => Set.Documents.Where(document => document.Dirty).Select(document => document.Held!).ToArray();
 
@@ -459,6 +463,7 @@ internal sealed class SessionServices
     /// <summary>Asks the session for its documents, for a question that is about all of them.</summary>
     public void Look()
     {
+        Gather?.Invoke();
         _host.Prepare();
         _unread = _opening != null;
         Refresh(true);
@@ -474,6 +479,7 @@ internal sealed class SessionServices
     {
         var words = new List<string>();
         var losses = new List<Loss>();
+        Gather?.Invoke();
         Field.Read();
         if (decided is { Next: null })
         {
@@ -1017,7 +1023,7 @@ internal sealed class SessionServices
         {
             return did.Why != null ? did : Unknown();
         }
-        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)));
+        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)) + did.Told.Without);
         return did;
     }
 
@@ -1082,7 +1088,7 @@ internal sealed class SessionServices
             }
             if (SameFolder(job.Folder, FolderOf(job.File)))
             {
-                Tell(job.Row, "saved " + Path.GetFileName(job.File));
+                Tell(job.Row, "saved " + Path.GetFileName(job.File) + ServiceAnswers.Without(value));
             }
             return true;
         }
