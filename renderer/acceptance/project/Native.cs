@@ -59,9 +59,97 @@ public struct Sa2StageFrame
     public ulong user_pixel_invocations, builtin_pixel_invocations;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Sa2EngineImage
+{
+    public uint struct_size, pose_count;
+    public ulong revision;
+    public uint* labels;
+    public int* pose_index;
+    public float* poses;
+    public int* pose_lattice;
+    public fixed byte digest[32];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Sa2FrameInput
+{
+    public uint struct_size, target, flags, reserved;
+    public ulong device_epoch, surface, surface_generation, sequence, engine_revision, view, view_generation, publication_generation, camera;
+    public uint viewport_width, viewport_height;
+    public ulong visibility, interaction, resource_set, preview, preview_base;
+    public fixed byte subjects_digest[32];
+    public fixed byte preview_literal_digest[32];
+    public fixed float camera_matrix[16];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Sa2FrameReport
+{
+    public uint struct_size;
+    public int error;
+    public uint fallback, reserved;
+    public ulong frame_id, device_epoch, surface, surface_generation, sequence, engine_revision, view, view_generation, publication_generation, gpu_time_ns, view_vertex_evals;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Sa2PresentedRow
+{
+    public uint struct_size, previews;
+    public ulong frame_id, device_epoch, surface, sequence, preview, display_qpc;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Sa2Pane
+{
+    public ulong view, view_generation, resource_set;
+    public int x, y;
+    public uint width, height;
+    public fixed float camera_matrix[16];
+    public uint style, flags;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Sa2PaneRow
+{
+    public uint struct_size, pane;
+    public ulong view, view_generation, vertex_evals;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Sa2ReferenceRow
+{
+    public uint struct_size, pose_count;
+    public ulong slot, revision;
+    public fixed byte digest[32];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Sa2PickRow
+{
+    public uint struct_size;
+    public int state;
+    public uint stale, instance;
+    public ulong frame_id, device_epoch, surface, surface_generation, view, view_generation, publication_generation, camera, visibility, interaction;
+    public uint viewport_width, viewport_height, x, y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Sa2ViewStyle
+{
+    public uint struct_size, tint_mode, dim_mode;
+    public float dim_amount, outline_width;
+    public fixed float palette[64];
+    public fixed float matrix[9];
+    public uint slice_mode;
+    public float slice_shrink, shell_min, shell_max;
+    public fixed float ghost[4];
+    public uint reserved;
+}
+
 public unsafe sealed class Native : IDisposable
 {
-    public const uint SA2_ABI_VERSION = 11;
+    public const uint SA2_ABI_VERSION = 12;
     public const int SA2_OK = 0;
     public const int SA2_E_INVALID_ARGUMENT = 1;
     public const int SA2_E_WRONG_STATE = 2;
@@ -73,6 +161,8 @@ public unsafe sealed class Native : IDisposable
     public const int SA2_E_CHECK_FAILED = 8;
     public const int SA2_E_IO = 9;
     public const int SA2_E_UNAVAILABLE = 10;
+    public const int SA2_E_REFERENCE_BUDGET = 11;
+    public const int SA2_E_REFERENCE_LOST = 12;
     public const uint SA2_SCENE_NO_VRAM = 1;
     public const uint SA2_TARGET_SURFACE = 4294967295;
     public const uint SA2_SURFACE_SYNC_INTERVAL = 1;
@@ -95,6 +185,15 @@ public unsafe sealed class Native : IDisposable
     public const int DebugCountsSize = 128;
     public const int SceneConfigSize = 32;
     public const int WjConfigSize = 48;
+    public const int EngineImageSize = 80;
+    public const int ViewStyleSize = 348;
+    public const int FrameInputSize = 264;
+    public const int FrameReportSize = 104;
+    public const int PresentedRowSize = 56;
+    public const int PaneSize = 112;
+    public const int PaneRowSize = 32;
+    public const int ReferenceRowSize = 56;
+    public const int PickRowSize = 112;
     public const int StageFrameSize = 64;
 
     public readonly delegate* unmanaged[Cdecl]<uint> sa2_abi_version;
@@ -136,6 +235,23 @@ public unsafe sealed class Native : IDisposable
     public readonly delegate* unmanaged[Cdecl]<nint, ulong, ulong, uint, uint*, uint, uint*, uint, int> sa2_scene_stages;
     public readonly delegate* unmanaged[Cdecl]<nint, Sa2StageFrame*, int> sa2_stage_report;
     public readonly delegate* unmanaged[Cdecl]<nint, ulong, int> sa2_stage_release;
+    public readonly delegate* unmanaged[Cdecl]<nint, Sa2EngineImage*, ulong*, int> sa2_engine_adopt;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, byte*, uint, int> sa2_style_set;
+    public readonly delegate* unmanaged[Cdecl]<nint, uint, Sa2ViewStyle*, int> sa2_view_style_set;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, float*, float*, float, byte*, float, int> sa2_transform_set;
+    public readonly delegate* unmanaged[Cdecl]<nint, Sa2FrameInput*, Sa2Pane*, uint, ulong*, int> sa2_frame_submit_panes;
+    public readonly delegate* unmanaged[Cdecl]<nint, Sa2FrameReport*, uint, uint*, int> sa2_frame_reports;
+    public readonly delegate* unmanaged[Cdecl]<nint, Sa2PresentedRow*, uint, uint*, int> sa2_presented;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, Sa2PaneRow*, uint, uint*, int> sa2_frame_panes;
+    public readonly delegate* unmanaged[Cdecl]<nint, uint, ulong*, int> sa2_reference_create;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, Sa2EngineImage*, int> sa2_reference_prepare;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, int> sa2_reference_retire;
+    public readonly delegate* unmanaged[Cdecl]<nint, Sa2FrameInput*, Sa2Pane*, ulong*, uint, ulong*, int> sa2_frame_submit_references;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, uint, Sa2ReferenceRow*, int> sa2_frame_reference;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, Sa2PickRow*, Sa2ReferenceRow*, int> sa2_pick_poll_reference;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, float*, uint, uint, ulong*, int> sa2_reference_render;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, byte*, uint, int> sa2_reference_read;
+    public readonly delegate* unmanaged[Cdecl]<nint, ulong, int> sa2_reference_stop;
     // C9 U4, added without an ABI change: the adapter's LUID through QueryInterface and IDXGIAdapter::GetDesc.
     public readonly delegate* unmanaged[Cdecl]<ulong, ulong*, int> sa2_adapter_luid;
     private readonly nint _library;
@@ -160,7 +276,16 @@ public unsafe sealed class Native : IDisposable
     {
         if (sizeof(Sa2DeviceInfo) != DeviceInfoSize || sizeof(Sa2Config) != ConfigSize
             || sizeof(Sa2DebugCounts) != DebugCountsSize || sizeof(Sa2SceneConfig) != SceneConfigSize
-            || sizeof(Sa2WjConfig) != WjConfigSize || sizeof(Sa2StageFrame) != StageFrameSize)
+            || sizeof(Sa2WjConfig) != WjConfigSize || sizeof(Sa2StageFrame) != StageFrameSize
+            || sizeof(Sa2EngineImage) != EngineImageSize
+            || sizeof(Sa2ViewStyle) != ViewStyleSize
+            || sizeof(Sa2FrameInput) != FrameInputSize
+            || sizeof(Sa2FrameReport) != FrameReportSize
+            || sizeof(Sa2PresentedRow) != PresentedRowSize
+            || sizeof(Sa2Pane) != PaneSize
+            || sizeof(Sa2PaneRow) != PaneRowSize
+            || sizeof(Sa2ReferenceRow) != ReferenceRowSize
+            || sizeof(Sa2PickRow) != PickRowSize)
             throw new InvalidOperationException("ABI struct size mismatch");
         _library = NativeLibrary.Load(absolutePath);
         try
@@ -204,6 +329,23 @@ public unsafe sealed class Native : IDisposable
             sa2_scene_stages = (delegate* unmanaged[Cdecl]<nint, ulong, ulong, uint, uint*, uint, uint*, uint, int>)Export("sa2_scene_stages");
             sa2_stage_report = (delegate* unmanaged[Cdecl]<nint, Sa2StageFrame*, int>)Export("sa2_stage_report");
             sa2_stage_release = (delegate* unmanaged[Cdecl]<nint, ulong, int>)Export("sa2_stage_release");
+            sa2_engine_adopt = (delegate* unmanaged[Cdecl]<nint, Sa2EngineImage*, ulong*, int>)Export("sa2_engine_adopt");
+            sa2_style_set = (delegate* unmanaged[Cdecl]<nint, ulong, byte*, uint, int>)Export("sa2_style_set");
+            sa2_view_style_set = (delegate* unmanaged[Cdecl]<nint, uint, Sa2ViewStyle*, int>)Export("sa2_view_style_set");
+            sa2_transform_set = (delegate* unmanaged[Cdecl]<nint, ulong, float*, float*, float, byte*, float, int>)Export("sa2_transform_set");
+            sa2_frame_submit_panes = (delegate* unmanaged[Cdecl]<nint, Sa2FrameInput*, Sa2Pane*, uint, ulong*, int>)Export("sa2_frame_submit_panes");
+            sa2_frame_reports = (delegate* unmanaged[Cdecl]<nint, Sa2FrameReport*, uint, uint*, int>)Export("sa2_frame_reports");
+            sa2_presented = (delegate* unmanaged[Cdecl]<nint, Sa2PresentedRow*, uint, uint*, int>)Export("sa2_presented");
+            sa2_frame_panes = (delegate* unmanaged[Cdecl]<nint, ulong, Sa2PaneRow*, uint, uint*, int>)Export("sa2_frame_panes");
+            sa2_reference_create = (delegate* unmanaged[Cdecl]<nint, uint, ulong*, int>)Export("sa2_reference_create");
+            sa2_reference_prepare = (delegate* unmanaged[Cdecl]<nint, ulong, Sa2EngineImage*, int>)Export("sa2_reference_prepare");
+            sa2_reference_retire = (delegate* unmanaged[Cdecl]<nint, ulong, int>)Export("sa2_reference_retire");
+            sa2_frame_submit_references = (delegate* unmanaged[Cdecl]<nint, Sa2FrameInput*, Sa2Pane*, ulong*, uint, ulong*, int>)Export("sa2_frame_submit_references");
+            sa2_frame_reference = (delegate* unmanaged[Cdecl]<nint, ulong, uint, Sa2ReferenceRow*, int>)Export("sa2_frame_reference");
+            sa2_pick_poll_reference = (delegate* unmanaged[Cdecl]<nint, ulong, Sa2PickRow*, Sa2ReferenceRow*, int>)Export("sa2_pick_poll_reference");
+            sa2_reference_render = (delegate* unmanaged[Cdecl]<nint, ulong, float*, uint, uint, ulong*, int>)Export("sa2_reference_render");
+            sa2_reference_read = (delegate* unmanaged[Cdecl]<nint, ulong, byte*, uint, int>)Export("sa2_reference_read");
+            sa2_reference_stop = (delegate* unmanaged[Cdecl]<nint, ulong, int>)Export("sa2_reference_stop");
             sa2_adapter_luid = (delegate* unmanaged[Cdecl]<ulong, ulong*, int>)Export("sa2_adapter_luid");
         }
         catch { NativeLibrary.Free(_library); throw; }

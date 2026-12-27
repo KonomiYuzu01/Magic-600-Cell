@@ -1,7 +1,7 @@
 """Prepare an offline build of the C9 acceptance host; never launch Godot, PresentMon or a GPU device.
 
 The host is S-A2 as tested: the official Godot 4.7.2 .NET editor binary running renderer/acceptance/project
-(net8.0) on the product core renderer/core (ABI 5). Derived from work/experiments/renderer-sa2/prepare_l2.py and
+(net10.0) on the product core renderer/core (ABI 12). Derived from work/experiments/renderer-sa2/prepare_l2.py and
 run_smoke.build (see PROVENANCE.md). Everything is written under work/build/c9-acceptance/<UTC>/:
 native/ (the core), project/ (a copy of the Godot project, built offline), dotnet/ (private NuGet and
 .NET folders), logs/, c9-build-identity.json and launch.json. The core's CPU self-test runs after the native
@@ -57,7 +57,8 @@ ENVIRONMENT_KEYS = ("M600_GODOT_NUPKGS", "NUGET_PACKAGES", "DOTNET_CLI_HOME", "N
                     "DOTNET_CLI_TELEMETRY_OPTOUT", "DOTNET_NOLOGO", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
                     "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE", "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH")
 # The build's sources: the Godot project and the whole product core. Generated folders are excluded.
-SOURCES = ("renderer/acceptance/project", "renderer/acceptance/route-b", "renderer/core")
+W3_INPUTS = ("work/experiments/renderer-sb/workload/turn.json", "assets/slot_piece.u32")
+SOURCES = ("renderer/acceptance/project", "renderer/acceptance/route-b", "renderer/core", *W3_INPUTS)
 EXCLUDED = {".godot", "bin", "obj", "__pycache__"}
 IDENTITY = "c9-build-identity.json"
 # C9 U4: the texture routes (Godot shows the core's ring) and route B (the core presents on its own surface).
@@ -96,6 +97,9 @@ def source_files():
     files = []
     for source in SOURCES:
         base = ROOT / source
+        if source in W3_INPUTS:
+            files.append(base)
+            continue
         files += [p for p in base.rglob("*")
                   if p.is_file() and not any(part in EXCLUDED for part in p.relative_to(base).parts[:-1])]
     return sorted(files, key=lambda p: p.relative_to(ROOT).as_posix())
@@ -435,6 +439,9 @@ def build_host(executable, nupkgs, route="texture", stages_source=None, dxc=None
     if route == "surface":
         # Godot reads res://override.cfg over the verbatim project.godot (C9 U4).
         shutil.copyfile(OVERRIDE, project / "override.cfg")
+        # Embed W3's exact inputs in the guarded assembly. The run never opens a checkout or session.
+        for source in W3_INPUTS:
+            shutil.copyfile(ROOT / source, project / Path(source).name)
     print(f"dotnet build: {project}", flush=True)
     command = ["dotnet", "build", "SA2Smoke.csproj", "-c", "Debug", "-nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"]
     run_logged(command, project, env, 900, logs / "dotnet-build")
@@ -446,7 +453,7 @@ def build_host(executable, nupkgs, route="texture", stages_source=None, dxc=None
     environment = {key: env[key] for key in ENVIRONMENT_KEYS}
     environment[INJECT] = None
     identity = {"format": "magic600-c9-acceptance-build-v1", "source": source, "godot_version": GODOT_VERSION,
-                "abi_version": 5, "route": route, "project": str(project.resolve()), "native": str(native.resolve()),
+                "abi_version": 12, "route": route, "project": str(project.resolve()), "native": str(native.resolve()),
                 "cpu_selftest": "pass", "environment": environment, "parts": part_digests(build, executable)}
     if stages is not None:
         identity["stages"] = stages
@@ -461,7 +468,8 @@ def verify(build, executable):
     if not build.is_relative_to(BUILD_ROOT.resolve()):
         raise RuntimeError("the build is not under work/build/c9-acceptance")
     identity = json.loads((build / IDENTITY).read_text(encoding="utf-8"))
-    if identity.get("format") != "magic600-c9-acceptance-build-v1" or identity.get("godot_version") != GODOT_VERSION:
+    if (identity.get("format") != "magic600-c9-acceptance-build-v1" or identity.get("godot_version") != GODOT_VERSION
+            or identity.get("abi_version") != 12):
         raise RuntimeError("not a C9 acceptance build identity")
     if Path(identity["native"]) != build / "native" or Path(identity["project"]) != build / "project":
         raise RuntimeError("prepared build paths do not match its directory")

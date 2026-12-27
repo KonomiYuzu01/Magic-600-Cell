@@ -48,7 +48,7 @@ pub const SYMBOLS: [&str; 31] = [
     "sa2_view_pan_set",
 ];
 
-/// The ABI 11 product functions of one loaded core, in [`SYMBOLS`] order. `#[repr(C)]` so that a host in another
+/// The base product functions of one loaded core, in [`SYMBOLS`] order. `#[repr(C)]` so that a host in another
 /// language can fill it.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -97,10 +97,39 @@ pub struct CoreFunctions {
     pub view_pan_set: unsafe extern "C" fn(*mut c_void, u64, i32, i32) -> i32,
 }
 
+/// ABI 12 extension. A separate table keeps the size of the existing host's creation argument unchanged.
+pub const REFERENCE_SYMBOLS: [&str; 9] = [
+    "sa2_reference_create",
+    "sa2_reference_prepare",
+    "sa2_reference_retire",
+    "sa2_frame_submit_references",
+    "sa2_frame_reference",
+    "sa2_pick_poll_reference",
+    "sa2_reference_render",
+    "sa2_reference_read",
+    "sa2_reference_stop",
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ReferenceFunctions {
+    pub reference_create: unsafe extern "C" fn(*mut c_void, u32, *mut u64) -> i32,
+    pub reference_prepare: unsafe extern "C" fn(*mut c_void, u64, *const Sa2EngineImage) -> i32,
+    pub reference_retire: unsafe extern "C" fn(*mut c_void, u64) -> i32,
+    pub frame_submit_references:
+        unsafe extern "C" fn(*mut c_void, *const Sa2FrameInput, *const Sa2Pane, *const u64, u32, *mut u64) -> i32,
+    pub frame_reference: unsafe extern "C" fn(*mut c_void, u64, u32, *mut Sa2ReferenceRow) -> i32,
+    pub pick_poll_reference: unsafe extern "C" fn(*mut c_void, u64, *mut Sa2PickRow, *mut Sa2ReferenceRow) -> i32,
+    pub reference_render: unsafe extern "C" fn(*mut c_void, u64, *const f32, u32, u32, *mut u64) -> i32,
+    pub reference_read: unsafe extern "C" fn(*mut c_void, u64, *mut u8, u32) -> i32,
+    pub reference_stop: unsafe extern "C" fn(*mut c_void, u64) -> i32,
+}
+
 /// One attached core context. It holds a raw pointer, so it is neither `Send` nor `Sync`: it stays on the thread
 /// that created it, as the header's threading rule requires.
 pub struct DllCore {
     functions: CoreFunctions,
+    references: Option<ReferenceFunctions>,
     context: *mut c_void,
 }
 
@@ -111,7 +140,7 @@ pub const JSON_LIMIT: usize = 16 << 20;
 
 impl DllCore {
     /// Binds an attached context. Fails with `SA2_E_INVALID_ARGUMENT` for a null context and `SA2_E_UNSUPPORTED`
-    /// when the library is not ABI 8.
+    /// when the library does not match [`ABI_VERSION`].
     ///
     /// # Safety
     ///
@@ -125,7 +154,17 @@ impl DllCore {
         if unsafe { (functions.abi_version)() } != ABI_VERSION {
             return Err(Status::UNSUPPORTED);
         }
-        Ok(DllCore { functions, context })
+        Ok(DllCore { functions, references: None, context })
+    }
+
+    /// # Safety
+    /// These must be the [`REFERENCE_SYMBOLS`] exports of the same library, valid for this context's lifetime.
+    pub unsafe fn bind_references(&mut self, functions: ReferenceFunctions) {
+        self.references = Some(functions);
+    }
+
+    fn references(&self) -> Result<&ReferenceFunctions, Status> {
+        self.references.as_ref().ok_or(Status::UNSUPPORTED)
     }
 
     /// A JSON-writing call: `call(context, buffer, size, out_size)`, retried once at the size the core names.
@@ -156,13 +195,8 @@ fn capacity(len: usize) -> u32 {
     len.min(u32::MAX as usize) as u32
 }
 
-impl CoreAbi for DllCore {
-    fn describe(&self) -> Result<String, Status> {
-        let (status, json) = self.json(self.functions.describe);
-        status.check().map(|()| json)
-    }
-
-    fn engine_adopt(&mut self, image: &EngineImage<'_>) -> Result<u64, Status> {
+impl DllCore {
+    fn image_row(image: &EngineImage<'_>) -> Result<Sa2EngineImage, Status> {
         if image.labels.len() != SLOTS {
             return Err(Status::INVALID_ARGUMENT);
         }
@@ -176,7 +210,7 @@ impl CoreAbi for DllCore {
                 (n as u32, pose.pose_index.as_ptr(), pose.poses.as_ptr(), pose.pose_lattice.as_ptr())
             }
         };
-        let row = Sa2EngineImage {
+        Ok(Sa2EngineImage {
             struct_size: size_of::<Sa2EngineImage>() as u32,
             pose_count,
             revision: image.revision,
@@ -185,7 +219,18 @@ impl CoreAbi for DllCore {
             poses,
             pose_lattice,
             digest: image.digest,
-        };
+        })
+    }
+}
+
+impl CoreAbi for DllCore {
+    fn describe(&self) -> Result<String, Status> {
+        let (status, json) = self.json(self.functions.describe);
+        status.check().map(|()| json)
+    }
+
+    fn engine_adopt(&mut self, image: &EngineImage<'_>) -> Result<u64, Status> {
+        let row = Self::image_row(image)?;
         let mut revision = 0u64;
         // SAFETY: every array the row points to has the length the header requires, checked above.
         Status(unsafe { (self.functions.engine_adopt)(self.context, &row, &mut revision) }).check()?;
@@ -417,6 +462,75 @@ impl CoreAbi for DllCore {
         Status(unsafe { (self.functions.frame_panes)(self.context, frame_id, rows.as_mut_ptr(), n, &mut count) })
             .check()?;
         Ok(count as usize)
+    }
+
+    fn reference_create(&mut self, pose_count: u32) -> Result<u64, Status> {
+        let mut slot = 0;
+        // SAFETY: the bound extension accepts this context and a writable handle.
+        Status(unsafe { (self.references()?.reference_create)(self.context, pose_count, &mut slot) }).check()?;
+        Ok(slot)
+    }
+
+    fn reference_prepare(&mut self, slot: u64, image: &EngineImage<'_>) -> Result<(), Status> {
+        let row = Self::image_row(image)?;
+        // SAFETY: image_row checked the array lengths and image lives through the copy.
+        Status(unsafe { (self.references()?.reference_prepare)(self.context, slot, &row) }).check()
+    }
+
+    fn reference_retire(&mut self, slot: u64) -> Result<(), Status> {
+        // SAFETY: a context-local integer handle, validated by the core.
+        Status(unsafe { (self.references()?.reference_retire)(self.context, slot) }).check()
+    }
+
+    fn frame_submit_references(
+        &mut self, input: &Sa2FrameInput, panes: &[Sa2Pane], slots: &[u64],
+    ) -> Result<u64, Status> {
+        if panes.is_empty() || panes.len() > PANES_MAX as usize || panes.len() != slots.len() {
+            return Err(Status::INVALID_ARGUMENT);
+        }
+        let row = Sa2FrameInput { struct_size: size_of::<Sa2FrameInput>() as u32, ..*input };
+        let mut frame = 0;
+        // SAFETY: both arrays have count elements and the input and output are live for this call.
+        Status(unsafe {
+            (self.references()?.frame_submit_references)(
+                self.context, &row, panes.as_ptr(), slots.as_ptr(), panes.len() as u32, &mut frame,
+            )
+        }).check()?;
+        Ok(frame)
+    }
+
+    fn frame_reference(&mut self, frame: u64, pane: u32) -> Result<Sa2ReferenceRow, Status> {
+        let mut row = Sa2ReferenceRow::new();
+        // SAFETY: a writable sized row.
+        Status(unsafe { (self.references()?.frame_reference)(self.context, frame, pane, &mut row) }).check()?;
+        Ok(row)
+    }
+
+    fn pick_poll_reference(&mut self, ticket: u64) -> Result<(Sa2PickRow, Sa2ReferenceRow), Status> {
+        let (mut row, mut source) = (Sa2PickRow::new(), Sa2ReferenceRow::new());
+        // SAFETY: two disjoint writable sized rows.
+        Status(unsafe { (self.references()?.pick_poll_reference)(self.context, ticket, &mut row, &mut source) }).check()?;
+        Ok((row, source))
+    }
+
+    fn reference_render(&mut self, slot: u64, camera: &[f32; 16], width: u32, height: u32) -> Result<u64, Status> {
+        let mut ticket = 0;
+        // SAFETY: the camera has 16 floats and the ticket is writable.
+        Status(unsafe {
+            (self.references()?.reference_render)(self.context, slot, camera.as_ptr(), width, height, &mut ticket)
+        }).check()?;
+        Ok(ticket)
+    }
+
+    fn reference_read(&mut self, ticket: u64, rgba: &mut [u8]) -> Result<(), Status> {
+        let bytes = u32::try_from(rgba.len()).map_err(|_| Status::INVALID_ARGUMENT)?;
+        // SAFETY: the destination holds exactly the byte count passed.
+        Status(unsafe { (self.references()?.reference_read)(self.context, ticket, rgba.as_mut_ptr(), bytes) }).check()
+    }
+
+    fn reference_stop(&mut self, ticket: u64) -> Result<(), Status> {
+        // SAFETY: a context-local integer ticket, validated by the core.
+        Status(unsafe { (self.references()?.reference_stop)(self.context, ticket) }).check()
     }
 
     fn last_error(&self) -> String {

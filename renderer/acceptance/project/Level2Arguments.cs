@@ -8,6 +8,7 @@ public sealed class Level2Arguments
 {
     public string mode, scene, out_path, run_id, dll_path, inject, menu, data_path, stages_path;
     public int trace_ms = 192000, preroll_ms = 4000;
+    public int reference_panes;
     public double turn_ms = 190;
     public bool gpu_validation, no_vram, debug_half_target;
     public string conditions = "enforce";
@@ -15,7 +16,8 @@ public sealed class Level2Arguments
     public int warmup = 3, timeout_ms = 5000;
     public Dictionary<string, object> declared = new();
     public static readonly string[] Outputs = { "harness.json", "harness.json.tmp", "native.json", "trace.jsonl", "geometry.json",
-        "pose_check.json", "lattice_check.json", "stage-compile-vertex.json", "stage-compile-fragment.json", "stage-frames.jsonl" };
+        "pose_check.json", "lattice_check.json", "stage-compile-vertex.json", "stage-compile-fragment.json", "stage-frames.jsonl",
+        "reference-trace.json" };
     // The injections each scene's DLL path accepts (renderer/core/include/sa2_interop.h).
     private static readonly string[] LabelInjections = { "corrupt-label", "swap-same-colour", "delay-adoption", "stale-binding" };
     private static readonly string[] PoseInjections = { "corrupt-index", "swap-same-colour", "stale-pose", "delay-adoption", "stale-binding" };
@@ -82,6 +84,7 @@ public sealed class Level2Arguments
                 case "--sa2-warmup": a.warmup = Number(value, 0, int.MaxValue); break;
                 case "--sa2-timeout-ms": a.timeout_ms = Number(value, 5000, 5000); break;
                 case "--sa2-stages": a.stages_path = value; break;
+                case "--sa2-reference-panes": a.reference_panes = Number(value, 1, 3); break;
                 case "--sa2-gpu-validation":
                     Choice(value, "0", "1"); // Checked against the level 2 option below.
                     break;
@@ -90,6 +93,9 @@ public sealed class Level2Arguments
         }
         if (a.mode == null || a.out_path == null || a.run_id == null || a.dll_path == null
             || (a.mode != "geometry" && a.scene == null)) throw new ArgumentException("missing required level 2 argument");
+        if (a.reference_panes != 0 && (a.scene != "w3" || a.mode != "run" || a.route != "surface"
+            || a.inject != null || a.stages_path != null || a.no_vram || a.debug_half_target || a.trace_ms < 191000))
+            throw new ArgumentException("reference panes need native W3 on the surface with a full trace and no stages or injection");
         if (!Regex.IsMatch(a.run_id, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z")) throw new ArgumentException("invalid run ID");
         if (!Path.IsPathFullyQualified(a.dll_path) || !File.Exists(a.dll_path)
             || !string.Equals(Path.GetFileName(a.dll_path), "sa2_interop.dll", StringComparison.OrdinalIgnoreCase))

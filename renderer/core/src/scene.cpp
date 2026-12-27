@@ -71,7 +71,7 @@ template<class F> void refused(F&& body) {
     catch (const std::exception& error) { throw Failure(SA2_E_CHECK_FAILED, error.what()); }
 }
 // ABI 4's GPU resources, created by the first product call that needs them.
-// Every product buffer lives in a default heap and decays to COMMON after
+// Mutable GPU targets live in a default heap and decay to COMMON after
 // each ExecuteCommandLists, so a copy into it relies on implicit promotion to
 // COPY_DEST and ends with an explicit barrier to NON_PIXEL_SHADER_RESOURCE;
 // a draw that only reads it promotes it implicitly. All product work runs on
@@ -117,6 +117,23 @@ struct ProductGpu {
     struct PreviewBinding { std::array<D3D12_GPU_VIRTUAL_ADDRESS, 3> pose; D3D12_GPU_VIRTUAL_ADDRESS style; };
     std::array<PreviewCopy, SA2_RING_SLOTS> previews;
     std::array<EngineCopy, EngineCopies> copies;
+    struct ReferenceUpload {
+        Buffer data;
+        D3D12_GPU_VIRTUAL_ADDRESS labels = 0;
+        std::array<D3D12_GPU_VIRTUAL_ADDRESS, 3> pose{};
+    };
+    std::map<uint64_t, ReferenceUpload> references;
+    // This list owns every writable resource it uses. No live ring, resize or query slot participates.
+    struct Capture {
+        uint64_t ticket = 0, fence = 0;
+        UINT width = 0, height = 0, pitch = 0;
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        ComPtr<ID3D12Resource> target, depth;
+        ComPtr<ID3D12DescriptorHeap> rtv, dsv;
+        Buffer constants, colours, read;
+    };
+    std::optional<Capture> capture;
     Buffer all_visible, no_instances, statics; // a frame without a resource set: every slot drawn, nothing pickable
     std::array<Buffer, SA2_RING_SLOTS> cb;
     std::array<uint8_t*, SA2_RING_SLOTS> cb_data{};
@@ -739,7 +756,9 @@ struct Scene::Impl {
         p->no_instances = buffer(sb::LabelBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
         p->statics = buffer(2 * sb::LabelBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         {
-            const std::vector<uint32_t> ones(SA2_SLOTS, 1u);
+            // Visibility tests for nonzero. The same immutable table supplies 1-based reference pick IDs.
+            std::vector<uint32_t> ones(SA2_SLOTS);
+            for (uint32_t slot = 0; slot < SA2_SLOTS; ++slot) ones[slot] = slot + 1;
             auto* data = map(p->statics);
             std::memcpy(data, ones.data(), size_t(sb::LabelBytes)); std::memset(data + sb::LabelBytes, 0, size_t(sb::LabelBytes));
             p->statics.resource->Unmap(0, nullptr);
@@ -1045,9 +1064,10 @@ struct Scene::Impl {
                       const Buffer* style = nullptr, const Buffer* style_constants = nullptr, const D3D12_RECT* area = nullptr,
                       bool clear = true, bool turning = false, const Buffer* sticker_colours = nullptr,
                       const ProductGpu::PreviewBinding* preview = nullptr, bool before = false, size_t status_pane = 0,
-                      const Placement* placed = nullptr) {
+                      const Placement* placed = nullptr, uint64_t reference = 0, ID3D12DescriptorHeap* depth_heap = nullptr) {
         auto& p = product_gpu();
         const auto [visible, instances] = product_set(set_ticket);
+        const auto* fixed = reference ? &p.references.at(reference) : nullptr;
         list->SetPipelineState(pipeline); list->SetGraphicsRootSignature(style ? p.styled_root.Get() : p.root.Get());
         if (style) {
             list->SetGraphicsRootShaderResourceView(20, preview ? preview->style : style->resource->GetGPUVirtualAddress());
@@ -1061,15 +1081,17 @@ struct Scene::Impl {
         // ADR-D01.52: the frame's sticker colours, or any live buffer for a pick (the ID passes never read t19).
         list->SetGraphicsRootShaderResourceView(style ? 23 : 21, (sticker_colours ? *sticker_colours : geometry[0]).resource->GetGPUVirtualAddress());
         // ADR-D02 B22 item 1: the copy's chart channel, or the zero buffer (no channel: each chart from Hopf coordinates).
-        list->SetGraphicsRootShaderResourceView(style ? 24 : 22, (copy.has_charts && !preview ? copy.charts : p.no_instances).resource->GetGPUVirtualAddress());
+        list->SetGraphicsRootShaderResourceView(style ? 24 : 22, (copy.has_charts && !preview && !fixed ? copy.charts : p.no_instances).resource->GetGPUVirtualAddress());
         // ADR-D02 B18: a turning frame reads the moving bit from the copy's piece style at t4.
         const Buffer* srv[] = {&geometry[0], &geometry[1], &geometry[2], &geometry[3], turning ? &copy.style : &geometry[4], &copy.labels, &geometry[5]};
         for (UINT i = 0; i < 7; ++i)
-            list->SetGraphicsRootShaderResourceView(i + 1, preview && turning && i == 4 ? preview->style : srv[i]->resource->GetGPUVirtualAddress());
+            list->SetGraphicsRootShaderResourceView(i + 1, fixed && i == 5 ? fixed->labels :
+                preview && turning && i == 4 ? preview->style : srv[i]->resource->GetGPUVirtualAddress());
         // t7..t16: slot -> piece, pose index, rows, lattice, destination, overlay points, straddles, offsets, visibility, instance IDs.
-        const Buffer* additional[] = {&extra[0], &copy.pose[0], &copy.pose[1], &copy.pose[2], &extra[1], &extra[2], &extra[3], &extra[4], visible, instances};
+        const Buffer* additional[] = {&extra[0], &copy.pose[0], &copy.pose[1], &copy.pose[2], &extra[1], &extra[2], &extra[3], &extra[4], visible, fixed ? visible : instances};
         for (UINT i = 0; i < 10; ++i)
-            list->SetGraphicsRootShaderResourceView(i + 10, preview && !before && i >= 1 && i <= 3
+            list->SetGraphicsRootShaderResourceView(i + 10, fixed && i >= 1 && i <= 3 ? fixed->pose[i - 1] :
+                preview && !before && i >= 1 && i <= 3
                 ? preview->pose[i - 1] : additional[i]->resource->GetGPUVirtualAddress());
         // ABI 8: a pane's area sets the viewport and the scissor; a composite frame clears only before its first pane.
         // ABI 11: a view's placement (its pan) sets the viewport instead; the scissor stays at the area. A zero pan
@@ -1081,7 +1103,7 @@ struct Scene::Impl {
             : D3D12_VIEWPORT{0, 0, float(width), float(height), 0, 1};
         const D3D12_RECT rect = pixel ? *pixel : area ? *area : D3D12_RECT{0, 0, LONG(width), LONG(height)};
         list->RSSetViewports(1, &viewport); list->RSSetScissorRects(1, &rect);
-        const auto dsv = dsv_heap->GetCPUDescriptorHandleForHeapStart();
+        const auto dsv = (depth_heap ? depth_heap : dsv_heap.Get())->GetCPUDescriptorHandleForHeapStart();
         list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
         if (clear) {
             list->ClearRenderTargetView(rtv, colour, 0, nullptr);
@@ -1680,7 +1702,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         const auto& pane = plan.panes[i];
         const bool preview_pane = (pane.pane.flags & SA2_PANE_PREVIEW) != 0;
         const bool before = (pane.pane.flags & SA2_PANE_PREVIEW_BEFORE) != 0;
-        const auto pose_count = preview_pane && !before ? plan.preview->poses.pose_count : plan.pose_count;
+        const auto pose_count = preview_pane && !before ? plan.preview->poses.pose_count : pane.source.pose_count;
         const size_t slot = size_t(ring) * SA2_PANES_MAX + i;
         std::array<float, 16> camera; std::copy(std::begin(pane.pane.camera_matrix), std::end(pane.pane.camera_matrix), camera.begin());
         // ABI 11: the pane's view's pan places the picture in the pane (placement; a zero pan changes nothing).
@@ -1690,7 +1712,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         std::memcpy(p.pane_cb_data[slot], &c, sizeof(c));
         ID3D12PipelineState* pso = surface ? p.surface_pso.Get() : p.draw_pso.Get();
         const Buffer* style = nullptr;
-        if (pane.styled || plan.status) {
+        if (pane.styled || (plan.status && !pane.source.slot)) {
             pso = g.styled_pipeline(format);
             write_style(p.pane_style_cb_data[slot], pane.view_style, plan.status);
             style = plan.style ? &copy.style : &p.no_instances;
@@ -1700,7 +1722,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         list->BeginQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         g.product_draw(list, pso, p.pane_cb[slot], copy, preview_pane ? 0 : pane.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
                        style, style ? &p.pane_style_cb[slot] : nullptr, &area, i == 0, pane.shape.turn != 0.0f, &p.sticker_colours[ring],
-                       preview_pane ? &preview : nullptr, before, i, &placed);
+                       preview_pane ? &preview : nullptr, before, i, &placed, pane.source.slot);
         list->EndQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         list->ResolveQueryData(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot), 1, p.pane_read.resource.Get(),
                                uint64_t(ring) * 512 + i * 128);
@@ -1751,7 +1773,7 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
         g.product_draw(list, pipeline, stored.constants, copy, input.set_ticket,
                        p.id_heap->GetCPUDescriptorHandleForHeapStart(), input.width, input.height, zero, &pixel, style,
                        style ? &stored.style : nullptr, pane ? &area : nullptr, true, input.shape.turn != 0.0f, nullptr, nullptr,
-                       false, 0, &placed);
+                       false, 0, &placed, input.reference);
         g.texture_barrier(list, p.id_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         D3D12_TEXTURE_COPY_LOCATION destination{}; destination.pResource = stored.read.resource.Get();
         destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -1799,10 +1821,137 @@ void Scene::product_release_spares() {
     gpu->product->spare_uploads.clear();
     gpu->product->spare_targets.clear();
 }
+void Scene::prepare_reference(uint64_t slot, const sa2_engine_image& image) {
+    auto& g = *gpu;
+    auto& p = g.product_gpu();
+    ProductGpu::ReferenceUpload upload;
+    upload.data = g.buffer(product.reference(slot, false).bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g.name(upload.data.resource.Get(), L"SA2 immutable reference image");
+    auto* data = g.map(upload.data);
+    size_t offset = 0;
+    const auto put = [&](const void* source, size_t size) {
+        const auto address = upload.data.resource->GetGPUVirtualAddress() + offset;
+        std::memcpy(data + offset, source, size);
+        offset += size;
+        return address;
+    };
+    upload.labels = put(image.labels, SA2_SLOTS * 4);
+    if (image.pose_count) {
+        upload.pose[0] = put(image.pose_index, SA2_PIECES * 4);
+        upload.pose[1] = put(image.poses, image.pose_count * 64);
+        upload.pose[2] = put(image.pose_lattice, image.pose_count * 4);
+    } else upload.pose.fill(upload.labels); // unused SRVs, poseEnabled = 0
+    upload.data.resource->Unmap(0, nullptr);
+    p.references.emplace(slot, std::move(upload));
+    product.prepared_reference(slot, image);
+}
+
+void Scene::collect_references(uint64_t frame) {
+    // A failed close, Signal or Present may have submitted work without recording its fence in Product.
+    // Keep any such image until the poisoned scene is drained and unloaded.
+    if (!gpu->healthy) return;
+    product.collect_references(frame, product_completed(), [&](uint64_t slot) {
+        if (gpu->product) gpu->product->references.erase(slot);
+    });
+}
+
+void Scene::render_reference(uint64_t ticket, uint64_t slot, const float* camera, uint32_t width, uint32_t height,
+                             ID3D12CommandQueue* queue, const std::function<void()>& submitting) {
+    const auto& source = product.reference(slot).source;
+    auto& g = *gpu;
+    auto& p = g.product_gpu();
+    scene_require(g.check_fence->GetCompletedValue() >= g.check_value, "geometry busy", SA2_E_UNAVAILABLE);
+    if (p.capture && !p.capture->ticket && p.capture->fence <= product_completed()) p.capture.reset();
+    scene_require(!p.capture, "reference readback busy", SA2_E_UNAVAILABLE);
+    ProductGpu::Capture job;
+    job.ticket = ticket;
+    job.width = width;
+    job.height = height;
+    job.pitch = (width * 4 + 255) & ~255u;
+    std::tie(job.allocator, job.list) = g.product_list(L"SA2 reference capture list");
+    g.name(job.allocator.Get(), L"SA2 reference capture allocator");
+    job.target = g.texture(width, height, false);
+    job.depth = g.texture(width, height, true);
+    g.name(job.target.Get(), L"SA2 reference RGBA");
+    g.name(job.depth.Get(), L"SA2 reference depth");
+    D3D12_DESCRIPTOR_HEAP_DESC heap{};
+    heap.NumDescriptors = 1;
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    hr(g.device, g.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&job.rtv)), "CreateDescriptorHeap(reference RTV)");
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    hr(g.device, g.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&job.dsv)), "CreateDescriptorHeap(reference DSV)");
+    g.name(job.rtv.Get(), L"SA2 reference RTV");
+    g.name(job.dsv.Get(), L"SA2 reference DSV");
+    const auto target = job.rtv->GetCPUDescriptorHandleForHeapStart();
+    g.device->CreateRenderTargetView(job.target.Get(), nullptr, target);
+    g.device->CreateDepthStencilView(job.depth.Get(), nullptr, job.dsv->GetCPUDescriptorHandleForHeapStart());
+    job.constants = g.buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    job.colours = g.buffer(sizeof(StickerColours), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    job.read = g.buffer(uint64_t(job.pitch) * height, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    g.name(job.read.resource.Get(), L"SA2 reference readback");
+    std::array<float, 16> matrix;
+    std::copy_n(camera, 16, matrix.begin());
+    const auto c = g.product_constants(matrix, width, height, source.pose_count, ViewShape{});
+    std::memcpy(g.map(job.constants), &c, sizeof(c));
+    job.constants.resource->Unmap(0, nullptr);
+    std::memcpy(g.map(job.colours), &product.sticker_colours(), sizeof(StickerColours));
+    job.colours.resource->Unmap(0, nullptr);
+    auto& stored = p.capture.emplace(std::move(job));
+    bool submitted = false;
+    try {
+        auto* list = stored.list.Get();
+        g.initialize(list);
+        g.product_initialize(list);
+        g.product_draw(list, p.draw_pso.Get(), stored.constants, p.copies[0], 0, target, width, height,
+                       product.scene_look().background, nullptr, nullptr, nullptr, nullptr, true, false,
+                       &stored.colours, nullptr, false, 0, nullptr, slot, stored.dsv.Get());
+        g.texture_barrier(list, stored.target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+        dst.pResource = stored.read.resource.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, width, height, 1, stored.pitch};
+        src.pResource = stored.target.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        stored.fence = g.product_submit(list, queue, submitting, submitted);
+        product.read_reference(slot, stored.fence);
+    } catch (...) {
+        if (!submitted) p.capture.reset();
+        else product.read_reference(slot, UINT64_MAX);
+        g.healthy = false;
+        throw;
+    }
+}
+
+void Scene::read_reference(uint64_t ticket, uint8_t* rgba, uint32_t bytes) {
+    scene_require(!product.removed(), "reference capture lost", SA2_E_REFERENCE_LOST);
+    auto& g = *gpu;
+    scene_require(g.product && g.product->capture && g.product->capture->ticket == ticket, "stale reference ticket");
+    auto& capture = g.product->capture;
+    if (!rgba) {
+        capture->ticket = 0;
+        if (capture->fence <= product_completed()) capture.reset();
+        return;
+    }
+    const auto row = capture->width * 4;
+    scene_require(bytes == row * capture->height, "wrong reference buffer size", SA2_E_INVALID_ARGUMENT);
+    scene_require(capture->fence <= product_completed(), "reference readback pending", SA2_E_UNAVAILABLE);
+    void* data = nullptr;
+    const D3D12_RANGE range{0, size_t(capture->read.size)};
+    hr(g.device, capture->read.resource->Map(0, &range, &data), "Map(reference readback)");
+    for (uint32_t y = 0; y < capture->height; ++y)
+        std::memcpy(rgba + y * row, static_cast<const uint8_t*>(data) + y * capture->pitch, row);
+    const D3D12_RANGE none{0, 0};
+    capture->read.resource->Unmap(0, &none);
+    capture.reset();
+}
+
 void Scene::product_collect() {
     auto& g = *gpu;
     if (!g.product) return;
     const auto completed = product_completed();
+    auto& capture = g.product->capture;
+    if (capture && !capture->ticket && capture->fence <= completed) capture.reset();
     // C9 (26 Nov 2026): a completed upload's allocator, list and staging are kept for the next preparation on a live
     // device (a removal reports no completion, product_completed).
     for (auto& [ticket, set] : g.product->sets)

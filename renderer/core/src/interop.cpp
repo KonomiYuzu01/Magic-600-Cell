@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
@@ -296,6 +297,7 @@ struct sa2_context {
     UINT rtv_step = 0;
     DWORD callback_cookie = 0;
     bool callback_registered = false, drained = false;
+    uint64_t next_reference = 1, next_capture = 1;
     uint64_t godot_drain_value = 0, own_drain_value = 0, last_frame = 0, last_ready = 0, last_free = 0;
     // ABI 5, route B (accepted for now by the owner on 18 Nov 2026, pending
     // three owner-machine checks): a sa2_create context owns its device, and
@@ -651,6 +653,7 @@ void release(sa2_context* ctx, sa2::Scene& scene) {
         scene.product_release_picks();
         scene.product_release_spares();
     }
+    scene.collect_references(completed(ctx->ready.Get()));
     scene.product_collect();
 }
 void write_json(const std::string& text, char* buffer, uint32_t buffer_size, uint32_t* out_size) {
@@ -1760,6 +1763,79 @@ int32_t sa2_engine_adopt(sa2_context* ctx, const sa2_engine_image* image, uint64
     });
 }
 
+int32_t sa2_reference_create(sa2_context* ctx, uint32_t count, uint64_t* out) {
+    if (out) *out = 0;
+    return invoke(ctx, "sa2_reference_create", [&] {
+        require(out && count <= SA2_MAX_POSES, "invalid reference output or pose count");
+        auto& scene = product_scene(ctx);
+        require(ctx->next_reference, "reference IDs exhausted", SA2_E_WRONG_STATE);
+        scene.collect_references(completed(ctx->ready.Get()));
+        scene.product.create_reference(ctx->next_reference, count);
+        *out = ctx->next_reference++;
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_reference_prepare(sa2_context* ctx, uint64_t slot, const sa2_engine_image* image) {
+    return invoke(ctx, "sa2_reference_prepare", [&] {
+        require(slot, "zero reference slot");
+        sa2::validate_engine_image(image);
+        auto& scene = product_scene(ctx);
+        const auto& item = scene.product.reference(slot, false);
+        require(image->pose_count == item.source.pose_count, "reference pose count differs from reservation");
+        require(!item.ready, "reference already prepared", SA2_E_WRONG_STATE);
+        scene.require_healthy();
+        live(ctx);
+        scene.product_ready(ctx->producer());
+        scene.prepare_reference(slot, *image);
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_reference_retire(sa2_context* ctx, uint64_t slot) {
+    return invoke(ctx, "sa2_reference_retire", [&] {
+        require(slot, "zero reference slot");
+        auto& scene = product_scene(ctx);
+        scene.product.retire_reference(slot);
+        scene.collect_references(completed(ctx->ready.Get()));
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_reference_render(sa2_context* ctx, uint64_t slot, const float* camera, uint32_t width, uint32_t height,
+                             uint64_t* out) {
+    if (out) *out = 0;
+    return invoke(ctx, "sa2_reference_render", [&] {
+        require(slot && out && width && height && width <= SA2_REFERENCE_MAX_PX && height <= SA2_REFERENCE_MAX_PX,
+            "invalid reference slot, ticket output or size");
+        require(camera && std::all_of(camera, camera + 16, [](float x) { return std::isfinite(x); }), "invalid reference camera");
+        auto& scene = product_scene(ctx);
+        require(ctx->next_capture, "reference tickets exhausted", SA2_E_WRONG_STATE);
+        scene.product.reference(slot);
+        scene.require_healthy();
+        live(ctx);
+        scene.render_reference(ctx->next_capture, slot, camera, width, height, ctx->producer(), [&] { ctx->drained = false; });
+        *out = ctx->next_capture++;
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_reference_read(sa2_context* ctx, uint64_t ticket, uint8_t* rgba, uint32_t bytes) {
+    return invoke(ctx, "sa2_reference_read", [&] {
+        require(ticket && rgba && bytes, "invalid reference ticket or destination");
+        product_scene(ctx).read_reference(ticket, rgba, bytes);
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_reference_stop(sa2_context* ctx, uint64_t ticket) {
+    return invoke(ctx, "sa2_reference_stop", [&] {
+        require(ticket, "zero reference ticket");
+        product_scene(ctx).read_reference(ticket, nullptr, 0);
+        return SA2_OK;
+    });
+}
+
 int32_t sa2_prepare(sa2_context* ctx, const sa2_preparation* preparation, uint64_t* out_ticket) {
     if (out_ticket) *out_ticket = 0;
     return invoke(ctx, "sa2_prepare", [&] {
@@ -1865,9 +1941,11 @@ int32_t sa2_frame_submit(sa2_context* ctx, const sa2_frame_input* input, uint64_
 }
 
 // ABI 8 (ADR-D02 B18a): a composite frame, as sa2_frame_submit with each pane drawn into its rectangle.
-int32_t sa2_frame_submit_panes(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes, uint32_t count, uint64_t* out_frame_id) {
+static int32_t submit_panes(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes, const uint64_t* slots,
+                            uint32_t count, uint64_t* out_frame_id, bool references) {
     if (out_frame_id) *out_frame_id = 0;
-    return invoke(ctx, "sa2_frame_submit_panes", [&] {
+    return invoke(ctx, references ? "sa2_frame_submit_references" : "sa2_frame_submit_panes", [&] {
+        require(!references || slots, "null reference binding array");
         context(ctx);
         require(out_frame_id != nullptr, "null frame ID output");
         sa2::validate_frame_input(input);
@@ -1887,7 +1965,7 @@ int32_t sa2_frame_submit_panes(sa2_context* ctx, const sa2_frame_input* input, c
             "the frame target is not at the scene's size", SA2_E_WRONG_STATE);
         require(ctx->last_frame < UINT64_MAX - 1, "frame IDs are exhausted", SA2_E_WRONG_STATE);
         const uint64_t frame = ctx->last_frame + 1;
-        const auto plan = scene.product.plan_panes(*input, panes, count, target.width(), target.height());
+        const auto plan = scene.product.plan_panes(*input, panes, count, target.width(), target.height(), slots);
         const bool styled = plan.status || std::any_of(plan.panes.begin(), plan.panes.end(), [](const sa2::PanePlan& pane) { return pane.styled; });
         scene.require_healthy();
         live(ctx);
@@ -1905,6 +1983,25 @@ int32_t sa2_frame_submit_panes(sa2_context* ctx, const sa2_frame_input* input, c
             scene.product.presents().presented(*input, frame, surface->generation(), *surface->present_count());
         *out_frame_id = frame;
         release(ctx, scene);
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_frame_submit_panes(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes, uint32_t count, uint64_t* out_frame_id) {
+    return submit_panes(ctx, input, panes, nullptr, count, out_frame_id, false);
+}
+
+int32_t sa2_frame_submit_references(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes,
+                                    const uint64_t* slots, uint32_t count, uint64_t* out_frame_id) {
+    return submit_panes(ctx, input, panes, slots, count, out_frame_id, true);
+}
+
+int32_t sa2_frame_reference(sa2_context* ctx, uint64_t frame_id, uint32_t pane, sa2_reference_row* out) {
+    return invoke(ctx, "sa2_frame_reference", [&] {
+        require(out && out->struct_size == sizeof(*out) && pane < SA2_PANES_MAX, "invalid reference row or pane");
+        auto& scene = product_scene(ctx);
+        harvest(ctx, scene);
+        *out = scene.product.frame_reference(frame_id, pane);
         return SA2_OK;
     });
 }
@@ -1985,17 +2082,29 @@ int32_t sa2_pick_request(sa2_context* ctx, uint64_t frame_id, uint32_t x, uint32
     });
 }
 
-int32_t sa2_pick_poll(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out) {
-    return invoke(ctx, "sa2_pick_poll", [&] {
+static int32_t poll_pick(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out, sa2_reference_row* source, bool extended) {
+    return invoke(ctx, extended ? "sa2_pick_poll_reference" : "sa2_pick_poll", [&] {
+        require(!extended || (source && source->struct_size == sizeof(*source)), "invalid reference row");
         context(ctx);
         require(out && out->struct_size == sizeof(*out), "invalid pick_row struct_size");
         auto& scene = product_scene(ctx);
+        const auto origin = scene.product.pick_source(ticket);
+        require(extended || !origin.slot, "reference pick requires sa2_pick_poll_reference", SA2_E_WRONG_STATE);
+        if (source) *source = origin;
         bool forget = false;
         *out = scene.product.pick_poll(ticket, scene.product_completed(), [&] { return scene.product_pick_value(ticket); }, forget);
         if (forget) scene.product_release_pick(ticket);
         release(ctx, scene);
         return SA2_OK;
     });
+}
+
+int32_t sa2_pick_poll(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out) {
+    return poll_pick(ctx, ticket, out, nullptr, false);
+}
+
+int32_t sa2_pick_poll_reference(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out, sa2_reference_row* source) {
+    return poll_pick(ctx, ticket, out, source, true);
 }
 
 int32_t sa2_recover(sa2_context* ctx, char* buffer, uint32_t buffer_size, uint32_t* out_size) {

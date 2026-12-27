@@ -12,7 +12,7 @@ namespace Magic600.Shell;
 public sealed class CoreLibrary : IDisposable
 {
     /// <summary>The ABI this shell speaks; the core's sa2_abi_version must answer it.</summary>
-    public const uint AbiVersion = 11;
+    public const uint AbiVersion = 12;
 
     /// <summary>
     /// The exports of c600-render-ffi's SYMBOLS, in its order. tests/test_renderer_shell.py checks the two lists
@@ -55,6 +55,20 @@ public sealed class CoreLibrary : IDisposable
         "sa2_view_pan_set",
     };
 
+    // ABI 12 extension in c600-render-ffi's REFERENCE_SYMBOLS order. The host creation table keeps its size.
+    public static readonly IReadOnlyList<string> ReferenceSymbols = new[]
+    {
+        "sa2_reference_create",
+        "sa2_reference_prepare",
+        "sa2_reference_retire",
+        "sa2_frame_submit_references",
+        "sa2_frame_reference",
+        "sa2_pick_poll_reference",
+        "sa2_reference_render",
+        "sa2_reference_read",
+        "sa2_reference_stop",
+    };
+
     /// <summary>
     /// The calls the shell makes itself on route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks: it reads Godot's adapter LUID
     /// (sa2_adapter_luid, added to ABI 5 without a version change), creates the context on the core's own device, loads the scene, attaches, moves and resizes the surface beneath its window, drains, and
@@ -87,12 +101,15 @@ public sealed class CoreLibrary : IDisposable
     {
         _handle = handle;
         Functions = functions;
+        ReferenceFunctions = Resolve(handle, ReferenceSymbols);
         ShellFunctions = shellFunctions;
         SwapChainFunction = swapChain;
     }
 
     /// <summary>The export addresses in <see cref="Symbols"/> order.</summary>
     public IReadOnlyList<IntPtr> Functions { get; }
+
+    public IReadOnlyList<IntPtr> ReferenceFunctions { get; }
 
     /// <summary>The export addresses in <see cref="ShellCalls"/> order.</summary>
     public IReadOnlyList<IntPtr> ShellFunctions { get; }

@@ -1,9 +1,10 @@
-//! The core's product calls as a safe Rust interface: one method per ABI 9 product call, with slices where the C
+//! The core's product calls as a safe Rust interface: one method per ABI 12 product call, with slices where the C
 //! structs carry pointers. `DllCore` in `renderer/bridge` (`c600-render-ffi`) implements it over the C functions;
 //! [`crate::fake::FakeCore`] implements it in Rust for headless tests.
 
 use crate::abi::{
     Sa2CounterValues, Sa2FrameInput, Sa2FrameReport, Sa2Pane, Sa2PaneRow, Sa2PickRow, Sa2PollRow, Sa2PresentedRow,
+    Sa2ReferenceRow,
     Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle, Status, StickerColours,
 };
 
@@ -124,6 +125,39 @@ pub trait CoreAbi {
     /// ABI 8's `sa2_frame_panes`: a produced composite frame's panes, the first `rows.len()` of them written; the
     /// frame's pane count.
     fn frame_panes(&mut self, frame_id: u64, rows: &mut [Sa2PaneRow]) -> Result<usize, Status>;
+
+    // ABI 12. An older function table must refuse these calls. In particular it cannot silently draw the live head.
+    fn reference_create(&mut self, _pose_count: u32) -> Result<u64, Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn reference_prepare(&mut self, _slot: u64, _image: &EngineImage<'_>) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn reference_retire(&mut self, _slot: u64) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    /// The slices must have equal length. A zero slot binds the adopted head.
+    fn frame_submit_references(
+        &mut self, _input: &Sa2FrameInput, _panes: &[Sa2Pane], _slots: &[u64],
+    ) -> Result<u64, Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn frame_reference(&mut self, _frame: u64, _pane: u32) -> Result<Sa2ReferenceRow, Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn pick_poll_reference(&mut self, _ticket: u64) -> Result<(Sa2PickRow, Sa2ReferenceRow), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn reference_render(&mut self, _slot: u64, _camera: &[f32; 16], _width: u32, _height: u32) -> Result<u64, Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    /// UNAVAILABLE leaves the ticket pending and the destination untouched.
+    fn reference_read(&mut self, _ticket: u64, _rgba: &mut [u8]) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn reference_stop(&mut self, _ticket: u64) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
     /// ABI 10's `sa2_sticker_colours_set`: home-cell RGB triples, or `None` for the core's hues.
     fn sticker_colours_set(&mut self, rgb: Option<&StickerColours>) -> Result<(), Status> {
         let _ = rgb;

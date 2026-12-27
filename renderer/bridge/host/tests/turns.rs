@@ -13,6 +13,7 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod references;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -1332,6 +1333,47 @@ fn two_views_publish_one_revision() {
     let rows = run.present();
     assert_eq!(rows.last().map(|row| (row.sequence, row.engine_revision)), Some((shown.sequence, 2)));
     assert_eq!(run.close(2), (M6H_OK, 1), "{}", last_error(run.host));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_reference_never_holds_the_head_or_speaks_for_a_live_pane() {
+    let (run, folder) = two_views("reference-hold");
+    // SAFETY: the host and its shim are live and exclusively used here.
+    unsafe {
+        let slot = references::install(&mut *run.host);
+        (*run.host).set_pane_reference(0, slot).unwrap();
+        run.fake().hold_view = Some(VIEW.0);
+        assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
+        run.settle();
+        run.fake().complete();
+        let shown = run.frame();
+        assert_eq!((shown.panes, shown.held, shown.engine_revision, shown.publication_revision), (2, 0, 2, 2));
+        assert_eq!(run.fake().submitted.last().unwrap().view, LOCAL.0, "only Local is live");
+        let panes = run.fake().submitted_panes.last().unwrap();
+        assert_ne!(panes[0].resource_set, 0);
+        assert_eq!((panes[1].view, panes[1].resource_set), (VIEW.0, 0));
+        run.fake().complete();
+        let source = (*run.host).pane_source(1).unwrap();
+        assert_eq!((source.slot, source.revision), (slot, 1));
+        assert_eq!((*run.host).pane_source(0).unwrap().slot, 0);
+        (*run.host).set_pane_reference(1, slot).unwrap();
+        let submitted = run.fake().submitted.len();
+        assert_eq!(run.frame().held, 1, "no live pane can stamp this frame");
+        (*run.host).set_pane_reference(0, 0).unwrap();
+        assert_eq!(run.frame().held, 1, "the delayed Global is live again");
+        assert_eq!(run.fake().submitted.len(), submitted);
+        let mut ticket = 0;
+        assert_eq!(m6h_pick_request(run.host, 1, 1, &mut ticket), M6H_E_UNAVAILABLE, "last drawn reference");
+        run.fake().hold_view = None;
+        run.fake().complete();
+        assert_eq!(run.frame().held, 0);
+        (*run.host).set_pane_reference(1, 0).unwrap();
+        (*run.host).retire_reference(slot).unwrap();
+        assert_eq!(run.frame().held, 0, "the legacy call resumes");
+        assert!(run.fake().submitted_panes.last().unwrap().iter().all(|p| p.resource_set != 0));
+    }
+    drop(run);
     let _ = std::fs::remove_dir_all(&folder);
 }
 
