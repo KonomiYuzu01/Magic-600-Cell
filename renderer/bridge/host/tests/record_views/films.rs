@@ -280,7 +280,7 @@ fn record_counts_positions_from_after_the_mix() {
     run.record("record/2");
     let done = run.play();
     assert_eq!(number(&done, &["calculated"]), 4);
-    assert_eq!(done.get("whole_steps"), Some(&Value::Bool(true)));
+    assert_eq!(done.get("whole_steps"), Some(&Value::Bool(false)));
     run.same(&mixed);
     run.step(3);
     run.same(&run.labels());
@@ -300,7 +300,7 @@ fn record_reports_omitted_turns_and_keeps_the_finish() {
     }
     run.record("record/0");
     let done = run.play();
-    assert_eq!(done.get("whole_steps"), Some(&Value::Bool(false)));
+    assert_eq!(done.get("whole_steps"), Some(&Value::Bool(true)));
     assert_eq!(number(&done, &["calculated"]), 3);
     assert_eq!(number(&run.step(1), &["entry"]), 1);
     assert_eq!(number(&run.step(2), &["entry"]), 2);

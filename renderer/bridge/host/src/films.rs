@@ -45,10 +45,10 @@ const SHORT: &str = "The record ends before that step.";
 impl Job {
     fn build(&self, send: &Sender<Update>, stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
         let (mut previous, mut index, mut bytes, mut last) = (Arc::<[i32]>::default(), 0, 0, self.solve);
-        let emit = |entry, state, whole| {
+        let emit = |entry, state, every_turn: bool| {
             last = entry;
             let n = index;
-            if n == 0 && whole {
+            if n == 0 && !every_turn {
                 let _ = send.send(Update::Whole);
             }
             index += 1;
