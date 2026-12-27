@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
@@ -129,4 +130,39 @@ public sealed partial class HistoryViewPanel : VBoxContainer
         }
         return (Open, Close, Stop);
     }
+}
+
+// K2 live history pane: head line from drawn confirmation, transparent stage for the record pane, and a short status line when no picture shows.
+public sealed partial class PastViewPanel : VBoxContainer
+{
+    private readonly PastView _view;
+    private readonly Func<long, (int? Step, int Total)> _describe;
+    private readonly Label _head, _status;
+    private readonly Control _stage;
+
+    public PastViewPanel(PastView view, Func<long, (int? Step, int Total)> describe)
+    {
+        (_view, _describe, Name, FocusMode) = (view, describe, "PastView", FocusModeEnum.None);
+        _head = ChromeWidgets.Text("", "MicroLabel", true); _head.Name = "PastHead"; _head.SizeFlagsHorizontal = SizeFlags.ExpandFill; AddChild(_head);
+        _stage = new Control { Name = "PastStage", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore, FocusMode = FocusModeEnum.None }; AddChild(_stage);
+        _status = ChromeWidgets.Text("", "DimLabel"); _status.Name = "PastStatus"; _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _status.HorizontalAlignment = HorizontalAlignment.Center; _status.VerticalAlignment = VerticalAlignment.Center; _status.SetAnchorsPreset(LayoutPreset.FullRect); _status.MouseFilter = MouseFilterEnum.Ignore;
+        _stage.AddChild(_status); Refresh();
+    }
+
+    public void Refresh()
+    {
+        if (!IsInstanceValid(this)) return;
+        _head.Text = _view.HeadLine(_describe); string? note = _view.StatusSentence; _status.Text = note ?? ""; _status.Visible = !_view.ShowsPicture && !string.IsNullOrEmpty(note);
+    }
+
+    public PaneRect? StageRect()
+    {
+        if (!IsInstanceValid(this) || !IsVisibleInTree() || !_view.CanBindPane) return null;
+        Rect2 r = _stage.GetGlobalRect(); int w = (int)MathF.Round(r.Size.X), h = (int)MathF.Round(r.Size.Y);
+        return w > 0 && h > 0 ? new PaneRect((int)MathF.Round(r.Position.X), (int)MathF.Round(r.Position.Y), w, h) : null;
+    }
+
+    public IEnumerable<Rect2> Openings() => StageRect() is { } r ? new[] { new Rect2(r.X, r.Y, r.Width, r.Height) } : Array.Empty<Rect2>();
+    public static Button Button(TokenSet t, string tip, Action press) => SessionWidgets.Tool(PastView.Icon, tip, t, press);
 }

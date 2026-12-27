@@ -4875,6 +4875,7 @@ class ControlRows(unittest.TestCase):
         ("Layout", "LayoutPreviews.cs", 'ApplyRow = "work.layout.set"', "work.layout.set", "RowsA.cs", "LayoutRow or FocusRow"),
         ("Reset the layout", "RowsC.cs", 'LayoutResetRow = "work.layout.reset"', "work.layout.reset", "RowsC.cs", "LayoutResetRow =>"),
         ("Go on from here", "SolveHistoryPanel.cs", "SolveHistory.RollRow, SolveHistory.Of(target)", "session.rollback", "SolveHistory.cs", "PartialRow or RollRow"),
+        ("View after entry", "SolveHistoryPanel.cs", "PastViewPanel.Button(t,", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
         ("Orbit", "OrbitRail.cs", 'Safe.Raise(Command, "orbit.switch"', "orbit.switch", "table.rs", '"orbit.switch",'),
         ("Theme", "AppearancePanel.cs", 'Choice("Theme"', "theme.select", "ShellChrome.cs", 'case "theme.select":'),
         ("Density", "AppearancePanel.cs", 'Choice("Density"', "density.preset.set", "ShellChrome.cs", 'case "density.preset.set":'),
