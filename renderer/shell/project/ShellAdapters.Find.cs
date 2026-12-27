@@ -89,7 +89,7 @@ internal sealed class FindAdapter : IShellAdapter
         Clicked();
         // A reading would end the keys on their way.
         if (!D02.ShellTurn.Runs && !seat.Waits() && D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count == 0) Try(seat);
-        Ring(seat);
+        Ring(seat, adopted);
     }
 
     private void Clicked()
@@ -141,12 +141,12 @@ internal sealed class FindAdapter : IShellAdapter
     }
 
     // The ring stands on the first sticker of the place that a view draws, and follows the view.
-    private void Ring(AdapterSeat seat)
+    private void Ring(AdapterSeat seat, ulong adopted)
     {
         if (_ring is not { } ring || !GodotObject.IsInstanceValid(ring)) return;
         ring.Visible = _find.Place != null;
-        if (_find.Place is not { Slots: { } slots } || ShellAdapters.Strip.Places() is not { } tables) return;
-        ring.Put(seat.Panes(tables.Core).Panes.SelectMany(pane => slots.Select(slot => tables.Core.Place(slot, pane.View)).Where(at => at != null).Take(1)
+        if (_find.Place is not { Slots: { } slots, Id: var position } || ShellAdapters.Strip.Places() is not { } tables) return;
+        ring.Put(seat.Panes(tables.Core).Panes.Where(pane => PuzzleMarksOverlay.PaneDraws(pane, position, adopted)).SelectMany(pane => slots.Select(slot => tables.Core.Place(slot, pane.View)).Where(at => at != null).Take(1)
             .Select(at => (SolveOrbit.Mark, pane.Rect.Position + new Vector2((float)at!.Value.X, (float)at.Value.Y) * pane.Rect.Size, true))).ToArray());
     }
 }

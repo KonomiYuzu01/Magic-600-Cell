@@ -11,6 +11,31 @@ public readonly record struct PuzzleMark(int Row, int Piece, string Kind, int? P
 public readonly record struct PlacedPuzzleMark(int Row, string Kind, double X, double Y, string? Label, string? Status, bool Stressed, bool ShowLabel);
 public readonly record struct PlacedPuzzleEdge(double FromX, double FromY, double ToX, double ToY, bool Stressed);
 
+/// <summary>The inside layers of Local's cut slice as the host took them, by the revision that each was sent for. A press
+/// sends the layer of the coming state before that is on the screen, so the layer of a picture is the one that was sent for it.</summary>
+public sealed class SentLayers
+{
+    public const int Kept = 8;
+    private readonly List<(ulong Revision, byte[]? Inside)> sent = new();
+    public int Version { get; private set; }
+
+    public void Took(ulong revision, byte[]? inside)
+    {
+        sent.RemoveAll(one => one.Revision == revision);
+        if (sent.Count == Kept) sent.RemoveAt(0);
+        sent.Add((revision, inside));
+        Version++;
+    }
+
+    public byte[]? At(ulong revision)
+    {
+        foreach (var one in sent) if (one.Revision == revision) return one.Inside;
+        return null;
+    }
+
+    public void Clear() { sent.Clear(); Version++; }
+}
+
 public sealed class PuzzleMarks
 {
     public const int InlineLabelLimit = 12, MaxMarks = 64, MaxEdges = 64;
@@ -39,6 +64,16 @@ public sealed class PuzzleMarks
         if (!split || paneName is not ("Local" or "Local inside")) return true;
         bool isInside = inside != null && (uint)position < (uint)inside.Length && inside[position] != 0;
         return paneName == "Local inside" ? isInside : !isInside;
+    }
+
+    /// <summary>Counts a view that is drawn: its name and all its numbers. The lists and the chart are functions or
+    /// references, so the lists are counted by what is in them and the chart by its camera (Shell.Piece.cs).</summary>
+    public static void Count(ref HashCode seen, string name, CoreView view)
+    {
+        seen.Add(name);
+        seen.Add(view with { Q = Array.Empty<double>(), FocusPole = null, Chart = null });
+        foreach (var number in view.Q) seen.Add(number);
+        foreach (var number in view.FocusPole ?? Array.Empty<double>()) seen.Add(number);
     }
 
     /// <summary>The rectangle Global actually draws into (Shell.cs GripPanes): the pane layout when one stands, else

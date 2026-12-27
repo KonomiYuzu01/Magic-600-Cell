@@ -22,7 +22,8 @@ internal static partial class Program
         K2MarksExistingThreeLayoutsUnchanged,
         K2MarksSplitLocalMarksOnlyDrawnHalf,
         K2MarksResizedGlobalTracksDrawnRect,
-        K2MarksStillStepsNeverCallPanesOrAllocate,
+        K2MarksEveryFactOfAViewCounts,
+        K2MarksStillStepsNeverPlaceOrAllocate,
         K2MarksHoverLabelAsksMarkFrontFirstNotCore,
         K2MarksRecolourThenHideOrStaleClearsReadoutLine,
         K2MarksWaitForAdoptedPictureOfDrawingState,
@@ -325,9 +326,25 @@ internal static partial class Program
         Check(PuzzleMarks.PaneDrawsSlot("Global", split: true, 42, inside) && PuzzleMarks.PaneDrawsSlot("Global", split: true, 99, inside), "Global draws both");
         // Blocked cap (inside == null): outside draws all, inside draws none (styled.hlsl:42).
         Check(PuzzleMarks.PaneDrawsSlot("Local", split: true, 42, null) && !PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 42, null), "null inside layer wrong");
-        // Both ShellAdapters.Marks.cs and ShellAdapters.Strip.cs ask the same shared function.
-        string marksSrc = Repo(K2MarksAdapterPath), stripSrc = Repo("renderer/shell/project/ShellAdapters.Strip.cs");
-        Check(marksSrc.Contains("PaneDrawsSlot(", StringComparison.Ordinal) && stripSrc.Contains("PaneDraws", StringComparison.Ordinal), "marks and strip do not share the split pane check");
+        // The marks, the strip's squares and the ring of what was found ask the same function, at the adopted state.
+        Check(Repo(K2MarksAdapterPath).Contains("PaneDrawsSlot(", StringComparison.Ordinal), "the marks do not ask which half draws a place");
+        foreach (var other in new[] { "Strip", "Find" })
+            Check(Repo($"renderer/shell/project/ShellAdapters.{other}.cs").Contains("PaneDraws(pane, position, adopted)", StringComparison.Ordinal), other + " does not ask which half draws a place");
+        // A press sends the coming state's layer while the earlier picture still stands: each picture keeps its own layer.
+        var turned = new byte[200]; turned[99] = 1;
+        var sent = new SentLayers();
+        sent.Took(6, inside); sent.Took(7, turned);
+        Check(PuzzleMarks.PaneDrawsSlot("Local inside", true, 42, sent.At(6)) && !PuzzleMarks.PaneDrawsSlot("Local inside", true, 99, sent.At(6)), "the picture of 6 took the layer of 7");
+        Check(PuzzleMarks.PaneDrawsSlot("Local inside", true, 99, sent.At(7)) && !PuzzleMarks.PaneDrawsSlot("Local inside", true, 42, sent.At(7)), "the picture of 7 kept the layer of 6");
+        int version = sent.Version;
+        sent.Took(7, null);
+        Check(sent.At(7) is null && ReferenceEquals(sent.At(6), inside) && sent.Version != version, "a layer that was sent again did not replace the first");
+        for (ulong r = 8; r < 30; r++) sent.Took(r, turned);
+        Check(sent.At(6) is null && ReferenceEquals(sent.At(29), turned), "the layers are kept without a bound");
+        sent.Clear();
+        Check(sent.At(29) is null, "a layer outlived its solve");
+        string turnSrc = Repo("renderer/shell/project/D02/ShellTurn.cs");
+        Equal(turnSrc.Split("HostLibrary.StyleSlice").Length, turnSrc.Split("Took(library.SetPieceStyle(host, ").Length, "a layer is sent without a note of it");
     }
 
     // Repair 2: Local hidden, Global resized -> GripPanes hands out the drawn rectangle (_area), not the ahead opening.
@@ -350,8 +367,32 @@ internal static partial class Program
             "GripPanes still uses chrome opening when _layout is null");
     }
 
-    // Repair 3: 100 still steps call Panes once total and allocate 0 bytes on still steps.
-    private static void K2MarksStillStepsNeverCallPanesOrAllocate()
+    // The number of the views is taken from the views themselves: each of their facts makes another one.
+    private static void K2MarksEveryFactOfAViewCounts()
+    {
+        static int Key(params (string Name, CoreView View)[] panes)
+        {
+            var seen = new HashCode();
+            foreach (var (name, view) in panes) PuzzleMarks.Count(ref seen, name, view);
+            return seen.ToHashCode();
+        }
+        var pole = new double[] { 1, 0, 0, 0 };
+        CoreView global = CoreView.Default(1.5), raw = CoreView.Default(1) with { FocusPole = pole, FocusCos = .25, RawSign = 1 };
+        int now = Key(("Global", global), ("Local", raw));
+        Equal(Key(("Global", CoreView.Default(1.5)), ("Local", raw with { FocusPole = pole.ToArray() })), now, "the same views give another number");
+        Check(Key(("Global", global), ("Local", raw with { FocusCos = .5 })) != now, "the raw view's clip was forgotten");
+        Check(Key(("Global", global)) != now, "a hidden Local was forgotten");
+        Check(Key(("Global", global), ("Local antipode", raw)) != now, "the pane's name was forgotten");
+        Check(Key(("Global", global), ("Local", raw with { RawSign = -1 })) != now, "the raw chart's side was forgotten");
+        Check(Key(("Global", global with { Zoom = 2 }), ("Local", raw)) != now, "the zoom was forgotten");
+        Check(Key(("Global", global), ("Local", raw with { FocusPole = new double[] { 0, 1, 0, 0 } })) != now, "another pole was forgotten");
+        string body = K2P4Body(Repo("renderer/shell/project/Shell.Piece.cs"), "PiecePanes(CorePlaces places)");
+        Check(body.Contains("GripPanes(places)", StringComparison.Ordinal) && body.Contains("PuzzleMarks.Count(ref seen, name, view)", StringComparison.Ordinal)
+            && body.Split("return").Length == 2, "the views are kept from an earlier step");
+    }
+
+    // The placing is asked for once: 100 still steps build nothing and allocate nothing beside the reading of the views.
+    private static void K2MarksStillStepsNeverPlaceOrAllocate()
     {
         var rows64 = Enumerable.Range(0, 64).Select(i => (i, i, "stop", (int?)i, (string?)"admissible", (string?)$"s{i}")).ToArray();
         var edges64 = Enumerable.Range(0, 64).Select(i => (i, (i + 1) % 64)).ToArray();
@@ -375,9 +416,6 @@ internal static partial class Program
         Equal(panesCalls, 1, "Panes called again during 100 still steps");
         Equal(marks.BuildCount, builds, "BuildCount grew during 100 still steps");
         Equal(allocated, 0L, "still steps allocated bytes");
-        // Verify ShellAdapters.Marks.cs checks view stamp before calling seat.Panes.
-        string marksSrc = Repo(K2MarksAdapterPath);
-        Check(marksSrc.Contains("ViewStamp", StringComparison.Ordinal), "Marks overlay does not check view stamp before seat.Panes");
     }
 
     // Repair 4: >12 marks hover asks the mark directly (nearest within a few pixels, front first), even for dimmed/covered pieces.

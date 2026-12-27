@@ -169,7 +169,7 @@ internal static partial class Program
         // The field stands only while nothing is selected, runs the same row as the palette, and hands on what was typed.
         K2P4InOrder(own, "the field", "\"Find a piece or a place\"", "seat.Run(Found.Row, name, UserEvent.Click(\"find field\"))", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
         // A place ends with the next click, and Local frames its cell only while no piece is selected.
-        K2P4InOrder(own, "a step", "public void Step(ulong adopted)", "Clicked();", "Ring(seat);", "if (D02.ShellPick.Clicks != _clicks) { _find.Drop();"); Check(Repo("renderer/shell/project/D02/ShellLocal.cs").Contains("ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell", StringComparison.Ordinal), "Local does not frame a found place");
+        K2P4InOrder(own, "a step", "public void Step(ulong adopted)", "Clicked();", "Ring(seat, adopted);", "if (D02.ShellPick.Clicks != _clicks) { _find.Drop();"); Check(Repo("renderer/shell/project/D02/ShellLocal.cs").Contains("ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell", StringComparison.Ordinal), "Local does not frame a found place");
         // Off and in the sample it is not there, and a solve that is closed or another one takes it along.
         foreach (string line in new[] { "if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;", "seat.Feed.Received += _find.Take;", "seat.Feed.Closed += _find.Close;", "seat.Feed.Received -= _find.Take;", "seat.Feed.Closed -= _find.Close;" }) Check(own.Contains(line, StringComparison.Ordinal), line);
     }

@@ -92,7 +92,17 @@ public static class ShellTurn
     /// admissible), which the host holds until that revision's adoption; <see cref="HostLibrary.Ok"/> with none read.</summary>
     public static int SendPendingInside(HostLibrary library, IntPtr host) => PendingRevision == 0
         ? HostLibrary.Ok
-        : library.SetPieceStyle(host, PendingRevision, HostLibrary.StyleSlice, InsideFor(PendingRow, PendingRevision), false);
+        : Took(library.SetPieceStyle(host, PendingRevision, HostLibrary.StyleSlice, InsideFor(PendingRow, PendingRevision), false),
+            PendingRevision, InsideFor(PendingRow, PendingRevision));
+
+    /// <summary>The inside layers that the host took, for what stands on a sticker of Local's cut slice.</summary>
+    internal static readonly Magic600.Chrome.SentLayers Sent = new();
+
+    private static int Took(int code, ulong revision, byte[]? inside)
+    {
+        if (code == HostLibrary.Ok) Sent.Took(revision, inside);
+        return code;
+    }
 
     /// <summary>
     /// B20: the cut slice's inside layer, the slice channel of the piece style: the row's moving set (at an admissible
@@ -113,7 +123,7 @@ public static class ShellTurn
         {
             foreach (var bit in moving) count += bit;
         }
-        return library.SetPieceStyle(host, adopted, HostLibrary.StyleSlice, moving, false);
+        return Took(library.SetPieceStyle(host, adopted, HostLibrary.StyleSlice, moving, false), adopted, moving);
     }
 
     /// <summary>B18-04: the row's moving set on the revision it was read at, else none.</summary>

@@ -104,7 +104,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         // The position that is chosen on the opened orbit's page has its mark beside the strip's.
         var chosen = ShellAdapters.Rail.Chosen;
         var named = seen ? model.Marks() : [];
-        Mark(seat, model, marks, chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)], strip.Linked, chosen);
+        Mark(seat, model, marks, chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)], strip.Linked, chosen, adopted);
     }
 
     public void Name(string row, string args, Func<bool> stands) => _model?.Name(row, args, stands);
@@ -118,7 +118,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     }
 
     // Each mark stands on the first sticker of its position that a view draws. They are placed again when a view moved.
-    private void Mark(AdapterSeat seat, SolveStrip model, StripMarks marks, IReadOnlyList<(string Slot, int Position)> named, string? linked, OrbitPlace? chosen)
+    private void Mark(AdapterSeat seat, SolveStrip model, StripMarks marks, IReadOnlyList<(string Slot, int Position)> named, string? linked, OrbitPlace? chosen, ulong adopted)
     {
         // What the solver pressed last, in the strip or on the page, is stressed and is looked for in both views.
         var slot = chosen is null ? model.Pressed : SolveOrbit.Mark;
@@ -131,10 +131,10 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         }
         if (Tables() is not { } tables) return;
         var (views, panes) = seat.Panes(tables.Core);
-        var now = named.Aggregate(HashCode.Combine(views, linked, pressed), HashCode.Combine);
+        var now = named.Aggregate(HashCode.Combine(PuzzleMarksOverlay.Drawn(views, adopted), linked, pressed), HashCode.Combine);
         if (now == _drawn && _sought == pressed) return;
         _drawn = now;
-        var placed = panes.SelectMany(pane => named.Select(one => (Pane: pane.Name, one.Slot, At: Spot(tables, pane, one.Position)))).ToArray();
+        var placed = panes.SelectMany(pane => named.Select(one => (Pane: pane.Name, one.Slot, At: Spot(tables, pane, one.Position, adopted)))).ToArray();
         marks.Put(placed.Where(one => one.At is not null).Select(one => (one.Slot, one.At!.Value, one.Slot == slot || one.Slot == linked)).ToArray());
         if (_sought == pressed) return;
         _sought = pressed;
@@ -143,9 +143,9 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         if (without.Length > 0) seat.Frame.Say($"{(slot == SolveOrbit.Mark ? pressed : model.Cells().Single(cell => cell.Slot == slot).Word)}: not in sight in {string.Join(" and ", without)}", true);
     }
 
-    private static Vector2? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
+    private static Vector2? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position, ulong adopted)
     {
-        if (!PuzzleMarksOverlay.PaneDraws(pane, position)) return null;
+        if (!PuzzleMarksOverlay.PaneDraws(pane, position, adopted)) return null;
         foreach (var slot in tables.Slots(position))
         {
             if (tables.Core.Place(slot, pane.View) is { } at) return pane.Rect.Position + new Vector2((float)at.X, (float)at.Y) * pane.Rect.Size;
