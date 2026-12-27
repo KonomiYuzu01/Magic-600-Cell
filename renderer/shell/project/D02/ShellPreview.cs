@@ -659,6 +659,9 @@ namespace Magic600.Shell
         // The style slot that no filter and no slice uses, so that a preview's pane leaves out nothing.
         private const uint PreviewSlot = 4;
         private PaneSpec[] previewPanes = Array.Empty<PaneSpec>(), panedPreview = Array.Empty<PaneSpec>();
+        // The host's first pane for the preview, and whether it had no picture for them when they were asked last.
+        private uint previewFirst;
+        private bool previewWaits;
 
         internal D02.ShellPreview? AttachPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar,
             Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute, Func<string, string, UserEvent?, SentCall?> send) =>
@@ -692,8 +695,12 @@ namespace Magic600.Shell
             return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
         }
 
+        // The host gives a preview's picture only for the state that it draws: not between a commit and the first frame of the new state,
+        // and not once the preview is stale. Panes that are laid out anew just then stay empty and are asked again at each step. The step
+        // itself goes on: a frame has to be drawn, or the new state never comes.
         private void SetPreviewPanes(HostLibrary library, uint first)
         {
+            previewFirst = first; previewWaits = false;
             foreach (var pane in previewPanes)
             {
                 var rect = pane.Rect;
@@ -701,7 +708,12 @@ namespace Magic600.Shell
                     rect.X, rect.Y, (uint)rect.Width, (uint)rect.Height, PreviewSlot));
                 uint flags = HostLibrary.PanePreview;
                 if (pane.View == "Preview before") flags |= HostLibrary.PanePreviewBefore;
-                Require(library, "m6h_set_pane_flags", library.SetPaneFlags(_host, first++, flags));
+                if (library.SetPaneFlags(_host, first, flags) != HostLibrary.Ok)
+                {
+                    Require(library, "m6h_clear_pane", library.ClearPane(_host, first));
+                    previewWaits = true;
+                }
+                first++;
             }
             panedPreview = previewPanes;
         }

@@ -1181,6 +1181,7 @@ public partial class Shell : Control
         if (_paned == (globalPane, local) && _panedSplit == D02.ShellSlice.Split && _panedRaw == D02.ShellRaw.PaneKey
             && panedPreview.SequenceEqual(previewPanes))
         {
+            if (previewWaits) SetPreviewPanes(library, previewFirst);
             return;
         }
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 0));
