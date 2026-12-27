@@ -561,7 +561,6 @@ public sealed class ShellChrome
             bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
             if (script) Echo(command, argument);
             long sentBefore = Sent() - besides;
-            foreach (ChromeOverlay overlay in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) overlay.ByKeyboard = asked?.Kind == "key";
             switch (command)
             {
                 case var built when ShellAdapters.Owner(built, argument) is { } package: package.Execute(command, argument, asked); break;
@@ -590,8 +589,9 @@ public sealed class ShellChrome
                 case var explore when ShellExplore.Handles(explore): ShellExplore.Execute(frame, argument); break;
                 case var scene when ShellScene.Handles(scene): ShellScene.Execute(frame, command, argument); break;
                 case var status when ShellStatus.Handles(status): ShellStatus.Execute(command, argument); break;
+                case "command.find" when argument != null && sample != null && asked?.Kind == "key": palette.OpenOver(sample.Solve.SelectionOf(argument), true); break;
                 case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;
-                case "command.find": palette.Open(); break;
+                case "command.find": palette.Open(asked?.Kind == "key"); break;
                 case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;
                 // K2 P2 (the owner's pick B1.7): the keys that choose a view. A chosen view shows, so Local comes back.
                 case ViewChoice.GlobalRow: Routes.Choose(ViewChoice.Global); break;
@@ -605,7 +605,7 @@ public sealed class ShellChrome
                         "local" => frame.Local.GetGlobalRect().GetCenter() - frame.GlobalPosition,
                         _ => pointer is { } point ? point - frame.GlobalPosition : frame.GetLocalMousePosition(),
                     };
-                    contextMenu.Open(ShellPick.Selection == null ? contextMenus.View : contextMenus.Pick, keymap, at);
+                    contextMenu.Open(ShellPick.Selection == null ? contextMenus.View : contextMenus.Pick, keymap, at, asked?.Kind == "key");
                     break;
                 case "target.current.set" when pickedTarget != null && argument == null: pickedTarget(); break;
                 case CameraRows.ResetRow when parent is Shell pictured:
@@ -617,13 +617,13 @@ public sealed class ShellChrome
                     // one, and with no help for it says so. It opens the palette no more (ADR-D02.12's F1 route).
                     var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.GetViewport()), HelpTopics.Of(frame.GetViewport().GuiGetFocusOwner()));
                     // ADR-D01.74: the key list's topic pins the key map, or lets it go; its List button opens the list.
-                    if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else sheet.Open(); }
+                    if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else { sheet.Open(); if (asked?.Kind == "key") sheet.FinishOpening(); } }
                     else if (topic == null) frame.Say(HelpRoute.None, true);
-                    else if (helpCatalog.Resolve(topic) is { } resolved) helpCard.Open(helpCatalog.Card(resolved), frame.GetLocalMousePosition());
+                    else if (helpCatalog.Resolve(topic) is { } resolved) helpCard.Open(helpCatalog.Card(resolved), frame.GetLocalMousePosition(), asked?.Kind == "key");
                     else frame.Say("No help topic named " + topic, true);
                     break;
                 case var menu when keymap.Radials.ContainsKey(menu):
-                    radial.Open(sample != null ? sample.WithContext(keymap.Radials[menu]) : keymap.Radials[menu], frame.LocalPointer);
+                    radial.Open(sample != null ? sample.WithContext(keymap.Radials[menu]) : keymap.Radials[menu], frame.LocalPointer, asked?.Kind == "key");
                     break;
                 case "transient.close":
                     // One Escape does one thing: it closes the topmost transient, and cancels only when none is open
@@ -643,7 +643,6 @@ public sealed class ShellChrome
                     else if (sample != null ? (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest()) : (Feed.Jobs.Feedback.ArmsFirst ? EscStops(Feed.Jobs.Feedback) : Feed.Jobs.Feedback.CancelLatest())) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
                     else if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
-                    else if (ShellExplore.State.On) ShellExplore.State.Set(false);
                     break;
                 case "workspace.set" when argument == "layout:focus": frame.Model.SetFocusMode(!frame.Model.FocusMode); break;
                 case "workspace.set" when argument == "layout:maximise": frame.Model.SetPairMaximised(!frame.Model.PairMaximised); break;
@@ -1486,7 +1485,6 @@ public sealed class ShellChrome
         _stray.Clear();
         Routes.LetGo();
         _stopArm?.Disarm();
-        ShellExplore.State.Set(false);
         Frame.EndCapture();
     }
 

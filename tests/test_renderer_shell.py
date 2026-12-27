@@ -5074,29 +5074,111 @@ class K2Hooks(unittest.TestCase):
         self.assertIn("public static SceneState State { get; } = new();", shell_scene)
         self.assertIn("ShellExplore.Changed += FollowExplore;", shell_scene)
         self.assertIn("HandOverScene(State.Current);", shell_scene[shell_scene.index("public static void Apply("):])
-        # All four ways looking mode ends clear ShellExplore.State.
+        # Existing ways explore ends clear ShellExplore.State; Esc and focus loss must not silently re-enable commits.
         self.assertIn("State.SetArgument(argument)", text(PROJECT / "D02" / "ShellExplore.cs"))
         chrome = text(PROJECT / "ShellChrome.cs")
         esc = chrome.split('case "transient.close":')[1].split("break;")[0]
-        self.assertIn("else if (ShellExplore.State.On) ShellExplore.State.Set(false);", esc)
+        self.assertNotIn("ShellExplore.State.Set(false)", esc)
         let_go = chrome[chrome.index("internal void LetGo()"):chrome.index("private bool Stray(")]
-        self.assertIn("ShellExplore.State.Set(false);", let_go)
+        self.assertNotIn("ShellExplore.State.Set(false)", let_go)
         self.assertIn("D02.ShellExplore.State.Set(false);", text(PROJECT / "ShellAdapters.Lifecycle.cs"))
 
     def test_k2_hooks_6_keyboard_motion_never_waits(self):
         gallery = text(self.MODEL / "Gallery.cs")
         self.assertIn("public (double Seconds, double[] Curve) Resolve(string id, DesignSystem system, bool reduced, bool byKeyboard = false)", gallery)
-        self.assertIn("byKeyboard && !IsTurn(id)", gallery)
+        self.assertIn("byKeyboard && IsInstantByKeyboard(id)", gallery)
         palette = text(FRAME / "CommandPalette.cs")
         self.assertIn("Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)", palette)
         strip = text(FRAME / "SolvingSurface.cs")
-        self.assertIn("table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion, byKeyboard)", strip)
+        self.assertIn("table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion)", strip)
         frame = text(FRAME / "ChromeFrame.cs")
         self.assertIn("MotionUses.PanelOpen", frame)
         self.assertIn("MotionUses.PanelClose", frame)
         self.assertIn("Motions?.Resolve(", frame)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("motions.Resolve(id, design, look.ReducedMotion)", chrome)
+
+    def _row_labels(self) -> dict[str, str]:
+        labels = {}
+        for path in (ROOT / "docs" / "progress" / "1.0" / "command-table.json",
+                     self.DESIGN / "command-rows-draft.json",
+                     self.DESIGN / "command-rows-d02.json",
+                     self.DESIGN / "command-rows-d03.json"):
+            for r in json.loads(text(path))["commands"]:
+                labels[r["id"]] = r["label"]
+        for m in re.finditer(r'new\("([a-z.]+)",\s*"([^"]+)"', text(self.MODEL / "OwnChanges.cs")):
+            labels[m.group(1)] = m.group(2)
+        labels.update(json.loads(text(self.DESIGN / "command-labels.json")).get("labels", {}))
+        return labels
+
+    def _quiet_face(self, row: str, place: str | None, faces: dict, labels: dict) -> tuple[str | None, str | None]:
+        entry = (faces.get(f"{row}@{place}") if place else None) or faces.get(row)
+        if entry:
+            if entry.get("icon"):
+                return (entry["icon"], None)
+            if entry.get("short"):
+                return (None, entry["short"])
+        return (None, labels.get(row, row))
+
+    def test_k2_repair_1_macro_copy_words_match_row(self):
+        faces = json.loads(text(self.DESIGN / "command-labels.json")).get("faces", {})
+        labels = self._row_labels()
+        self.assertEqual(self._quiet_face("macro.replace", None, faces, labels), (None, "Edit a copy"))
+        self.assertEqual(self._quiet_face("macro.replace", "open", faces, labels), (None, "Open a copy"))
+
+    def test_k2_repair_2_open_copy_has_no_gate(self):
+        panel = text(FRAME / "SolveMacrosPanel.cs")
+        line = next(l for l in panel.splitlines() if "if (open.Asked is { } asked)" in l)
+        self.assertNotIn("Press(", line)
+        self.assertNotIn("Gate(", line)
+        self.assertIn("SessionWidgets.RowTool(MacroBlocks.CopyRow, asked.Text", line)
+
+    def test_k2_repair_3_word_only_tools_keep_icon_small_size(self):
+        icons = text(FRAME / "ChromeIcons.cs")
+        self.assertIn("bool textSize = false", icons)
+        self.assertIn('if (textSize) button.AddThemeFontSizeOverride("font_size", size);', icons)
+        for rel, needle in (
+            ("SessionPanels.cs", 'private Button StopWork(TokenSet t)'),
+            ("SessionPanels.cs", '"Discard the preview (Esc)"'),
+            ("SessionPanels.cs", 'Commit = SessionWidgets.FaceTool("operation.execute"'),
+            ("OwnChangesSheet.cs", 'all.Name = KeepAllName'),
+            ("OwnChangesSheet.cs", 'keep.Name = KeepName'),
+            ("OwnChangesSheet.cs", 'back.Name = BackName'),
+            ("SolveHistoryPanel.cs", 'SolveHistory.RollRow, "", t, Send, SolveHistory.Of(target), "continue"'),
+            ("SolveHistoryPanel.cs", 'Press(t, SolveHistory.ReturnRow,'),
+            ("SolveMacrosPanel.cs", '"Preview the draft; nothing is committed until you commit it"'),
+        ):
+            lines = text(FRAME / rel).splitlines()
+            idx = next(i for i, l in enumerate(lines) if needle in l)
+            stmt = "\n".join(lines[idx:min(len(lines), idx + 2)])
+            self.assertIn("textSize: true", stmt, f"{rel}:{idx + 1} lost icon.small size")
+
+    def test_k2_repair_4_explore_not_ended_by_esc_or_focus_loss(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        esc = chrome.split('case "transient.close":')[1].split("break;")[0]
+        self.assertNotIn("ShellExplore.State.Set(false)", esc)
+        let_go = chrome[chrome.index("internal void LetGo()"):chrome.index("private bool Stray(")]
+        self.assertNotIn("ShellExplore.State.Set(false)", let_go)
+
+    def test_k2_repair_5_strip_change_always_keeps_time(self):
+        strip = text(FRAME / "SolvingSurface.cs")
+        self.assertNotIn("bool byKeyboard = Demo.By != null;", strip)
+        self.assertIn("table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion)", strip)
+        gallery = text(self.MODEL / "Gallery.cs")
+        self.assertNotIn("byKeyboard && !IsTurn(id)", gallery)
+
+    def test_k2_repair_6_overlay_cause_passed_at_open_not_flag(self):
+        palette = text(FRAME / "CommandPalette.cs")
+        self.assertNotIn("ByKeyboard", palette)
+        self.assertIn("public virtual void Open(bool byKeyboard)", palette)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertNotIn("ByKeyboard", chrome)
+        self.assertIn('case "command.find": palette.Open(asked?.Kind == "key"); break;', chrome)
+        self.assertIn('case "command.find" when argument != null && sample != null && asked?.Kind == "key": palette.OpenOver(sample.Solve.SelectionOf(argument), true); break;', chrome)
+
+    def test_k2_repair_7_relabel_without_faces_keeps_existing(self):
+        commands = text(self.MODEL / "Commands.cs")
+        self.assertIn('if (d.RootElement.TryGetProperty("faces", out _)) Faces = RowFaces.Parse(text, this);', commands)
 
 
 if __name__ == "__main__":

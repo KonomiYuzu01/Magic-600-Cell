@@ -40,10 +40,10 @@ internal static class SessionWidgets
         return button;
     }
 
-    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false)
+    public static Button FaceTool(string command, string tooltip, TokenSet tokens, Action pressed, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false)
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
-        ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place);
+        ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
         if (text != null) { button.Text = text; button.RemoveThemeFontOverride("font"); }
         button.Pressed += pressed;
         return button;
@@ -52,8 +52,8 @@ internal static class SessionWidgets
     public static Button FaceToolAt(string command, string place, string tooltip, TokenSet tokens, Action pressed) =>
         FaceTool(command, tooltip, tokens, pressed, place);
 
-    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false) =>
-        FaceTool(command, tooltip, tokens, () => send(command, argument), place, text, variation, toggle);
+    public static Button RowTool(string command, string tooltip, TokenSet tokens, Action<string, string?> send, string? argument = null, string? place = null, string? text = null, string variation = "ToolButton", bool toggle = false, bool textSize = false) =>
+        FaceTool(command, tooltip, tokens, () => send(command, argument), place, text, variation, toggle, textSize);
 
     // ADR-D03 A1: a control whose row the host cannot carry out now is off, with the host's reason (RowGate).
     public static Button Gate(Button button, Func<string, string?, string?>? unavailable, string command, string? argument = null)
@@ -256,7 +256,7 @@ public sealed partial class CommitBar : PanelContainer
     private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
 
     // K2 P4-05: while a word is worked out the cancel row ends that work alone; the older preview is dropped by the next one.
-    private Button StopWork(TokenSet t) => Gate(SessionWidgets.RowTool("operation.preview.cancel", "Stop working the word out (Esc); nothing else is dropped", t, Send, null, "stop"), "operation.preview.cancel");
+    private Button StopWork(TokenSet t) => Gate(SessionWidgets.RowTool("operation.preview.cancel", "Stop working the word out (Esc); nothing else is dropped", t, Send, null, "stop", textSize: true), "operation.preview.cancel");
 
     // The host's answer to the save row with no name: the name field opens for the pending preview.
     public void AskName()
@@ -378,10 +378,10 @@ public sealed partial class CommitBar : PanelContainer
             }
             else if (!p.WholeOnly)
                 row.AddChild(Gate(SessionWidgets.FaceTool(LibraryModel.SaveRow, "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
-            if (Model.Working == null) row.AddChild(Gate(SessionWidgets.FaceTool("operation.preview.cancel", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel")), "operation.preview.cancel"));
+            if (Model.Working == null) row.AddChild(Gate(SessionWidgets.FaceTool("operation.preview.cancel", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), textSize: true), "operation.preview.cancel"));
             string? prefix = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : null;
             Commit = SessionWidgets.FaceTool("operation.execute", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
-                () => Safe.Raise(Command, "operation.execute", null), text: prefix);
+                () => Safe.Raise(Command, "operation.execute", null), text: prefix, textSize: true);
             Commit.Disabled = p.Status != PreviewStatus.Ready || (!p.WholeOnly && Model.Scrub == 0);
             FollowSettle();
             if (!Commit.Disabled) Commit.AddThemeColorOverride("font_color", t.C("accent.strong"));

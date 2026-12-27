@@ -14,6 +14,9 @@ internal static partial class Program
         ("K2Hooks4AppearanceStoresFaceStep", K2Hooks4AppearanceStoresFaceStep),
         ("K2Hooks5SceneFollowsExploreAndNotifiesOnce", K2Hooks5SceneFollowsExploreAndNotifiesOnce),
         ("K2Hooks6KeyboardMotionNeverWaits", K2Hooks6KeyboardMotionNeverWaits),
+        ("K2Repair1MacroCopyFacesMatchRow", K2Repair1MacroCopyFacesMatchRow),
+        ("K2Repair5StripChangeKeepsTime", K2Repair5StripChangeKeepsTime),
+        ("K2Repair7RelabelWithoutFacesKeepsExisting", K2Repair7RelabelWithoutFacesKeepsExisting),
     };
 
     private static (CommandRegistry Registry, IconSet Icons, HashSet<string> AllRows) K2HooksData()
@@ -141,15 +144,16 @@ internal static partial class Program
     private static void K2Hooks6KeyboardMotionNeverWaits()
     {
         MotionTable motions = D01Motions();
-        foreach (string chrome in new[] { MotionUses.DockOpen, MotionUses.PanelOpen, MotionUses.PanelClose, MotionUses.StripChange, "cursor.rollback", MotionUses.ViewTransition })
+        foreach (string chrome in new[] { MotionUses.DockOpen, MotionUses.PanelOpen, MotionUses.PanelClose, "cursor.rollback" })
         {
             var byKey = motions.Resolve(chrome, Design, reduced: false, byKeyboard: true);
             Equal(byKey.Seconds, 0.0, chrome + " waited by keyboard");
             Check(byKey.Curve.Length == 4, chrome + " curve");
         }
-        // Without keyboard and without reduced motion, animated chrome rows keep their time.
+        // Without keyboard and without reduced motion, animated chrome rows keep their time; strip.change always keeps its time.
         Check(motions.Resolve(MotionUses.DockOpen, Design, reduced: false, byKeyboard: false).Seconds > 0, "dock.open pointer time");
         Check(motions.Resolve(MotionUses.StripChange, Design, reduced: false, byKeyboard: false).Seconds > 0, "strip.change pointer time");
+        Check(motions.Resolve(MotionUses.StripChange, Design, reduced: false, byKeyboard: true).Seconds > 0, "strip.change keyboard time");
         // Puzzle turns keep their time when caused by the keyboard.
         foreach (string turn in new[] { "twist.committed", MotionUses.QueuedSweep, "twist.preview", "slice.turn", MotionUses.JumbleSweep, MotionUses.HalfTurn })
         {
@@ -158,5 +162,29 @@ internal static partial class Program
             Equal(motions.Resolve(turn, Design, reduced: true, byKeyboard: true).Seconds, 0.0, turn + " ignored reduced motion");
             Equal(motions.Resolve(turn, Design, reduced: true, byKeyboard: false).Seconds, 0.0, turn + " ignored reduced motion");
         }
+    }
+
+    private static void K2Repair1MacroCopyFacesMatchRow()
+    {
+        var (registry, _, _) = K2HooksData();
+        Equal(registry.Faces.Face(MacroBlocks.CopyRow, FaceStep.Quiet), new RowFace(null, "Edit a copy"));
+        Equal(registry.Faces.Face(MacroBlocks.CopyRow, FaceStep.Quiet, "open"), new RowFace(null, "Open a copy"));
+    }
+
+    private static void K2Repair5StripChangeKeepsTime()
+    {
+        MotionTable motions = D01Motions();
+        Check(motions.Resolve(MotionUses.StripChange, Design, reduced: false, byKeyboard: true).Seconds > 0, "strip.change vanished by keyboard");
+        Check(motions.Resolve(MotionUses.StripChange, Design, reduced: false, byKeyboard: false).Seconds > 0, "strip.change pointer time");
+        Equal(motions.Resolve(MotionUses.StripChange, Design, reduced: true, byKeyboard: false).Seconds, 0.0, "strip.change ignored reduced motion");
+    }
+
+    private static void K2Repair7RelabelWithoutFacesKeepsExisting()
+    {
+        var (registry, _, _) = K2HooksData();
+        int before = registry.Faces.Entries.Count;
+        Check(before > 0, "expected shipped faces");
+        registry.Relabel("{\"labels\":{}}");
+        Equal(registry.Faces.Entries.Count, before, "Relabel without faces emptied existing faces");
     }
 }

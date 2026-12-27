@@ -100,7 +100,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         void Change(string place, string tip, string what) => line.AddChild(Press(t, SolveMacros.EmptyRow, tip, open.Of(what), place));
         if ((open.Asked?.Text ?? open.Words) is { Length: > 0 } said) copy.AddChild(Line(said, open.Asked == null ? "MicroLabel" : "AccentLabel"));
         copy.AddChild(line);
-        if (open.Asked is { } asked) { line.AddChild(Press(t, MacroBlocks.CopyRow, asked.Text, asked.Argument, "open")); Tool(SolveMacroWords.Stay, "Open no copy", macros.Stay); return; }
+        if (open.Asked is { } asked) { line.AddChild(SessionWidgets.RowTool(MacroBlocks.CopyRow, asked.Text, t, Send, asked.Argument, "open")); Tool(SolveMacroWords.Stay, "Open no copy", macros.Stay); return; }
         if (open.At is { } at)
         {
             Change("out", "Take the chosen turn out (Delete)", $"out:{at}"); Change(open.Blocks[at].Muted ? "unmute" : "mute", "A muted turn keeps its place and does not count (M)", $"mute:{at}");
@@ -152,8 +152,8 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     }
 
     // A control for a row: off, with the reason, while the row cannot run.
-    private Button Press(TokenSet t, string row, string tip, string? argument = null, string? place = null, string? text = null) =>
-        SessionWidgets.Gate(SessionWidgets.RowTool(row, tip, t, Send, argument, place, text), Unavailable, row, argument);
+    private Button Press(TokenSet t, string row, string tip, string? argument = null, string? place = null, string? text = null, bool textSize = false) =>
+        SessionWidgets.Gate(SessionWidgets.RowTool(row, tip, t, Send, argument, place, text, textSize: textSize), Unavailable, row, argument);
 
     // The keys of the search field. A key that acts reads the text as it is typed; a held key adds nothing more.
     private void Key(InputEvent e)
@@ -295,6 +295,6 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
             line.AddChild(Press(t, LibraryModel.SaveRow, $"Save {name} as a macro", SolveMacros.PhasePrefix + name));
             line.AddChild(Press(t, SolveMacros.EmptyRow, $"Empty {name}", SolveMacros.EmptyPrefix + name));
         }
-        below.AddChild(Press(t, PreviewWords.BuildRow, "Preview the draft; nothing is committed until you commit it", place: "draft"));
+        below.AddChild(Press(t, PreviewWords.BuildRow, "Preview the draft; nothing is committed until you commit it", place: "draft", textSize: true));
     }
 }

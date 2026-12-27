@@ -73,7 +73,7 @@ public sealed class CommandRegistry
             string words = label.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(label.Name, "an empty label");
             commands[label.Name] = command with { Label = words };
         }
-        Faces = RowFaces.Parse(text, this);
+        if (d.RootElement.TryGetProperty("faces", out _)) Faces = RowFaces.Parse(text, this);
     }
 
     public static string Location(string id) => id.Contains('.') ? id.Substring(0, id.IndexOf('.')) : id;

@@ -193,7 +193,7 @@
   "ChromeFonts": "Roots",
   "ChromeFrame": "FullTextShown HostKeysOverOverlays LocalDrawn Motions OpenGround OverlayCommands PressMarks ResetRow Said TextFocusKeepsKeys Tokens Workspace Workspaces alertTip alerts badges baseline builtFor changes choice dirty dockPanels dockTabs dragFrom entered focusedContext furnished keeps keys labels lastKey localLayout localOpeningShown marksShown message messageWarns modeCell modeGlyph modeTip naming noticeLeft openDocks paneDrags paneGroups paneMarksQueued paneMarksShown paneTitles panes pointer previews",
   "ChromeIcons": "Codepoints EmptySize Faces Set",
-  "ChromeOverlay": "ByKeyboard Motions",
+  "ChromeOverlay": "Motions",
   "ChromeSettings": "values",
   "ColourMetric": "Lightness",
   "CommandPalette": "AliasFor DraftRows MenuRow Rows Selected",

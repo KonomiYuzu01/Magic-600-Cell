@@ -15,7 +15,6 @@ public abstract partial class ChromeOverlay : Control
     // K2 P2: whether the pointer is this overlay's there: everywhere, or on its panel alone while it is docked in the frame.
     public bool Covers(Vector2 at) => IsOpen && (MouseFilter != MouseFilterEnum.Ignore || Panel.GetGlobalRect().HasPoint(at));
     public MotionTable? Motions { get; set; }
-    public bool ByKeyboard { get; set; }
     public event Action? Closed;
     // K2 P4-02: raised as it opens.
     public event Action? Opening;
@@ -61,8 +60,18 @@ public abstract partial class ChromeOverlay : Control
         bool opening = !Visible;
         if (GetParent() is { } parent) foreach (ChromeOverlay other in parent.GetChildren().OfType<ChromeOverlay>()) if (other != this) other.Close();
         Visible = true; MoveToFront();
+        FinishOpen(opening, false);
+    }
+    public virtual void Open(bool byKeyboard)
+    {
+        bool opening = !Visible;
+        if (GetParent() is { } parent) foreach (ChromeOverlay other in parent.GetChildren().OfType<ChromeOverlay>()) if (other != this) other.Close();
+        Visible = true; MoveToFront();
+        FinishOpen(opening, byKeyboard);
+    }
+    private void FinishOpen(bool opening, bool byKeyboard)
+    {
         if (opening) Safe.Raise(Opening);
-        bool byKeyboard = ByKeyboard; ByKeyboard = false;
         if (!opening || !IsInsideTree()) return;
         TokenSet t = Tokens();
         (double seconds, double[] curve) = Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)
@@ -142,6 +151,7 @@ public sealed partial class CommandPalette : ChromeOverlay
     private readonly Button showAll = ChromeWidgets.Tool("Show all", "", true);
     public static string OverLine(PaletteSelection selection) => "For " + selection.Name;
     public void OpenOver(PaletteSelection? selection) { Model.Over(selection); Opened(); }
+    public void OpenOver(PaletteSelection? selection, bool byKeyboard) { Model.Over(selection); Opened(byKeyboard); }
     public void SetShowAll(bool all) { Model.SetShowAll(all); Selected = 0; Refresh(); if (Visible) Query.GrabFocus(); }
     private void ShowOver()
     {
@@ -173,9 +183,10 @@ public sealed partial class CommandPalette : ChromeOverlay
     // An opening reads what it is over from the host. A second press while the palette is open keeps its selection:
     // the pointer is then on the palette, and nothing new is under it.
     public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }
+    public override void Open(bool byKeyboard) { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(byKeyboard); }
     // Where the keys go now, which the open list does not have any more.
     public Func<IReadOnlyList<string>>? Contexts { get; set; }
-    private void Opened() { if (!IsOpen) Model.From = Contexts?.Invoke(); base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
+    private void Opened(bool byKeyboard = false) { if (!IsOpen) Model.From = Contexts?.Invoke(); base.Open(byKeyboard); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
 
     public void Type(string text) { Query.Text = text; Selected = 0; Tell(null); Refresh(); }
 

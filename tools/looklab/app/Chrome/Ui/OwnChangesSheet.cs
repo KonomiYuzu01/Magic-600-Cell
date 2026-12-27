@@ -56,7 +56,7 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         if (changes.Count(change => change.Waits) < 2) return;
         column.AddChild(new HSeparator());
         var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; column.AddChild(buttons);
-        Button all = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Shift+Enter)", t, Ask, null, "all"); all.Name = KeepAllName;
+        Button all = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Shift+Enter)", t, Ask, null, "all", textSize: true); all.Name = KeepAllName;
         buttons.AddChild(all);
     }
 
@@ -75,9 +75,9 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         holder.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) Choose(change.Place); };
         if (change.Waits)
         {
-            Button keep = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Enter)", t, Ask, change.Place); keep.Name = KeepName; actions.AddChild(keep);
+            Button keep = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Enter)", t, Ask, change.Place, textSize: true); keep.Name = KeepName; actions.AddChild(keep);
         }
-        Button back = SessionWidgets.RowTool(OwnChanges.BackRow, OwnChanges.BackHelp + " (Delete)", t, Ask, change.Place); back.Name = BackName; actions.AddChild(back);
+        Button back = SessionWidgets.RowTool(OwnChanges.BackRow, OwnChanges.BackHelp + " (Delete)", t, Ask, change.Place, textSize: true); back.Name = BackName; actions.AddChild(back);
         return holder;
     }
 

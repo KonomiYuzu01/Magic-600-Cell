@@ -171,8 +171,8 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     }
 
     // A control for a row: off, with the reason, while the row cannot run.
-    private Button Press(TokenSet t, string row, string tip, string? argument = null, string? place = null, string? text = null) =>
-        SessionWidgets.Gate(SessionWidgets.RowTool(row, tip, t, Send, argument, place, text), Unavailable, row, argument);
+    private Button Press(TokenSet t, string row, string tip, string? argument = null, string? place = null, string? text = null, bool textSize = false) =>
+        SessionWidgets.Gate(SessionWidgets.RowTool(row, tip, t, Send, argument, place, text, textSize: textSize), Unavailable, row, argument);
 
     private void Head(TokenSet t)
     {
@@ -221,7 +221,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         if (list.Shown?.Rollback is { Target: { } target } stopped && stopped.Landed < stopped.Of)
         {
             said.AddChild(Line(SolveHistoryWords.Stopped(stopped), "AccentLabel"));
-            said.AddChild(SessionWidgets.Gate(SessionWidgets.RowTool(SolveHistory.RollRow, "", t, Send, SolveHistory.Of(target), "continue"), Unavailable, SolveHistory.RollRow, SolveHistory.Of(target)));
+            said.AddChild(SessionWidgets.Gate(SessionWidgets.RowTool(SolveHistory.RollRow, "", t, Send, SolveHistory.Of(target), "continue", textSize: true), Unavailable, SolveHistory.RollRow, SolveHistory.Of(target)));
         }
         if (history.Going is { } going) said.AddChild(Line(going, "AccentLabel"));
         if (history.Asked is { } asked) said.AddChild(Question(asked));
@@ -240,7 +240,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     }
 
     private Button Return(TokenSet t, SolveMark mark, string text) =>
-        Press(t, SolveHistory.ReturnRow, $"Return to \u201c{mark.Name}\u201d: {SolveHistory.Counted(mark.Turns, "turn")}", SolveHistory.Of(mark.Saved), text: text);
+        Press(t, SolveHistory.ReturnRow, $"Return to \u201c{mark.Name}\u201d: {SolveHistory.Counted(mark.Turns, "turn")}", SolveHistory.Of(mark.Saved), text: text, textSize: true);
 
     // Above the entries: why there are none, and what the host could not record.
     private void Notices(Control above, SolveList list)

@@ -52,11 +52,17 @@ public static class ChromeIcons
     public static RowFace FaceOf(string row, TokenSet tokens, string? place = null) =>
         (Faces ?? RowFaces.Empty).Face(row, tokens.FaceStep, place);
 
-    public static void Apply(Button button, string row, TokenSet tokens, int size, string? place = null)
+    public static void Apply(Button button, string row, TokenSet tokens, int size, string? place = null, bool textSize = false)
     {
         RowFace face = FaceOf(row, tokens, place);
         if (face.Icon != null) Apply(button, face.Icon, size);
-        else { button.RemoveThemeFontOverride("font"); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon"); }
+        else
+        {
+            button.RemoveThemeFontOverride("font");
+            if (textSize) button.AddThemeFontSizeOverride("font_size", size);
+            else button.RemoveThemeFontSizeOverride("font_size");
+            button.RemoveMeta("icon");
+        }
         if (face.Text != null) { button.Text = face.Text; if (face.Icon != null) button.RemoveThemeFontOverride("font"); }
         button.SetMeta("row", row);
     }
