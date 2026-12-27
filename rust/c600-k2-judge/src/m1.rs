@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use Outcome::*;
 
 mod jumble;
+mod library;
+pub use library::{m3,m4};
 pub use jumble::{m7, m8};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,18 +44,27 @@ fn history(moved: &[&Value], initial: &Value) -> Check<bool> {
 
 fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
          boundary: Result<&Value>, every_commit: bool, lines: &mut [Outcome]) -> Outcome {
+    opening(report,rows,driver,pictures,boundary,every_commit,lines,None)
+}
+
+fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
+           boundary: Result<&Value>, every_commit: bool, lines: &mut [Outcome], mut unit: Option<&mut library::Proof>) -> Outcome {
+    let library = unit.is_some();
     let check = || -> Check<Outcome> {
         if n(report, "exit")? == 2 || matches!(&boundary, Err(f) if f.exit == 2) { return Err(Contradiction) }
         let initial = boundary.map_err(|_| Unprovable)?;
         let host = |k: &'static str| rows.iter().filter(move |r| is(r, k));
         let choices = |k: &'static str| driver.iter().filter(move |r| is(r, k));
+        let launch = if library { n(one(host("exit"))?,"launch")? } else { 1 };
         if n(report, "exit")? != 0 || n(one(host("exit"))?, "code")? != 0 || n(one(host("stop"))?, "lost")? != 0
-            || rows.iter().chain(driver).any(|r| n(r, "launch") != Ok(1)) { return Err(Unprovable) }
+            || rows.iter().chain(driver).any(|r| n(r, "launch") != Ok(launch)) { return Err(Unprovable) }
         let entries = report.get("entries").and_then(Value::as_array).ok_or(Unprovable)?;
-        let prepared = if lines.len() == 5 { 3 } else { 0 };
-        let actions = entries.iter().filter(|e| n(e,"number").is_ok_and(|v| v > prepared));
+        let prepared = unit.as_ref().map_or(if lines.len()==5 {3} else {0}, |u| u.prepared);
         // Work numbers span the launch. Journal orders, revisions and preview IDs can recur.
-        let epoch = entries.last().ok_or(Unprovable)?.get("epoch");
+        let epoch = unit.as_ref().map(|u| int(u.epoch)).or_else(|| entries.last()?.get("epoch").cloned());
+        let epoch = epoch.as_ref();
+        let actions = entries.iter().filter(|e| n(e,"number").is_ok_and(|v| v > prepared)
+            && (!library || e.get("epoch")==epoch));
         let mut matching = host("opening").filter(|r| r.get("epoch") == epoch);
         let opening = matching.next().ok_or(Unprovable)?;
         if matching.next().is_some() { return Err(Unprovable) }
@@ -93,7 +104,7 @@ fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
             return Err(Contradiction)
         }
         let moved: Vec<_> = actions.clone().filter(|e| e.get("before") != e.get("after")).collect();
-        if lines.is_empty() && (!history(&moved,initial)? || s(moved[0],"row")? != "operation.execute"
+        if !library && lines.is_empty() && (!history(&moved,initial)? || s(moved[0],"row")? != "operation.execute"
             || !is(moved[0],"word") || n(moved[0],"effect_size")? == 0) { return Err(Failed) }
 
         let mut frames = BTreeMap::new();
@@ -189,6 +200,14 @@ fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
             }
         }
         let mut turn = None;
+        if let Some(u) = unit.as_mut() {
+            for r in host("dispatch").filter(|d| s(d,"row").ok()==Some(&sha256_hex(b"macro.select"))) {
+                let end = one(host("end").filter(|e| s(e,"work")==Ok("dispatch") && e.get("id")==r.get("id")))?;
+                if s(end,"fate")? != "completed" { continue }
+                if n(r,"press")? == 0 && n(r,"events")? == 0 { u.automatic_selection = true }
+                else { input(r,None)?; }
+            }
+        }
         for e in actions {
             let order = n(e,"number")?;
             let action = one(host("action").filter(|a| n(a,"order") == Ok(order)))?;
@@ -196,12 +215,23 @@ fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
                 || action.get("state") != e.get("after") { return Err(Contradiction) }
             let append = s(e,"row")? == "operation.phase.append_twist";
             let target = s(e,"row")? == "target.current.set";
-            if !append && !target && e.get("before") == e.get("after") { continue }
+            let choice = library && library::choice(e)?;
+            if !append && !target && !choice && !(library && is(e,"word")) && e.get("before") == e.get("after") { continue }
             let route = one(host("dispatch").filter(|d| d.get("id") == action.get("id")))?;
             if s(action,"work")? != "dispatch" || s(route,"row")? != sha256_hex(s(e,"row")?.as_bytes()) {
                 return Err(Contradiction)
             }
+            if let Some(u) = unit.as_mut() {
+                if n(route,"press")? == 0 && n(route,"events")? == 0 {
+                    u.checks.insert(order,Failed);
+                    continue
+                }
+            }
             let (received,decision,press) = input(route,Some((n(e,"frame")?,action)))?;
+            if let Some(u) = unit.as_mut() {
+                u.checks.insert(order,Passed);
+                if target && !library::target_matches(e,route)? { u.checks.insert(order,Failed); }
+            }
             if target { continue }
             if append {
                 turn = Some((order, n(route,"look")?, n(route,"decision")?));
@@ -210,33 +240,51 @@ fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
             if is(e,"word") && lines.len() != 3 {
                 let commit = e;
                 let steps = commit.get("steps").ok_or(Unprovable)?;
-                let (draft,size) = if lines.is_empty() {
+                let (draft,size) = if library {
+                    (prepared,n(commit,"effect_size")?)
+                } else if lines.is_empty() {
                     let (draft, cap, item) = turn.ok_or(Unprovable)?;
                     let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
                     if !exact.single(cap as usize, item as usize, steps) { return Err(Failed) }
                     (draft,n(commit,"effect_size")?)
                 } else { (prepared,steps.as_array().ok_or(Unprovable)?.len() as u64) };
-                let id = n(route,"previews")?;
-                if id == 0 { return Err(Failed) }
-                let p = one(host("previews").filter(|p| n(p,"id") == Ok(id)))?;
-                if p.get("state") != Some(initial) || p.get("last") != commit.get("literal")
-                    || n(p,"actions")? != size || p.get("opening") != opening.get("opening") {
-                    return Err(Contradiction)
-                }
-                if n(decision,"delivery")? == 0 { return Err(Failed) }
-                let delivery = one(choices("delivery").filter(|d| d.get("delivery") == decision.get("delivery")))?;
-                let look = n(delivery,"look")?;
-                let &(_, frame, _, at) = seen.iter().find(|v| v.0 == look).ok_or(Unprovable)?;
-                if n(frame,"previews")? != id || n(frame,"order")? != base || n(p,"order")? < draft
-                    || n(p,"seq")? >= n(frame,"seq")? || n(frame,"seq")? >= n(received,"seq")?
-                    || at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
-                    || n(decision,"at")? > n(press,"at")? { return Err(Failed) }
-                let shown = one(host("look").filter(|r| n(r,"previews") == Ok(id)))?;
-                let before = n(received,"seq")?;
-                let (visible, _) = confirmed.values().filter(|(_,ack)| n(ack,"seq").is_ok_and(|t| t < before))
-                    .max_by_key(|(_,ack)| n(ack,"seq").ok()).ok_or(Unprovable)?;
-                if n(shown,"seq")? >= before || n(visible,"previews")? != id || n(visible,"order")? != base {
-                    return Err(Failed)
+                let preview = || {
+                    let id = n(route,"previews")?;
+                    if id == 0 { return Err(Failed) }
+                    let p = one(host("previews").filter(|p| n(p,"id") == Ok(id)))?;
+                    let (base,state) = if library {
+                        let prev = moved.iter().rev().find(|m| n(m,"number").is_ok_and(|v| v < order));
+                        let head = prev.map(|m| n(m,"number")).transpose()?.unwrap_or(prepared);
+                        let revision = host("handed").rev().find(|r| n(r,"order")==Ok(head)).ok_or(Unprovable)?;
+                        if n(p,"order")? < head || n(p,"order")? >= order { return Err(Failed) }
+                        (n(revision,"id")?,commit.get("before").ok_or(Unprovable)?)
+                    } else { (base,initial) };
+                    if p.get("state") != Some(state) || p.get("last") != commit.get("literal")
+                        || n(p,"actions")? != size || p.get("opening") != opening.get("opening") {
+                        return Err(Contradiction)
+                    }
+                    if n(decision,"delivery")? == 0 { return Err(Failed) }
+                    let delivery = one(choices("delivery").filter(|d| d.get("delivery") == decision.get("delivery")))?;
+                    let look = n(delivery,"look")?;
+                    let &(_, frame, _, at) = seen.iter().find(|v| v.0 == look).ok_or(Unprovable)?;
+                    if n(frame,"previews")? != id || n(frame,"order")? != base || n(p,"order")? < draft
+                        || n(p,"seq")? >= n(frame,"seq")? || n(frame,"seq")? >= n(received,"seq")?
+                        || at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
+                        || n(decision,"at")? > n(press,"at")? { return Err(Failed) }
+                    let shown = one(host("look").filter(|r| n(r,"previews") == Ok(id)))?;
+                    let before = n(received,"seq")?;
+                    let (visible, _) = confirmed.values().filter(|(_,ack)| n(ack,"seq").is_ok_and(|t| t < before))
+                        .max_by_key(|(_,ack)| n(ack,"seq").ok()).ok_or(Unprovable)?;
+                    if n(shown,"seq")? >= before || n(visible,"previews")? != id || n(visible,"order")? != base {
+                        return Err(Failed)
+                    }
+                    Ok(p)
+                };
+                match (unit.as_mut(),preview()) {
+                    (Some(u),Ok(p)) => { u.previews.insert(order,p.clone()); }
+                    (Some(u),Err(Failed)) => { u.checks.insert(order,Failed); }
+                    (_,Err(error)) => return Err(error),
+                    _ => (),
                 }
             }
         }
@@ -257,7 +305,7 @@ fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
             if !later { return Err(Unprovable) }
             if every_commit || adopted.is_some() { return Err(Failed) }
         }
-        if !lines.is_empty() { return Ok(Passed) }
+        if library || !lines.is_empty() { return Ok(Passed) }
         let home = seen.first().ok_or(Unprovable)?.1;
         if n(home,"actions")? & 2 == 0 || n(home,"order")? != base { return Err(Unprovable) }
         let last = seen.last().ok_or(Unprovable)?.1;

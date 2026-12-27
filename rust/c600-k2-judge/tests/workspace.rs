@@ -34,6 +34,47 @@ fn draft() -> Value {
     object([("record", text(&format!("draft/recording/{CORNER}")))])
 }
 
+#[test]
+fn imported_origin_reaches_chronology() {
+    let copy = Copy::new("imported-origin");
+    let mut s = Solve::new(&copy.folder);
+    s.play(&[1,2]);
+    let expect = s.close();
+    let path = copy.folder.join("notes");
+    let notes = fs::read_to_string(&path).unwrap();
+    let mut marked = String::new();
+    for (i,line) in notes.lines().enumerate() {
+        let mut note = json::parse(line.as_bytes()).unwrap();
+        let Value::Object(origin) = change(&mut note,"origin") else { panic!() };
+        if i==0 { origin.insert("imported".into(),Value::Bool(true)); }
+        if origin["kind"]==text("macro") {
+            origin.insert("imported".into(),Value::Bool(true));
+            origin.insert("imported_parts".into(),Value::Bool(true));
+        }
+        marked.push_str(&note.canonical());
+        marked.push('\n');
+    }
+    fs::write(path,marked).unwrap();
+    let report = copy.judge(&expect,0);
+    assert_eq!(actions(&report)[1].get("imported_parts"),Some(&Value::Bool(true)), "pin of imported macro");
+    let word = actions(&report).into_iter().find(|e| v(e,"kind")==&text("word")).unwrap();
+    for mark in ["imported","imported_parts"] { assert_eq!(word.get(mark),Some(&Value::Bool(true))); }
+}
+
+#[test]
+fn recording_net_replays_the_surviving_letters() {
+    let copy = Copy::new("recording-net");
+    let mut s = Solve::new(&copy.folder);
+    s.record(CORNER, |s| {
+        s.turn(1);
+        s.word(&[-1]);
+    });
+    let report = copy.judge(&s.close(),0);
+    let take = v(&report,"entries").as_array().unwrap().iter().find(|r| v(r,"kind")==&text("recording")).unwrap();
+    assert_eq!(take.get("steps"),Some(&Value::Array(vec![Value::Int(1),Value::Int(-1)])));
+    assert_eq!(take.get("effect_size"),Some(&Value::Int(0)));
+}
+
 fn journal(copy: &Copy) -> Vec<Value> {
     let bytes = fs::read(copy.folder.join("journal")).unwrap();
     scan(&bytes).payloads.iter().map(|payload| json::parse(payload).unwrap()).collect()

@@ -245,7 +245,8 @@ fn check_origin(origin: &Value) -> Result<()> {
         }
         kind => return Err(missing(format!("unknown origin {kind}"))),
     };
-    ensure(origin.as_object().is_some_and(|o| o.len() == fields), "origin fields")
+    let marks = ["imported","imported_parts"].iter().filter(|k| origin.get(k)==Some(&Value::Bool(true))).count();
+    ensure(origin.as_object().is_some_and(|o| o.len() == fields + marks), "origin fields")
 }
 
 /// The form of what a way of the program's table says of itself, in an origin and in a phase of the draft.

@@ -115,6 +115,10 @@ impl Index {
         orders[..orders.partition_point(|&o| o < order)].last().copied()
     }
 
+    pub fn version(&self, name: &str) -> u64 {
+        self.written.get(name).map_or(0, |writes| writes.len() as u64)
+    }
+
     /// The action whose write gave the record `name` its version `version`, which every write advances. An undo gives
     /// back what the write before wrote, so that one is the action.
     pub fn write(&mut self, name: &str, version: u64) -> Result<Option<u64>> {

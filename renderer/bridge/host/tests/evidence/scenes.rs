@@ -386,6 +386,9 @@ fn m1(root: &Path) {
         show();
     };
     show();
+    if matches!(task, "M3" | "M4") {
+        return library(&run, task, press, show);
+    }
     if task != "M1" {
         return jumble(&run, &twin, press, show);
     }
@@ -478,6 +481,88 @@ fn m1(root: &Path) {
         run.key("KeyJ");
         show();
     }
+}
+
+fn library(run: &Run, task: &str, mut press: impl FnMut(), show: impl Fn()) {
+    let case = std::env::var("J4_CASE").unwrap();
+    let mut send = |row: &str, args| {
+        press();
+        if row.starts_with("Key") {
+            run.key(row);
+        } else {
+            run.invoke(row, args);
+            let receipt = run.answer();
+            assert_ne!(word(&receipt,"status/name"), "refused", "{row} {}", receipt.canonical());
+        }
+        show();
+    };
+    let fixture = json::parse(std::env::var("J5_OPERANDS").unwrap().as_bytes()).unwrap();
+    if task == "M3" {
+        send("orbit.switch", json::object([("orbit", Value::Int(33))]));
+        for role in ["A", "B"] {
+            send("buffer.assign", json::object([("role",text(role)), ("position",at(&fixture,role).clone())]));
+        }
+        let x = at(&fixture,"X").clone();
+        send("target.current.set", json::object([("piece",x.clone()), ("destination",x)]));
+        send("setup.search", args([("for","target")]));
+    } else if std::env::var("J5_PHASE").unwrap() == "save" {
+        send("recording.start", args([("name","take")]));
+        send("KeyK", Value::Null);
+        send("KeyL", Value::Null);
+        send("recording.stop", args([("recording","take")]));
+        send("recording.convert", args([("recording","take"), ("target","draft")]));
+        let word = args([("record","draft/recording/take")]);
+        send("macro.save", json::object([("name",text("mine")), ("word",word), ("confirm",Value::Bool(true))]));
+        if case != "M4_unbroken" { return }
+    }
+    let name = if task == "M3" { word(&fixture,"S") } else { "macro/mine" };
+    let reference = json::object([("record",text(name)), ("version",Value::Int(1))]);
+    send("macro.select", json::object([("macro",reference.clone())]));
+    send("macro.add", json::object([("macro",reference), ("phase",text("Core"))]));
+    if task == "M3" {
+        let setup = json::parse(word(&fixture,"K").as_bytes()).unwrap();
+        let row = json::object([("for",text("target")), ("orbit",Value::Int(33)),
+            ("node",at(&setup,"node").clone()), ("position",at(&fixture,"X").clone())]);
+        send("setup.row.use", json::object([("row",row)]));
+    }
+    play_draft(run, &mut press, &show);
+    if case == "M4_twice" {
+        play_draft(run, &mut press, &show);
+    }
+    if task == "M3" {
+        press();
+        let z = at(&fixture,"Z").clone();
+        run.invoke("target.current.set",json::object([("piece",z.clone()),("destination",z)]));
+        assert_ne!(word(&run.answer(),"status/name"),"refused");
+        show();
+    }
+}
+
+fn play_draft(run: &Run, press: &mut impl FnMut(), show: &impl Fn()) {
+    use c600_render::abi::PANE_PREVIEW;
+    press();
+    let id = run.invoke("operation.preview", json::object([("draft",c600_command::solving::draft_ref())]));
+    assert!(id > 0, "{}", run.answer().canonical());
+    let start = Instant::now();
+    while !run.ended(id as i64) {
+        assert!(start.elapsed() < Duration::from_secs(300));
+        run.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run.settle();
+    // SAFETY: same live handle and fake pane throughout the scene.
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+    }
+    show();
+    m6h_evidence(3,id,0);
+    press();
+    run.invoke("operation.execute", json::object([("preview",Value::Int(id as i64))]));
+    assert_eq!(word(&run.answer(),"status/name"), "committed", "{}",run.answer().canonical());
+    // SAFETY: restore the live pane on the same handle.
+    run.ok(unsafe { m6h_set_pane_flags(run.host, 0, 0) });
+    show();
 }
 
 fn jumble(run: &Run, task: &str, mut press: impl FnMut(), show: impl Fn()) {

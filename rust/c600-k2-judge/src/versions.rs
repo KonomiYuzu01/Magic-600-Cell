@@ -16,6 +16,9 @@ struct Held {
 /// Every name stands here as its digest: the solver typed it.
 #[derive(Default)]
 pub(crate) struct Versions {
+    /// Content pins retain the mark across a rename, another phase or a recording.
+    imports: BTreeSet<String>,
+    imported_actions: BTreeSet<u64>,
     held: BTreeMap<String, Held>,
     /// The last playback of each name, and the recording that it plays.
     plays: BTreeMap<String, (String, String)>,
@@ -26,6 +29,59 @@ pub(crate) struct Versions {
 }
 
 impl Versions {
+    /// Keep the phase pins, never the recording name, provenance text or a macro's free-form metadata.
+    pub fn facts(&mut self, input: &Input, index: &mut Index, tx: &Value, origin: &Value, row: Value) -> Result<Value> {
+        let mut records = BTreeMap::new();
+        let mut imported = false;
+        let marked = |value:Option<&Value>| value.and_then(Value::as_str).is_some_and(|d| self.imports.contains(d));
+        let mut parts = marked(row.get("recording"));
+        let mut source = origin;
+        loop {
+            imported |= source.get("imported")==Some(&Value::Bool(true)) || source.get("kind")==Some(&text("import"));
+            parts |= source.get("imported_parts")==Some(&Value::Bool(true));
+            let Some(inner) = source.get("from") else { break };
+            source = inner;
+        }
+        for write in history::writes(tx) {
+            let name = string(write,"name")?;
+            if !name.starts_with("macro/") && !name.starts_with("solving/draft/")
+                && !matches!(name,"solving/target"|"solving/buffer/a"|"solving/buffer/b") { continue }
+            let hash = field(write,"value")?.get("object").and_then(Value::as_str).unwrap_or("");
+            let content = if hash.is_empty() { Value::Null } else { input.object(hash)? };
+            let payload = content.get("payload").unwrap_or(&Value::Null);
+            parts |= marked(payload.get("source").and_then(|s| s.get("digest")));
+            parts |= payload.get("parts").and_then(Value::as_array).is_some_and(|items|
+                items.iter().any(|item| marked(item.get("digest"))));
+            let data = if name.starts_with("macro/") {
+                if let Some(block) = content.get("provenance").and_then(Value::as_str).and_then(|b| json::parse(b.as_bytes()).ok()) {
+                    imported |= block.get("producer").and_then(|p| p.get("kind")) == Some(&text("import"));
+                }
+                payload.get("letters").unwrap_or(&Value::Null)
+            } else { payload };
+            let pin = object([("record",text(name)),("version",int(index.version(name))),("digest",text(hash))]);
+            records.insert(name.to_owned(),object([("pin",pin),("value",data.clone())]));
+        }
+        let mut origin_digest = Value::Null;
+        if source.get("kind")==Some(&text("macro")) {
+            let name = string(source,"record")?;
+            if let Some(at) = index.write(name,nat(source,"version")?)? {
+                let saved = index.action(at)?;
+                origin_digest = history::writes(&saved).find(|w| w.get("name")==source.get("record"))
+                    .and_then(|w| w.get("value")?.get("object")).cloned().unwrap_or(Value::Null);
+            }
+        }
+        parts |= marked(Some(&origin_digest));
+        if imported || parts {
+            self.imported_actions.insert(nat(tx,"order")?);
+            for r in records.values() {
+                let hash = string(field(r,"pin")?,"digest")?;
+                if !hash.is_empty() { self.imports.insert(hash.to_owned()); }
+            }
+        }
+        Ok(extend(row,[("records",Value::Object(records)),("origin_digest",origin_digest),
+            ("imported",Value::Bool(imported)),("imported_parts",Value::Bool(parts))]))
+    }
+
     /// A recording or the state of a playback, which stand outside the order of the actions. It is read whole, with
     /// the object that it names, and held against the actions before it; it moves nothing. Gives its row, made from
     /// `row`.
@@ -35,9 +91,10 @@ impl Versions {
         input: &Input,
         index: &mut Index,
         kernel: &Kernel,
+        full: &Full,
         genesis: &Value,
         actions: u64,
-    ) -> Result<(&'static str, [(&'static str, Value); 2])> {
+    ) -> Result<(&'static str, [(&'static str, Value); 4])> {
         let (name, value) = (sha256_hex(string(&frame.value, "id")?.as_bytes()), field(&frame.value, "value")?);
         let kind = match string(&frame.value, "kind")? {
             "c600-recording-draft" => "recording",
@@ -53,7 +110,8 @@ impl Versions {
                 return Err(missing("a playback of another recording than the one that stood when it began"));
             }
             self.plays.insert(name, (play, plays.into()));
-            return Ok((kind, [("recording", text(plays)), ("replaces", Value::Null)]));
+            return Ok((kind, [("recording", text(plays)), ("replaces", Value::Null),
+                ("steps",Value::Null), ("effect_size",Value::Null)]));
         }
         let digest = string(value, "object")?;
         let recording = input.object(digest)?;
@@ -81,10 +139,17 @@ impl Versions {
                 _ => drop(words.insert(order, (turns, true))),
             }
         }
+        if words.iter().any(|(at,(letters,kept))| *kept && !letters.is_empty() && self.imported_actions.contains(at)) {
+            self.imports.insert(digest.to_owned());
+        }
         let whole: Vec<i32> = words.into_values().filter(|word| word.1).flat_map(|word| word.0).collect();
         let held = Held { recording: digest.into(), literal: labels_hash(&whole) };
         let before = self.held.insert(name, held).map(|held| held.recording).filter(|before| before != digest);
-        Ok((kind, [("recording", text(digest)), ("replaces", before.map_or(Value::Null, |before| text(&before)))]))
+        let mut labels: Vec<_> = (0..c600_kernel::SLOTS as i32).collect();
+        let size = full.apply(&mut labels, &whole, &[], false)?;
+        let steps = Value::Array(whole.into_iter().map(|m| Value::Int(m.into())).collect());
+        Ok((kind, [("recording", text(digest)), ("replaces", before.map_or(Value::Null, |before| text(&before))),
+            ("steps",steps), ("effect_size",int(size as u64))]))
     }
 
     /// The recording that an action comes from: its digest, `unsaid`, or null when nothing leads to one.

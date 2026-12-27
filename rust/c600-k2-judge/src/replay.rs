@@ -8,7 +8,7 @@ pub(crate) struct Fold<'a> {
     genesis: &'a Value,
     expect: &'a Value,
     commands: Value,
-    full: Full,
+    pub full: Full,
     labels: Vec<i32>,
     exact: Option<Exact>,
     poses: Option<Poses>,
@@ -394,7 +394,16 @@ impl<'a> Fold<'a> {
             Value::Null
         };
         let head = index.get(index.head)?;
+        let mut home = std::collections::BTreeMap::new();
+        if let Some(watch) = self.expect.get("pieces") {
+            for p in watch.as_array().ok_or_else(|| bad("pieces"))? {
+                let id = p.as_i64().filter(|&i| (0..c600_kernel::PIECES as i64).contains(&i)).ok_or_else(|| bad("piece"))?;
+                home.insert(id.to_string(), Value::Bool(!self.on && self.full.home(&self.labels,id)));
+            }
+        }
         Ok(object([
+            ("home",Value::Object(home)),
+            ("orbits",field(tx,"orbits")?.clone()),
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
             ("off_lattice", int(u64::from(self.on && self.poses.as_ref().is_some_and(Poses::off_lattice)))),
