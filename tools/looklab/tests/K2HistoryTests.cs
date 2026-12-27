@@ -482,6 +482,7 @@ internal static partial class Program
         first.Take(here); first.Step(host, false); host.Meanwhile = () => { host.Meanwhile = null; first.Take(here with { Moment = here.Moment! with { State = here.Moment.State + 1 } }); }; first.Step(host, false);
         first.Take(here); first.Step(host, false); first.Step(host, false); Equal((host.Marks, first.Marks.Count > 0), (2, true), "marks that a key interrupted are not read again");
         string panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs"); Check(panel.Contains("the newest", StringComparison.Ordinal) && panel.Contains("SolveRequests.PageLimit", StringComparison.Ordinal), "a list that was cut looks whole");
+        Check(panel.Contains("HFlowContainer head", StringComparison.Ordinal), "a narrow side dock cuts the press for redo off");
         Check(SessionGate.Takes(K2HistReturn) && SessionGate.Takes(SolveHistory.RollRow), "a return leaves a typed text behind unasked");
         // A solve without a mark is asked for them once, and again when one is made.
         // A key opened another solve under the reading: the marks of the one that was left are not shown in it.
