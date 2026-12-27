@@ -868,6 +868,7 @@ fn a_preview_that_ended_never_commits() {
     let new = run.preview(letters(&[3]));
     assert!(old < new);
     assert!(run.execute(old).map(|(status, _)| status).as_deref() != Ok("committed"));
+    exact(); // `draws` loads it once, which must not count as time of the press
     let since = Instant::now();
     run.shown();
     draws(&[3]);
