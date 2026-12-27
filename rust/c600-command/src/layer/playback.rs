@@ -414,6 +414,8 @@ impl<S: Store> CommandLayer<S> {
                 super::library::MACRO_SELECT_ROW
                     | super::solve_record::SOLVE_NOTE_ROW
                     | super::check::CHECK_ROW
+                    | super::marks::SAVE_ROW
+                    | super::marks::RESTORE_ROW
                     | "session.practice"
             );
         if !matches!(caller, Caller::Shell) || unrecorded || self.scrambles(invocation) {

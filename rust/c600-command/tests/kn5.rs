@@ -392,8 +392,8 @@ fn an_action_that_moves_nothing_keeps_the_preview_and_the_jobs() {
 
 /// CT-KN5-11 (part: an undo press raced by another durable action is `undo_superseded`, whether a commit or a workspace
 /// overlay's completion landed first, since the hint check comes before the bound revisions (draft ruling 2); a view
-/// completion takes no action order, so the press still commits; not run: LI.9's checkpoint vector, since
-/// `session.checkpoint.save` is not built), CT-LI-09 (part, draft: the same races), L5.
+/// completion takes no action order, so the press still commits; LI.9's checkpoint vector: a mark's save is a workspace
+/// action, `checkpoints.rs`), CT-LI-09 (part, draft: the same races), L5.
 #[test]
 fn a_raced_undo_is_superseded_by_any_durable_action() {
     for race in ["commit", "workspace", "view"] {
@@ -832,6 +832,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
         ("macro_notes.rs", &[]),
+        ("marks.rs", &[]),
         ("names.rs", &names),
         ("notes.rs", &notes),
         ("origins.rs", &[]),

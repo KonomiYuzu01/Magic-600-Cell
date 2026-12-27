@@ -35,6 +35,37 @@ fn full_word_partial_inverse_branch_and_reopens() {
     assert_eq!(v(a[8], "kind"), &text("protection"));
 }
 
+/// A marked place writes a record and moves nothing, and the return to it is a move that an undo takes back, with Jumble
+/// off and on.
+#[test]
+fn a_mark_and_the_return_to_it_are_replayed() {
+    let copy = Copy::new("marks");
+    let mut s = Solve::new(&copy.folder);
+    let save = |s: &mut Solve, name: &str| {
+        let revision = s.layer.revision().to_json();
+        s.send("session.checkpoint.save", object([("name", text(name)), ("revision", revision)]));
+    };
+    let back = |s: &mut Solve, name: &str| {
+        let mark = object([("record", text(&format!("checkpoint/{name}"))), ("version", Value::Int(1))]);
+        s.send("session.checkpoint.restore", object([("checkpoint", mark), ("confirm", Value::Bool(true))]));
+    };
+    s.word(&[12, -67]);
+    save(&mut s, "off");
+    s.word(&[1200, 13]);
+    back(&mut s, "off");
+    s.step("session.undo");
+    s.cross("jumble.on");
+    save(&mut s, "on");
+    s.pose(3);
+    back(&mut s, "on");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    let kinds: Vec<_> = a.iter().map(|action| v(action, "kind").as_str().unwrap()).collect();
+    assert_eq!(kinds, ["word", "record", "word", "return", "undo", "jumble_on", "record", "turn", "return"]);
+    assert_eq!((v(a[3], "after"), v(a[4], "after")), (v(a[0], "after"), v(a[2], "after")));
+    assert_eq!(v(a[8], "after"), v(a[5], "after"));
+}
+
 /// The working orbit, the buffers and an unlock replay with their steps back and forward, also after a restart, and an
 /// unlock that takes away another set than one orbit proves nothing.
 #[test]

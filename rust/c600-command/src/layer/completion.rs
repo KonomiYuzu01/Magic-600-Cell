@@ -31,6 +31,7 @@ use c600_kernel::completion::{self as retained, CompletionTracker};
 use c600_kernel::json::Value;
 use c600_kernel::{Kernel, Recipe, Snapshot, PIECES};
 
+use super::marks::{Marks, RESTORE_ROW};
 use super::scramble::{self, Scramble, SCRAMBLE_ROW};
 use super::{solving, CommandLayer, Tree, PARTIAL_UNDO_ROW};
 use crate::documents::LOG_IMPORT_ROW;
@@ -121,7 +122,7 @@ pub(super) struct Completion {
     solves: BTreeMap<u64, MomentMachine>,
     /// The actions that changed the present solve, by their order: every beginning, and some partial undos.
     turnovers: BTreeMap<u64, Turnover>,
-    solve: u64,
+    pub(super) solve: u64,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
     pub(super) practice: bool,
     /// Every moment the session earned, oldest first.
@@ -169,7 +170,7 @@ impl Completion {
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());
-        kept.settle(0, &[], None, kept.facts());
+        kept.settle(0, &[], None, &Marks::default(), kept.facts());
         kept
     }
 
@@ -246,11 +247,13 @@ impl Completion {
 
     /// Follows the new action `order` at the end of `line` to the orbits that are finished with these facts. One that goes
     /// back into the entry `inside` finishes nothing itself: the orbits are again as that entry's first turns left them.
-    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, facts: Option<CompletionFacts>) {
+    /// A return takes them as they were at its mark.
+    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, marks: &Marks, facts: Option<CompletionFacts>) {
         let left = self.finished.take();
         let begun = || self.solves.contains_key(&order).then(|| vec![None; 36]);
         let undone = line.iter().rev().take_while(|order| inside.is_some_and(|entry| **order >= entry));
-        let kept = undone.fold(left.clone(), |finished, order| self.before(*order, finished)).or_else(begun);
+        let undone = || undone.fold(left.clone(), |finished, order| self.before(*order, finished));
+        let kept = marks.of(order).map_or_else(undone, |mark| mark.finished.clone()).or_else(begun);
         let Some((mut finished, facts)) = kept.zip(facts) else { return };
         for (since, row) in finished.iter_mut().zip(&facts.orbits) {
             *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
@@ -573,7 +576,7 @@ impl<S: Store> CommandLayer<S> {
                     }
                 }
                 let inside = node.as_ref().and_then(|(_, node)| node.partial).map(|(entry, _)| entry);
-                self.completion.settle(t.order, &self.undo, inside, facts);
+                self.completion.settle(t.order, &self.undo, inside, &self.marks, facts);
             }
             Tree::Undo => {
                 if let Some(over) = self.undo.last().and_then(|order| self.completion.turnovers.get(order)) {
@@ -622,7 +625,7 @@ impl<S: Store> CommandLayer<S> {
             "session.reset" => Some(StepKind::Reset),
             "session.practice" => Some(StepKind::Practice),
             LOG_IMPORT_ROW => Some(StepKind::Import),
-            PARTIAL_UNDO_ROW => None,
+            PARTIAL_UNDO_ROW | RESTORE_ROW => None,
             JUMBLE_SCRAMBLE if word => Some(StepKind::New),
             _ if scramble => Some(StepKind::New),
             _ => word.then_some(StepKind::Committed),
@@ -636,9 +639,10 @@ impl<S: Store> CommandLayer<S> {
         standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
     }
 
-    /// Remembers `t` when it is undone only as a whole, as a scramble's commit or a reset ([`CommandLayer::may_undo_part`]),
-    /// and says whether it is a scramble's.
+    /// Remembers `t` when it is undone only as a whole, as a scramble's commit, a return or a reset
+    /// ([`CommandLayer::may_undo_part`]), and says whether it is a scramble's.
     pub(crate) fn keep_whole(&mut self, t: &Transaction) -> bool {
+        self.follow_return(t);
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);
         }

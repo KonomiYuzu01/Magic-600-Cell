@@ -85,8 +85,8 @@ impl<S: Store> CommandLayer<S> {
         let within = |order: u64, node: &Node| {
             entry.is_none_or(|entry| order <= entry || node.partial.is_some_and(|(inside, _)| inside == entry))
         };
-        let line = std::iter::once(&solve).chain(&self.undo).filter(|order| self.completion.solve_at(**order) == solve);
-        let states = line.filter_map(|order| self.nodes.get(order).filter(|node| within(*order, node)));
+        let line = std::iter::once(solve).chain(self.line()).filter(|order| self.completion.solve_at(*order) == solve);
+        let states = line.filter_map(|order| self.nodes.get(&order).filter(|node| within(order, node)));
         states.last().map(|node| node.digest.as_str())
     }
 

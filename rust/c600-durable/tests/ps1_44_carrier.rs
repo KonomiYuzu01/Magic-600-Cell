@@ -88,8 +88,8 @@ fn ps1_44_recordings_and_states_are_workspace_records_of_the_session_journal() {
 
 /// Reset, import and checkpoint on the command layer's path (AGENTS.md: reset and import transactional and
 /// recoverable). K2 P2 built `session.reset`: unconfirmed it writes nothing, and confirmed it is one more action of the
-/// same session, which leaves the recordings and states as they are. The layer builds none of
-/// `session.checkpoint.save`, `session.checkpoint.restore`, `file.log.import` and `file.macro.import`: each is refused
+/// same session, which leaves the recordings and states as they are. A mark and the return to it (K2 gap 25) are two
+/// more. The layer builds neither `file.log.import` nor `file.macro.import`: each is refused
 /// with `KN5:input.row_not_built` and writes nothing, so the journal, and the recordings and states in it, stay byte
 /// for byte. A new session needs a disk
 /// with no journal: the old session's disk is refused before anything is written, and a new session on an empty disk
@@ -120,14 +120,22 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
     assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a reset of a turned puzzle keeps them too");
     assert_eq!((f.layer.recording("r").cloned(), f.layer.playback("r").cloned()), live);
+    let revision = f.layer.revision().to_json();
+    let receipt = press(&mut f, "session.checkpoint.save", json::object([("name", text("m")), ("revision", revision)]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    f.commit(&[2]);
+    let mark = json::object([("record", text("checkpoint/m")), ("version", Value::Int(1))]);
+    let args = json::object([("checkpoint", mark), ("confirm", Value::Bool(true))]);
+    let receipt = press(&mut f, "session.checkpoint.restore", args);
+    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a mark and a return keep them too");
     let journal = disk.durable(JOURNAL);
-    for row in ["session.checkpoint.save", "session.checkpoint.restore", "file.log.import"] {
-        assert_eq!(f.layer.availability(row).unwrap_err().code, code::ROW_NOT_BUILT, "{row}");
-        if let Ok(receipt) = f.shell.invoke(&mut f.layer, row, json::object([])) {
-            assert!(receipt.status.code().is_some(), "{row}: {:?}", receipt.status);
-        }
-        assert_eq!(disk.durable(JOURNAL), journal, "{row} wrote nothing");
+    let row = "file.log.import";
+    assert_eq!(f.layer.availability(row).unwrap_err().code, code::ROW_NOT_BUILT, "{row}");
+    if let Ok(receipt) = f.shell.invoke(&mut f.layer, row, json::object([])) {
+        assert!(receipt.status.code().is_some(), "{row}: {:?}", receipt.status);
     }
+    assert_eq!(disk.durable(JOURNAL), journal, "{row} wrote nothing");
     assert_eq!(f.layer.availability("file.macro.import").unwrap_err().code, code::ROW_NOT_BUILT);
     assert_eq!(f.layer.store().recorder().load().unwrap(), held, "the recorder holds what it held");
 

@@ -29,6 +29,7 @@ use c600_kernel::{IdentityBlock, ProtectionMode, Puzzle};
 
 use crate::budget::Budget;
 use crate::jumble::{crossing_reads, exit_reads, JUMBLE_TWIST_ROW};
+use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::Note;
 use crate::layer::{Caller, PARTIAL_UNDO_ROW};
 use crate::receipt::{CommitRecord, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
@@ -187,10 +188,10 @@ pub struct Transaction {
 }
 
 /// Whether an action of `kind` under `row` commits a word (BND.35): a commit or a menu word, but not a live twist, and
-/// not a partial undo or a reset, which step back over the session's own moves. A commit of a row that this build does
-/// not know counts as a word's, so it reads `unknown` until something states its origin.
+/// not a partial undo, a reset or a return to a mark, which go over the session's own moves. A commit of a row that this
+/// build does not know counts as a word's, so it reads `unknown` until something states its origin.
 fn commits_word(kind: TransactionKind, row: &str) -> bool {
-    let other = matches!(row, TWIST_ROW | JUMBLE_TWIST_ROW | PARTIAL_UNDO_ROW | "session.reset");
+    let other = matches!(row, TWIST_ROW | JUMBLE_TWIST_ROW | PARTIAL_UNDO_ROW | "session.reset" | RESTORE_ROW);
     matches!(kind, TransactionKind::Commit | TransactionKind::JumbleWord) && !other
 }
 
@@ -593,6 +594,16 @@ pub trait Store {
     /// Records a new session's start. A store that keeps no history may ignore it.
     fn begin(&mut self, _genesis: &Genesis) -> Fate {
         Fate::Durable
+    }
+
+    /// Keeps the labels of a state under its `digest` beside the history, durably, before an action names it.
+    fn keep_state(&mut self, _digest: &str, _labels: &[i32]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// The labels kept under `digest`, as far as the store has them. The caller checks them.
+    fn kept_state(&self, _digest: &str) -> Option<Vec<i32>> {
+        None
     }
 
     /// Records that a layer opened the session in `epoch`, so no later open draws it again (L10).

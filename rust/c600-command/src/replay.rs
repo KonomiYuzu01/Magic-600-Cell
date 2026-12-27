@@ -43,6 +43,7 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot, Step, SLOTS};
 
 use crate::jumble::{self, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::{Note, NOTE_BYTES};
 use crate::layer::{
     kernel_error, steps_json, Caller, CommandLayer, Jumbled, JUMBLE_ON_MODE, MODE, ONE_KEY_ROW, PARTIAL_UNDO_ROW,
@@ -1151,7 +1152,7 @@ impl Audit {
             target: tx.target,
             caller: tx.caller.clone(),
             command: tx.command.clone(),
-            row: if reset { POLICY_ROW.to_owned() } else { tx.row.clone() },
+            row: if reset || tx.row == RESTORE_ROW { POLICY_ROW.to_owned() } else { tx.row.clone() },
             request: tx.request.clone(),
             literal: String::new(),
             pre: now.digest.clone(),
@@ -1194,6 +1195,9 @@ impl Audit {
         let before = self.layer.revision().clone();
         self.stand_in(tx, reset)?;
         walk.count(tx.order)?;
+        if !self.layer.may_return(tx) {
+            return Err(unadmitted("a return that was not confirmed, or that ends at no mark"));
+        }
         let steps = matches!(tx.kind, TransactionKind::Undo | TransactionKind::Redo);
         if steps && tx.policy.is_some() {
             return Err(broken("a step of a move names a policy"));
@@ -1221,7 +1225,8 @@ impl Audit {
             }
             (TransactionKind::JumbleMove | TransactionKind::JumbleWord, Motion::Twists(word)) => {
                 let one = tx.kind == TransactionKind::JumbleMove;
-                if tx.row != if one { JUMBLE_TWIST_ROW } else { JUMBLE_WORD_ROW } || !jumble {
+                let row = if one { &[JUMBLE_TWIST_ROW][..] } else { &[JUMBLE_WORD_ROW, RESTORE_ROW] };
+                if !row.contains(&&*tx.row) || !jumble {
                     return Err(broken("a turn with Jumble on under another row, or with Jumble off"));
                 }
                 if !one && !by_shell {
