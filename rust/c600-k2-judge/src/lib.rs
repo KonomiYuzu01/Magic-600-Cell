@@ -5,6 +5,7 @@ mod evidence;
 mod full;
 mod history;
 mod input;
+pub mod m1;
 mod poses;
 mod replay;
 mod setups;

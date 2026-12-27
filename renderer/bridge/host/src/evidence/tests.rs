@@ -220,6 +220,8 @@ fn two_hosts_share_the_numbers_of_their_launch() {
 #[test]
 fn without_the_variable_nothing_is_built() {
     assert!(Host::new().0.is_none() && matches!(RECORD.get(), Some(None)));
+    assert!(Host::new().1.is_none());
+    eprintln!("J4 enabled: {} bytes per queue slot, {} slots", std::mem::size_of::<Line>(), WAITING);
     let mut solve = Solve::of(Path::new("nowhere"), 0);
     solve.open(1);
     let work = solve.dispatch(Some("a"));

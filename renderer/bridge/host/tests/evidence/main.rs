@@ -136,6 +136,16 @@ fn works(told: &Told) -> Vec<Work> {
             "action" => &["id", "order", "state", "work"],
             "end" => &["fate", "id", "work"],
             "stop" => &["lost"],
+            "press" => &["id"],
+            "pressed" => &["id", "press"],
+            "dispatch" => &["id", "press", "events", "row", "previews", "look", "decision"],
+            "refused" => &["id", "work", "command", "press", "actions"],
+            "previews" => &["opening", "id", "order", "state", "command", "last", "actions"],
+            "look" => &["previews"],
+            "handed" => &["opening", "order", "id"],
+            "done" => &["id", "state"],
+            "frame" => &["epoch", "id", "row", "frame", "order", "previews", "state", "actions"],
+            "delivery" => &["epoch", "id", "row", "frame"],
             other => panic!("a row of the kind {other}"),
         };
         let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
@@ -183,7 +193,8 @@ fn works(told: &Told) -> Vec<Work> {
                 assert!(work.fate != "refused" || !landed, "{work:?}");
                 assert!(work.fate != "running" || work.kind == "dispatch", "{work:?}");
             }
-            _ => assert!(seq + 1 == rows.len() && open.is_empty(), "the last row"),
+            "stop" => assert!(seq + 1 == rows.len() && open.is_empty(), "the last row"),
+            _ => {}
         }
     }
     let end = rows.last().expect("a row");
@@ -403,6 +414,7 @@ fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
         "stop",
         "superseded",
         "unknown_outcome",
+        "press", "pressed", "previews", "look", "handed", "done", "frame", "delivery",
     ];
     let digest =
         |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -417,6 +429,50 @@ fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
             assert!(fits, "{name} in {}", row.canonical());
         }
     }
+}
+
+#[test]
+fn j4_refused_press_has_a_reason() {
+    let told = told("commands", &Place::new("j4-refused"));
+    let rows = &told.lines[..told.lines.len() - 1];
+    let refused = rows.iter().find(|r| word(r, "kind") == "end" && word(r, "fate") == "refused").unwrap();
+    let reason = rows.iter().find(|r| word(r, "kind") == "refused" && at(r,"id") == at(refused,"id"));
+    assert_eq!(word(reason.expect("no row for a refused dispatch"), "command").len(), 64);
+}
+
+#[test]
+fn j4_the_same_preview_drawn_whole_and_scrubbed() {
+    let told = told("preview", &Place::new("j4-preview"));
+    whole(&told);
+    let rows = &told.lines[..told.lines.len() - 1];
+    let p = rows.iter().find(|r| word(r, "kind") == "previews").expect("the one resolved draft");
+    assert!(number(p, "actions") > 0);
+    for k in ["last", "state", "command"] { assert_eq!(word(p,k).len(), 64); }
+    let shown: Vec<_> = rows.iter().filter(|r| word(r,"kind") == "frame").map(|f| number(f,"previews")).collect();
+    assert_eq!(shown, [number(p,"id"), 0]);
+    let turn = rows.iter().find(|r| word(r,"kind") == "dispatch" && number(r,"press") == 101).unwrap();
+    assert!(number(turn,"decision") > 0);
+}
+
+#[test]
+fn j4_only_the_drawn_head_has_a_frame() {
+    let told = told("pictures", &Place::new("j4-pictures"));
+    whole(&told);
+    let of = |kind: &str| told.lines.iter().filter(|r| r.get("kind").and_then(Value::as_str) == Some(kind)).collect::<Vec<_>>();
+    let (frames, acks) = (of("frame"), of("delivery"));
+    assert_eq!((frames.len(), acks.len()), (3, 3));
+    eprintln!("J4 first submission and confirmation: {} bytes in the pipe",
+        frames[0].canonical().len() + acks[0].canonical().len() + 2);
+    assert_eq!(number(frames[0], "actions"), 3, "Global live");
+    for (frame, ack) in frames.iter().zip(acks) {
+        for k in ["epoch", "id", "row", "frame"] { assert_eq!(at(frame, k), at(ack, k)); }
+    }
+    assert_ne!(at(frames[0], "state"), at(frames[1], "state"));
+    let heads = of("handed");
+    assert_eq!(heads.len(), 3);
+    assert_eq!(number(heads[2], "id"), number(frames[2], "order"));
+    assert!(frames.iter().all(|frame| number(frame, "order") != number(heads[1], "id")));
+    assert_eq!(of("dispatch").iter().map(|row| number(row, "press")).collect::<Vec<_>>(), [101,102]);
 }
 
 /// Never 5: what the program says and leaves behind is the same with the record on. Only the session's own name, which

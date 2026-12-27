@@ -738,7 +738,10 @@ impl ShellHost {
         let mut current = Some(self.assigned);
         for (step, at) in steps.iter_mut().zip(&mut shown) {
             match step.head.take() {
-                Some(head) => current = Some(self.defer(head)),
+                Some(head) => {
+                    if let Some(turns) = &self.turns { turns.solve.handed(step.after.order, self.assigned + 1); }
+                    current = Some(self.defer(head));
+                }
                 None if step.moved() => current = None,
                 None => {}
             }
