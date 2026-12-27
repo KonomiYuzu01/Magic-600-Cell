@@ -11,7 +11,8 @@ public sealed class SessionTimer
 
     private double accumulated;
     private double? startedAt;
-    public bool Running => startedAt.HasValue;
+    internal Func<bool>? HostRunning { get; set; }
+    public bool Running => HostRunning?.Invoke() ?? startedAt.HasValue;
     public string Row => Running ? "session.timer.stop" : "session.timer.start";
     // ADR-D03 B17 (ADR-D01.71: "one key to start or pause"): the one row a key can carry. It starts a paused timer
     // and pauses a running one, so it is never refused. A draft row (CR-D03-23) with no key: the clause names none.

@@ -161,6 +161,8 @@ public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long
 public sealed record SolvePhase(string Phase, string Record, IReadOnlyList<SolvePart>? Parts, long? Turns, IReadOnlyList<int>? Letters, SolveRefusal? Refusal, string? Notice);
 public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup);
 
+public sealed record SolveTimeReading(long? Seconds, bool Running, string? Since, bool Interrupted, string? Notice = null);
+
 // The requests, each with the reader of its value. Every field that an answer must have is asked for: one that is missing makes
 // the whole answer unread.
 public static class SolveRequests
@@ -233,6 +235,13 @@ public static class SolveRequests
     // The marked places, the newest first, as many as a page has.
     public static readonly SolveRequest<SolveMark[]> Marks = new($"{{\"read\":\"checkpoints\",\"limit\":{PageLimit},\"after\":null}}", root =>
         root.GetProperty("value").GetProperty("marks").EnumerateArray().Select(Mark).ToArray());
+
+    public static readonly SolveRequest<SolveTimeReading> Time = new("{\"read\":\"solve.time\"}", root =>
+    {
+        JsonElement v = root.GetProperty("value"); long? seconds = Number(v, "seconds"); bool running = v.GetProperty("running").GetBoolean();
+        if (seconds < 0 || (running && seconds == null)) throw J.Error("seconds", "invalid solve time");
+        return new SolveTimeReading(seconds, running, Words(v, "since"), v.GetProperty("interrupted").GetBoolean(), Notice(v));
+    });
 
     private static SolveMark Mark(JsonElement of)
     {

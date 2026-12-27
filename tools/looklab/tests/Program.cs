@@ -546,6 +546,8 @@ internal static partial class Program
         // K2 hooks: command row faces, scene value, and unified keyboard-aware motion.
         tests.AddRange(K2HooksTests());
         tests.AddRange(K2UnitTests());
+        // K2: the kept time of a solve in the window.
+        tests.AddRange(K2TimeTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
