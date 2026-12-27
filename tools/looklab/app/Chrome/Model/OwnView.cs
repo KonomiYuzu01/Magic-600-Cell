@@ -24,6 +24,11 @@ public readonly record struct OwnMark(int Row, double X, double Y, int Units, in
 public sealed record OwnDrawing(ulong Generation, string Name, string Layout, double Width, double Height, double CellWidth, double CellHeight,
     int Rows, IReadOnlyList<OwnMark> Marks, IReadOnlyList<(int From, int To)> Edges, IReadOnlyList<string> Inks)
 {
+    public string Author { get; init; } = "";
+    public string Module { get; init; } = "";
+    public long? State { get; init; }
+    public string? Digest { get; init; }
+    public IReadOnlyList<PuzzleMark> PuzzleMarks { get; init; } = Array.Empty<PuzzleMark>();
     public IReadOnlyList<string> Columns { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string?[]> Cells { get; init; } = Array.Empty<string?[]>();
     // By name, what the record has and the drawing has no place for.
@@ -34,7 +39,8 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
     // What each ink means, and what the size, the outline and the wider square of a mark mean, where it has them.
     public IReadOnlyList<(string Ink, string Words)> Legend { get; init; } = Array.Empty<(string, string)>();
     public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
-    public bool Table => Layout == "table";
+    public bool Puzzle => Layout == "puzzle";
+    public bool Table => Layout is "table" or "puzzle";
 
     // The chart inks that are roles of a chart and no tokens of the window (panels/record.rs, chart_token_table).
     private static readonly IReadOnlyDictionary<string, string> Roles = new Dictionary<string, string>
@@ -62,27 +68,41 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
             return at;
         }
         string layout = Text(root.GetProperty("layout"))!;
+        string module = Text(root.GetProperty("module")) ?? "", author = Text(root.GetProperty("author")) ?? "";
         JsonElement sheet = root.GetProperty("sheet"), cell = root.GetProperty("cell");
         var cells = root.GetProperty("cells").EnumerateArray().ToArray();
-        OwnMark[] marks = layout == "table"
+        bool tableLike = layout is "table" or "puzzle";
+        OwnMark[] marks = tableLike
             ? cells.Select(row => new OwnMark(row[0].GetInt32(), 0, 0, 0, Ink("text.primary"), Text(row[1]), -1, null)).ToArray()
             : root.GetProperty("marks").EnumerateArray().Select(mark => new OwnMark(mark[0].GetInt32(), mark[1].GetDouble(), mark[2].GetDouble(),
                 mark[3].ValueKind == JsonValueKind.Null ? 1 : mark[3].GetInt32(), Ink(Text(mark[4])), Text(mark[5]),
                 mark[6].ValueKind == JsonValueKind.Null ? -1 : mark[6].GetInt32(), Text(mark[7]))).ToArray();
+        PuzzleMark[] puzzleMarks = layout != "puzzle" ? Array.Empty<PuzzleMark>()
+            : root.GetProperty("marks").EnumerateArray().Select(m => new PuzzleMark(m.GetProperty("row").GetInt32(), m.GetProperty("piece").GetInt32(),
+                Text(m.GetProperty("mark")) ?? "", m.GetProperty("place").ValueKind == JsonValueKind.Null ? null : m.GetProperty("place").GetInt32(),
+                Text(m.GetProperty("status")), Text(m.GetProperty("label")))).ToArray();
         var of = new Dictionary<int, int>(marks.Length);
         for (int i = 0; i < marks.Length; i++) of.Add(marks[i].Row, i);
+        (int From, int To)[] edges = root.GetProperty("edges").EnumerateArray().Select(edge => (of[edge[0].GetInt32()], of[edge[1].GetInt32()])).ToArray();
+        if (layout == "puzzle" && (puzzleMarks.Length > Magic600.Chrome.PuzzleMarks.MaxMarks || edges.Length > Magic600.Chrome.PuzzleMarks.MaxEdges))
+            throw J.Error("puzzle", "puzzle layout allows at most 64 marks and 64 edges");
         JsonElement coverage = root.GetProperty("coverage"), legend = root.GetProperty("legend");
         bool covered = coverage.ValueKind == JsonValueKind.Object;
         string value = Text(legend.GetProperty("value"))!, size = Text(legend.GetProperty("size"))!;
         string[] Texts(string name) => legend.GetProperty(name).EnumerateArray().Select(one => one.GetString()!).ToArray();
-        return new OwnDrawing(generation, Text(root.GetProperty("module")) + "." + Text(root.GetProperty("entry")), layout, sheet[0].GetDouble(), sheet[1].GetDouble(),
+        return new OwnDrawing(generation, module + "." + Text(root.GetProperty("entry")), layout, sheet[0].GetDouble(), sheet[1].GetDouble(),
             cell.ValueKind == JsonValueKind.Null ? 0 : cell[0].GetDouble(), cell.ValueKind == JsonValueKind.Null ? 0 : cell[1].GetDouble(),
-            root.GetProperty("rows").GetInt32(), marks, root.GetProperty("edges").EnumerateArray().Select(edge => (of[edge[0].GetInt32()], of[edge[1].GetInt32()])).ToArray(), inks)
+            root.GetProperty("rows").GetInt32(), marks, edges, inks)
         {
+            Author = author,
+            Module = module,
+            State = layout == "puzzle" && root.TryGetProperty("state", out JsonElement st) && st.ValueKind == JsonValueKind.Number ? st.GetInt64() : null,
+            Digest = layout == "puzzle" && root.TryGetProperty("digest", out JsonElement dg) ? Text(dg) : null,
+            PuzzleMarks = puzzleMarks,
             Columns = root.GetProperty("columns") is { ValueKind: JsonValueKind.Array } columns ? columns.EnumerateArray().Select(name => name.GetString()!).ToArray() : Array.Empty<string>(),
             Cells = cells.Select(row => row[2].EnumerateArray().Select(Text).ToArray()).ToArray(),
             // The rows of a table all have their place in it.
-            Unplaced = layout == "table" ? Array.Empty<string>() : root.GetProperty("unplaced_rows").EnumerateArray().Select(row =>
+            Unplaced = tableLike ? Array.Empty<string>() : root.GetProperty("unplaced_rows").EnumerateArray().Select(row =>
                 (Text(row[2]) ?? "row " + Count(row[0].GetInt32())) + (Text(row[1]) is { } status ? " (" + status + ")" : "")).ToArray(),
             LooseEdges = root.GetProperty("unplaced_edges").GetArrayLength(),
             Incomplete = covered ? coverage.GetProperty("incomplete").GetInt32() : 0,
@@ -91,7 +111,7 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
             Notes = new[]
             {
                 size.Length == 0 ? null : "size, from small to large: " + string.Join("; ", Steps(size, Texts("radii"))),
-                layout != "table" && marks.Any(mark => mark.Hollow) ? "outline: not established, or no value" : null,
+                !tableLike && marks.Any(mark => mark.Hollow) ? "outline: not established, or no value" : null,
                 marks.Any(mark => mark.Anchor >= 0) ? "wider square: an incomplete row ends here" : null,
             }.OfType<string>().ToArray(),
         };

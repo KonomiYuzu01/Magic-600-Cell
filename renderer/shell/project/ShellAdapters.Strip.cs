@@ -130,7 +130,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
             return;
         }
         if (Tables() is not { } tables) return;
-        var (views, panes) = seat.Panes(tables.Core);
+        var (views, _, panes) = seat.Panes(tables.Core);
         var now = named.Aggregate(HashCode.Combine(views, linked, pressed), HashCode.Combine);
         if (now == _drawn && _sought == pressed) return;
         _drawn = now;

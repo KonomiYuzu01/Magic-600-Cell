@@ -91,7 +91,7 @@ internal sealed class PieceAdapter : IPieceAdapter
             if (_buttons.Follow(null, 0, held, on, Now, () => null)) strip.Show(null);
             return;
         }
-        var (views, panes) = seat.Panes(model);
+        var (views, panes, _) = seat.Panes(model);
         // Another sticker of the piece, or one in the other view, moves the buttons as another view does.
         var seen = HashCode.Combine(views, picked.View, picked.Sticker);
         if (_buttons.Follow((place.Piece, adopted), seen, held, on, Now, () => Beside(panes, model, slots, picked, strip.Room))) strip.Show(_buttons.Box);

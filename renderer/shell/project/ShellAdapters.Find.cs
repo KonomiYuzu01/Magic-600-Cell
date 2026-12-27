@@ -146,7 +146,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (_ring is not { } ring || !GodotObject.IsInstanceValid(ring)) return;
         ring.Visible = _find.Place != null;
         if (_find.Place is not { Slots: { } slots } || ShellAdapters.Strip.Places() is not { } tables) return;
-        ring.Put(seat.Panes(tables.Core).Panes.SelectMany(pane => slots.Select(slot => tables.Core.Place(slot, pane.View)).Where(at => at != null).Take(1)
+        ring.Put(seat.Panes(tables.Core).Whole.SelectMany(pane => slots.Select(slot => tables.Core.Place(slot, pane.View)).Where(at => at != null).Take(1)
             .Select(at => (SolveOrbit.Mark, pane.Rect.Position + new Vector2((float)at!.Value.X, (float)at.Value.Y) * pane.Rect.Size, true))).ToArray());
     }
 }

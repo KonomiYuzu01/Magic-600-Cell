@@ -34,6 +34,9 @@ pub const MAX_PUBLICATION_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_TRANSFER_FRAME_BYTES: usize = MAX_FRAME;
 pub const MAX_CAPS: u32 = 600;
 pub const MAX_PIECES: u32 = c600_kernel::PIECES as u32;
+pub const MAX_PUZZLE_ROWS: usize = 64;
+pub const MAX_PUZZLE_EDGES: usize = 64;
+pub const MAX_PUZZLE_LABEL_CHARS: usize = 24;
 
 pub const RECORD_FIELDS: [&str; 15] = [
     "cuts", "edges", "ink", "kind", "label", "layout", "link", "radii", "rows", "size", "status", "v", "value", "x",
@@ -159,9 +162,19 @@ impl Default for SubjectBounds {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewLayout { Xy, Caps, Table }
+pub enum ViewLayout { Xy, Caps, Table, Puzzle }
 impl ViewLayout {
-    pub fn as_str(self) -> &'static str { match self { Self::Xy => "xy", Self::Caps => "caps", Self::Table => "table" } }
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Xy => "xy", Self::Caps => "caps", Self::Table => "table", Self::Puzzle => "puzzle" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind { Piece, Place, Stop, End }
+impl MarkKind {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Piece => "piece", Self::Place => "place", Self::Stop => "stop", Self::End => "end" }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,6 +377,7 @@ pub struct ResolvedRow {
     pub(crate) label: Option<String>,
     pub(crate) link: Option<ResolvedLink>,
     pub(crate) status: Option<RowStatus>,
+    pub(crate) mark: Option<MarkKind>,
     pub(crate) fields: Vec<(String, CellValue)>,
 }
 
@@ -376,6 +390,7 @@ impl ResolvedRow {
     pub fn label(&self) -> Option<&str> { self.label.as_deref() }
     pub fn link(&self) -> Option<ResolvedLink> { self.link }
     pub fn status(&self) -> Option<RowStatus> { self.status }
+    pub fn mark(&self) -> Option<MarkKind> { self.mark }
     pub fn fields(&self) -> &[(String, CellValue)] { &self.fields }
 }
 
@@ -532,7 +547,7 @@ fn decode_runtime_value(value: &Value, expected_bytes: Option<&[u8]>) -> Result<
         .ok_or_else(|| fail(RefusalKind::WrongVersion, format!("record version `v` must be {RECORD_VERSION}"), "v", None))?;
     let layout = match fields["layout"] {
         Value::Text(s) => match s.as_str() {
-            "xy" => ViewLayout::Xy, "caps" => ViewLayout::Caps, "table" => ViewLayout::Table,
+            "xy" => ViewLayout::Xy, "caps" => ViewLayout::Caps, "table" => ViewLayout::Table, "puzzle" => ViewLayout::Puzzle,
             o => return Err(fail(RefusalKind::UnknownLayout, format!("unknown layout `{o}`"), "layout", None)),
         },
         _ => return Err(fail(RefusalKind::InvalidType, "`layout` must be Text", "layout", None)),
@@ -908,6 +923,17 @@ pub fn validate(raw: RawViewRecord, bounds: &SubjectBounds, tokens: &TokenTable)
             if !raw.selectors.y.is_empty() { return Err(fail(RefusalKind::InvalidSelector, "`caps` requires empty `y`", "y", None)); }
         }
         ViewLayout::Table => {}
+        ViewLayout::Puzzle => {
+            if raw.kind != ObjectKind::Piece { return Err(fail(RefusalKind::InvalidSelector, format!("`puzzle` requires `kind = \"piece\"`, got `{}`", raw.kind.as_str()), "kind", None)); }
+            if raw.selectors.link.is_empty() { return Err(fail(RefusalKind::InvalidSelector, "`puzzle` requires nonempty `link`", "link", None)); }
+            for (sel, name) in [(&raw.selectors.x, "x"), (&raw.selectors.y, "y"), (&raw.selectors.size, "size")] {
+                if !sel.is_empty() { return Err(fail(RefusalKind::InvalidSelector, format!("`puzzle` requires empty `{name}`, got `{sel}`"), name, None)); }
+            }
+            if let Some(first) = raw.cuts.first() { return Err(fail(RefusalKind::ScaleLengthMismatch, format!("`puzzle` requires empty `cuts`, got `{}`", first.display_text()), "cuts", Some(0))); }
+            if let Some(first) = raw.radii.first() { return Err(fail(RefusalKind::ScaleLengthMismatch, format!("`puzzle` requires empty `radii`, got `{}`", first.display_text()), "radii", Some(0))); }
+            if raw.rows.len() > MAX_PUZZLE_ROWS { return Err(limit_fail("rows", raw.rows.len() as u64, MAX_PUZZLE_ROWS as u64, "rows", None, format!("`puzzle` allows at most {MAX_PUZZLE_ROWS} rows, got {}", raw.rows.len()))); }
+            if raw.edges.len() > MAX_PUZZLE_EDGES { return Err(limit_fail("edges", raw.edges.len() as u64, MAX_PUZZLE_EDGES as u64, "edges", None, format!("`puzzle` allows at most {MAX_PUZZLE_EDGES} edges, got {}", raw.edges.len()))); }
+        }
     }
     match raw.kind {
         ObjectKind::Piece | ObjectKind::Cap if raw.selectors.link.is_empty() =>
@@ -941,15 +967,31 @@ pub fn validate(raw: RawViewRecord, bounds: &SubjectBounds, tokens: &TokenTable)
         for (sel, name) in [(&raw.selectors.x, "x"), (&raw.selectors.y, "y"), (&raw.selectors.value, "value"), (&raw.selectors.size, "size")] {
             if exists(sel, name)? == Some(ColumnKind::Text) { return Err(fail(RefusalKind::InvalidType, format!("`{name}` cannot reference Text"), name, None)); }
         }
-        let _ = exists(&raw.selectors.label, "label")?;
+        let label_kind = exists(&raw.selectors.label, "label")?;
+        if raw.layout == ViewLayout::Puzzle && matches!(label_kind, Some(k) if k != ColumnKind::Text) {
+            return Err(fail(RefusalKind::InvalidType, format!("`puzzle` requires Text `label`, got `{}`", raw.selectors.label), "label", None));
+        }
         if exists(&raw.selectors.link, "link")? == Some(ColumnKind::Text) { return Err(fail(RefusalKind::InvalidLink, "`link` cannot be Text", "link", None)); }
         if matches!(exists(&raw.selectors.status, "status")?, Some(k) if k != ColumnKind::Text) {
             return Err(fail(RefusalKind::InvalidStatus, "`status` must be Text", "status", None));
+        }
+        if raw.layout == ViewLayout::Puzzle {
+            match schema.get("mark") {
+                None => return Err(fail(RefusalKind::MissingField, "`puzzle` rows require field `mark`", "mark", Some(0))),
+                Some(k) if *k != ColumnKind::Text => return Err(fail(RefusalKind::InvalidType, "`mark` must be Text", "mark", Some(0))),
+                _ => {}
+            }
         }
     }
 
     let (mut label_count, mut label_bytes, mut seen_caps) = (0usize, 0usize, BTreeSet::new());
     for (row_idx, row) in raw.rows.iter().enumerate() {
+        if raw.layout == ViewLayout::Puzzle {
+            let CellValue::Text(mk) = &row["mark"] else { unreachable!("validated Text mark") };
+            if parse_mark(mk).is_none() {
+                return Err(fail(RefusalKind::UnknownKind, format!("unknown mark `{mk}`"), "mark", Some(row_idx)));
+            }
+        }
         if !raw.selectors.status.is_empty() {
             let CellValue::Text(st) = &row[&raw.selectors.status] else { unreachable!("validated Text status") };
             let status = parse_status(st).ok_or_else(|| fail(RefusalKind::InvalidStatus, format!("unknown status `{st}`"), &raw.selectors.status, Some(row_idx)))?;
@@ -971,6 +1013,10 @@ pub fn validate(raw: RawViewRecord, bounds: &SubjectBounds, tokens: &TokenTable)
         }
         if !raw.selectors.label.is_empty() {
             if let Some(text) = row[&raw.selectors.label].inspection_text().filter(|t| !t.is_empty()) {
+                if raw.layout == ViewLayout::Puzzle && text.chars().count() > MAX_PUZZLE_LABEL_CHARS {
+                    let n = text.chars().count();
+                    return Err(limit_fail("label_chars", n as u64, MAX_PUZZLE_LABEL_CHARS as u64, &raw.selectors.label, Some(row_idx), format!("label `{text}` has {n} signs, above {MAX_PUZZLE_LABEL_CHARS}")));
+                }
                 if text.len() > MAX_LABEL_BYTES {
                     return Err(limit_fail("label_bytes", text.len() as u64, MAX_LABEL_BYTES as u64, &raw.selectors.label, Some(row_idx), "label exceeds byte limit"));
                 }
@@ -985,7 +1031,10 @@ pub fn validate(raw: RawViewRecord, bounds: &SubjectBounds, tokens: &TokenTable)
         }
         if !raw.selectors.link.is_empty() {
             match row[&raw.selectors.link].exact_number() {
-                None if raw.layout == ViewLayout::Caps => return Err(fail(RefusalKind::InvalidLink, "`caps` requires a cap ID on every row", &raw.selectors.link, Some(row_idx))),
+                None if matches!(raw.layout, ViewLayout::Caps | ViewLayout::Puzzle) => {
+                    let what = if raw.layout == ViewLayout::Caps { "cap" } else { "piece" };
+                    return Err(fail(RefusalKind::InvalidLink, format!("`{}` requires a {what} ID on every row", raw.layout.as_str()), &raw.selectors.link, Some(row_idx)));
+                }
                 None => {}
                 Some(num) => {
                     let id = num.as_nat_u64().ok_or_else(|| fail(RefusalKind::InvalidLink, "link must be Nat", &raw.selectors.link, Some(row_idx)))?;
@@ -1012,11 +1061,16 @@ fn parse_status(text: &str) -> Option<RowStatus> {
     match text { "admissible" => Some(RowStatus::Admissible), "blocked" => Some(RowStatus::Blocked), "uncertain" => Some(RowStatus::Uncertain), "incomplete" => Some(RowStatus::Incomplete), _ => None }
 }
 
+fn parse_mark(text: &str) -> Option<MarkKind> {
+    match text { "piece" => Some(MarkKind::Piece), "place" => Some(MarkKind::Place), "stop" => Some(MarkKind::Stop), "end" => Some(MarkKind::End), _ => None }
+}
+
 pub fn resolve_columns(validated: &ValidatedRecord) -> Result<ResolvedColumns, ViewRefusal> {
     let (raw, sel) = (&validated.raw, &validated.raw.selectors);
     let mut rows = Vec::with_capacity(raw.rows.len());
     for (index, row) in raw.rows.iter().enumerate() {
         let status = (!sel.status.is_empty()).then(|| match row.get(&sel.status) { Some(CellValue::Text(s)) => parse_status(s), _ => None }).flatten();
+        let mark = (raw.layout == ViewLayout::Puzzle).then(|| match row.get("mark") { Some(CellValue::Text(s)) => parse_mark(s), _ => None }).flatten();
         let suppress = status.is_some_and(RowStatus::requires_missing_measurements);
         let exact_opt = |name: &str| (!name.is_empty() && !suppress).then(|| row.get(name).and_then(CellValue::exact_number).cloned()).flatten();
         let label = (!sel.label.is_empty()).then(|| row.get(&sel.label).and_then(CellValue::inspection_text).filter(|s| !s.is_empty())).flatten();
@@ -1025,7 +1079,7 @@ pub fn resolve_columns(validated: &ValidatedRecord) -> Result<ResolvedColumns, V
             match raw.kind { ObjectKind::Cap => Some(ResolvedLink::Cap(id as u32)), ObjectKind::Piece => Some(ResolvedLink::Piece(id as u32)), ObjectKind::Step => Some(ResolvedLink::Step(id)), ObjectKind::None => None }
         } else { None };
         let fields = row.iter().map(|(c, v)| (c.clone(), v.clone())).collect();
-        rows.push(ResolvedRow { index, x: exact_opt(&sel.x), y: exact_opt(&sel.y), value: exact_opt(&sel.value), size: exact_opt(&sel.size), label, link, status, fields });
+        rows.push(ResolvedRow { index, x: exact_opt(&sel.x), y: exact_opt(&sel.y), value: exact_opt(&sel.value), size: exact_opt(&sel.size), label, link, status, mark, fields });
     }
     Ok(ResolvedColumns {
         layout: raw.layout, kind: raw.kind, selectors: raw.selectors.clone(), column_order: raw.column_order.clone(),

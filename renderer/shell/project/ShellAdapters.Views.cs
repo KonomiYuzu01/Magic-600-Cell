@@ -23,6 +23,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
 {
     private const string Panel = "slot.1";
     private readonly OwnView _view = new();
+    private readonly PuzzleMarksOverlay _marks = new();
     private AdapterSeat? _seat;
     private D02.ShellOwnView? _panel;
     private Asked? _host;
@@ -39,13 +40,15 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
         _seat = seat;
         _host = new Asked(seat.Library, seat.Host);
-        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop);
+        _marks.Attach(seat);
+        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, ToggleMarks, () => _marks.Hidden);
         seat.Frame.SetContent(Panel, _panel);
         seat.Frame.Recoloured += _panel.Refresh;
     }
 
     public void Detach()
     {
+        _marks.Detach(_seat);
         _view.Forget();
         if (_seat is { } seat && _panel is { } panel)
         {
@@ -65,6 +68,13 @@ internal sealed class ViewsAdapter : IViewsAdapter
             panel.Refresh();
         }
         Pick(library, seat, panel);
+        _marks.Step(seat, _view, adopted);
+    }
+
+    private void ToggleMarks()
+    {
+        _marks.ToggleHidden();
+        _panel?.Refresh();
     }
 
     // The details follow the focus. While keys hold the session the host cannot say them, and the next frame asks again.
