@@ -228,6 +228,9 @@ public sealed class SolveFilter
     public string? Applicable => Not() == null && !Busy && s.Current && Counted is { Fresh: true } count ? count.Preview : null;
     /// <summary>Why no filter question can run now, or null (one mode and state guard shared by panel, Enter and command search).</summary>
     public string? Closed => Not();
+    /// <summary>The same for one row. Opening the panel and choosing the working orbit ask the host nothing, so a filter at work
+    /// does not hold them; in Jumble and without a solve they are held as every other row.</summary>
+    public string? ClosedFor(string row) => row is SolveFilterRows.Open or SolveFilterRows.Working && s.Now is { Jumble: false } ? null : Not();
 
     /// <summary>The picture that a frame of this revision draws, or null for every piece. While the present state is counted it is
     /// the one before, which goes with the pieces and is marked as earlier (<see cref="Sign"/>).</summary>

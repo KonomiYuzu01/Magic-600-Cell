@@ -627,11 +627,20 @@ internal static partial class Program
 
         Equal(filter.Closed, SolveRail.JumbleOff, "SolveFilter.Closed did not report JumbleOff");
         string filterAdapter = Repo("renderer/shell/project/ShellAdapters.Filters.cs");
-        Check(filterAdapter.Contains("_filter.Closed ??", StringComparison.Ordinal) && filterAdapter.Contains("_jumble == null || _filter.Now is { Jumble: false }", StringComparison.Ordinal),
+        Check(filterAdapter.Contains("_filter.ClosedFor(command) ??", StringComparison.Ordinal) && filterAdapter.Contains("_jumble == null || _filter.Now is { Jumble: false }", StringComparison.Ordinal),
             "FiltersAdapter does not share SolveFilter.Closed with command search");
 
         // All typed text and selections stay intact for when standard mode returns.
         Equal((filter.Text, filter.Near, filter.Around, filter.Depth), ("all", "C12", "C05", 1), "typed filter fields were lost in Jumble");
         Check(filter.Orbits.Contains(30), "chosen orbit lost in Jumble");
+        foreach (string row in SolveFilterRows.All) Equal(filter.ClosedFor(row), SolveRail.JumbleOff, row + " is open in Jumble");
+
+        // In the standard puzzle a filter at work holds the rows that ask the host, not the panel and the working orbit.
+        (K2P5Host calm, SolveFilter work) = K2P5Counted();
+        calm.Answers = _ => K2P5Answered("apply, sent");
+        work.Apply(calm, work.Applicable!);
+        Check(work.Closed is { } why && why != SolveRail.JumbleOff, "the filter is not at work");
+        foreach (string row in SolveFilterRows.All)
+            Equal(work.ClosedFor(row), row is SolveFilterRows.Open or SolveFilterRows.Working ? null : work.Closed, row + " while a filter is applied");
     }
 }

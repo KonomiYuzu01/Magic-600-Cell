@@ -234,11 +234,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
 
     public bool Handles(string command, string? argument) => _seat != null && (_jumble == null || _filter.Now is { Jumble: false }) && SolveFilterRows.All.Contains(command);
 
-    // Opening the panel and choosing the working orbit ask the host nothing, so a count or a filter at work does not hold them.
-    private string? Closed(string command) =>
-        command is SolveFilterRows.Open or SolveFilterRows.Working && _filter.Now is { Jumble: false } ? null : _filter.Closed;
-
-    public string? Unavailable(string command, string? argument) => Closed(command) ?? command switch
+    public string? Unavailable(string command, string? argument) => _filter.ClosedFor(command) ?? command switch
     {
         SolveFilterRows.Edit => _filter.NoEdit,
         SolveFilterRows.Preset => Preset(argument) is { Not: { } not } ? not : null,
