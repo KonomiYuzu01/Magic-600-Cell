@@ -59,9 +59,9 @@ public partial class Shell
     }
 
     /// <summary>Why a click on the picture turned or picked nothing, at the edge of the view that was clicked.</summary>
-    private void RefuseClick(ulong? view, string why)
+    private void RefuseClick(ulong? view, string why, long at)
     {
-        _evidence?.Evidence(7, _received);
+        _evidence?.Evidence(7, at);
         if (_chrome?.Frame is { } frame && IsInstanceValid(frame))
         {
             frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, why, true);

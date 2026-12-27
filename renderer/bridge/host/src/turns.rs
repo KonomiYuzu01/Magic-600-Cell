@@ -1222,7 +1222,8 @@ impl Turns {
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
-            open.work.refusal(Ok(&receipt), &at, &after);
+            // Compare the layer's position, before the step gives a refusal its no-effect position.
+            open.work.refusal(Ok(&receipt), &at, &now);
             self.solve.preview(layer, open.job);
             let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
@@ -2150,6 +2151,32 @@ impl Turns {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn refused_job_compares_the_observed_positions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let assets = root.join("assets");
+    let folder = std::env::current_exe().unwrap().with_file_name(format!("j4-job-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let bits = crate::evidence::refusal_bits(|solve| {
+        let mut turns = Turns::open(Arc::new(Kernel::load(&assets).unwrap()), &assets, &folder,
+            &root.join("research/jumbling/fixtures/wj-I_a.json"), Puzzle::JumbleOff).unwrap();
+        turns.solve = solve;
+        let row = "camera.rotate";
+        let overlay = Overlay { module: "tools/view".into(), entry: "rotate".into() };
+        turns.layer.as_deref_mut().unwrap().serve_row(row, overlay).unwrap();
+        for changed in [false, true] {
+            turns.invoke(row, json::object([("rotation", Value::String("quarter".into())),
+                ("view", Value::String("main".into()))])).unwrap();
+            let job = turns.take_job().unwrap().job;
+            // Fault injection: a different before digest at this boundary only, without writing a broken journal.
+            if changed { turns.at.revision.digest = "0".repeat(64); }
+            turns.finish_job(job, Err(LayerError::new(code::REVISION_CHANGED, "refused"))).unwrap();
+        }
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+    assert_eq!(bits, [0, 1]);
+}
 
 #[test]
 fn refused_mode_rebind_keeps_the_puzzle_and_router_together() {

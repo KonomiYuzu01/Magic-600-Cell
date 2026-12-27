@@ -37,7 +37,7 @@ fn b1(twin: &str, expected: &str) {
     solve.step("session.undo");
     solve.step("session.redo");
     let mut seal = solve.close();
-    let report = copy.judge(&seal, 0);
+    let mut report = copy.judge(&seal, 0);
     let entries = actions(&report);
     let (commit, initial) = (entries[1], v(entries[0], "before"));
     let journal = fs::read(copy.folder.join("journal")).unwrap();
@@ -134,13 +134,32 @@ fn b1(twin: &str, expected: &str) {
         rows.push(r.clone());
     }
     run.told(&rows).expect("the stream must be readable before M1 can be judged");
-    let bodies: Vec<_> = written(&rows).0.split(|b| *b == b'\n').skip(1).filter(|b| !b.is_empty())
+    let mut bodies: Vec<_> = written(&rows).0.split(|b| *b == b'\n').skip(1).filter(|b| !b.is_empty())
         .map(|b| v(&json::parse(b).unwrap(), "body").clone()).collect();
+    if twin == "unknown_job" {
+        let job = bodies.iter_mut().find(|r| is(r,"end") && v(r,"work") == &text("job")).unwrap();
+        *change(job,"fate") = text("unknown_outcome");
+    }
+    if twin == "same_epoch" {
+        let mut other = bodies[1].clone();
+        *change(&mut other,"opening") = int(2);
+        bodies.insert(2, other);
+    }
     if twin == "surface" { pictures[1].2[2] += 1; }
     if twin == "old_home" { pictures[6].2[3] = 5; }
     if twin == "missing" { pictures.remove(1); }
     if twin == "ambiguous" { pictures.push(pictures[1].clone()); }
-    let judge = |strict| c600_k2_judge::m1::judge(&report, &bodies, &choices, &pictures, Ok(initial), strict);
+    let initial = initial.clone();
+    if matches!(twin, "camera_record" | "camera_history" | "panel") {
+        let row = if twin == "camera_record" { "view.reset" } else { "panel" };
+        let history = if twin == "camera_history" { "moves" } else { "none" };
+        let Value::Array(entries) = change(&mut report,"entries") else { unreachable!() };
+        let epoch = v(entries.last().unwrap(), "epoch").clone();
+        entries.push(object([("frame", int(6)), ("epoch", epoch), ("row", text(row)), ("history", text(history))]));
+        pictures[5].3 = 6;
+        pictures[6].3 = 6;
+    }
+    let judge = |strict| c600_k2_judge::m1::judge(&report, &bodies, &choices, &pictures, Ok(&initial), strict);
     if twin == "superseded" { assert_eq!(judge(false), c600_k2_judge::m1::Outcome::Passed); }
     let answer = judge(true);
     assert_eq!(format!("{answer:?}"), expected, "{twin}");
@@ -158,7 +177,12 @@ fn b1(twin: &str, expected: &str) {
 #[test] fn J4_camera_still_away() { b1("away", "Failed"); }
 #[test] fn J4_success() { b1("success", "Passed"); }
 #[test] fn J4_superseded_before_adoption() { b1("superseded", "Failed"); }
-#[test] fn J4_automatic_target() { b1("automatic", "Failed"); }
+#[test] fn J4_unknown_job() { b1("unknown_job", "Unprovable"); }
+#[test] fn J4_camera_record() { b1("camera_record", "Failed"); }
+#[test] fn J4_camera_history() { b1("camera_history", "Failed"); }
+#[test] fn J4_panel() { b1("panel", "Passed"); }
+#[test] fn J4_same_epoch() { b1("same_epoch", "Unprovable"); }
+#[test] fn J4_automatic_target() { b1("automatic", "Unprovable"); }
 #[test] fn J4_not_a_turn() { b1("word", "Failed"); }
 #[test] fn J4_wrong_literal() { b1("literal", "Contradiction"); }
 #[test] fn J4_no_window_event() { b1("no_window", "Unprovable"); }

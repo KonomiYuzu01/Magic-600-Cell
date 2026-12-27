@@ -332,7 +332,7 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
 
 /// One host of the launch, the first of which starts the record. Its drop comes after everything else of it: the last
 /// one's ends the record.
-pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 19]>>);
+pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>);
 
 impl Host {
     pub(crate) fn new() -> Host {
@@ -340,11 +340,7 @@ impl Host {
         if let Some(record) = record {
             record.hosts.fetch_add(1, Ordering::SeqCst);
         }
-        Host(record, record.map(|_| {
-            let mut view = Box::new([0; 19]);
-            view[..16].copy_from_slice(&crate::IDENTITY.map(f32::to_bits));
-            view
-        }))
+        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))))
     }
 }
 
@@ -725,3 +721,22 @@ mod os {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
+    #[cfg(windows)]
+    use std::os::windows::io::OwnedHandle as Owned;
+    #[cfg(unix)]
+    use std::os::fd::OwnedFd as Owned;
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let record = Box::leak(Box::new(Record::over(File::from(Owned::from(writer)), 1).unwrap()));
+    let mut solve = Solve { record: Some(record), genesis: Some([0; 32]), opening: 0, told: 0 };
+    solve.open(1);
+    play(solve);
+    record.stop();
+    let mut rows = String::new();
+    reader.read_to_string(&mut rows).unwrap();
+    rows.lines().map(|line| json::parse(line.as_bytes()).unwrap())
+        .filter(|r| r.get("kind") == Some(&text("refused")) && r.get("work") == Some(&text("job")))
+        .map(|r| r.get("actions").unwrap().as_i64().unwrap()).collect()
+}
