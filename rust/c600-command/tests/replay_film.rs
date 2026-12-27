@@ -2341,4 +2341,15 @@ fn a_timed_solve_replays_across_its_beginnings() {
     let entry = solve.layer.position().order;
     solve.partial_undo(entry, 1);
     timed(&mut solve, "a part's undo");
+    solve.mark("mixed");
+    solve.commit(&[5, 6]);
+    timed(&mut solve, "turns after a mark");
+    solve.return_to("mixed");
+    timed(&mut solve, "a return to the mark");
+    solve.undo();
+    timed(&mut solve, "the return's undo");
+    solve.commit(&[7]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 0);
+    timed(&mut solve, "an entry's undo in whole");
 }
