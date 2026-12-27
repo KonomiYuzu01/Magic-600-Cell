@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use c600_kernel::json::Value;
 
-use crate::layer::scramble::SCRAMBLE_ROW;
+use crate::layer::scramble::{JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
 use crate::receipt::{code, Error, Revision};
 use crate::table::Row;
 
@@ -83,6 +83,7 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
             crate::layer::CanonicalObjectRef::from_json(value).map_or_else(|e| e.code != code::ARGUMENT_FORM, |_| true)
         }
         "MacroRevisionRef" => crate::layer::library::MacroRevisionRef::from_json(value).is_some(),
+        "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
         "CompletionRecordRef" => crate::layer::solve_record::CompletionRecordRef::from_json(value).is_some(),
         "ViewId" => crate::view::view_id(value),
         "ViewSourceRef" => crate::view::ViewSourceRef::from_json(value).is_some(),
@@ -126,6 +127,7 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   Nat}`, a job and the epoch it ran in ([`crate::filter`]; draft). What they name is checked after the forms.
 /// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
 ///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
+/// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).
 /// - `CompletionRecordRef` is `{"solve": Nat, "entry": Nat | null}`: the action that began a solve, and one of its steps
 ///   ([`crate::layer::solve_record`]; draft).
 /// - `JobId` is a `Nat`, and `RecordingRef` a recording's name, a nonempty text (LP4-9; draft).
@@ -145,7 +147,7 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///
 /// `session.scramble` reads its own arguments, where `null` is what the solver leaves open ([`crate::layer::scramble`]).
 pub(crate) fn check_forms(row: &Row, args: &BTreeMap<String, Value>) -> Result<(), Error> {
-    if row.id == SCRAMBLE_ROW {
+    if matches!(row.id.as_str(), SCRAMBLE_ROW | JUMBLE_SCRAMBLE_ROW) {
         return Ok(());
     }
     for (name, ty, value) in typed(row, args) {

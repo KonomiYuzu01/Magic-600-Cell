@@ -1,0 +1,54 @@
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+public partial class Shell
+{
+    private HostLibrary? _evidence;
+    private System.Collections.Generic.Dictionary<long, long>? _downs;
+    private long _received;
+
+    // Read once, before host creation consumes the inherited pipe.
+    private void BeginEvidence(HostLibrary library)
+    {
+        if (!D02.ShellJumble.Solving || System.Environment.GetEnvironmentVariable("M600_EVIDENCE") == null) return;
+        _evidence = library;
+        _downs = new();
+        ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += batch =>
+        {
+            foreach (var fact in batch)
+                if (fact.Kind == SolveKind.PreviewShown && fact.Preview is ulong id)
+                    library.Evidence(3, (long)id);
+        });
+    }
+
+    private void Received(InputEvent input)
+    {
+        var code = input switch
+        {
+            InputEventKey key => (long)key.PhysicalKeycode,
+            InputEventMouseButton button => HeldInput.Button((long)button.ButtonIndex),
+            _ => 0,
+        };
+        if (input is InputEventKey { Pressed: true, Echo: false } or InputEventMouseButton { Pressed: true })
+        {
+            _downs![code] = _received = EventLog.Now();
+            _evidence!.Evidence(1, _received);
+            return;
+        }
+        _received = 0;
+        if (_downs != null && input is InputEventKey { Pressed: false } or InputEventMouseButton { Pressed: false })
+            _downs.Remove(code, out _received);
+        else if (input is InputEventKey { Echo: true }) _downs!.TryGetValue(code, out _received);
+        _evidence!.Evidence(8, _received);
+    }
+
+    private void RunOwnKey(OwnPress own, long at)
+    {
+        var previous = _received;
+        _evidence?.Evidence(8, _received = at);
+        try { _chrome?.RunOwn?.Invoke(own); }
+        finally { _evidence?.Evidence(8, _received = previous); }
+    }
+}

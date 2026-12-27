@@ -93,9 +93,9 @@ public sealed partial class RadialOverlay : ChromeOverlay
 
     public string Label(RadialEntry entry) => entry.Label ?? registry.Commands[entry.Command].Label;
 
-    public void Open(RadialMenu menu, Vector2 at)
+    public void Open(RadialMenu menu, Vector2 at, bool byKeyboard = false)
     {
-        base.Open(); Menu = menu; heldKey = null; Pointed = -1; First = 0; directions.Clear(); places.Clear();
+        base.Open(byKeyboard); Menu = menu; heldKey = null; Pointed = -1; First = 0; directions.Clear(); places.Clear();
         foreach (Node child in ring.GetChildren()) { ring.RemoveChild(child); child.QueueFree(); }
         entries.Clear();
         TokenSet tokens = Tokens();

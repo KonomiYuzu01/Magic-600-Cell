@@ -121,9 +121,12 @@ pub mod charts;
 pub mod computing;
 mod deferred;
 mod evidence;
+pub use evidence::m6h_evidence;
+pub mod films;
 pub mod filters;
 mod find;
 pub mod fixture;
+mod further_views;
 mod grip;
 pub mod jumble;
 mod keys;
@@ -445,6 +448,7 @@ impl M6hPresented {
 
 /// What a handle points to.
 pub struct ShellHost {
+    further: std::sync::Weak<std::sync::Mutex<further_views::Open>>,
     /// The lifetime of a binding, independent of the session's journal identity.
     opening: String,
     host: Host<RenderBackend<DllCore>>,
@@ -689,6 +693,7 @@ impl ShellHost {
         let mut host = Host::new(backend, ctx, base.clone());
         host.open_view(VIEW).map_err(host_error)?;
         let mut shell = ShellHost {
+            further: Default::default(),
             opening: services::fresh_opening(),
             host,
             publication: publication(&geometry, primitive, &base),
@@ -787,6 +792,8 @@ impl ShellHost {
             self.host.ctx = ctx;
         }
         self.revision = revision;
+        // A direct opening can install before begin_session assigns the revision.
+        if revision <= self.assigned { self._recorded.adopted(revision, &digest); }
         self.assigned = self.assigned.max(revision);
         self.digests.insert(revision, digest);
         // ADR-D02 B22 item 1: the revision's chart channel, fixed by the build. A refusal only leaves Global's charts
@@ -931,6 +938,7 @@ impl ShellHost {
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
+        self.end_film();
         self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
@@ -954,6 +962,7 @@ impl ShellHost {
                 let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
                 self.assigned += 1;
                 let revision = self.assigned;
+                turns.solve.handed(turns.position().order, revision);
                 self.again.push(revision);
                 let adopted = self.adopt(&head, revision);
                 self.picture(revision, adopted);
@@ -967,10 +976,13 @@ impl ShellHost {
 
     /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
+        self.further = turns.services().views.as_ref().map(|v| Arc::downgrade(&v.0)).unwrap_or_default();
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
         turns.begin(&self.bench, self.lifecycle.of_the_solver());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
+        turns.solve.handed(opening.after.order, revision);
+        if revision == self.revision { self._recorded.adopted(revision, &opening.after.revision.digest); }
         self.lifecycle.describe_opening(&mut opening);
         self.start = revision;
         self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
@@ -1436,6 +1448,7 @@ impl ShellHost {
         self.last_frame = frame;
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
+        self._recorded.drawn(&stamp, &self.preview, &[]);
         Ok(frame)
     }
 
@@ -1513,6 +1526,7 @@ impl ShellHost {
         self.last_frame = frame;
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &drawn, self.shows_preview());
+        self._recorded.drawn(&stamp, &self.preview, &drawn);
         Ok(frame)
     }
 
@@ -1666,7 +1680,13 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
     if shell.poisoned {
         return M6H_E_POISONED;
     }
-    let done = catch_unwind(AssertUnwindSafe(|| body(&mut *shell)));
+    let done = catch_unwind(AssertUnwindSafe(|| {
+        let result = body(shell);
+        if matches!(result, Err((M6H_E_UNAVAILABLE, _))) && shell.device_lost() {
+            shell.end_film();
+        }
+        result
+    }));
     // No row tells what a call that panicked had begun, or what a research session was sent.
     if done.is_err() || research::revision(&shell.research).is_some() {
         evidence::lose();
@@ -1868,6 +1888,7 @@ pub unsafe extern "C" fn m6h_set_camera(handle: *mut ShellHost, matrix: *const f
             shell.host.set_camera(VIEW);
             let version = shell.host.view(VIEW).map_or(0, |v| v.camera);
             shell.host.backend.set_camera_matrix(VIEW, version, matrix);
+            if let Some(view) = &mut shell._recorded.1 { **view = matrix.map(f32::to_bits); }
             Ok(())
         })
     }
@@ -1922,7 +1943,8 @@ pub unsafe extern "C" fn m6h_set_view_shape(handle: *mut ShellHost, view: u64, s
                     "a view shape value is not finite or out of its range".to_owned(),
                 ));
             }
-            shell.host.backend.set_view_shape(id, shape).map_err(host_error)
+            shell.host.backend.set_view_shape(id, shape).map_err(host_error)?;
+            Ok(())
         })
     }
 }
@@ -2110,7 +2132,8 @@ pub unsafe extern "C" fn m6h_set_view_pan(handle: *mut ShellHost, view: u64, dx:
                     format!("a view pan ({dx}, {dy}) lies outside -{VIEW_PAN_MAX}..{VIEW_PAN_MAX}"),
                 ));
             }
-            shell.host.backend.set_view_pan(id, dx, dy).map_err(host_error)
+            shell.host.backend.set_view_pan(id, dx, dy).map_err(host_error)?;
+            Ok(())
         })
     }
 }
@@ -2458,6 +2481,9 @@ pub unsafe extern "C" fn m6h_set_view_camera(handle: *mut ShellHost, view: u64, 
             shell.host.set_camera(id);
             let version = shell.host.view(id).map_or(0, |v| v.camera);
             shell.host.backend.set_camera_matrix(id, version, matrix);
+            if let Some(view) = shell._recorded.1.as_mut().filter(|_| id == VIEW) {
+                **view = matrix.map(f32::to_bits);
+            }
             Ok(())
         })
     }
@@ -2509,7 +2535,7 @@ pub unsafe extern "C" fn m6h_set_pane(
         with_host(handle, |shell| {
             let invalid = |why: &str| Err((M6H_E_INVALID_ARGUMENT, why.to_owned()));
             if pane >= M6H_PANES_MAX {
-                return invalid("a pane index is 0..3");
+                return invalid("There is room for four panes.");
             }
             let id = ViewId(view);
             if !shell.names_open_view(id) {
@@ -2666,6 +2692,7 @@ pub unsafe extern "C" fn m6h_read_presented(
             shell.presented.extend(rows_read);
             for frame in &frames {
                 shell.views.confirmed(frame.stamp.sequence);
+                shell._recorded.confirmed(&frame.stamp);
             }
             // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41);
             // while a key batch holds the session, the reports wait for it (brief SF2).

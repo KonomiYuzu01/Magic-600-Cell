@@ -34,6 +34,7 @@ public sealed class CommandRegistry
     // The acceptance run of 8 December 2026 (A14): a row's help showed the table's spec text ("H5: atomic workspace
     // edit ..."). The host's display words give such rows plain help, and a row added after they were read takes it too.
     private readonly Dictionary<string, string> helps = new(StringComparer.Ordinal);
+    public RowFaces Faces { get; private set; } = RowFaces.Empty;
 
     public void Add(ChromeCommand command)
     {
@@ -72,6 +73,7 @@ public sealed class CommandRegistry
             string words = label.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(label.Name, "an empty label");
             commands[label.Name] = command with { Label = words };
         }
+        if (d.RootElement.TryGetProperty("faces", out _)) Faces = RowFaces.Parse(text, this);
     }
 
     public static string Location(string id) => id.Contains('.') ? id.Substring(0, id.IndexOf('.')) : id;
@@ -152,6 +154,14 @@ public sealed class Keymap
 
     public static string KeyName(bool ctrl, bool alt, bool shift, string key) =>
         (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + key;
+
+    // K2 gap 26w: the host names a key by its place ("Ctrl+Shift+KeyR"). This is what stands on the cap, the other way round of
+    // ShellChrome.PhysicalChord, for every place where the host's keys are shown.
+    public static string CapName(string chord)
+    {
+        int at = chord.LastIndexOf('+') + 1; string key = chord[at..];
+        return chord[..at] + (new[] { "Key", "Digit", "Arrow" }.FirstOrDefault(p => key.StartsWith(p, StringComparison.Ordinal) && key.Length > p.Length) is { } place ? key[place.Length..] : key);
+    }
 
     // A chord's key without its modifiers: what KeyName was given as the key. A chord that ends in "+" has "+" itself
     // as its key.
@@ -389,7 +399,13 @@ public sealed class PaletteModel
     public IReadOnlyList<PaletteRow> All(string query)
     {
         var rows = new List<PaletteRow>(); var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string id in registry.Order) { rows.Add(Row(id, null, null)); seen.Add(id + "|"); }
+        foreach (string id in registry.Order)
+        {
+            // K2 gap 26w: a row that needs one of a few words is a row for each of them, so that one press runs it.
+            string[] words = Form(id)?.Choices ?? Array.Empty<string>();
+            foreach (string word in words) { rows.Add(Row(id, word, $"{Label(id)}: {char.ToUpperInvariant(word[0])}{word[1..]}")); seen.Add(id + "|" + word); }
+            if (words.Length == 0) { rows.Add(Row(id, null, null)); seen.Add(id + "|"); }
+        }
         // A command bound with an argument is a row of its own, under the binding's label.
         foreach (RadialEntry e in keymap.Bindings.Select(b => new RadialEntry(b.Command, b.Argument, b.Label)).Concat(keymap.Radials.Values.SelectMany(r => r.Entries)))
             if (e.Argument != null && seen.Add(e.Command + "|" + e.Argument)) rows.Add(Row(e.Command, e.Argument, e.Label));

@@ -31,17 +31,15 @@ use c600_kernel::completion::{self as retained, CompletionTracker};
 use c600_kernel::json::Value;
 use c600_kernel::{Kernel, Recipe, Snapshot, PIECES};
 
-use super::scramble::{self, Scramble, SCRAMBLE_ROW};
-use super::{solving, CommandLayer, Tree, PARTIAL_UNDO_ROW};
+use super::marks::{Marks, RESTORE_ROW};
+use super::scramble::{self, Scramble, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
+use super::{solving, CommandLayer, Tree, JUMBLE_WORD_ROW, PARTIAL_UNDO_ROW};
 use crate::documents::LOG_IMPORT_ROW;
 use crate::jumble::JUMBLE_TWIST_ROW;
 use crate::macros::{literal_digest, Alphabet, MACRO_PREFIX};
 use crate::receipt::Revision;
 use crate::store::{Store, Transaction, TransactionKind};
 use crate::twist::TWIST_ROW;
-
-/// The row whose commit scrambles the jumbled puzzle. It is not built yet.
-const JUMBLE_SCRAMBLE: &str = "jumble.scramble";
 
 /// The moments of a solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +119,7 @@ pub(super) struct Completion {
     solves: BTreeMap<u64, MomentMachine>,
     /// The actions that changed the present solve, by their order: every beginning, and some partial undos.
     turnovers: BTreeMap<u64, Turnover>,
-    solve: u64,
+    pub(super) solve: u64,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
     pub(super) practice: bool,
     /// Every moment the session earned, oldest first.
@@ -169,7 +167,7 @@ impl Completion {
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());
-        kept.settle(0, &[], None, kept.facts());
+        kept.settle(0, &[], None, &Marks::default(), kept.facts());
         kept
     }
 
@@ -246,11 +244,13 @@ impl Completion {
 
     /// Follows the new action `order` at the end of `line` to the orbits that are finished with these facts. One that goes
     /// back into the entry `inside` finishes nothing itself: the orbits are again as that entry's first turns left them.
-    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, facts: Option<CompletionFacts>) {
+    /// A return takes them as they were at its mark.
+    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, marks: &Marks, facts: Option<CompletionFacts>) {
         let left = self.finished.take();
         let begun = || self.solves.contains_key(&order).then(|| vec![None; 36]);
         let undone = line.iter().rev().take_while(|order| inside.is_some_and(|entry| **order >= entry));
-        let kept = undone.fold(left.clone(), |finished, order| self.before(*order, finished)).or_else(begun);
+        let undone = || undone.fold(left.clone(), |finished, order| self.before(*order, finished));
+        let kept = marks.of(order).map_or_else(undone, |mark| mark.finished.clone()).or_else(begun);
         let Some((mut finished, facts)) = kept.zip(facts) else { return };
         for (since, row) in finished.iter_mut().zip(&facts.orbits) {
             *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
@@ -573,7 +573,7 @@ impl<S: Store> CommandLayer<S> {
                     }
                 }
                 let inside = node.as_ref().and_then(|(_, node)| node.partial).map(|(entry, _)| entry);
-                self.completion.settle(t.order, &self.undo, inside, facts);
+                self.completion.settle(t.order, &self.undo, inside, &self.marks, facts);
             }
             Tree::Undo => {
                 if let Some(over) = self.undo.last().and_then(|order| self.completion.turnovers.get(order)) {
@@ -598,11 +598,22 @@ impl<S: Store> CommandLayer<S> {
         if let Some((made, literal)) = staged.and_then(scramble::staged) {
             self.completion.staged.insert(t.order, Staged { made, literal });
         }
+        if t.kind == TransactionKind::Workspace && t.row == JUMBLE_SCRAMBLE_ROW {
+            let staged = t
+                .records
+                .iter()
+                .find(|w| w.name == JUMBLE_SCRAMBLE_RECORD)
+                .and_then(|w| w.value.as_ref())
+                .and_then(scramble::jumble_staged);
+            if let Some((made, literal)) = staged {
+                self.completion.staged.insert(t.order, Staged { made, literal });
+            }
+        }
     }
 
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
     /// stood when the entry was made, or the one that the entry began.
-    fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
+    pub(super) fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
         let kept = &self.completion;
         let later = self.undo.iter().rev().take_while(|order| **order > entry);
         let first = later.filter_map(|order| kept.turnovers.get(order)).last();
@@ -622,29 +633,62 @@ impl<S: Store> CommandLayer<S> {
             "session.reset" => Some(StepKind::Reset),
             "session.practice" => Some(StepKind::Practice),
             LOG_IMPORT_ROW => Some(StepKind::Import),
-            PARTIAL_UNDO_ROW => None,
-            JUMBLE_SCRAMBLE if word => Some(StepKind::New),
+            PARTIAL_UNDO_ROW | RESTORE_ROW => None,
+            JUMBLE_SCRAMBLE_ROW if word => Some(StepKind::New),
             _ if scramble => Some(StepKind::New),
             _ => word.then_some(StepKind::Committed),
         }
     }
 
-    /// The action that staged the scramble whose word `t` commits, while that scramble still stands in the draft.
-    fn scramble_of(&self, t: &Transaction) -> Option<u64> {
-        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
-        let mut standing = self.origins.values().map(|origin| origin.order).filter(|_| commit);
-        standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
+    /// Follows `t`, which the layer has seen only as a stand-in that moves nothing, to the solve that it began or, as a
+    /// partial undo, went back to. `inside` is the entry the head then stands in, and how many of its turns stay.
+    pub(crate) fn follow_solve(&mut self, t: &Transaction, inside: Option<(u64, u64)>) {
+        let scramble = self.keep_whole(t);
+        let solve = match self.solve_step(t, scramble) {
+            Some(StepKind::Committed) => return,
+            Some(_) => t.order,
+            None => inside.map_or(self.completion.solve, |(entry, keep)| self.solve_inside(entry, keep as usize)),
+        };
+        if solve != self.completion.solve {
+            self.completion.turn_over(t.order, solve);
+        }
     }
 
-    /// Remembers `t` when it is undone only as a whole, as a scramble's commit or a reset ([`CommandLayer::may_undo_part`]),
-    /// and says whether it is a scramble's.
-    pub(crate) fn keep_whole(&mut self, t: &Transaction) -> bool {
+    pub(super) fn crosses_solve(&self, order: u64) -> bool {
+        self.completion.turnovers.contains_key(&order)
+    }
+
+    /// The action that staged this word while it still stands in the draft.
+    pub(super) fn staged_literal(&self, literal: &str) -> Option<u64> {
+        let mut standing = self.origins.values().map(|origin| origin.order);
+        standing.find(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == literal))
+    }
+
+    /// Remembers `t` when it is undone only as a whole, as a scramble's commit, a return or a reset
+    /// ([`CommandLayer::may_undo_part`]), and says whether it is a scramble's.
+    fn keep_whole(&mut self, t: &Transaction) -> bool {
+        self.follow_return(t);
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);
         }
-        let staging = self.scramble_of(t);
+        let staging = match (t.kind, t.row.as_str()) {
+            (TransactionKind::Commit, "operation.execute") => self.staged_literal(&t.literal),
+            // A jumbled scramble stands in a record of its own, not in a phase of the draft.
+            (TransactionKind::JumbleWord, JUMBLE_WORD_ROW) => {
+                let order = self.origins.get(JUMBLE_SCRAMBLE_RECORD).map(|origin| origin.order);
+                order.filter(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == t.literal))
+            }
+            _ => None,
+        };
         self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
         staging.is_some()
+    }
+
+    /// Whether an action that stands before the head committed the scramble of the record `jumble/scramble`.
+    pub(super) fn used_jumble_scramble(&self) -> bool {
+        let Some(staging) = self.origins.get(JUMBLE_SCRAMBLE_RECORD).map(|origin| origin.order) else { return false };
+        let mut commits = self.completion.scrambles.iter().filter(|(_, of)| **of == staging);
+        commits.any(|(commit, _)| self.undo.contains(commit))
     }
 
     /// Every scramble that this session staged, committed or not.

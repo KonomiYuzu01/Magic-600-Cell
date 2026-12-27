@@ -24,6 +24,17 @@ internal static class ShellScene
     private static string? tableDigest;
     private static int? sceneStatus, paletteStatus;
     private static string? sceneNotice, paletteNotice;
+    private static bool followingExplore;
+    private static SceneKind? handedScene;
+    public static SceneState State { get; } = new();
+    internal static Action<SceneKind>? SceneHandoff { get; set; }
+    private static void FollowExplore() => State.Follow(ShellExplore.State);
+    internal static void HandOverScene(SceneKind scene)
+    {
+        if (handedScene == scene) return;
+        handedScene = scene;
+        SceneHandoff?.Invoke(scene);
+    }
 
     public static void Load(ChromeFrame frame, IReadOnlyList<StickerPalette> palettes,
         Func<(ThemeFamily Theme, string Look)> currentLook, Action<string> changeLook)
@@ -35,8 +46,15 @@ internal static class ShellScene
         tableDigest = null;
         sceneStatus = paletteStatus = null;
         sceneNotice = paletteNotice = null;
+        handedScene = null;
         appearance = currentLook;
         setLook = changeLook;
+        if (!followingExplore)
+        {
+            ShellExplore.Changed += FollowExplore;
+            followingExplore = true;
+        }
+        FollowExplore();
         Refresh();
     }
 
@@ -88,6 +106,7 @@ internal static class ShellScene
 
     public static void Apply(HostLibrary library, IntPtr handle)
     {
+        HandOverScene(State.Current);
         if (sceneLook is not { } look) return;
         if (sceneStatus != HostLibrary.Ok)
             sceneStatus = library.SetSceneLook(handle, look);

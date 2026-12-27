@@ -509,6 +509,9 @@ impl<S: Store> CommandLayer<S> {
             let id = self.next_job();
             return Ok(self.queue_document_job(id, caller, invocation, invocation.args.clone(), reserved));
         }
+        if row.id == EXIT_ROW {
+            self.pause_before_exit();
+        }
         let service = self.docs.service.as_mut().expect("checked above");
         let (kind, answer) = match row.id.as_str() {
             DOCUMENT_NEW_ROW => {
@@ -735,6 +738,7 @@ impl<S: Store> CommandLayer<S> {
         if derived.state.digest() != plan.state {
             return refused(code::STATE_HASH_MISMATCH, "the log's line does not reach its saved state");
         }
+        self.pause_timer()?;
         let service = self.docs.service.as_mut().expect("checked at admission");
         let checkpoint = match service.checkpoint() {
             Ok(name) => name,

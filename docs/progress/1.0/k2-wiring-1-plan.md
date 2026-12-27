@@ -125,6 +125,19 @@ until then the parts below use the present look.
 | C3 | A copy of a built-in tool replaces it only after its differences were shown |
 | P10 | A check that fails when a control can be seen and its command has no backend |
 
+**What comes first now** (owner, 26 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-26-wiring-priority.md)). What a pick alone asks for waits
+until run 1 is done; what is built already stays. Before run 1 come:
+
+1. What the solver agent uses when it runs: the program's signals to the driver (ready, previews, a window of one size, a quiet end), its private record of
+   previews, commits, refusals and frames, the judges of the tasks, `view.open` with the core's picture of an earlier state (M2, M11), the time of a solve,
+   macros in a file, the Jumble scramble, scripts on a live state, the drawn views for the Jumbling expert unit, a script's marks on the puzzle itself with
+   a click as its input ([the orbit tool](k2-expert-units.md)), and the list of open points.
+2. The hooks below, as far as they are missing: an icon and a short name for each command row, one value for solving, looking and display, the events
+   that have no source yet, and the states of a sticker in the core.
+
+After run 1, with the art round: the timeline along the bottom, the surfaces of the second window, the replay with its bar, the picture of a solve as a file, the
+fourth direction, and the composition of macros. Where the paragraph below says otherwise, this one wins.
+
 **The small part after the packages** (before run 1): the choice of the puzzle on a new session; the fifth layout and the history along the
 bottom, in the present look; the second window; the viewing picture for the fourth direction; the record of a solve with its window, replay and
 picture, and the map of finished orbits; the start-up of sound, with every event in place and the sounds themselves from the art round.

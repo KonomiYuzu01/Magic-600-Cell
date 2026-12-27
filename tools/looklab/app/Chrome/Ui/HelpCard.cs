@@ -53,13 +53,13 @@ public sealed partial class HelpCard : ChromeOverlay
         Resized += Place; column.MinimumSizeChanged += Place;
     }
 
-    public void Open(HelpCardModel card, Vector2 at)
+    public void Open(HelpCardModel card, Vector2 at, bool byKeyboard = false)
     {
         pointer = at; link = card.Learn;
         title.Text = card.Reading.Topic.Title;
         body.Text = card.Reading.Body; body.Visible = body.Text.Length > 0;
         figure.Show(card.Reading.Figure, card.Reading.FigureLine);
-        base.Open();
+        base.Open(byKeyboard);
         Place(); scroll.ScrollVertical = 0;
         // Keep Escape on the chrome's transient command even if a text field had focus.
         GrabFocus();

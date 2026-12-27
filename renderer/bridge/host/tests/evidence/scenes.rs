@@ -29,6 +29,9 @@ pub fn play(name: &str, root: &Path) {
     }
     match name {
         "commands" => commands(root),
+        "pictures" => pictures(root),
+        "preview" => preview(root),
+        "m1" => m1(root),
         "rollback" => rollback(root),
         "playback" => playback(root),
         "openings" => openings(root),
@@ -77,10 +80,14 @@ struct Run {
 
 impl Run {
     fn new() -> Run {
+        Self::with_table(functions())
+    }
+
+    fn with_table(table: CoreFunctions) -> Run {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let (assets, mut host) = (path(&checkout().join("assets")), ptr::null_mut());
         // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
-        let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+        let code = unsafe { m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         assert!(std::env::var_os(VARIABLE).is_none(), "a child would inherit the variable");
         let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
@@ -274,6 +281,203 @@ impl Drop for Run {
             say(&json::object([("destroy", Value::Int(begun.elapsed().as_millis() as i64))]));
         }
     }
+}
+
+impl Run {
+    fn show(&self) {
+        let run = self;
+        let (mut frame, mut rows, mut count) = (M6hFrame::default(), [M6hPresented::default(); 8], 0);
+        // SAFETY: live handle, shim and writable rows, as in preview_commit.
+        unsafe {
+            run.ok(m6h_frame(run.host, &mut frame));
+            let fake = &mut (*run.shim).fake;
+            fake.complete();
+            assert!(fake.show(fake.submitted.len() as u64));
+            run.ok(m6h_read_presented(run.host, rows.as_mut_ptr(), 8, &mut count));
+        }
+        assert!(count > 0);
+    }
+}
+
+fn preview_host() -> Run {
+    use c600_render::abi::{Sa2FrameInput, Sa2Pane};
+    use c600_shell_host::preview::m6h_preview_bind;
+    use std::ffi::c_void;
+    // As in preview_commit, a stub acknowledges the uploads and removes the flags the fake cannot draw.
+    unsafe extern "C" fn poses(_: *mut c_void, _: u64, _: *const i32, _: u32, _: *const f32, _: *const i32,
+                               _: u32, _: *const u8) -> i32 { 0 }
+    unsafe extern "C" fn transform(_: *mut c_void, _: u64, _: *const f32, _: *const f32, _: f32, _: *const u8,
+                                   _: u32, _: f32) -> i32 { 0 }
+    unsafe extern "C" fn submit(ctx: *mut c_void, input: *const Sa2FrameInput, pane: *const Sa2Pane, n: u32,
+                                out: *mut u64) -> i32 {
+        // SAFETY: one readable pane and the shim's own context and buffers.
+        assert_eq!(n, 1);
+        let mut drawn = unsafe { *pane };
+        drawn.flags = 0;
+        unsafe { (functions().frame_submit_panes)(ctx, input, &drawn, n, out) }
+    }
+    let mut table = functions();
+    table.frame_submit_panes = submit;
+    let run = Run::with_table(table);
+    // SAFETY: the handle is live and bound for this whole scene.
+    unsafe { run.ok(m6h_preview_bind(run.host, Some(poses), Some(transform))) };
+    run
+}
+
+fn preview(root: &Path) {
+    let run = preview_host();
+    use c600_render::abi::PANE_PREVIEW;
+    use c600_shell_host::preview::m6h_preview_scrub;
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    run.invoke("input.destination.set", args([("destination","draft")]));
+    m6h_evidence(1, 101, 0);
+    run.key("KeyJ");
+    let id = run.invoke("operation.preview", json::object([("draft", c600_command::solving::draft_ref())]));
+    assert!(id > 0);
+    run.settle();
+    // SAFETY: one full pane in the live host.
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+        run.show();
+        run.ok(m6h_preview_scrub(run.host, id, 0, 0.0));
+        run.show();
+    }
+}
+
+// A driver step over the real inherited evidence pipe. The other pipe synchronizes the fake window only.
+fn signal(what: &str) {
+    use std::io::Write;
+    println!("\n>> {what}");
+    std::io::stdout().flush().unwrap();
+    assert_ne!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+}
+
+fn m1(root: &Path) {
+    use c600_render::abi::{PANE_PREVIEW, SLOTS};
+    use c600_render::{CoreAbi, EngineImage};
+    let twin = std::env::var("J4_CASE").unwrap();
+    let run = preview_host();
+    let shim = run.shim;
+    run.resume(&root.join("M1/session"));
+    let mut event = 100;
+    let mut press = || {
+        signal("press");
+        event += 1;
+        m6h_evidence(1, event, 0);
+    };
+    let show = || {
+        run.settle();
+        run.show();
+        signal("look");
+    };
+    let away = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    let home = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    let camera = |turned| {
+        // SAFETY: the handle and the two matrices live throughout the scene.
+        unsafe {
+            if twin == "resize" {
+                run.ok(m6h_set_view_pan(run.host, VIEW.0, if turned { 12 } else { 0 }, 0));
+            } else {
+                run.ok(m6h_set_camera(run.host, if turned { away.as_ptr() } else { home.as_ptr() }));
+            }
+        }
+        show();
+    };
+    show();
+    if twin == "early" || twin == "pending" {
+        press();
+        camera(true);
+        press();
+        camera(false);
+    }
+    press();
+    run.invoke("input.destination.set", args([("destination","draft")]));
+    show();
+    press();
+    run.key("KeyJ");
+    show();
+    press();
+    let id = run.invoke("operation.preview", json::object([("draft", c600_command::solving::draft_ref())]));
+    assert!(id > 0);
+    // SAFETY: one pane occupying the whole fake device.
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+    }
+    show();
+    m6h_evidence(3, id, 0);
+    press();
+    if twin == "zero" { m6h_evidence(1, 0, 0); }
+    if twin == "retry" {
+        // As in results.rs, occupy the first turn's revision so the deferred adoption fails.
+        let labels: Vec<_> = (0..SLOTS as u32).collect();
+        let image = EngineImage { revision: 3, labels: &labels, pose: None, digest: [0; 32] };
+        // SAFETY: no host call is using the shim.
+        assert_eq!(unsafe { &mut *shim }.fake.engine_adopt(&image), Ok(3));
+    }
+    run.invoke("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+    assert_eq!(word(&run.answer(), "status/name"), "committed");
+    // SAFETY: same live handle and pane.
+    unsafe {
+        if twin == "retry" {
+            assert_eq!(m6h_pump(run.host), M6H_E_UNAVAILABLE);
+            run.ok(m6h_recover(run.host));
+        }
+        run.ok(m6h_set_pane_flags(run.host, 0, 0));
+    }
+    show();
+    for row in ["session.undo", "session.redo"] {
+        press();
+        let order = if row == "session.undo" { 2 } else { 3 };
+        run.invoke(row, hint(order, 2));
+        assert_eq!(word(&run.answer(), "status/name"), "committed");
+        if twin == "pending" && row == "session.redo" {
+            run.settle();
+            // SAFETY: a writable submission, with its confirmation withheld.
+            run.ok(unsafe { m6h_frame(run.host, &mut M6hFrame::default()) });
+            signal("held");
+            return;
+        }
+        show();
+    }
+    if twin != "early" {
+        press();
+        camera(true);
+        if twin == "draft" {
+            press();
+            run.key("KeyJ");
+            show();
+        }
+        press();
+        camera(false);
+    }
+    if twin == "away" {
+        press();
+        camera(true);
+    }
+    if twin == "second" {
+        run.resume(&root.join("M4/session"));
+        press();
+        run.key("KeyJ");
+        show();
+    }
+}
+
+fn pictures(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    run.show();
+    let camera = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    // SAFETY: the handle is live and the matrix holds 16 floats.
+    unsafe { run.ok(m6h_set_camera(run.host, camera.as_ptr())) };
+    run.show();
+    for (event, chord) in [(101, "KeyJ"), (102, "KeyK")] {
+        m6h_evidence(1, event, 0);
+        run.key(chord);
+    }
+    run.settle();
+    run.show();
 }
 
 fn commands(root: &Path) {

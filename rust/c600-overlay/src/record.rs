@@ -357,8 +357,9 @@ fn write(
 
     hook(WriteStep::MakeFolder).and_then(|()| fs::create_dir_all(folder)).map_err(failed)?;
     let deadline = Instant::now() + patience;
-    hook(WriteStep::Lock).map_err(failed)?;
+    // The hook comes before each try, so that a caller that ends can end the wait.
     let _guard = loop {
+        hook(WriteStep::Lock).map_err(failed)?;
         match FolderLock::try_acquire(folder, RECORD_LOCK) {
             Ok(guard) => break guard,
             Err(error) if Instant::now() >= deadline => {
@@ -370,7 +371,10 @@ fn write(
     };
     let found = loop {
         match look(&path) {
-            Look::Unreadable(_) if Instant::now() < deadline => thread::sleep(STEP),
+            Look::Unreadable(_) if Instant::now() < deadline => {
+                hook(WriteStep::Lock).map_err(failed)?;
+                thread::sleep(STEP);
+            }
             found => break found,
         }
     };
@@ -545,6 +549,17 @@ impl Shared {
             }
         }
     }
+}
+
+/// Writes down on the caller's thread, which may wait, that the text with `digest` came as `came` says. Once `stopped` says
+/// so, it waits no longer and writes nothing.
+pub fn note_now(folder: &Path, digest: &str, came: &Came, stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    let load = Load { told: vec![(digest.to_owned(), came.fitting())], held: Vec::new(), replaced: Vec::new() };
+    let mut hook = |step| match step {
+        WriteStep::Lock if stopped() => Err(io::Error::from(ErrorKind::Interrupted)),
+        _ => Ok(()),
+    };
+    write(folder, &load, &Entries::default, PATIENCE, &mut hook).map(drop)
 }
 
 /// The record in one folder, as one host uses it.

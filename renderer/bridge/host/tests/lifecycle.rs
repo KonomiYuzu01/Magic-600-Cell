@@ -451,6 +451,136 @@ fn reset_checkpoint_reopens_and_interrupted_publication_never_replaces_the_solve
     run.close();
 }
 
+fn solve_time(run: &Run) -> Value {
+    let request = br#"{"read":"solve.time"}"#;
+    run.ok(unsafe { readings::m6h_solve_read(run.0, request.as_ptr(), request.len()) });
+    at(&run.answer(), "value").clone()
+}
+
+#[test]
+fn the_timer_stays_with_the_solve_across_practice_and_close() {
+    let tmp = Temp::new("timer");
+    let (solve, copy) = (tmp.0.join("solve"), tmp.0.join("practice"));
+    let run = Run::new();
+    run.create(&solve);
+    let start = || run.invoke("session.timer.start", json::object([]));
+    let report = || run.invoke("session.report", json::object([]));
+    assert_eq!(at(&start(), "changed"), &Value::Bool(true));
+    let entries = at(&report(), "report/entries").as_i64().unwrap();
+    assert_eq!(at(&start(), "changed"), &Value::Bool(false));
+    assert_eq!(at(&report(), "report/entries"), &Value::Int(entries));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    let args = json::object([("session", path(&copy)), ("confirm", Value::Bool(true))]);
+    let practice = run.row("session.practice", args);
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    assert_eq!(at(&solve_time(&run), "seconds"), &Value::Int(0));
+    start();
+    let Value::Object(mut leave) = at(&practice, "practice").clone() else { panic!() };
+    leave.insert("confirm".into(), Value::Bool(true));
+    run.row("session.practice", Value::Object(leave));
+    let time = solve_time(&run);
+    assert_eq!(at(&time, "running"), &Value::Bool(false));
+    assert_eq!(at(&time, "interrupted"), &Value::Bool(false));
+    assert_eq!(at(&report(), "report/time"), &time);
+    assert_eq!(at(&report(), "report/entries"), &Value::Int(entries + 1));
+    start();
+    run.close();
+    run.resume(&solve);
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    assert_eq!(at(&report(), "report/entries"), &Value::Int(entries + 3));
+    run.close();
+    run.resume(&copy);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
+}
+
+/// The solver's window sends only the exit row, and its host is dropped: no close runs after it. An unsaved text is kept
+/// by the exit and stays unsaved.
+#[test]
+fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
+    let tmp = Temp::new("timer-exit");
+    let folder = tmp.0.join("solve");
+    let mut run = Run::new();
+    run.create(&folder);
+    for (round, draft) in [false, true, true].into_iter().enumerate() {
+        if round == 1 {
+            run.draft();
+        }
+        run.invoke("session.timer.start", json::object([]));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+        run.invoke("app.exit", json::object([]));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false), "round {round}");
+        // The last round ends with the close and its second replay as well.
+        if round == 2 {
+            run.close();
+        }
+        drop(run);
+        run = Run::new();
+        run.resume(&folder);
+        let time = solve_time(&run);
+        assert_eq!(at(&time, "interrupted"), &Value::Bool(false), "round {round}");
+        assert!(time.get("notice").is_none(), "round {round}");
+        assert_eq!(run.documents().len(), usize::from(draft), "round {round}");
+    }
+}
+
+#[test]
+fn a_dropped_host_leaves_one_interruption_on_accepted_resume() {
+    let tmp = Temp::new("timer-drop");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.invoke("session.timer.start", json::object([]));
+    drop(run);
+    let run = Run::new();
+    run.resume(&folder);
+    let first = solve_time(&run);
+    assert_eq!(at(&first, "running"), &Value::Bool(false));
+    assert_eq!(at(&first, "interrupted"), &Value::Bool(true));
+    assert!(first.get("notice").is_some());
+    assert!(solve_time(&run).get("notice").is_none());
+    let entries = run.invoke("session.report", json::object([]));
+    run.close();
+    run.resume(&folder);
+    assert!(solve_time(&run).get("notice").is_none());
+    let again = run.invoke("session.report", json::object([]));
+    assert_eq!(at(&again, "report"), at(&entries, "report"));
+    run.close();
+}
+
+#[test]
+fn a_timer_pauses_before_the_previous_solve_is_copied_and_before_undoing_new() {
+    let tmp = Temp::new("timer-switch");
+    let (first, second) = (tmp.0.join("first"), tmp.0.join("second"));
+    let run = Run::new();
+    run.create(&first);
+    run.invoke("session.timer.start", json::object([]));
+    run.create(&second);
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    run.invoke("session.timer.start", json::object([]));
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    assert_eq!(at(&run.status(), "folder"), &path(&first));
+    let time = solve_time(&run);
+    assert_eq!(at(&time, "running"), &Value::Bool(false));
+    assert_eq!(at(&time, "interrupted"), &Value::Bool(false));
+    assert!(at(&time, "seconds").as_i64().is_some());
+    run.close();
+}
+
+#[test]
+fn a_failed_timer_pause_does_not_prevent_closing() {
+    let tmp = Temp::new("timer-write");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.invoke("session.timer.start", json::object([]));
+    c600_session::command_store::fail_journal_sync(1, false);
+    run.close();
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(true));
+    run.close();
+}
+
 #[test]
 fn practice_isolated_and_return_requires_confirmation() {
     let tmp = Temp::new("practice");

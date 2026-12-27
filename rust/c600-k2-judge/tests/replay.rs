@@ -4,6 +4,24 @@ use std::{fs, path::PathBuf, process::Command};
 use support::*;
 
 #[test]
+fn timer_entries_are_records_without_a_step_or_a_move() {
+    let copy = Copy::new("timer");
+    let mut s = Solve::new(&copy.folder);
+    s.send("session.timer.start", object([]));
+    s.turn(1);
+    s.send("session.timer.stop", object([]));
+    let mut s = s.reopen();
+    s.step("session.undo");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    for n in [0, 2] {
+        assert_eq!(v(a[n], "kind"), &text("record"));
+        assert_eq!(v(a[n], "after"), v(a[n], "before"));
+    }
+    assert_eq!(v(a[3], "target"), &Value::Int(2));
+}
+
+#[test]
 fn full_word_partial_inverse_branch_and_reopens() {
     let copy = Copy::new("full");
     let mut s = Solve::new(&copy.folder);
@@ -33,6 +51,37 @@ fn full_word_partial_inverse_branch_and_reopens() {
     assert_eq!(v(a[7], "after"), v(a[0], "before"));
     assert_eq!(v(v(a[7], "moves"), "redo"), &Value::Null);
     assert_eq!(v(a[8], "kind"), &text("protection"));
+}
+
+/// A marked place writes a record and moves nothing, and the return to it is a move that an undo takes back, with Jumble
+/// off and on.
+#[test]
+fn a_mark_and_the_return_to_it_are_replayed() {
+    let copy = Copy::new("marks");
+    let mut s = Solve::new(&copy.folder);
+    let save = |s: &mut Solve, name: &str| {
+        let revision = s.layer.revision().to_json();
+        s.send("session.checkpoint.save", object([("name", text(name)), ("revision", revision)]));
+    };
+    let back = |s: &mut Solve, name: &str| {
+        let mark = object([("record", text(&format!("checkpoint/{name}"))), ("version", Value::Int(1))]);
+        s.send("session.checkpoint.restore", object([("checkpoint", mark), ("confirm", Value::Bool(true))]));
+    };
+    s.word(&[12, -67]);
+    save(&mut s, "off");
+    s.word(&[1200, 13]);
+    back(&mut s, "off");
+    s.step("session.undo");
+    s.cross("jumble.on");
+    save(&mut s, "on");
+    s.pose(3);
+    back(&mut s, "on");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    let kinds: Vec<_> = a.iter().map(|action| v(action, "kind").as_str().unwrap()).collect();
+    assert_eq!(kinds, ["word", "record", "word", "return", "undo", "jumble_on", "record", "turn", "return"]);
+    assert_eq!((v(a[3], "after"), v(a[4], "after")), (v(a[0], "after"), v(a[2], "after")));
+    assert_eq!(v(a[8], "after"), v(a[5], "after"));
 }
 
 /// The working orbit, the buffers and an unlock replay with their steps back and forward, also after a restart, and an
@@ -683,6 +732,47 @@ fn coset_factored_jumble_after_lattice_prefix() {
     assert_eq!(v(a[2], "after_domain"), &text("jumble"));
     assert_eq!(v(a[4], "after"), v(a[2], "after"));
     assert_eq!(v(a[5], "after"), v(a[1], "after"));
+}
+
+/// Invariant 8: The judge accepts a journal that the program wrote with `jumble.scramble` (stage, preview, commit,
+/// undo, redo, reopen) and refuses one whose scramble origin has altered, missing, or extra fields.
+#[test]
+fn jumble_scramble_journal_passes_and_altered_origin_refused() {
+    let copy = Copy::new("jumble-scramble");
+    let mut s = Solve::new(&copy.folder);
+    s.cross("jumble.on");
+    s.jumble_scramble(17, 5);
+    let mut s = s.reopen();
+    s.step("session.undo");
+    s.step("session.redo");
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    assert_eq!(v(a[1], "row"), &text("jumble.scramble"));
+    assert_eq!(v(a[2], "row"), &text("jumble.word.commit"));
+    assert_eq!(v(v(a[2], "origin"), "kind"), &text("scramble"));
+    assert_eq!(v(v(a[2], "origin"), "lattice_length"), &Value::Int(10_000));
+    assert_eq!(v(v(a[2], "origin"), "length"), &Value::Int(5));
+    assert_eq!(v(v(a[2], "origin"), "seed"), &Value::Int(17));
+    assert_eq!(v(a[4], "after"), v(a[2], "after"));
+
+    // Mutating the scramble origin in notes (extra field, missing field, wrong lattice_length, part of scramble) is refused.
+    let notes_path = copy.folder.join("notes");
+    let original_notes = fs::read_to_string(&notes_path).unwrap();
+    let good_origin = r#"{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":10000,"length":5,"seed":17}"#;
+    assert!(original_notes.contains(good_origin), "expected jumble scramble origin in notes");
+    for bad_origin in [
+        r#"{"extra":1,"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":10000,"length":5,"seed":17}"#,
+        r#"{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":0,"length":5,"seed":17}"#,
+        r#"{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":null,"length":5,"seed":17}"#,
+        r#"{"generator":"","kind":"scramble","lattice_length":10000,"length":5,"seed":17}"#,
+        r#"{"first":1,"from":{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":10000,"length":5,"seed":17},"kind":"part","of":5}"#,
+    ] {
+        fs::write(&notes_path, original_notes.replace(good_origin, bad_origin)).unwrap();
+        copy.judge(&expect, 2);
+    }
+    fs::write(&notes_path, &original_notes).unwrap();
+    copy.judge(&expect, 0);
 }
 
 /// The long solve of the README's table: `K2_STRETCHES` stretches, and an episode of Jumble after each `K2_EPISODES`.

@@ -211,6 +211,7 @@
       "view": 260,
       "flash": 320,
       "settle": 180,
+      "still": 1500,
       "debounce.caret": 150,
       "debounce.diagnostics": 300
     },

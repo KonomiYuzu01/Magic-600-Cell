@@ -169,6 +169,12 @@ impl Solve {
         self.run("macro.save", json::object([("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)]));
     }
 
+    fn mark(&mut self, name: &str, again: bool) {
+        let revision = self.layer.revision().to_json();
+        let args = [("confirm", Value::Bool(again)), ("name", text(name)), ("revision", revision)];
+        self.run("session.checkpoint.save", json::object(args));
+    }
+
     fn select(&mut self, name: &str, version: u64) {
         self.run("macro.select", json::object([("macro", named(name, version))]));
     }
@@ -750,6 +756,37 @@ fn a_record_is_that_of_the_solve_it_names() {
     solve.refused(&bare("solve.record"), c600_command::code::ARGUMENT_FORM);
 }
 
+fn checkpoints(limit: u64, after: Value) -> Value {
+    json::object([("read", text("checkpoints")), ("limit", number(limit)), ("after", after)])
+}
+
+/// The marks come in pages, the newest first, each with its return or with why there is none.
+#[test]
+fn the_marks_say_where_a_return_leads_and_why_there_is_none() {
+    let mut solve = Solve::new();
+    solve.commit(&[3, 5]);
+    ["one", "two", "three"].iter().for_each(|name| solve.mark(name, false));
+    let first = solve.value(&checkpoints(2, Value::Null));
+    let names =
+        |page: &Value| rows(page, "value.marks").iter().map(|mark| get(mark, "name").clone()).collect::<Vec<_>>();
+    assert_eq!(names(&first), [text("three"), text("two")]);
+    let here = get(&rows(&first, "value.marks")[0], "return.unavailable").as_str().unwrap().to_owned();
+    assert_eq!(here, "The puzzle stands as it did at this mark.");
+    solve.commit(&[7]);
+    let rest = solve.value(&checkpoints(2, get(&first, "value.next").clone()));
+    assert_eq!((names(&rest), get(&rest, "value.next")), (vec![text("one")], &Value::Null));
+    let mark = &rows(&rest, "value.marks")[0];
+    assert_eq!((get(mark, "entry"), get(mark, "return.turns")), (&number(1), &number(1)));
+    solve.protect(&[4]);
+    let page = solve.value(&checkpoints(1, Value::Null));
+    let locked = get(&rows(&page, "value.marks")[0], "return.unavailable").as_str().unwrap().to_owned();
+    assert_eq!(locked, "The return would change locked orbits: 4.");
+    for (limit, after) in [(0, Value::Null), (PAGE_LIMIT as u64 + 1, Value::Null), (1, text("one"))] {
+        solve.refused(&checkpoints(limit, after), c600_command::code::ARGUMENT_FORM);
+    }
+    solve.refused(&bare("checkpoints"), c600_command::code::ARGUMENT_FORM);
+}
+
 /// `tests/data/solve-readings.json` is what this module answers now, but for the epoch, which is random: 7 stands for it.
 /// Run with `C600_WRITE_READINGS=1` to write it anew, and run LookLab's tests on it then.
 #[cfg(debug_assertions)]
@@ -868,6 +905,19 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "phases inverted", &bare("draft.phases"));
 
     case(&mut finished(), "record", &record(0));
+
+    let mut solve = Solve::new();
+    solve.commit(&[3, 5]);
+    solve.mark("first try", false);
+    solve.commit(&[7]);
+    solve.mark("before Jumble", false);
+    solve.commit(&[9, 11]);
+    solve.mark("first try", true);
+    solve.commit(&[13]);
+    case(&mut solve, "marks", &checkpoints(PAGE_LIMIT as u64, Value::Null));
+    case(&mut solve, "marks page", &page("moves", 4, None));
+    solve.protect(&[4]);
+    case(&mut solve, "marks locked", &checkpoints(PAGE_LIMIT as u64, Value::Null));
 
     let mut solve = told().reopened();
     openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));

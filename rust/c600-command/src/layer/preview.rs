@@ -22,6 +22,7 @@ use c600_jumble::state::{State, Status as TurnStatus};
 use c600_kernel::request::Binding as Request;
 
 use super::notes::{Entered, Origin};
+use super::scramble::{jumble_scramble_draft, jumble_scramble_letters, JumbleRecord, StagedJumble};
 use super::*;
 use crate::token::PreviewBinding;
 
@@ -90,8 +91,10 @@ pub struct WordPreview {
     pub letters: Vec<Value>,
     pub word: Vec<Twist>,
     pub(super) rotations: Vec<Value>,
-    /// Whether it commits only as a whole, as a repair does.
+    /// Whether it commits only as a whole, as a repair or a scramble does.
     pub(super) whole: bool,
+    /// Whether its letters stay hidden (a jumbled scramble).
+    pub hidden: bool,
     /// The pose digests before and after the word.
     pub base: String,
     pub post: String,
@@ -107,6 +110,9 @@ pub struct WordPreview {
     /// The states after every `every`-th letter before the last.
     pub(super) marks: Vec<State>,
     pub(super) every: usize,
+    /// The engine's value after a hidden word, derived where the preview was computed, so that the commit of a long
+    /// scramble does not derive it again ([`CommandLayer::derived_word`]).
+    pub(super) derived: Option<Box<super::Jumbled>>,
 }
 
 impl Deref for WordPreview {
@@ -118,6 +124,12 @@ impl Deref for WordPreview {
 }
 
 impl WordPreview {
+    /// Whether the preview holds the engine's value that its commit adopts.
+    #[doc(hidden)]
+    pub fn derived(&self) -> bool {
+        self.derived.is_some()
+    }
+
     /// The poses before the word.
     pub fn start(&self) -> &State {
         &self.start
@@ -130,6 +142,9 @@ impl WordPreview {
 
     /// The poses after the word's first `first` letters, replayed from the nearest state kept.
     pub fn prefix(&self, ctx: &Context, first: usize) -> Result<State, Error> {
+        if self.hidden {
+            return Err(Error::new(code::ARGUMENT_FORM, "a hidden scramble has no prefix to inspect"));
+        }
         if first >= self.word.len() {
             return Ok(self.end.clone());
         }
@@ -146,8 +161,9 @@ impl WordPreview {
 
     /// The arguments of the `jumble.word.commit` that commits exactly this preview.
     pub fn commit_args(&self) -> Value {
+        let letters = if self.hidden { jumble_scramble_letters() } else { Value::Array(self.letters.clone()) };
         json::object([
-            ("letters", Value::Array(self.letters.clone())),
+            ("letters", letters),
             ("revision", self.revision.clone()),
             ("post", text(&self.post)),
             ("orbits", orbits(&self.protected)),
@@ -159,12 +175,14 @@ impl WordPreview {
     /// refuses the word.
     pub fn summary(&self) -> Value {
         let clear = self.conflicts.is_empty();
+        let letters = if self.hidden { Value::Null } else { Value::Array(self.letters.clone()) };
+        let steps = if self.hidden { self.word.len() as u64 } else { self.letters.len() as u64 };
         let mut summary = json::object([
             ("id", count(self.id)),
             ("literal", text(&self.literal)),
             ("deps", self.deps.to_json()),
-            ("letters", Value::Array(self.letters.clone())),
-            ("steps", count(self.letters.len() as u64)),
+            ("letters", letters),
+            ("steps", count(steps)),
             ("revision", self.revision.clone()),
             ("base", text(&self.base)),
             ("post", text(&self.post)),
@@ -294,6 +312,9 @@ pub(super) struct WordDraft {
     pub(super) source: Option<Value>,
     pub(super) prepared: bool,
     pub(super) whole: bool,
+    pub(super) hidden: bool,
+    /// Engine-owned witness for a hidden jumbled scramble (or its record if recomputed after a restart).
+    pub(super) scramble: Option<(JumbleRecord, Option<Arc<StagedJumble>>)>,
 }
 
 /// The kind of a draft that is neither a recipe nor a record, with what it gives.
@@ -460,7 +481,7 @@ impl<S: Store> CommandLayer<S> {
         Ok(self.kernel.recipe(&Value::Array(letters.chunks(WORD_CHUNK).map(word).collect()))?)
     }
 
-    fn slot_fresh(&self, slot: &Slot) -> bool {
+    pub(super) fn slot_fresh(&self, slot: &Slot) -> bool {
         slot.deps
             == match slot {
                 Slot::Retained(preview) => self.deps(&self.draft_now(preview)),
@@ -532,6 +553,17 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
+    /// The engine's value after the word of the pending preview `id`, when the preview holds it and still speaks of the
+    /// head, the locks and the policy: the value that [`CommandLayer::pose_word`] would derive again.
+    pub(super) fn derived_word(&self, id: u64) -> Option<super::Jumbled> {
+        let slot = self.slot.as_ref().filter(|slot| slot.id == id && self.slot_fresh(slot))?;
+        let Slot::Word(preview) = slot else { return None };
+        let same = preview.base == self.state_digest()
+            && preview.policy == self.policy
+            && preview.protected == self.protected.orbits();
+        preview.derived.as_deref().filter(|_| same).cloned()
+    }
+
     /// `jumble.word.commit`'s availability once Jumble is on: that of `operation.execute`, for a menu word.
     pub(super) fn word_gate(&self) -> Result<(), Error> {
         self.none_computing()?;
@@ -572,10 +604,13 @@ impl<S: Store> CommandLayer<S> {
         Ok(true)
     }
 
-    /// Whether the mode in force is the one `draft` needs: Jumble on for a menu word or a repair
-    /// ([`CommandLayer::jumble_mode`]), either mode for a part of the pending preview, and Jumble off for any other
-    /// draft (LG2.8).
+    /// Whether the mode in force is the one `draft` needs: Jumble on for a menu word, a repair, or a staged jumbled
+    /// scramble ([`CommandLayer::jumble_mode`]), either mode for a part of the pending preview, and Jumble off for any
+    /// other draft (LG2.8).
     pub(super) fn draft_mode(&self, draft: &Value) -> Result<(), Error> {
+        if *draft == jumble_scramble_draft() {
+            return self.jumble_mode("operation.preview");
+        }
         match menu_form(draft) {
             Some(("part", _)) => Ok(()),
             Some(_) => self.jumble_mode("operation.preview"),
@@ -583,9 +618,52 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The preview job of a draft that is neither a recipe nor a record: a menu word, a repair, or a part of the pending
-    /// preview. `None` for another draft.
+    /// The preview job of a draft that is neither a recipe nor a record: a menu word, a repair, a staged jumbled
+    /// scramble, or a part of the pending preview. `None` for another draft.
     pub(super) fn menu_draft(&self, caller: &Caller, draft: &Value) -> Result<Option<JobKind>, Error> {
+        if *draft == jumble_scramble_draft() {
+            if matches!(caller, Caller::Runtime { .. }) {
+                return Err(Error::new(code::NOT_GRANTED, "only the solver previews a scramble"));
+            }
+            self.draft_mode(draft)?;
+            let unused = self.record(super::scramble::JUMBLE_SCRAMBLE_RECORD).filter(|_| !self.used_jumble_scramble());
+            let Some(val) = unused else {
+                return Err(Error::new(code::NAMED_OBJECT_INVALID, "no staged jumble scramble"));
+            };
+            let Some(rec) = JumbleRecord::from_record(val) else {
+                return Err(Error::new(code::NAMED_OBJECT_INVALID, "the staged jumble scramble record is invalid"));
+            };
+            let twists = self.pinned_menu()?;
+            if rec.base != self.state_digest() || rec.menu != super::computing::pin(twists) {
+                return Err(Error::new(code::REVISION_CHANGED, "the staged jumble scramble belongs to another state"));
+            }
+            let cached = self.staged_jumble.as_ref().filter(|s| s.record == rec).cloned();
+            let draft_digest = digest(&json::object([
+                ("draft", draft.clone()),
+                ("literal", text(&rec.literal)),
+                (
+                    "record",
+                    super::RecordRead::of(
+                        super::scramble::JUMBLE_SCRAMBLE_RECORD,
+                        self.records.get(super::scramble::JUMBLE_SCRAMBLE_RECORD),
+                    )
+                    .to_json(),
+                ),
+            ]));
+            let origin = Entered::Known(Some(Origin::Scramble(rec.meta.clone())));
+            let word = WordDraft {
+                digest: draft_digest,
+                letters: Vec::new(),
+                named: None,
+                origin,
+                source: None,
+                prepared: false,
+                whole: true,
+                hidden: true,
+                scramble: Some((rec, cached)),
+            };
+            return Ok(Some(JobKind::Word(Box::new(word))));
+        }
         let form = |detail: &str| Err(Error::new(code::ARGUMENT_FORM, detail));
         let Some((kind, given)) = menu_form(draft) else { return Ok(None) };
         if matches!(caller, Caller::Runtime { .. }) {
@@ -611,7 +689,17 @@ impl<S: Store> CommandLayer<S> {
         let whole = kind == "repair" || listed;
         let origin = if listed { Entered::Known(Some(Origin::Repair)) } else { self.entered(caller) };
         let (digest, letters) = (digest(draft), letters.to_vec());
-        let draft = WordDraft { digest, letters, named, origin, source: None, prepared: false, whole };
+        let draft = WordDraft {
+            digest,
+            letters,
+            named,
+            origin,
+            source: None,
+            prepared: false,
+            whole,
+            hidden: false,
+            scramble: None,
+        };
         Ok(Some(JobKind::Word(Box::new(draft))))
     }
 
@@ -656,6 +744,8 @@ impl<S: Store> CommandLayer<S> {
                 source: preview.source.clone(),
                 prepared: preview.prepared,
                 whole: false,
+                hidden: false,
+                scramble: None,
             })),
             Slot::Retained(preview) => {
                 // The part reads what the whole read, so a record written since makes it stale too, and its label is
@@ -684,24 +774,31 @@ pub(super) fn blocked(preview: &WordPreview, at: usize, status: TurnStatus, cros
         1 => "1 piece crosses".to_owned(),
         n => format!("{n} pieces cross"),
     };
-    let detail = format!(
-        "The word is refused at prefix {prefix}: its last letter is {}, {pieces} cap {cap}'s cut",
-        status.as_str()
-    );
+    let detail = if preview.hidden {
+        "The scramble cannot be applied at this state".to_owned()
+    } else {
+        format!(
+            "The word is refused at prefix {prefix}: its last letter is {}, {pieces} cap {cap}'s cut",
+            status.as_str()
+        )
+    };
+    let letters = if preview.hidden { Value::Null } else { Value::Array(preview.letters.clone()) };
+    let steps = if preview.hidden { preview.word.len() as u64 } else { preview.letters.len() as u64 };
+    let cap_val = if preview.hidden { Value::Null } else { count(cap as u64) };
     let reason = json::object([
         ("code", text(WORD_BLOCKED_PREFIX)),
         ("message", text(&detail)),
         ("literal", text(&preview.literal)),
-        ("letters", Value::Array(preview.letters.clone())),
-        ("steps", count(preview.letters.len() as u64)),
+        ("letters", letters),
+        ("steps", count(steps)),
         ("revision", preview.revision.clone()),
         ("base", text(&preview.base)),
         ("post", Value::Null),
         ("orbits", orbits(&preview.protected)),
         ("policy", text(policy_name(preview.policy))),
         ("conflicts", Value::Array(Vec::new())),
-        ("first_refused_prefix", count(prefix)),
-        ("cap", count(cap as u64)),
+        ("first_refused_prefix", if preview.hidden { Value::Null } else { count(prefix) }),
+        ("cap", cap_val),
         ("blocked_by", Value::Array(crossing.iter().map(|&piece| Value::Int(i64::from(piece))).collect())),
         ("origin", origin_json(&preview.origin)),
         ("commit_args", Value::Null),

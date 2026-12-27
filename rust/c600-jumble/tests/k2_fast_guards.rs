@@ -845,7 +845,7 @@ fn old_repair_oracle(
     (meeting, rows, outcomes)
 }
 
-fn assert_classification_eq(tag: &str, got: &Classification, want: &Classification) {
+fn assert_classification_eq(ctx: &Context, state: &State, tag: &str, got: &Classification, want: &Classification) {
     assert_eq!(got.grip, want.grip, "{tag}: grip");
     assert_eq!(got.status(), want.status(), "{tag}: status");
     assert_eq!(got.inside, want.inside, "{tag}: inside");
@@ -858,7 +858,23 @@ fn assert_classification_eq(tag: &str, got: &Classification, want: &Classificati
             "{tag}: off-lattice certified count"
         );
     } else {
-        assert!(got.straddle.is_some() && want.straddle.is_some(), "{tag}: straddle witness present");
+        for (which, cert) in [("got", got.straddle.as_ref()), ("want", want.straddle.as_ref())] {
+            let cert = cert.unwrap_or_else(|| panic!("{tag}: {which} straddle witness missing"));
+            assert_eq!(cert.grip, got.grip, "{tag}: {which} witness grip");
+            assert!(
+                state.check_certificate(ctx, got.grip, cert.piece as usize, &cert.point_below, &cert.point_above),
+                "{tag}: {which} witness failed check_certificate for piece {}",
+                cert.piece
+            );
+            assert_eq!(ctx.model.h(got.grip, &cert.point_below), cert.h_below, "{tag}: {which} h_below");
+            assert_eq!(ctx.model.h(got.grip, &cert.point_above), cert.h_above, "{tag}: {which} h_above");
+            let (orbit, transport) = ctx.regions.rep_of(cert.piece as usize);
+            assert_eq!((cert.orbit, cert.transport), (orbit, transport), "{tag}: {which} orbit/transport");
+            let g = state.pose_matrix(ctx, state.pose_ids()[cert.piece as usize]);
+            let home = ctx.regions.vertices(cert.piece as usize, &ctx.kplus, &ctx.model);
+            assert_eq!(matvec(g, &home[cert.vertex_below]), cert.point_below, "{tag}: {which} point_below");
+            assert_eq!(matvec(g, &home[cert.vertex_above]), cert.point_above, "{tag}: {which} point_above");
+        }
     }
 }
 
@@ -969,7 +985,7 @@ fn rule1_exact_answers_and_near_zero_fallback() {
         for c in (0..POLES).step_by(17) {
             let want = old_classify(&s.ctx, &st, c, true, true, None);
             let got = st.classify(&s.ctx, c, true, true, None).expect("classify");
-            assert_classification_eq(&format!("{name} cap {c}"), &got, &want);
+            assert_classification_eq(&s.ctx, &st, &format!("{name} cap {c}"), &got, &want);
             if got.status() == Status::Admissible {
                 checked_open += 1;
             } else if got.status() == Status::Blocked && checked_blocked < 3 {
@@ -1075,19 +1091,15 @@ fn rule1_exact_answers_and_near_zero_fallback() {
     // (i) True zero through FastEval (both classify_transported on piece p_fe and classify_vform on cap e_fe).
     let g_zero = twist::cayley_matrix(&model.poles[e_fe], &[Q5::int(2), Q5::int(1), Q5::int(0)], &model.nn);
     let mut st_zero = state_with_one_pose(p_fe, g_zero.clone());
-    assert_classification_eq(
-        "FastEval true-zero piece",
-        &st_zero.classify(&s.ctx, e_fe, true, true, None).expect("classify"),
-        &old_classify(&s.ctx, &st_zero, e_fe, true, true, None),
-    );
+    let got_zero = st_zero.classify(&s.ctx, e_fe, true, true, None).expect("classify");
+    let want_zero = old_classify(&s.ctx, &st_zero, e_fe, true, true, None);
+    assert_classification_eq(&s.ctx, &st_zero, "FastEval true-zero piece", &got_zero, &want_zero);
     let mut st_cap_zero = State::new(None);
     let tw_zero = Twist::new(&s.ctx, e_fe, g_zero).expect("tw_zero");
     assert_eq!(st_cap_zero.apply(&s.ctx, &tw_zero, None, &[]).expect("apply").status, Status::Admissible);
-    assert_classification_eq(
-        "FastEval true-zero cap",
-        &st_cap_zero.classify(&s.ctx, e_fe, true, false, None).expect("classify"),
-        &old_classify(&s.ctx, &st_cap_zero, e_fe, true, false, None),
-    );
+    let got_cap_zero = st_cap_zero.classify(&s.ctx, e_fe, true, false, None).expect("classify");
+    let want_cap_zero = old_classify(&s.ctx, &st_cap_zero, e_fe, true, false, None);
+    assert_classification_eq(&s.ctx, &st_cap_zero, "FastEval true-zero cap", &got_cap_zero, &want_cap_zero);
 
     // (ii) Strictly nonzero values inside the 2^40 interval through FastEval: +tiny -> In, -tiny -> Straddle.
     let verts_fe = reg.vertices(p_fe, kp, model);
@@ -1099,8 +1111,8 @@ fn rule1_exact_answers_and_near_zero_fallback() {
     let cl_out = st_out.classify(&s.ctx, e_fe, true, true, None).expect("classify out");
     assert_eq!(cl_in.status(), Status::Admissible, "FastEval +tiny inside interval -> Admissible");
     assert_eq!(cl_out.status(), Status::Blocked, "FastEval -tiny inside interval -> Blocked");
-    assert_classification_eq("FastEval +tiny", &cl_in, &old_classify(&s.ctx, &st_in, e_fe, true, true, None));
-    assert_classification_eq("FastEval -tiny", &cl_out, &old_classify(&s.ctx, &st_out, e_fe, true, true, None));
+    assert_classification_eq(&s.ctx, &st_in, "FastEval +tiny", &cl_in, &old_classify(&s.ctx, &st_in, e_fe, true, true, None));
+    assert_classification_eq(&s.ctx, &st_out, "FastEval -tiny", &cl_out, &old_classify(&s.ctx, &st_out, e_fe, true, true, None));
     assert_straddlers_eq(
         "FastEval -tiny straddlers",
         &st_out.straddler_set(&s.ctx, e_fe, None).expect("strad"),
@@ -1113,16 +1125,12 @@ fn rule1_exact_answers_and_near_zero_fallback() {
     ctx_none.model.pole_iv[e_fe] = [(i64::MIN, i64::MAX); 4];
     let mut st_in_n = st_in.clone();
     let mut st_out_n = st_out.clone();
-    assert_classification_eq(
-        "FastEval y_iv=None in",
-        &st_in_n.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
-        &old_classify(&ctx_none, &st_in_n, e_fe, true, true, None),
-    );
-    assert_classification_eq(
-        "FastEval y_iv=None out",
-        &st_out_n.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
-        &old_classify(&ctx_none, &st_out_n, e_fe, true, true, None),
-    );
+    let got_in_n = st_in_n.classify(&ctx_none, e_fe, true, true, None).expect("classify");
+    let want_in_n = old_classify(&ctx_none, &st_in_n, e_fe, true, true, None);
+    assert_classification_eq(&ctx_none, &st_in_n, "FastEval y_iv=None in", &got_in_n, &want_in_n);
+    let got_out_n = st_out_n.classify(&ctx_none, e_fe, true, true, None).expect("classify");
+    let want_out_n = old_classify(&ctx_none, &st_out_n, e_fe, true, true, None);
+    assert_classification_eq(&ctx_none, &st_out_n, "FastEval y_iv=None out", &got_out_n, &want_out_n);
     assert_straddlers_eq(
         "FastEval y_iv=None straddlers",
         &st_out_n.straddler_set(&ctx_none, e_fe, None).expect("strad"),
@@ -1133,16 +1141,12 @@ fn rule1_exact_answers_and_near_zero_fallback() {
     ctx_none.regions.rep_iv[orb_fe] = None;
     let mut st_in_r = st_in.clone();
     let mut st_out_r = st_out.clone();
-    assert_classification_eq(
-        "FastEval rep_iv=None in",
-        &st_in_r.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
-        &old_classify(&ctx_none, &st_in_r, e_fe, true, true, None),
-    );
-    assert_classification_eq(
-        "FastEval rep_iv=None out",
-        &st_out_r.classify(&ctx_none, e_fe, true, true, None).expect("classify"),
-        &old_classify(&ctx_none, &st_out_r, e_fe, true, true, None),
-    );
+    let got_in_r = st_in_r.classify(&ctx_none, e_fe, true, true, None).expect("classify");
+    let want_in_r = old_classify(&ctx_none, &st_in_r, e_fe, true, true, None);
+    assert_classification_eq(&ctx_none, &st_in_r, "FastEval rep_iv=None in", &got_in_r, &want_in_r);
+    let got_out_r = st_out_r.classify(&ctx_none, e_fe, true, true, None).expect("classify");
+    let want_out_r = old_classify(&ctx_none, &st_out_r, e_fe, true, true, None);
+    assert_classification_eq(&ctx_none, &st_out_r, "FastEval rep_iv=None out", &got_out_r, &want_out_r);
     assert_straddlers_eq(
         "FastEval rep_iv=None straddlers",
         &st_out_r.straddler_set(&ctx_none, e_fe, None).expect("strad"),
@@ -1367,7 +1371,7 @@ fn rule3_no_silent_integer_overflow_in_release() {
         for cap in [0usize, 1, 7] {
             let got = st_applied.classify(&s.ctx, cap, true, true, None).expect("classify");
             let want = old_classify(&s.ctx, &st_applied, cap, true, true, None);
-            assert_classification_eq(&format!("{tag} cap {cap}"), &got, &want);
+            assert_classification_eq(&s.ctx, &st_applied, &format!("{tag} cap {cap}"), &got, &want);
         }
         // Check repair_list (max_pairs = 2) on cap 0: reaches cap_cells_direct_until -> small_matvec_pole ->
         // small_mv_pole_i128 -> Q5::of_i128_fast for g_in, and matvec fallback for g_over.
@@ -1403,7 +1407,7 @@ fn rule3_no_silent_integer_overflow_in_release() {
         let mut st_c = base_st.clone();
         let got = st_c.classify(&ctx_lim, test_cap, true, true, None).expect("classify");
         let want = old_classify(&ctx_lim, &st_c, test_cap, true, true, None);
-        assert_classification_eq(tag, &got, &want);
+        assert_classification_eq(&ctx_lim, &st_c, tag, &got, &want);
     }
 }
 
@@ -1418,9 +1422,9 @@ fn rule4_caches_scoped_and_bounded() {
     let c1_0 = s1.classify(&s.ctx, 0, true, true, None).expect("s1 cap 0");
     let c1_1 = s1.classify(&s.ctx, 1, true, true, None).expect("s1 cap 1");
     let c2_0 = s2.classify(&s.ctx, 0, true, true, None).expect("s2 cap 0");
-    assert_classification_eq("s1 cap 0", &c1_0, &old_classify(&s.ctx, &s1, 0, true, true, None));
-    assert_classification_eq("s1 cap 1", &c1_1, &old_classify(&s.ctx, &s1, 1, true, true, None));
-    assert_classification_eq("s2 cap 0", &c2_0, &old_classify(&s.ctx, &s2, 0, true, true, None));
+    assert_classification_eq(&s.ctx, &s1, "s1 cap 0", &c1_0, &old_classify(&s.ctx, &s1, 0, true, true, None));
+    assert_classification_eq(&s.ctx, &s1, "s1 cap 1", &c1_1, &old_classify(&s.ctx, &s1, 1, true, true, None));
+    assert_classification_eq(&s.ctx, &s2, "s2 cap 0", &c2_0, &old_classify(&s.ctx, &s2, 0, true, true, None));
     assert_ne!(s1.digest(&s.ctx), s2.digest(&s.ctx));
 
     // Mutation on s1 MUST invalidate caches so subsequent reads reflect the new state, not the old one.
@@ -1430,7 +1434,7 @@ fn rule4_caches_scoped_and_bounded() {
     assert_eq!(out.status, Status::Admissible);
     assert_eq!(s1.cache_state(), (false, 0), "apply invalidated state caches");
     let c1_after = s1.classify(&s.ctx, 0, true, true, None).expect("s1 after");
-    assert_classification_eq("s1 after apply", &c1_after, &old_classify(&s.ctx, &s1, 0, true, true, None));
+    assert_classification_eq(&s.ctx, &s1, "s1 after apply", &c1_after, &old_classify(&s.ctx, &s1, 0, true, true, None));
 
     // Menu caches across caps (> KEPT_CAPS = 32 and > KEPT_ITEMS = 256) and across distinct menus (I_a vs I_b).
     for cap in 0..40 {
@@ -1693,7 +1697,7 @@ fn proof_two_thousand_random_turns_with_lattice_crossings() {
             for cap in (0..POLES).step_by(43) {
                 let want = old_classify(&s.ctx, &deep, cap, true, true, None);
                 let got = deep.classify(&s.ctx, cap, true, true, None).expect("deep classify");
-                assert_classification_eq(&format!("deep {deep_turns} cap {cap}"), &got, &want);
+                assert_classification_eq(&s.ctx, &deep, &format!("deep {deep_turns} cap {cap}"), &got, &want);
                 if got.status() == Status::Blocked && strad_checked < 2 {
                     let ws = old_straddler_set(&s.ctx, &deep, cap, None);
                     let gs = deep.straddler_set(&s.ctx, cap, None).expect("deep strad");
@@ -1717,5 +1721,5 @@ fn proof_two_thousand_random_turns_with_lattice_crossings() {
     assert_eq!(free.digest(&s.ctx), old_digest(&s.ctx, &free));
     let want = old_classify(&s.ctx, &free, 1, true, true, None);
     let got = free.classify(&s.ctx, 1, true, true, None).expect("free classify");
-    assert_classification_eq("free cayley cap 1", &got, &want);
+    assert_classification_eq(&s.ctx, &free, "free cayley cap 1", &got, &want);
 }

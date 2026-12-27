@@ -6,7 +6,7 @@
 //! directions. Whatever one side has and the other has not is unprovable (exit 4), and never "nothing happened".
 use super::*;
 use std::array::from_fn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::path::PathBuf;
 
@@ -31,7 +31,17 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 8] = [
+const KINDS: [(&str, &str, &[&str]); 18] = [
+    ("press", "host", &["id"]),
+    ("pressed", "host", &["id", "press"]),
+    ("dispatch", "host", &["id", "press", "events", "row", "previews", "look", "decision"]),
+    ("refused", "host", &["id", "work", "command", "press", "actions"]),
+    ("previews", "host", &["opening", "id", "order", "state", "command", "last", "actions"]),
+    ("look", "host", &["previews"]),
+    ("handed", "host", &["opening", "order", "id"]),
+    ("done", "host", &["id", "state"]),
+    ("frame", "host", &["epoch", "id", "row", "frame", "order", "previews", "state", "actions"]),
+    ("delivery", "host", &["epoch", "id", "row", "frame"]),
     ("launch", "driver", &["nonce"]),
     ("exit", "driver", &["code"]),
     ("opening", "host", &["epoch", "genesis", "opening"]),
@@ -204,6 +214,9 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
     let mut heads: [(u64, u64, String); PRODUCERS.len()] = Default::default();
     let mut works: BTreeMap<(usize, u64), Work> = BTreeMap::new();
     let mut open: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut presses = BTreeSet::new();
+    // Two hosts can use the same revision or device numbers. Consume one earlier cause per answer.
+    let mut waiting = BTreeMap::new();
     let (mut begun, mut openings, mut stopped) = ([0; WORKS.len()], 0, false);
     loop {
         let row = rows.next()?.ok_or_else(|| unprovable(format!("launch {number} has no last row")))?;
@@ -288,10 +301,36 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 confirm(works.is_empty() && open.is_empty(), format!("work without an end in launch {number}"))?;
                 stopped = true;
             }
-            _ => {
+            "exit" => {
                 confirm(stopped, format!("launch {number} has no last row of the program"))?;
                 confirm(row.get("code") == Some(field(end, "exit")?), "the driver saw another exit")?;
                 break;
+            }
+            _ => {
+                for &name in KINDS[one_of(&KINDS.map(|k| k.0), &row, "kind")?].2 {
+                    match (name, kind) {
+                        ("command" | "last" | "state", _) | ("row", "dispatch") => { hash(&row, name)?; }
+                        ("work", _) => { one_of(&WORKS, &row, name)?; }
+                        _ => { nat(&row, name)?; }
+                    }
+                }
+                let key = match kind {
+                    "press" => { presses.insert(nat(&row, "id")?); continue }
+                    "pressed" => {
+                        confirm(presses.contains(&nat(&row, "press")?), "a posted key without its press")?;
+                        continue
+                    }
+                    "handed" | "done" => (false, [nat(&row,"id")?, 0, 0, 0]),
+                    "frame" | "delivery" => (true, [nat(&row,"epoch")?, nat(&row,"id")?, nat(&row,"row")?, nat(&row,"frame")?]),
+                    _ => continue,
+                };
+                if matches!(kind, "handed" | "frame") {
+                    *waiting.entry(key).or_insert(0usize) += 1;
+                } else {
+                    let count = waiting.get_mut(&key).ok_or_else(|| unprovable(format!("{kind} without its cause")))?;
+                    *count -= 1;
+                    if *count == 0 { waiting.remove(&key); }
+                }
             }
         }
     }

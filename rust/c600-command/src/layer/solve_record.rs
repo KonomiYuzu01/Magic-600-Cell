@@ -153,11 +153,26 @@ impl<S: Store> CommandLayer<S> {
         own.filter_map(|(_, at)| at.entry).collect()
     }
 
+    /// The steps that lead to the head: neither the state that the session began with, nor what made a practice copy. A return
+    /// is no step: its mark's entry follows.
+    pub(super) fn line(&self) -> Vec<u64> {
+        let next = |node: &u64| match self.marks.of(*node) {
+            Some(mark) => Some(mark.entry),
+            None => (*node != 0).then(|| self.nodes[node].parent),
+        };
+        let start = self.practice_start();
+        let steps = std::iter::successors(Some(self.head), next);
+        let step = |node: &u64| *node != 0 && self.marks.of(*node).is_none() && !start.contains(node);
+        let mut line: Vec<u64> = steps.filter(step).collect();
+        line.reverse();
+        line
+    }
+
     /// The solver's commits that stand in the solve `solve`, each with how many of its turns stand, and whether Jumble was
     /// on in it.
     pub(super) fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
         let (mut commits, mut jumbled) = (BTreeMap::new(), false);
-        for order in self.undo.iter().filter(|order| self.completion.solve_at(**order) == solve) {
+        for order in self.line().iter().filter(|order| self.completion.solve_at(**order) == solve) {
             let Some(node) = self.nodes.get(order) else { continue };
             jumbled |= node.recipe.is_none() && node.exit.is_none();
             let turns = node.recipe.as_ref().map_or(node.twists.len(), Recipe::primitive_count);
@@ -291,7 +306,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The result of a write to the record `name`: the version before it, which says nothing of the words.
-    fn version_before(&self, name: &str) -> String {
+    pub(super) fn version_before(&self, name: &str) -> String {
         let version = self.records.get(name).map_or(0, |held| held.version);
         digest(&json::object([("record", text(name)), ("version", number(version))]))
     }

@@ -4,6 +4,10 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
+mod record_views {
+    mod films;
+}
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};

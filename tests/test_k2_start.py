@@ -22,7 +22,7 @@ CHROME = ROOT / "tools" / "looklab" / "app"
 TABLE = SHELL / "start-surfaces.json"
 # What asks which start this is: the switch and its two halves, and the variables themselves.
 ASKS = re.compile(r"\bShellJumble\.(?:On|Watched|Solving)\b|(?<![\w.])(?:On|Watched|Solving)\b|"
-                  r"\"M600_(?:D02(?:_\w+)?|MEASURED|SAMPLE|CHROME)\"")
+                  r"\"M600_(?:D02(?:_\w+)?|MEASURED|SAMPLE|CHROME|UNIT)\"")
 # In the solver's start: on, and it reads the solve or the window's own; on, and it reads the look file; not there; only a
 # watched start's; only with sample mode's data; the rule itself.
 VERDICTS = {"live", "look", "left out", "watched", "sample", "rule"}
@@ -79,7 +79,7 @@ class Starts(unittest.TestCase):
     def environment(self, **options):
         with tempfile.TemporaryDirectory() as folder:
             # Whatever the caller's own shell has set, a start has its own variables alone.
-            stray = {"M600_D02": "1", "M600_D02_STATE": "x", "M600_D02_SCRIPT": "x", "M600_SAMPLE": "1", "M600_MEASURED": "1"}
+            stray = {"M600_D02": "1", "M600_D02_STATE": "x", "M600_D02_SCRIPT": "x", "M600_SAMPLE": "1", "M600_MEASURED": "1", "M600_UNIT": "1"}
             build = Path(folder) / "build"
             return self.launch.environment({"identity": "b" * 64}, build, Path(folder) / "run", "r", False, base=stray, **options)
 
@@ -97,7 +97,7 @@ class Starts(unittest.TestCase):
     }
 
     def test_every_start_is_named_with_the_variables_it_gives(self):
-        names = ("M600_CHROME", "M600_D02", "M600_MEASURED", "M600_SAMPLE")
+        names = ("M600_CHROME", "M600_D02", "M600_MEASURED", "M600_SAMPLE", "M600_UNIT")
         self.assertEqual([start["start"] for start in self.table["starts"]], list(self.OPTIONS))
         for start in self.table["starts"]:
             given = self.environment(**self.OPTIONS[start["start"]])
@@ -105,12 +105,17 @@ class Starts(unittest.TestCase):
             asked = sorted(name for name in given if name.startswith("M600_D02_"))
             self.assertEqual(asked, start.get("asks", []), start["start"])
             self.assertFalse(start["watched"] and start["solving"], start["start"])
-            # Only the solver's two starts gain the surfaces, and only --d02 is watched.
+            # Only the solver's starts gain the surfaces, and only --d02 is watched.
             self.assertEqual(start["solving"], start["start"] in ("--solve", "--session DIR"), start["start"])
             self.assertEqual(start["watched"], "--d02" in start["start"], start["start"])
             # Only a start that names no session, and is neither measured nor watched, opens the last solve (SessionLifecycle.Step).
             plain = not start["watched"] and not {"M600_SESSION_DIR", "M600_MEASURED", "M600_PRACTICE"} & set(given)
             self.assertEqual((plain, start.get("last", False)), (start["start"] == "--solve",) * 2, start["start"])
+
+    def test_unit_start_sets_unit_and_solving_variables(self):
+        names = ("M600_CHROME", "M600_D02", "M600_MEASURED", "M600_SAMPLE", "M600_UNIT")
+        given = self.environment(frame=True, solve=Path("solve"), unit=True)
+        self.assertEqual({name: given[name] for name in names if name in given}, {"M600_CHROME": "1", "M600_UNIT": "1"})
 
     def test_every_use_of_the_switch_has_a_verdict(self):
         new, gone = unknown(uses(), self.table["uses"])

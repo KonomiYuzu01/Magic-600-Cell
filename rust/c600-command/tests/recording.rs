@@ -762,6 +762,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
         let added = row.id == POLICY_ROW
             || row.id == "protection.orbit.set"
             || row.id == c600_command::solving::TARGET_ROW
+            || matches!(row.id.as_str(), "session.timer.start" | "session.timer.stop")
             || row.id == "setup.row.use"
             || row.action_guard.is_some()
             || recording::recording_row(&row.id)
@@ -1017,7 +1018,9 @@ fn ct_ev4_13_every_historical_and_child_outcome() {
     ] {
         let mut f = fixture();
         let first = match how {
-            "unserved" => step("session.timer.start", json::object([]), Some(completed())),
+            "unserved" => {
+                step("grip.select", json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]), Some(completed()))
+            }
             _ => completed_rotate(),
         };
         f.put(vec![recording("c", vec![first, completed_rotate()])]);
@@ -1050,7 +1053,7 @@ fn kernel_revision() -> c600_command::Revision {
 
 // ----- CT-EV4-15: undo classification (X1: two histories)
 
-/// CT-EV4-15 (part: the edit and the layout step become undo targets, the rotation, the timer row and the cursor
+/// CT-EV4-15 (part: the edit and the layout step become undo targets, the rotation, the grip row and the cursor
 /// invent none, and a later failure keeps earlier actions; not run: a no-job query step played, which
 /// `ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes` runs). EV4.21; X1, owner decision of 23 November
 /// 2026, item 2.7. A playback of an undoable workspace edit
@@ -1074,7 +1077,7 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
                 Some(completed()),
             ),
             step(LAYOUT, layout_args(), Some(completed())),
-            step("session.timer.start", json::object([]), Some(completed())),
+            step("grip.select", json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]), Some(completed())),
         ],
     );
     f.put(vec![r]);
@@ -1094,7 +1097,7 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
     assert_eq!(f.log(), 1, "one action: the edit; the cursor took none");
 
     // From the layout step: the layout history's target is the layout step's action, the move history's is still the
-    // edit, and the timer row fails (nothing serves it) with the earlier actions kept.
+    // edit, and the grip row fails (nothing serves it) with the earlier actions kept.
     let again = f.play("u", Some(3));
     assert!(matches!(again.status, Status::Running(_)), "{:?}", again.status);
     f.drive();
@@ -1108,9 +1111,9 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
 
 /// CT-EV4-15 (whole; EV4.21; X1, owner decision of 23 November 2026, item 2.7: the move history, where EV4.15's
 /// single order would read the same, since no layout step is involved). A playback of a no-job query
-/// (`filter.preview`), an undoable workspace edit (`workspace.set`), a camera rotation and a timer row (both
-/// `undo: none`; an entry serves the timer row here), then a rotation whose entry fails: the query completes
-/// read-only and the rotation with a receipt, and neither takes an action; the timer row's completion is a durable
+/// (`filter.preview`), an undoable workspace edit (`workspace.set`), a camera rotation and a grip row (both
+/// `undo: none`; an entry serves the grip row here), then a rotation whose entry fails: the query completes
+/// read-only and the rotation with a receipt, and neither takes an action; the grip row's completion is a durable
 /// workspace action of undo class none, so it too invents no undo target; only the edit becomes the move history's
 /// undo target; the later failure stops the playback and leaves the edit applied. The cursor is never an undo target:
 /// its writes take no action, and the undo after the edit's reaches the action before the playback, leaving the
@@ -1118,11 +1121,11 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
 #[test]
 fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
     let mut f = fixture();
-    f.layer.serve_row("session.timer.start", overlay("timer")).unwrap();
+    f.layer.serve_row("grip.select", overlay("grip")).unwrap();
     let predicate = predicate(&mut f);
     let query = step(FILTER_PREVIEW, filter_args(&f, &predicate), Some(query_done()));
-    let timer = step("session.timer.start", json::object([]), Some(completed()));
-    let steps = vec![query, completed_write("w", &[1], 1), completed_rotate(), timer, completed_rotate()];
+    let grip = step("grip.select", json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]), Some(completed()));
+    let steps = vec![query, completed_write("w", &[1], 1), completed_rotate(), grip, completed_rotate()];
     f.put(vec![recording("u", steps)]);
     let (log, before) = (f.log(), f.layer.undo_hint(Direction::Undo).map(|hint| hint.target));
     assert_eq!(before, Some(log as u64), "the predicate's action");
@@ -1148,15 +1151,15 @@ fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
     let want = [
         (0, row(FILTER_PREVIEW), "completed", log, before),
         (2, row(ROTATE), "completed", log + 1, Some(edit)),
-        (3, row("session.timer.start"), "completed", log + 2, Some(edit)),
+        (3, row("grip.select"), "completed", log + 2, Some(edit)),
         (4, row(ROTATE), "failed", log + 2, Some(edit)),
     ];
-    assert_eq!(settled, want, "only the edit becomes an undo target; the timer row's action is undo class none");
+    assert_eq!(settled, want, "only the edit becomes an undo target; the grip row's action is undo class none");
     let state = f.state("u");
     assert_eq!((state.step, &state.status), (4, &PlayStatus::Stopped(Stop::Outcome(ChildOutcome::Failed))));
     let map: Vec<(u64, u64)> = state.actions.iter().map(|entry| (entry.recorded, entry.played)).collect();
     assert_eq!(map, [(1, edit)], "the map holds the edit's action");
-    assert_eq!(f.log(), log + 2, "the edit's and the timer row's actions; the query, rotation and cursor took none");
+    assert_eq!(f.log(), log + 2, "the edit's and the grip row's actions; the query, rotation and cursor took none");
     assert!(f.recorder.writes() > writes, "the cursor's writes went to the recorder");
     assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the move history");
     assert!(f.layer.layout_hint(Direction::Undo).is_none(), "and nothing on the layout history");
@@ -1835,8 +1838,7 @@ fn twist_args(index: u64) -> Value {
 /// conversion holds a token or a preview ID, and none is replayed: a recorded preview and a recorded word commit
 /// wait for the solver's step actions, the commit's with a new whole-word preview of the stored word, never the
 /// recorded preview ID; a recorded checkpoint save waits too, and its step action mints a new token and fills the
-/// current revision (the layer does not build `session.checkpoint.save`, so its send is refused, which stops the
-/// playback). A recorded live twist (ONE.78) takes no preview: its step action commits it as a press does. A
+/// current revision, so the mark is the solver's own act (no recording takes one, `checkpoints.rs`). A recorded live twist (ONE.78) takes no preview: its step action commits it as a press does. A
 /// recording of a commit converts to a draft and to source whose records and calls hold no token, binding, nonce,
 /// confirmation or preview ID.
 #[test]
@@ -1884,8 +1886,8 @@ fn ct_ev4_09_no_token_is_stored_or_replayed() {
     assert!(press.token.is_some(), "the solver's action mints a new token");
     f.layer.begin_step("t2", &press).unwrap();
     let saved = f.shell.send(&mut f.layer, press);
-    assert_eq!(code_of(&saved), Some(code::ROW_NOT_BUILT));
-    assert_eq!(f.state("t2").status, PlayStatus::Stopped(Stop::Outcome(ChildOutcome::Refused)));
+    assert!(matches!(saved.status, Status::Completed(_)), "{:?}", saved.status);
+    assert_eq!(f.state("t2").status, PlayStatus::Finished);
 
     // A live twist: recorded with its retained word, played with no preview.
     let mut f = fixture();
@@ -2153,7 +2155,10 @@ fn ct_err_18_recording_codes_keep_their_identities() {
         assert!(row.contains(continuation), "{code}: {row}");
     }
     let mut f = fixture();
-    f.put(vec![recording("child", vec![step("session.timer.start", json::object([]), Some(completed()))])]);
+    f.put(vec![recording(
+        "child",
+        vec![step("grip.select", json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]), Some(completed()))],
+    )]);
     let played = f.play("child", None);
     f.drive();
     let answer = f.receipt(&played.command, &played.request);

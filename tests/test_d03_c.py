@@ -2713,7 +2713,7 @@ class C21LayoutChange(unittest.TestCase):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         self.assertIn("private LayoutChanges? changes;", frame)
         # Each route of a change notes it at the change: the model, the labels, and a density of the tokens.
-        self.assertIn("Model.Changed += () => { dirty = true; NoteLayoutChange(); };", frame)
+        self.assertIn("Model.Changed += () => { FollowDocks(); dirty = true; NoteLayoutChange(); };", frame)
         self.assertIn("set { if (labels != value) { labels = value; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); } } }", frame)
         self.assertIn("if (tokens.Density != Tokens.Density) NoteLayoutChange();\n        Tokens = tokens;", frame)
         self.assertIn("private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }", frame)

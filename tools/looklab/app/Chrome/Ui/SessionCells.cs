@@ -23,7 +23,9 @@ public sealed partial class TimerCell : PanelContainer
     private readonly Label time = ChromeWidgets.Text("", "CodeLabel");
     private readonly Label lamp = ChromeWidgets.Text("", "MicroLabel");
     private readonly Button key = ChromeWidgets.Tool("", SessionTimer.Certifies);
-    private long shownSecond = -1;
+    private SolveTime? live;
+    // The second that the label shows, or null: it is to be written anew. Unknown is a second of its own.
+    private long? shownSecond;
     public event Action<string>? Command;
 
     public TimerCell(SessionTimer timer, Func<TokenSet> tokens, Func<double> now)
@@ -46,33 +48,37 @@ public sealed partial class TimerCell : PanelContainer
         Refresh();
     }
 
-    public override void _EnterTree()
+    public void Bind(SolveTime? host)
     {
-        timer.Changed += Refresh;
-        Refresh();
+        if (ReferenceEquals(live, host)) return;
+        if (live != null && IsInsideTree()) live.Changed -= Refresh;
+        live = host; timer.HostRunning = host == null ? null : () => host.Running;
+        if (live != null && IsInsideTree()) live.Changed += Refresh;
+        shownSecond = null; Refresh();
     }
 
-    public override void _ExitTree() => timer.Changed -= Refresh;
+    public override void _EnterTree() { timer.Changed += Refresh; if (live != null) live.Changed += Refresh; Refresh(); }
+    public override void _ExitTree() { timer.Changed -= Refresh; if (live != null) live.Changed -= Refresh; }
     public override void _Process(double delta) => RefreshTime();
 
     public void Refresh()
     {
-        bool running = timer.Running;
-        string word = running ? "running" : "paused";
-        SessionCellWidgets.Lamp(lamp, "lamp.running", running, $"Timer is {word}. {SessionTimer.Certifies}", tokens());
+        bool running = live?.Running ?? timer.Running;
+        TooltipText = time.TooltipText = live?.Tooltip ?? SessionTimer.Certifies;
+        SessionCellWidgets.Lamp(lamp, "lamp.running", running, $"Timer is {(running ? "running" : "paused")}. {SessionTimer.Certifies}", tokens());
         key.Text = running ? "Pause" : "Start";
         key.TooltipText = key.Text + " the timer. " + SessionTimer.Certifies;
-        RefreshTime();
-        SetProcess(running);
+        key.Disabled = live is { Open: false };
+        RefreshTime(); SetProcess(running);
     }
 
     private void RefreshTime()
     {
-        double seconds = timer.Elapsed(now());
-        long whole = (long)seconds;
+        // Each frame asks; a text is made only for another second.
+        double at = now();
+        long whole = live != null ? live.Seconds(at) ?? -1 : (long)Math.Floor(timer.Elapsed(at));
         if (shownSecond == whole) return;
-        shownSecond = whole;
-        time.Text = SessionTimer.Text(seconds);
+        shownSecond = whole; time.Text = live != null ? live.Text(at) : SessionTimer.Text(whole);
     }
 }
 

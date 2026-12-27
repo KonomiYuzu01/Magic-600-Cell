@@ -86,7 +86,7 @@ internal static class LabFrame
         // The chrome follows the scale of the screen it opens on (96 dpi is 1), in quarter steps.
         double screen = Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3);
         look.SetSystemScale(screen);
-        var frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json")));
+        var frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { Motions = motions };
         app.EnterFrame();
         foreach (var panel in Panels) frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeWidgets.Empty(panel.Glyph, panel.Hint));
         frame.AddDockPanel(DockSide.Right, Tune, "Tune", "panel.tune", app.ParameterPanel);
@@ -127,6 +127,7 @@ internal static class LabFrame
         PaletteRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));
         // The lab shows the solving commands in the owner's words; the table's ids and labels are not edited.
         registry.Relabel(File.ReadAllText(Path.Combine(folder, "command-labels.json")));
+        ChromeIcons.Faces = registry.Faces;
         Keymap keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
         LabScripts scripts = null!;
         // The component gallery: a pane of its own workspace, drawn from the tokens in force.

@@ -761,7 +761,7 @@ class D10ImportGate(unittest.TestCase):
         # The branch switch's gate, whose form the bar takes: the question in the accent, then Confirm and Cancel.
         history = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
         self.assertIn('Label ask = ChromeWidgets.Text("Switch lines?", "AccentLabel");', history)
-        self.assertIn('Button no = ChromeWidgets.Tool("Cancel", "Keep the current line"); no.Name = "BranchCancel";', history)
+        self.assertIn('Button no = SessionWidgets.FaceTool("session.branch.select", "Keep the current line", t, () => Send("session.branch.select", "cancel"), "cancel"); no.Name = "BranchCancel";', history)
         # No overlay and no dimming: the body is a column of the bar, the details and the text.
         self.assertNotIn("Modulate", body[:body.index("public void Show(")])
         self.assertIn("LOOKLAB_D03_IMPORT_BAR asked=1 answers=", text(LAB / "app" / "Live" / "D03UiD.cs"))

@@ -158,6 +158,7 @@ public partial class Shell : Control
             D02.D02Window.Settle();
         }
         GetViewport().TransparentBg = true;
+        InitUnit();
         WindowIcon.Show();
         // K2 gap package 14: a practice copy's window has its title before its solve opens.
         if (PracticeWindow.Own) GetWindow().Title = PracticeWindow.Titled(GetWindow().Title, true);
@@ -412,6 +413,7 @@ public partial class Shell : Control
     {
         var coreLibrary = _core = CoreLibrary.Load(core);
         var hostLibrary = _hostLibrary = HostLibrary.Load(host);
+        BeginEvidence(hostLibrary);
         var puzzle = EventLog.PuzzleFromEnvironment();
         var session = System.Environment.GetEnvironmentVariable("M600_SESSION_DIR");
         var menu = System.Environment.GetEnvironmentVariable("M600_TWIST_MENU");
@@ -541,6 +543,7 @@ public partial class Shell : Control
         {
             _modules.Add(new Lx2.Lx2Module(new ShellContext(window, this, _log, hostLibrary, _host)));
         }
+        AttachUnitModule(window);
         if (_modules.Count > 0)
         {
             WindowHook.Install(window, _modules);
@@ -598,7 +601,7 @@ public partial class Shell : Control
         // K2 P4-02: a key of the preview is the window's; the session's router never hears of it.
         if (key.Own is { } own)
         {
-            if (key.Pressed && !key.Echo) _chrome?.RunOwn?.Invoke(own);
+            if (key.Pressed && !key.Echo) RunOwnKey(own, key.Qpc);
             return;
         }
         if (!key.Pressed)
@@ -612,6 +615,7 @@ public partial class Shell : Control
             if (!key.Echo)
             {
                 _chrome?.Frame.Say(refusal, true);
+                _evidence?.Evidence(4, qpc);
             }
             return;
         }
@@ -623,6 +627,7 @@ public partial class Shell : Control
             if (!key.Echo)
             {
                 _chrome?.Frame.Say(held, true);
+                _evidence?.Evidence(5, qpc);
             }
             return;
         }
@@ -641,12 +646,14 @@ public partial class Shell : Control
         if (code != HostLibrary.Ok)
         {
             GD.PushWarning($"m6h_key_post_as {chord}: {code}: {library.LastError(_host)}");
+            _evidence?.Evidence(6, qpc);
             FollowSolve();
             return;
         }
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.
         staticMotion |= !D02.ShellMotion.Sweeps;
         _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now());
+        _evidence?.Evidence(2, qpc, ticket);
         D02.ShellMotion.KeyPosted(staticMotion);
         FollowSolve();
     }
@@ -681,6 +688,15 @@ public partial class Shell : Control
             if (answer.Code != HostLibrary.Ok) GD.PushWarning($"m6h_key_up {answer.Ticket}: {answer.Code}: {library.LastError(_host)}");
             return;
         }
+        if (_evidence == null) { ApplyAnswer(library, answer, posted); return; }
+        var previous = _received;
+        _evidence.Evidence(8, _received = posted.Qpc);
+        try { ApplyAnswer(library, answer, posted); }
+        finally { _evidence?.Evidence(8, _received = previous); }
+    }
+
+    private void ApplyAnswer(HostLibrary library, HostLibrary.KeyAnswer answer, PostedKey posted)
+    {
         var (chord, qpc) = (posted.Chord, posted.Qpc);
         var handled = EventLog.Now();
         if (answer.Code != HostLibrary.Ok)
@@ -774,6 +790,7 @@ public partial class Shell : Control
             }
             let = true;
         }
+        if (_evidence != null) Received(@event);
         _chrome?.SawInput(@event);
         // K2 P2: a letter or a digit with no view chosen is nobody's, and a held one acts once (Shell.Input.cs).
         if (@event is InputEventKey previewKey && (_chrome?.NobodyTakes(previewKey) == true
@@ -782,7 +799,7 @@ public partial class Shell : Control
             GetViewport().SetInputAsHandled();
             return;
         }
-        var qpc = EventLog.Now();
+        var qpc = _evidence != null && @event is InputEventKey { Pressed: true } ? _received : EventLog.Now();
         // K2 P2: the question about a solve holds the pointer as the menu does, so its buttons pick nothing under them.
         bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet or QuestionSheet;
         bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;
@@ -935,6 +952,7 @@ public partial class Shell : Control
     /// router lets its keys go as well, for their releases never arrive.</summary>
     private void LetGo()
     {
+        _downs?.Clear();
         EndGestures();
         _held.LetGo();
         if (GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
@@ -1273,6 +1291,7 @@ public partial class Shell : Control
         if (what == NotificationWMWindowFocusOut) LetGo();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
         {
+            _unitClose = TakeUnitExternalClose();
             // Outside the window procedure that delivered the request, so the window can leave the screen at once.
             Callable.From(BeginClose).CallDeferred();
             return;
@@ -1307,7 +1326,7 @@ public partial class Shell : Control
     {
         if (_gripPress is not int press || press != D02.ShellGrip.Gesture || !up.CtrlPressed || !CanClickGrip()) return false;
         var revision = _adoptedRevision;
-        var qpc = EventLog.Now();
+        var qpc = _evidence == null ? EventLog.Now() : _received;
         var view = ViewAt(up.Position);
         // K2 P4-02: the click is the press. Its pick is answered some frames later, so what the solver saw is taken now, and a
         // click that is too old by then turns nothing and says so.
@@ -1316,12 +1335,12 @@ public partial class Shell : Control
         {
             if (press != D02.ShellGrip.Gesture || !CanClickGrip())
             {
-                RefuseClick(view, Magic600.Chrome.Presses.GripMoved);
+                RefuseClick(view, Magic600.Chrome.Presses.GripMoved, qpc);
                 return true;
             }
             if (revision != _adoptedRevision)
             {
-                RefuseClick(view, Magic600.Chrome.Presses.TurnMoved);
+                RefuseClick(view, Magic600.Chrome.Presses.TurnMoved, qpc);
                 return true;
             }
             if (!D02.ShellGrip.ClickHits(pick, revision)) return false;
@@ -1463,6 +1482,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
+        _evidence?.Evidence(1, _received = 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();
         if (_uiFrames)
@@ -1472,6 +1492,7 @@ public partial class Shell : Control
         }
         FollowSolve();
         FollowFocus();
+        StepUnitWindow();
         if (_host == IntPtr.Zero || _hostLibrary is not { } library || _surface is not { } surface)
         {
             return;
@@ -1623,6 +1644,7 @@ public partial class Shell : Control
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
             _adoptedRevision = frame.EngineRevision;
+            NoteUnitFrame(frame);
             _picture.Submitted(frame.EngineRevision, frame.PublicationRevision);
             _chrome?.Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);
             repairPreview?.Follow();
@@ -1672,6 +1694,7 @@ public partial class Shell : Control
                 Confirmed(_presented[i].Sequence);
                 if (_firstShown is null && _firstSubmitted is { } first && _presented[i].Sequence >= first)
                 {
+                    _deviceEpoch = _presented[i].DeviceEpoch;
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);
                     if (_exitAtFirstFrame)
                     {
@@ -1762,6 +1785,7 @@ public partial class Shell : Control
         }
         Note(Mark.Bind);
         StepPackages();
+        NoteUnitReady(library);
         if (_uiFrames)
         {
             _nodesAtBind = Count(Performance.Monitor.ObjectNodeCount);
@@ -1992,10 +2016,15 @@ public partial class Shell : Control
             return;
         }
         // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
-        if (!ShellAdapters.Services.Leaves(BeginClose))
+        if (!PrepareUnitClose()) return;
+        try
         {
-            return;
+            if (!ShellAdapters.Services.Leaves(BeginClose))
+            {
+                return;
+            }
         }
+        finally { FinishUnitLeave(); }
         _closeBegun = true;
         FileDialogs.Files.Drop();
         // Without a control to run, the quit closes the session (CloseSession).
@@ -2074,6 +2103,7 @@ public partial class Shell : Control
     /// quits. A session that the host kept open runs on behind the sheet. A measured run is not told: it ends.</summary>
     private bool TellClose(ClosedSession closed)
     {
+        if (_unitClose) { NoteUnitCloseResult(closed.Code == HostLibrary.SessionRefused, closed.Error); return false; }
         var stays = closed.Code == HostLibrary.SessionRefused;
         try
         {
@@ -2174,6 +2204,7 @@ public partial class Shell : Control
     {
         if (D02.ShellJumble.On) D02.ShellGrip.Disconnect();
         StopFrameRows();
+        CloseUnit();
         // The modules go before the log closes, so that their last rows reach it.
         WindowHook.Remove();
         EachModule(module => module.Dispose());

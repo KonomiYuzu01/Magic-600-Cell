@@ -18,6 +18,7 @@ internal static class ShellSession
     // The sample window's History dock; the open solve's is the host's own (SolveHistory).
     private static HistoryPanel? history;
     private static SessionFeed? feed;
+    private static SolveTime? liveTime;
     private static TimerCell? timerControl;
     private static SessionCell? cellControl;
     private static bool sampleOn, practice;
@@ -41,6 +42,7 @@ internal static class ShellSession
         ShellSession.history = history;
         ShellSession.feed = feed;
         sampleOn = sample != null;
+        liveTime = null;
         SamplePreview = sample?.Demo.Preview;
         practice = false;
         revision = null;
@@ -90,10 +92,8 @@ internal static class ShellSession
 
     public static string? Unavailable(string command) => sampleOn ? null : command switch
     {
-        // The practice session waits for its K2 service, and the record of a solve, which the engine reads, for its panel; the
-        // screen names no milestone.
+        // The practice session waits for its K2 service. The record of the open solve is ShellAdapters.Record's.
         "session.practice" => "the practice session is not in this build yet",
-        "session.completion" => "your solve keeps its record; this build has no panel to show it yet",
         _ => null,
     };
 
@@ -153,6 +153,7 @@ internal static class ShellSession
     /// <summary>K2 P2: another solve is open. Its time starts from zero: the host keeps no elapsed time of a solve that it
     /// opens again.</summary>
     internal static void Restart() => timer.Restart(Now());
+    internal static void Bind(SolveTime? time) { liveTime = time; timerControl?.Bind(time); }
 
     public static void Marks(ViewFrame view)
     {
@@ -184,7 +185,8 @@ internal static class ShellSession
         json.WriteStartObject("timer");
         json.WriteBoolean("cell", InTree(timerControl));
         json.WriteBoolean("running", timer.Running);
-        json.WriteString("text", SessionTimer.Text(timer.Elapsed(Now())));
+        if (liveTime != null) json.WriteString("text", liveTime.Text(Now()));
+        else json.WriteString("text", SessionTimer.Text(timer.Elapsed(Now())));
         json.WriteString("row", timer.Row);
         json.WriteEndObject();
 

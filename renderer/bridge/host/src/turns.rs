@@ -90,7 +90,7 @@ use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
-use crate::computing::Computing;
+use crate::computing::{Computing, Scrambling};
 use crate::evidence::{goes_on, Fate, Held, Solve, Work};
 use crate::fixture::Fixture;
 use crate::grip::Grip;
@@ -277,7 +277,7 @@ pub struct Turns {
     record: Value,
     folder: PathBuf,
     /// The solve in the record of the run.
-    solve: Solve,
+    pub(crate) solve: Solve,
     /// Boxed: a session is moved by value where it is opened, handed over and sent to the key worker, and the layer is most
     /// of it. Unboxed, an opening alone took more than the megabyte that a Windows main thread has.
     layer: Option<Box<CommandLayer<JournalStore>>>,
@@ -319,6 +319,8 @@ pub struct Turns {
     counts: Counts,
     /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
     computing: Computing,
+    /// Jumbled scrambles computed off the frame thread. Boxed so `Turns` stays under its stack bound; stands after `layer`.
+    scrambling: Box<Scrambling>,
     /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. It stands after `layer` too.
     reads: Reads,
 }
@@ -483,7 +485,9 @@ fn last_twist(args: &Value) -> Option<Value> {
 
 /// Whether `args` are a twist row's or a word's: the control replays such a commit letter by letter.
 pub(crate) fn twists(args: &Value) -> bool {
-    ["letters", "letter", "rotation"].iter().any(|field| args.get(field).is_some())
+    args.get("letters").is_some_and(|v| v.as_array().is_some())
+        || args.get("letter").is_some()
+        || args.get("rotation").is_some()
 }
 
 /// The menu letters of a twist row's or a word's arguments as `(cap, item)`, in order; `None` for other arguments and
@@ -565,6 +569,8 @@ fn typed(
         ("comparison", value.clone())
     } else if let Some(value) = layer.repair_list(job) {
         ("repair_list", value.clone())
+    } else if let Some(value) = layer.jumble_scramble_result(job) {
+        ("scramble", value.clone())
     } else if let Some(value) = layer.checked(job) {
         ("check", value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
@@ -1010,6 +1016,7 @@ impl Turns {
             programs,
             counts: Counts::default(),
             computing: Computing::default(),
+            scrambling: Box::default(),
             reads: Reads::default(),
         })
     }
@@ -1159,6 +1166,8 @@ impl Turns {
         let mut steps = Vec::new();
         if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
+            work.route(input.as_ref(), &row, &args);
+            work.refusal(answer.as_ref(), &at, &after);
             let work = self.solve.answer(layer, work, answer.as_ref().ok(), after.order);
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
@@ -1210,10 +1219,13 @@ impl Turns {
                 self.open.push(open);
                 continue;
             }
-            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
+            // Compare the layer's position, before the step gives a refusal its no-effect position.
+            open.work.refusal(Ok(&receipt), &at, &now);
+            self.solve.preview(layer, open.job);
+            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
             steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));
         }
@@ -1840,6 +1852,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
+                self.scrambling.turn(layer);
                 self.computing.turn_checks(layer);
                 self.reads.turn(layer, &self.exact);
             }
@@ -1993,7 +2006,7 @@ impl Turns {
         let live = self.layer.take().map(|layer| head_digest(&layer));
         self.solve = Solve::default();
         // The layer's end has stopped their workers.
-        (self.computing, self.reads) = (Computing::default(), Reads::default());
+        (self.computing, self.scrambling, self.reads) = (Computing::default(), Box::default(), Reads::default());
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
@@ -2138,6 +2151,32 @@ impl Turns {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn refused_job_compares_the_observed_positions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let assets = root.join("assets");
+    let folder = std::env::current_exe().unwrap().with_file_name(format!("j4-job-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let bits = crate::evidence::refusal_bits(|solve| {
+        let mut turns = Turns::open(Arc::new(Kernel::load(&assets).unwrap()), &assets, &folder,
+            &root.join("research/jumbling/fixtures/wj-I_a.json"), Puzzle::JumbleOff).unwrap();
+        turns.solve = solve;
+        let row = "camera.rotate";
+        let overlay = Overlay { module: "tools/view".into(), entry: "rotate".into() };
+        turns.layer.as_deref_mut().unwrap().serve_row(row, overlay).unwrap();
+        for changed in [false, true] {
+            turns.invoke(row, json::object([("rotation", Value::String("quarter".into())),
+                ("view", Value::String("main".into()))])).unwrap();
+            let job = turns.take_job().unwrap().job;
+            // Fault injection: a different before digest at this boundary only, without writing a broken journal.
+            if changed { turns.at.revision.digest = "0".repeat(64); }
+            turns.finish_job(job, Err(LayerError::new(code::REVISION_CHANGED, "refused"))).unwrap();
+        }
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+    assert_eq!(bits, [0, 1]);
+}
 
 #[test]
 fn refused_mode_rebind_keeps_the_puzzle_and_router_together() {

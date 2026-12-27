@@ -1,0 +1,234 @@
+//! Proof B for one M1 launch. The caller supplies checked stream and choices bodies, in file order.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use Outcome::*;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome { Passed, Failed, Unprovable, Contradiction }
+
+/// Look number, image digest, independently matched full picture's (device, surface, generation, sequence),
+/// and frame count of the checked journal prefix at that look. Never choose a frame by proximity.
+pub type Picture = (u64, Value, [u64; 4], u64);
+type Check<T> = std::result::Result<T, Outcome>;
+
+fn n(r: &Value, k: &str) -> Check<u64> { nat(r, k).map_err(|_| Unprovable) }
+fn s<'a>(r: &'a Value, k: &str) -> Check<&'a str> { string(r, k).map_err(|_| Unprovable) }
+fn is(r: &Value, kind: &str) -> bool { s(r, "kind") == Ok(kind) }
+fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
+    let r = it.next().ok_or(Unprovable)?;
+    if it.next().is_some() { return Err(Contradiction) }
+    Ok(r)
+}
+
+/// `boundary` is the pinned d0 only after the file/chain, picture, manifest, start and stream
+/// checks. Propagate their failure here (exit 2 contradicts, any other error leaves no proof).
+pub fn judge(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
+             boundary: Result<&Value>, every_commit: bool) -> Outcome {
+    let check = || -> Check<Outcome> {
+        if n(report, "exit")? == 2 || matches!(&boundary, Err(f) if f.exit == 2) { return Err(Contradiction) }
+        let initial = boundary.map_err(|_| Unprovable)?;
+        let host = |k: &'static str| rows.iter().filter(move |r| is(r, k));
+        let choices = |k: &'static str| driver.iter().filter(move |r| is(r, k));
+        if n(report, "exit")? != 0 || n(one(host("exit"))?, "code")? != 0 || n(one(host("stop"))?, "lost")? != 0
+            || rows.iter().chain(driver).any(|r| n(r, "launch") != Ok(1)) { return Err(Unprovable) }
+        let entries = report.get("entries").and_then(Value::as_array).ok_or(Unprovable)?;
+        let actions = entries.iter().filter(|e| e.get("number").is_some());
+        // Work numbers span the launch. Journal orders, revisions and preview IDs can recur.
+        let epoch = entries.last().ok_or(Unprovable)?.get("epoch");
+        let mut matching = host("opening").filter(|r| r.get("epoch") == epoch);
+        let opening = matching.next().ok_or(Unprovable)?;
+        if matching.next().is_some() { return Err(Unprovable) }
+        let mine = |r: &Value| r.get("opening") == opening.get("opening");
+        let close = one(host("closing").filter(|r| mine(r)))?;
+        let range = n(opening,"seq")?..=n(close,"seq")?;
+        let multiple = host("opening").count() > 1;
+        let mut work = BTreeSet::new();
+        let mut revisions = BTreeMap::new();
+        let mut previews = BTreeMap::new();
+        let mut scoped = Vec::new();
+        for r in rows.iter().filter(|r| n(r,"seq").is_ok_and(|seq| range.contains(&seq))) {
+            let kind = s(r,"kind")?;
+            if matches!(kind, "handed" | "previews") {
+                let owners = if kind == "handed" { &mut revisions } else { &mut previews };
+                if owners.insert(n(r,"id")?, mine(r)).is_some_and(|prev| prev != mine(r)) { return Err(Unprovable) }
+            }
+            if r.get("opening").is_some() && !mine(r) { continue }
+            if kind == "begin" { work.insert((s(r,"work")?, n(r,"id")?)); }
+            if matches!(kind, "action" | "end" | "refused") && n(r,"id")? != 0
+                && !work.contains(&(s(r,"work")?, n(r,"id")?)) { continue }
+            if kind == "done" && revisions.get(&n(r,"id")?) == Some(&false)
+                || kind == "look" && previews.get(&n(r,"previews")?) == Some(&false) { continue }
+            scoped.push(r);
+        }
+        let host = |k: &'static str| scoped.iter().copied().filter(move |r| is(r,k));
+        let active = n(opening,"at")?..=n(close,"at")?;
+        if host("end").any(|r| s(r,"fate") == Ok("unknown_outcome"))
+            || driver.iter().any(|r| (!multiple || n(r,"at").is_ok_and(|t| active.contains(&t)))
+                && (matches!(s(r,"outcome"), Ok("unknown" | "unknown_outcome")) || s(r,"fate") == Ok("unknown_outcome"))) {
+            return Err(Unprovable)
+        }
+        let first = host("handed").rev().find(|r| n(r,"order") == Ok(0)).ok_or(Unprovable)?;
+        let base = n(first,"id")?;
+        if one(host("done").filter(|r| n(r,"id") == Ok(base)))?.get("state") != Some(initial) {
+            return Err(Contradiction)
+        }
+        let moved: Vec<_> = actions.clone().filter(|e| e.get("before") != e.get("after")).collect();
+        let [commit, undo, redo] = moved[..] else { return Err(Failed) };
+        let number = n(commit, "number")?;
+        if s(commit, "row")? != "operation.execute" || !is(commit, "word") || n(commit, "effect_size")? == 0
+            || s(undo, "row")? != "session.undo" || !is(undo, "undo") || n(undo, "target")? != number
+            || s(redo, "row")? != "session.redo" || !is(redo, "redo") || n(redo, "target")? != number
+            || commit.get("before") != Some(initial) || undo.get("after") != Some(initial)
+            || redo.get("after") != commit.get("after") { return Err(Failed) }
+
+        let mut frames = BTreeMap::new();
+        let key = |r: &Value| -> Check<[u64; 4]> { Ok([n(r,"epoch")?, n(r,"id")?, n(r,"row")?, n(r,"frame")?]) };
+        let mut confirmed = BTreeMap::new();
+        let mut outside = BTreeSet::new();
+        if multiple {
+            for f in rows.iter().filter(|r| is(r,"frame")) {
+                if !range.contains(&n(f,"seq")?) || revisions.get(&n(f,"order")?) == Some(&false) {
+                    outside.insert(key(f)?);
+                }
+            }
+        }
+        for &r in &scoped {
+            if is(r, "frame") {
+                if revisions.get(&n(r,"order")?) == Some(&false) { continue }
+                if outside.contains(&key(r)?) { return Err(Unprovable) }
+                if frames.insert(key(r)?, r).is_some() { return Err(Contradiction) }
+            }
+            if is(r, "delivery") {
+                if outside.contains(&key(r)?) { continue }
+                let f = frames.get(&key(r)?).ok_or(Unprovable)?;
+                if confirmed.insert(key(r)?, (*f, r)).is_some() { return Err(Contradiction) }
+            }
+            if is(r,"refused") && n(r,"actions")? != 0 { return Err(Failed) }
+            if is(r,"end") && s(r,"fate")? == "refused" {
+                one(host("refused").filter(|a| a.get("work") == r.get("work") && a.get("id") == r.get("id")))?;
+            }
+        }
+        let mut seen = Vec::new();
+        let mut previous = (0, 0);
+        for look in choices("look") {
+            let id = n(look,"look")?;
+            let mut matched = pictures.iter().filter(|p| p.0 == id);
+            let &(_, ref image, key, prefix) = matched.next().ok_or(Unprovable)?;
+            if matched.next().is_some() { return Err(Unprovable) }
+            if outside.contains(&key) { continue }
+            if look.get("frame") != Some(image) { return Err(Contradiction) }
+            let &(frame, ack) = confirmed.get(&key).ok_or(Unprovable)?;
+            if n(ack,"at")? > n(look,"at")?
+                || n(ack,"seq")? < previous.0 || prefix < previous.1 { return Err(Unprovable) }
+            previous = (n(ack,"seq")?, prefix);
+            seen.push((id, frame, prefix, n(look,"at")?));
+        }
+        let mut used = BTreeSet::new();
+        let mut pressed = BTreeSet::new();
+        let mut turn = None;
+        for e in actions {
+            let order = n(e,"number")?;
+            let action = one(host("action").filter(|a| n(a,"order") == Ok(order)))?;
+            if s(e,"caller")? != "shell" || e.get("epoch") != opening.get("epoch")
+                || action.get("state") != e.get("after") { return Err(Contradiction) }
+            let append = s(e,"row")? == "operation.phase.append_twist";
+            let target = s(e,"row")? == "target.current.set";
+            if !append && !target && e.get("before") == e.get("after") { continue }
+            let route = one(host("dispatch").filter(|d| d.get("id") == action.get("id")))?;
+            if s(action,"work")? != "dispatch" || s(route,"row")? != sha256_hex(s(e,"row")?.as_bytes()) {
+                return Err(Contradiction)
+            }
+            let ticket = n(route,"events")?;
+            let by = if ticket == 0 { route } else { one(host("pressed").filter(|r| n(r,"id") == Ok(ticket)))? };
+            let event = n(by,"press")?;
+            if event == 0 { return Err(Unprovable) }
+            if !used.insert(event) { return Err(Failed) }
+            let received = one(host("press").filter(|r| n(r,"id") == Ok(event)))?;
+            let journal = n(e,"frame")?;
+            let span = seen.windows(2).find(|w| w[0].2 < journal && journal <= w[1].2).ok_or(Unprovable)?;
+            let (lo, hi) = (span[0].3, span[1].3);
+            let sent_at = n(received,"at")?;
+            let mut candidates = choices("press").filter(|r| n(r,"at").is_ok_and(|t| lo <= t && t < hi));
+            let press = candidates.next().ok_or(Unprovable)?;
+            if candidates.next().is_some() { return Err(Unprovable) }
+            if !pressed.insert(n(press,"press")?) { return Err(Failed) }
+            let decision = one(choices("decision").filter(|d| d.get("decision") == press.get("decision")))?;
+            let sent = one(choices("pressed").filter(|r| r.get("press") == press.get("press")))?;
+            if s(sent,"outcome")? != "done" || n(sent,"events")? == 0 || sent_at < n(press,"at")?
+                || n(received,"seq")? >= n(route,"seq")? || n(action,"at")? > hi
+                || n(route,"seq")? >= n(action,"seq")? || n(decision,"at")? > n(press,"at")? { return Err(Unprovable) }
+            if target { continue }
+            if append {
+                turn = Some((order, n(route,"look")?, n(route,"decision")?));
+                continue
+            }
+            if order == number {
+                let (draft, cap, item) = turn.ok_or(Unprovable)?;
+                let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
+                if !exact.single(cap as usize, item as usize, commit.get("steps").ok_or(Unprovable)?) { return Err(Failed) }
+                let id = n(route,"previews")?;
+                if id == 0 { return Err(Failed) }
+                let p = one(host("previews").filter(|p| n(p,"id") == Ok(id)))?;
+                if p.get("state") != Some(initial) || p.get("last") != commit.get("literal")
+                    || p.get("actions") != commit.get("effect_size") || p.get("opening") != opening.get("opening") {
+                    return Err(Contradiction)
+                }
+                if n(decision,"delivery")? == 0 { return Err(Failed) }
+                let delivery = one(choices("delivery").filter(|d| d.get("delivery") == decision.get("delivery")))?;
+                let look = n(delivery,"look")?;
+                let &(_, frame, _, at) = seen.iter().find(|v| v.0 == look).ok_or(Unprovable)?;
+                if n(frame,"previews")? != id || n(frame,"order")? != base || n(p,"order")? < draft
+                    || n(p,"seq")? >= n(frame,"seq")? || n(frame,"seq")? >= n(received,"seq")?
+                    || at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
+                    || n(decision,"at")? > n(press,"at")? { return Err(Failed) }
+                let shown = one(host("look").filter(|r| n(r,"previews") == Ok(id)))?;
+                let before = n(received,"seq")?;
+                let (visible, _) = confirmed.values().filter(|(_,ack)| n(ack,"seq").is_ok_and(|t| t < before))
+                    .max_by_key(|(_,ack)| n(ack,"seq").ok()).ok_or(Unprovable)?;
+                if n(shown,"seq")? >= before || n(visible,"previews")? != id || n(visible,"order")? != base {
+                    return Err(Failed)
+                }
+            }
+        }
+        let live = |f: &Value| n(f,"actions").is_ok_and(|mask| mask & 1 != 0);
+        for e in moved {
+            // A failed build can be handed out again for the same journal action.
+            let head = host("handed").rev().find(|r| r.get("order") == e.get("number")).ok_or(Unprovable)?;
+            let rev = n(head,"id")?;
+            let adopted = host("done").find(|r| n(r,"id") == Ok(rev));
+            if let Some(done) = adopted {
+                if done.get("state") != e.get("after") { return Err(Contradiction) }
+                let start = n(done,"seq")?;
+                if confirmed.values().any(|(f,_)| live(f) && n(f,"order") == Ok(rev)
+                    && n(f,"seq").is_ok_and(|seq| seq > start)) { continue }
+            }
+            let later = confirmed.values().any(|(f,_)| live(f) && n(f,"order").is_ok_and(|id| id > rev)
+                && host("done").any(|d| d.get("id") == f.get("order") && n(d,"seq").ok() < n(f,"seq").ok()));
+            if !later { return Err(Unprovable) }
+            if every_commit || adopted.is_some() { return Err(Failed) }
+        }
+        let home = seen.first().ok_or(Unprovable)?.1;
+        if n(home,"actions")? & 2 == 0 || n(home,"order")? != base { return Err(Unprovable) }
+        let last = seen.last().ok_or(Unprovable)?.1;
+        if n(last,"actions")? & 2 == 0 { return Err(Unprovable) }
+        if s(last,"state")? != s(home,"state")? { return Err(Failed) }
+        let mut moved_view = false;
+        let mut previous = (home, seen[0].2);
+        for &(_, frame, prefix, _) in &seen[1..] {
+            if n(frame,"actions")? & 2 == 0 { continue }
+            if s(frame,"state")? != s(previous.0,"state")? {
+                moved_view = true;
+                // Neither Global drag nor Reset view writes a journal row. Check the change of
+                // direction, not intervening presses while the camera was stationary.
+                for entry in entries {
+                    let at = n(entry,"frame")?;
+                    if previous.1 < at && at <= prefix && (matches!(s(entry,"row"), Ok("view.reset" | "camera.rotate"))
+                        || matches!(s(entry,"history"), Ok("layout" | "moves"))) { return Err(Failed) }
+                }
+            }
+            previous = (frame, prefix);
+        }
+        if moved_view { Ok(Passed) } else { Err(Unprovable) }
+    };
+    check().unwrap_or_else(|outcome| outcome)
+}

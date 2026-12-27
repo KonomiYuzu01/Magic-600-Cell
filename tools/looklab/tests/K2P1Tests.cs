@@ -550,7 +550,8 @@ internal static partial class Program
     {
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"), shell = Repo("renderer/shell/project/Shell.cs");
         foreach (string gone in new[] { "void Committed(", "void Stepped(", "void Refused(", "Moves.Commit(", "Moves.Undo(", "Moves.Redo(" }) Check(!chrome.Contains(gone, StringComparison.Ordinal), "ShellChrome.cs still has " + gone);
-        string answered = shell.Split("private void Answered(")[1].Split("\n    }\n")[0];
+        // The answer's body stands in two functions since the private record names the press of each answer.
+        string answered = shell.Split("private void Answered(")[1].Split("\n    }\n")[0] + shell.Split("private void ApplyAnswer(")[1].Split("\n    }\n")[0];
         Check(!answered.Contains("_chrome", StringComparison.Ordinal) && Regex.Matches(answered, @"TakeReceipts\(\);").Count == 3, "a key's answer tells the chrome something its receipt does not");
     }
 

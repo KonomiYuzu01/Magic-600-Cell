@@ -59,6 +59,13 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The open script that the field shows as the session has it, or null (<see cref="ScriptField.Shows"/>).</summary>
     Document? Shows { get; }
 
+    /// <summary>A new script with a text that the host gave (<see cref="ScriptField.Fresh"/>): null, or why there is none.</summary>
+    string? Fresh(string text);
+
+    /// <summary>Saves the field's script as the rows do, where it is not saved. <paramref name="then"/> gets null once it is, or why it
+    /// is not; it is not called after a file dialog that the solver left.</summary>
+    void Save(Action<string?> then);
+
     /// <summary>What the solver chose for a text that the session refused.</summary>
     void Copy();
     void Take();
@@ -137,7 +144,10 @@ internal sealed class ServicesAdapter : IServicesAdapter
         ShellAdapters.Lifecycle.Texts(null);
     }
 
-    public void Execute(string command, string? argument, UserEvent? asked)
+    public void Execute(string command, string? argument, UserEvent? asked) => Execute(command, argument, asked, _ => { });
+
+    // `done` gets how often the window had spoken before the row ran (ChromeFrame.Said).
+    private void Execute(string command, string? argument, UserEvent? asked, Action<int> done)
     {
         if (_services is not { } services)
         {
@@ -160,8 +170,10 @@ internal sealed class ServicesAdapter : IServicesAdapter
                 // The answer comes later: the window may have another host by then.
                 if (ReferenceEquals(_services, services))
                 {
+                    var before = seat.Frame.Said;
                     chosen(paths[0]);
                     Ran(services, command);
+                    done(before);
                 }
             });
             if (why != null)
@@ -170,8 +182,39 @@ internal sealed class ServicesAdapter : IServicesAdapter
             }
             return;
         }
+        var spoke = _seat?.Frame.Said ?? 0;
         services.Run(command, argument, asked);
         Ran(services, command);
+        done(spoke);
+    }
+
+    public string? Fresh(string text)
+    {
+        if (_services is not { } services)
+        {
+            return SessionRows.NoSession;
+        }
+        var why = services.Field.Fresh(text, UserEvent.Click("modules"));
+        Ran(services, "file.document.new");
+        return why;
+    }
+
+    public void Save(Action<string?> then)
+    {
+        if (_services is not { } services || Shows is not { Held: { } script })
+        {
+            then(SessionRows.NoSession);
+            return;
+        }
+        // The row says itself why it did not save; that reason goes on, or the next words would hide it.
+        void Ends(int before) => then(!services.Unsaved.Any(script.Is) ? null
+            : _seat?.Frame is { Message: { } why } frame && frame.Said != before ? why : "the script is not saved");
+        if (services.Unsaved.Any(script.Is))
+        {
+            Execute(script.File == null ? SaveAsRow : "file.document.save", null, UserEvent.Click("editor"), Ends);
+            return;
+        }
+        Ends(0);
     }
 
     private void Ran(SessionServices services, string command)
@@ -519,6 +562,7 @@ public partial class Shell
             lost.Add(new Loss("A preview that is not committed"));
         }
         lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));
+        lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));
         if (_chrome is { } chrome)
         {
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>

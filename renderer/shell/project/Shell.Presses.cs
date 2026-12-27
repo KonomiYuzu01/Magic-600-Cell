@@ -51,7 +51,7 @@ public partial class Shell
             return;
         }
         var code = KeyChord.Code(key.PhysicalKeycode) ?? key.PhysicalKeycode.ToString();
-        var input = new MotionKey(code, name, key.Pressed, key.Echo, EventLog.Now(), facts, binding.Command) { Own = new OwnPress(name, binding, Seen()) };
+        var input = new MotionKey(code, name, key.Pressed, key.Echo, _evidence == null ? EventLog.Now() : _received, facts, binding.Command) { Own = new OwnPress(name, binding, Seen()) };
         if (!D02.ShellMotion.TryQueue(input, SendTurn))
         {
             SendTurn(input, false);
@@ -59,8 +59,9 @@ public partial class Shell
     }
 
     /// <summary>Why a click on the picture turned or picked nothing, at the edge of the view that was clicked.</summary>
-    private void RefuseClick(ulong? view, string why)
+    private void RefuseClick(ulong? view, string why, long at)
     {
+        _evidence?.Evidence(7, at);
         if (_chrome?.Frame is { } frame && IsInstanceValid(frame))
         {
             frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, why, true);

@@ -89,6 +89,16 @@ impl Fate {
 /// What a row says beside its place in the launch.
 #[derive(Clone, Copy, Debug)]
 enum Row {
+    Press(u64),
+    Posted(u64, u64),
+    Seen(u64),
+    Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64 },
+    Refusal { work: Kind, id: u64, press: u64, reason: Digest, changed: bool },
+    Preview { opening: u64, id: u64, order: u64, base: Digest, draft: Digest, literal: Digest, size: u64 },
+    Assigned(u64, u64, u64),
+    Adopted(u64, Digest),
+    Drawn { key: [u64; 4], revision: u64, preview: u64, camera: Digest, panes: u64 },
+    Confirmed([u64; 4]),
     Opening { opening: u64, genesis: Digest, epoch: u64 },
     Closing { opening: u64 },
     Begin { work: Kind, id: u64, opening: u64, command: Option<Digest> },
@@ -115,7 +125,35 @@ impl Line {
     fn body(&self, launch: u64) -> String {
         let digest = |digest: &Digest| Value::String(hex(digest));
         let named = |work: Kind| text(KINDS[work as usize]);
+        let frame = |[device, surface, generation, sequence]: [u64; 4]| vec![
+            ("epoch", int(device)), ("id", int(surface)), ("row", int(generation)), ("frame", int(sequence)),
+        ];
         let (kind, own) = match &self.row {
+            Row::Press(id) => ("press", vec![("id", int(*id))]),
+            Row::Posted(id, press) => ("pressed", vec![("id", int(*id)), ("press", int(*press))]),
+            Row::Seen(id) => ("look", vec![("previews", int(*id))]),
+            Row::Route { id, press, ticket, row, preview, cap, item } => ("dispatch", vec![
+                ("id", int(*id)), ("press", int(*press)), ("events", int(*ticket)), ("row", digest(row)),
+                ("previews", int(*preview)), ("look", int(*cap)), ("decision", int(*item)),
+            ]),
+            Row::Refusal { work, id, press, reason, changed } => ("refused", vec![
+                ("work", named(*work)), ("id", int(*id)), ("press", int(*press)), ("command", digest(reason)),
+                ("actions", int(*changed as u64)),
+            ]),
+            Row::Preview { opening, id, order, base, draft, literal, size } => ("previews", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("order", int(*order)), ("state", digest(base)),
+                ("command", digest(draft)), ("last", digest(literal)), ("actions", int(*size)),
+            ]),
+            Row::Assigned(opening, order, id) => ("handed", vec![
+                ("opening", int(*opening)), ("order", int(*order)), ("id", int(*id)),
+            ]),
+            Row::Adopted(id, state) => ("done", vec![("id", int(*id)), ("state", digest(state))]),
+            Row::Drawn { key, revision, preview, camera, panes } => {
+                let mut own = frame(*key);
+                own.extend([("order", int(*revision)), ("previews", int(*preview)), ("state", digest(camera)), ("actions", int(*panes))]);
+                ("frame", own)
+            }
+            Row::Confirmed(key) => ("delivery", frame(*key)),
             Row::Opening { opening, genesis, epoch } => {
                 ("opening", vec![("opening", int(*opening)), ("genesis", digest(genesis)), ("epoch", int(*epoch))])
             }
@@ -158,6 +196,7 @@ struct State {
     /// The work that goes on, and the opening it belongs to.
     works: BTreeMap<(Kind, u64), u64>,
     open: Vec<u64>,
+    press: u64,
 }
 
 impl State {
@@ -214,7 +253,7 @@ impl Record {
         let writer = std::thread::Builder::new().name("c600-shell-evidence".to_owned());
         let writer = writer.spawn(move || drop(write(&waiting, pipe, launch))).ok()?;
         let (out, works, open) = (Some((rows, writer)), BTreeMap::new(), Vec::new());
-        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open };
+        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open, press: 0 };
         Some(Record { hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
 
@@ -293,7 +332,7 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
 
 /// One host of the launch, the first of which starts the record. Its drop comes after everything else of it: the last
 /// one's ends the record.
-pub(crate) struct Host(Option<&'static Record>);
+pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>);
 
 impl Host {
     pub(crate) fn new() -> Host {
@@ -301,7 +340,7 @@ impl Host {
         if let Some(record) = record {
             record.hosts.fetch_add(1, Ordering::SeqCst);
         }
-        Host(record)
+        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))))
     }
 }
 
@@ -341,6 +380,81 @@ impl Drop for Work {
 }
 
 type Layer = CommandLayer<JournalStore>;
+
+/// One entry for the window. A posted ticket can be reported after its worker has already answered.
+#[no_mangle]
+pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
+    let Some(record) = record() else { return };
+    let mut state = record.state();
+    let press = if value == 0 { state.press } else { value };
+    let row = match kind {
+        1 => {
+            state.press = value;
+            if value == 0 { return }
+            Row::Press(value)
+        }
+        8 => { state.press = value; return }
+        2 => Row::Posted(other, value),
+        3 => Row::Seen(value),
+        4..=7 => Row::Refusal { work: Kind::Dispatch, id: 0, press, reason: sha256(&kind.to_le_bytes()), changed: false },
+        _ => { state.lost += 1; return }
+    };
+    state.tell(row);
+}
+
+fn key(s: &c600_display::pick::FrameStamp) -> [u64; 4] {
+    [s.device_epoch, s.surface, s.surface_generation, s.sequence]
+}
+
+impl Host {
+    pub(crate) fn adopted(&self, revision: u64, state: &str) {
+        let Some(r) = self.0 else { return };
+        let Some(hash) = digest(state) else { return r.lose() };
+        r.state().tell(Row::Adopted(revision, hash));
+    }
+
+    pub(crate) fn drawn(&self, s: &c600_display::pick::FrameStamp, preview: &crate::preview::PreviewDrawing, panes: &[crate::Pane]) {
+        let Some((r, view)) = self.0.zip(self.1.as_ref()) else { return };
+        let live = |p: &crate::Pane| p.flags & c600_render::abi::PANE_PREVIEW == 0;
+        let camera = sha256(view.map(u32::to_le_bytes).as_flattened());
+        let global = panes.is_empty() || panes.iter().any(|p| live(p) && p.view == crate::VIEW);
+        let panes = if s.publication_generation == 0 { 0 } else { (global || panes.iter().any(live)) as u64 + 2 * global as u64 };
+        let preview = preview.whole(s.sequence).unwrap_or(0);
+        r.state().tell(Row::Drawn { key: key(s), revision: s.engine_revision, preview, camera, panes });
+    }
+
+    pub(crate) fn confirmed(&self, s: &c600_display::pick::FrameStamp) {
+        if let Some(r) = self.0 { r.state().tell(Row::Confirmed(key(s))); }
+    }
+}
+
+impl Work {
+    pub(crate) fn route(&self, input: Option<&crate::results::KeyInput>, row: &str, args: &Value) {
+        let Some((r, (_, id))) = self.0 else { return };
+        let number = |k| args.get(k).and_then(Value::as_i64).unwrap_or(0).max(0) as u64;
+        let (cap, item) = if row == "target.current.set" {
+            (number("piece"), number("destination"))
+        } else if args.get("letters").is_none() && (args.get("rotation").is_some() || args.get("letter").is_some()) {
+            let item = crate::turns::letters(args).and_then(|v| v.first().copied()).unwrap_or_default().1;
+            (number("cap"), item.max(0) as u64)
+        } else { (0, 0) };
+        let (preview, row) = (number("preview"), sha256(row.as_bytes()));
+        let ticket = input.and_then(|key| key.ticket).unwrap_or(0);
+        let mut state = r.state();
+        let press = if ticket != 0 || input.is_some_and(|key| key.repeat) { 0 } else { state.press };
+        state.tell(Row::Route { id, press, ticket, row, preview, cap, item });
+    }
+
+    pub(crate) fn refusal(&self, answer: Result<&Receipt, &LayerError>, before: &c600_command::Position, after: &c600_command::Position) {
+        let Some((r, (work, id))) = self.0 else { return };
+        let error = match answer {
+            Err(error) | Ok(Receipt { status: Status::Refused(error) | Status::Failed(error), .. }) => error,
+            _ => return,
+        };
+        let reason = sha256(error.code.as_bytes());
+        r.state().tell(Row::Refusal { work, id, press: 0, reason, changed: before != after });
+    }
+}
 
 /// Whether the command of `receipt` has not ended: it runs, or its job still waits. An `accepted` without a job is the
 /// layer's last word on a view row.
@@ -405,6 +519,19 @@ impl Default for Solve {
 }
 
 impl Solve {
+    pub(crate) fn handed(&self, order: u64, revision: u64) {
+        if let Some(r) = self.record { r.state().tell(Row::Assigned(self.opening, order, revision)); }
+    }
+
+    pub(crate) fn preview(&self, layer: &Layer, job: Option<u64>) {
+        let Some(r) = self.record else { return };
+        let Some(p) = layer.preview().filter(|p| Some(p.id) == job) else { return };
+        let (Some(base), Some(draft), Some(literal)) =
+            (digest(&layer.revision().digest), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
+        r.state().tell(Row::Preview { opening: self.opening, id: p.id, order: self.told, base, draft, literal,
+            size: p.effect.source().len() as u64 });
+    }
+
     /// The solve in `folder` at the order `told`. The host may still give it back: what is sent to it before it is open
     /// belongs to no opening.
     pub(crate) fn of(folder: &Path, told: u64) -> Solve {
@@ -594,3 +721,22 @@ mod os {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
+    #[cfg(windows)]
+    use std::os::windows::io::OwnedHandle as Owned;
+    #[cfg(unix)]
+    use std::os::fd::OwnedFd as Owned;
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let record = Box::leak(Box::new(Record::over(File::from(Owned::from(writer)), 1).unwrap()));
+    let mut solve = Solve { record: Some(record), genesis: Some([0; 32]), opening: 0, told: 0 };
+    solve.open(1);
+    play(solve);
+    record.stop();
+    let mut rows = String::new();
+    reader.read_to_string(&mut rows).unwrap();
+    rows.lines().map(|line| json::parse(line.as_bytes()).unwrap())
+        .filter(|r| r.get("kind") == Some(&text("refused")) && r.get("work") == Some(&text("job")))
+        .map(|r| r.get("actions").unwrap().as_i64().unwrap()).collect()
+}

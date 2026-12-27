@@ -85,6 +85,7 @@ fn class(t: &Transaction) -> &'static str {
         PARTIAL_UNDO_ROW => "partial_undo",
         "session.new" | "session.practice" => "opening",
         "session.reset" => "reset",
+        super::marks::RESTORE_ROW => "return",
         _ => match t.kind {
             TransactionKind::Commit => "word",
             TransactionKind::Crossing => "jumble_on",

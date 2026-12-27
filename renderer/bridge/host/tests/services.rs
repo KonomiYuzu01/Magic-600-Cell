@@ -469,6 +469,25 @@ fn view(name: &str) -> Value {
     json::object([("view", string(name)), ("source", args([("built_in", MODULE)]))])
 }
 
+#[test]
+fn module_and_record_views_share_the_four_panes() {
+    let run = Run::open("views");
+    let extra = |name, source| json::object([("view", string(name)), ("source", args([("built_in", source)]))]);
+    run.done("view.open", extra("map", "orbits/0"));
+    assert_eq!(run.refused("view.open", view("map")).0, "EV3:input.view_id_in_use");
+    run.done("view.open", view("chart"));
+    assert_eq!(run.views().len(), 4);
+    let ceiling = "EV3:resource_limit.display_plan_ceiling";
+    assert_eq!(run.refused("view.open", extra("past", "record/0")).0, ceiling);
+    assert_eq!(run.refused("view.open", view("second")).0, ceiling);
+    run.done("view.close", args([("view", "map")]));
+    assert_eq!(run.refused("view.open", extra("chart", "record/0")).0, "EV3:input.view_id_in_use");
+    run.done("view.open", extra("past", "record/0"));
+    run.done("view.close", args([("view", "chart")]));
+    run.done("view.close", args([("view", "past")]));
+    assert_eq!(run.views().len(), 2);
+}
+
 /// A new session has every service, and a reopened one has them again: the recording, the record's value and the saved
 /// document are there, and the further view, the open folders and the module versions went with the old session.
 #[test]

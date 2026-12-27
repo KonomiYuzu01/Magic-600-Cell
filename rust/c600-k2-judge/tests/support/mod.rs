@@ -365,6 +365,18 @@ impl Solve {
         word
     }
 
+    /// Stages, previews, and commits a `jumble.scramble` with Jumble on.
+    pub fn jumble_scramble(&mut self, seed: i64, length: i64) {
+        let r = self.send("jumble.scramble", object([("seed", Value::Int(seed)), ("length", Value::Int(length))]));
+        assert!(matches!(r.status, Status::Running(_)), "{r:?}");
+        self.layer.run_jobs();
+        let ended = self.layer.outcome(&r.command, &r.request).unwrap();
+        assert!(matches!(ended.status, Status::Completed(_)), "{ended:?}");
+        self.preview(object([("draft", object([("record", text("jumble/scramble"))]))]));
+        let commit_args = self.layer.word_preview().unwrap().commit_args();
+        self.send("jumble.word.commit", commit_args);
+    }
+
     /// Records what `work` does under `name`.
     pub fn record(&mut self, name: &str, work: impl FnOnce(&mut Self)) {
         self.send("recording.start", object([("name", text(name))]));

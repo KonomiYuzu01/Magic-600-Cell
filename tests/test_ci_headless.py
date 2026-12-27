@@ -380,7 +380,8 @@ class BridgePartsTests(unittest.TestCase):
         names = [f"openings::step_{n:02}" for n in range(37)] + [f"a_{n}" for n in range(50)]
         listing = "".join(f"{name}: test\n" for name in reversed(names)) + "one: benchmark\n\n36 tests, 1 benchmark\n"
         # A name that two programs share is listed twice and stands once: the part that has it runs both.
-        listed = self.ffi.names_of(listing + "a_1: test\n")
+        # A documentation test is not dealt out: the first part runs them all.
+        listed = self.ffi.names_of(listing + "a_1: test\nhost/src/lib.rs - Host (line 3): test\n")
         self.assertEqual(listed, sorted(names))
         parts = [self.ffi.of_part(listed, part) for part in range(1, self.ffi.PARTS + 1)]
         self.assertEqual(sorted(name for part in parts for name in part), sorted(names))

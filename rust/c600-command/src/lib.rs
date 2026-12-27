@@ -417,8 +417,8 @@
 //!   refusal never overwrites a stored record.
 //! - Draft ruling 5: a token whose authenticator fails is `KN5:auth.token_invalid`; one that verifies but names another
 //!   session or epoch is `KN5:stale.token_mismatch`.
-//! - Draft ruling 7: `session.checkpoint.save` follows `command-table.json`, a commit row that takes a token; it is not
-//!   built yet. M6's `session.checkpoint` takes no token.
+//! - Draft ruling 7: `session.checkpoint.save` follows `command-table.json`, a commit row that takes a token
+//!   ([`layer::marks`]). M6's `session.checkpoint` takes no token.
 //! - A commit token binds the SHA-256 of the kernel's identity block ([`identity_json`]) and the preview's
 //!   dependencies (KN0.8); an undo or redo token binds the state and protection revisions and the hint (LI.6).
 //! - `confirm` is an optional boolean argument of a row with the `confirm` gate or an action guard.
@@ -750,8 +750,12 @@ pub use layer::library::{
 };
 pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
+pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
-pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
+pub use layer::scramble::{
+    jumble_scramble_draft, jumble_scramble_letters, BuiltJumbleScramble, JumbleScrambleJob, Scramble, GENERATOR,
+    JUMBLE_GENERATOR, JUMBLE_LATTICE_TURNS, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW,
+};
 pub use layer::setups::TableWay;
 pub use layer::solving;
 pub use layer::{
@@ -836,6 +840,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/listing.rs", include_bytes!("layer/listing.rs")),
     ("c600-command/src/layer/macro_notes.rs", include_bytes!("layer/macro_notes.rs")),
+    ("c600-command/src/layer/marks.rs", include_bytes!("layer/marks.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
@@ -848,6 +853,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
+    ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),

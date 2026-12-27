@@ -15,7 +15,9 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
+//! | `{"read": "solve.time"}` | seconds (null if unknown), running, since, interrupted and a one-time notice |
 //! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record and the words on it ([`c600_command::layer::solve_record`]) |
+//! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
@@ -142,7 +144,16 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
         "solve.completion" => completion(layer, &asked),
+        "solve.time" if bare => {
+            let mut time = layer.solve_time();
+            if let (Value::Object(fields), true) = (&mut time, layer.take_interruption()) {
+                let notice = "The time stopped at an interruption; up to 30 seconds may be missing.";
+                fields.insert("notice".into(), text(notice));
+            }
+            Ok(time)
+        }
         "solve.record" => record(layer, &asked),
+        "checkpoints" => checkpoints(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
@@ -172,6 +183,15 @@ fn record<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Err
     let solve = asked.get("solve").and_then(Value::as_i64).and_then(|solve| u64::try_from(solve).ok());
     let solve = solve.filter(|_| asked.as_object().is_some_and(|fields| fields.len() == 1));
     layer.solve_record(solve.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "a record is that of one solve"))?)
+}
+
+fn checkpoints<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Error> {
+    let fields = asked.as_object().filter(|fields| fields.len() == 2 && fields.contains_key("after"));
+    let number = |name| fields?.get(name)?.as_i64().and_then(|number| u64::try_from(number).ok());
+    let (limit, after) = (number("limit").filter(|n| (1..=PAGE_LIMIT as u64).contains(n)), number("after"));
+    let limit = limit.filter(|_| after.is_some() || asked.get("after") == Some(&Value::Null));
+    let form = || Error::new(code::ARGUMENT_FORM, "a page of the marks takes a limit and the last one before it");
+    layer.checkpoints(after, limit.ok_or_else(form)? as usize)
 }
 
 fn library<S: Store>(layer: &CommandLayer<S>, effects: &Effects, asked: &Value) -> Result<Value, Error> {
@@ -359,6 +379,11 @@ pub unsafe extern "C" fn m6h_solve_read(handle: *mut ShellHost, request: *const 
     unsafe {
         with_host(handle, |shell| {
             let request = utf8(request, request_len, "request")?;
+            if shell.turns_read()?.layer().is_ok_and(|layer| layer.timer_interrupted())
+                && json::parse(request.as_bytes()).ok() == Some(json::object([("read", text("solve.time"))]))
+            {
+                crate::lifecycle::pause(shell);
+            }
             let turns = shell.turns_read()?;
             let beside = Beside::of(turns);
             let layer = turns.layer().map_err(|error| (M6H_E_SESSION, error))?;
