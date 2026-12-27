@@ -6,7 +6,9 @@
 tools/agents/gemini_models.json maps each task to its pool and model (owner, 23 December 2026). The review pool runs
 code-read (routine critical-path reads), deep-read (large content: a line's finished candidate, a freeze, a core
 interface), debug and ui-check on gemini-4-neon, and text-check and simple (small, well-defined work) on
-gemini-helium; the solver pool runs solver-assist and stage3-batch, and the stage4 pool stage4-copy, on gemini-4-neon.
+gemini-helium. On gemini-4-neon, the run1 and run2 pools run solver-run1 and solver-run2, the shares of K2's two formal
+solver-agent runs (owner, 27 December 2026: USD 10 and USD 40 of the GBP 71); the solver pool holds what solver-assist
+had spent before that, and the stage4 pool runs stage3-batch and stage4-copy with what is left.
 The file also holds each model's thinking level (HIGH for all), which every request sets explicitly, its dated USD
 prices (a call is priced on its UTC day), the share of the input price that cached input bills at, the exchange rate
 and the GBP pools. The key is read from GEMINI_API_KEY only when a request is made and travels only in

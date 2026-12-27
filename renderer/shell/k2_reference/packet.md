@@ -364,7 +364,8 @@ they do in the paid channel. The client's summary of a long conversation is its 
   and whole usage included; an unfinished streaming start event with `stop_reason: null` is refused and stops the run). On
   `schema_enforcement_failed`, the reply settles, the driver throws such a reply away and runs none of its tools, and a
   resend is a new request with its own reservation.
-- **Both caps are guarantees**: USD 100 for all, USD 8 for a unit of M3 and USD 4 for one of M6, its entry and its questions included.
+- **Every cap is a guarantee**: USD 100 for all, of it USD 80 for `run2` and USD 20 for `run1` with every other run (owner, 27 December
+  2026), USD 8 for a unit of M3 and USD 4 for one of M6, its entry and its questions included.
   Before a request is sent, one bound is weighed against both, under one lock, together with what was booked and what is still
   reserved: every byte of the body as a token, but 4,784 for each picture, all that the unit's replies had before, and the whole
   output limit, at the one-hour write price, the dearest of all. No token count and no estimate goes into it. If it does not fit,

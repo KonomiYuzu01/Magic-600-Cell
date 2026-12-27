@@ -896,9 +896,9 @@ class Spending(unittest.TestCase):
         self.ledger.create()
 
     def fill(self, units=19):
-        """Settles `units` requests of exactly USD 5 each."""
+        """Settles `units` requests of exactly USD 5 each: the first sixteen take the second run's share whole, the rest the other."""
         for n in range(units):
-            unit = f"fill/M3/{n + 1}"
+            unit = f"{'run2' if n < 16 else 'fill'}/M3/{n + 1}"
             spend.send(unit, body(585_000, unit=unit), Api(usage(hour=585_000, output=16_000)))
 
     def lose(self, unit, request, **more):
@@ -1866,7 +1866,7 @@ spend.send(UNIT, {request}, transport)
         # Twelve requests of USD 7.72 fit under the cap. Both checkouts ask for the last one of them at once.
         spend.LEDGER = home / ".magic600" / "k2-spend" / "ledger.jsonl"
         for n in range(11):
-            unit = f"fill/M3/{n + 1}"
+            unit = f"{'run2' if n < 10 else 'fill'}/M3/{n + 1}"
             self.lose(unit, body(925_000, unit=unit))
         both = [start("one"), start("two")]
         self.assertEqual(sorted(said(child).split(":")[0] for child in both), ["refused", "sent"])

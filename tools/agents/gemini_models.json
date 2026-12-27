@@ -17,7 +17,7 @@
   "key_env": "GEMINI_API_KEY",
   "usd_per_gbp": {"usd": 94, "gbp": 71, "note": "owner's figures: GBP = USD / (94/71)"},
   "cached_input_fraction": 0.05,
-  "pools_gbp": {"review": 25, "solver": 35, "stage4": 11},
+  "pools_gbp": {"review": 24.4, "solver": 5.4, "run1": 7.55, "run2": 30.21, "stage4": 3.44},
   "models": {
     "gemini-4-carbon": {"thinking_level": "HIGH", "thinking_allowance_tokens": 32768, "prices": [
       {"until": "2026-11-30", "input": 2.00, "output": 10.00},
@@ -38,7 +38,9 @@
     "text-check": {"pool": "review", "model": "gemini-helium"},
     "simple": {"pool": "review", "model": "gemini-helium"},
     "solver-assist": {"pool": "solver", "model": "gemini-4-neon"},
-    "stage3-batch": {"pool": "solver", "model": "gemini-4-neon"},
+    "solver-run1": {"pool": "run1", "model": "gemini-4-neon"},
+    "solver-run2": {"pool": "run2", "model": "gemini-4-neon"},
+    "stage3-batch": {"pool": "stage4", "model": "gemini-4-neon"},
     "stage4-copy": {"pool": "stage4", "model": "gemini-4-neon"}
   }
 }

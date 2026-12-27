@@ -1828,6 +1828,29 @@ class Paid(Case):
         self.assertEqual((result["stops_run"], result["reason"]), (True, "budget refused"))
         self.assertGreater(done, 1)
 
+    def test_k2_p4_07_each_formal_run_has_its_own_share(self):
+        """Owner, 27 December 2026: USD 20 for the first run and all that is not the second, USD 80 for the second."""
+        self.assertEqual((spend.RUN_CAPS, spend.OTHER_CAP, spend.CAP), ({"run2": 80 * spend.USD}, 20 * spend.USD, 100 * spend.USD))
+        books = spend.Books()
+        for unit, settled in (("run1/M3/1", 7), ("small-1/M6/1", 2), ("run2/M3/1", 30)):
+            books.units[unit] = {"settled": settled * spend.USD}
+        books.open = {"r1": {"unit": "run1/M3/1", "nano": spend.USD}, "r2": {"unit": "run2/M3/1", "nano": 5 * spend.USD}}
+        for unit in ("run1/M6/1", "small-1/M6/1", "run20/M6/1", "never-begun/M6/1"):
+            self.assertEqual(books.share(unit), (20 * spend.USD, 10 * spend.USD), unit)
+        self.assertEqual(books.share("run2/M6/9"), (80 * spend.USD, 35 * spend.USD))
+
+    def test_k2_p4_07_a_run_ends_at_its_share(self):
+        """The first run is refused at its own share although the cap of both has room."""
+        with mock.patch.object(spend, "OTHER_CAP", 7 * spend.USD):
+            for number in range(1, 9):
+                result, _ = self.simulated("M6", number)
+                status = spend.Ledger().status()
+                self.assertLessEqual(status["settled"] + status["reserved"], 7)
+                if result["reason"] == "budget refused":
+                    break
+        self.assertEqual((result["stops_run"], result["reason"]), (True, "budget refused"))
+        self.assertGreater(status["left"], 90)
+
 
 def alive(pid):
     """Whether this process runs, on Windows."""
