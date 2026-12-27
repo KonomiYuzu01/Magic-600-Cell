@@ -121,10 +121,11 @@ internal sealed partial class ShellFilter : VBoxContainer
     {
         bool asked = _replace.HasFocus() || _keep.HasFocus();
         FilterState? now = _filter.Now;
-        string? closed = now == null ? RowWords.Plain(SessionRows.NoSession) : !_filter.Current ? SolveFilter.Earlier : _filter.Busy ? "It still works on the last press" : null;
-        _applied.Text = now?.Filter?.Text ?? ""; _applied.Visible = _applied.Text.Length > 0;
+        bool jumbled = now?.Jumble == true;
+        string? closed = now == null ? RowWords.Plain(SessionRows.NoSession) : now.Jumble ? SolveRail.JumbleOff : !_filter.Current ? SolveFilter.Earlier : _filter.Busy ? "It still works on the last press" : null;
+        _applied.Text = jumbled ? "" : now?.Filter?.Text ?? ""; _applied.Visible = _applied.Text.Length > 0;
         (string text, string token, string more) = _filter.Sign ?? ("Every piece shows", "text.dim", "");
-        Say(_state, now == null ? closed : text, token); _state.TooltipText = more;
+        Say(_state, now == null || jumbled ? closed : text, token); _state.TooltipText = jumbled ? "" : more;
         // A control that is hidden loses the keyboard, so only a number that is gone is hidden.
         FilterNumber[] numbers = _filter.ShownNumbers().Concat(_filter.KeptNumbers()).Concat(_filter.CountNumbers()).ToArray();
         foreach (var ((of, set), button) in _numbers) button.Visible = numbers.Any(one => one.Of == of && one.Set == set);
@@ -135,10 +136,11 @@ internal sealed partial class ShellFilter : VBoxContainer
             button.AddThemeColorOverride("font_pressed_color", _tokens().C("lamp.active"));
             Can(button, number.Not, number.Pair.Slots.ToString("N0", CultureInfo.InvariantCulture) + " stickers. Press: both views mark these pieces");
         }
-        Can(_all, closed ?? _filter.NoEverything, "Count and apply the focus layer of every piece"); Can(_edit, _filter.NoEdit, "Write the applied focus layer into the line below");
+        Can(_all, closed ?? _filter.NoEverything, "Count and apply the focus layer of every piece"); Can(_edit, closed ?? _filter.NoEdit, "Write the applied focus layer into the line below");
         Presets(now?.Presets ?? Array.Empty<string>(), closed ?? _filter.NoPreset);
         _orbits.Show(_filter.Orbits);
         Say(_working, WorkingWord, "text.dim"); _orbit.Select(now?.WorkingOrbit ?? -1);
+        if (jumbled) _orbit.Select(-1);
         Can(_orbit, closed, "The orbit that you work on. The focus layer's orbits stay");
         if (_near.Text != _filter.Near) _near.Text = _filter.Near;
         if (now == null && _name.Text.Length > 0) _name.Text = "";

@@ -1071,6 +1071,8 @@ public sealed class ShellChrome
                             else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
                         }
                     host.SetDrawnWithoutCap(live && picks);
+                    ShellSlice.Forget();
+                    if (picks) ShellRaw.Forget();
                 }
                 ShellLocal.PuzzleChanged += FollowPuzzle;
                 frame.TreeExiting += () => ShellLocal.PuzzleChanged -= FollowPuzzle;

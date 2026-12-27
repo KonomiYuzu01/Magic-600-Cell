@@ -91,6 +91,16 @@ public static class ShellRaw
         return null;
     }
 
+    /// <summary>Turns off the raw view when leaving Jumble mode.</summary>
+    public static void Forget()
+    {
+        if (Model.On)
+        {
+            Model.Toggle();
+            Changed();
+        }
+    }
+
     private static void Changed()
     {
         ShellSlice.Restyle = true;
