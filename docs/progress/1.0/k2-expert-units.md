@@ -160,7 +160,8 @@ solver's.
 of locks (`protection.net_check`, `strict_check`), the setups to a place (`setups.setups_for`), stars by their table place (`recipes.star_step`).
 Missing, and wanted before run 1:
 
-1. a script that reads the solve in progress, its buffers, roles and locks included;
+1. a script that reads the solver's choices: the orbit, the buffers, the target, the picked pieces and the locks. Where every piece is and how it is
+   turned it reads already, as long as Jumble is off;
 2. a script that draws on the puzzle: marks at pieces and places, lines from stop to stop, in both views. Today it draws only in a panel of its own;
 3. a click on a piece as the input of the solver's own tool, and a key or a button that runs it again;
 4. the measured number of factors that one preview holds.
