@@ -45,6 +45,41 @@ const PAGED: &str = "edition \"6cs-1\";\nmodule paged requires [];\n\n\
     return read_snapshot<record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, \
     solved: Bool }>, next: Text }>(\"journal\", record { cursor = \"\", from = \"\", limit = 8 });\n}\n";
 const PAGED_ROW: &str = "tool.paged.last";
+
+#[test]
+fn choices_and_positions_share_the_launch_copy() {
+    let source = r#"edition "6cs-1";
+module mine requires [];
+export command locate() -> Int effects [snapshot] {
+    let c = read_snapshot<record {
+        buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>,
+        picked: List<Nat>, target: List<Nat>, wanted: List<Nat> }>("choices", ());
+    let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int,
+        piece: Nat, position: Int, slots: List<Nat> }>>("positions", c.wanted);
+    return index(rows, 0).position;
+}
+"#;
+    let (host, editor) = (Host::open("choices"), Editor::new());
+    install(&host, &editor, source);
+    let choose = |row: &str, args: &str| {
+        let (receipt, _) = host.invoke_with(row, args);
+        assert_eq!(status(&receipt), "completed", "{receipt:?}");
+    };
+    choose("orbit.switch", r#"{"orbit":33}"#);
+    choose("target.current.set", r#"{"piece":364,"destination":431}"#);
+    let row = "tool.mine.locate";
+    start(&host, row);
+    let (run, result) = host.ran();
+    assert_eq!(field(&run, "status"), "completed", "{run:?}");
+    assert_eq!(field(&result, "output"), "{\"int\":\"364\"}\n");
+    choose("buffer.assign", r#"{"role":"B","position":237}"#);
+    host.present();
+    assert_eq!(field(&host.programs().1, "state"), "void");
+    start(&host, row);
+    host.present();
+    choose("buffer.assign", r#"{"role":"A","position":115}"#);
+    assert_eq!(field(&host.ran().0, "status"), "void");
+}
 /// A module of the research tier.
 const RESEARCH: &str = include_str!("../../../../rust/c600-library/src/research_slp.6cs");
 /// Far below the timeouts of 60 s that end a start or a run too, and far above what a stop takes on a busy machine.

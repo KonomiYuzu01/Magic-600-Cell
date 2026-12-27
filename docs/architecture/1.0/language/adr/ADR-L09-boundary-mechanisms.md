@@ -142,3 +142,28 @@ receives and the fixed acknowledgement under capability separation (BND.42, BND.
 capability-dependent budget ceiling (BND.62). The rule for drafts (BND.58) follows the preview refusal in BND.84;
 the capture of `propose` outside the solving profile (BND.60) remains an integrator mechanism under the interim reading.
 The owner should also see BND.59: the interim reading does not say what an own tool may read or show in a solving session.
+
+## Implementation note, 26 December 2026
+
+The [orbit tool decision](../../../../wiki/decisions/owner-decisions-2026-12-26-expert-automation.md#the-orbit-tool-orbit-tool)
+and [its requirements](../../../../progress/1.0/k2-expert-units.md) add one state-dependent read to the
+[version 1 base tier](../../../../language/policy.md). The previous entries keep their bytes. The list digest and
+therefore the policy identity change under ADR-L09.6. The accepted mechanisms above stand.
+
+With Jumble off, a script reads `read_snapshot<T>("choices", ())`. The unit argument directs the read to the engine.
+The six fields of `T` are lists of natural numbers in this order.
+
+| Field | Meaning |
+| --- | --- |
+| `buffer_a`, `buffer_b` | The home position of the buffer that the solver assigned to this role, or the empty list. |
+| `locked_orbits` | Protected orbit numbers in increasing order |
+| `orbit` | Working orbit number |
+| `picked` | Selected pieces in increasing order. The host refuses more than 1,000 and reports the count. |
+| `target` | Destination position |
+| `wanted` | Piece named for that destination |
+
+An unchosen field gives `[]`. Piece numbers are home positions. Orbit numbers are catalogue numbers. No certified
+buffer, occupant or unfinished position supplies a missing choice. The host copies the names with the state and
+locks at launch. A change to a role or pick invalidates a reading even when the solver takes the change back.
+Like `positions`, the read counts toward state access and assistance, and excludes preview preparation. Shipped
+code cannot read `choices`, including through a private helper.

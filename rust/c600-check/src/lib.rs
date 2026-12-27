@@ -248,6 +248,9 @@ pub enum Row {
 /// [`admit_built_in`] applies this to the entry's rows.
 pub fn class_covers(class_rows: &BTreeSet<Row>, row: &Row) -> bool {
     let Row::Read(query) = row else { return class_rows.contains(row) };
+    if query == "choices" {
+        return false;
+    }
     if query == KernelOp::Derive.name() {
         return class_rows.contains(row);
     }

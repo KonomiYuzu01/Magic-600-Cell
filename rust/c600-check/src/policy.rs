@@ -440,6 +440,9 @@ pub fn admit_under(
             refuse(NOT_GRANTED, format!("`{m}.{name}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
         }
     }
+    for m in reached.choice_readers.iter().filter(|m| shipped.contains(**m)) {
+        refuse(NOT_GRANTED, format!("shipped module `{m}` cannot read the solver's choices (OV-5)"));
+    }
     for row in &reached.rows {
         if !table.admits_row(row) {
             refuse(NOT_GRANTED, format!("read row `{row}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
@@ -576,6 +579,7 @@ struct Reachable<'a> {
     /// Engine rows by name: a keyed snapshot read's query, and a typed kernel operation's row (`KernelOp::row`).
     rows: BTreeSet<String>,
     workspace_reads: BTreeSet<&'a str>,
+    choice_readers: BTreeSet<&'a str>,
 }
 
 impl<'a> Reachable<'a> {
@@ -595,6 +599,10 @@ impl<'a> Reachable<'a> {
             reached.functions.insert((module, name), f);
             let mut expressions = vec![&f.body];
             while let Some(expr) = expressions.pop() {
+                if matches!(expr, Expr::ReadSnapshotWith { query, .. } | Expr::ReadSnapshot { query, .. } if query == "choices")
+                {
+                    reached.choice_readers.insert(module);
+                }
                 match expr {
                     Expr::Call { callee: Callee::Fn { module: called, name }, .. }
                     | Expr::FnRef { module: called, name } => pending.push((called.as_deref().unwrap_or(module), name)),
