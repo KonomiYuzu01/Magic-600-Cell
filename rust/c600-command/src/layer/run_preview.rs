@@ -161,14 +161,19 @@ impl<S: Store> CommandLayer<S> {
     /// The block of `p`'s word as a captured commit step keeps it (EV4.10, EV4.23), so that the step never reads as a word
     /// that the solver typed (BND.21).
     pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
-        let block = self.word_maker(p)?;
-        // A word with only a part of an imported macro keeps that macro's block as a part, never as its own: whoever reads
-        // the journal later, a saved entry or a log, would call the whole word an import.
-        if p.import == Some(Import::Parts) && self.block_import(&block) == Some(Import::Whole) {
-            let blocks = [block.clone()];
-            return self.provenance.as_ref().and_then(|r| r.assemble("draft", None, &blocks).ok()).or(Some(block));
+        Some(self.part_block(self.word_maker(p)?, p.import))
+    }
+
+    /// The block for a word of which `import` says what a file has in it. A word with only a part of an imported macro keeps
+    /// that macro's block as a part, never as its own: whoever reads the block later, a saved macro, an entry or a log, would
+    /// call the whole word an import.
+    pub(super) fn part_block(&self, block: String, import: Option<Import>) -> String {
+        if import != Some(Import::Parts) || self.block_import(&block) != Some(Import::Whole) {
+            return block;
         }
-        Some(block)
+        let blocks = [block];
+        let made = self.provenance.as_ref().and_then(|r| r.assemble("draft", None, &blocks).ok());
+        made.unwrap_or_else(|| blocks.into_iter().next().unwrap_or_default())
     }
 
     fn word_maker(&self, p: &Preview) -> Option<String> {

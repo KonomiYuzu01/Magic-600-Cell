@@ -1171,6 +1171,17 @@ fn a_lost_note_a_partial_undo_and_a_pasted_copy_keep_the_mark() {
     f.preview(action.get("args").unwrap().get("draft").unwrap().clone());
     assert_eq!(f.commit_and_save("part"), Some(Import::Parts), "the turns of a partial undo");
 
+    // The same turns are saved without a commit between: as letters, and out of a phase that holds nothing else.
+    let (_, action) = f.history_word("session.undo.partial", "preview");
+    let draft = action.get("args").unwrap().get("draft").unwrap().clone();
+    let saved = |f: &Fixture, name: &str| f.layer.macro_library().iter().find(|m| m.name == name).unwrap().import;
+    f.save_word("direct", draft.clone());
+    assert_eq!(saved(&f, "direct"), Some(Import::Parts), "the turns of a partial undo, saved as letters");
+    f.write("operation.phase.edit", json::object([("phase", text("Core")), ("word", draft)]));
+    let phase = json::object([("record", text("solving/draft/core"))]);
+    f.save_word("phase", phase);
+    assert_eq!(saved(&f, "phase"), Some(Import::Parts), "the turns of a partial undo, saved out of a phase");
+
     // A copy of it goes into a phase beside a typed turn.
     let core = |word| json::object([("phase", text("Core")), ("word", word)]);
     f.write("operation.phase.edit", core(copy));

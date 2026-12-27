@@ -499,7 +499,8 @@ impl<S: Store> CommandLayer<S> {
                     let document = origin.as_ref().and_then(notes::Origin::document).map(str::to_owned);
                     // A copy is the draft itself; a preview has it in its arguments.
                     let draft = word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word);
-                    self.propose(draft, block.map(|block| notes::Maker { block, document, import }));
+                    let maker = |block| notes::Maker { block: self.part_block(block, import), document, import };
+                    self.propose(draft, block.map(maker));
                 }
                 Import::mark(word, import.filter(|_| action == "preview"))
             }
