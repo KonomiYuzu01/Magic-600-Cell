@@ -315,7 +315,7 @@ internal static class ShellStatus
             {
                 var ids = Enumerable.Range(0, Pieces).Where(p => ((bytes[p] >> shift) & 7) == entry.Code).ToArray();
                 json.WriteStartObject(entry.Id);
-                json.WriteString("source", sources?[entry.Code - 1] ?? "fed");
+                json.WriteString("source", (sources is { } named && entry.Code <= named.Length ? named[entry.Code - 1] : null) ?? "fed");
                 json.WriteNumber("code", entry.Code);
                 json.WriteNumber("count", ids.Length);
                 json.WriteNumber("global", ids.Count(p => (global[p / 32] & (1u << (p % 32))) != 0));

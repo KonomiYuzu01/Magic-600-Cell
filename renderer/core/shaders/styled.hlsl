@@ -170,13 +170,15 @@ float4 styledPs(StyledOut input) : SV_Target {
     uint status = statusOn != 0 ? (input.style >> 24) & 0x3fu : 0;
     uint markIndex = status >> 3;
     bool marked = markIndex != 0 && markInk(marks[markIndex], input.corner);
-    if (sliceHole(input.style, input.corner) && !marked) {
-        if (rolesOn != 0) {
-            uint role = input.style >> 30;
-            float base = (tintMode & 2) != 0 && ((input.style >> 8) & 15u) != 0 ? outlineWidth : 0.0;
-            if (role == 0 || roles[role].shape == 0 || edge >= base + roles[role].width) discard;
-        } else discard;
+    uint role = 0;
+    bool roled = false;
+    if (rolesOn != 0) {
+        role = referenceOnly ? 0 : input.style >> 30;
+        float base = (tintMode & 2) != 0 && ((input.style >> 8) & 15u) != 0 ? outlineWidth : 0.0;
+        roled = role != 0 && roleInk(roles[role], input.corner, edge - base);
     }
+    // A mark, or the ink of a role itself, stays in a cut band's opening; neither answers a pick there.
+    if (sliceHole(input.style, input.corner) && !marked && !roled) discard;
     VertexOut v;
     v.position = input.position;
     v.projected = input.projected;
@@ -211,13 +213,9 @@ float4 styledPs(StyledOut input) : SV_Target {
         if (edge < outlineWidth ? (outline & 15) == 0 : hatch)
             colour.rgb = lerp(colour.rgb, palette[0].rgb, palette[0].a);
     }
-    if (rolesOn != 0) {
-        uint role = input.style >> 30;
-        if (role != 0 && !referenceOnly) {
-            if ((statusOn & 2u) != 0) statusDrawn.InterlockedOr((input.piece >> 5) * 4, 1u << (input.piece & 31u));
-            float base = (tintMode & 2) != 0 && (outline & 15) != 0 ? outlineWidth : 0.0;
-            if (roleInk(roles[role], input.corner, edge - base)) colour.rgb = lerp(colour.rgb, roles[role].colour.rgb, roles[role].colour.a);
-        }
+    if (role != 0) {
+        if ((statusOn & 2u) != 0) statusDrawn.InterlockedOr((input.piece >> 5) * 4, 1u << (input.piece & 31u));
+        if (roled) colour.rgb = lerp(colour.rgb, roles[role].colour.rgb, roles[role].colour.a);
     }
     // ADR-D01.65: host statuses after the user stages, before the matrix; a conflict is never dimmed.
     if (status != 0) {

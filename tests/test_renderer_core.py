@@ -480,7 +480,7 @@ class CoreStatesNeverTests(unittest.TestCase):
         self.assertIn("bool statusConflict(uint style) {\n    return statusOn != 0 && ((style >> 24) & 7u) == 2u;\n}", hlsl)
         ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
         self.assertIn("rolesOn != 0", ps)
-        self.assertLess(ps.index("if (rolesOn != 0)"), ps.index("if (status != 0)"),
+        self.assertLess(ps.index("if (roled) colour.rgb = "), ps.index("if (status != 0)"),
                         "roles must draw before status patterns and marks so conflict/protection are never replaced")
         patterns = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
         self.assertIn("JustMoved = 6", patterns)
@@ -498,7 +498,7 @@ class CoreStatesNeverTests(unittest.TestCase):
         self.assertNotIn("rolesOn", hides)
         self.assertNotIn(">> 30", hides)
         ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
-        self.assertIn("if (role != 0 && !referenceOnly)", ps)
+        self.assertIn("role = referenceOnly ? 0 : input.style >> 30;", ps)
         id_ps = hlsl[hlsl.index("uint styledIdPs("):]
         self.assertNotIn("rolesOn", id_ps)
         self.assertNotIn(">> 30", id_ps)
@@ -568,20 +568,17 @@ class CoreStatesRepairTests(unittest.TestCase):
         host_cs = text(ROOT / "renderer" / "shell" / "project" / "HostLibrary.cs")
         self.assertIn("entry.Code is < 1 or > 6", host_cs)
 
-    def test_repair5_slice_keeps_role_band_only_when_roles_on(self):
+    def test_repair5_only_the_ink_of_a_role_stays_in_a_slices_opening(self):
         hlsl = text(CORE / "shaders" / "styled.hlsl")
         ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
-        slice_block = ps[ps.index("if (sliceHole("):ps.index("VertexOut v;")]
-        self.assertIn("if (rolesOn != 0)", slice_block)
-        self.assertIn("edge >= base + roles[role].width", slice_block)
-        self.assertIn("else discard;", slice_block)
-        self.assertIn("outlineWidth + roleWidth", text(CORE / "src" / "selftest.cpp"))
+        self.assertIn("roled = role != 0 && roleInk(roles[role], input.corner, edge - base);", ps)
+        self.assertIn("if (sliceHole(input.style, input.corner) && !marked && !roled) discard;", ps)
+        self.assertEqual(ps.count("roleInk("), 1)  # what stays in the opening and what is inked are one question
 
-    def test_repair6_no_upload_without_role_table(self):
-        self.assertIn("role_version", text(CORE / "src" / "product.h"))
-        prod = text(CORE / "src" / "product.cpp")
-        self.assertIn("has_roles ? style_->role_version : style_->version", prod)
-        self.assertIn("role-only bytes without a role table uploaded", text(CORE / "src" / "selftest.cpp"))
+    def test_repair6_every_style_has_one_version(self):
+        # A second version for the role bits let a pick key move on without a new copy, so the newest frame answered no pick.
+        self.assertNotIn("role_version", text(CORE / "src" / "product.h") + text(CORE / "src" / "product.cpp"))
+        self.assertIn("a new pick key went without a new copy", text(CORE / "src" / "selftest.cpp"))
 
     def test_repair7_capture_reaches_plan_for_role_only(self):
         prod = text(CORE / "src" / "product.cpp")

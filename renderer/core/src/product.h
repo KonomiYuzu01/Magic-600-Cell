@@ -166,7 +166,6 @@ struct PieceStyle {
     bool moving = false; // ADR-D02 B18: a piece has the moving bit
     bool error = false; // an outline byte has SA2_STYLE_ERROR
     bool role = false; // a status byte sets role bits 6..7
-    uint64_t role_version = 0; // upload key including role bits (used only when a role table is set)
     uint64_t pick_version = 0; // upload key of the original channels, ignoring status-only writes
     bool original() const { return any[0] || any[1] || any[2] || dim || moving || error; }
 };
