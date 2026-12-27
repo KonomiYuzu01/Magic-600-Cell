@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.Json;
 using Magic600.Chrome;
 
 namespace Magic600.Shell;
@@ -32,9 +33,11 @@ internal sealed class ScriptField
     private sealed record Refusal(HeldDocument Of, string Name, string Text, string Why, bool Copied);
 
     /// <summary>What the solver has to know of a script by its author class (BND.18 to BND.21), or null when it is theirs or a fork
-    /// of a built-in tool: why its runs prepare no preview, and the one way to make its text the solver's own.</summary>
-    public static string? Whose(string? author) => author switch
+    /// of a built-in tool: why its runs prepare no preview, and the one way to make its text the solver's own. Of a copy of a module
+    /// it says which, by its <paramref name="lineage"/>: a JSON array, the text that it was made of first.</summary>
+    public static string? Whose(string? author, string lineage = "[]") => author switch
     {
+        "forked_built_in" when JsonSerializer.Deserialize<string[]>(lineage) is { Length: > 0 } line => "copy of " + string.Join(", from ", line),
         "own" or "forked_built_in" => null,
         "imported" => "This script is imported: it came from a file that this program did not write, or another program changed it. "
             + "Its runs show their results and prepare no preview. To make it yours, copy its text into a new script.",
@@ -65,6 +68,9 @@ internal sealed class ScriptField
             Give(true);
         }
     }
+
+    /// <summary>The open script whose text the field shows as the session has it, or null.</summary>
+    public Document? Shows => _refused != null || _why != null ? null : _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true);
 
     /// <summary>The refused text that is nowhere but here, or null: nothing may replace it, and nobody leaves without a question that
     /// names it.</summary>
@@ -150,6 +156,23 @@ internal sealed class ScriptField
             _crlf = due?.Text?.Contains("\r\n", StringComparison.Ordinal) == true;
             Give(other);
         }
+    }
+
+    /// <summary>Puts a text that the host gave into a new script: the session makes the script and gets the text, and only then the
+    /// field shows it, as an opened one. Null, or why there is no script with it.</summary>
+    public string? Fresh(string text, UserEvent asked)
+    {
+        if (_services.Done("file.document.new", "script", asked) is { } not)
+        {
+            return not;
+        }
+        if (_services.Set.Active?.Held is not { Kind: DocumentKind.Script, File: null, Text: "" } made)
+        {
+            return SessionGate.Changed;
+        }
+        var why = _services.Edit(made, text).Why;
+        Bind();
+        return why;
     }
 
     private void Give(bool other)

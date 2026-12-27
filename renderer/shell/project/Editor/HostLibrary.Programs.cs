@@ -16,6 +16,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_set_program",
         "m6h_program_text",
         "m6h_program_result",
+        "m6h_program_ends",
     };
 
     /// <summary>
@@ -59,6 +60,12 @@ public sealed unsafe partial class HostLibrary
     /// <summary><see cref="Answer"/> gives the session's token, the newest run and the last valid result.</summary>
     public int ProgramResult(IntPtr host) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, int>)Program("m6h_program_result"))(host);
+
+    /// <summary><see cref="Answer"/> gives the open session's token and the ends of its last runs after the one with the
+    /// number <paramref name="after"/>, where that is a number of the session <paramref name="session"/>; of another open
+    /// session it gives all.</summary>
+    public int ProgramEnds(IntPtr host, ulong session, ulong after) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, int>)Program("m6h_program_ends"))(host, session, after);
 
     private IntPtr Program(string export)
     {

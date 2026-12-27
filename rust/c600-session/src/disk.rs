@@ -100,7 +100,7 @@ pub const LOCK: &str = "lock";
 /// shares can be held elsewhere, and the open anyway does not see it.
 pub struct FsDisk {
     root: PathBuf,
-    lock: Option<fs::File>,
+    lock: Option<Held>,
     missing: Missing,
     /// Whether an open file has one name only, asked of a file beside the journal before each append.
     single: fn(&fs::File) -> io::Result<()>,
@@ -258,7 +258,7 @@ impl Disk for FsDisk {
         };
         match file.try_lock() {
             Ok(()) => {
-                self.lock = Some(file);
+                self.lock = Some(Held(file));
                 Ok(())
             }
             Err(fs::TryLockError::WouldBlock) => {
@@ -266,6 +266,16 @@ impl Disk for FsDisk {
             }
             Err(fs::TryLockError::Error(e)) => Err(e),
         }
+    }
+}
+
+/// The handle that holds the session lock. It unlocks before it closes: a child process that is just starting holds a
+/// copy of the handle for a moment, and closing this one alone would leave the lock with the copy.
+struct Held(fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -671,5 +681,32 @@ impl io::Seek for MemoryInput {
         }
         .ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child process that starts at the same moment holds a copy of the lock's handle until it runs its program. The
+    /// session must be free for the next opener all the same.
+    #[test]
+    fn a_copy_of_the_locks_handle_holds_no_session_that_was_let_go() {
+        let folder = std::env::temp_dir().join(format!("c600-lock-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        for release in [false, true] {
+            let mut disk = FsDisk::new(&folder).unwrap();
+            disk.lock().unwrap();
+            let copy = disk.lock.as_ref().unwrap().0.try_clone().unwrap();
+            assert_eq!(FsDisk::new(&folder).unwrap().lock().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            if release {
+                disk.release();
+            } else {
+                drop(disk);
+            }
+            FsDisk::new(&folder).unwrap().lock().unwrap();
+            drop(copy);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

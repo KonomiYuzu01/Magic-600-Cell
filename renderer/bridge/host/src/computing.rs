@@ -11,13 +11,17 @@
 //! - A computation that panics, or a thread that is lost, is the ordinary failure of that preview. A picture that fails
 //!   leaves the preview without one: the next poll tells it, and what was not drawn cannot commit.
 //! - Without a thread the job is computed where it stands.
+//! - A check of the draft (K2, gap package 15) has a thread of its own, so that no preview waits behind one. Without a
+//!   thread it fails: the frame thread computes none.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use c600_command::{BuiltJumbleScramble, BuiltPreview, CommandLayer, JumbleScrambleJob, PreviewJob, Store};
+use c600_command::{
+    BuiltCheck, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, JumbleScrambleJob, PreviewJob, Store,
+};
 use c600_jumble::Context as Exact;
 
 use crate::preview::effect::{Built, Whole};
@@ -44,6 +48,8 @@ pub enum PreviewStep {
     Drawing(u64),
     /// Before the result goes back.
     Done(u64),
+    /// Before this letter of a check turns.
+    Check(usize),
 }
 
 /// What a test does at each [`PreviewStep`], on the worker's thread.
@@ -77,6 +83,13 @@ fn compute(exact: &Exact, job: PreviewJob, watch: Option<&Watch>) -> Done {
 }
 
 type Job = (PreviewJob, Option<Watch>);
+
+/// Computes the check `job`.
+fn check((job, watch): (CheckJob, Option<Watch>)) -> BuiltCheck {
+    let lost = job.lost("the check's computation panicked");
+    let mut at = |letter| watch.iter().for_each(|watch| watch(PreviewStep::Check(letter)));
+    catch_unwind(AssertUnwindSafe(|| job.run(&mut at))).unwrap_or(lost)
+}
 
 /// One thread that does jobs of kind `J` in their order and gives a `D` for each.
 pub(crate) struct Worker<J, D> {
@@ -119,13 +132,16 @@ impl<J, D> Drop for Worker<J, D> {
     }
 }
 
-/// The previews of one session that are computed off the frame thread. It is dropped after the session's layer, whose
+/// The previews and checks of one session that are computed off the frame thread. It is dropped after its layer, whose
 /// end stops the worker.
 #[derive(Default)]
 pub(crate) struct Computing {
     worker: Option<Worker<Job, Done>>,
     /// The answer of the newest job, should its thread be lost.
     lost: Option<BuiltPreview>,
+    checks: Option<Worker<(CheckJob, Option<Watch>), BuiltCheck>>,
+    /// The answer of the newest check, should its thread be lost.
+    lost_check: Option<BuiltCheck>,
     /// The picture of the pending preview, by its number, until the view draws it.
     picture: Option<(u64, Picture)>,
     watch: Option<Watch>,
@@ -144,6 +160,27 @@ impl Computing {
         }
         let pending = layer.pending_preview().map(|preview| preview.id);
         self.picture.take_if(|(id, _)| pending != Some(*id));
+    }
+
+    /// Gives the layer the checks that are done, then hands the one that waits to its thread.
+    pub(crate) fn turn_checks<S: Store>(&mut self, layer: &mut CommandLayer<S>) {
+        while let Some(worker) = &self.checks {
+            match worker.done.try_recv() {
+                Ok(built) => drop(layer.finish_check_job(built)),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.checks = None;
+                    drop(self.lost_check.take().map(|lost| layer.finish_check_job(lost)));
+                }
+            }
+        }
+        let Some(job) = layer.take_check_job() else { return };
+        self.checks = self.checks.take().or_else(|| Worker::start("c600-shell-check", check));
+        self.lost_check = Some(job.lost("the thread that computed the check ended"));
+        let given = self.checks.as_ref().is_some_and(|worker| worker.submit((job, self.watch.clone())).is_ok());
+        if let Some(lost) = self.lost_check.take_if(|_| !given) {
+            layer.finish_check_job(lost);
+        }
     }
 
     fn land<S: Store>(&mut self, layer: &mut CommandLayer<S>, Done { built, picture }: Done) {

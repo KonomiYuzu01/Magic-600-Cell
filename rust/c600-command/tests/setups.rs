@@ -112,8 +112,24 @@ impl Provenance for Reader {
         Ok(())
     }
 
-    fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, Error> {
-        Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into())
+    /// The block of a word that the solver wrote, over the blocks `parts`, in FP.17's nine fields.
+    fn assemble(&self, _: &str, _: Option<&str>, parts: &[String]) -> Result<String, Error> {
+        let part = |part: &String| {
+            let digest = c600_digest::sha256_hex(part.as_bytes());
+            json::object([("role", text("content")), ("sha256", text(&digest))])
+        };
+        let block = json::object([
+            ("author", text("own")),
+            ("block", Value::Int(1)),
+            ("declassified", Value::Array(vec![])),
+            ("depends", json::object([("read_state", text("no"))])),
+            ("legacy", Value::Null),
+            ("parts", Value::Array(parts.iter().map(part).collect())),
+            ("pick", Value::Null),
+            ("producer", json::object([("kind", text("manual"))])),
+            ("profile", text("none")),
+        ]);
+        Ok(block.canonical() + "\n")
     }
 }
 
@@ -220,11 +236,43 @@ impl Solve {
 
     fn turn(&mut self, letters: &[i64]) {
         let word = json::object([("kind", text("word")), ("moves", list(letters))]);
-        let draft = c600_command::draft_args(&Value::Array(vec![word]));
-        let Status::Running(id) = self.call("operation.preview", draft).status else { panic!("no preview") };
+        self.play(c600_command::draft_args(&Value::Array(vec![word])));
+    }
+
+    /// Previews and commits what `args` draft.
+    fn play(&mut self, args: Value) {
+        let Status::Running(id) = self.call("operation.preview", args).status else { panic!("no preview") };
         assert_eq!(self.layer.run_jobs(), 1);
         HeadlessFrames::after(&self.layer).present(&mut self.shell, &mut self.layer, id).unwrap();
         self.done("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+    }
+
+    /// Commits the draft, and says where the note has it from.
+    fn commit(&mut self) -> Value {
+        self.play(from_prepare());
+        self.noted()
+    }
+
+    /// The origin in the last action's note.
+    fn noted(&self) -> Value {
+        let store = self.layer.store();
+        let note = &store.notes[&store.log.last().unwrap().order];
+        note.origin.as_ref().map_or(Value::Null, |origin| origin.to_json())
+    }
+
+    /// Saves the phase's turns as the macro `name`.
+    fn save(&mut self, name: &str, phase: &str) {
+        let word = json::object([("record", text(phase))]);
+        let save = [("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)];
+        self.done("macro.save", json::object(save));
+    }
+
+    fn add(&mut self, name: &str, phase: &str) {
+        self.done("macro.add", json::object([("macro", version(name)), ("phase", text(phase))]));
+    }
+
+    fn parts(&self, name: &str) -> Vec<Value> {
+        self.layer.record(name).unwrap().payload.get("parts").unwrap().as_array().unwrap().to_vec()
     }
 
     fn phases(&self) -> [Option<RecordValue>; 3] {
@@ -418,6 +466,37 @@ fn a_way_is_one_step_around_the_solver_s_core() {
         assert!(open.recovery().is_none(), "{:?}", open.recovery());
         assert_eq!([PREPARE, CORE, CLEANUP].map(|name| open.record(name).cloned()), after);
     }
+}
+
+/// Never: a second press of the same way makes an undo step that changes nothing, or costs what a redo can bring back.
+#[test]
+fn a_way_that_stands_in_the_draft_is_not_written_again() {
+    let mut s = solve();
+    let target = s.stand(34, 1000);
+    s.done(EDIT, edit("Core", &[3, -4]));
+    let ways = filed(34, target);
+    let (first, second) = (way_row("target", 34, target, ways[0].0), way_row("target", 34, target, ways[1].0));
+    let stands = (code::NAMED_OBJECT_INVALID, "this way stands in the draft already".to_owned());
+    s.done(USE, first.clone());
+    assert_eq!(s.refused(USE, first.clone()), stands);
+    assert_eq!(s.layer.availability_for(USE, &first).unwrap_err().detail, stands.1);
+    s.done(USE, second.clone());
+    let after = s.phases();
+    s.step(Direction::Undo);
+    assert_eq!(s.refused(USE, first.clone()), stands);
+    s.step(Direction::Redo);
+    assert_eq!(s.phases(), after, "the redo is still there");
+    // One phase that the solver changed is written again, and the whole is one step.
+    s.done(EDIT, edit("Prepare", &[5]));
+    let edited = s.phases();
+    s.done(USE, second.clone());
+    assert_eq!(s.phases(), after);
+    s.step(Direction::Undo);
+    assert_eq!(s.phases(), edited);
+    // So it is with the way of no letters.
+    let base = way_row("target", 33, s.stand(33, 0), 0);
+    s.done(USE, base.clone());
+    assert_eq!(s.refused(USE, base), stands);
 }
 
 /// The base itself has a way of no letters: the two phases are then empty, and one undo brings back what stood there.
@@ -757,4 +836,326 @@ fn a_kept_word_stays_named_in_cleanup() {
     assert_eq!(phase.parts[0].get("record"), Some(&text("word")));
     s.done(RECORD_ROW, kept(&[1]));
     assert_eq!(s.layer.current_draft().unwrap_err().code, code::REVISION_CHANGED);
+}
+
+/// What a way says of itself in a phase and in a note: the place that the solver named, the node, and by their digests the
+/// table and the kernel that searched it (BND.53, BND.54).
+fn mark(named: &str, orbit: usize, position: i64, node: i64) -> Value {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let table = std::fs::read(assets.join("execution_trees.json.gz")).unwrap();
+    json::object([
+        ("entry", text(c600_kernel::build().rsplit(':').next().unwrap())),
+        ("for", text(named)),
+        ("node", Value::Int(node)),
+        ("orbit", Value::Int(orbit as i64)),
+        ("position", Value::Int(position)),
+        ("table", text(&c600_digest::sha256_hex(&table))),
+    ])
+}
+
+fn marked(letters: &[i64], way: &Value) -> Value {
+    json::object([("letters", list(letters)), ("way", way.clone())])
+}
+
+fn plain(letters: &[i64]) -> Value {
+    json::object([("letters", list(letters))])
+}
+
+/// The origin of a word with the ways `ways`, whose other turns, if it has some, are from `from`.
+fn around(ways: &[Value], from: Option<Value>) -> Value {
+    let (kind, ways) = (("kind", text("way")), ("ways", Value::Array(ways.to_vec())));
+    match from {
+        Some(from) => json::object([("from", from), kind, ways]),
+        None => json::object([kind, ways]),
+    }
+}
+
+fn kind(kind: &str) -> Value {
+    json::object([("kind", text(kind))])
+}
+
+fn macro_origin(name: &str) -> Value {
+    json::object([("kind", text("macro")), ("record", text(name)), ("version", Value::Int(1))])
+}
+
+/// Core with a macro of three turns, and the way to node 100 of orbit 33 around it.
+fn around_a_macro() -> (Solve, Value) {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[12, -67, 3]));
+    s.save("m", CORE);
+    s.done(EDIT, edit("Core", &[]));
+    s.add("macro/m", "Core");
+    s.done(USE, way_row("target", 33, target, 100));
+    (s, mark("target", 33, target, 100))
+}
+
+/// Never: a way of the table stands in the draft as if the solver had typed it. Both phases say it, with what BND.54 asks
+/// for, and so does the Cleanup that is made from Prepare. The way to the base has no letters, and nothing to say.
+#[test]
+fn a_way_in_the_draft_says_that_it_is_the_table_s() {
+    let (mut s, way) = around_a_macro();
+    assert_eq!(
+        (s.parts(PREPARE), s.parts(CLEANUP)),
+        (vec![marked(&[-256, -37], &way)], vec![marked(&[37, 256], &way)])
+    );
+    s.done(EDIT, edit("Cleanup", &[]));
+    s.done(FROM_PREPARE, from_prepare());
+    assert_eq!(s.parts(CLEANUP), [marked(&[37, 256], &way)]);
+    assert!(reopen(s.layer.store().clone()).recovery().is_none());
+    // The place where the wanted piece is.
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3]));
+    s.done(USE, way_row("wanted", 33, target, 100));
+    assert_eq!(s.parts(PREPARE), [marked(&[-256, -37], &mark("wanted", 33, target, 100))]);
+    assert!(reopen(s.layer.store().clone()).recovery().is_none());
+    let base = s.stand(33, 0);
+    s.done(USE, way_row("target", 33, base, 0));
+    assert_eq!((s.parts(PREPARE), s.parts(CLEANUP)), (vec![], vec![]));
+}
+
+/// Never: the history says of an operation with a way of the table that the solver typed it. It names the way and what the
+/// rest is from, also after an undo, a redo and a reopen, for a part of the word and for a copy of it.
+#[test]
+fn an_operation_around_a_way_is_not_noted_as_typed() {
+    let (mut s, way) = around_a_macro();
+    let origin = around(&[way.clone()], Some(macro_origin("macro/m")));
+    assert_eq!(s.commit(), origin);
+    let entry = s.layer.store().log.last().unwrap().order as i64;
+    // The journal's block would be the macro's, which says that the solver alone made the word.
+    assert_eq!(s.layer.store().log.last().unwrap().block, None);
+    s.step(Direction::Undo);
+    assert_eq!(s.noted(), origin);
+    s.step(Direction::Redo);
+    assert_eq!(s.noted(), origin);
+    s.done("session.undo.partial", json::object([("entry", Value::Int(entry)), ("move", Value::Int(4))]));
+    let part = [("first", Value::Int(4)), ("from", origin.clone()), ("kind", text("part")), ("of", Value::Int(7))];
+    assert_eq!(s.noted(), json::object(part));
+    let open = reopen(s.layer.store().clone());
+    assert!(open.recovery().is_none());
+    s.layer = open;
+    s.layer.set_provenance(Box::new(Reader));
+    // The draft still stands, and it says the same.
+    assert_eq!(s.commit(), origin);
+    // Only the solver's own turns around, and nothing around.
+    s.done(EDIT, edit("Core", &[3, -4]));
+    assert_eq!(s.commit(), around(&[way.clone()], Some(kind("typed"))));
+    s.done(EDIT, edit("Core", &[]));
+    assert_eq!(s.commit(), around(&[way.clone()], None));
+    // A run's word in Core stays the script's, and a word that was handed out by nobody known is not called typed.
+    let handed = |s: &mut Solve, letters: &[i64], block: &str| {
+        let word = c600_command::macros::literal_digest(c600_command::macros::Alphabet::Full, letters);
+        s.layer.run_handed_out(vec![word], block, Some("a.6cs".into()));
+        s.done(EDIT, edit("Core", letters));
+    };
+    handed(&mut s, &[9, 11], "{\"producer\":{\"kind\":\"program\"}}\n");
+    let script = [("document", text("a.6cs")), ("kind", text("script")), ("source", Value::Null)];
+    assert_eq!(s.commit(), around(&[way.clone()], Some(json::object(script))));
+    handed(&mut s, &[13, 15], &Reader.assemble("draft", None, &[]).unwrap());
+    assert_eq!(s.commit(), around(&[way.clone()], Some(Value::Null)));
+    s.done(EDIT, edit("Prepare", &[]));
+    s.done(EDIT, edit("Cleanup", &[]));
+    s.done(EDIT, edit("Core", &[3, -4]));
+    assert_eq!(s.commit(), kind("typed"), "a draft without the way is the solver's");
+}
+
+/// Never: a macro makes the table's way the solver's own word. The macro of the phase names the way, and a draft with it
+/// says so; the macro of such a macro too.
+#[test]
+fn a_macro_of_a_way_still_names_the_table() {
+    let (mut s, way) = around_a_macro();
+    s.save("there", PREPARE);
+    let ways =
+        |s: &Solve, name: &str| s.layer.record(name).unwrap().payload.get("source").unwrap().get("ways").cloned();
+    assert_eq!(ways(&s, "macro/there"), Some(Value::Array(vec![way.clone()])));
+    assert_eq!(ways(&s, "macro/m"), None, "the solver's own macro is as before");
+    for phase in ["Prepare", "Cleanup", "Core"] {
+        s.done(EDIT, edit(phase, &[]));
+    }
+    s.add("macro/there", "Core");
+    assert_eq!(s.commit(), around(&[way.clone()], Some(macro_origin("macro/there"))));
+    assert_eq!(s.layer.store().log.last().unwrap().block, None);
+    s.done("operation.phase.edit", edit("Prepare", &[5, 7]));
+    assert_eq!(s.commit(), around(&[way.clone()], Some(kind("typed"))));
+    s.add("macro/m", "Core");
+    s.save("again", CORE);
+    assert_eq!(ways(&s, "macro/again"), Some(Value::Array(vec![way.clone()])));
+    let store = s.layer.store().clone();
+    assert!(reopen(store.clone()).recovery().is_none());
+    // A macro that keeps the way to itself, or names another one, is none that the row writes.
+    let other = Value::Array(vec![mark("wanted", 33, position(33, 100), 100)]);
+    for ways in [None, Some(Value::Array(vec![])), Some(Value::Null), Some(other)] {
+        let mut bad = store.clone();
+        let record = bad.log.last_mut().unwrap().record.as_mut().unwrap().value.as_mut().unwrap();
+        let Value::Object(fields) = &mut record.payload else { panic!() };
+        let Some(Value::Object(source)) = fields.get_mut("source") else { panic!() };
+        source.remove("ways");
+        source.extend(ways.clone().map(|ways| ("ways".to_owned(), ways)));
+        let open = reopen(bad);
+        assert_eq!(open.recovery().expect("not admitted").code, code::UNADMITTED_JOURNAL_ACTION, "{ways:?}");
+    }
+}
+
+/// The solver edits a phase by hand: letters that are still the way stay the table's, and what they change is their own.
+/// Never the other way round: letters that the solver types are never the table's, also not the letters of a way that does
+/// not stand there.
+#[test]
+fn an_edit_by_hand_keeps_the_way_and_takes_nothing_for_it() {
+    let (mut s, way) = around_a_macro();
+    let there = marked(&[-256, -37], &way);
+    let cases: [(&[i64], Vec<Value>); 8] = [
+        (&[-256, -37], vec![there.clone()]),
+        (&[-256, -37, 5], vec![there.clone(), plain(&[5])]),
+        (&[-256, -37, 5, 9], vec![there.clone(), plain(&[5, 9])]),
+        (&[7, 8, -256, -37, 9], vec![plain(&[7, 8]), there.clone(), plain(&[9])]),
+        (&[-256, -37, -256, -37], vec![there.clone(), plain(&[-256, -37])]),
+        (&[-256, 5, -37], vec![plain(&[-256, 5, -37])]),
+        (&[-256, -37], vec![plain(&[-256, -37])]),
+        (&[], vec![]),
+    ];
+    for (letters, parts) in cases {
+        s.done(EDIT, edit("Prepare", letters));
+        assert_eq!(s.parts(PREPARE), parts, "{letters:?}");
+        assert_eq!(s.layer.current_draft().unwrap()[0], letters);
+        assert!(reopen(s.layer.store().clone()).recovery().is_none(), "{letters:?}");
+    }
+    // The letters of the way, typed where none stands.
+    let mut own = solve();
+    own.done(EDIT, edit("Prepare", &[-256, -37]));
+    own.done(EDIT, edit("Cleanup", &[37, 256]));
+    assert_eq!(own.commit(), kind("typed"));
+    // A turn that is added stands beside the way. A way of one turn is the solver's turn when it stands among others.
+    own.done(EDIT, edit("Core", &[3]));
+    let target = own.stand(33, 1);
+    let (node, word) = filed(33, target)[0].clone();
+    assert_eq!(word.len(), 1);
+    own.done(USE, way_row("target", 33, target, node));
+    let one = marked(&word, &mark("target", 33, target, node));
+    for (letters, parts) in [
+        (vec![word[0], 5], vec![one.clone(), plain(&[5])]),
+        (vec![7, word[0]], vec![plain(&[7]), one.clone()]),
+        (vec![7, word[0], 5], vec![plain(&[7, word[0], 5])]),
+    ] {
+        own.done(EDIT, edit("Cleanup", &letters));
+        assert_eq!(own.parts(CLEANUP), parts);
+        assert!(reopen(own.layer.store().clone()).recovery().is_none());
+    }
+}
+
+/// A journal from before the mark opens as it did: its phases are bare letters.
+#[test]
+fn a_journal_from_before_the_mark_reads_as_before() {
+    let mut s = solve();
+    let target = s.stand(33, 100);
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.done(USE, way_row("target", 33, target, 100));
+    let mut old = s.layer.store().clone();
+    let tx = old.log.last_mut().unwrap();
+    for (write, letters) in tx.records.iter_mut().zip([[37, 256], [-256, -37]]) {
+        let payload = json::object([("parts", Value::Array(vec![plain(&letters)]))]);
+        let provenance = format!("{USE}/{}/{}", write.name, c600_command::digest(&payload));
+        write.value = Some(RecordValue { payload, provenance });
+    }
+    let payloads = tx.records.iter().map(|write| write.value.as_ref().unwrap().payload.clone()).collect();
+    tx.result = Some(c600_command::digest(&Value::Array(payloads)));
+    let open = reopen(old);
+    assert!(open.recovery().is_none(), "{:?}", open.recovery());
+    assert_eq!(open.draft_phases()[0].parts, [plain(&[-256, -37])]);
+}
+
+/// Never: a journal holds a mark that no press made, on the solver's own letters or for another way, place or table.
+#[test]
+fn a_forged_mark_is_not_admitted() {
+    let (mut s, way) = around_a_macro();
+    s.done(EDIT, edit("Prepare", &[-256, -37, 5]));
+    let good = s.layer.store().clone();
+    let put = |value: &mut RecordValue, row: &str, name: &str, parts: Vec<Value>| {
+        value.payload = json::object([("parts", Value::Array(parts))]);
+        value.provenance = format!("{row}/{name}/{}", c600_command::digest(&value.payload));
+    };
+    let changed = |key: &str, value: Value| {
+        let Value::Object(mut fields) = way.clone() else { panic!() };
+        fields.insert(key.to_owned(), value);
+        Value::Object(fields)
+    };
+    let used = good.log.iter().position(|tx| tx.row == USE).unwrap();
+    let forge = |cleanup: Value, prepare: Value| {
+        let mut bad = good.clone();
+        bad.log.truncate(used + 1);
+        let tx = &mut bad.log[used];
+        put(tx.records[0].value.as_mut().unwrap(), USE, CLEANUP, vec![cleanup]);
+        put(tx.records[1].value.as_mut().unwrap(), USE, PREPARE, vec![prepare]);
+        let payloads = tx.records.iter().map(|write| write.value.as_ref().unwrap().payload.clone()).collect();
+        tx.result = Some(c600_command::digest(&Value::Array(payloads)));
+        CommandLayer::open(model().kernel.clone(), Table::h08().with_drafts(), Secret::fixed(SECRET), bad)
+            .map_or(true, |open| open.recovery().is_some())
+    };
+    let both = |mark: &Value| forge(marked(&[37, 256], mark), marked(&[-256, -37], mark));
+    assert!(!both(&way), "the forging itself changes nothing");
+    assert!(!both(&changed("entry", text(&"e".repeat(64)))), "another build of the kernel wrote it");
+    for (what, mark) in [
+        ("another node", changed("node", Value::Int(7))),
+        ("another position", changed("position", Value::Int(position(33, 7)))),
+        ("another orbit", changed("orbit", Value::Int(32))),
+        ("another table", changed("table", text(&"0".repeat(64)))),
+        ("another name", changed("for", text("best"))),
+        ("no digest", changed("entry", text("kernel"))),
+        ("one field more", changed("best", Value::Bool(true))),
+        ("no fields", Value::Bool(true)),
+    ] {
+        assert!(both(&mark), "{what} was taken");
+    }
+    assert!(forge(marked(&[37, 256], &way), plain(&[-256, -37])), "only Cleanup says it");
+    assert!(forge(marked(&[3, 5], &way), marked(&[-5, -3], &way)), "other letters");
+    // On letters that the solver typed, and gone from letters that are the way.
+    for (row, parts) in [
+        (EDIT, vec![marked(&[-256, -37], &way), marked(&[5], &way)]),
+        (EDIT, vec![plain(&[-256, -37, 5])]),
+        ("operation.phase.append_twist", vec![marked(&[-256, -37], &way), marked(&[5], &way)]),
+        ("macro.add", vec![marked(&[-256, -37], &way), marked(&[-256, -37], &way)]),
+    ] {
+        let mut bad = good.clone();
+        let tx = bad.log.last_mut().unwrap();
+        tx.row = row.to_owned();
+        put(tx.record.as_mut().unwrap().value.as_mut().unwrap(), row, PREPARE, parts);
+        assert_eq!(reopen(bad).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION, "{row}");
+    }
+}
+
+/// Never: the ways of the table in a macro are lost by a look at it, a replaced phase or a save from the history. The
+/// note of each still names them, and a saved entry that has a way says so in its source, which a replay checks.
+#[test]
+fn the_ways_stay_named_by_every_way_to_a_macro() {
+    let (mut s, way) = around_a_macro();
+    s.commit();
+    let entry = s.layer.store().log.last().unwrap().order as i64;
+    let bounds = [("first", Value::Int(entry)), ("last", Value::Int(entry))];
+    let word = json::object([("history", json::object(bounds))]);
+    s.done("macro.save", json::object([("confirm", Value::Bool(true)), ("name", text("whole")), ("word", word)]));
+    let source = |s: &Solve| s.layer.record("macro/whole").unwrap().payload.get("source").unwrap().clone();
+    assert_eq!(source(&s).get("ways"), Some(&Value::Array(vec![way.clone()])));
+    let origin = around(&[way.clone()], Some(macro_origin("macro/whole")));
+    s.play(json::object([("draft", json::object([("macro", version("macro/whole"))]))]));
+    assert_eq!(s.noted(), origin, "a look");
+    for phase in ["Prepare", "Cleanup"] {
+        s.done(EDIT, edit(phase, &[]));
+    }
+    s.done("macro.replace", json::object([("macro", version("macro/whole")), ("phase", text("Core"))]));
+    assert_eq!(s.commit(), origin, "a replaced phase");
+
+    // A step back inside the way leaves less than the way, so the rest does not name it.
+    let store = s.layer.store().clone();
+    assert!(reopen(store.clone()).recovery().is_none());
+    let at = store.log.iter().rposition(|tx| tx.row == "macro.save").unwrap();
+    let other = Value::Array(vec![mark("target", 33, position(33, 7), 7)]);
+    for ways in [Value::Array(vec![]), Value::Null, other] {
+        let mut bad = store.clone();
+        let record = bad.log[at].record.as_mut().unwrap().value.as_mut().unwrap();
+        let Value::Object(fields) = &mut record.payload else { panic!() };
+        let Some(Value::Object(source)) = fields.get_mut("source") else { panic!() };
+        source.insert("ways".into(), ways.clone());
+        let open = reopen(bad);
+        assert_eq!(open.recovery().expect("not admitted").code, code::UNADMITTED_JOURNAL_ACTION, "{ways:?}");
+    }
 }

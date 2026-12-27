@@ -56,6 +56,16 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The solver changed the text of that field.</summary>
     void Typed();
 
+    /// <summary>The open script that the field shows as the session has it, or null (<see cref="ScriptField.Shows"/>).</summary>
+    Document? Shows { get; }
+
+    /// <summary>A new script with a text that the host gave (<see cref="ScriptField.Fresh"/>): null, or why there is none.</summary>
+    string? Fresh(string text);
+
+    /// <summary>Saves the field's script as the rows do, where it is not saved. <paramref name="then"/> gets null once it is, or why it
+    /// is not; it is not called after a file dialog that the solver left.</summary>
+    void Save(Action<string?> then);
+
     /// <summary>What the solver chose for a text that the session refused.</summary>
     void Copy();
     void Take();
@@ -119,6 +129,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
             return;
         }
         var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question);
+        services.Gather = ShellAdapters.Surfaces.Settle;
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -133,7 +144,10 @@ internal sealed class ServicesAdapter : IServicesAdapter
         ShellAdapters.Lifecycle.Texts(null);
     }
 
-    public void Execute(string command, string? argument, UserEvent? asked)
+    public void Execute(string command, string? argument, UserEvent? asked) => Execute(command, argument, asked, _ => { });
+
+    // `done` gets how often the window had spoken before the row ran (ChromeFrame.Said).
+    private void Execute(string command, string? argument, UserEvent? asked, Action<int> done)
     {
         if (_services is not { } services)
         {
@@ -148,7 +162,63 @@ internal sealed class ServicesAdapter : IServicesAdapter
             D02.ShellDocuments.Search(argument!);
             return;
         }
+        // A program names its files; the solver may choose them.
+        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label) is var (question, chosen))
+        {
+            var why = FileDialogs.Files.Ask(question, paths =>
+            {
+                // The answer comes later: the window may have another host by then.
+                if (ReferenceEquals(_services, services))
+                {
+                    var before = seat.Frame.Said;
+                    chosen(paths[0]);
+                    Ran(services, command);
+                    done(before);
+                }
+            });
+            if (why != null)
+            {
+                seat.Frame.Say(why, true);
+            }
+            return;
+        }
+        var spoke = _seat?.Frame.Said ?? 0;
         services.Run(command, argument, asked);
+        Ran(services, command);
+        done(spoke);
+    }
+
+    public string? Fresh(string text)
+    {
+        if (_services is not { } services)
+        {
+            return SessionRows.NoSession;
+        }
+        var why = services.Field.Fresh(text, UserEvent.Click("modules"));
+        Ran(services, "file.document.new");
+        return why;
+    }
+
+    public void Save(Action<string?> then)
+    {
+        if (_services is not { } services || Shows is not { Held: { } script })
+        {
+            then(SessionRows.NoSession);
+            return;
+        }
+        // The row says itself why it did not save; that reason goes on, or the next words would hide it.
+        void Ends(int before) => then(!services.Unsaved.Any(script.Is) ? null
+            : _seat?.Frame is { Message: { } why } frame && frame.Said != before ? why : "the script is not saved");
+        if (services.Unsaved.Any(script.Is))
+        {
+            Execute(script.File == null ? SaveAsRow : "file.document.save", null, UserEvent.Click("editor"), Ends);
+            return;
+        }
+        Ends(0);
+    }
+
+    private void Ran(SessionServices services, string command)
+    {
         Show(services, DocumentSet.Handles(command));
         if (services.Asks)
         {
@@ -176,7 +246,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         if (_services is { } services && _seat is { } seat && services.TakeQuestion() is { } file)
         {
-            Sheet(seat).Ask(QuestionSheet.Replace, new[] { $"`{file.File}` is there already." }, Array.Empty<QuestionSheet.Row>(),
+            Sheet(seat).Ask(QuestionSheet.Replace, new[] { file.Words }, Array.Empty<QuestionSheet.Row>(),
                 new(QuestionSheet.ReplaceWord, () => services.Replace(file, UserEvent.Click("replace file"))));
         }
     }
@@ -236,16 +306,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
             loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left);
 
-        // The line asks for the path; the row's own answer says what became of it.
-        void SaveAs(string document)
-        {
-            if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette)
-            {
-                palette.Open();
-                palette.Type($"> {SaveAsRow} {document}:");
-                palette.Query.CaretColumn = palette.Query.Text.Length;
-            }
-        }
+        // The file dialog asks for the path; the row's own answer says what became of it.
+        void SaveAs(string document) => Execute(SaveAsRow, document + ":", UserEvent.Click("save as in a question"));
     }
 
     public void Views(bool global, bool local) => _services?.ViewsChanged();
@@ -264,6 +326,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
     }
 
     public void Typed() => _services?.Field.Read();
+
+    public Document? Shows => _services?.Field.Shows;
 
     public void Copy() => _services?.Field.Copy(DisplayServer.ClipboardSet);
 
@@ -497,6 +561,8 @@ public partial class Shell
         {
             lost.Add(new Loss("A preview that is not committed"));
         }
+        lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));
+        lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));
         if (_chrome is { } chrome)
         {
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>

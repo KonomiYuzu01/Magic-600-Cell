@@ -528,11 +528,25 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     run.done("view.open", view("chart"));
     run.done("operation.preview", draft("own"));
 
-    let (code, _) = run.refused("file.document.open", args([("file", &file)]));
-    assert_eq!(code, "LG3:capability.not_granted", "the folder is not open in this session yet");
-    assert_eq!(run.docs(), folder);
-    run.done("file.document.open", args([("file", &file)]));
-    assert_eq!(field(&run.document(&file), "contents"), string("// two\n"));
+    // The document has its file again (K2 P4-30): its folder is open, the file goes to its tab, and a save knows what it
+    // last read there.
+    assert_eq!(field(&run.documents(), "folders"), Value::Array(vec![string(&folder)]));
+    let back = run.document(&id);
+    assert_eq!((field(&back, "file"), field(&back, "dirty")), (string(&file), Value::Bool(false)));
+    assert_eq!((field(&back, "contents"), back.get("place")), (string("// two\n"), None));
+    let again = run.told("file.document.open", args([("file", &file)]));
+    assert_eq!((word(&again, "document"), field(&again, "made")), (id.clone(), Value::Bool(false)));
+    run.edit(&id, "// three\n");
+    std::fs::write(run.docs.join("a.6cs"), "// theirs\n").expect("another program's file");
+    let (code, _) = run.refused("file.document.save", args([("document", &id)]));
+    assert_eq!(code, "KN5:input.confirmation_required");
+    assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// theirs\n");
+    assert_eq!(word(&run.document(&id), "place/state"), "changed");
+    // The solver's yes goes as a Save As onto the document's own file.
+    let over = args([("document", &id), ("destination", &file)]);
+    let yes = with_fields(&run.expect("file.document.save_as", &over), [("replace", truth(true))]);
+    run.ok(run.checked(&yes.canonical(), "file.document.save_as", &over).0);
+    assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// three\n");
 
     // The recording was kept, and it plays with the version of the module that its step names, not with another.
     run.tool();
@@ -1659,6 +1673,10 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     let at = |name: &str| format!("{folder}/{name}");
     let save_as = |id: &str, name: &str| args([("document", id), ("destination", &at(name))]);
     let export = |name: &str| args([("format", "c600log"), ("history", "session"), ("destination", &at(name))]);
+    let record = |name: &str| {
+        let of = json::object([("entry", Value::Null), ("solve", Value::Int(0))]);
+        with_fields(&args([("destination", &at(name))]), [("record", of), ("words", truth(false))])
+    };
     run.done("file.document.save_as", save_as(&other, "held.6cs"));
     run.done("file.log.export", export("held.c600log"));
     run.done("file.document.open", args([("file", &at("held.c600log"))]));
@@ -1672,6 +1690,7 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
         ("file.document.save_as", "there.6cs", "held.6cs", &save_as as &dyn Fn(&str, &str) -> Value),
         ("file.document.save_as", "there.c600log", "held.c600log", &save_as),
         ("file.log.export", "export.c600log", "held.c600log", &|_, name| export(name)),
+        ("file.solve.record.export", "record.json", "held.6cs", &|_, name| record(name)),
     ] {
         let id = if there == "there.c600log" { "session" } else { id.as_str() };
         std::fs::write(run.docs.join(there), "there").unwrap();
@@ -1713,7 +1732,7 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     run.done("file.log.export", export("export.c600log"));
     assert_ne!(std::fs::read(run.docs.join("export.c600log")).unwrap(), b"there");
 
-    // Only these two rows know the word, and only as `true`.
+    // Only the rows above know the word, and only as `true`.
     let before = run.observed();
     let (mark, given) = (run.expect("file.document.save", &args([("document", &id)])), save_as(&id, "there.6cs"));
     for (row, given, replace) in [

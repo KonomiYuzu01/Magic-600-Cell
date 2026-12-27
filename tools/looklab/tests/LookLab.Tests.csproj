@@ -22,6 +22,7 @@
     <Compile Include="../../../renderer/shell/project/OverlaySession*.cs" LinkBase="Shell" />
     <Compile Include="../../../renderer/shell/project/PuzzleChoice.cs" Link="PuzzleChoice.cs" />
     <Compile Include="../../../renderer/shell/project/SessionLifecycle.cs" Link="SessionLifecycle.cs" />
+    <Compile Include="../../../renderer/shell/project/PracticeWindow.cs" Link="PracticeWindow.cs" />
     <Compile Include="../../../renderer/shell/project/SessionServices.cs" Link="SessionServices.cs" />
     <Compile Include="../../../renderer/shell/project/ServiceAnswers.cs" Link="ServiceAnswers.cs" />
     <Compile Include="../../../renderer/shell/project/ScriptField.cs" Link="ScriptField.cs" />

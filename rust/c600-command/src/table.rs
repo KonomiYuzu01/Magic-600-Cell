@@ -450,10 +450,14 @@ pub fn layer_row(id: &str) -> bool {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 52] = [
+const LAYER_ROWS: [&str; 63] = [
+    crate::layer::timer::START,
+    crate::layer::timer::STOP,
+    crate::layer::timer::REPORT,
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
+    crate::layer::check::CHECK_ROW,
     "session.undo",
     "session.redo",
     crate::layer::LAYOUT_UNDO_ROW,
@@ -476,6 +480,12 @@ const LAYER_ROWS: [&str; 52] = [
     crate::macros::MACRO_SAVE_ROW,
     crate::layer::library::MACRO_SELECT_ROW,
     crate::layer::library::MACRO_ADD_ROW,
+    crate::layer::library::MACRO_REPLACE_ROW,
+    crate::layer::macro_notes::MACRO_METADATA_ROW,
+    crate::layer::solve_record::COMPLETION_ROW,
+    crate::layer::solve_record::SOLVE_NOTE_ROW,
+    crate::layer::marks::SAVE_ROW,
+    crate::layer::marks::RESTORE_ROW,
     crate::worksheet::WORKSHEET_SAVE_ROW,
     crate::worksheet::WORKSHEET_LOAD_ROW,
     crate::worksheet::WORKSHEET_COMPARE_ROW,
@@ -496,6 +506,7 @@ const LAYER_ROWS: [&str; 52] = [
     crate::documents::LOG_IMPORT_ROW,
     crate::documents::EXIT_ROW,
     crate::documents::BACKUP_ROW,
+    crate::documents::RECORD_FILE_ROW,
     // K2: the roles of a solve and its setups (`layer/roles.rs`, `layer/setups.rs`; the host answers the search). No entry
     // takes their place, built or not: what they set is the solver's.
     "orbit.switch",

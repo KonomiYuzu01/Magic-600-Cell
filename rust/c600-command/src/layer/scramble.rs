@@ -39,6 +39,9 @@ pub const LONGEST: u64 = 10_000;
 /// The turns of a scramble whose length the solver does not say, as in 0.4.
 pub const USUAL: u64 = 1_000;
 
+/// How many turns of a scramble in a row make a word the scramble's ([`CommandLayer::no_scramble`]).
+const RUN: usize = 4;
+
 /// The generators of the puzzle.
 const GENERATORS: u64 = 1_200;
 const CAPS: u64 = 600;
@@ -796,9 +799,41 @@ impl<S: Store> CommandLayer<S> {
         if self.reset_at(entry) {
             return Err(form("a reset is undone only as a whole"));
         }
+        if self.marks.of(entry).is_some() {
+            return Err(form("a return is undone only as a whole"));
+        }
+        // What the head is inside stands on the undo stack, but for what made a practice copy.
+        if !self.undo.contains(&entry) {
+            return Err(self.nothing_to_undo());
+        }
         match self.scramble_at(entry) {
             Some(_) => Err(form("a scramble is undone only as a whole: a part of it is another scramble")),
             None => Ok(()),
+        }
+    }
+
+    /// Refuses `word` for a macro when it has turns of a scramble that this session staged, forwards or undone: [`RUN`] in a
+    /// row, or the whole word when that is one turn shorter. Two turns are nobody's. Chance gives a word of 1,000 turns
+    /// four in a row of a scramble of 1,000 about once in three million. It asks what is saved now; a replay does not, since a
+    /// macro of before stays what it was.
+    pub(super) fn no_scramble(&self, word: &[i64]) -> Result<(), Error> {
+        let run = word.len().min(RUN);
+        if run + 1 < RUN {
+            return Ok(());
+        }
+        // A half-turn is the same turn both ways, and a scramble writes it without a sign.
+        let plain = |word: &[i64]| -> Vec<i64> {
+            word.iter().map(|&turn| if turn % 2 == 0 { turn } else { turn.abs() }).collect()
+        };
+        let ways = [plain(word), plain(&solving::undone(word))];
+        let held: BTreeSet<&[i64]> = ways.iter().flat_map(|way| way.windows(run)).collect();
+        let shares = |made: &Scramble| letters(made.seed, made.length).windows(run).any(|turns| held.contains(turns));
+        match self.staged_scrambles().any(shares) {
+            true => {
+                let detail = "the word has turns of a scramble, which are not saved as a macro";
+                Err(Error::new(code::NAMED_OBJECT_INVALID, detail))
+            }
+            false => Ok(()),
         }
     }
 

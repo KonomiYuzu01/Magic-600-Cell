@@ -366,6 +366,39 @@ fn an_exported_log_says_what_each_commits_block_says() {
     assert_eq!(exported(&mut b, &files), [taken.clone(), back(&taken)]);
 }
 
+/// Never: an exported log, or a session that opens again, says of a way of the program's table that the solver wrote it.
+/// The log names the way beside the commit and beside a step back inside its word, and calls none of them manual.
+#[test]
+fn a_way_of_the_table_is_named_in_an_exported_log_and_after_a_restart() {
+    let (disk, files) = (MemDisk::new(), MemFiles::new());
+    let mut f = session(&disk, true, &[], &files);
+    for (row, args) in common::a_way_around_core(f.layer.availability("orbit.switch").is_ok()) {
+        let status = f.press(row, args).status;
+        assert!(matches!(status, Status::Completed(_)), "{row}: {status:?}");
+    }
+    f.commit(json::object([("draft", c600_command::solving::draft_ref())]));
+    let order = f.layer.store().history_reader().history().unwrap().transactions.last().unwrap().order;
+    let args = json::object([("entry", Value::Int(order as i64)), ("move", Value::Int(3))]);
+    assert!(matches!(f.press(PARTIAL_UNDO_ROW, args).status, Status::Committed(_)));
+    let note = "way from the program's table: orbit 33, position 7914, node 100";
+    let expected = ["operation.execute", PARTIAL_UNDO_ROW].map(|row| [row, "hand", "unknown", note].map(str::to_owned));
+    assert_eq!(exported(&mut f, &files), expected);
+    let noted = |f: &mut Fixture| {
+        let request =
+            [("at", Value::Null), ("before", Value::Null), ("history", text("moves")), ("limit", Value::Int(2))];
+        let page = f.layer.history_page(&json::object(request)).unwrap();
+        let entries = page.get("entries").and_then(Value::as_array).unwrap().to_vec();
+        entries.iter().map(|entry| entry.get("origin").unwrap().canonical()).collect::<Vec<_>>()
+    };
+    let live = noted(&mut f);
+    assert!(live.iter().all(|origin| origin.contains(r#""from":{"kind":"typed"},"kind":"way","ways":[{"#)), "{live:?}");
+    drop(f);
+    disk.end_holder();
+    let mut open = session(&disk, false, &[], &files);
+    assert_eq!(noted(&mut open), live);
+    assert_eq!(exported(&mut open, &files), expected);
+}
+
 /// An export of the session leaves its commits' origins alone. A `.c600log` has no place for a provenance block, so
 /// the commit of an import reads `unknown` in the session that takes it, never `own` (BND.21), across its undo, its
 /// redo and a reopen.

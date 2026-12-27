@@ -16,6 +16,8 @@ use c600_tools::workspace;
 
 use super::*;
 
+mod find;
+
 const SECRET: [u8; 32] = [7; 32];
 
 fn checkout() -> PathBuf {
@@ -52,8 +54,9 @@ fn named(name: &str, version: u64) -> Value {
     json::object([("record", text(&format!("macro/{name}"))), ("version", number(version))])
 }
 
-fn beside() -> Beside {
-    Beside { setups: Default::default(), route: Route::START }
+fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
+    let (effects, names) = (effects.clone(), names.clone());
+    Beside { setups: Default::default(), effects, names, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.
@@ -102,6 +105,8 @@ fn bare(read: &str) -> Value {
 }
 
 struct Solve {
+    effects: Effects,
+    names: crate::find::Names,
     layer: CommandLayer,
     shell: Shell,
     frames: HeadlessFrames,
@@ -132,7 +137,14 @@ impl Solve {
     fn over(mut layer: CommandLayer) -> Solve {
         workspace::install(&mut layer);
         layer.set_wall_clock(noon);
-        Solve { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
+        let (effects, names) = (Effects::default(), Default::default());
+        Solve {
+            effects,
+            names,
+            layer,
+            shell: Shell::new(Secret::fixed(SECRET), "shell"),
+            frames: HeadlessFrames::new(),
+        }
     }
 
     #[track_caller]
@@ -155,6 +167,12 @@ impl Solve {
 
     fn save(&mut self, name: &str, word: Value) {
         self.run("macro.save", json::object([("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)]));
+    }
+
+    fn mark(&mut self, name: &str, again: bool) {
+        let revision = self.layer.revision().to_json();
+        let args = [("confirm", Value::Bool(again)), ("name", text(name)), ("revision", revision)];
+        self.run("session.checkpoint.save", json::object(args));
     }
 
     fn select(&mut self, name: &str, version: u64) {
@@ -208,7 +226,21 @@ impl Solve {
     /// The whole answer, as the export gives it for opening `o1`.
     #[track_caller]
     fn read(&mut self, request: &Value) -> Value {
-        stamped(answer(&mut self.layer, beside(), &request.canonical()).unwrap(), "o1")
+        stamped(answer(&mut self.layer, beside(&self.effects, &self.names), &request.canonical()).unwrap(), "o1")
+    }
+
+    /// The answer once every effect in it is worked out.
+    #[track_caller]
+    fn settled(&mut self, request: &Value) -> Value {
+        let (start, pending) = (Instant::now(), json::object([("pending", Value::Bool(true))]).canonical());
+        loop {
+            let answer = self.read(request);
+            if !answer.canonical().contains(&pending[1..pending.len() - 1]) {
+                return answer;
+            }
+            assert!(start.elapsed() < Duration::from_secs(120), "an effect never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     #[track_caller]
@@ -340,7 +372,7 @@ fn requests(solve: &mut Solve) -> Vec<Value> {
     let first = solve.value(&page("moves", 200, None));
     let mut requests = vec![page("moves", 3, None), page("layout", 3, None), library(2, None)];
     requests.extend(["macro.selected", "draft.phases"].map(bare));
-    requests.push(completion(3, None));
+    requests.extend([completion(3, None), record(0)]);
     for entry in rows(&first, "value.entries") {
         for name in ["undo", "redo", "rollback", "partial", "copy", "preview", "save", "branch"] {
             requests.push(action(&first, get(entry, "entry"), name));
@@ -453,6 +485,128 @@ fn a_page_of_the_library_is_bounded_in_bytes() {
     assert!(count == 30 && pages > 2, "{count} macros in {pages} pages");
 }
 
+/// `[orbit, pieces, stickers]` as the kernel itself gives them for `moves`.
+#[cfg(debug_assertions)]
+fn effect_of(moves: &[i64]) -> Value {
+    let kernel = &model().0;
+    let effect = kernel.effect(&kernel.word(moves).unwrap()).unwrap();
+    list(
+        effect
+            .support
+            .iter()
+            .map(|row| list([i64::from(row.orbit), row.pieces as i64, row.stickers as i64].map(Value::Int))),
+    )
+}
+
+/// Never: a page of long macros makes a frame wait. It ends after so many turns, whatever `limit` says, skips none, and
+/// waits for no effect; and a solve that closes does not wait for them either.
+#[test]
+fn a_page_of_long_macros_ends_early_and_waits_for_no_effect() {
+    let mut solve = Solve::new();
+    for i in 0..13 {
+        let word: Vec<i64> = (0..10_000).map(|k| 1 + (i * 7 + k * 131) % 1_200).collect();
+        solve.save(&format!("{i:02}"), recipe(&word));
+    }
+    let (mut names, mut pages, mut after) = (Vec::new(), 0, None::<Value>);
+    loop {
+        let part = solve.value(&library(200, after.as_ref()));
+        let held = rows(&part, "value.macros");
+        let turns: i64 = held.iter().map(|row| get(row, "word.length").as_i64().unwrap()).sum();
+        assert!(turns <= PAGE_TURNS as i64, "{turns} turns on one page");
+        for row in held {
+            assert_eq!((get(row, "effect"), get(row, "pending")), (&Value::Null, &Value::Bool(true)));
+            names.push(get(row, "name").as_str().unwrap().to_owned());
+        }
+        pages += 1;
+        if get(&part, "value.next") == &Value::Null {
+            break;
+        }
+        after = Some(part);
+    }
+    assert_eq!((names, pages), ((0..13).map(|i| format!("{i:02}")).collect(), 2));
+    // Far more than one opening waits for: each of these takes about a hundred times as long as a frame.
+    let kernel = Arc::clone(solve.layer.kernel());
+    for i in 0..60 {
+        let word: Vec<i64> = (0..100_000).map(|k| 1 + (i * 7 + k * 131) % 1_200).collect();
+        assert_eq!(solve.effects.of(&kernel, &format!("long {i}"), &word), (Value::Null, true));
+    }
+    let start = Instant::now();
+    drop(solve);
+    assert!(start.elapsed() < Duration::from_secs(5), "the close waited for the effects: {:?}", start.elapsed());
+}
+
+/// Never: an effect is shown for other letters than the macro's: not that of the version before, and none for a damaged
+/// macro whose digest names other letters, or for one of the twist menu.
+#[cfg(debug_assertions)]
+#[test]
+fn an_effect_is_that_of_the_macros_own_turns() {
+    use c600_command::RecordValue;
+    let mut solve = Solve::new();
+    solve.save("cycle", recipe(&[3, -7, 12]));
+    let effects = |answer: &Value| -> Vec<(Value, Value)> {
+        let row = |row: &Value| (get(row, "effect").clone(), get(row, "pending").clone());
+        rows(answer, "value.macros").iter().map(row).collect()
+    };
+    let known = |moves: &[i64]| vec![(effect_of(moves), Value::Bool(false))];
+    assert_eq!(effects(&solve.settled(&library(9, None))), known(&[3, -7, 12]));
+    solve.save("cycle", recipe(&[5]));
+    let first = effects(&solve.value(&library(9, None)));
+    assert!(first == known(&[5]) || first == [(Value::Null, Value::Bool(true))], "{first:?}");
+    assert_eq!(effects(&solve.settled(&library(9, None))), known(&[5]));
+    solve.back();
+    assert_eq!(effects(&solve.value(&library(9, None))), known(&[3, -7, 12]), "one that is known is there at once");
+
+    let held = solve.layer.record("macro/cycle").unwrap().clone();
+    let mut fields = held.payload.as_object().unwrap().clone();
+    fields.insert("letters".into(), letters(&[3, -7, 14]));
+    let damaged = RecordValue { payload: Value::Object(fields), provenance: held.provenance };
+    solve.layer.fault_replace_record("macro/cycle", damaged);
+    solve.save("menu", json::object([("menu", list([letters(&[17, 12])]))]));
+    let none = (Value::Null, Value::Bool(false));
+    assert_eq!(effects(&solve.value(&library(9, None))), [none.clone(), none]);
+}
+
+/// The library says of each macro how it was saved, when, and with which tile and note, also in the next opening. A macro
+/// without a note has none, and reads as before.
+#[test]
+fn the_library_says_where_each_macro_is_from() {
+    let mut solve = Solve::new();
+    solve.commit(&[1, 2]);
+    solve.commit(&[3]);
+    solve.save("typed", recipe(&[4]));
+    let typed = json::object([("text", text("word[1, -2]"))]);
+    solve.run("operation.phase.edit", json::object([("phase", text("Prepare")), ("word", typed)]));
+    solve.save("phase", json::object([("record", text("solving/draft/prepare"))]));
+    let entries = json::object([("first", number(1)), ("last", number(2))]);
+    solve.save("run", json::object([("history", entries.clone())]));
+    let tile = json::object([("colour", Value::Int(2)), ("lit", Value::Int(11))]);
+    let metadata = json::object([("note", text("two turns")), ("tile", tile.clone())]);
+    solve.run("macro.metadata.set", json::object([("macro", named("run", 1)), ("metadata", metadata)]));
+    let told = |solve: &mut Solve| {
+        let answer = solve.settled(&library(9, None));
+        let field = |row: &Value, at: &str| get(row, at).clone();
+        let row = |row: &Value| {
+            ["name", "origin.kind", "origin.phase", "origin.entries", "origin.label", "saved", "tile", "note"]
+                .map(|at| field(row, at))
+        };
+        rows(&answer, "value.macros").iter().map(row).collect::<Vec<_>>()
+    };
+    let (noon, none) = (text("2026-12-25T11:03:04Z"), Value::Null);
+    let bare = |name: &str, kind: &str, phase: Value| {
+        [text(name), text(kind), phase, none.clone(), none.clone(), noon.clone(), none.clone(), text("")]
+    };
+    let mut run = bare("run", "history", none.clone());
+    (run[3], run[6], run[7]) = (entries, tile, text("two turns"));
+    let expected = [bare("phase", "phase", text("Prepare")), run, bare("typed", "typed", none.clone())];
+    assert_eq!(told(&mut solve), expected);
+    assert_eq!(told(&mut solve.reopened()), expected);
+    let word = [("read", text("macro.word")), ("macro", named("run", 1)), ("after", number(2)), ("limit", number(5))];
+    let page = solve.value(&json::object(word.clone()));
+    assert_eq!(rows(&page, "value.turns").len(), 1);
+    solve.save("run", recipe(&[9]));
+    solve.refused(&json::object(word), code::REVISION_CHANGED);
+}
+
 /// An action is asked for by the entry's stable number, never by its place in the list, and an entry that cannot do it says
 /// why in the layer's word. A number that is no entry is refused.
 #[test]
@@ -558,8 +712,79 @@ fn a_request_of_another_form_answers_no_reading() {
         r#"{"read":"input.route","phase":"Core"}"#,
     ];
     for request in forms {
-        assert_eq!(answer(&mut solve.layer, beside(), request).unwrap_err().0, M6H_E_INVALID_ARGUMENT, "{request}");
+        assert_eq!(
+            answer(&mut solve.layer, beside(&solve.effects, &solve.names), request).unwrap_err().0,
+            M6H_E_INVALID_ARGUMENT,
+            "{request}"
+        );
     }
+}
+
+fn record(solve: u64) -> Value {
+    json::object([("read", text("solve.record")), ("solve", number(solve))])
+}
+
+/// A solve that is finished by two steps, with words on both and on itself.
+fn finished() -> Solve {
+    let mut solve = Solve::new();
+    solve.commit(&[1, 2]);
+    solve.save("back", recipe(&[-2]));
+    solve.run("macro.add", json::object([("phase", text("Core")), ("macro", named("back", 1))]));
+    solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
+    solve.commit(&[-1]);
+    for (entry, words) in [(Value::Null, "Two turns there,\ntwo back."), (number(5), "All of it.")] {
+        let of = json::object([("solve", number(0)), ("entry", entry)]);
+        solve.run("solve.record.note", json::object([("record", of), ("text", text(words))]));
+    }
+    solve
+}
+
+/// `solve.record`: the layer's own record, whole; a solve that never was has none.
+#[test]
+fn a_record_is_that_of_the_solve_it_names() {
+    let mut solve = finished();
+    let read = solve.value(&record(0));
+    assert_eq!(get(&read, "value"), &solve.layer.solve_record(0).unwrap());
+    assert_eq!(get(&read, "value.words.text"), &text("Two turns there,\ntwo back."));
+    let steps = rows(&read, "value.finished");
+    assert_eq!((steps.len(), get(&steps[0], "entry"), rows(&steps[0], "orbits").len()), (1, &number(5), 35));
+    assert_eq!(get(&steps[0], "words.text"), &text("All of it."));
+    solve.refused(&record(3), c600_command::code::REVISION_GONE);
+    let mut other = record(0).as_object().unwrap().clone();
+    other.insert("entry".to_owned(), Value::Null);
+    solve.refused(&Value::Object(other), c600_command::code::ARGUMENT_FORM);
+    solve.refused(&bare("solve.record"), c600_command::code::ARGUMENT_FORM);
+}
+
+fn checkpoints(limit: u64, after: Value) -> Value {
+    json::object([("read", text("checkpoints")), ("limit", number(limit)), ("after", after)])
+}
+
+/// The marks come in pages, the newest first, each with its return or with why there is none.
+#[test]
+fn the_marks_say_where_a_return_leads_and_why_there_is_none() {
+    let mut solve = Solve::new();
+    solve.commit(&[3, 5]);
+    ["one", "two", "three"].iter().for_each(|name| solve.mark(name, false));
+    let first = solve.value(&checkpoints(2, Value::Null));
+    let names =
+        |page: &Value| rows(page, "value.marks").iter().map(|mark| get(mark, "name").clone()).collect::<Vec<_>>();
+    assert_eq!(names(&first), [text("three"), text("two")]);
+    let here = get(&rows(&first, "value.marks")[0], "return.unavailable").as_str().unwrap().to_owned();
+    assert_eq!(here, "The puzzle stands as it did at this mark.");
+    solve.commit(&[7]);
+    let rest = solve.value(&checkpoints(2, get(&first, "value.next").clone()));
+    assert_eq!((names(&rest), get(&rest, "value.next")), (vec![text("one")], &Value::Null));
+    let mark = &rows(&rest, "value.marks")[0];
+    assert_eq!((get(mark, "entry"), get(mark, "return.turns")), (&number(1), &number(1)));
+    solve.protect(&[4]);
+    let page = solve.value(&checkpoints(1, Value::Null));
+    let locked = get(&rows(&page, "value.marks")[0], "return.unavailable").as_str().unwrap().to_owned();
+    assert_eq!(locked, "The return would change locked orbits: 4.");
+    for (limit, after) in [(0, Value::Null), (PAGE_LIMIT as u64 + 1, Value::Null), (1, text("one"))] {
+        solve.refused(&checkpoints(limit, after), c600_command::code::ARGUMENT_FORM);
+    }
+    solve.refused(&bare("checkpoints"), c600_command::code::ARGUMENT_FORM);
 }
 
 /// `tests/data/solve-readings.json` is what this module answers now, but for the epoch, which is random: 7 stands for it.
@@ -574,7 +799,12 @@ fn the_tracked_answers_are_this_modules() {
     let mut openings = |solve: &mut Solve, (opening, stands): (&str, u64), name: &str, request: &Value| -> Value {
         let (revision, moves) = (solve.layer.revision(), solve.layer.position().moves);
         let (epoch, revision) = (format!("\"epoch\":{}", revision.epoch), revision.to_json());
-        let answer = stamped(answer(&mut solve.layer, beside(), &request.canonical()).unwrap(), opening);
+        // The effects are worked out first, so that the kept answers have them.
+        solve.settled(request);
+        let answer = stamped(
+            answer(&mut solve.layer, beside(&solve.effects, &solve.names), &request.canonical()).unwrap(),
+            opening,
+        );
         let steps = json::object([("cursor", number(moves.undo)), ("length", number(moves.undo + moves.redo))]);
         let case = json::object([
             ("name", text(name)),
@@ -600,6 +830,10 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "selected", &bare("macro.selected"));
     case(&mut solve, "phases", &bare("draft.phases"));
     case(&mut solve, "completion", &completion(2, None));
+    let names = ["O30.C1.bad", "@O30.C1.bad", "C3", "C1.bad", "O30.C1.zzz"];
+    for (name, what) in ["find piece", "find place", "find cell", "find short", "find none"].into_iter().zip(names) {
+        case(&mut solve, name, &find::asked(what));
+    }
 
     let good = solve.layer.record("macro/cycle").unwrap().clone();
     let with = |field: &str, value: Value| {
@@ -632,6 +866,10 @@ fn the_tracked_answers_are_this_modules() {
     ] {
         case(&mut fresh, name, &request);
     }
+    fresh.cross("jumble.on");
+    let off = fresh.jumbled(|pose| pose.is_none());
+    let off = fresh.name(off);
+    case(&mut fresh, "find off the lattice", &find::asked(&off));
 
     // A preview that is computed changes no revision, and yet it ends the reading of the pages before it.
     let mut solve = told();
@@ -659,6 +897,28 @@ fn the_tracked_answers_are_this_modules() {
     let layout = case(&mut solve, "lived layout", &page("layout", 50, None));
     case(&mut solve, "lived layout undo", &action(&layout, get(&layout, "value.head.entry"), "undo"));
 
+    // Cleanup made from Prepare: the macro in it stands inverted.
+    let mut solve = told();
+    solve.run("macro.add", json::object([("phase", text("Prepare")), ("macro", named("cycle", 2))]));
+    let draft = json::object([("draft", c600_command::solving::draft_ref())]);
+    solve.run("operation.cleanup.from_prepare", draft);
+    case(&mut solve, "phases inverted", &bare("draft.phases"));
+
+    case(&mut finished(), "record", &record(0));
+
+    let mut solve = Solve::new();
+    solve.commit(&[3, 5]);
+    solve.mark("first try", false);
+    solve.commit(&[7]);
+    solve.mark("before Jumble", false);
+    solve.commit(&[9, 11]);
+    solve.mark("first try", true);
+    solve.commit(&[13]);
+    case(&mut solve, "marks", &checkpoints(PAGE_LIMIT as u64, Value::Null));
+    case(&mut solve, "marks page", &page("moves", 4, None));
+    solve.protect(&[4]);
+    case(&mut solve, "marks locked", &checkpoints(PAGE_LIMIT as u64, Value::Null));
+
     let mut solve = told().reopened();
     openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));
     let cases = cases.join(",\n");
@@ -685,7 +945,7 @@ fn measured_pages() {
         let mut told = (Value::Null, 0);
         for _ in 0..9 {
             let start = Instant::now();
-            let answer = answer(&mut solve.layer, beside(), &request.canonical()).unwrap();
+            let answer = answer(&mut solve.layer, beside(&solve.effects, &solve.names), &request.canonical()).unwrap();
             let bytes = answer.canonical().len();
             taken.push(start.elapsed());
             told = (answer, bytes);

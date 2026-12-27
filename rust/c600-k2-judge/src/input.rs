@@ -220,6 +220,21 @@ fn check_origin(origin: &Value) -> Result<()> {
                 4
             }
         }
+        // Ways of the program's table, and what the word's other turns are from, if it has some: that must be known too.
+        "way" => {
+            let ways = field(origin, "ways")?.as_array().filter(|ways| !ways.is_empty());
+            ways.ok_or_else(|| bad("the ways of an origin"))?.iter().try_for_each(check_way)?;
+            match origin.get("from") {
+                None => 2,
+                Some(Value::Null) => return Err(missing("what a way stands around is not recorded")),
+                Some(from) => {
+                    let beside = matches!(string(from, "kind")?, "macro" | "typed" | "script" | "import");
+                    ensure(beside, "way origin")?;
+                    check_origin(from)?;
+                    3
+                }
+            }
+        }
         // A scramble is committed and undone only as a whole, so no word is a part of one.
         "part" => {
             let from = field(origin, "from")?;
@@ -231,4 +246,14 @@ fn check_origin(origin: &Value) -> Result<()> {
         kind => return Err(missing(format!("unknown origin {kind}"))),
     };
     ensure(origin.as_object().is_some_and(|o| o.len() == fields), "origin fields")
+}
+
+/// The form of what a way of the program's table says of itself, in an origin and in a phase of the draft.
+pub(crate) fn check_way(way: &Value) -> Result<()> {
+    ensure(matches!(string(way, "for")?, "target" | "wanted"), "the place of a way")?;
+    ["node", "orbit", "position"].iter().try_for_each(|key| nat(way, key).map(drop))?;
+    for key in ["entry", "table"] {
+        ensure(digest(string(way, key)?), "the digest of a way")?;
+    }
+    ensure(way.as_object().is_some_and(|fields| fields.len() == 6), "way fields")
 }

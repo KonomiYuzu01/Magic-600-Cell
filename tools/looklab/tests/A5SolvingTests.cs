@@ -232,7 +232,7 @@ internal static partial class Program
         Check(File.ReadAllText(Path.Combine(Lab, "app/Chrome/Ui/OrbitRail.cs")).Contains("Key.O ", StringComparison.Ordinal), "the orbit jump lost its key");
         // Each workspace has a word limit, and the running sweep holds each screen to it.
         var words = checks.RootElement.GetProperty("words").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetInt32());
-        Sequence(words.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "analyse", "gallery", "reference", "script", "solve" });
+        Sequence(words.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "analyse", "finish-", "gallery", "reference", "script", "solve" });
         Check(words.Values.All(v => v > 0 && v < 400), "a word limit that limits nothing");
         Check(File.ReadAllText(Path.Combine(Lab, "app/Live/Sweep.cs")).Contains("over its limit of", StringComparison.Ordinal), "the sweep no longer counts words");
     }

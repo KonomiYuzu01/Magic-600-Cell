@@ -22,7 +22,7 @@ const NOTE_ROW: &str = "tool.note";
 /// A stored workspace row whose undo class is `none`: no undo reaches its job's record write, which takes the earlier
 /// actions that wrote the record off both stacks (the layer's history cut).
 /// (`recording.play` played this part until LP4-9 built it in the layer.)
-const PLAY_ROW: &str = "session.timer.start";
+const PLAY_ROW: &str = "grip.select";
 const NAMES: [&str; 3] = ["a", "b", "c"];
 
 fn repository() -> PathBuf {
@@ -197,7 +197,9 @@ impl Session {
                 answer(self.shell.invoke(&mut self.layer, POLICY_ROW, args))
             }
             Op::Job(name, letter) => self.job(NOTE_ROW, json::object([]), *name, *letter),
-            Op::Play(name, letter) => self.job(PLAY_ROW, json::object([]), *name, *letter),
+            Op::Play(name, letter) => {
+                self.job(PLAY_ROW, json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]), *name, *letter)
+            }
             Op::CommitRecord(name) => {
                 self.execute(json::object([("draft", json::object([("record", text(NAMES[*name]))]))]))
             }

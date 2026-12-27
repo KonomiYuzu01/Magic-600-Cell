@@ -90,7 +90,8 @@ internal interface IPartAdapter : IShellAdapter
 /// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
 /// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8),
 /// ShellAdapters.Overlay.cs (C1, C2), ShellAdapters.Views.cs (V1), ShellAdapters.Filters.cs (P5), ShellAdapters.Observation.cs (P7), ShellAdapters.History.cs and ShellAdapters.Macros.cs (P4). The history comes first: a
-/// row that names one of its entries is its own.
+/// row that names one of its entries is its own. The draft comes before the library: the phase that a press chooses is the
+/// host's, and the library follows it.
 /// The live solve's parts have theirs in ShellAdapters.Rail.cs, ShellAdapters.Strip.cs and ShellAdapters.Draft.cs.
 /// </summary>
 internal static partial class ShellAdapters
@@ -98,7 +99,7 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Draft };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>
@@ -119,19 +120,12 @@ internal static partial class ShellAdapters
         frame.AddPane(SolvingSteps.Pane, "Steps", column);
         var steps = new SolvingSteps(frame.Model);
         frame.Model.Changed += steps.Follow;
-        // A layout as the program ships it knows no steps, so each one gets them when it is shown or reset. One that the
-        // solver edited stays as it is: there the steps may be closed.
-        void show()
-        {
-            if (!frame.Model.IsOpen(SolvingSteps.Pane))
-            {
-                if (frame.WorkspaceModified) return;
-                steps.Show();
-            }
-            frame.Furnished(SolvingSteps.Pane);
-        }
+        // A layout as the program ships it knows no steps, so each one gets them when it is shown or reset. One that the solver
+        // edited gets them beside what they have, once.
+        void show() { if (steps.Stand(frame.Workspace, frame.WorkspaceModified, frame.OwnHolds(OrbitMap.Pane))) frame.Furnished(SolvingSteps.Pane); }
         frame.WorkspaceSelected += _ => show();
-        frame.Rebuilt += show;
+        // After every handler of the rebuild, so that the pane is a step of the layout history by itself.
+        frame.Rebuilt += () => { show(); if (steps.Owed) Callable.From(() => steps.Give(frame.Workspace)).CallDeferred(); };
     }
 
     /// <summary>Calls every adapter; one that throws is reported and never stops the shell's own work.</summary>

@@ -89,7 +89,9 @@ impl Temp {
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        // While a test fails, something may hold a folder still; a second panic would hide which one failed.
+        let gone = fs::remove_dir_all(&self.0);
+        assert!(gone.is_ok() || std::thread::panicking(), "{gone:?}");
     }
 }
 fn run() -> AtomicBool {
@@ -1021,11 +1023,11 @@ fn backup_without_a_native_session_log() {
         assert!(grants.names().is_empty());
         assert_eq!(back.with(|s| s.open_documents().len()), 3);
         assert_eq!(back.with(|s| s.active().unwrap().to_owned()), id);
-        assert_eq!(back.with(|s| s.unsaved()), 1);
+        assert_eq!(back.with(|s| s.unsaved()), 3, "no file that this solve reaches has any of them");
         assert_eq!(read(&back, &id).get("contents"), Some(&text("// never run")));
         assert_eq!(back.with(|s| s.preferences().unwrap().to_owned()), "{}");
         let tabs = back.capture(|| None).unwrap();
-        let mut clean: Vec<_> = tabs.snapshot().tabs.iter().filter(|t| !t.dirty).collect();
+        let mut clean: Vec<_> = tabs.snapshot().tabs.iter().filter(|t| t.name.is_some()).collect();
         clean.sort_by_key(|t| t.contents.clone());
         assert_eq!(clean.len(), 2);
         for (t, body) in clean.iter().zip(["private-one", "private-two"]) {
@@ -1429,4 +1431,291 @@ fn the_row_backs_up_the_moment_of_its_admission_to_its_one_place() {
     let status = wait(&started);
     assert!(matches!(&status, Status::Failed(e) if e.code == code::LANE_FULL), "{status:?}");
     assert_eq!(fs::read(out.join("a.6cs")).unwrap(), last);
+}
+
+// ----- where the documents' files are, over a restart -----
+//
+// 1. A text of the solver must never be lost or written over because its folder is gone, its file was changed by another
+//    program or another window, or the program stopped between the save of a file and the exit.
+// 2. The path of a folder must never stand anywhere but in `saves/places.json`: in no log, no backup and no texts.
+// 3. A place that does not read, or that is of other texts, must never keep a text away or give it a file of another name.
+// 4. "Saved" must never stand at a text that is in no file which the session reaches.
+
+/// A solve and a folder of documents, `secret-place/scripts`, beside it.
+struct Desk {
+    layer: CommandLayer<JournalStore>,
+    tmp: Temp,
+}
+impl Desk {
+    fn new() -> Self {
+        let tmp = Temp::new();
+        let layer = tmp.create();
+        fs::create_dir_all(tmp.0.join("secret-place/scripts")).unwrap();
+        Self { layer, tmp }
+    }
+    fn folder(&self) -> PathBuf {
+        self.tmp.0.join("secret-place/scripts")
+    }
+    fn file(&self) -> PathBuf {
+        self.folder().join("a.6cs")
+    }
+    fn on_disk(&self) -> String {
+        fs::read_to_string(self.file()).unwrap()
+    }
+    /// The session's documents as a start of the program finds them.
+    fn start(&self) -> (SharedDocuments, Folders) {
+        let (docs, folders) = docs(&self.tmp.solve(), self.layer.store());
+        docs.restore().unwrap();
+        (docs, folders)
+    }
+    /// A session that opened `a.6cs` with the text `one` and ended with `text` in its tab.
+    fn left(&self, text: &str) {
+        fs::write(self.file(), b"one").unwrap();
+        let (mut docs, folders) = self.start();
+        let grant = folders.grant(&self.folder()).unwrap();
+        docs.open(&format!("{grant}/a.6cs")).unwrap();
+        docs.with(|s| s.edit("scripts/a.6cs", text.as_bytes())).unwrap();
+        docs.exit().unwrap();
+    }
+}
+
+/// The contents, the file, whether it is unsaved, and what is told of its place.
+fn stands(d: &SharedDocuments, id: &str) -> (String, Option<String>, bool, Option<String>) {
+    let doc = read(d, id);
+    let word = |key: &str| doc.get(key).and_then(Value::as_str).map(str::to_owned);
+    let place = doc.get("place").and_then(|p| p.get("state")).and_then(Value::as_str).map(str::to_owned);
+    (word("contents").unwrap(), word("file"), doc.get("dirty") == Some(&Value::Bool(true)), place)
+}
+fn stand(
+    contents: &str,
+    file: Option<&str>,
+    dirty: bool,
+    place: Option<&str>,
+) -> (String, Option<String>, bool, Option<String>) {
+    (contents.to_owned(), file.map(str::to_owned), dirty, place.map(str::to_owned))
+}
+const FILE: Option<&str> = Some("scripts/a.6cs");
+
+#[test]
+fn a_document_has_its_file_again_after_a_restart() {
+    let desk = Desk::new();
+    desk.left("one");
+    let (mut docs, folders) = desk.start();
+    assert_eq!(folders.names(), ["scripts"], "the folder is open again");
+    assert_eq!(stands(&docs, "a.6cs"), stand("one", FILE, false, None));
+    // The same file goes to its tab, and a save writes the file.
+    let again = docs.open("scripts/a.6cs").unwrap();
+    assert_eq!((again.get("document"), again.get("made")), (Some(&text("a.6cs")), Some(&Value::Bool(false))));
+    docs.with(|s| s.edit("a.6cs", b"two")).unwrap();
+    docs.save("a.6cs").unwrap();
+    assert_eq!(desk.on_disk(), "two");
+    // An unsaved text comes back unsaved, with the file that it is not in.
+    docs.with(|s| s.edit("a.6cs", b"three")).unwrap();
+    docs.exit().unwrap();
+    drop((docs, folders));
+    let (mut docs, _) = desk.start();
+    assert_eq!(stands(&docs, "a.6cs"), stand("three", FILE, true, None));
+    assert_eq!(desk.on_disk(), "two");
+    docs.save("a.6cs").unwrap();
+    assert_eq!(desk.on_disk(), "three");
+}
+
+#[test]
+fn a_folder_that_is_gone_keeps_the_text_and_is_found_again() {
+    let desk = Desk::new();
+    desk.left("two");
+    let away = desk.tmp.0.join("away");
+    fs::rename(desk.folder(), &away).unwrap();
+    for _ in 0..2 {
+        let (mut docs, folders) = desk.start();
+        assert_eq!(folders.names(), Vec::<String>::new());
+        assert_eq!(stands(&docs, "a.6cs"), stand("two", None, true, Some("folder")));
+        let told = read(&docs, "a.6cs").get("place").unwrap().canonical();
+        assert!(told.contains("secret-place") && told.contains("scripts"), "the folder is named: {told}");
+        assert!(docs.save("a.6cs").is_err());
+        assert!(docs.close("a.6cs", false).is_err(), "it does not close as if it were saved");
+        docs.exit().unwrap();
+    }
+    // It comes back while the program runs: the file goes to its tab and not into a second one.
+    let (mut docs, folders) = desk.start();
+    fs::rename(&away, desk.folder()).unwrap();
+    let grant = folders.grant(&desk.folder()).unwrap();
+    let opened = docs.open(&format!("{grant}/a.6cs")).unwrap();
+    assert_eq!((opened.get("document"), opened.get("made")), (Some(&text("a.6cs")), Some(&Value::Bool(false))));
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", FILE, true, None));
+    drop((docs, folders));
+    // And so it does at the next start.
+    let (docs, _) = desk.start();
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", FILE, true, None));
+}
+
+#[test]
+fn a_file_that_changed_or_went_keeps_both_texts() {
+    for (left, there) in [("one", Some("another's")), ("two", Some("another's")), ("two", None)] {
+        let desk = Desk::new();
+        desk.left(left);
+        match there {
+            Some(other) => fs::write(desk.file(), other).unwrap(),
+            None => fs::remove_file(desk.file()).unwrap(),
+        }
+        let (mut docs, _) = desk.start();
+        let note = if there.is_some() { "changed" } else { "file" };
+        assert_eq!(stands(&docs, "a.6cs"), stand(left, FILE, true, Some(note)));
+        if let Some(other) = there {
+            assert_eq!(docs.save("a.6cs").unwrap_err().code, code::CONFIRMATION_REQUIRED);
+            assert_eq!(
+                docs.asking(|| docs.clone().save_as("a.6cs", "scripts/a.6cs")).unwrap_err().code,
+                code::CONFIRMATION_REQUIRED
+            );
+            assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), (other, stand(left, FILE, true, Some(note))));
+            docs.save_as("a.6cs", "scripts/a.6cs").unwrap();
+        } else {
+            docs.save("a.6cs").unwrap();
+        }
+        assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), (left, stand(left, FILE, false, None)));
+    }
+    // The text that the session holds may be what the other program wrote.
+    let desk = Desk::new();
+    desk.left("two");
+    fs::write(desk.file(), "two").unwrap();
+    assert_eq!(stands(&desk.start().0, "a.6cs"), stand("two", FILE, false, None));
+}
+
+/// Two windows are two programs, each with places of its own.
+#[test]
+fn a_save_never_writes_over_what_another_window_saved() {
+    let desk = Desk::new();
+    fs::write(desk.file(), b"one").unwrap();
+    let mut windows = [(); 2].map(|()| {
+        let (mut docs, folders) = desk.start();
+        folders.grant(&desk.folder()).unwrap();
+        docs.open("scripts/a.6cs").unwrap();
+        docs
+    });
+    for (docs, body) in windows.iter_mut().zip(["first", "second"]) {
+        docs.with(|s| s.edit("scripts/a.6cs", body.as_bytes())).unwrap();
+    }
+    windows[0].save("scripts/a.6cs").unwrap();
+    assert_eq!(windows[1].save("scripts/a.6cs").unwrap_err().code, code::CONFIRMATION_REQUIRED);
+    assert_eq!(desk.on_disk(), "first");
+    assert_eq!(stands(&windows[1], "scripts/a.6cs"), stand("second", FILE, true, Some("changed")));
+    // The same text in the file is no change.
+    windows[1].with(|s| s.edit("scripts/a.6cs", b"first")).unwrap();
+    windows[1].save("scripts/a.6cs").unwrap();
+    assert_eq!(stands(&windows[1], "scripts/a.6cs"), stand("first", FILE, false, None));
+}
+
+/// The program stops after a save of the file and before the next selection of the texts, or between the places and it.
+#[test]
+fn a_crash_between_the_file_and_the_texts_loses_neither() {
+    let desk = Desk::new();
+    desk.left("two");
+    {
+        let (mut docs, _) = desk.start();
+        docs.with(|s| s.edit("a.6cs", b"three")).unwrap();
+        docs.save("a.6cs").unwrap();
+    }
+    let (mut docs, _) = desk.start();
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", FILE, true, Some("changed")));
+    assert!(docs.save("a.6cs").is_err());
+    assert_eq!(desk.on_disk(), "three");
+    drop(docs);
+
+    // Places that do not read, are of other texts, or name another file, give no file and keep no text away.
+    let places = desk.tmp.saves().join("places.json");
+    let kept = fs::read_to_string(&places).unwrap();
+    for (what, body) in [
+        ("cut", kept[..kept.len() / 2].to_owned()),
+        ("empty", String::new()),
+        ("other", kept.replace("a.6cs", "b.6cs")),
+        ("none", "{}".to_owned()),
+    ] {
+        fs::write(&places, body).unwrap();
+        let (docs, folders) = desk.start();
+        assert_eq!(folders.names(), Vec::<String>::new(), "{what}");
+        assert_eq!(stands(&docs, "a.6cs"), stand("two", None, true, Some("unknown")), "{what}");
+    }
+    fs::remove_file(&places).unwrap();
+    assert_eq!(stands(&desk.start().0, "a.6cs"), stand("two", None, true, Some("unknown")));
+}
+
+/// The places are only a hint: where their file cannot be written, the texts are kept all the same.
+#[test]
+fn places_that_cannot_be_written_hold_no_text_back() {
+    let desk = Desk::new();
+    desk.left("two");
+    let (docs, _) = desk.start();
+    let places = desk.tmp.saves().join("places.json");
+    fs::remove_file(&places).unwrap();
+    fs::create_dir(&places).unwrap();
+    docs.with(|s| s.edit("a.6cs", b"three")).unwrap();
+    select(&docs);
+    drop(docs);
+    assert_eq!(stands(&desk.start().0, "a.6cs"), stand("three", None, true, Some("unknown")));
+}
+
+#[test]
+fn a_file_that_another_solve_has_open_stays_there() {
+    let desk = Desk::new();
+    desk.left("two");
+    let other = Temp::new();
+    let theirs = other.create();
+    let places = Places::default();
+    let (mut first, folders) = unshared(&other.solve(), theirs.store());
+    first.set_places(places.clone());
+    let mut first = SharedDocuments::new(first);
+    first.restore().unwrap();
+    folders.grant(&desk.folder()).unwrap();
+    first.open("scripts/a.6cs").unwrap();
+    let (mut second, _) = unshared(&desk.tmp.solve(), desk.layer.store());
+    second.set_places(places);
+    let second = SharedDocuments::new(second);
+    second.restore().unwrap();
+    assert_eq!(stands(&second, "a.6cs"), stand("two", None, true, Some("held")));
+    assert_eq!(stands(&first, "scripts/a.6cs"), stand("one", FILE, false, None));
+}
+
+/// Every file below `folder` whose bytes hold `word`, by its name.
+fn naming(folder: &Path, word: &str) -> Vec<String> {
+    let mut found = vec![];
+    for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+        if entry.path().is_dir() {
+            found.extend(naming(&entry.path(), word));
+        } else if entry.file_name() == "lock" {
+            // A running session's lock does not read, and has nothing in it.
+        } else if fs::read(entry.path()).unwrap().windows(word.len()).any(|w| w == word.as_bytes()) {
+            found.push(entry.file_name().into_string().unwrap());
+        }
+    }
+    found
+}
+
+#[test]
+fn the_path_of_a_folder_stands_in_no_log_and_no_backup() {
+    let desk = Desk::new();
+    desk.left("two");
+    let (mut docs, _) = desk.start();
+    docs.save(SESSION_DOCUMENT).unwrap();
+    docs.export(LogFormat::Log, "scripts/out.c600log").unwrap();
+    select(&docs);
+    assert_eq!(naming(&desk.tmp.solve(), "secret-place"), ["places.json"]);
+    assert_eq!(naming(&desk.folder(), "secret-place"), Vec::<String>::new());
+    // A backup of the running session and one of its folder, each unpacked.
+    let kernel = common::kernel();
+    let target = desk.tmp.0.join("backup");
+    let capture = docs.capture(|| None).unwrap();
+    let writer = capture.reserve(&target, admission::SOLVE.single).unwrap();
+    assert!(matches!(writer.write(None, &mut |_| {}, &run(), || true), Publication::Published(_)));
+    let dir = desk.tmp.0.join("unpacked");
+    fs::create_dir(&dir).unwrap();
+    Backup::new(&kernel, None, &Fs::default()).unpack(&target, &dir, &mut |_| {}, &run()).unwrap();
+    assert_eq!(naming(&dir, "secret-place"), Vec::<String>::new());
+    assert!(!naming(&dir, "two").is_empty(), "the text is in it");
+    drop(docs);
+    // The solve that a backup makes has the text, and no file and no folder of this machine.
+    let store = JournalStore::open_pending(SessionDisk::existing(&dir).unwrap().prepare()).unwrap();
+    let (back, folders) = self::docs(&dir, &store);
+    back.restore().unwrap();
+    assert_eq!(folders.names(), Vec::<String>::new());
+    assert_eq!(stands(&back, "a.6cs"), stand("two", None, true, Some("unknown")));
 }

@@ -54,6 +54,8 @@ pub const LOG_IMPORT_ROW: &str = "file.log.import";
 pub const EXIT_ROW: &str = "app.exit";
 /// `file.session.backup {session, destination}`: a file job on the exclusive lane, on the document worker alone (K2 P9).
 pub const BACKUP_ROW: &str = "file.session.backup";
+/// `file.solve.record.export {record, destination, words}`: a file job on the exclusive lane (K2 SM-11).
+pub const RECORD_FILE_ROW: &str = "file.solve.record.export";
 /// The live session's document id: the first document, always open (ADR-D01.79).
 pub const SESSION_DOCUMENT: &str = "session";
 /// The one journal range `file.log.export` takes (`JournalRangeRef`; draft): the live session's whole journal, at its
@@ -63,7 +65,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 11] = [
+pub const DOCUMENT_ROWS: [&str; 12] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -75,6 +77,7 @@ pub const DOCUMENT_ROWS: [&str; 11] = [
     LOG_IMPORT_ROW,
     EXIT_ROW,
     BACKUP_ROW,
+    RECORD_FILE_ROW,
 ];
 
 /// Whether `row` is one of [`DOCUMENT_ROWS`]: no run invokes one (the documents are the solver's).
@@ -249,6 +252,15 @@ pub(crate) fn in_a_folder(file: &str) -> bool {
     file.contains('/') && !file.contains(['\\', ':', '\0']) && file.split('/').all(named)
 }
 
+/// A file that the layer made whole when its row was admitted, and that the service only writes (K2 SM-11).
+pub struct Made {
+    /// The answer's word for its form.
+    pub format: &'static str,
+    pub bytes: Vec<u8>,
+    /// How many of the solver's own texts it has, which the answer says.
+    pub texts: usize,
+}
+
 fn no_backup<T>() -> Result<T, Error> {
     Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
 }
@@ -280,6 +292,10 @@ pub trait Documents: Send {
     }
     /// Admission owns the destination until publication or cancellation.
     fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error>;
+    /// The same for a file that the layer made: nothing of it is read later.
+    fn reserve_made(&mut self, _made: Made, _destination: &str) -> Result<Reserved, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no file of the layer's"))
+    }
     /// Only the issuing service can redeem this admission.
     fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error>;
     /// Whether the service can make a backup now, and why not. It is asked for the row's availability, so it reads no file.

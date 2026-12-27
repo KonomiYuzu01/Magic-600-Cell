@@ -35,6 +35,9 @@ public static class ShellPick
     /// <summary>The selection, or none.</summary>
     public static Picked? Selection { get; private set; }
 
+    /// <summary>How many clicks have selected something or nothing: a click on what is selected already is one more.</summary>
+    public static int Clicks { get; private set; }
+
     /// <summary>K2: where the host says that the selected piece and the followed ones are in the picture that is shown.</summary>
     public static Magic600.Chrome.PiecePlaces Places { get; } = new();
 
@@ -92,6 +95,18 @@ public static class ShellPick
             Changed?.Invoke();
         }
         _hover = at;
+    }
+
+    /// <summary>K2 gap package 12: the solver named a piece, or a place (null). It is a click on its sticker, or on none, and the
+    /// clicks before it pick nothing any more.</summary>
+    public static void Choose(Picked? found)
+    {
+        DropClicks();
+        Clicks++;
+        if (Selection == found) return;
+        Selection = found;
+        SelectionChanged?.Invoke();
+        Changed?.Invoke();
     }
 
     /// <summary>Clears the selection (a key or the chrome may ask for it).</summary>
@@ -214,11 +229,15 @@ public static class ShellPick
                 {
                     _hits++;
                 }
-                if (take?.Invoke(picked) != true && Selection != picked)
+                if (take?.Invoke(picked) != true)
                 {
-                    Selection = picked;
-                    SelectionChanged?.Invoke();
-                    changed = true;
+                    Clicks++;
+                    if (Selection != picked)
+                    {
+                        Selection = picked;
+                        SelectionChanged?.Invoke();
+                        changed = true;
+                    }
                 }
             }
             else if (hoverAt == _hover)

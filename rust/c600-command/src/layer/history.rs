@@ -14,7 +14,9 @@ pub const ROW: &str = "session.history";
 pub const PAGE_LIMIT: u64 = 200;
 /// Canonical UTF-8, including the revision, cursor, action hints and punctuation.
 pub const PAGE_BYTES: usize = 128 * 1024;
-const NO_SAVE: &str = "Saving a history entry as a macro is not built.";
+const NO_SCRAMBLE: &str = "A scramble is not saved as a macro.";
+const NO_WORD: &str = "Only turns that the solver committed with Jumble off become a macro: no start, reset or import.";
+const NO_RUN: &str = "These entries do not follow each other.";
 const NO_BRANCH: &str = "session.branch.select is not built.";
 /// What the page says when an action of this opening has no note because the note could not be written.
 const NO_TIME: &str = "Time not recorded.";
@@ -52,6 +54,16 @@ struct Entry {
     block: Option<String>,
 }
 
+/// The turns of one entry of the history, or of several in a row.
+pub(super) struct EntriesWord {
+    pub letters: Vec<i64>,
+    /// The provenance blocks of their words, each once and in order.
+    pub blocks: Vec<String>,
+    /// Whether they are one word as it was committed.
+    pub single: bool,
+    pub orders: Vec<u64>,
+}
+
 struct Witness {
     literal: String,
     pre: String,
@@ -73,6 +85,7 @@ fn class(t: &Transaction) -> &'static str {
         PARTIAL_UNDO_ROW => "partial_undo",
         "session.new" | "session.practice" => "opening",
         "session.reset" => "reset",
+        super::marks::RESTORE_ROW => "return",
         _ => match t.kind {
             TransactionKind::Commit => "word",
             TransactionKind::Crossing => "jumble_on",
@@ -401,7 +414,9 @@ impl<S: Store> CommandLayer<S> {
             actions.insert("partial".into(), self.partial_action(order, None));
             actions.insert("copy".into(), self.word_action(order, false, false));
             actions.insert("preview".into(), self.word_action(order, true, false));
-            actions.insert("save".into(), unavailable(NO_SAVE));
+            let saved = self.turns_of(order).and_then(|_| self.availability(MACRO_SAVE_ROW));
+            let hint = |()| object([("entry", number(order)), ("row", text(MACRO_SAVE_ROW))]);
+            actions.insert("save".into(), saved.map_or_else(|error| unavailable(&error.detail), hint));
             actions.insert("branch".into(), unavailable(NO_BRANCH));
         }
         object([
@@ -422,12 +437,14 @@ impl<S: Store> CommandLayer<S> {
         ])
     }
 
-    /// Resolve {history, at, entry, action, move?} against a fresh reading.
+    /// Resolve {history, at, entry, action, move?, from?} against a fresh reading.
     /// "undo" and "redo" are single steps. "rollback" undoes to an earlier
     /// entry or rolls forward to a redo entry. Zero is only a rollback to
     /// the start. The host still routes an opening undo through lifecycle
     /// (only it knows whether a previous solve exists). For partial undo, move defaults
-    /// to one letter back. Copy returns the recorded recipe directly. Preview
+    /// to one letter back. "save" gives the row that keeps the entry, or the
+    /// entries `from` to it, as a macro; the window adds the name. Copy returns
+    /// the recorded recipe directly. Preview
     /// returns only a draft, never a token or permission to execute it.
     /// A word handed out from an entry that is not known to be the solver's
     /// own is remembered with the entry's provenance block, so that its next
@@ -445,7 +462,12 @@ impl<S: Store> CommandLayer<S> {
             Some(_) if action == "partial" => Some(natural(request, "move").ok_or_else(form)?),
             _ => return Err(form()),
         };
-        if request.as_object().unwrap().len() != 4 + usize::from(keep.is_some()) {
+        let from = match request.get("from") {
+            None => None,
+            Some(_) if action == "save" => Some(natural(request, "from").ok_or_else(form)?),
+            _ => return Err(form()),
+        };
+        if request.as_object().unwrap().len() != 4 + usize::from(keep.is_some()) + usize::from(from.is_some()) {
             return Err(form());
         }
         self.check_reading(request.get("at").ok_or_else(form)?)?;
@@ -478,7 +500,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 word
             }
-            "save" => unavailable(NO_SAVE),
+            "save" => self.save_action(from.unwrap_or(order), order),
             "branch" => unavailable(NO_BRANCH),
             _ => return Err(form()),
         })
@@ -567,6 +589,77 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE));
         }
         Ok(())
+    }
+
+    fn save_action(&self, first: u64, last: u64) -> Value {
+        let entries = object([("first", number(first)), ("last", number(last))]);
+        let word = self.entries_word(&entries).and_then(|run| self.no_scramble(&run.letters).map(|()| run));
+        let run = match word {
+            Ok(run) => run,
+            Err(error) => return unavailable(&error.detail),
+        };
+        let word = object([("history", entries)]);
+        let mut action = self.press_action(MACRO_SAVE_ROW, object([("word", word)]), true);
+        if let (Value::Object(of), false) = (&mut action, self.availability(MACRO_SAVE_ROW).is_err()) {
+            of.insert("letters".to_owned(), number(run.letters.len() as u64));
+        }
+        action
+    }
+
+    /// The recipe of the entry `order`, when it is turns that the solver committed: no start, reset, import or scramble,
+    /// and no step back inside one of them.
+    fn turns_of(&self, order: u64) -> Result<&Recipe, Error> {
+        let refused = |why: &str| Err(Error::new(code::NAMED_OBJECT_INVALID, why));
+        if self.scramble_at(order).is_some() {
+            return refused(NO_SCRAMBLE);
+        }
+        let row = self.ledger.moves.get(&order).map(|entry| &*entry.row);
+        let node = self
+            .nodes
+            .get(&order)
+            .filter(|_| matches!(row, Some(TWIST_ROW | "operation.execute" | ONE_KEY_ROW | PARTIAL_UNDO_ROW)));
+        if let Some((whole, _)) = node.and_then(|node| node.partial) {
+            self.turns_of(whole)?;
+        }
+        node.and_then(|node| node.recipe.as_ref()).map_or_else(|| refused(NO_WORD), Ok)
+    }
+
+    /// The word of the entries that `bounds`, `{"first", "last"}`, names: each stands on the one before it, on the branch of
+    /// the last one, also when that was undone. The journal alone says it, so a replay reads the same.
+    pub(super) fn entries_word(&self, bounds: &Value) -> Result<EntriesWord, Error> {
+        let named = bounds.as_object().is_some_and(|fields| fields.len() == 2);
+        let (Some(first), Some(last), true) = (natural(bounds, "first"), natural(bounds, "last"), named) else {
+            return Err(Error::new(code::ARGUMENT_FORM, "entries are named as `{\"first\": entry, \"last\": entry}`"));
+        };
+        let refused = |why: &str| Err(Error::new(code::NAMED_OBJECT_INVALID, why));
+        let (mut entries, mut length, mut at) = (Vec::new(), 0, last);
+        loop {
+            let recipe = self.turns_of(at)?;
+            length += recipe.primitive_count();
+            if length > WORD_CHUNK {
+                return refused("These entries have more turns than a macro takes.");
+            }
+            entries.push((at, recipe));
+            if at == first {
+                break;
+            }
+            at = self.nodes[&at].parent;
+            if at < first {
+                return refused(NO_RUN);
+            }
+        }
+        entries.reverse();
+        let (mut letters, mut blocks) = (Vec::with_capacity(length), Vec::new());
+        for (order, recipe) in &entries {
+            letters.extend(self.kernel.letters(recipe)?.into_iter().map(i64::from));
+            // A step back inside a word turns some of its turns back, so its block has a part in them.
+            let whole = self.nodes[order].partial.map_or(*order, |(whole, _)| whole);
+            let block = self.ledger.block(whole).map(str::to_owned).filter(|block| !blocks.contains(block));
+            blocks.extend(block);
+        }
+        let single = matches!(entries[..], [(order, _)] if self.nodes[&order].partial.is_none());
+        let orders = entries.into_iter().map(|(order, _)| order).collect();
+        Ok(EntriesWord { letters, blocks, single, orders })
     }
 
     fn word_action(&self, order: u64, preview: bool, expand: bool) -> Value {

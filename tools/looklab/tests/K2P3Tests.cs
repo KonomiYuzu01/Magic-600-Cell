@@ -79,11 +79,14 @@ internal static partial class Program
     private static void K2P3EachRowSendsWhatTheTableTakes()
     {
         var host = new K2P3Host(); host.Run("file.document.new", "script");
-        Equal(host.Run("file.document.save", null), "never saved · use Save as"); Equal(host.Run("file.document.save_as", " "), "give a path");
+        Equal(host.Run("file.document.save", null), "never saved · use Save as"); Equal(host.Run("file.document.save_as", " "), null); Equal(host.Said[^1], "refused: give a path");
         Equal(host.Run("file.document.save_as", K2P3Path("a.6cs")), null); Equal(host.Sent[^1], """file.document.save_as {"document":"untitled-1","destination":"solves/a.6cs"}""");
         Equal((host.Said[^1], host.Tabs), ("saved a.6cs", "Session, a.6cs"));
         host.Show("session"); host.Run("file.document.save", "untitled-1"); Equal(host.Sent[^1], """file.document.save {"document":"untitled-1"}""", "a document that the argument names");
         host.Run("file.document.save", null); Equal((host.Sent[^1], host.Said[^1]), ("""file.document.save {"document":"session"}""", "saved Session"), "the session's own log");
+        // The words on solves and macros stay out of a log, and its line says how many, once.
+        host.Change("receipt file.document.save", receipt => receipt["document"]!["left_out"] = 3); int lines = host.Said.Count;
+        host.Run("file.document.save", null); Equal((host.Said[^1], host.Said.Count), ("saved Session, without your words on solves and macros (3)", lines + 1), "a save says nothing of the texts it leaves out");
         host.Run("file.document.close", "untitled-1:true"); Equal(host.Sent[^1], """file.document.close {"document":"untitled-1","discard":true}""");
         Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log or script"); Equal(host.Run("file.document.disk", "keep"), RowWords.NotBuilt);
         ulong jobs = 0;
@@ -93,7 +96,7 @@ internal static partial class Program
             Equal(host.Sent[^1], $$"""file.log.export {"history":"session","format":"{{format}}","destination":"solves/{{typed}}"}"""); host.Finish(++jobs); Equal(host.Said[^1], "saved " + typed, "an export's end");
         }
         host.Run("file.log.export", "session:mpult:solves/c.txt"); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"mpult","destination":"solves/c.txt"}""", "an echoed export"); host.Finish(++jobs);
-        Equal(host.Run("file.log.export", null), "give a path"); Equal(host.Run("file.log.check", null), "give a path");
+        Equal(host.Run("file.log.export", null), null); Equal((host.Said[^1], host.Run("file.log.check", null)), ("refused: give a path", "give a path"));
         host.File("m.c600log", "a good log"); host.Run("file.log.check", "solves/m.c600log"); Equal(host.Sent[^1], """file.log.check {"file":"solves/m.c600log"}"""); host.Finish(++jobs);
     }
 
@@ -132,6 +135,8 @@ internal static partial class Program
         host.Run("file.log.check", host.File("m.c600log", "a good log")); Check(host.Said[^1].Contains("m.c600log", StringComparison.Ordinal), "the answer of a check that ended at once is lost: " + host.Said[^1]);
         host.Run("file.log.export", "solves/x.c600log"); Equal(host.Said[^1], "saved x.c600log", "the answer of an export that ended at once is lost");
         Equal(host.Calls.Count(call => call.StartsWith("result", StringComparison.Ordinal)), 3, "an answer is taken twice");
+        host.Change("result 4", one => one["value"]!["left_out"] = 1); host.Run("file.log.export", "solves/y.c600log");
+        Equal(host.Said[^1], "saved y.c600log, without your words on solves and macros (1)", "an export says nothing of the texts it leaves out");
     }
 
     // Item 3: a job that is stopped by the session's own stop leaves nothing, and the next one is taken.
@@ -679,7 +684,7 @@ internal static partial class Program
         const string moved = "The session was not saved: " + SessionGate.Changed, a = " | saved: a.6cs [save as solves/a.6cs]", lost = " | a.6cs [save as solves/a.6cs]", text = "a.6cs: the text that the session did not take [copy]";
         static (K2P3Host Host, K2P3Box Box) Typed() { var made = K2P3Script(); made.Box.Type("typed"); return made; }
         K2P3Host host; K2P3Box box;
-        foreach (var (what, make, named, kept) in new (string, Action<K2P3Host>, string, string)[] { ("a key that opens another solve", one => one.Key("s2"), "", ""), ("a key that opens the same one", one => one.Key("s1"), " | saved: solves/a.6cs [save as solves/a.6cs]", "typed"), ("a text from elsewhere", one => one.Writes("solves/a.6cs", "another's"), a, "another's"),
+        foreach (var (what, make, named, kept) in new (string, Action<K2P3Host>, string, string)[] { ("a key that opens another solve", one => one.Key("s2"), "", ""), ("a key that opens the same one", one => one.Key("s1"), a, "typed"), ("a text from elsewhere", one => one.Writes("solves/a.6cs", "another's"), a, "another's"),
             ("a new document", one => one.Beside(K2P3NewScript), a + " | saved: Untitled script 1 [save as untitled-1]", "typed|"), ("a close", one => one.Beside(("file.document.close", """{"document":"solves/a.6cs","discard":true}""")), "", "") })
         {
             (host, box) = Typed(); make(host); Equal((host.Leaves(), host.Rows("app.exit")), (moved + named, 0), what);
@@ -726,8 +731,8 @@ internal static partial class Program
         InOrder(Body(adapter, "public bool Leaves(Action again)"), "the question", "services.Leave(UserEvent.Click(\"window close\"), _losses!(), _decided)", "_decided = null;", "if (parting.Goes || ShellAdapters.Lifecycle.Passes(parting))", "return true;", "Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses,", "_decided = parting;", "again();", "return false;");
         InOrder(Body(adapter, "private void Ask(AdapterSeat seat, string title"), "each thing under its heading", "Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,", "loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null", ".Prepend(new(part.Heading, null))", "yes, left);");
         // A file that is there: the question comes when the row is done, over the palette that says its refusal, or once nothing is open.
-        InOrder(Body(adapter, "public void Execute("), "a row that asks", "services.Run(command, argument, asked);", "if (services.Asks)", "Callable.From(AskFile).CallDeferred();"); InOrder(Body(adapter, "public void Step("), "a job that asks", "services.Settle();", "services.Asks && _seat?.Frame.OpenOverlay == null", "AskFile();");
-        InOrder(Body(adapter, "private void AskFile()"), "the question about a file", "services.TakeQuestion() is { } file", ".Ask(QuestionSheet.Replace,", "file.File", "QuestionSheet.ReplaceWord", "services.Replace(file,"); InOrder(Body(adapter, "public void Ask(string title"), "the answers", "Answer(new(StayWord,", "_answers.AddChild(Answer(yes, true));", "stay.GrabFocus();");
+        InOrder(Body(adapter, "public void Execute("), "a row that asks", "services.Choose(command, argument", "FileDialogs.Files.Ask(question", "services.Run(command, argument, asked);", "Ran(services, command);"); InOrder(Body(adapter, "private void Ran("), "a row that asks", "Show(services", "if (services.Asks)", "Callable.From(AskFile).CallDeferred();"); InOrder(Body(adapter, "public void Step("), "a job that asks", "services.Settle();", "services.Asks && _seat?.Frame.OpenOverlay == null", "AskFile();");
+        InOrder(Body(adapter, "private void AskFile()"), "the question about a file", "services.TakeQuestion() is { } file", ".Ask(QuestionSheet.Replace,", "file.Words", "QuestionSheet.ReplaceWord", "services.Replace(file,"); InOrder(Body(adapter, "public void Ask(string title"), "the answers", "Answer(new(StayWord,", "_answers.AddChild(Answer(yes, true));", "stay.GrabFocus();");
         // The end of the window asks nobody and decides nothing (P3-32), and one place asks the session for its exit.
         string ends = Body(shell, "private void CloseSession()"); InOrder(ends, "a quit of the shell's own", "EndKeys(library);", "library.CloseSession("); InOrder(Body(shell, "private void EndKeys(HostLibrary library)"), "the keys at a quit", "library.KeyDrain(_host)"); Check(!ends.Contains("Services", StringComparison.Ordinal) && Regex.Matches(services + shell + results + adapter, "\"app\\.exit\"").Count == 1, "the exit is asked for in another place");
         InOrder(Body(shell, "private void SendTurn("), "a key of the history or of a macro", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord)", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)", "chord == Editor.EditorPanel.Key", "ShellAdapters.Services.Held() is { } held", "return;", ".KeyPost(");

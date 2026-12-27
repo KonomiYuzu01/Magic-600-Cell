@@ -318,6 +318,9 @@ public sealed partial class FeedbackPanel : VBoxContainer
     // D5 (D03-P-41): a long Problems list builds only its rows in view (FeedbackWindow); the first row built, and a
     // guard against the rebuild's own scroll changes.
     private int windowFirst = -1;
+    // K2 gap package 11: the Console's first row, which says how many older lines went, and how many lines were ever logged when it was drawn last.
+    private Label? gone;
+    private long drawn;
     private bool refreshing;
 
     public FeedbackPanel(FeedbackModel model, Kind shows, Func<TokenSet> tokens)
@@ -342,8 +345,40 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Input.Text = History.Step(key.Keycode == Key.Up ? -1 : 1); Input.CaretColumn = Input.Text.Length; Input.AcceptEvent();
             };
         }
-        model.Changed += Refresh;
+        model.Changed += Follow;
         Refresh();
+    }
+
+    // K2 gap package 11: a new line of the Console gets its row at the end, and the oldest rows go for it. No other row is drawn again, so a turn costs
+    // the same beside a long output as beside none.
+    private void Follow()
+    {
+        long fresh = Model.Logged - drawn;
+        if (!IsInstanceValid(this) || Shows != Kind.Console || fresh >= Model.Console.Count) { Refresh(); return; }
+        if (fresh == 0) return;
+        foreach (string text in Model.Console.TakeLast((int)fresh)) List.AddChild(ConsoleRow(text));
+        while (List.GetChildCount() > Model.Console.Count + 1) { Node old = List.GetChild(1); List.RemoveChild(old); old.QueueFree(); }
+        Newest();
+    }
+
+    // The newest line stays in view, and what went is said.
+    private void Newest()
+    {
+        drawn = Model.Logged; gone!.Visible = Model.Gone > 0; gone.Text = "  Older lines that went: " + Model.Gone.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = (int)scroll.GetVScrollBar().MaxValue; }).CallDeferred();
+    }
+
+    private HBoxContainer ConsoleRow(string text)
+    {
+        TokenSet t = tokens();
+        // What was typed, what the frame echoed, a result, an error and a refusal each have a shape.
+        (ConsoleKind kind, string body) = ConsoleRows.Read(text); (string icon, string colour) = RowShapes[kind];
+        var line = new HBoxContainer(); line.SetMeta("console", (int)kind);
+        Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour));
+        shape.TooltipText = kind switch { ConsoleKind.Typed => "typed", ConsoleKind.Result => "result", ConsoleKind.Error => "error", ConsoleKind.Lock => "refused", _ => "done in the window" };
+        shape.MouseFilter = MouseFilterEnum.Pass; line.AddChild(shape);
+        Label words = ChromeWidgets.Text(body, "CodeLabel", true); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
+        return line;
     }
 
     public bool FindLastError()
@@ -399,11 +434,13 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 row.SetMeta("problem", p.Id);
                 var line = new HBoxContainer(); row.AddChild(line);
                 (string icon, string colour) = Shapes[p.Severity];
+                // K2 gap package 11: a row of a text that changed since is dim, in the words of its check (DocumentSet.Rows).
+                bool dim = p.At is { Dim: true }; if (dim) colour = "text.dim";
                 Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour)); line.AddChild(shape);
-                line.AddChild(ChromeWidgets.Text(p.Text, "", true));
+                Label words = ChromeWidgets.Text(p.Text, "", true); if (dim) words.AddThemeColorOverride("font_color", t.C(colour)); if (p.At?.Code is { } code) words.TooltipText = $"{p.Text}\n{code}"; line.AddChild(words);
                 if (p.Count > 1) line.AddChild(SessionWidgets.Chip("×" + p.Count, t.C("text.dim"), $"Reported {p.Count} times"));
                 if (p.Element != null) line.AddChild(SessionWidgets.Chip(p.Element, t.C(colour), "The puzzle element this is about"));
-                line.AddChild(ChromeWidgets.Text($"{p.Source}:{p.Line}", "CodeLabel"));
+                line.AddChild(ChromeWidgets.Text(p.At != null && p.Line == 0 ? p.Source : $"{p.Source}:{p.Line}", "CodeLabel"));
                 row.GuiInput += input => { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Found = p.Id; Refresh(); Safe.Raise(Opened, p); } };
                 List.AddChild(row);
             }
@@ -412,19 +449,10 @@ public sealed partial class FeedbackPanel : VBoxContainer
         }
         else if (Shows == Kind.Console)
         {
-            foreach (string text in Model.Console)
-            {
-                // What was typed, what the frame echoed, a result, an error and a refusal each have a shape.
-                (ConsoleKind kind, string body) = ConsoleRows.Read(text); (string icon, string colour) = RowShapes[kind];
-                var line = new HBoxContainer(); line.SetMeta("console", (int)kind); List.AddChild(line);
-                Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour));
-                shape.TooltipText = kind switch { ConsoleKind.Typed => "typed", ConsoleKind.Result => "result", ConsoleKind.Error => "error", ConsoleKind.Lock => "refused", _ => "done in the window" };
-                shape.MouseFilter = MouseFilterEnum.Pass; line.AddChild(shape);
-                Label words = ChromeWidgets.Text(body, "CodeLabel", true); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
-            }
+            List.AddChild(gone = ChromeWidgets.Text("", "MicroLabel"));
+            foreach (string text in Model.Console) List.AddChild(ConsoleRow(text));
             if (Model.Console.Count == 0) List.AddChild(ChromeWidgets.Text("  The console is empty.", "MicroLabel"));
-            // The newest line stays in view.
-            Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = (int)scroll.GetVScrollBar().MaxValue; }).CallDeferred();
+            Newest();
         }
         else
         {

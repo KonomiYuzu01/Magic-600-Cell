@@ -392,8 +392,8 @@ fn an_action_that_moves_nothing_keeps_the_preview_and_the_jobs() {
 
 /// CT-KN5-11 (part: an undo press raced by another durable action is `undo_superseded`, whether a commit or a workspace
 /// overlay's completion landed first, since the hint check comes before the bound revisions (draft ruling 2); a view
-/// completion takes no action order, so the press still commits; not run: LI.9's checkpoint vector, since
-/// `session.checkpoint.save` is not built), CT-LI-09 (part, draft: the same races), L5.
+/// completion takes no action order, so the press still commits; LI.9's checkpoint vector: a mark's save is a workspace
+/// action, `checkpoints.rs`), CT-LI-09 (part, draft: the same races), L5.
 #[test]
 fn a_raced_undo_is_superseded_by_any_durable_action() {
     for race in ["commit", "workspace", "view"] {
@@ -810,8 +810,11 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let computing = ["take_preview_job", "finish_preview_job"].map(|name| (name, false));
     // K2 P7-06: the same for a repair list, which is a query.
     let listing = ["take_repair_job", "finish_repair_job"].map(|name| (name, false));
+    // K2, gap package 15: the same for a check of the draft, which is a query and leaves every preview as it is.
+    let check = ["take_check_job", "finish_check_job"].map(|name| (name, false));
     // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
-    let library = [("fault_replace_record", true)];
+    // A page of a macro's turns remembers a word that is not only the solver's own, as a page's action does.
+    let library = [("macro_word", false), ("fault_replace_record", true)];
     // K2 jumble.scramble: the host takes a jumbled scramble job to its worker and reports what came of it; the retry
     // bound hook is test-only.
     let scramble = [
@@ -821,6 +824,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     ];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
+        ("check.rs", &check),
         ("completion.rs", &[]),
         ("computing.rs", &computing),
         ("documents.rs", &documents),
@@ -834,16 +838,21 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("library.rs", &library),
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
+        ("macro_notes.rs", &[]),
+        ("marks.rs", &[]),
         ("names.rs", &names),
         ("notes.rs", &notes),
         ("origins.rs", &[]),
         ("playback.rs", &playback),
         ("preview.rs", &[]),
+        ("record_file.rs", &[]),
         ("roles.rs", &[]),
         ("run_preview.rs", &runs),
         ("scramble.rs", &scramble),
         ("setups.rs", &[]),
+        ("solve_record.rs", &[]),
         ("solving.rs", &solving),
+        ("timer.rs", &[("take_interruption", false)]),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));
@@ -867,6 +876,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // `step_arguments` and `step_draft` read the step a playback waits at (EV4.20, LP4-9).
     // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
     // `availability`, `completion` and `jumbled` read whether turns may go into the draft (K2, the draft route).
+    // `nothing_to_undo` words the refusal of an undo with nothing to take back (K2 gap 13).
     let reads = [
         "availability",
         "completion",
@@ -876,6 +886,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         "jumbled",
         "layout_hint",
         "none_computing",
+        "nothing_to_undo",
         "revision",
         "step_arguments",
         "step_draft",

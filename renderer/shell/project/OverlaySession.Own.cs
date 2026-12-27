@@ -93,8 +93,20 @@ public sealed partial class OverlaySession
     public IReadOnlyList<OwnChange> NotKept => Own().Where(change => !change.Kept).ToArray();
 
     /// <summary>The same for the one question of a close. It asks where at least one of them can be kept, and names them all then:
-    /// one that cannot be kept is lost whatever the solver answers. Another solve loses none.</summary>
-    internal IReadOnlyList<Loss> Lost => NotKept is var lost && lost.Any(change => change.CanKeep) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+    /// one that cannot be kept is lost whatever the solver answers. Another solve loses none. A layout of which only a dock's
+    /// panel was opened or closed does not ask: every look at a list does that.</summary>
+    internal IReadOnlyList<Loss> Lost => NotKept is var lost && lost.Any(change => change.CanKeep && !OnlyDocks(change.Place)) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+
+    private bool OnlyDocks(string place)
+    {
+        if (!place.StartsWith("layouts.", StringComparison.Ordinal)) return false;
+        string? Panes(IReadOnlyDictionary<string, string> all)
+        {
+            if ((all.GetValueOrDefault(place) ?? LayoutOf(_shippedLayouts!, place["layouts.".Length..])) is not { } text) return null;
+            JsonNode layout = JsonNode.Parse(text)!; (layout["arrangement"] as JsonObject)?.Remove("docks"); return layout.ToJsonString();
+        }
+        return Panes(Live()) == Panes(Entries(_known));
+    }
 
     // The host names an entry that is out of use by its place, or by its number in the file.
     private IReadOnlyDictionary<string, string> LeftOut() => LeftOut(InForce!.Left, _known);
@@ -452,6 +464,31 @@ public sealed partial class OverlaySession
         else Goes(false, null);
         Follow(null, again: false);
         window.Say(_did!.Value.Line, _did.Value.Warns);
+        return null;
+    }
+
+    // Apply of a change from the list of the modules. No session has a step of it, so it is a write by hand: a step of the window's own, whose
+    // undo writes the modules back (Walk).
+    private string? ApplyModules(LayoutPreview preview, ulong number)
+    {
+        if ((Ready() ?? _window!.Previews!.ApplyReason(preview.Id)) is { } late) return late;
+        LayoutTracker tracker = _window!.Tracker; SortedDictionary<string, string> was = Entries(_file); LayoutStep? step = null;
+        OverlayOutcome outcome = Ask(() => Outcome(_host!.Commit(number)), told =>
+        {
+            if (told.Laid is not { } laid) return;
+            LogNew(laid);
+            (InForce, _written, _marks[_mark].Digest) = (laid, laid.Digest, laid.Digest);
+            tracker.Run(LayoutPreviews.StepName(preview), () => { _own = ++_backs; TakeWritten(); });
+            step = tracker.Layout.Steps[tracker.Layout.Cursor];
+            _did = (told.Message ?? LayoutPreviews.AppliedLine(preview), told.Message != null);
+        });
+        _window.Previews!.Dismiss();
+        // The file as the host has it now.
+        Follow(null, again: false);
+        if (step == null) return outcome.Message;
+        SortedDictionary<string, string> now = Entries(_file);
+        _writes.GetOrCreateValue(step).AddRange(was.Keys.Union(now.Keys).Where(at => at.StartsWith("tools.", StringComparison.Ordinal) && was.GetValueOrDefault(at) != now.GetValueOrDefault(at)).Select(at => new OwnWrite(at, was.GetValueOrDefault(at), now.GetValueOrDefault(at), -1)));
+        _window.Say(_did!.Value.Line, _did.Value.Warns);
         return null;
     }
 

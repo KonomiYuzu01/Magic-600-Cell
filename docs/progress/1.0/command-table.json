@@ -1178,7 +1178,7 @@
     "keep",
     "redesign"
    ],
-   "note": "Also checks the solver-supplied menu word at the current snapshot, with optional unit and cap; returns all EH-25 fields and chronological prefix coverage. A false step flag is data, not execution refusal. JI.11, JI.32.",
+   "note": "Also checks the solver-supplied menu word at the current snapshot, with optional unit and cap; returns all EH-25 fields and chronological prefix coverage. A false step flag is data, not execution refusal. JI.11, JI.32. The names in fields are exactly first_refused_prefix, net, support, gains, losses and end, each at most once; an unknown name is refused.",
    "lane": "exclusive",
    "arguments": {
     "draft": "ResolvedDraftRef|WordRef",
@@ -8947,6 +8947,57 @@
    "arguments": {
     "occasion": "all|first_insertion|first_block|orbit|whole",
     "on": "Bool"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "solve.record.note",
+   "label": "Write the record's words",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Keeps the solver's own words on the record of a solve, or on the step that finished an orbit in it: at most 2,000 characters with line ends; an empty text takes them away. The words belong to the solve or the step that they name and to no other. The write is no step of a history: no undo or redo of a turn reaches it, and it changes neither what they do next nor a standing preview or the Target. The record keeps the text before, so that the window can put it back. The words stay in the solve and its backup: a log leaves them out and says how many. The solver's hand only: no program reads or writes them, and no recording keeps them.",
+   "source": "K2 SM-03 (owner, 25 Dec 2026)",
+   "arguments": {
+    "record": "CompletionRecordRef",
+    "text": "Text"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "file.solve.record.export",
+   "label": "Save the record as a file",
+   "kind": "file",
+   "inventory": [],
+   "gates": [],
+   "lane": "exclusive",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": true,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Writes the record of a solve, or of the stretch that ended with a step that finished an orbit, as one JSON document that a person can read. The file holds the record as it stands when the row is admitted: the puzzle and its model, the facts, the orbits in the rail's order with step, date and number of pieces, the digest of the last state and the program's version. It says solved only of a whole solve and only when every label is home, and it has dates and no time of day. A text that the solver typed is in it only with words true: the words on the record and the names of the macros. The answer says how many of those texts it has. A file that is there is replaced only after the question that file.log.export asks. It changes no solve, no revision and no layout. The solver's hand only.",
+   "source": "K2 SM-03, SM-11 (owner, 25 Dec 2026)",
+   "arguments": {
+    "record": "CompletionRecordRef",
+    "destination": "FileRef",
+    "words": "Bool"
    },
    "slot_map": "preserve",
    "decisions": []

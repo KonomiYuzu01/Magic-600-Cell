@@ -158,6 +158,9 @@ public partial class Shell : Control
             D02.D02Window.Settle();
         }
         GetViewport().TransparentBg = true;
+        WindowIcon.Show();
+        // K2 gap package 14: a practice copy's window has its title before its solve opens.
+        if (PracticeWindow.Own) GetWindow().Title = PracticeWindow.Titled(GetWindow().Title, true);
         if (InputLog.Requested())
         {
             CreateEcho();
@@ -1983,12 +1986,18 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
+        // An open file dialog goes first: the engine does not end well over it.
+        if (!FileDialogs.Leaves(BeginClose))
+        {
+            return;
+        }
         // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
         if (!ShellAdapters.Services.Leaves(BeginClose))
         {
             return;
         }
         _closeBegun = true;
+        FileDialogs.Files.Drop();
         // Without a control to run, the quit closes the session (CloseSession).
         if (!ControlOnClose || _hostLibrary is not { } library)
         {

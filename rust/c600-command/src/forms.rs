@@ -83,6 +83,8 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
             crate::layer::CanonicalObjectRef::from_json(value).map_or_else(|e| e.code != code::ARGUMENT_FORM, |_| true)
         }
         "MacroRevisionRef" => crate::layer::library::MacroRevisionRef::from_json(value).is_some(),
+        "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
+        "CompletionRecordRef" => crate::layer::solve_record::CompletionRecordRef::from_json(value).is_some(),
         "ViewId" => crate::view::view_id(value),
         "ViewSourceRef" => crate::view::ViewSourceRef::from_json(value).is_some(),
         "CanonicalObjectRefs" => value.as_array().is_some_and(|members| members.iter().all(piece)),
@@ -125,6 +127,9 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   Nat}`, a job and the epoch it ran in ([`crate::filter`]; draft). What they name is checked after the forms.
 /// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
 ///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
+/// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).
+/// - `CompletionRecordRef` is `{"solve": Nat, "entry": Nat | null}`: the action that began a solve, and one of its steps
+///   ([`crate::layer::solve_record`]; draft).
 /// - `JobId` is a `Nat`, and `RecordingRef` a recording's name, a nonempty text (LP4-9; draft).
 /// - `CanonicalObjectRefs` is a list of pieces or positions, as `set.save`'s `kind` names them, each an integer from 0
 ///   to 177,119 ([`c600_kernel::PIECES`]). An empty list and a repeated member pass, as they do in

@@ -50,6 +50,11 @@
         },
         {
           "command": "workspace.set",
+          "argument": "layout:finish-",
+          "label": "Workspace: Finish"
+        },
+        {
+          "command": "workspace.set",
           "argument": "layout:gallery",
           "label": "Workspace: Gallery"
         }
@@ -111,8 +116,8 @@
       "key": "5",
       "context": "global",
       "command": "workspace.set",
-      "argument": "layout:gallery",
-      "label": "Workspace: Gallery"
+      "argument": "layout:finish-",
+      "label": "Workspace: Finish"
     },
     {
       "key": "F",
@@ -211,6 +216,11 @@
       "key": "Ctrl+Shift+Enter",
       "context": "editor",
       "command": "operation.execute"
+    },
+    {
+      "key": "Shift+Enter",
+      "context": "global",
+      "command": "operation.preview"
     },
     {
       "key": "Escape",

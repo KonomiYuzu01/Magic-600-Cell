@@ -90,9 +90,8 @@ internal static class ShellSession
 
     public static string? Unavailable(string command) => sampleOn ? null : command switch
     {
-        // Each waits for a K2 service (the practice session, the completion records); the screen names no milestone.
+        // The practice session waits for its K2 service. The record of the open solve is ShellAdapters.Record's.
         "session.practice" => "the practice session is not in this build yet",
-        "session.completion" => "completion records are not in this build yet",
         _ => null,
     };
 

@@ -478,6 +478,7 @@ internal static partial class Program
         // K2 wiring package P3: the session's documents, recorder and views in the window.
         tests.AddRange(K2P3ModelTests());
         tests.AddRange(K2P3Tests());
+        tests.AddRange(K2FilesTests());
         // K2 wiring package P7-05: cap cell notation and named repair columns.
         tests.AddRange(K2P7NameTests());
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.
@@ -506,6 +507,8 @@ internal static partial class Program
         tests.AddRange(K2HistoryTests());
         // K2 wiring package P4: the macro library of the open solve and the draft.
         tests.AddRange(K2MacroTests());
+        // K2 gap package 22b: the tile of a macro, what its row says, its blocks, and a macro from the history.
+        tests.AddRange(K2MacroWindowTests());
         // K2: the solver's start shows the surfaces on the live solve, and nothing of a sample.
         tests.AddRange(K2StartTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
@@ -515,10 +518,31 @@ internal static partial class Program
         tests.AddRange(K2ResearchTests());
         // K2 gap package 5: the orbit rail of the open solve.
         tests.AddRange(K2RailTests());
+        // K2 gap package 8: the strip of the open solve and the ways under its Target.
+        tests.AddRange(K2StripTests());
+        // K2 gap package 6: one orbit of the open solve, opened on the rail.
+        tests.AddRange(K2OrbitPageTests());
+        tests.AddRange(K2FindTests());
+        // K2 gap package 7: the draft of the open solve.
+        tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
         tests.AddRange(K2EditorTests());
+        // K2 gap package 11: mistakes in a script and what it printed have their places.
+        tests.AddRange(K2ProblemsTests());
         // K2 gap package 17: a checked log comes into the solve.
         tests.AddRange(K2LogImportTests());
+        tests.AddRange(K2PracticeTests());
+        // K2 gap package 18: the list of the user's solves.
+        tests.AddRange(K2SolvesTests());
+        // K2 gap package 9a: one of four surfaces in a second window.
+        tests.AddRange(K2SurfacesTests());
+        tests.AddRange(K2LastTests());
+        // K2 gap package 8a: the fifth layout, Finish, with the plain map of the orbits.
+        tests.AddRange(K2FinishTests());
+        // K2 gap package 11w: the window of a solve's record.
+        tests.AddRange(K2RecordTests());
+        // K2 gap 26w: the solver's own copies of the program's modules, and the editor's line and buttons.
+        tests.AddRange(K2ModulesTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

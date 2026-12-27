@@ -38,6 +38,7 @@ use c600_jumble::model::POLES;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, Puzzle};
 
+use crate::layer::setups::TableWay;
 use crate::receipt::{code, Error};
 use crate::store::{identity_from_json, identity_json};
 
@@ -158,9 +159,16 @@ impl Macro {
         ])
     }
 
+    /// The ways of the program's table in the macro's word, as its source names them beside the phase that it was saved
+    /// from (`ways`; BND.54).
+    pub fn ways(&self) -> Vec<TableWay> {
+        self.source.get("ways").and_then(Value::as_array).and_then(TableWay::list).unwrap_or_default()
+    }
+
     /// The record and content digest a macro of a stored word names ([`stored_source`]); `None` for an inline word.
     pub fn stored(&self) -> Option<(&str, &str)> {
-        let fields = self.source.as_object().filter(|fields| fields.len() == 2)?;
+        let form = 2 + usize::from(!self.ways().is_empty());
+        let fields = self.source.as_object().filter(|fields| fields.len() == form)?;
         Some((fields.get("record")?.as_str()?, fields.get("digest")?.as_str()?))
     }
 

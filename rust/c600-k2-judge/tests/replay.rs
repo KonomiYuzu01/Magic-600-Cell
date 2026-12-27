@@ -4,6 +4,24 @@ use std::{fs, path::PathBuf, process::Command};
 use support::*;
 
 #[test]
+fn timer_entries_are_records_without_a_step_or_a_move() {
+    let copy = Copy::new("timer");
+    let mut s = Solve::new(&copy.folder);
+    s.send("session.timer.start", object([]));
+    s.turn(1);
+    s.send("session.timer.stop", object([]));
+    let mut s = s.reopen();
+    s.step("session.undo");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    for n in [0, 2] {
+        assert_eq!(v(a[n], "kind"), &text("record"));
+        assert_eq!(v(a[n], "after"), v(a[n], "before"));
+    }
+    assert_eq!(v(a[3], "target"), &Value::Int(2));
+}
+
+#[test]
 fn full_word_partial_inverse_branch_and_reopens() {
     let copy = Copy::new("full");
     let mut s = Solve::new(&copy.folder);
@@ -33,6 +51,37 @@ fn full_word_partial_inverse_branch_and_reopens() {
     assert_eq!(v(a[7], "after"), v(a[0], "before"));
     assert_eq!(v(v(a[7], "moves"), "redo"), &Value::Null);
     assert_eq!(v(a[8], "kind"), &text("protection"));
+}
+
+/// A marked place writes a record and moves nothing, and the return to it is a move that an undo takes back, with Jumble
+/// off and on.
+#[test]
+fn a_mark_and_the_return_to_it_are_replayed() {
+    let copy = Copy::new("marks");
+    let mut s = Solve::new(&copy.folder);
+    let save = |s: &mut Solve, name: &str| {
+        let revision = s.layer.revision().to_json();
+        s.send("session.checkpoint.save", object([("name", text(name)), ("revision", revision)]));
+    };
+    let back = |s: &mut Solve, name: &str| {
+        let mark = object([("record", text(&format!("checkpoint/{name}"))), ("version", Value::Int(1))]);
+        s.send("session.checkpoint.restore", object([("checkpoint", mark), ("confirm", Value::Bool(true))]));
+    };
+    s.word(&[12, -67]);
+    save(&mut s, "off");
+    s.word(&[1200, 13]);
+    back(&mut s, "off");
+    s.step("session.undo");
+    s.cross("jumble.on");
+    save(&mut s, "on");
+    s.pose(3);
+    back(&mut s, "on");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    let kinds: Vec<_> = a.iter().map(|action| v(action, "kind").as_str().unwrap()).collect();
+    assert_eq!(kinds, ["word", "record", "word", "return", "undo", "jumble_on", "record", "turn", "return"]);
+    assert_eq!((v(a[3], "after"), v(a[4], "after")), (v(a[0], "after"), v(a[2], "after")));
+    assert_eq!(v(a[8], "after"), v(a[5], "after"));
 }
 
 /// The working orbit, the buffers and an unlock replay with their steps back and forward, also after a restart, and an
@@ -765,4 +814,33 @@ fn release_inputs() {
         }
         fs::write(root.join(format!("{name}.json")), s.close().canonical()).unwrap();
     }
+}
+
+/// A practice copy of the present state, with its locks and policy, turned in, rolled back to its start and taken forward.
+#[test]
+fn a_practice_copy_of_the_present_state_is_replayed() {
+    let copy = Copy::new("practice");
+    let mut s = Solve::new(&copy.folder).starting();
+    let yes = ("confirm", Value::Bool(true));
+    s.send("session.practice", object([("session", text("proof-a")), ("fixture", text("digest")), yes.clone()]));
+    s.word(&[1, 2, 3]);
+    s.send("protection.policy.set", object([("policy", text("strict")), yes]));
+    s.send("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(3)]))]));
+    let mut s = s.reopen();
+    s.resume();
+    assert_eq!(s.layer.position().moves.undo, 0);
+    s.send("protection.orbit.set", object([("orbits", Value::Array(vec![])), ("confirm", Value::Bool(true))]));
+    s.word(&[7]);
+    s.word(&[9, 8]);
+    s.rollback(5, false);
+    s.step("session.redo");
+    let mut s = s.reopen();
+    s.resume();
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (2, 1));
+    s.rollback(0, false);
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, 3), "at the start of practice");
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let rows: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").as_str().unwrap().to_owned()).collect();
+    println!("{rows:?}");
 }

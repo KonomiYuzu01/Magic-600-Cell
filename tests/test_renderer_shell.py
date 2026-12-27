@@ -103,6 +103,13 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(settings["dotnet/project/assembly_name"], '"Magic600Shell"')
         self.assertTrue(text(SHELL / "build_shell.py").count('ASSEMBLY = ".godot/mono/temp/bin/Debug/Magic600Shell.dll"'))
 
+    def test_the_window_has_the_program_s_icon_in_every_size(self):
+        named = godot_settings(text(PROJECT / "project.godot"))["application/config/windows_native_icon"].strip('"')
+        data = (PROJECT / named.removeprefix("res://")).read_bytes()
+        count = int.from_bytes(data[4:6], "little")
+        sizes = {data[6 + 16 * at] or 256 for at in range(count)}
+        self.assertEqual((data[:4], sizes), (b"\0\0\1\0", {16, 20, 24, 32, 40, 48, 64, 128, 256}))
+
     def test_packages_come_from_the_godot_install_only(self):
         root = ET.fromstring(text(PROJECT / "nuget.config"))
         sources = root.find("packageSources")
@@ -169,7 +176,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
         for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial = text(PROJECT / f"HostLibrary.{package}.cs")
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
@@ -332,10 +339,11 @@ class ShellProject(unittest.TestCase):
         self.assertIn('GetEnvironmentVariable("M600_EDITOR_DLL")', panel)
         self.assertIn('GetEnvironmentVariable("M600_RUNTIME")', panel)
         self.assertIn("M600_EDITOR_DLL", self.shell_variables())
-        # Check and Activate are the panel's own palette entries; only Activate registers a row, and only after the
-        # library activated the candidate.
+        # Check and Activate are the panel's own two buttons; only Activate registers a row, and only after the library
+        # activated the candidate.
         self.assertIn('public const string CheckEntry = "editor.check";', panel)
-        self.assertIn('public const string ActivateEntry = "editor.activate";', panel)
+        self.assertIn('own.AddChild(Press("Check", Check, ', panel)
+        self.assertIn('own.AddChild(Press("Activate", Activate, ', panel)
         activate = panel[panel.index("private void Activate()"):panel.index("private void Pump()")]
         check = panel[panel.index("private void Check()"):panel.index("private void Activate()")]
         self.assertNotIn("RegisterRow", check)
@@ -367,7 +375,7 @@ class ShellProject(unittest.TestCase):
         for route in re.search(r'private const string Typed = "(\w+)", Opened = "(\w+)";', panel).groups():
             self.assertRegex(texts, rf'"{route}" => |route == "{route}"')
         # The solver reads whose the script is and what the host says once of its record; a field without a script says neither.
-        self.assertIn("Tell(_whose, ScriptField.Whose(author));", sync)
+        self.assertIn("Tell(_whose, ScriptField.Whose(author, lineage));", sync)
         self.assertIn('told.RootElement.GetProperty("notice").GetString() is { } notice', sync)
         self.assertIn("Tell(_record, notice);", sync)
         self.assertIn("Tell(_whose, null);", show)
@@ -402,7 +410,10 @@ class ShellProject(unittest.TestCase):
         # The commit key goes to the window with the solver's press; nothing here commits, runs a row or prepares by itself.
         self.assertIn("OwnKey(key, name, row)", adapter)
         self.assertEqual(re.findall(r"\.(?:Send|Commit|Invoke\(Context)\w*\(", adapter), [])
-        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'])
+        # New, Open and Modules are the panel's three buttons, each one press for its own row.
+        presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
+        self.assertEqual(presses, ["NewRow", "OpenRow", "ModulesRow"])
+        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 3)
         # A script has no second, read-only copy beside the live editor.
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
@@ -1540,8 +1551,9 @@ class D02Launch(unittest.TestCase):
             self.assertIsNone(re.search(r"extern\s+\w+\s+SetFocus\s*\(|EntryPoint\s*=\s*\"SetFocus\"", body), path.name)
             calls = re.findall(r"SetForegroundWindow\((\w+)\)", body)
             if calls:
-                # The one activation is the hand-back: of the window that had the foreground, never the shell's own.
-                self.assertEqual((path.name, calls), ("D02Window.cs", ["previous"]))
+                # Two activations, never of the shell's own window: the hand-back to the window that had the foreground,
+                # and the practice copy's window, which is another process, at the solver's press on its line.
+                self.assertIn((path.name, calls), (("D02Window.cs", ["previous"]), ("PracticeWindow.cs", ["window"])))
         window = text(PROJECT / "D02" / "D02Window.cs")
         # The window only ever goes behind another one (the previous or the current foreground window); behind a
         # topmost window it goes behind the launch's previous window, or to the bottom (checkpoint C1); never to the
@@ -1728,7 +1740,7 @@ class ShellDocks(unittest.TestCase):
             for side, panel in layout["arrangement"]["docks"].items():
                 if panel is not None:
                     self.assertIn(side, placed.get(panel, set()), f"{layout['name']}: {panel} is not in the {side} dock")
-        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Gallery"])
+        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Finish", "Gallery"])
 
 class SampleMode(unittest.TestCase):
     """B4a: ADR-D01's whole frame in the product shell on sample data (launch.py --sample), with Look Lab's sample
@@ -4276,7 +4288,7 @@ class OverlayShellTests(unittest.TestCase):
         rust_exports = re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_overlay_[a-z_]+)\(', module)
         self.assertEqual(rust_exports, [
             "m6h_overlay_open", "m6h_overlay_state", "m6h_overlay_shown", "m6h_overlay_lay",
-            "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit",
+            "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit", "m6h_overlay_copies",
         ])
         self.assertEqual(csharp_list("OverlayExports", "HostLibrary.Overlay.cs"), rust_exports)
         partial = text(PROJECT / "HostLibrary.Overlay.cs")
@@ -4288,6 +4300,7 @@ class OverlayShellTests(unittest.TestCase):
             ("public int OverlayPreview(IntPtr host, string request, out ulong id)", "m6h_overlay_preview"),
             ("public int OverlayUndo(IntPtr host, out ulong id)", "m6h_overlay_undo"),
             ("public int OverlayCommit(IntPtr host, ulong id)", "m6h_overlay_commit"),
+            ("public int OverlayCopies(IntPtr host, string request)", "m6h_overlay_copies"),
         ):
             self.assertIn(method, partial)
             self.assertIn(f'"{export}"', partial)
@@ -4431,7 +4444,7 @@ class OverlayShellTests(unittest.TestCase):
         # Every text that OverlaySession compares is a name of a place; the host's sentences are only shown.
         session = text(PROJECT / "OverlaySession.cs")
         self.assertEqual(set(re.findall(r'\.(?:Contains|StartsWith|EndsWith|IndexOf|Equals)\("([^"]*)"', session)),
-                         {"knob.", "override.", "router[", "theme."})
+                         {"knob.", "override.", "router[", "theme.", "tools."})
         self.assertNotRegex(session, r"(?:Message|Reason|error|LastError\(\))\s*(?:==|!=|is)\s*\"")
         self.assertNotIn("using Godot;", session, "LookLab's core lane compiles OverlaySession")
 
@@ -4498,7 +4511,7 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(self.model.count("Send("), 5)
         self.assertIn("return Send(Resume, folder);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given)"))
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, true)"))
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
@@ -4814,6 +4827,7 @@ class ControlRows(unittest.TestCase):
         "work.changes.keep": "it writes the solver's file of customisations by the rows that the host stages (K2 C1)",
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
+        "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.

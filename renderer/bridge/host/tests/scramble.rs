@@ -108,6 +108,11 @@ impl Run {
         args.extend((row == "session.new").then_some(("confirm", Value::Bool(true))));
         args.extend((row == "session.resume").then_some(("puzzle", text("jumble-on"))));
         let args = Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect());
+        self.go(row, args)
+    }
+
+    /// Opens the solve that `row` by `args` leads to.
+    fn go(&self, row: &str, args: Value) -> Value {
         let request = json::object([("row", text(row)), ("args", args)]).canonical();
         // SAFETY: a live handle and readable bytes.
         self.ok(unsafe { m6h_lifecycle(self.0, request.as_ptr(), request.len()) });
@@ -167,7 +172,10 @@ impl Run {
     /// Previews the draft and shows it; the preview's number, the time of the press, and the longest frame until the
     /// preview is there.
     fn previewed(&self) -> (u64, Duration, Duration) {
-        let draft = json::object([("record", text("solving/draft"))]);
+        self.previewed_of(json::object([("record", text("solving/draft"))]))
+    }
+
+    fn previewed_of(&self, draft: Value) -> (u64, Duration, Duration) {
         let start = Instant::now();
         let receipt = self.invoke("operation.preview", json::object([("draft", draft)]));
         let press = start.elapsed();
@@ -508,6 +516,63 @@ fn the_time_of_a_jumble_scramble() {
         "jumble.scramble (10000+1000, seed 7): press={press_ms:.1} ms, longest_frame={:.1} ms, draw={draw_s:.2} s, preview={prev_ms:.1} ms, commit={commit_s:.2} s, reopen={reopen_s:.2} s",
         longest_frame.as_secs_f64() * 1e3
     );
+}
+
+/// The letters that lead to the head of the solve in `folder`, which has one commit.
+fn letters(folder: &Path) -> Vec<i64> {
+    let history = c600_session::command_store::SessionDisk::read_only(folder).unwrap().inspect().unwrap();
+    let commit = history.transactions.iter().find(|t| t.row == "operation.execute").expect("a commit");
+    let steps = commit.recipe.as_array().unwrap().iter();
+    steps.flat_map(|step| at(step, "moves").as_array().unwrap()).map(|letter| letter.as_i64().unwrap()).collect()
+}
+
+/// Never 3 of a practice copy of the present state: whoever finishes the puzzle in the copy has finished nothing. The same
+/// turns in the solve are its finish, which the copy left it.
+#[test]
+fn a_copy_of_a_mixed_solve_earns_nothing() {
+    let folder = Temp::new("practice");
+    let (solve, copy) = (folder.0.join("solve"), folder.0.join("copy"));
+    let run = Run::new();
+    run.open("session.new", &solve);
+    run.scramble(Value::Int(7), Value::Int(12));
+    let preview = run.preview();
+    run.execute(preview);
+    let before = run.completion();
+    assert_eq!(before[..2], [text("mixed"), Value::Bool(false)]);
+    let back: Vec<Value> = letters(&solve).iter().rev().map(|letter| Value::Int(-letter)).collect();
+    let step = json::object([("kind", text("word")), ("moves", Value::Array(back))]);
+    let finish = |run: &Run| {
+        let (preview, ..) = run.previewed_of(json::object([("recipe", Value::Array(vec![step.clone()]))]));
+        let receipt = run.execute(preview);
+        assert_eq!(at(&receipt, "status/name"), &text("committed"), "{receipt:?}");
+        assert_eq!(run.completion()[1..3], [Value::Bool(true), Value::Int(0)]);
+    };
+    let earned = |run: &Run| {
+        let value = run.read(r#"{"after":null,"at":null,"limit":50,"read":"solve.completion"}"#);
+        (at(&value, "solve/practice").clone(), at(&value, "moments").as_array().unwrap().len())
+    };
+
+    let args = json::object([("session", text(copy.to_str().unwrap())), ("confirm", Value::Bool(true))]);
+    let copied = run.go("session.practice", args);
+    let Value::Object(mut away) = at(&copied, "practice").clone() else { panic!("no copy") };
+    assert_eq!(run.completion()[1..3], before[1..3], "the copy is as mixed as the solve");
+    finish(&run);
+    assert_eq!(earned(&run), (Value::Bool(true), 0), "a finish in a copy");
+
+    away.insert("confirm".to_owned(), Value::Bool(true));
+    run.go("session.practice", Value::Object(away));
+    assert_eq!(
+        (run.completion(), earned(&run)),
+        (before, (Value::Bool(false), 0)),
+        "the solve has nothing of the copy"
+    );
+    finish(&run);
+    assert!(earned(&run).1 > 0, "the same turns in the solve");
+    run.close();
+
+    run.open("session.resume", &copy);
+    assert_eq!(earned(&run), (Value::Bool(true), 0), "opened again by itself");
+    run.close();
 }
 
 /// Not a check: how long the frame thread and the worker take for a scramble. Run it alone in a release build.

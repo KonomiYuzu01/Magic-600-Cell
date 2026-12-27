@@ -194,6 +194,22 @@
       "static": "The result in place.",
       "cue": "cue.check",
       "off": true
+    },
+    {
+      "id": "solve.still",
+      "meaning": "After the last step of a whole solve everything stands still; a key or a press ends it.",
+      "duration": "still",
+      "curve": "linear",
+      "static": "The line that says so beside the views.",
+      "cue": null
+    },
+    {
+      "id": "solve.light",
+      "meaning": "The light of a whole solve, before its record opens. Nothing draws it yet.",
+      "duration": "instant",
+      "curve": "linear",
+      "static": "The line that says so beside the views.",
+      "cue": null
     }
   ]
 }

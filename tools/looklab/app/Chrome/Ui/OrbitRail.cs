@@ -14,8 +14,8 @@ public sealed partial class OrbitRail : PanelContainer
     // The sample's solve. A live rail has none, so nothing of the sample can be drawn on it.
     public SolvingDemo Demo => source.Sample ?? throw new InvalidOperationException("the rail of an open solve has no sample");
     internal IRailSource Source => source;
-    // What the opened cell of the working orbit holds in an open solve: the next package puts it here, and until then a press
-    // on that cell opens nothing. The sample has its own (Expansion).
+    // What the opened cell of the working orbit holds in an open solve (OrbitPageView); without it a press on that cell opens
+    // nothing. The control that it gives again stays where it is. The sample has its own (Expansion).
     public Func<int, Control?>? Opened { get; set; }
     public OrbitJump Jump { get; } = new();
     // ADR-D03 A23: the same jump armed by its row, with no key held. The label beside the rail's own says either.
@@ -46,7 +46,7 @@ public sealed partial class OrbitRail : PanelContainer
 
     public OrbitRail(IRailSource source, Func<TokenSet> tokens)
     {
-        this.source = source; this.tokens = tokens; Name = "OrbitRail"; ThemeTypeVariation = "RailGround";
+        this.source = source; this.tokens = tokens; wish = new OrbitWish(source); Name = "OrbitRail"; ThemeTypeVariation = "RailGround";
         HelpTopics.Mark(this, "orbit");
         column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 0); AddChild(column);
         var top = new HBoxContainer(); column.AddChild(top);
@@ -89,15 +89,30 @@ public sealed partial class OrbitRail : PanelContainer
     {
         // D-F5: raised on every click, the one that only opens or closes the working orbit's cell too: the facts follow the
         // cell the solver last clicked, and that click names the same orbit, so the entry shown is the same one.
-        Safe.Raise(Chosen, orbit);
+        wish.Drop(); Safe.Raise(Chosen, orbit);
         RailPress came = source.Press(orbit);
         if (came == RailPress.Open && (source.Sample != null || Opened != null)) Expanded = Expanded == orbit ? null : orbit;
         Refresh();
         if (came == RailPress.Switch) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
     }
 
+    // K2 gap package 8a: a press on the map of the orbits: the same press, with the same question, and the orbit's page then opens
+    // here. A page that is open stays.
+    private readonly OrbitWish wish;
+    public void Open(int orbit)
+    {
+        wish.Drop(); Safe.Raise(Chosen, orbit);
+        if (source.Press(orbit) == RailPress.Switch) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
+        wish.Ask(orbit); Refresh();
+    }
+
     private void Decline() { source.Answer(false); Refresh(); }
-    private void Confirm() { int? orbit = source.Answer(true); Refresh(); if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to)); }
+    private void Confirm()
+    {
+        int? page = wish.Drop(), orbit = source.Answer(true); Refresh();
+        if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to));
+        if (page is { } asked) { wish.Ask(asked); Refresh(); }
+    }
 
     // The question's row, built when a question opens and taken away when it closes. Confirm takes the keyboard: Enter
     // confirms, Tab goes to Cancel, Escape declines. The control that had the keyboard before gets it back.
@@ -153,8 +168,16 @@ public sealed partial class OrbitRail : PanelContainer
         typed.AddThemeColorOverride("font_color", t.C(Jump.Held || !Undefined ? "rail.cell.working" : Numeral.Undefined.Role));
         finished.Text = source.FinishedWords; finished.Visible = finishedLock.Visible = source.Finished != null;
         cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();
-        if (expansion != null) { column.RemoveChild(expansion); expansion.QueueFree(); expansion = null; }
-        if (Expanded is { } open && (expansion = source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open)) != null) column.AddChild(expansion);
+        if (wish.Met() is { } met && (source.Sample != null || Opened != null)) Expanded = met;
+        // In an open solve the opened cell is the working orbit's, so it goes over to the next one with a switch.
+        if (source.Sample == null && Expanded != null && Cells().FirstOrDefault(cell => cell.Working) is { } works) Expanded = works.Orbit;
+        Control? next = Expanded is { } open ? source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open) : null;
+        if (next != expansion)
+        {
+            if (expansion != null) { column.RemoveChild(expansion); expansion.QueueFree(); }
+            if (next != null) column.AddChild(next);
+            expansion = next;
+        }
         // The hover text of an open solve is of one state, so it is read again with the cells.
         if (source.Sample == null) cells.Retip();
         Ask();
@@ -331,14 +354,17 @@ internal sealed partial class RailCells : Control
         // What is of the state before a change is drawn as that until the next reading.
         Color Ink(string token) => t.C(rail.Source.Earlier ? "state.stale" : token);
         // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit.
-        int cut = font.GetStringSize("O00", HorizontalAlignment.Left, -1, fontSize).X > step ? 1 : 0;
+        float Wide(int from) => all.Count > 0 ? font.GetStringSize(all[0].Id[from..], HorizontalAlignment.Left, -1, fontSize).X : 0;
+        int cut = Wide(0) > step ? 1 : 0; float name = Wide(cut); int? working = null;
+        for (int i = 0; i < all.Count; i++) if (all[i].Working) working = i;
         // Static facts of the hovered cell only: never lit from the state.
         IReadOnlyList<int> touches = Hover is { } hv ? atlas.Orbits[hv].Touches : Array.Empty<int>(), touchedBy = Hover is { } hw ? atlas.TouchedBy(hw) : Array.Empty<int>();
         for (int i = 0; i < all.Count; i++)
         {
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
             float line = fontSize + 2;
-            DrawString(font, new Vector2(x, line - 1), cell.Id[cut..], HorizontalAlignment.Center, step, fontSize, t.C("rail.cell.id"));
+            if (RailTicks.Named(i, working, name, step))
+                DrawString(font, new Vector2(Math.Clamp(mid - name / 2, 0, Math.Max(0, Size.X - name)), line - 1), cell.Id[cut..], HorizontalAlignment.Left, -1, fontSize, t.C("rail.cell.id"));
             // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
             // pixel higher, so its ticks end above the track.
             if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))

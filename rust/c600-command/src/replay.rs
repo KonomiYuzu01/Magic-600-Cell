@@ -43,6 +43,7 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot, Step, SLOTS};
 
 use crate::jumble::{self, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::{Note, NOTE_BYTES};
 use crate::layer::{
     kernel_error, steps_json, Caller, CommandLayer, Jumbled, JUMBLE_ON_MODE, MODE, ONE_KEY_ROW, PARTIAL_UNDO_ROW,
@@ -409,7 +410,7 @@ fn resolve_object_ref(folder: &Path, value: &mut Value) -> Result<(), Error> {
 /// The transaction of an action's frame, with the objects it names.
 fn transaction(folder: &Path, frame: Value) -> Result<Transaction, Error> {
     let Value::Object(mut fields) = frame else { return Err(recovery("invalid action shape")) };
-    let shape = fields.len() == 2;
+    let shape = fields.len() == 2 || fields.len() == 3 && fields.get("elapsed").and_then(nat).is_some();
     let mut value = fields.remove("transaction").filter(|_| shape).ok_or_else(|| recovery("invalid action shape"))?;
     if let Value::Object(fields) = &mut value {
         for key in ["record", "records"] {
@@ -1151,7 +1152,7 @@ impl Audit {
             target: tx.target,
             caller: tx.caller.clone(),
             command: tx.command.clone(),
-            row: if reset { POLICY_ROW.to_owned() } else { tx.row.clone() },
+            row: if reset || tx.row == RESTORE_ROW { POLICY_ROW.to_owned() } else { tx.row.clone() },
             request: tx.request.clone(),
             literal: String::new(),
             pre: now.digest.clone(),
@@ -1194,6 +1195,9 @@ impl Audit {
         let before = self.layer.revision().clone();
         self.stand_in(tx, reset)?;
         walk.count(tx.order)?;
+        if !self.layer.may_return(tx) {
+            return Err(unadmitted("a return that was not confirmed, or that ends at no mark"));
+        }
         let steps = matches!(tx.kind, TransactionKind::Undo | TransactionKind::Redo);
         if steps && tx.policy.is_some() {
             return Err(broken("a step of a move names a policy"));
@@ -1221,7 +1225,8 @@ impl Audit {
             }
             (TransactionKind::JumbleMove | TransactionKind::JumbleWord, Motion::Twists(word)) => {
                 let one = tx.kind == TransactionKind::JumbleMove;
-                if tx.row != if one { JUMBLE_TWIST_ROW } else { JUMBLE_WORD_ROW } || !jumble {
+                let row = if one { &[JUMBLE_TWIST_ROW][..] } else { &[JUMBLE_WORD_ROW, RESTORE_ROW] };
+                if !row.contains(&&*tx.row) || !jumble {
                     return Err(broken("a turn with Jumble on under another row, or with Jumble off"));
                 }
                 if !one && !by_shell {
@@ -1298,8 +1303,9 @@ impl Audit {
         if tx.literal != literal || tx.revision != revision {
             return Err(broken("the replay does not reach the recorded action"));
         }
-        // The layer saw a stand-in, so it is told of a scramble's commit and of a reset here.
-        self.layer.keep_whole(tx);
+        // The layer saw a stand-in, so it is told of a scramble's commit, of a reset and of another solve here.
+        let inside = walk.place(walk.head).filter(|_| tx.row == PARTIAL_UNDO_ROW).map(|place| place.inside);
+        self.layer.follow_solve(tx, inside);
         // The layer goes on at the head the walk has reached.
         self.layer.current = walk.full.clone();
         self.layer.jumbled =

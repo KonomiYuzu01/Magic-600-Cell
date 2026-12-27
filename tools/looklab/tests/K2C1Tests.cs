@@ -332,6 +332,12 @@ internal static partial class Program
                 if (Fits != null) return Fail(Fits);
                 (after, how, shows) = (goal, "retry", goal.Shown != start.Shown);
             }
+            else if (asked.ContainsKey("tool") || asked.ContainsKey("shipped"))
+            {
+                // K2 gap 26w: a copy in the place of a module, one module back, or all (overlay/copies.rs, asked).
+                string[] tools = asked["tool"] is { } tool ? goal.Tools.Append((string)tool["replaces"]!).Distinct().ToArray() : asked["shipped"] is { } back ? goal.Tools.Where(one => one != (string)back!).ToArray() : Array.Empty<string>();
+                (after, how, shows) = (goal with { Tools = tools }, "file", false);
+            }
             else
             {
                 try { (after, how, shows) = (K2C1Read(asked, goal.Shown), "file", false); } catch (FormatException broken) { return Fail("the overlay: " + broken.Message); }
@@ -481,6 +487,7 @@ internal static partial class Program
                     if (row == "") places.Remove(place); else places[place] = places["router[0]." + place] = bound;
                 }
                 foreach (var (name, value) in of.Look) places["theme." + name] = value;
+                foreach (string tool in of.Tools) places["tools." + tool] = new JsonObject { ["module"] = "mine", ["digest"] = new string('d', 64) };
                 return places;
             }
             var (was, now) = (Places(before), Places(after));
@@ -1208,7 +1215,7 @@ internal static partial class Program
         string spaced = JsonNode.Parse(shipped.Stored["solve"])!.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         WorkspaceSet next = K2C1Layouts(new JsonArray(K2C1Layout("solve", "Puzzle", spaced), K2C1Layout("reference", "Learn", K2C1Stacked), K2C1Layout("mine", "Mine", K2C1Stacked)));
         (IReadOnlyList<string> Changed, string Show) Taking(string inUse, string? show) => LayoutPreviews.Taking(model, shipped, next, inUse, show);
-        Sequence(Taking("solve", null).Changed, new[] { "script", "analyse", "reference", "gallery", "mine" }, "the layouts whose own arrangement is another: " + string.Join(" ", Taking("solve", null).Changed));
+        Sequence(Taking("solve", null).Changed, new[] { "script", "analyse", "reference", "finish-", "gallery", "mine" }, "the layouts whose own arrangement is another: " + string.Join(" ", Taking("solve", null).Changed));
         Equal(Taking("solve", null).Show, "solve"); Equal(Taking("solve", "reference").Show, "reference", "the layout that a change shows"); Equal(Taking("solve", "gone").Show, "solve", "a layout that is not there is shown");
         Equal(Taking("gallery", null).Show, "solve", "the layout in use is gone"); Equal(Taking("user:Blocks", null).Show, "user:Blocks", "a layout that the solver saved in this window is left");
         Equal(model.Store(), JsonNode.Parse(shipped.Stored["solve"])!.ToJsonString(), "the frame moves while the layouts are compared");
@@ -1929,6 +1936,10 @@ internal static partial class Program
     {
         var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); var docs = new K2P3Host(); Loss[] Lost() => window.Overlay.Lost.ToArray();
         Equal(docs.Leaves(Lost()), "", "a close with nothing to lose asks");
+        // A look at the list of problems is no change to ask about, though the solver may keep it; a moved pane beside it is one.
+        var other = new K2C1Window(new K2C1Host(), keySteps: false); Loss[] Looked() => other.Overlay.Lost.ToArray();
+        Check(other.Model.ShowDock(DockSide.Left, "library") && other.Model.ToggleDock(DockSide.Left, "library"), "the dock"); other.Tracker.Record();
+        Equal((other.Overlay.NotKept.Count, docs.Leaves(Looked())), (1, ""), "a dock's panel alone asks"); other.Arrange(.7); Equal(docs.Leaves(Looked()), "Layout Solve: panes rearranged");
         // One key change and one layout, not kept: both are named, with what stands now, and a yes closes.
         window.UseKeySet("own-keys"); window.Arrange(.7); const string both = "Layout Solve: panes rearranged | Key set: own-keys"; Equal(docs.Leaves(Lost()), both, "the question"); Equal(docs.Decides(Lost()), "", "the solver's yes does not close");
         // The answer is for these: a change since is asked about.

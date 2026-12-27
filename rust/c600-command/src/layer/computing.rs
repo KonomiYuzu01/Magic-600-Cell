@@ -42,7 +42,7 @@ impl Drop for Stop {
 }
 
 /// What a computation was made from, as the layer checks it again when the result comes.
-struct Basis {
+pub(super) struct Basis {
     deps: PreviewDeps,
     policy: ProtectionMode,
     /// The digest of the head's state.
@@ -190,7 +190,7 @@ impl JobKind {
 }
 
 impl Work {
-    fn letters(&self) -> usize {
+    pub(super) fn letters(&self) -> usize {
         match &self.of {
             Of::Retained { recipe, .. } => recipe.primitive_count(),
             Of::Word { scramble: Some((rec, _)), .. } => {
@@ -200,7 +200,7 @@ impl Work {
         }
     }
 
-    fn basis(&self) -> Basis {
+    pub(super) fn basis(&self) -> Basis {
         let (base, reads, menu) = match &self.of {
             Of::Retained { base, resolved, .. } => {
                 (base.digest().to_owned(), resolved.as_ref().map_or_else(Vec::new, |draft| draft.reads.clone()), None)
@@ -460,7 +460,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Everything that the preview of queued job `kind` is computed from, as it stands now.
-    fn preview_work(&self, id: u64, command: &str, kind: JobKind) -> Result<Work, Error> {
+    pub(super) fn preview_work(&self, id: u64, command: &str, kind: JobKind) -> Result<Work, Error> {
         let head = |caller: Caller, draft: &str, source, prepared| PreviewHead {
             id,
             command: command.to_owned(),
@@ -504,7 +504,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether everything that a computation was made from is still so.
-    fn basis_current(&self, basis: &Basis) -> bool {
+    pub(super) fn basis_current(&self, basis: &Basis) -> bool {
         basis.deps == self.deps(&basis.deps.draft)
             && basis.policy == self.policy
             && basis.base == self.state_digest()
@@ -578,6 +578,9 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn end_outdated(&mut self) {
         if self.jobs.iter().any(|job| matches!(&job.kind, JobKind::Listing(list) if !self.list_current(list))) {
             self.end_list(CancelReason::ReplacedRevision);
+        }
+        if self.jobs.iter().any(|job| matches!(&job.kind, JobKind::Check(check) if !self.basis_current(&check.basis))) {
+            self.end_check(CancelReason::ReplacedRevision);
         }
         let outdated = |job: &Job| matches!(&job.kind, JobKind::Computing(held) if !self.basis_current(&held.basis));
         if self.jobs.iter().any(outdated) {

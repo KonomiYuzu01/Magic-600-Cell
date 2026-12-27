@@ -17,6 +17,7 @@ internal static partial class Program
         K2EditorALongTextHoldsNoFrame, K2EditorWhatIsFoundIsOfTheShownText, K2EditorOneCheckAtATime, K2EditorAFailedReadIsSaid, K2EditorTheEndWaitsForTheCheck,
         K2EditorStandsInOnePlace, K2EditorAScriptHasOnePane, K2EditorTheMissingFileIsNamed, K2EditorOpensEmpty, K2EditorTypedTextStays, K2EditorTheWindowsOwnPart,
         K2EditorAShownScriptIsNoRearrangement, K2EditorNoPaneOfTheWindowsIsLostWork, K2EditorTheSolversHandIsTold, K2EditorTheWindowSaysWhatIsItsOwn,
+        K2EditorTheCheckNamesTheTextsOfItsImports, K2EditorACopyInUseAsksForAnotherRead,
     }.Select(run => (run.Method.Name, run));
 
     // The library's work on a text, which stands still until it may go on.
@@ -177,9 +178,9 @@ internal static partial class Program
         // Analyse has a place for the preview: a preview that ends takes the pane, and the layout has its place all the same.
         var (at, own, ends) = K2EditorOpened(); at.Pick("analyse"); own.Bring(SolvingSteps.Preview); own.Itself(() => own.Close(SolvingSteps.Preview)); Check(!own.IsOpen(SolvingSteps.Preview), "the preview stays"); Equal(ends(), "", "a preview that ends in Analyse");
         own.Bring(SolvingSteps.Preview); Equal(ends(), "", "the next preview in Analyse"); at.Pick("solve"); Equal(ends(), "", "Analyse, left");
-        // The steps stand in each layout, and a preview goes under them.
+        // The steps stand in each layout, and a preview goes beside them.
         var (all, model2, steps) = K2EditorOpened(); var column = new SolvingSteps(model2); model2.Changed += column.Follow; column.Show(); model2.Bring(SolvingSteps.Preview);
-        Equal((K2EditorTree(model2.Centre), steps()), ("(pair | (steps / preview))", ""), "the steps with a preview"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
+        Equal((K2EditorTree(model2.Centre), steps()), ("(pair | (preview | steps))", ""), "the steps with a preview"); all.Pick("script"); column.Show(); Equal(steps(), "", "the steps in Script"); all.Pick("solve");
         model2.Itself(() => model2.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model2.Centre), steps()), ("(pair | steps)", ""), "the steps alone");
     }
 
@@ -231,6 +232,29 @@ internal static partial class Program
         // A pane whose content is gone goes by the window, on the one way there is; and what the frame tells as rearranged is the hand's part.
         string frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"); Check(frame.Contains("if (Model.IsOpen(id)) Model.Itself(() => Model.Close(id));", StringComparison.Ordinal), "RemovePane is the solver's");
         Check(frame.Contains("public bool WorkspaceModified => Model.Arranged() != baseline", StringComparison.Ordinal) && !Regex.IsMatch(frame, @"baseline = Model\.(?!Arranged\(\))"), "the frame measures the window's own part");
+    }
+
+    // K2 gap 26b: the check's sentence says for each import which text it uses, and nothing where the script imports nothing.
+    private static void K2EditorTheCheckNamesTheTextsOfItsImports()
+    {
+        static string Line(string answer) { using var read = System.Text.Json.JsonDocument.Parse(answer); return ScriptImports.Line(read.RootElement); }
+        string digest = new string('a', 12) + new string('b', 52);
+        string Row(string alias, string module, string copy, bool pinned) => $$"""{"alias":"{{alias}}","module":"{{module}}","copy":{{(copy == "" ? "null" : $"\"{copy}\"")}},"digest":{{(copy == "" ? "null" : $"\"{digest}\"")}},"pinned":{{(pinned ? "true" : "false")}}}""";
+        Equal(Line("""{"module":"mine","active":null}"""), "", "a script without an import");
+        Equal(Line($$"""{"imports":[{{Row("w", "words", "", false)}}]}"""), "; w is the built-in words", "a built-in module");
+        Equal(Line($$"""{"imports":[{{Row("w", "words", "words_2", false)}},{{Row("fixed", "words", "", true)}},{{Row("t", "trees", "", false)}}]}"""),
+            "; w is your own words_2 (aaaaaaaaaaaa) in the place of words, fixed is the built-in words by its digest, t is the built-in trees", "a copy, a pinned text and a built-in module");
+        Check(ScriptImports.In("module m requires [];\nimport w \"words\";\n") && !ScriptImports.In("module m requires [];\n"), "the host is asked for a script that imports, and for no other");
+        Equal(ScriptImports.Ask, """{"do":"stands"}""", "the host's question");
+    }
+
+    // K2 gap 26b, never 1: what was read with one text of a module is not taken for the same script with another.
+    private static void K2EditorACopyInUseAsksForAnotherRead()
+    {
+        TextAsk shipped = K2EditorText("one"), own = shipped with { Modules = "words is words_2" };
+        Check(!own.Same(shipped) && !shipped.Same(own) && own.Same(own with { Candidate = true }), "the modules in use are part of what was read");
+        var reads = new K2EditorReads(); reads.Checks.Ask(shipped); reads.Go(); reads.Idle();
+        Equal(reads.Checks.Take(own).Count, 0, "an answer with the other text of the module");
     }
 
     // What only Godot runs: read from the source.

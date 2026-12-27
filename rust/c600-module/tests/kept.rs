@@ -303,3 +303,62 @@ fn the_preview_tells_what_changes_and_who_uses_it() {
     assert_eq!(uses("words", root.as_bytes(), &managed).unwrap(), [of_m]);
     assert_eq!(uses("trees", root.as_bytes(), &managed).unwrap(), []);
 }
+
+fn rows(kept: &Kept) -> Vec<Row> {
+    kept.line().iter().map(|(record, text)| (record.bytes(), text.clone())).collect()
+}
+
+#[test]
+fn a_new_copy_has_the_shipped_text_under_its_own_name_and_the_whole_line() {
+    let first = Kept::of_shipped("words", "words_2").unwrap();
+    let shipped = String::from_utf8(catalogue()["words"].source.to_vec()).unwrap();
+    let told = String::from_utf8(first.line()[0].1.clone()).unwrap();
+    assert!(told.contains("module words_2") && !told.contains("module words "), "{told}");
+    assert_eq!(told.lines().count(), shipped.lines().count());
+    let second = first.copy("words_3").unwrap();
+    assert_eq!(second.with(|doc| doc.lineage().unwrap()), ["words_2", "words"]);
+    for kept in [&first, &second] {
+        assert_eq!(kept.with(|doc| doc.author()), Author::ForkedBuiltIn);
+        // What it hands out is what it reads.
+        assert_eq!(rows(&read(&rows(kept)).unwrap()), rows(kept));
+        fits(&rows(kept), "words").unwrap();
+    }
+    // Neither a module that the policy keeps nor a name that is taken.
+    for (place, id) in [("linalg", "mine"), ("absent", "mine"), ("words", "trees")] {
+        assert!(Kept::of_shipped(place, id).is_err(), "{place} as {id}");
+    }
+    assert!(second.copy("words_2").is_err() && second.copy("words").is_err());
+    // A module that is no copy gets no line by being copied.
+    let own = text("mine", POWER);
+    let own = (Origin::new(own.as_bytes(), Ingress::Import).unwrap().bytes(), own.into_bytes());
+    assert!(read(&[own]).unwrap().copy("other").is_err());
+}
+
+#[test]
+fn a_changed_text_keeps_the_name_and_the_record_of_its_copy() {
+    let first = Kept::of_shipped("words", "words_2").unwrap();
+    let next = first.revised(text("words_2", POWER).as_bytes()).unwrap();
+    assert_eq!(next.with(|doc| (doc.author(), doc.lineage().unwrap())), (Author::ForkedBuiltIn, vec!["words".into()]));
+    assert_eq!(rows(&next), [copy("words", "words_2", &text("words_2", POWER))]);
+    // Two copies of one module have the same line, so only the name keeps their texts apart.
+    let misfit = first.revised(text("words_3", POWER).as_bytes()).unwrap_err();
+    assert!(misfit.words.contains("words_2") && misfit.words.contains("words_3"), "{misfit}");
+    let misfit = first.revised(b"module").unwrap_err();
+    assert!(misfit.words.contains("the language check refuses words_2"), "{misfit}");
+}
+
+#[test]
+fn a_line_of_an_earlier_version_is_copied_anew_with_every_text() {
+    let mine = text("words_2", POWER);
+    let old = [before_the_update(copy("words", "words_2", &mine), "words")];
+    let line = copy_of(&old, "words_3");
+    let kept = read(&line).unwrap();
+    assert!(kept.outdated());
+    let now = kept.revised(&line[0].1).unwrap();
+    assert!(!now.outdated());
+    let made_now = [copy("words", "words_2", &mine)];
+    assert_eq!(rows(&now), copy_of(&made_now, "words_3"), "as if every copy was made today");
+    assert_eq!(rows(&kept), line, "the one before is as it was");
+    let another = kept.copy("words_4").unwrap();
+    assert_eq!(rows(&another)[1..], rows(&now));
+}

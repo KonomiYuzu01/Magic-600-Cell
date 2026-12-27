@@ -200,7 +200,7 @@ internal static partial class Program
     // Wanted 1: the row checks the saved file once, and the bar asks when the check passed. A check that stands is not run again.
     private static void K2LogTheFileIsCheckedAndThenTheBarAsks()
     {
-        var host = new K2LogHost(); Equal(host.Run(K2LogRow), LogImport.NeedsLog, "the import on the Session tab");
+        var host = new K2LogHost(); Equal(host.Run(K2LogRow), null); Check(host.Said[^1].EndsWith(LogImport.NeedsLog, StringComparison.Ordinal), "the import on the Session tab, without a dialog: " + host.Said[^1]);
         Document log = host.Shows("logs/a.c600log", K2LogText("[1, 2]"));
         Equal(host.Run(K2LogRow), null); Equal((host.Sent[^1], host.Question.Asking), (K2LogCheck + """ {"file":"logs/a.c600log"}""", null), "it asks before the check is over");
         Equal(host.Run(K2LogRow), LogImport.Checking, "asked again while the check runs");
@@ -341,8 +341,9 @@ internal static partial class Program
     // Never 6: the host gives the step its own kind, and nothing in the window judges the state that came in.
     private static void K2LogAnImportEarnsNoFinish()
     {
-        K2LogHost host = K2LogAsked(); var heard = new List<string>(); using var sounds = new ReceiptSounds(host.Feed, SmTable(), () => false);
+        K2LogHost host = K2LogAsked(); var heard = new List<string>(); var stream = new SolveEvents(); host.Feed.Received += stream.Take; using var sounds = new ReceiptSounds(stream, SmTable(), () => false);
         sounds.Happened += step => heard.AddRange(step.Events); host.Run(K2LogRow, "confirm", K2LogBar);
+        Check(heard.Count > 0, "the import was not heard at all");
         Check(!heard.Contains(SoundTable.Solved) && !heard.Contains(SoundTable.Orbit), "an import sounds like a finish: " + string.Join(" ", heard));
         foreach (string file in new[] { "SessionServices.cs", "ShellAdapters.Services.cs", "D02/ShellDocuments.cs" })
             foreach (string word in new[] { "solve.completion", "solve.finished", "SoundTable", "Celebrat" }) Check(!Repo("renderer/shell/project/" + file).Contains(word, StringComparison.Ordinal), $"{file} judges a finish: {word}");
@@ -362,7 +363,7 @@ internal static partial class Program
     // What is built and cannot act says why: a text in no file, and a solve with Jumble on.
     private static void K2LogWhatCannotComeInSaysWhy()
     {
-        var host = new K2LogHost(); host.Script("untitled-1", "x"); host.Services.Select("untitled-1"); Equal(host.Run(K2LogRow), LogImport.NeedsLog, "a script");
+        var host = new K2LogHost(); host.Script("untitled-1", "x"); host.Services.Select("untitled-1"); Equal(host.Run(K2LogRow), null); Check(host.Said[^1].EndsWith(LogImport.NeedsLog, StringComparison.Ordinal), "a script: " + host.Said[^1]);
         host.Shows("logs/a.c600log", K2LogText("[1, 2]")); host.Mode(true); Equal((host.Run(K2LogRow), host.Checks), (LogImport.JumbleOn, 0), "with Jumble on");
         host.Mode(false); Equal(host.Asks(), null, "with Jumble off again"); host.Jumble = true; host.Run(K2LogRow, "confirm", K2LogBar);
         Equal((host.State, host.Saves.Count), ("[5]", 0), "Jumble came on under the bar");
@@ -393,7 +394,7 @@ internal static partial class Program
         InOrder(Body(Repo("renderer/shell/project/SessionServices.cs"), "private void Enter(string? opening)"), "a switch of the solve", "_awaited.Clear();", "Question.Forget();");
         InOrder(Body(documents, "public static void Load("), "one question for the window", "imports = sampleOn ? new LogImport() : ShellAdapters.Services.Question;", "gate.Asked -= AskImport;", "gate.Asked += AskImport;");
         InOrder(Body(documents, "private static void ShowImport()"), "the bar", "body.Value.AskImport(", "gate.Line is { } line", "ImportGateBar.BarName", ".Text = line;");
-        InOrder(Body(documents, "private static void AskImport()"), "a question that opens", "ShowImport();", "!sampleOn && imports?.Asking != null", "Forward(frame, pane);");
+        InOrder(Body(documents, "private static void AskImport()"), "a question that opens", "ShowImport();", "!sampleOn && imports?.Asking != null", "frame.Model.Bring(pane);");
         InOrder(documents, "the press on the bar", "body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));");
     }
 }

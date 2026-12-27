@@ -9,6 +9,7 @@
         {"command": "work.layout.set", "argument": "layout:script", "label": "Workspace: Script"},
         {"command": "work.layout.set", "argument": "layout:analyse", "label": "Workspace: Analyse"},
         {"command": "work.layout.set", "argument": "layout:reference", "label": "Workspace: Learn"},
+        {"command": "work.layout.set", "argument": "layout:finish-", "label": "Workspace: Finish"},
         {"command": "work.layout.set", "argument": "layout:gallery", "label": "Workspace: Gallery"}
       ]
     }
@@ -18,7 +19,7 @@
     {"key": "2", "context": "global", "command": "work.layout.set", "argument": "layout:script", "label": "Workspace: Script"},
     {"key": "3", "context": "global", "command": "work.layout.set", "argument": "layout:analyse", "label": "Workspace: Analyse"},
     {"key": "4", "context": "global", "command": "work.layout.set", "argument": "layout:reference", "label": "Workspace: Learn"},
-    {"key": "5", "context": "global", "command": "work.layout.set", "argument": "layout:gallery", "label": "Workspace: Gallery"},
+    {"key": "5", "context": "global", "command": "work.layout.set", "argument": "layout:finish-", "label": "Workspace: Finish"},
     {"key": "F", "context": "global", "command": "layout.focus.toggle"},
     {"key": "M", "context": "global", "command": "layout.maximise.toggle"},
     {"key": "Ctrl+B", "context": "global", "command": "file.document.compile"},

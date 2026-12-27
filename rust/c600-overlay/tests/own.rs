@@ -14,13 +14,15 @@ mod common;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 use c600_command::customisation::{Operation, OverlayStep, Run};
 use c600_overlay::own::{MAX_ARCHIVE_BYTES, MAX_FILES, MAX_LINE};
 use c600_overlay::{
     changes, content, lay, plan, replace, step, take_back, Archive, Copies, Held, KeepStep, Laid, Overlay, Own,
-    Product, Store, Tool, WriteStep, FILE, IDENTITY, MODULES, VERSIONS,
+    Product, Store, Tool, WriteStep, FILE, IDENTITY, LOCK, MODULES, VERSIONS,
 };
 use common::{folder, PRODUCT};
 
@@ -718,6 +720,36 @@ fn n6_the_archive_has_a_bound_and_nothing_goes_by_itself() {
     assert!(archive.keep(&[own("again", "three")]).unwrap_err().contains("again"));
     fill(MAX_ARCHIVE_BYTES - others - one);
     archive.keep(&[own("again", "three")]).unwrap();
+}
+
+/// Another window holds the lock and does not let go: a start only says so, and a write ends when its caller does.
+#[test]
+fn n7_a_held_lock_stops_no_start_and_no_end() {
+    let folder = folder("own-n7-held");
+    let archive = Store::open(&folder, false).archive().unwrap();
+    let mine = archive.keep(&[own("mine", "one")]).unwrap().digest;
+    let name = folder.join(MODULES).join(IDENTITY);
+    std::fs::remove_file(&name).unwrap();
+    let lock = std::fs::File::options().write(true).open(folder.join(LOCK)).unwrap();
+    lock.lock().unwrap();
+    let (at, before) = (Instant::now(), tree(&folder));
+    let why = archive.mend().unwrap_err();
+    assert!(why.contains(IDENTITY) && why.contains("another window"), "{why}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let writes = archive.clone().until(&stop);
+    let writer = std::thread::spawn(move || (writes.keep(&[own("new", "two")]), writes));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!writer.is_finished(), "a write waits for the other window");
+    stop.store(true, Ordering::Relaxed);
+    let (kept, stopped) = writer.join().unwrap();
+    assert!(kept.unwrap_err().contains("another window"));
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    lock.unlock().unwrap();
+    assert_eq!(tree(&folder), before);
+    // Nothing is read for a caller that goes, and the next one finds all of it.
+    assert!(stopped.line("mine", &mine).unwrap_err().contains("closing"));
+    assert!(archive.mend().unwrap()[0].contains("made again"));
+    archive.line("mine", &mine).unwrap();
 }
 
 #[test]

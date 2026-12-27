@@ -108,6 +108,9 @@ class Starts(unittest.TestCase):
             # Only the solver's two starts gain the surfaces, and only --d02 is watched.
             self.assertEqual(start["solving"], start["start"] in ("--solve", "--session DIR"), start["start"])
             self.assertEqual(start["watched"], "--d02" in start["start"], start["start"])
+            # Only a start that names no session, and is neither measured nor watched, opens the last solve (SessionLifecycle.Step).
+            plain = not start["watched"] and not {"M600_SESSION_DIR", "M600_MEASURED", "M600_PRACTICE"} & set(given)
+            self.assertEqual((plain, start.get("last", False)), (start["start"] == "--solve",) * 2, start["start"])
 
     def test_every_use_of_the_switch_has_a_verdict(self):
         new, gone = unknown(uses(), self.table["uses"])
@@ -165,11 +168,15 @@ class NeverInASolve(unittest.TestCase):
         for start in ("public static void Settle()", "public static void Watch()"):
             body = self.body(self.window, start)
             self.assertLess(body.index("if (!ShellJumble.Watched)"), body.index("Own()"), start)
-        # Nobody else hands the foreground back or places the window.
+        # Nobody else hands the foreground back or places the window. The practice copy's window comes forward at the solver's
+        # press: one import and one call.
         for path in sorted(PROJECT.rglob("*.cs")):
             if path.name not in ("D02Window.cs", "ShellJumble.cs") and not {"obj", "bin", ".godot"} & set(path.parts):
+                own = [line for line in code(path) if path.name == "PracticeWindow.cs" and "SetForegroundWindow(" in line]
+                self.assertIn(len(own), (0, 2), path.name)
                 for line in code(path):
-                    self.assertNotRegex(line, r"SetForegroundWindow|D02Window\.(?!Settle\(\);)", path.name)
+                    if line not in own:
+                        self.assertNotRegex(line, r"SetForegroundWindow|D02Window\.(?!Settle\(\);)", path.name)
 
     def test_the_picks_are_watched_in_both_starts(self):
         # A second click on the same piece is seen by a node that looks every frame: the driver's work in a watched start.

@@ -1,0 +1,24 @@
+{
+ "format": "c600-command-rows-delta-1",
+ "add": [
+  {
+   "id": "file.solve.record.export",
+   "label": "Save the record as a file",
+   "kind": "file",
+   "inventory": [],
+   "gates": [],
+   "lane": "exclusive",
+   "preview": "none",
+   "undo": "none",
+   "contexts": ["any"],
+   "repeat": false,
+   "job": true,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Writes the record of a solve, or of the stretch that ended with a step that finished an orbit, as one JSON document that a person can read. The file holds the record as it stands when the row is admitted: the puzzle and its model, the facts, the orbits in the rail's order with step, date and number of pieces, the digest of the last state and the program's version. It says solved only of a whole solve and only when every label is home, and it has dates and no time of day. A text that the solver typed is in it only with words true: the words on the record and the names of the macros. The answer says how many of those texts it has. A file that is there is replaced only after the question that file.log.export asks. It changes no solve, no revision and no layout. The solver's hand only.",
+   "source": "K2 SM-03, SM-11 (owner, 25 Dec 2026)",
+   "arguments": {"record": "CompletionRecordRef", "destination": "FileRef", "words": "Bool"}
+  }
+ ],
+ "amend": []
+}

@@ -1,0 +1,266 @@
+//! The list of the user's solves (K2 gap package 18, draft): what stands in the folder that new solves go to, for the window to
+//! show and the solver to open one of.
+//!
+//! A thread of its own looks at that folder, which is [`sessions_root`] and no other one: a request names none, and no link is
+//! followed out of it. It reads the first records of each journal and nothing behind them, whatever the journal's length. It
+//! takes no lock, writes nothing and replays nothing, so an entry says nothing of the state of its solve.
+//!
+//! ## The answer of [`m6h_solve_list`]
+//!
+//! `{"version", "look", "status": "pending"}` until the page is there: the window asks again in a later frame. Then
+//! `{"version", "look", "status": "ready", "from", "total", "solves"}`. `look` is the window's own number for one look at the
+//! folder: another number looks anew, and the pages of one number hold together, whatever changes on the disk meanwhile. The
+//! last written solve comes first, and what has a practice copy's name comes after all others. An entry is
+//! `{"folder", "written", "size", "practice", "puzzle", "open", "why"}`:
+//!
+//! - `written` is when its journal was last written, in milliseconds since 1970, or the folder where it has none, and `size`
+//!   the journal's length in bytes.
+//! - `practice` says that it is a practice copy, and `puzzle` which puzzle it was made with ([`Puzzle::NAMES`]), or null where
+//!   the journal does not say so.
+//! - `open` says that a program has it open now, this one included. It is null where the platform does not tell.
+//! - `why` is null, or why it is no solve that opens: its creation is `unfinished`, it is a `link`, its journal is `missing`,
+//!   `damaged`, of another `version` of the program, of `other` work than a solve, or it is `unread`, as the system refused it.
+//!   Null is no promise: only an opening reads the whole journal.
+
+use std::cmp::Reverse;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::TryRecvError;
+use std::time::UNIX_EPOCH;
+
+use c600_kernel::json::{self, Value};
+use c600_session::journal::{self, Tail};
+use c600_session::{command_store, fresh, sessions_root};
+
+use crate::computing::Worker;
+use crate::lifecycle::resolved;
+use crate::turns::Puzzle;
+use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
+
+/// The version of this module's answers.
+const VERSION: i64 = 1;
+/// The entries of one page.
+const PAGE: usize = 50;
+
+/// The look that a page belongs to, and the number of its first entry.
+type Page = (i64, usize);
+
+/// What the host keeps of the looks: the thread, the page it was asked for last, and the last one that it made.
+#[derive(Default)]
+pub(crate) struct Solves {
+    worker: Option<Worker<Page, (Page, Result<Value, Failure>)>>,
+    asked: Option<Page>,
+    made: Option<(Page, Result<Value, Failure>)>,
+}
+
+impl Solves {
+    /// The page, once it is made. The first call asks for it.
+    fn page(&mut self, page: Page) -> Result<Option<Value>, Failure> {
+        let ended = || (M6H_E_SESSION, "the look at the solves ended before it was done".to_owned());
+        loop {
+            match self.worker.as_ref().map(|worker| worker.done.try_recv()) {
+                Some(Ok(made)) => self.made = Some(made),
+                Some(Err(TryRecvError::Disconnected)) => {
+                    (self.worker, self.asked) = (None, None);
+                    return Err(ended());
+                }
+                Some(Err(TryRecvError::Empty)) | None => break,
+            }
+        }
+        if let Some((_, made)) = self.made.as_ref().filter(|(of, _)| *of == page) {
+            return made.clone().map(Some);
+        }
+        if self.asked != Some(page) {
+            if self.worker.is_none() {
+                let mut listed = None;
+                self.worker = Worker::start("c600-shell-solves", move |page| (page, look(page, &mut listed)));
+            }
+            self.worker.as_ref().and_then(|worker| worker.submit(page).ok()).ok_or_else(ended)?;
+            self.asked = Some(page);
+        }
+        Ok(None)
+    }
+}
+
+/// One name in the folder of the solves, before anything in it is read.
+pub(crate) struct Found {
+    folder: PathBuf,
+    link: bool,
+    pub(crate) copy: bool,
+    written: Option<i64>,
+    size: u64,
+}
+
+fn look((look, from): Page, listed: &mut Option<(i64, Vec<Found>)>) -> Result<Value, Failure> {
+    if listed.as_ref().is_none_or(|(of, _)| *of != look) {
+        *listed = Some((look, list()?));
+    }
+    let all = listed.as_ref().map_or(&[][..], |(_, all)| all);
+    Ok(json::object([
+        ("version", Value::Int(VERSION)),
+        ("look", Value::Int(look)),
+        ("status", Value::String("ready".into())),
+        ("from", Value::Int(from as i64)),
+        ("total", Value::Int(all.len() as i64)),
+        ("solves", Value::Array(all.iter().skip(from).take(PAGE).map(entry).collect())),
+    ]))
+}
+
+/// Every folder and every link beside the solves, in the order of the list. A reason names no path.
+pub(crate) fn list() -> Result<Vec<Found>, Failure> {
+    let fail = |e| (M6H_E_SESSION, format!("the folder of the solves does not read: {e}"));
+    let root = sessions_root().map_err(fail)?;
+    let entries = match fs::read_dir(&root) {
+        // Nobody made a solve yet.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(fail)?,
+    };
+    // In the spelling that the host gives the folder of the open solve.
+    let root = resolved(&root)?;
+    let mut all = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(fail)?;
+        let kind = entry.file_type().map_err(fail)?;
+        if !kind.is_dir() && !kind.is_symlink() {
+            continue;
+        }
+        let (folder, link) = (root.join(entry.file_name()), kind.is_symlink());
+        let journal = if link { None } else { folder.join("journal").symlink_metadata().ok() };
+        let written =
+            journal.as_ref().map(|about| about.modified()).or_else(|| Some(entry.metadata().ok()?.modified()));
+        let since = written.and_then(|at| at.ok()?.duration_since(UNIX_EPOCH).ok());
+        all.push(Found {
+            copy: named_as_copy(&entry.file_name().to_string_lossy()),
+            folder,
+            link,
+            written: since.map(|since| since.as_millis() as i64),
+            size: journal.map_or(0, |about| about.len()),
+        });
+    }
+    all.sort_by(|a, b| (a.copy, Reverse(a.written), &a.folder).cmp(&(b.copy, Reverse(b.written), &b.folder)));
+    Ok(all)
+}
+
+/// Whether a folder has the name that the window gives a practice copy: `NAME-practice-N`, and `practice-N` before that.
+pub(crate) fn named_as_copy(name: &str) -> bool {
+    name.rsplit_once("practice-").is_some_and(|(of, number)| {
+        (of.is_empty() || of.ends_with('-')) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn entry(found: &Found) -> Value {
+    let (made, why) = match begun(found) {
+        Ok(made) => (Some(made), None),
+        Err(why) => (None, Some(why)),
+    };
+    let text = |text: &str| Value::String(text.into());
+    let whole = why.is_none() && cfg!(windows);
+    json::object([
+        ("folder", text(&found.folder.to_string_lossy())),
+        ("written", found.written.map_or(Value::Null, Value::Int)),
+        ("size", Value::Int(found.size as i64)),
+        ("practice", made.map_or(Value::Null, |(practice, _)| Value::Bool(practice))),
+        ("puzzle", made.and_then(|(_, puzzle)| puzzle).map_or(Value::Null, |puzzle| text(puzzle.name()))),
+        ("open", if whole { Value::Bool(held(&found.folder.join("lock"))) } else { Value::Null }),
+        ("why", why.map_or(Value::Null, text)),
+    ])
+}
+
+/// Whether a program holds the lock file. On Windows its lock refuses every other handle the reading of the file, so this one
+/// reads and never locks: an opening at this very moment finds the lock free.
+fn held(lock: &Path) -> bool {
+    const LOCK_VIOLATION: i32 = 33;
+    let read = File::open(lock).and_then(|mut file| file.read(&mut [0]));
+    read.is_err_and(|e| e.raw_os_error() == Some(LOCK_VIOLATION))
+}
+
+/// Whether the solve is a practice copy and the puzzle that it was made with, by the first records of its journal, or why it
+/// is no solve that opens.
+fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
+    if found.link {
+        return Err("link");
+    }
+    if fresh::is_unfinished(&found.folder).map_err(|_| "unread")? {
+        return Err("unfinished");
+    }
+    let journal = found.folder.join("journal");
+    match journal.symlink_metadata() {
+        Ok(about) if about.is_symlink() => return Err("link"),
+        Ok(about) if !about.is_file() => return Err("missing"),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err("missing"),
+        about => about.map_err(|_| "unread")?,
+    };
+    let mut file = File::open(journal).map_err(|_| "unread")?;
+    let start = record(&mut file)?.ok_or("damaged")?;
+    let of = |record: &Value, name: &str| record.get(name).and_then(Value::as_str).map(str::to_owned);
+    if of(&start, "record").as_deref() != Some("command_session") {
+        return Err("other");
+    }
+    if of(&start, "format").as_deref() != Some(command_store::FORMAT) {
+        return Err("version");
+    }
+    if of(&start, "profile").is_some_and(|profile| profile != "solving") {
+        return Err("other");
+    }
+    // The host's own presses that made the solve come before the solver's.
+    let made_by = |record: &Option<Value>, row: &str| {
+        let action = record.as_ref().and_then(|record| record.get("transaction"));
+        action.is_some_and(|action| {
+            of(action, "row").as_deref() == Some(row) && of(action, "command").is_some_and(|c| c.starts_with("start/"))
+        })
+    };
+    let (first, second) = (record(&mut file)?, record(&mut file)?);
+    let practice = made_by(&first, "session.practice");
+    let puzzle = if made_by(&second, "jumble.on") { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
+    Ok((practice, (practice || made_by(&first, "session.new")).then_some(puzzle)))
+}
+
+/// The next record of a journal, or none at its end and where a torn step is, which an opening cuts off. Nothing behind it is
+/// read.
+fn record(file: &mut File) -> Result<Option<Value>, &'static str> {
+    let mut bytes = Vec::new();
+    file.by_ref().take(8).read_to_end(&mut bytes).map_err(|_| "unread")?;
+    // A header that is wrong names no length.
+    let length = match bytes[..] {
+        [a, b, c, d, ref check @ ..] if *check == [!a, !b, !c, !d] => u32::from_le_bytes([a, b, c, d]) as usize,
+        _ => 0,
+    };
+    let rest = length.min(journal::MAX_PAYLOAD) as u64 + 32;
+    file.by_ref().take(rest).read_to_end(&mut bytes).map_err(|_| "unread")?;
+    let read = journal::scan(&bytes);
+    match (read.payloads.first(), read.tail) {
+        (Some(payload), _) => json::parse(payload).map(Some).map_err(|_| "damaged"),
+        (None, Tail::Damaged(_)) => Err("damaged"),
+        (None, _) => Ok(None),
+    }
+}
+
+/// Asks for a page of the user's solves: `request` is `{"look", "from"}`, the look's number and the number of the page's first
+/// entry, both whole numbers from 0. It waits for nothing. [`crate::m6h_answer`] has the answer that the module's text
+/// describes. A folder that does not read refuses its look with the system's reason.
+///
+/// # Safety
+/// The handle is live and exclusive. The request points to len readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_solve_list(handle: *mut ShellHost, request: *const u8, len: usize) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            let bad =
+                || (M6H_E_INVALID_ARGUMENT, "a look at the solves has `look` and `from`, two whole numbers".to_owned());
+            let asked = json::parse(utf8(request, len, "look")?.as_bytes()).map_err(|_| bad())?;
+            let number =
+                |name: &str| asked.get(name).and_then(Value::as_i64).filter(|number| *number >= 0).ok_or_else(bad);
+            let (look, from) = (number("look")?, number("from")?);
+            if asked.as_object().is_none_or(|fields| fields.len() != 2) {
+                return Err(bad());
+            }
+            let pending = || {
+                let status = Value::String("pending".into());
+                json::object([("version", Value::Int(VERSION)), ("look", Value::Int(look)), ("status", status)])
+            };
+            shell.answer = shell.solves.page((look, from as usize))?.unwrap_or_else(pending).canonical();
+            Ok(())
+        })
+    }
+}

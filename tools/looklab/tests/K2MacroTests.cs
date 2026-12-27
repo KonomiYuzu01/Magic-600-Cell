@@ -40,6 +40,11 @@ internal static partial class Program
         public readonly SortedDictionary<string, (long Version, int Length, string Alphabet, string? Refusal)> Library = new(StringComparer.Ordinal);
         public readonly Dictionary<string, List<(string? Record, long Version, int[]? Letters)>> Draft = new() { ["Prepare"] = new(), ["Core"] = new(), ["Cleanup"] = new() };
         public (string Name, long Version)? Chosen;
+        // What the host says of a macro beside its word, field by field, where it is not what a macro that was typed has.
+        public readonly Dictionary<string, JsonObject> Told = new();
+        // The turns of a macro, where a test needs them told apart.
+        public readonly Dictionary<string, int[]> Words = new();
+        private int[] Word(string name) => Words.GetValueOrDefault(name) ?? Enumerable.Repeat(1, Library[name].Length).ToArray();
         public string Opening = "o1", Mode = "jumble_off";
         public string? Fails;
         public int Workspace, State, Order, Generation = 1, Reads;
@@ -59,18 +64,21 @@ internal static partial class Program
         private JsonNode Macro(string name)
         {
             var held = Library[name];
-            return new JsonObject
+            var macro = new JsonObject
             {
+                ["origin"] = JsonNode.Parse("""{"kind":"typed","phase":null,"entries":null,"label":null}"""), ["saved"] = null, ["ways"] = new JsonArray(), ["tile"] = null, ["note"] = "", ["effect"] = JsonNode.Parse("[[0,1,1]]"), ["pending"] = false,
                 ["reference"] = new JsonObject { ["record"] = "macro/" + name, ["version"] = held.Version }, ["name"] = name,
                 ["word"] = new JsonObject { ["alphabet"] = held.Alphabet, ["length"] = held.Length, ["literal"] = name + held.Version },
                 ["refusal"] = held.Refusal == null ? null : new JsonObject { ["code"] = "KN2:input.named_object_invalid", ["message"] = held.Refusal },
             };
+            if (Told.TryGetValue(name, out JsonObject? told)) foreach ((string field, JsonNode? value) in told) macro[field] = value?.DeepClone();
+            return macro;
         }
 
         private JsonNode Phase(string name)
         {
             var parts = Draft[name]; bool old = parts.Any(part => part.Record != null && (!Library.TryGetValue(part.Record, out var held) || held.Version != part.Version));
-            int[] letters = parts.SelectMany(part => part.Letters ?? Enumerable.Repeat(1, old ? 0 : Library[part.Record!].Length).ToArray()).ToArray();
+            int[] letters = parts.SelectMany(part => part.Letters ?? (old ? Array.Empty<int>() : Word(part.Record!))).ToArray();
             return new JsonObject
             {
                 ["phase"] = name, ["record"] = "solving/draft/" + name.ToLowerInvariant(), ["notice"] = null, ["turns"] = old ? null : letters.Length,
@@ -92,6 +100,16 @@ internal static partial class Program
                     : Library.TryGetValue(chosen.Name, out var held) && held.Version == chosen.Version ? new JsonObject { ["macro"] = Macro(chosen.Name), ["refusal"] = null }
                     : new JsonObject { ["macro"] = null, ["refusal"] = new JsonObject { ["code"] = SolveRequests.Stale, ["message"] = "the macro `" + chosen.Name + "` changed since it was chosen" } };
             else if (read == "draft.phases") value = new JsonObject { ["phases"] = new JsonArray(Draft.Keys.Select(Phase).ToArray()) };
+            else if (read == "macro.word")
+            {
+                string name = ((string)asked["macro"]!["record"]!)["macro/".Length..]; int from = (int)asked["after"]!, most = (int)asked["limit"]!; int[] word = Word(name);
+                if (Library[name].Version != (long)asked["macro"]!["version"]!) refused = new JsonObject { ["code"] = SolveRequests.Stale, ["message"] = "`macro/" + name + "` changed" };
+                else value = new JsonObject
+                {
+                    ["macro"] = asked["macro"]!.DeepClone(), ["alphabet"] = "full", ["length"] = word.Length, ["literal"] = name, ["next"] = from + most < word.Length ? from + most : null,
+                    ["turns"] = new JsonArray(word.Skip(from).Take(most).Select(letter => (JsonNode)new JsonObject { ["letter"] = letter, ["cell"] = Math.Abs(letter) - 1, ["turn"] = letter > 0 ? "(0 1 2)" : "(0 2 1)" }).ToArray()),
+                };
+            }
             else if (asked["at"] is { } at && !JsonNode.DeepEquals(at, Reading)) refused = new JsonObject { ["code"] = SolveRequests.Stale, ["message"] = SolveRequests.Changed };
             else
             {
@@ -130,10 +148,10 @@ internal static partial class Program
         var macros = new SolveMacros(3); var host = new K2HistHost { Now = new[] { "library first", "library next", "selected", "phases" } };
         macros.Take(K2HistReceipt("library first")); K2MacFrames(macros, host);
         Sequence(K2MacNames(macros), new[] { "cycle", "damaged", "old", "turns of the menu" }, "the library in the host's order"); Check(macros.List.Whole, "the library goes on");
-        Equal(SolveMacroWords.Detail(macros.Rows[0], macros.Draft.Shown), "version 2 \u00b7 4 turns \u00b7 in the draft: Core");
+        Equal(SolveMacroWords.Detail(macros.Rows[0], macros.Draft.Shown), "typed \u00b7 4 turns \u00b7 saved " + SolveHistoryWords.Time(macros.Rows[0].Saved, TimeZoneInfo.Local) + " \u00b7 version 2 \u00b7 in the draft: Core");
         foreach (SolveMacro macro in macros.Rows)
         {
-            string detail = SolveMacroWords.Detail(macro, null); Check(detail.StartsWith("version " + macro.Version, StringComparison.Ordinal), detail);
+            string detail = SolveMacroWords.Detail(macro, null); Check(detail.Contains("version " + macro.Version, StringComparison.Ordinal), detail);
             Check(macro.Refusal == null || detail.EndsWith(macro.Refusal.Why, StringComparison.Ordinal), "a macro that the draft does not take does not say why: " + detail);
         }
         Check(SolveMacroWords.Detail(macros.Rows[3], null).Contains("1 turn of the Jumble menu", StringComparison.Ordinal), "the other puzzle's word looks like one of this one");
@@ -168,9 +186,9 @@ internal static partial class Program
         K2MacNotSent(macros.Press(SolveMacros.AddRow, "macro:1:menu"), "`menu` is a word of the twist menu", "a word of another alphabet");
         // Jumble goes on: the rows are of the other puzzle until they are read again.
         host.Mode = "jumble_on"; macros.Take(host.Turn()); K2MacNotSent(macros.Press(SolveMacros.AddRow, "macro:3:cycle"), SolveMacros.Again, "a row of the puzzle before");
-        // The draft holds an older version than the library: the host refuses its word, and no preview of another one is asked for.
+        // The draft holds an older version than the library: the host refuses its word, and it is not saved as another one.
         K2MacFrames(macros, host); macros.Take(host.Writes(() => host.Draft["Core"].Add(("cycle", 2, null)))); K2MacFrames(macros, host);
-        K2MacNotSent(macros.Press(PreviewWords.BuildRow, null), "Core: a macro changed since it was added", "a preview of a macro that changed");
+        K2MacNotSent(macros.Press(LibraryModel.SaveRow, "phase:Core"), "a macro changed since it was added", "a phase with a macro that changed");
         // A receipt comes under the reading: the answer is of the library before it.
         macros = K2MacOpen(host); macros.Take(host.Writes(() => { })); macros.Step(host, true, false); macros.Step(host, true, false);
         host.Meanwhile = () => macros.Take(host.Writes(() => host.Library["cycle"] = (4, 2, "full", null)));
@@ -237,7 +255,7 @@ internal static partial class Program
         macros.Take(host.Receipt()); words.Add(SolveMacroWords.Nothing(macros)); K2MacFrames(macros, host); words.Add(SolveMacroWords.Nothing(macros));
         host.Fails = "the store is busy"; macros.Take(host.Writes(() => { })); K2MacFrames(macros, host); words.Add(SolveMacroWords.Nothing(macros));
         Sequence(words, new[] { SolveMacroWords.NoSolve, SolveMacroWords.Reading, SolveMacroWords.None, "The library cannot be read: the store is busy" }, string.Join(" | ", words));
-        Equal((macros.Chosen.Untold!.Why, macros.Draft.Untold!.Why, macros.Draft.Shown, macros.Why(PreviewWords.BuildRow, null)), ("the store is busy", "the store is busy", null, "the store is busy"), "a reading that failed");
+        Equal((macros.Chosen.Untold!.Why, macros.Draft.Untold!.Why, macros.Draft.Shown, macros.Why(SolveMacros.EmptyRow, "empty:Core")), ("the store is busy", "the store is busy", null, "the store is busy"), "a reading that failed");
         int reads = host.Reads; K2MacFrames(macros, host); Equal(host.Reads, reads, "a reading that failed is asked for each frame");
         host.Fails = null; macros.ReadAgain(); K2MacFrames(macros, host); Equal((SolveMacroWords.Nothing(macros), macros.Draft.Stands), (SolveMacroWords.None, true), "Read again");
         // The rest fails: the rows that are the library's stay, and it is not whole.
@@ -263,13 +281,13 @@ internal static partial class Program
     {
         K2MacHost host = K2MacHolds(("a", 1, 1), ("b", 1, 1), ("c", 1, 1), ("cycle", 7, 4)); host.Draft["Core"].Add((null, 0, new[] { 3, -7 }));
         SolveMacros macros = K2MacNaming(host); Equal(macros.Asked!.Text, "Save Core, 2 turns, as a macro");
-        K2MacNotSent(macros.Press(LibraryModel.SaveRow, macros.Asked.Argument(" cycle ")), null, "a save over a macro"); Equal(macros.Asked!.Text, "The library has cycle, version 7. Save Core, 2 turns, as its next version?");
+        K2MacNotSent(macros.Press(LibraryModel.SaveRow, macros.Asked.Argument(" cycle ")), null, "a save over a macro"); Equal(macros.Asked!.Text, "This makes version 8 of cycle. Save Core, 2 turns?");
         // A press before a frame drew that question agrees to nothing.
         string agreed = macros.Asked.Argument("cycle"); Equal(agreed, "phase:Core:7:cycle"); K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), null, "a double press"); K2MacFrames(macros, host, 1); host.Now += SolveMacros.Deliberate;
         MacroPress press = macros.Press(LibraryModel.SaveRow, agreed); K2MacArgs(press, "macro.save", """{"word":{"record":"solving/draft/core"},"name":"cycle","confirm":true}"""); Check(press.Confirms, "it is no confirmation");
         // The macro changed after the question: its new version is asked for.
         macros.Take(host.Writes(() => host.Library["cycle"] = (8, 5, "full", null))); K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), SolveMacros.Again, "a save by the names of before"); K2MacFrames(macros, host);
-        K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), null, "an agreement to version 7"); Check(macros.Asked!.Text.Contains("version 8", StringComparison.Ordinal), macros.Asked.Text);
+        K2MacNotSent(macros.Press(LibraryModel.SaveRow, agreed), null, "an agreement to version 7"); Check(macros.Asked!.Text.Contains("version 9", StringComparison.Ordinal), macros.Asked.Text);
         // Another name is a new one. An agreement that names no question counts for nothing.
         K2MacFrames(macros, host, 1); K2MacArgs(macros.Press(LibraryModel.SaveRow, macros.Asked.Argument("fresh")), "macro.save", """{"word":{"record":"solving/draft/core"},"name":"fresh","confirm":true}""");
         macros.Stay(); K2MacNotSent(macros.Press(LibraryModel.SaveRow, "phase:Core:0:fresh"), SolveMacros.NotAsked, "a save without a question");
@@ -323,10 +341,10 @@ internal static partial class Program
     // Never 6: something about a macro that the host did not give.
     private static void K2MacWhatTheHostDoesNotSayIsNotKnown()
     {
-        Sequence(typeof(SolveMacro).GetProperties().Select(one => one.Name).Where(name => name != "EqualityContract"), new[] { "Record", "Version", "Name", "Reference", "Word", "Refusal" }, "the host says more of a macro now: show it, and shorten SolveMacroWords.Unknown");
-        string panel = Repo(K2MacFiles[1]); Check(panel.Contains("Line(SolveMacroWords.Unknown", StringComparison.Ordinal), "what is not known is not said");
-        foreach (string path in K2MacFiles) Check(!Regex.IsMatch(Repo(path), @"EffectSignature|\bOrbits?\b|Pieces|SampleRows|LibraryRecord"), path + " says something of an effect");
-        Check(panel.Contains("""SessionWidgets.Tool("glyph.macro", """, StringComparison.Ordinal), "the tile is not the plain one");
+        Sequence(typeof(SolveMacro).GetProperties().Select(one => one.Name).Where(name => name != "EqualityContract"), new[] { "Record", "Version", "Name", "Reference", "Word", "Refusal", "Origin", "Saved", "Tile", "Note", "Effect", "Pending" }, "the host says more of a macro now: show it");
+        // Nothing of the sample's library, which measures an effect itself, comes to these files.
+        foreach (string path in K2MacFiles) Check(!Regex.IsMatch(Repo(path), @"SampleRows|SampleCheck|LibraryRecord|LibraryModel\.Signature"), path + " says something of an effect that the host did not");
+        Equal(SolveMacroWords.Detail(new SolveMacro("macro/x", 1, "x", "{}", new("full", 2, "l"), null), null), "2 turns \u00b7 version 1", "a time or an origin that nobody told");
         var damaged = new SolveMacro("macro/x", 1, "x", "{}", null, new SolveRefusal("KN2:input.named_object_invalid", "the macro is damaged")); Equal(SolveMacroWords.Detail(damaged, null), "version 1 \u00b7 the macro is damaged", "a length of a word that nobody read");
         Equal(SolveMacroWords.Holds(new SolvePhase("Core", "solving/draft/core", null, 90000, null, null, "too long to list")), "90000 turns", "the parts of a phase that is not listed");
     }
@@ -357,18 +375,17 @@ internal static partial class Program
     private static void K2MacTheDraftAndItsPreview()
     {
         K2MacHost host = K2MacHolds(("cycle", 1, 4)); SolveMacros macros = K2MacOpen(host);
-        K2MacNotSent(macros.Press(PreviewWords.BuildRow, null), SolveMacros.NoDraft, "a preview of nothing"); K2MacNotSent(macros.Press(SolveMacros.EmptyRow, "empty:Core"), SolveMacros.Empty, "an empty phase");
+        K2MacNotSent(macros.Press(SolveMacros.EmptyRow, "empty:Core"), SolveMacros.Empty, "an empty phase");
         macros.Activate("Cleanup"); K2MacArgs(macros.Press(SolveMacros.AddRow, "cycle"), "macro.add", """{"macro":{"record":"macro/cycle","version":1},"phase":"Cleanup"}""");
         macros.Activate(null); Equal(macros.Active, "Prepare", "the phases go round"); Equal((macros.Why(SolveMacros.PhaseRow, "Core"), macros.Why(SolveMacros.PhaseRow, "Macro")), (null, SolveMacros.NoPhase));
-        macros.Take(host.Writes(() => host.Draft["Cleanup"].Add(("cycle", 1, null)))); K2MacNotSent(macros.Press(PreviewWords.BuildRow, null), SolveMacros.Again, "a draft that is read again"); K2MacFrames(macros, host);
-        K2MacArgs(macros.Press(PreviewWords.BuildRow, null), "operation.preview", """{"draft":{"record":"solving/draft"}}""");
+        macros.Take(host.Writes(() => host.Draft["Cleanup"].Add(("cycle", 1, null)))); K2MacNotSent(macros.Press(SolveMacros.EmptyRow, "empty:Cleanup"), SolveMacros.Again, "a draft that is read again"); K2MacFrames(macros, host);
         K2MacArgs(macros.Press(SolveMacros.EmptyRow, "empty:Cleanup"), "operation.phase.edit", """{"phase":"Cleanup","word":{"recipe":[]}}""");
-        Sequence(macros.Menu("macro:1:cycle").Select(entry => (entry.Command, entry.Argument, entry.Label)), new (string, string?, string?)[] { ("macro.select", "macro:1:cycle", "Choose"), ("macro.add", "macro:1:cycle", "Add to Prepare"), ("operation.preview", null, "Preview the draft") });
+        Sequence(macros.Menu("macro:1:cycle").Select(entry => (entry.Command, entry.Argument, entry.Label)), new (string, string?, string?)[] { ("macro.select", "macro:1:cycle", "Choose"), ("macro.add", "macro:1:cycle", "Add to Prepare"), ("operation.preview", "macro:1:cycle", "Preview this macro alone") });
         // Only what works is in the menu.
-        macros.Take(host.Writes(() => { host.Library["cycle"] = (2, 4, "full", "the macro is damaged"); host.Draft["Cleanup"].Clear(); })); K2MacFrames(macros, host); Sequence(macros.Menu("macro:2:cycle").Select(entry => entry.Command), new[] { "macro.select" }); Equal(macros.Menu("macro:1:cycle").Count, 0);
-        // With the dock out of sight nothing is read, and a row says so; the draft is previewed as the host has it.
+        macros.Take(host.Writes(() => { host.Library["cycle"] = (2, 4, "full", "the macro is damaged"); host.Draft["Cleanup"].Clear(); })); K2MacFrames(macros, host); Sequence(macros.Menu("macro:2:cycle").Select(entry => entry.Command), new[] { "macro.select", "operation.preview" }); Equal(macros.Menu("macro:1:cycle").Count, 0);
+        // With the dock out of sight nothing is read, and a row says so.
         macros.Take(host.Writes(() => host.Library["cycle"] = (3, 4, "full", null))); macros.Step(host, seen: false, waits: false);
-        Equal((macros.Why(SolveMacros.AddRow, null), macros.Why(LibraryModel.SaveRow, "phase:Core"), macros.Why(SolveMacros.OpenRow, null)), (SolveMacros.Closed, SolveMacros.Closed, null)); K2MacArgs(macros.Press(PreviewWords.BuildRow, null), "operation.preview", """{"draft":{"record":"solving/draft"}}""");
+        Equal((macros.Why(SolveMacros.AddRow, null), macros.Why(LibraryModel.SaveRow, "phase:Core"), macros.Why(SolveMacros.OpenRow, null)), (SolveMacros.Closed, SolveMacros.Closed, null));
     }
 
     // The read of 25 December 2026, a: a control that is drawn while a reading is due is off, and the panel draws again only when
@@ -440,13 +457,13 @@ internal static partial class Program
     // A press in the dock, a key, the palette and a row's menu come to one place, and the history and the preview keep their rows.
     private static void K2MacEveryWayIsTheSameWay()
     {
-        foreach ((string row, string? argument, bool own) in new[] { ("operation.preview", null, true), ("operation.preview", "history:4", false), ("operation.preview", PreviewWords.First(2), false), ("operation.phase.edit", null, false), ("operation.phase.edit", "empty:Core", true),
+        foreach ((string row, string? argument, bool own) in new[] { ("operation.preview", null, false), ("operation.preview", "macro:4:x", true), ("operation.preview", "history:4", false), ("operation.preview", PreviewWords.First(2), false), ("operation.phase.edit", null, false), ("operation.phase.edit", "empty:Core", true),
             ("macro.save", null, true), ("macro.compose", null, false), ("macro.replace", "cycle", false), ("operation.execute", null, false), ("macro.base.open", null, true) }) Equal(SolveMacros.Handles(row, argument), own, row + " " + argument);
         CommandRegistry registry = LabRegistry(); foreach (string row in new[] { SolveMacros.OpenRow, SolveMacros.SelectRow, SolveMacros.AddRow, SolveMacros.PhaseRow, SolveMacros.EmptyRow, LibraryModel.SaveRow, PreviewWords.BuildRow }) Check(registry.Commands.ContainsKey(row), "no row " + row);
         string adapter = Repo(K2MacFiles[2]), chrome = Repo("renderer/shell/project/ShellChrome.cs"), adapters = Repo("renderer/shell/project/ShellAdapters.cs");
         Equal(Regex.Matches(adapter, @"_macros\.(Step|Press)\(").Count, 2, "another place reads or presses"); Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 1, "another place sends"); Check(adapter.Contains("_seat?.Run(row, argument, UserEvent.Click(\"library\"))", StringComparison.Ordinal), "the dock has a way of its own");
         Check(adapter.IndexOf("seat.Prepare()", StringComparison.Ordinal) is > 0 and var prepared && prepared < adapter.IndexOf("_macros.Press(", StringComparison.Ordinal), "a press goes before the keys on their way");
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
-        Check(adapters.Contains("new IShellAdapter[] { History, Macros, ", StringComparison.Ordinal), "the library's rows go to another package"); Check(chrome.Contains("panel.Id == \"library\" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)", StringComparison.Ordinal), "the program's Library is not the solve's");
+        Check(adapters.Contains("new IShellAdapter[] { History, Draft, Macros, ", StringComparison.Ordinal), "the library's rows go to another package"); Check(chrome.Contains("panel.Id == \"library\" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)", StringComparison.Ordinal), "the program's Library is not the solve's");
     }
 }

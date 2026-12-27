@@ -10,6 +10,8 @@ internal interface IHistoryAdapter : IShellAdapter
 {
     /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
     Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window);
+    /// <summary>The macros that the entries name are read.</summary>
+    void Redraw();
 }
 
 internal static partial class ShellAdapters
@@ -24,6 +26,8 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
     private SolveHistory _history = new();
     private SolveHistoryPanel? _panel;
     private AdapterSeat? _seat;
+    // What the solver did for the press that may be sent some frames later.
+    private UserEvent? _by;
 
     public string? Missing => null;
 
@@ -33,9 +37,12 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _panel = new SolveHistoryPanel(_history, window, () => frame.Tokens, row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null)
         {
             Unavailable = (row, argument) => _seat is not { } seat ? SessionRows.NoSession : registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt,
+            MacroOf = record => ShellAdapters.Macros.Macro(record),
         };
         return _panel;
     }
+
+    public void Redraw() => _panel?.Refresh();
 
     public void Attach(AdapterSeat seat)
     {
@@ -76,7 +83,15 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     /// <summary>At most one page, after the frame is submitted, and none while the dock is out of sight, a turn moves or a key
     /// is on its way or waits for its turn: a reading ends the keys, and the list can wait.</summary>
-    public void Step(ulong adopted) => _history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+    public void Step(ulong adopted)
+    {
+        // A long return first: its words have been on the screen, and the frame after this one comes when the host is done.
+        if (_seat is { } seat && _history.Go(seat.Prepare) is { } press)
+        {
+            Send(seat, SolveHistory.ReturnRow, press, _by);
+        }
+        _history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+    }
 
     /// <summary>K2 P2: the host ends the keys on their way before it answers, and one of them may open another solve. The window
     /// goes over to it before the answer is used.</summary>
@@ -112,7 +127,19 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             Say(seat, command, busy);
             return;
         }
-        var press = _history.Press(command, argument, this);
+        if (command == SolveHistory.MarkRow && argument is null && _panel is { } panel)
+        {
+            _history.Show(false);
+            _history.Name();
+            seat.Frame.RevealAndFocus(DockSide.Right, "history", panel.PlaceName);
+            return;
+        }
+        _by = asked;
+        Send(seat, command, _history.Press(command, argument, this), asked);
+    }
+
+    private void Send(AdapterSeat seat, string command, SolvePress press, UserEvent? asked)
+    {
         if (press.Why is { } why)
         {
             Say(seat, command, why);
@@ -121,6 +148,10 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         {
             DisplayServer.ClipboardSet(text);
             seat.Frame.Say(SolveHistoryWords.Copied(press.Entry));
+        }
+        else if (press is { Letters: { } letters, Args: { } word })
+        {
+            ShellAdapters.Macros.Name(word, letters);
         }
         else if (press is { Row: { } row, Args: { } args })
         {

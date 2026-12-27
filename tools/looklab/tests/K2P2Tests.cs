@@ -370,7 +370,7 @@ internal static partial class Program
         var measured = new SessionLifecycle(new K2P2Host(), null) { Runs = "run" };
         foreach (string row in new[] { SessionLifecycle.New, SessionLifecycle.Resume }) Equal(measured.Reason(row, null), SessionLifecycle.MeasuredRun);
         Equal(measured.Reason(SessionLifecycle.Reset, null), SessionLifecycle.NoSolve);
-        (K2P2Host host, SessionLifecycle life) = K2P2Open(); Equal(life.Reason(SessionLifecycle.Practice, null), SessionLifecycle.NeedsFixture);
+        (K2P2Host host, SessionLifecycle life) = K2P2Open(); Equal(life.Reason(SessionLifecycle.Practice, null), SessionLifecycle.NoWindow);
         life.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter")); host.Refuses = @"reset has unknown_outcome, recovery folder C:\solves\one\recovery-9";
         Equal(life.Run(SessionLifecycle.Reset, SessionLifecycle.ConfirmArgument, K2P2Press).Words, @"reset has an unknown outcome, recovery folder C:\solves\one\recovery-9"); Equal(life.Recovery, @"C:\solves\one\recovery-9");
         Check(Regex.IsMatch(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), @"var call = lifecycle\.Run\(command, argument, asked\);\s*if \(call is \{ End: SolveEnd\.Asked or SolveEnd\.Refused, Words: \{ \} why \}\)\s*\{\s*Refuse\(seat, command, why\);"), "a refused row says nothing");
@@ -845,7 +845,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), results = Repo(K2P2Source + "Shell.Results.cs"), shell = Repo(K2P2Source + "Shell.cs");
         string clear = adapter.Split("private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)")[1].Split("\n    }")[0];
-        foreach (string call in new[] { "_sheet?.Close();", "ShellAdapters.Services.Switched();", "seat.Frame.Unsay();", "ShellPick.Retire();", "ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);", "ShellCards.Clear();", "ShellGrip.Drop();", "ShellSlice.Forget();", "ShellExplore.State.Set(false);", "ShellJumble.Host?.ForgetSolve();", "ShellSession.Restart();", "ShellSession.Practice(lifecycle.Open.Practice);", "RowsE.Leave();" })
+        foreach (string call in new[] { "_sheet?.Close();", "ShellAdapters.Services.Switched();", "seat.Frame.Unsay();", "ShellPick.Retire();", "ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);", "ShellCards.Clear();", "ShellGrip.Drop();", "ShellSlice.Forget();", "ShellExplore.State.Set(false);", "ShellJumble.Host?.ForgetSolve();", "ShellSession.Restart();", "Marked(seat, lifecycle);", "RowsE.Leave();" })
             Check(clear.Contains(call, StringComparison.Ordinal), "a switch leaves what clears with " + call);
         Equal((Regex.Matches(adapter, @"seat\.Switched\(").Count, Regex.Matches(adapter, @"(?<!\.)\bSwitched\(").Count, Regex.Matches(adapter, @"\bClear\(seat").Count), (1, 2, 1), "a switch goes round the one function");
         // P3's sheet and the decision on its question are about the solve that was left. Its documents, marks and awaited answers go with
@@ -943,7 +943,9 @@ internal static partial class Program
         Check(Repo("tools/looklab/app/Chrome/Ui/JumbleLegend.cs").Contains("ClassMemory = memory;\n        Reclass();", StringComparison.Ordinal), "the host keeps another memory");
         // No part of the window keeps the folder that its start names: the shell and the lifecycle read it once, to open it.
         string[] readers = Directory.EnumerateFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(".godot", StringComparison.Ordinal) && File.ReadAllText(file).Contains("\"M600_SESSION_DIR\"", StringComparison.Ordinal)).Select(file => Path.GetFileName(file)).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-        Sequence(readers, new[] { "Shell.cs", "ShellAdapters.Lifecycle.cs" });
+        // The practice copy's window names it for another process, and reads it nowhere.
+        Sequence(readers, new[] { "PracticeWindow.cs", "Shell.cs", "ShellAdapters.Lifecycle.cs" }); string other = Repo(K2P2Source + "PracticeWindow.cs");
+        Equal((Regex.Matches(other, "M600_SESSION_DIR").Count, Regex.Matches(other, @"\(there\[""M600_SESSION_DIR""\], ").Count, Regex.Matches(other, @"GetEnvironmentVariable\((?!Variable\))").Count), (1, 1, 0), "the copy's window reads the start's folder");
     }
 
     // Read 1, P2-07 and P2-09: a click or a pick on its way gives nothing in the next solve, no view is picked under the

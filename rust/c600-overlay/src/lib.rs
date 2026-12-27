@@ -48,4 +48,4 @@ pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE
 pub use own::{replace, take_back, Archive, Copies, Held, KeepStep, Own, Saved, IDENTITY, MODULES};
 pub use plan::{content, plan, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
-pub use record::{Came, Finding, Record, RECORD, RECORD_LOCK};
+pub use record::{note_now, Came, Finding, Record, RECORD, RECORD_LOCK};

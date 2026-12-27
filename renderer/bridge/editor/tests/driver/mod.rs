@@ -440,6 +440,15 @@ impl Host {
         (answer.get("run").expect("a run").clone(), answer.get("result").expect("a result").clone())
     }
 
+    /// The ends of the runs of the session `session` after the one with the number `after`, and the open session's number.
+    pub fn ends(&self, session: i64, after: i64) -> (i64, Vec<Value>) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_program_ends(self.host, session as u64, after as u64) }, "program ends");
+        let answer = self.answer();
+        let ends = answer.get("ends").and_then(Value::as_array).expect("the ends").to_vec();
+        (answer.get("session").and_then(Value::as_i64).expect("the session"), ends)
+    }
+
     /// Pumps the host until the run of the last invocation, or a later one, has ended, and gives the run and the last
     /// result.
     pub fn ran(&self) -> (Value, Value) {

@@ -17,6 +17,7 @@ internal static class D03UiB
         EachToolFillsItsSlotInItsPanel(host, frame, fault);
         PromoteNamesAndSavesThePreview(host, frame, fault);
         HistoryEntriesCopySaveAndReplay(host, frame, fault);
+        K2DraftUi.Run(host, frame, fault);
     }
 
     // B16 (ADR-D01.15; D03-P-27): an open entry of the History dock carries three tools, and each raises a row with

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use c600_command::code;
+use c600_command::{code, SETTLE_DRAFT};
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::preview::m6h_preview_bind;
@@ -405,9 +405,15 @@ fn a_press_before_the_preview_had_its_time_commits_nothing_later() {
         run.focus(focus);
         run.click_preview(3);
         run.show();
-        run.click_preview(5);
-        run.show();
-        let early = run.facts();
+        // A slow machine can let the 250 ms pass before it looks: then another preview comes up and is looked at.
+        let early = (0..20).find_map(|round| {
+            run.click_preview([5, 3][round % 2]);
+            let since = Instant::now();
+            run.show();
+            let facts = run.facts();
+            (since.elapsed() < SETTLE_DRAFT || facts.screen == M6H_SCREEN_SETTLING).then_some(facts)
+        });
+        let early = early.expect("a machine that looks within 250 ms once in 20 times");
         std::thread::sleep(Duration::from_millis(300));
         let settled = run.facts();
         assert_eq!((early.place, early.preview), (settled.place, settled.preview));
@@ -539,7 +545,11 @@ impl Run {
 
     /// The answer of the reading `read`.
     fn reading(&self, read: &str) -> Value {
-        let request = format!(r#"{{"read":"{read}"}}"#);
+        self.answer(&format!(r#"{{"read":"{read}"}}"#))
+    }
+
+    /// The answer of a read that the window writes with its fields.
+    fn answer(&self, request: &str) -> Value {
         // SAFETY: a live handle and readable bytes.
         self.ok(unsafe { m6h_solve_read(self.host, request.as_ptr(), request.len()) });
         // SAFETY: a live handle; `read` gives the buffer its size.
@@ -891,4 +901,88 @@ fn every_keys_answer_says_the_route() {
         run.held_back("KeyJ", &M6hPressFacts::default());
         assert_eq!(run.stands().1 == before, destination == "live");
     }
+}
+
+/// The window's draft line (SolveDraft.cs) sends these texts. A typed word stands in its phase as the layer reads it, the
+/// preview and the commit are of exactly that draft, one undo takes the commit back, and the draft stays. A wrong word
+/// leaves the phase as it was, and the long word of 12,286 letters is taken whole and told by its length.
+#[test]
+fn a_typed_word_is_read_back_previewed_committed_and_undone() {
+    let run = Run::open("typed-draft");
+    let (start, _) = run.stands();
+    let edit = "operation.phase.edit";
+    let typed = |word: &str| run.row(edit, &format!(r#"{{"phase":"Core","word":{{"text":"{word}"}}}}"#));
+    let core = |field: &str| {
+        let answer = run.reading("draft.phases");
+        let phases =
+            answer.get("value").and_then(|value| value.get("phases")).and_then(Value::as_array).expect("phases");
+        phases[1].get(field).expect("a field").canonical()
+    };
+    // The window's JSON writes a plus sign by its number.
+    let [outcome, _, message] = typed(r"word[\u002B1, -12]");
+    assert_eq!((outcome.as_str(), message.as_str()), ("committed", ""));
+    assert_eq!([core("letters"), core("turns")], ["[1,-12]", "2"].map(str::to_owned));
+    assert_eq!(run.stands(), (start.clone(), [0, 1, 0]), "the puzzle stays");
+    let [outcome, _, message] = typed("word[1, x]");
+    assert_eq!((outcome.as_str(), message.is_empty()), ("refused", false));
+    assert_eq!(core("letters"), "[1,-12]", "a wrong word leaves the phase");
+
+    // A word is worked out as a job, whose receipt comes when it ends; then a frame shows it, and it can be committed.
+    let commits = |args: &str| {
+        let (row, before, mut job) = ("operation.preview", run.receipts(0).len(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        run.ok(unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while run.receipts(before).is_empty() {
+            assert!(std::time::Instant::now() < until, "the preview does not end");
+            run.settle();
+        }
+        run.show();
+        std::thread::sleep(Duration::from_millis(300));
+        let shown = run.facts().preview;
+        run.runs("operation.execute", &format!(r#"{{"preview":{shown}}}"#));
+    };
+    commits(r#"{"draft":{"record":"solving/draft"}}"#);
+    let (after, parts) = run.stands();
+    assert_eq!((run.commits(), after != start, parts), (1, true, [0, 1, 0]));
+    let digest = after.clone();
+    run.window("Ctrl+KeyZ");
+    assert_eq!(run.stands(), (start.clone(), [0, 1, 0]), "one undo takes the whole word back and leaves the draft");
+    run.settle();
+    // The same two turns, not typed, end in the same puzzle.
+    commits(r#"{"draft":{"recipe":[{"kind":"word","moves":[1,-12]}]}}"#);
+    assert_eq!(run.stands().0, digest);
+    run.window("Ctrl+KeyZ");
+    run.settle();
+    // The draft line names the next undo: the head's entry lies behind what stands undone. The numbers have gaps, so the
+    // window asks for the page after an entry that it was given, and never for one after a number that it made up.
+    let page = |limit: u32, before: &str, at: &str| {
+        let rest = format!(r#""limit":{limit},"before":{before},"at":{at}"#);
+        run.answer(&format!(r#"{{"read":"history.page","history":"moves",{rest}}}"#))
+    };
+    let entry = |of: Option<&Value>| of.and_then(|of| of.get("entry")).and_then(Value::as_i64).expect("an entry");
+    let entries = |of: &Value| -> Option<Vec<i64>> {
+        let rows = of.get("value")?.get("entries")?.as_array()?;
+        Some(rows.iter().map(|row| entry(Some(row))).collect())
+    };
+    let newest = page(1, "null", "null");
+    let (first, head) =
+        (entries(&newest).expect("a page")[0], entry(newest.get("value").and_then(|of| of.get("head"))));
+    let at = newest.get("value").and_then(|of| of.get("reading")).expect("a reading").canonical();
+    assert!(first > head, "the newest entry stands undone: {first}, {head}");
+    let behind = entries(&page(50, &first.to_string(), &at)).expect("the page behind");
+    assert!(behind.contains(&head), "the head's entry is in it: {behind:?}, {head}");
+    let gap = (1..first).find(|number| !behind.contains(number)).expect("a number that no entry has");
+    assert_eq!(entries(&page(1, &gap.to_string(), &at)), None, "there is no page after the number {gap}");
+
+    let long: Vec<_> = (0..12_286).map(|at| ((1 + at % 1_200) * [1, -1][at as usize % 2]).to_string()).collect();
+    let since = std::time::Instant::now();
+    let [outcome, _, message] = typed(&format!("word[{}]", long.join(",")));
+    let written = since.elapsed();
+    assert_eq!((outcome.as_str(), message.as_str()), ("committed", ""));
+    let since = std::time::Instant::now();
+    assert_eq!([core("letters"), core("turns")], ["null", "12286"].map(str::to_owned));
+    eprintln!("12,286 letters: written in {written:?}, read back twice in {:?}", since.elapsed());
+    run.runs(edit, r#"{"phase":"Core","word":{"recipe":[]}}"#);
+    assert_eq!(run.stands(), (start, [0; 3]));
 }

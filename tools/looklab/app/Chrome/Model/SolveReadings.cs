@@ -32,7 +32,14 @@ public sealed record SolveMoment(string Opening, string Session, long Epoch, str
         long Number(string field) => r.GetProperty(field).GetInt64();
         return new(opening, Text("session"), Number("epoch"), Text("identity"), Text("mode"), Text("head"), Number("state"), Number("workspace"), Number("protection"), Text("digest"));
     }
+
+    // The revision, as a row that reads the present state names it.
+    public string Revision() => JsonSerializer.Serialize(new { session = Session, epoch = Epoch, identity = Identity, mode = Mode, head = Head, state = State, workspace = Workspace, protection = Protection, digest = Digest });
 }
+
+// A place that the solver marked, by the action that saved it: how many turns a return is and which orbits it makes better or
+// worse, or Why there is none now. The Newest has the name; an older place of the name stays.
+public sealed record SolveMark(long Saved, string Name, string Reference, bool Newest, long Entry, long? Finished, string? Utc, long Turns, string Better, string Worse, string? Why);
 
 // Why the host, or this file, gives something not: the code and the words for the screen.
 public sealed record SolveRefusal(string Code, string Why);
@@ -86,15 +93,15 @@ public sealed record SolveAction(string? Row, string? Args, bool Confirm, string
     public const string NotNow = "not possible now";
 
     public bool Can => Refusal == null;
-    // How many steps a rollback takes, where the host says so. The window never counts them itself.
-    public long? Steps { get; init; }
+    // How many steps a rollback takes, and how many turns a macro would have, where the host says so. The window never counts them itself.
+    public long? Steps { get; init; } public long? Letters { get; init; }
 
     internal static SolveRefusal Hint(string reason) => Regex.IsMatch(reason, @"\A[A-Z]+[0-9]+:[a-z_]+\.[a-z_]+\z", RegexOptions.CultureInvariant)
         ? new(reason, Words.GetValueOrDefault(reason, NotNow)) : new("", RowWords.Plain(reason) ?? NotNow);
 }
 
-// Where the word or the change of an entry came from: turn, typed, macro, script, repair, import, part or workspace, each
-// with the fields of its kind.
+// Where the word or the change of an entry came from: turn, typed, macro, script, repair, import, way, part or workspace, each
+// with the fields of its kind. From is what a part is of, or what a way stands around, whose kind is unknown where nobody knows it.
 public sealed record SolveOrigin(string Kind, string? Record, long? Version, string? Document, string? Source, long? First, long? Of, SolveOrigin? From)
 {
     /// <summary>A scramble's own numbers, which the host recorded.</summary>
@@ -126,8 +133,15 @@ public sealed record SolveHistoryPage(bool Layout, long? Before, IReadOnlyList<S
 public sealed record SolveWord(string Alphabet, long Length, string Literal);
 
 // A macro of the library. Reference is what macro.select and macro.add take, as JSON text. Word is null where the record gives
-// no macro, and Refusal says why the draft does not take it now; one without a word always has a refusal.
-public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal);
+// no macro, and Refusal says why the draft does not take it now; one without a word always has a refusal. Effect is what all its
+// turns do together, as the host's text of [orbit, pieces, stickers], or null: not known, or, while Pending, still worked out.
+public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal,
+    SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false);
+// How it was saved, from which phase or entries, whether a program had a part in it, and how many ways of the program's table it has.
+public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways);
+public sealed record SolveMacroTile(int Lit, int Colour);
+// One turn of a macro's word: its letter, the cell that it turns, and how.
+public sealed record SolveTurn(int Letter, int Cell, string Turn);
 
 // One page of the library, in the order of the names. After is the Next that it was asked for with.
 public sealed record SolveLibraryPage(string? After, IReadOnlyList<SolveMacro> Macros, string? Next, string Reading)
@@ -139,8 +153,8 @@ public sealed record SolveLibraryPage(string? After, IReadOnlyList<SolveMacro> M
 // The chosen macro. Both are null where none is chosen; Gone says that the one that was chosen changed or went since.
 public sealed record SolveChoice(SolveMacro? Macro, SolveRefusal? Gone);
 
-// One part of a phase: the turns that the solver entered, or a kept word or macro at its version.
-public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long? Version);
+// One part of a phase: the turns that the solver entered, or a kept word or macro at its version. Inverse: it stands there inverted.
+public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long? Version, bool Inverse = false);
 
 // One phase of the draft. Refusal says why it gives no word; else Turns counts it. Parts or Letters are null, and Notice says
 // so, where they are too long to list.
@@ -179,9 +193,9 @@ public static class SolveRequests
     }
 
     // What "undo", "redo", "rollback", "partial", "copy", "preview", "save" or "branch" is for the entry of that page. Entry 0 is
-    // the start, for a rollback only. keep is how many turns of the entry a partial undo leaves.
-    public static SolveRequest<SolveAction> Action(SolveHistoryPage page, long entry, string action, long? keep = null) => new(
-        $"{{\"read\":\"history.action\",\"history\":\"{(page.Layout ? "layout" : "moves")}\",\"at\":{page.Reading},\"entry\":{Text(entry)},\"action\":{JsonSerializer.Serialize(action)}{(keep is { } turns ? ",\"move\":" + Text(turns) : "")}}}",
+    // the start, for a rollback only. keep is how many turns of the entry a partial undo leaves; from, the first entry of a save.
+    public static SolveRequest<SolveAction> Action(SolveHistoryPage page, long entry, string action, long? keep = null, long? from = null) => new(
+        $"{{\"read\":\"history.action\",\"history\":\"{(page.Layout ? "layout" : "moves")}\",\"at\":{page.Reading},\"entry\":{Text(entry)},\"action\":{JsonSerializer.Serialize(action)}{(keep is { } turns ? ",\"move\":" + Text(turns) : "")}{(from is { } first ? ",\"from\":" + Text(first) : "")}}}",
         root => Action(root.GetProperty("value")));
 
     public static SolveRequest<SolveLibraryPage> Library(int limit = PageLimit, SolveLibraryPage? after = null)
@@ -198,6 +212,11 @@ public static class SolveRequests
         });
     }
 
+    // The turns of a macro after the first ones, as many as a page has: next says where they end.
+    public static SolveRequest<SolveTurn[]> Word(string macro, int after) => new($"{{\"read\":\"macro.word\",\"macro\":{macro},\"after\":{Text(after)},\"limit\":1000}}", root =>
+        root.GetProperty("value") is var page && page.GetProperty("turns").EnumerateArray().Select(turn => new SolveTurn(turn.GetProperty("letter").GetInt32(), turn.GetProperty("cell").GetInt32(), turn.GetProperty("turn").GetString()!)).ToArray() is var turns
+            && turns.Length > 0 && after + turns.Length == (Number(page, "next") ?? page.GetProperty("length").GetInt64()) ? turns : throw J.Error("turns", "the page does not end where it says"));
+
     public static readonly SolveRequest<SolveChoice> Selected = new("{\"read\":\"macro.selected\"}", root =>
     {
         JsonElement value = root.GetProperty("value"), macro = value.GetProperty("macro");
@@ -210,6 +229,23 @@ public static class SolveRequests
         if (!phases.Select(phase => phase.Phase).SequenceEqual(new[] { "Prepare", "Core", "Cleanup" })) throw J.Error("phases", "the draft has three phases");
         return new SolvePhases(phases[0], phases[1], phases[2]);
     });
+
+    // The marked places, the newest first, as many as a page has.
+    public static readonly SolveRequest<SolveMark[]> Marks = new($"{{\"read\":\"checkpoints\",\"limit\":{PageLimit},\"after\":null}}", root =>
+        root.GetProperty("value").GetProperty("marks").EnumerateArray().Select(Mark).ToArray());
+
+    private static SolveMark Mark(JsonElement of)
+    {
+        JsonElement way = of.GetProperty("return");
+        string? why = way.TryGetProperty("unavailable", out JsonElement none) ? none.GetString() ?? throw J.Error("return", "a reason is missing") : null;
+        string Orbits(string side) => why != null ? "" : Runs(way.GetProperty(side).EnumerateArray().Select(orbit => orbit.GetInt32()));
+        return new(of.GetProperty("saved").GetInt64(), Words(of, "name")!, of.GetProperty("checkpoint").GetRawText(), of.GetProperty("current").GetBoolean(), of.GetProperty("entry").GetInt64(),
+            Number(of, "finished"), Words(of, "utc"), why == null ? way.GetProperty("turns").GetInt64() : 0, Orbits("better"), Orbits("worse"), why);
+    }
+
+    // Numbers in their order, a run of three or more by its ends: 0 to 4, 7.
+    private static string Runs(IEnumerable<int> numbers) => string.Join(", ", numbers.Select((n, at) => (N: n, Run: n - at)).GroupBy(one => one.Run, one => one.N)
+        .Select(run => run.Count() < 3 ? string.Join(", ", run) : $"{run.First()} to {run.Last()}"));
 
     internal static SolveRefusal? Refusal(JsonElement of)
     {
@@ -232,16 +268,16 @@ public static class SolveRequests
         // A page's hint for a word names its entry, and the answer has the word itself.
         if (row == null && recipe == null && Raw("entry") == null) throw J.Error("action", "it neither can be done nor says why");
         return new(row, Raw("args"), of.TryGetProperty("confirm", out JsonElement confirm) && confirm.GetBoolean(), recipe, null)
-            { Steps = of.TryGetProperty("steps", out JsonElement steps) ? steps.GetInt64() : null };
+            { Steps = of.TryGetProperty("steps", out JsonElement steps) ? steps.GetInt64() : null, Letters = of.TryGetProperty("letters", out JsonElement letters) ? letters.GetInt64() : null };
     }
 
-    private static SolveOrigin? Origin(JsonElement of)
+    internal static SolveOrigin? Origin(JsonElement of)
     {
         if (of.ValueKind == JsonValueKind.Null) return null;
         string? Given(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetString() : null;
         long? Count(string field) => of.TryGetProperty(field, out JsonElement value) ? value.GetInt64() : null;
         return new(of.GetProperty("kind").GetString()!, Given("record"), Count("version"), Given("document"), Given("source"), Count("first"), Count("of"),
-            of.TryGetProperty("from", out JsonElement from) ? Origin(from) : null) { Length = Count("length"), Seed = Count("seed") };
+            of.TryGetProperty("from", out JsonElement from) ? Origin(from) ?? new("unknown", null, null, null, null, null, null, null) : null) { Length = Count("length"), Seed = Count("seed") };
     }
 
     private static SolveEntry Entry(JsonElement e)
@@ -264,14 +300,25 @@ public static class SolveRequests
         SolveRefusal? refusal = Refusal(m.GetProperty("refusal"));
         if (word.ValueKind == JsonValueKind.Null && refusal == null) throw J.Error("macros", "a macro without a word says why");
         return new(reference.GetProperty("record").GetString()!, reference.GetProperty("version").GetInt64(), m.GetProperty("name").GetString()!, reference.GetRawText(),
-            word.ValueKind == JsonValueKind.Null ? null : new(word.GetProperty("alphabet").GetString()!, word.GetProperty("length").GetInt64(), word.GetProperty("literal").GetString()!), refusal);
+            word.ValueKind == JsonValueKind.Null ? null : new(word.GetProperty("alphabet").GetString()!, word.GetProperty("length").GetInt64(), word.GetProperty("literal").GetString()!), refusal,
+            MacroOrigin(m.GetProperty("origin"), m.GetProperty("ways").GetArrayLength()), Words(m, "saved"), m.GetProperty("tile") is { ValueKind: JsonValueKind.Object } tile ? new(tile.GetProperty("lit").GetInt32(), tile.GetProperty("colour").GetInt32()) : null,
+            m.GetProperty("note").GetString()!, m.GetProperty("effect") is { ValueKind: JsonValueKind.Array } effect ? effect.GetRawText() : null, m.GetProperty("pending").GetBoolean());
+    }
+
+    private static SolveMacroOrigin? MacroOrigin(JsonElement of, int ways)
+    {
+        if (of.ValueKind == JsonValueKind.Null) return null;
+        JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
+        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways);
     }
 
     private static SolvePhase Phase(JsonElement p)
     {
         JsonElement parts = p.GetProperty("parts");
         SolvePart[]? listed = parts.ValueKind == JsonValueKind.Null ? null : parts.EnumerateArray().Select(part => part.TryGetProperty("letters", out JsonElement letters)
-            ? new SolvePart(Letters(letters), null, null) : new SolvePart(null, part.GetProperty("record").GetString()!, part.GetProperty("version").GetInt64())).ToArray();
+            ? new SolvePart(Letters(letters), null, null, Inverted(part)) : new SolvePart(null, part.GetProperty("record").GetString()!, part.GetProperty("version").GetInt64(), Inverted(part))).ToArray();
+        // The host gives the field only where it is true.
+        static bool Inverted(JsonElement part) => part.TryGetProperty("inverse", out JsonElement inverse) && inverse.GetBoolean();
         var phase = new SolvePhase(p.GetProperty("phase").GetString()!, p.GetProperty("record").GetString()!, listed, Number(p, "turns"), Letters(p.GetProperty("letters")),
             Refusal(p.GetProperty("refusal")), Words(p, "notice"));
         bool whole = phase.Refusal != null || phase.Turns is { } turns && (phase.Letters?.Count ?? turns) == turns && (phase.Letters != null || phase.Notice != null);

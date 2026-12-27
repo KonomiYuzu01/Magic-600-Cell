@@ -46,18 +46,23 @@
 
 pub mod backup;
 pub(crate) mod generation;
+mod links;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use c600_command::documents::{
-    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Reserved, SESSION_DOCUMENT,
+    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved, SESSION_DOCUMENT,
 };
+use c600_command::layer::macro_notes::NOTE_PREFIX;
+use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
+use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
-    code as layer_code, Error, History, Table, Transaction, TransactionKind, UndoClass, PARTIAL_UNDO_ROW,
+    code as layer_code, Error, History, Note, Origin, RecordWrite, Table, Transaction, TransactionKind, UndoClass,
+    PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -265,6 +270,17 @@ pub trait Files: Send + Sync {
     /// Whether `file` can be reached still, asked before each access to a place that was given earlier.
     fn reached(&self, _file: &str) -> Result<(), Error> {
         Ok(())
+    }
+
+    /// The whole path of `file` on this machine, for files that can be reached again by it ([`Files::reopen`]). The file
+    /// system is not asked.
+    fn whole_path(&self, _file: &str) -> Option<String> {
+        None
+    }
+
+    /// Opens the folder of the file at `path`, which [`Files::whole_path`] gave, and answers the file's name in it.
+    fn reopen(&self, path: &str) -> Result<String, Error> {
+        Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{path}` is not open")))
     }
 
     /// Reads the file at `place`, which [`Files::place`] gave for `file`.
@@ -802,6 +818,22 @@ impl Files for Folders {
     fn reached(&self, file: &str) -> Result<(), Error> {
         self.named(file).map(|_| ())
     }
+
+    fn whole_path(&self, file: &str) -> Option<String> {
+        let (folder, rest) = file.split_once('/')?;
+        let mut path = self.open().get(folder)?.path.clone();
+        path.extend(rest.split('/'));
+        path.to_str().map(str::to_owned)
+    }
+
+    fn reopen(&self, path: &str) -> Result<String, Error> {
+        let path = Path::new(path);
+        let name = path.file_name().and_then(|name| name.to_str()).filter(|_| path.is_absolute());
+        let (Some(folder), Some(name)) = (path.parent(), name) else {
+            return Err(Error::new(layer_code::ARGUMENT_FORM, "not the whole path of a file"));
+        };
+        Ok(format!("{}/{name}", self.grant(folder)?))
+    }
 }
 
 // ----- the conversion -----
@@ -815,8 +847,40 @@ type Maker = (&'static str, String, String);
 /// only a word that the solver alone made, and a press that commits no word of a draft, is `manual`. Another word names
 /// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
 /// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
-/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says.
-fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
+/// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says. No block
+/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]).
+fn made_by(t: &Transaction, kept: &BTreeMap<String, String>, noted: Option<&Note>) -> Maker {
+    let (origin, assistance, note) = block_says(t, kept);
+    let Some(Origin::Way { ways, .. }) = noted.and_then(|noted| noted.origin.as_ref()) else {
+        return (origin, assistance, note);
+    };
+    let ways = ways.iter().map(|way| {
+        let (orbit, position, node) = (way.orbit, way.position, way.node);
+        format!("way from the program's table: orbit {orbit}, position {position}, node {node}")
+    });
+    (origin, assistance, with_ways(note, &ways.collect::<Vec<_>>()))
+}
+
+/// The most characters of an operation's note that a log's import reads (`c600-log/src/c600.rs`).
+const NOTE_MAX: usize = 500;
+
+/// A note with as many of these ways as a log's note holds, and the number of the others.
+fn with_ways(note: String, ways: &[String]) -> String {
+    let mut said: Vec<String> = Some(note).filter(|note| !note.is_empty()).into_iter().collect();
+    for (at, way) in ways.iter().enumerate() {
+        let more = format!("and {} more from the program's table", ways.len() - at);
+        let held: usize = said.iter().map(|one| one.chars().count() + 2).sum();
+        let rest = if at + 1 == ways.len() { 0 } else { 2 + more.chars().count() };
+        if held + way.chars().count() + rest > NOTE_MAX {
+            said.push(more);
+            break;
+        }
+        said.push(way.clone());
+    }
+    said.join("; ")
+}
+
+fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
     let imported = t.row == c600_command::LOG_IMPORT_ROW;
     let origin = if imported { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let Some(block) = t.block.as_deref() else {
@@ -846,7 +910,36 @@ fn made_by(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// completion of the move history as a workspace node, and each layout-history step and its undo and redo in the
 /// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
 /// model and a session with Jumble on are refused.
+///
+/// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
+/// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
+    noted_log(kernel, table, history, &BTreeMap::new())
+}
+
+/// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
+const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
+
+/// How many texts of the solver's own words stand at the end of the history: not those that the solver or an undo took away.
+fn texts(history: &History) -> usize {
+    let mut stand = BTreeSet::new();
+    for write in history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)).filter(|w| words(w)) {
+        let said = write
+            .value
+            .as_ref()
+            .and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")).or_else(|| v.payload.get("name")));
+        stand.remove(&write.name);
+        stand.extend(said.filter(|said| said.as_str() != Some("")).map(|_| &write.name));
+    }
+    stand.len()
+}
+
+fn words(write: &RecordWrite) -> bool {
+    WORDS.iter().any(|words| write.name.starts_with(words))
+}
+
+/// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
+fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
     if let Some(damaged) = &history.damaged {
         return Err(damaged.clone());
     }
@@ -859,6 +952,7 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
+    let goes = |write: &&RecordWrite| !words(write);
     let blocks = history.transactions.iter().flat_map(|t| t.blocks.iter().chain(&t.block));
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     for t in &history.transactions {
@@ -868,7 +962,7 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
-                let maker = stepped.unwrap_or_else(|| made_by(t, &kept));
+                let maker = stepped.unwrap_or_else(|| made_by(t, &kept, notes.get(&t.order)));
                 let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
@@ -893,17 +987,22 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                 continue;
             }
             TransactionKind::Workspace if table.row(&t.row).is_some_and(|row| row.undo == UndoClass::Layout) => {
-                let records = Value::Array(t.records.iter().map(|r| r.to_json()).collect());
+                let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
             }
             TransactionKind::Workspace => {
-                let records = Value::Array(t.records.iter().map(|r| r.to_json()).collect());
+                let records: Vec<_> = t.records.iter().filter(goes).map(|r| r.to_json()).collect();
+                // No undo or redo names the row that writes them alone.
+                if [SOLVE_NOTE_ROW, MARK_ROW, "session.timer.start", "session.timer.stop"].contains(&&*t.row) {
+                    continue;
+                }
+                let records = Value::Array(records);
                 let result = t.result.clone().map_or(Value::Null, Value::String);
                 workspace("workspace", json::object([("row", text(&t.row)), ("records", records), ("result", result)]))
             }
             TransactionKind::Record => {
-                let record = t.record.as_ref().map_or(Value::Null, |r| r.to_json());
+                let record = t.record.as_ref().filter(goes).map_or(Value::Null, |r| r.to_json());
                 workspace("record", json::object([("row", text(&t.row)), ("record", record)]))
             }
             TransactionKind::Protection => {
@@ -931,6 +1030,10 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
     }
     let state = c.state(&genesis.digest);
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
+    let left = texts(history);
+    if left > 0 {
+        log.workspace = json::object([("left_out", Value::Int(left as i64))]);
+    }
     Ok(log)
 }
 
@@ -1062,6 +1165,10 @@ struct Doc {
     file: Option<Place>,
     /// An inert name from recovery, independent of the new opening's id.
     detached: Option<String>,
+    /// The whole path of the file that it had when the session was last kept, while it has none ([`links`]).
+    link: Option<String>,
+    /// Why it has no file, or none that has its text, when that is not the solver's own doing ([`links`]).
+    note: Option<&'static str>,
     contents: Arc<Vec<u8>>,
     digest: String,
     /// The number of the contents, new with every edit; of what was opened or made, the opening's.
@@ -1077,7 +1184,13 @@ impl Doc {
     /// Whether no file has its text for certain. A document whose save is under way has no such file, whatever its text is:
     /// the save may take away the bytes that the text is equal to.
     fn dirty(&self) -> bool {
-        !self.sure || self.saved.as_ref() != Some(&self.digest)
+        self.lacks(&self.digest)
+    }
+
+    /// Whether no file has the text of the SHA-256 `digest` for certain. A document without a file has none, though its
+    /// text was in one once.
+    fn lacks(&self, digest: &str) -> bool {
+        self.file.is_none() || !self.sure || self.saved.as_deref() != Some(digest)
     }
 }
 
@@ -1142,6 +1255,9 @@ struct Model {
     table: Table,
     profile: Option<NativeProfile>,
 }
+
+/// A log's bytes, and how many of the solver's texts it leaves out.
+type Written = (Vec<u8>, Option<Value>);
 
 /// What the live session's log is made of, as the store held it when an answer began.
 struct Live {
@@ -1283,16 +1399,29 @@ impl DocumentStore {
         self.documents.values().filter(|doc| doc.dirty()).count()
     }
 
-    /// An open document as every answer tells it ([`DocumentStore::told`]) and its contents, for the host's editor and its
-    /// tabs: `contents` is null when the bytes are not UTF-8, and `readable` is false then.
+    /// An open document as the host's tabs and its editor have it ([`DocumentStore::listed`]) and its contents: `contents`
+    /// is null when the bytes are not UTF-8, and `readable` is false then.
     pub fn document(&self, document: &str) -> Result<Value, Error> {
         let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
         let contents = std::str::from_utf8(&doc.contents).ok();
-        let answer = filled(self.told(Some(document), None), [("contents", contents.map_or(Value::Null, text))]);
-        Ok(match &doc.detached {
-            Some(name) => filled(answer, [("detached", text(name))]),
-            None => answer,
-        })
+        Ok(filled(self.listed(document)?, [("contents", contents.map_or(Value::Null, text))]))
+    }
+
+    /// An open document as every answer tells it ([`DocumentStore::told`]) and what only the host's window is told: a document
+    /// that came back without its file has that one's name as `detached`, and `place` says why a document has no file, or
+    /// none that has its text. `state` is `folder`, `file`, `changed`, `held` or `unknown` ([`links`]), and `path` the whole
+    /// path of a file that it does not have now, or null. Such a path goes into no receipt, log or backup.
+    pub fn listed(&self, document: &str) -> Result<Value, Error> {
+        let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
+        let mut answer = self.told(Some(document), None);
+        if let Some(name) = &doc.detached {
+            answer = filled(answer, [("detached", text(name))]);
+        }
+        if let Some(state) = doc.note.or(doc.detached.as_ref().map(|_| links::UNKNOWN)) {
+            let path = doc.link.as_deref().map_or(Value::Null, text);
+            answer = filled(answer, [("place", json::object([("state", text(state)), ("path", path)]))]);
+        }
+        Ok(answer)
     }
 
     /// The identity that an editor can act on. The live session has a file but no numbered text.
@@ -1334,7 +1463,7 @@ impl DocumentStore {
     ) -> Result<(), Error> {
         let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
         let digest = sha256_hex(contents);
-        let dirty = !doc.sure || doc.saved.as_ref() != Some(&digest);
+        let dirty = doc.lacks(&digest);
         let answer = filled(
             self.told(Some(document), None),
             [
@@ -1438,6 +1567,8 @@ impl DocumentStore {
             kind,
             file,
             detached: None,
+            link: None,
+            note: None,
             contents: Arc::new(contents),
             digest,
             edit: number,
@@ -1532,9 +1663,9 @@ impl DocumentStore {
 }
 
 /// `value`, an object, with `fields` in place of its own of these names.
-fn filled<const N: usize>(mut value: Value, fields: [(&str, Value); N]) -> Value {
+fn filled(mut value: Value, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     if let Value::Object(held) = &mut value {
-        held.extend(fields.map(|(name, value)| (name.to_owned(), value)));
+        held.extend(fields.into_iter().map(|(name, value)| (name.to_owned(), value)));
     }
     value
 }
@@ -1599,17 +1730,23 @@ impl Live {
     }
 
     fn log(self) -> Result<Log, Error> {
-        let history = self.history.history();
+        let (history, notes) = (self.history.history(), self.history.notes());
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
         drop(self.history);
-        let mut log = session_log(&self.model.kernel, &self.model.table, &history?)?;
+        let mut log = noted_log(&self.model.kernel, &self.model.table, &history?, &notes)?;
         log.preferences = self.preferences;
         log.documents = self.documents;
         Ok(log)
     }
 
+    /// The log's bytes, and how many of the solver's texts it leaves out, if any.
+    fn written(self) -> Result<Written, Error> {
+        let log = self.log()?;
+        Ok((c600_log::write(&log).map_err(from_problem)?, log.workspace.get("left_out").cloned()))
+    }
+
     fn bytes(self) -> Result<Vec<u8>, Error> {
-        c600_log::write(&self.log()?).map_err(from_problem)
+        self.written().map(|(bytes, _)| bytes)
     }
 }
 
@@ -1862,8 +1999,14 @@ fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let at = files.place(file, false)?;
     claim(held, false)?;
     // One look at the store gives the file's document, or gives this open the place.
+    // A document that had this file when the session was last kept has it again.
+    let path = files.whole_path(file);
+    let back = |store: &DocumentStore| {
+        let mut docs = store.documents.iter();
+        docs.find(|(_, doc)| doc.link.is_some() && doc.link == path).map(|(id, doc)| (id.clone(), doc.number))
+    };
     let place = held.with(|store| match store.holder(&at).map(|(document, _)| document.to_owned()) {
-        None => store.take(None, file, at).map(Ok),
+        None => store.take(None, file, at).map(|place| Ok((place, back(store)))),
         Some(document) if document == SESSION_DOCUMENT => {
             let saved = store.saved_as.as_ref().and_then(|(_, sha256)| sha256.clone());
             Ok(Err((Value::Null, Some((store.live(), saved)))))
@@ -1871,7 +2014,11 @@ fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
         Some(document) => Ok(Err((store.gave(&document, false), None))),
     })?;
     let place = match place {
-        Ok(place) => place,
+        Ok((place, Some((document, number)))) => {
+            links::attach(held, files.as_ref(), &document, number, place)?;
+            return held.with(|store| Ok(store.gave(&document, false)));
+        }
+        Ok((place, None)) => place,
         Err((answer, None)) => return Ok(answer),
         Err((_, Some((live, saved)))) => {
             let sha256 = sha256_hex(&live.bytes()?);
@@ -1905,7 +2052,7 @@ fn save(held: &mut impl Held, document: &str) -> Result<Value, Error> {
             };
             Ok((store.files.clone(), place))
         })?;
-        write_document(held, files.as_ref(), document, number, place)
+        write_document(held, files.as_ref(), document, number, place, true)
     })
 }
 
@@ -1926,10 +2073,10 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     }
     let at = self::destination(held, files.as_ref(), destination)?;
     let turns = held.with(|s| Ok(s.turns.clone()))?;
-    let (place, turn, new) = held.with(|s| {
+    let (place, turn, new, own) = held.with(|s| {
         let new = s.asks && s.holder(&at).is_none();
         let place = s.take(Some(document), destination, at)?;
-        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), new))
+        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), new, s.asks && !new))
     })?;
     let _turn = turn
         .or_else(|| turns.enter(number, PartialEq::eq, PATIENCE))
@@ -1937,28 +2084,44 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     pass(Point::Placed);
     unused(files.as_ref(), destination, new)?;
     if !session {
-        return write_document(held, files.as_ref(), document, number, place);
+        return write_document(held, files.as_ref(), document, number, place, own);
     }
     save_session(held, Some(place))
 }
 
-/// Keep a save dirty until its bytes are known. A later opening with the same id is independent.
+/// Keep a save dirty until its bytes are known. A later opening with the same id is independent. Its own file is written
+/// over only while it has what the document read or saved there, or the same text (`looks`); a caller that was told of
+/// another program's bytes in it, and writes all the same, says so with a Save As.
 fn write_document(
     held: &mut impl Held,
     files: &dyn Files,
     document: &str,
     number: u64,
     place: Place,
+    looks: bool,
 ) -> Result<Value, Error> {
-    let (bytes, edit, before) = held.with(|store| {
+    let (bytes, edit, saved, sure) = held.with(|store| {
         let doc = store.current(document, number)?;
-        let before = doc.saved.clone().filter(|_| doc.sure);
+        let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure);
         doc.sure = false;
-        let snapshot = (doc.contents.clone(), doc.edit, before);
         store.inventory += 1;
         Ok(snapshot)
     })?;
+    let sha256 = sha256_hex(&bytes);
     pass(Point::Taken);
+    let changed = if looks { links::changed(files, &place, [Some(&sha256), saved.as_deref()]) } else { Ok(false) };
+    if changed != Ok(false) {
+        return held.with(|store| {
+            store.inventory += 1;
+            let doc = store.current(document, number)?;
+            doc.sure = sure && changed.is_err();
+            changed?;
+            doc.note = Some(links::CHANGED);
+            let detail = format!("`{}` changed on disk since this document read or saved it", place.name);
+            Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
+        });
+    }
+    let before = saved.filter(|_| sure);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
@@ -1969,18 +2132,20 @@ fn write_document(
             if found.is_some() && found == before {
                 doc.sure = true;
                 store.inventory += 1;
+            } else if found.as_ref() == Some(&sha256) {
+                // These are its own bytes: the next save finds no other program's there.
+                doc.saved = found;
             }
             Ok(())
         });
         return Err(error);
     }
-    let sha256 = sha256_hex(&bytes);
     held.with(|store| {
         let file = place.name.clone();
         let written = [("made", Value::Bool(false)), ("sha256", text(&sha256)), ("edit", Value::Int(edit as i64))];
         store.inventory += 1;
         let current = store.current(document, number).map(|doc| {
-            doc.detached = None;
+            (doc.detached, doc.link, doc.note) = (None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
         Ok(filled(store.told(current.ok().map(|()| document), Some(&file)), written))
@@ -2058,10 +2223,11 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
         Some(place) => (place, None),
         None => (claim(held, true)?.unwrap(), Some(live.unsaved() > 0)),
     };
-    let bytes = live.bytes()?;
+    let (bytes, left_out) = live.written()?;
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, &mut Vec::new())?;
-    logged(held, Some((&place.name, &bytes)))
+    let answer = logged(held, Some((&place.name, &bytes)))?;
+    Ok(filled(answer, left_out.map(|n| ("left_out", n))))
 }
 
 /// A draft's name, kind and contents.
@@ -2206,44 +2372,68 @@ fn check(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     })
 }
 
+/// What an export writes, of the moment of its admission.
+#[derive(Clone)]
+enum Input {
+    /// The live session's log, and the form that it is to have.
+    Log(LogFormat, Result<Arc<Written>, Error>),
+    /// A file that the layer made (K2 SM-11).
+    Made(Arc<Made>),
+}
+
 /// The issuing store, the agreed conversion and the only name publication can use.
 struct Export {
     issuer: Weak<Queue<u64>>,
-    format: LogFormat,
     place: Place,
     /// Whether no file may be there ([`unused`]), asked at the admission and again before the write.
     new: bool,
-    input: Result<Arc<Vec<u8>>, Error>,
+    input: Input,
 }
 
 fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
-    let (files, issuer) = held.with(|store| match format {
+    held.with(|store| match format {
         LogFormat::Mpult if store.model.profile.is_none() => Err(no_profile()),
-        _ => Ok((store.files.clone(), Arc::downgrade(&store.turns))),
+        _ => Ok(()),
     })?;
+    reserve_for(held, destination, |held| {
+        let written = held.with(|s| Ok(s.live()))?.written();
+        Ok(Input::Log(format, written.map(Arc::new)))
+    })
+}
+
+/// Takes the place first, and then reads what goes there.
+fn reserve_for<H: Held>(
+    held: &mut H,
+    destination: &str,
+    input: impl FnOnce(&mut H) -> Result<Input, Error>,
+) -> Result<Reserved, Error> {
+    let (files, issuer) = held.with(|store| Ok((store.files.clone(), Arc::downgrade(&store.turns))))?;
     let at = self::destination(held, files.as_ref(), destination)?;
     let (place, new) = held.with(|s| Ok((s.take(None, destination, at)?, s.asks)))?;
     pass(Point::Placed);
     unused(files.as_ref(), destination, new)?;
-    let input = held.with(|s| Ok(s.live()))?.bytes().map(Arc::new);
+    let input = input(held)?;
     pass(Point::Taken);
-    Ok(Reserved::new(Export { issuer, format, place, new, input }))
+    Ok(Reserved::new(Export { issuer, place, new, input }))
 }
 
 fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
     let (files, model, issuer) = held.with(|s| Ok((s.files.clone(), s.model.clone(), Arc::downgrade(&s.turns))))?;
-    let (format, destination, new, input) = reserved
-        .inspect(|e: &Export| {
-            e.issuer.ptr_eq(&issuer).then(|| (e.format, e.place.name.clone(), e.new, e.input.clone()))
-        })
+    let (destination, new, input) = reserved
+        .inspect(|e: &Export| e.issuer.ptr_eq(&issuer).then(|| (e.place.name.clone(), e.new, e.input.clone())))
         .flatten()
         .ok_or_else(cancelled)?;
-    let bytes = model.export((*input?).clone(), format, destination.ends_with(".gz"))?;
-    let answer = json::object([
-        ("format", text(format.name())),
-        ("file", text(&destination)),
-        ("sha256", text(&sha256_hex(&bytes))),
-    ]);
+    let (format, bytes, texts) = match input {
+        Input::Log(format, log) => {
+            let (log, left_out) = &*log?;
+            let bytes = model.export(log.clone(), format, destination.ends_with(".gz"))?;
+            (format.name(), bytes, left_out.clone().map(|n| ("left_out", n)))
+        }
+        Input::Made(made) => (made.format, made.bytes.clone(), Some(("texts", Value::Int(made.texts as i64)))),
+    };
+    let fields = [("format", text(format)), ("file", text(&destination)), ("sha256", text(&sha256_hex(&bytes)))];
+    let fields = fields.into_iter().chain(texts);
+    let answer = Value::Object(fields.map(|(key, value)| (key.to_owned(), value)).collect());
     unused(files.as_ref(), &destination, new)?;
     held.decide()?;
     let export = reserved.take().and_then(|e| e.downcast::<Export>().ok()).ok_or_else(cancelled)?;
@@ -2370,6 +2560,9 @@ macro_rules! documents {
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
             fn reserve(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
                 reserve(self, format, name)
+            }
+            fn reserve_made(&mut self, made: Made, name: &str) -> Result<Reserved, Error> {
+                reserve_for(self, name, |_| Ok(Input::Made(Arc::new(made))))
             }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
@@ -2499,5 +2692,29 @@ impl Held for DocumentWorker {
 
     fn tell(&mut self, answer: &Value) {
         self.end.tell(answer.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{with_ways, NOTE_MAX};
+
+    #[test]
+    fn a_note_with_many_ways_stays_as_long_as_an_import_reads() {
+        let way = |n: usize| format!("way from the program's table: orbit 33, position {}, node {}", 7_000 + n, 90 + n);
+        let source = format!("script source sha256 {}", "a".repeat(64));
+        for before in [String::new(), source] {
+            for count in [0, 1, 2, 5, 6, 7, 8, 9, 40, 1_000] {
+                let ways: Vec<String> = (0..count).map(way).collect();
+                let note = with_ways(before.clone(), &ways);
+                assert!(note.chars().count() <= NOTE_MAX, "{count}: {note}");
+                assert!(note.starts_with(&before));
+                // Each way is said, or counted among the others.
+                let said = ways.iter().filter(|way| note.contains(way.as_str())).count();
+                let more =
+                    note.rsplit("and ").next().and_then(|end| end.strip_suffix(" more from the program's table"));
+                assert_eq!(said + more.map_or(0, |n| n.parse::<usize>().unwrap()), count, "{note}");
+            }
+        }
     }
 }

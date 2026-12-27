@@ -232,7 +232,7 @@ public partial class Shell : ISessionHost
         {
             return (false, false, SessionRows.NoSession);
         }
-        var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, _ => HostLibrary.JobSession };
+        var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, "opening" => HostLibrary.JobOpening, _ => HostLibrary.JobSession };
         var taken = library.CancelJob(_host, owner, job.Job, out var ended) == HostLibrary.Ok;
         var told = taken ? library.Answer(_host) : library.LastError(_host);
         FollowSolve();

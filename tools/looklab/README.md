@@ -670,10 +670,12 @@ are retained, and paths through links are refused.
 `python tools/looklab/check.py --godot` adds three headless result lines: exact
 metrics for the fixed docked layout and 14-step piece-operation flow, refusal
 of an unreachable final command, and exact catalogue coverage in all eight
-contexts on all four layouts: `layouts=4 contexts=32 commands=220 placements=348` (220 with LP5's research
+contexts on all four layouts: `layouts=4 contexts=32 commands=222 placements=348` (222 with LP5's research
 delta, `docs/progress/1.0/command-rows-research.json`, LP4's document rows,
 `docs/progress/1.0/command-rows-lp4.json`, whose rows are hidden in context `any`,
 `docs/progress/1.0/command-rows-28a.json`, the program's own settings of sound and marks, hidden in context `any`,
+`docs/progress/1.0/command-rows-28b.json`, the solver's words on a record, hidden in context `any`,
+`docs/progress/1.0/command-rows-28c.json`, the record of a solve as a file, hidden in context `any`,
 and `docs/progress/1.0/command-rows-d02.json`, with ADR-D02's word commit, hidden in context `puzzle`,
 and the setup slot's two rows, hidden in context `solve`).
 The harness also requires the refusal-handler and
@@ -1037,8 +1039,8 @@ sample programs under `data/samples/`, whose entry points give fixed results.
 ### A5 stage 8: colour, type, icons, motion and the component gallery
 
 Look Lab opens on the Solve workspace. F9 steps through the screens of this stage; F6 (and the palette row
-"Theme: next of the six presets") steps through Graphite and Paper with their three scene looks; key 5 opens the
-Gallery workspace.
+"Theme: next of the six presets") steps through Graphite and Paper with their three scene looks; the
+workspace ring opens the Gallery workspace.
 
 - The two families are two characters (`character` in `data/design/themes/*.json`): Graphite builds depth with
   hairlines and square corners, Paper with tone steps and soft corners. The Appearance dock can draw a family the

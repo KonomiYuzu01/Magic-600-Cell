@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use c600_command::{Origin, Scramble};
+use c600_command::{Origin, Scramble, TableWay};
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_shell_host::preview::{m6h_preview_moved, m6h_preview_result, m6h_preview_scrub};
@@ -174,6 +174,18 @@ fn menu_letter(cap: u32, item: u64) -> Value {
 /// Every source that the host can name for a word, by itself and of the first letters of a longer word.
 fn origins() -> Value {
     let own = |name: &str| Some(name.to_owned());
+    let way = TableWay {
+        named: "target".to_owned(),
+        orbit: 33,
+        position: 7_914,
+        node: 100,
+        entry: "e".repeat(64),
+        table: "a".repeat(64),
+    };
+    let around = |from: Option<Option<Origin>>| {
+        let from = from.map(|from| from.map(Box::new));
+        Origin::Way { ways: vec![way.clone()], from }
+    };
     let all = [
         Origin::Turn,
         Origin::Typed,
@@ -183,11 +195,14 @@ fn origins() -> Value {
         Origin::Import,
         Origin::Scramble(Scramble { generator: "c600-scramble-1".to_owned(), length: 1_000, seed: 7 }),
         Origin::Workspace,
+        around(None),
+        around(Some(None)),
+        around(Some(Some(Origin::Macro { record: "macro/swap".to_owned(), version: 2 }))),
     ];
     // A new kind does not compile here before it is in the list.
     let listed = |origin: &Origin| match origin {
         Origin::Turn | Origin::Typed | Origin::Macro { .. } | Origin::Script { .. } => true,
-        Origin::Repair | Origin::Import | Origin::Scramble(_) | Origin::Workspace => true,
+        Origin::Repair | Origin::Import | Origin::Scramble(_) | Origin::Workspace | Origin::Way { .. } => true,
         Origin::Part { .. } => false,
     };
     assert!(all.iter().all(listed));

@@ -1,0 +1,152 @@
+using System;
+using System.Linq;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+internal static partial class ShellAdapters
+{
+    public static FindAdapter Find { get; } = new();
+}
+
+/// <summary>K2 gap package 12: a piece or a place by its name (<see cref="SolveFind"/>), from the palette or the inspector's field.
+/// A found piece is selected as by a click, where the picture has it. A found place has a ring in both views until the next
+/// click. No row goes to the session, and a view turns only when it was named.</summary>
+internal sealed class FindAdapter : IShellAdapter
+{
+    private readonly SolveFind _find = new();
+    private AdapterSeat? _seat;
+    private StripMarks? _ring;
+    private LineEdit? _field;
+    private int _clicks;
+    private ulong _adopted;
+
+    public string? Missing => null;
+
+    /// <summary>The cell of the found place, which Local frames as the cell of a picked sticker, or null.</summary>
+    public int? Cell => _find.Place?.Cell;
+
+    public void Attach(AdapterSeat seat)
+    {
+        if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;
+        _seat = seat;
+        var ring = _ring = new StripMarks(() => seat.Frame.Tokens) { Name = "FoundPlace" };
+        seat.Frame.Overlays.AddChild(ring);
+        seat.Frame.Overlays.MoveChild(ring, 0);
+        seat.Feed.Received += _find.Take;
+        seat.Feed.Closed += _find.Close;
+        seat.Frame.Rebuilt += Entries;
+        seat.Frame.Recoloured += ring.QueueRedraw;
+        if (seat.Feed.Last is { } last) _find.Take(last);
+        Entries();
+    }
+
+    public void Detach()
+    {
+        if (_seat is { } seat && _ring is { } ring)
+        {
+            seat.Feed.Received -= _find.Take;
+            seat.Feed.Closed -= _find.Close;
+            seat.Frame.Rebuilt -= Entries;
+            seat.Frame.Recoloured -= ring.QueueRedraw;
+        }
+        _find.Close();
+        (_seat, _ring, _field) = (null, null, null);
+    }
+
+    // The palette asks for the name, and the inspector's strip has the field beside its words.
+    private void Entries()
+    {
+        if (_seat is not { } seat) return;
+        if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette) palette.Model.Forms = LiveArguments.Form;
+        if (_field != null || seat.Frame.FindChild("InspectorStrip", true, false) is not InspectorStrip strip) return;
+        var field = _field = new LineEdit { Name = "FindField", PlaceholderText = "Find a piece or a place", TooltipText = $"The name of {Found.Form} (Enter)", CustomMinimumSize = new Vector2(220, 0) };
+        field.TextSubmitted += name => seat.Run(Found.Row, name, UserEvent.Click("find field"));
+        strip.Model.Changed += () => field.Visible = strip.Model.Piece == null;
+        // The strip keeps the field's height without it, so the views below do not move with a selection.
+        field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize = new Vector2(0, field.GetCombinedMinimumSize().Y);
+        strip.Tools.AddChild(field);
+    }
+
+    public bool Handles(string command, string? argument) => _seat != null && command == Found.Row;
+
+    public string? Unavailable(string command, string? argument) => _find.Open ? null : SessionRows.NoSession;
+
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (_seat is not { } seat) return;
+        if ((SolveFind.Read(argument).Name.Length == 0 ? "it takes " + Found.Form : seat.Prepare()) is { } why) { Say(seat, why, true); return; }
+        Clicked();
+        _find.Ask(argument);
+        Try(seat);
+    }
+
+    public void Step(ulong adopted)
+    {
+        if (_seat is not { } seat) return;
+        _adopted = adopted;
+        Clicked();
+        // A reading would end the keys on their way.
+        if (!D02.ShellTurn.Runs && !seat.Waits() && D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count == 0) Try(seat);
+        Ring(seat);
+    }
+
+    private void Clicked()
+    {
+        if (D02.ShellPick.Clicks != _clicks) { _find.Drop(); _clicks = D02.ShellPick.Clicks; }
+    }
+
+    private void Try(AdapterSeat seat)
+    {
+        if (seat.Library is not { } library) return;
+        string? turn = null;
+        var said = _find.Step((request, at) => library.SolveRead(seat.Host, request, at) is var answer && seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer,
+            (found, view) => Show(seat, library, found, turn = view));
+        if (said is not { } end) return;
+        Say(seat, end.Refused || !Turn(turn) ? end.Text : end.Text + ". Global does not turn in this chart", end.Refused);
+        if (!end.Refused && _field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
+    }
+
+    private static void Say(AdapterSeat seat, string text, bool warning) =>
+        seat.Frame.Say(warning ? $"{seat.Registry.Commands[Found.Row].Label}: {RowWords.Plain(text)}" : text, warning);
+
+    // The host gives the slots of a piece for the picture's own revision only, so none is shown where it was before.
+    private bool Show(AdapterSeat seat, HostLibrary library, Found found, string? view)
+    {
+        if (view == ViewPresets.Global && ShellAdapters.Strip.Places() is null) return false;
+        D02.ShellPick.Picked? picked = null;
+        if (found.Kind == "piece")
+        {
+            var answer = library.PiecePlaces(seat.Host, _adopted, [found.Id]) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
+            if (seat.Follow() || answer is null || PiecePlaces.Read(answer, _adopted, [found.Id])?.Places is not [var place]) return false;
+            var sticker = place.Stickers.Min();
+            picked = new((uint)found.Id, (uint)sticker, (uint?)place.SlotOf(sticker), place.Lattice, view == ViewPresets.Local ? HostLibrary.Local : HostLibrary.View, _adopted);
+        }
+        D02.ShellPick.Choose(picked);
+        _clicks = D02.ShellPick.Clicks;
+        return true;
+    }
+
+    // Turns the view that the solver named to what was found. True where Global cannot turn.
+    private bool Turn(string? view)
+    {
+        if (view == ViewPresets.Local) D02.ShellLocal.Aim();
+        if (view != ViewPresets.Global || (D02.ShellPick.Selection?.Cell ?? Cell) is not { } cell || ShellAdapters.Strip.Places() is not { } tables) return false;
+        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return true;
+        var camera = D02.ShellJumble.Camera;
+        SolveFind.Toward(camera.Q, tables.Core.CellCentre(cell)).CopyTo(camera.Q, 0);
+        camera.Dirty = true;
+        return false;
+    }
+
+    // The ring stands on the first sticker of the place that a view draws, and follows the view.
+    private void Ring(AdapterSeat seat)
+    {
+        if (_ring is not { } ring || !GodotObject.IsInstanceValid(ring)) return;
+        ring.Visible = _find.Place != null;
+        if (_find.Place is not { Slots: { } slots } || ShellAdapters.Strip.Places() is not { } tables) return;
+        ring.Put(seat.Panes(tables.Core).Panes.SelectMany(pane => slots.Select(slot => tables.Core.Place(slot, pane.View)).Where(at => at != null).Take(1)
+            .Select(at => (SolveOrbit.Mark, pane.Rect.Position + new Vector2((float)at!.Value.X, (float)at.Value.Y) * pane.Rect.Size, true))).ToArray());
+    }
+}

@@ -40,14 +40,18 @@ pub struct Capture {
 }
 
 impl DocumentStore {
-    pub(super) fn snapshot(&self) -> Result<Snapshot, Error> {
+    /// The open documents in the order of their openings, each with the id that it has among the saved texts.
+    pub(super) fn keyed(&self) -> Vec<(String, &String, &Doc)> {
         let mut ids = BTreeSet::new();
-        let mut active = self.active.clone();
         let mut ordered: Vec<_> = self.documents.iter().collect();
         ordered.sort_by_key(|(_, doc)| doc.number);
+        ordered.into_iter().map(|(key, doc)| (inventory::key(key, &mut ids), key, doc)).collect()
+    }
+
+    pub(super) fn snapshot(&self) -> Result<Snapshot, Error> {
+        let mut active = self.active.clone();
         let mut tabs = Vec::new();
-        for (key, doc) in ordered {
-            let id = inventory::key(key, &mut ids);
+        for (id, key, doc) in self.keyed() {
             if self.active.as_ref() == Some(key) {
                 active = Some(id.clone());
             }

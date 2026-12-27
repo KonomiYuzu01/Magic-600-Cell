@@ -451,6 +451,106 @@ fn reset_checkpoint_reopens_and_interrupted_publication_never_replaces_the_solve
     run.close();
 }
 
+fn solve_time(run: &Run) -> Value {
+    let request = br#"{"read":"solve.time"}"#;
+    run.ok(unsafe { readings::m6h_solve_read(run.0, request.as_ptr(), request.len()) });
+    at(&run.answer(), "value").clone()
+}
+
+#[test]
+fn the_timer_stays_with_the_solve_across_practice_and_close() {
+    let tmp = Temp::new("timer");
+    let (solve, copy) = (tmp.0.join("solve"), tmp.0.join("practice"));
+    let run = Run::new();
+    run.create(&solve);
+    let start = || run.invoke("session.timer.start", json::object([]));
+    let report = || run.invoke("session.report", json::object([]));
+    assert_eq!(at(&start(), "changed"), &Value::Bool(true));
+    let entries = at(&report(), "report/entries").as_i64().unwrap();
+    assert_eq!(at(&start(), "changed"), &Value::Bool(false));
+    assert_eq!(at(&report(), "report/entries"), &Value::Int(entries));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    let args = json::object([("session", path(&copy)), ("confirm", Value::Bool(true))]);
+    let practice = run.row("session.practice", args);
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    assert_eq!(at(&solve_time(&run), "seconds"), &Value::Int(0));
+    start();
+    let Value::Object(mut leave) = at(&practice, "practice").clone() else { panic!() };
+    leave.insert("confirm".into(), Value::Bool(true));
+    run.row("session.practice", Value::Object(leave));
+    let time = solve_time(&run);
+    assert_eq!(at(&time, "running"), &Value::Bool(false));
+    assert_eq!(at(&time, "interrupted"), &Value::Bool(false));
+    assert_eq!(at(&report(), "report/time"), &time);
+    assert_eq!(at(&report(), "report/entries"), &Value::Int(entries + 1));
+    start();
+    run.close();
+    run.resume(&solve);
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    assert_eq!(at(&report(), "report/entries"), &Value::Int(entries + 3));
+    run.close();
+    run.resume(&copy);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
+}
+
+#[test]
+fn a_dropped_host_leaves_one_interruption_on_accepted_resume() {
+    let tmp = Temp::new("timer-drop");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.invoke("session.timer.start", json::object([]));
+    drop(run);
+    let run = Run::new();
+    run.resume(&folder);
+    let first = solve_time(&run);
+    assert_eq!(at(&first, "running"), &Value::Bool(false));
+    assert_eq!(at(&first, "interrupted"), &Value::Bool(true));
+    assert!(first.get("notice").is_some());
+    assert!(solve_time(&run).get("notice").is_none());
+    let entries = run.invoke("session.report", json::object([]));
+    run.close();
+    run.resume(&folder);
+    assert!(solve_time(&run).get("notice").is_none());
+    let again = run.invoke("session.report", json::object([]));
+    assert_eq!(at(&again, "report"), at(&entries, "report"));
+    run.close();
+}
+
+#[test]
+fn a_timer_pauses_before_the_previous_solve_is_copied_and_before_undoing_new() {
+    let tmp = Temp::new("timer-switch");
+    let (first, second) = (tmp.0.join("first"), tmp.0.join("second"));
+    let run = Run::new();
+    run.create(&first);
+    run.invoke("session.timer.start", json::object([]));
+    run.create(&second);
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    run.invoke("session.timer.start", json::object([]));
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    assert_eq!(at(&run.status(), "folder"), &path(&first));
+    let time = solve_time(&run);
+    assert_eq!(at(&time, "running"), &Value::Bool(false));
+    assert_eq!(at(&time, "interrupted"), &Value::Bool(false));
+    assert!(at(&time, "seconds").as_i64().is_some());
+    run.close();
+}
+
+#[test]
+fn a_failed_timer_pause_does_not_prevent_closing() {
+    let tmp = Temp::new("timer-write");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.invoke("session.timer.start", json::object([]));
+    c600_session::command_store::fail_journal_sync(1, false);
+    run.close();
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(true));
+    run.close();
+}
+
 #[test]
 fn practice_isolated_and_return_requires_confirmation() {
     let tmp = Temp::new("practice");
@@ -2312,8 +2412,13 @@ fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
     const OVERLAY: &str = "d192cdb4035979d847a49c39e8f3ee06e0c60e08fdbf1fc1fcdd1e5060f06ae9";
     let now = answers::answers();
-    let before: Fields = include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
+    let mut before: Fields =
+        include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
     let mut now: Fields = now.iter().map(|line| line.split_once(" = ").unwrap()).collect();
+    // Practice begins with the copy as it was made: there is nothing to undo yet (K2 gap 13).
+    for field in ["practice/mechanical/undo/order", "practice/mechanical/undo/target"] {
+        assert_eq!((before.remove(field), now.get(field)), (Some("3"), None));
+    }
     assert_eq!(before.keys().find(|field| !now.contains_key(*field)), None);
     // A new session is opened as every other one, in an epoch of its own, which the names of its commands hold.
     let opened = [
@@ -2351,6 +2456,10 @@ fn a_caller_gets_what_it_got_before() {
         ("new overlay", OVERLAY),
         ("new after another overlay", OVERLAY),
         ("practice overlay", OVERLAY),
+        ("practice/mechanical/cursor", "0"),
+        ("practice/mechanical/length", "0"),
+        ("practice/mechanical/undo", "null"),
+        ("practice/copy", "true"),
     ];
     for (field, value) in opened {
         assert_eq!(now.remove(field), Some(value), "{field}");
@@ -2364,7 +2473,8 @@ fn a_caller_gets_what_it_got_before() {
         let name = ours && field.ends_with("/session") && before.get(field) == Some(&"\"c9-shell\"");
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
-        // SM-04: a receipt tells the moments of a finished puzzle that its command earned.
+        // SM-04: a receipt tells the moments of a finished puzzle that its command earned. K2 gap 13: every report says
+        // whether the open solve is a practice copy.
         let told = [
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
@@ -2372,6 +2482,7 @@ fn a_caller_gets_what_it_got_before() {
             ("/opening", "<varies>"),
             ("/document", "null"),
             ("/moments", "[]"),
+            ("/copy", "false"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
         // The rows that the program serves grow with every package, and none of those that it served may go.

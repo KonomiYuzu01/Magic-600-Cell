@@ -181,6 +181,11 @@ public enum OpenRoute { Activate, Read, List, Missing }
 // the problem has none, such as a log's failed gate).
 public sealed record DocumentFeedback(string Source, int Line, string Text);
 
+// K2 gap package 11: one mistake that the live editor found in a text, its place counted from 1 (0 where it names none) and its code; and all that one
+// check found, of the text at this digest.
+public sealed record TextFinding(string Text, int Line, int Column, string? Code = null);
+public sealed record TextCheck(int Number, string Digest, IReadOnlyList<TextFinding> Findings);
+
 // K2 wiring package P3: an open document as the session's own store holds it (renderer/bridge/host/src/services.rs,
 // m6h_documents and m6h_document), and so what the window showed of it, which every call about it carries back (Expect).
 // File is the host's name of its file, or null while it was never saved; Text is null when its bytes are no text, and
@@ -193,6 +198,26 @@ public sealed record HeldDocument(string Id, DocumentKind Kind, string? File, st
     public long Number { get; init; }
     public long Edit { get; init; }
     public string? Unreadable { get; init; }
+    // K2 P4-30: why it has no file, or none that has its text, for a reason outside the program: the host's word for it
+    // (DocumentStore::listed), or null. Where: the whole path of a file that it does not have now, for the tab's tip alone.
+    // Detached: the name of the file that it had.
+    public string? Place { get; init; }
+    public string? Where { get; init; }
+    public string? Detached { get; init; }
+    public string? PlaceWords => Place switch
+    {
+        null => null,
+        "folder" => "its folder does not open",
+        "file" => "its file does not open",
+        "changed" => "its file changed on disk",
+        "held" => "its file is in use by another document",
+        _ => "its folder is not open",
+    };
+    // What the document says of it, with what the solver can do.
+    public string? PlaceNote => PlaceWords is not { } words ? null : words + " · the text here is the session's"
+        + (File == null ? " · open the file again or use Save as" : Place == "changed" ? " · Save asks before it replaces the file" : "");
+    // This document with what an answer without its place (an edit's) says of its text.
+    public HeldDocument At(HeldDocument now, string? text) => now with { Text = text, Place = Place, Where = Where, Detached = Detached };
     // The same opening of the same document, at whatever text.
     public bool Is(HeldDocument? other) => other != null && (Opening, Id, Number, Kind) == (other.Opening, other.Id, other.Number, other.Kind);
 }
@@ -211,6 +236,8 @@ public sealed class Document
     public string? SavedDigest { get; internal set; }
     public bool Pinned { get; internal set; }
     public CompileResult? Compile { get; internal set; }
+    // K2 gap package 11: the live editor's last check of this document. Where it is of other bytes than Compile, it is the newer one.
+    public TextCheck? Check { get; internal set; }
     public string? DiskText { get; internal set; }
     // ADR-D03 D16: the digest of the file's bytes read at the restore, and whether the pane shows the file on disk
     // in place of the contents at exit while both versions are kept (DiskChoice).
@@ -245,7 +272,8 @@ public sealed class Document
     public LogFacts? Facts => VerifiedFacts;
     // Whether a named gate of the log's check passed at the bytes it has now (ADR-D03 D11: model_match alone).
     public bool Passes(string gate) => Kind == DocumentKind.Log && CurrentCompile is { } result && result.Gates.Any(g => g.Name == gate && g.Passed);
-    public string? Binding => Verified ? "saved" : null;
+    // K2 P4-30: "saved" stands only where the text is in its file.
+    public string? Binding => Verified && Held is null or { File: not null, Dirty: false } ? "saved" : null;
     public bool ReadOnly => Kind == DocumentKind.Log && !Verified || Held?.Unreadable != null;
     public string? Reason
     {
@@ -265,7 +293,8 @@ public sealed class Document
         if (Kind == DocumentKind.Session)
             return new DocumentSignature(live == null ? null : OrbitRailModel.Cells(live, byId), null, Records, Records ? "recording" : NotRecording);
 
-        string DiskNote(string tip) => DiskText == null ? tip : tip + " · changed on disk since; both versions kept";
+        string DiskNote(string tip) => Held?.PlaceWords is { } place ? tip + " · " + place + (Held.Where is { } where ? ": " + where : "")
+            : DiskText == null ? tip : tip + " · changed on disk since; both versions kept";
         if (VerifiedFacts is { } facts)
         {
             string tip = FormattableString.Invariant($"{facts.Moves} moves · {facts.Time} · {facts.ModelIdentity}");
@@ -323,7 +352,7 @@ public sealed class DocumentSet
     private readonly IDocumentStore store;
     private readonly IDocumentCompiler compiler;
     private readonly List<Document> opened = new();
-    private int untitledNumber, compileNumber;
+    private int untitledNumber, compileNumber, checkNumber;
 
     public DocumentSet(IDocumentStore store, IDocumentCompiler compiler)
     {
@@ -506,7 +535,7 @@ public sealed class DocumentSet
         if (Find(held.Id) is { } before && !held.Is(before.Held)) opened.Remove(before);
         if (Find(held.Id) is not { } doc) opened.Add(doc = new Document(held.Id, held.Kind, held.Id));
         doc.Held = held;
-        doc.Name = held.File is { } file ? Path.GetFileName(file)
+        doc.Name = (held.File ?? held.Detached) is { } file ? Path.GetFileName(file)
             : held.Id.StartsWith(UntitledPrefix, StringComparison.Ordinal) ? UntitledName(held.Id, held.Kind) : held.Id;
         doc.Path = held.File;
         doc.Text = held.Text ?? "";
@@ -525,6 +554,7 @@ public sealed class DocumentSet
     {
         if (Find(asked.Id) is not { } doc || !asked.Is(doc.Held) || doc.Held!.Edit != asked.Edit) return null;
         doc.Compile = new CompileResult(++compileNumber, asked.Digest, problems, gates, null, state);
+        if (doc.Check?.Digest != asked.Digest) doc.Check = null;
         return doc;
     }
 
@@ -533,6 +563,8 @@ public sealed class DocumentSet
         var rows = new List<DocumentProblem>();
         foreach (Document doc in Documents)
         {
+            // K2 P4-30: a file that is not where it was is the document's to say, whatever its check found.
+            if (doc.Held?.PlaceNote is { } place) rows.Add(new DocumentProblem(doc.Id, 0, place, false));
             if (doc.Compile is not { } result) continue;
             bool dimmed = result.Digest != doc.Digest;
             foreach (string problem in result.Problems.Concat(result.Gates.Where(g => !g.Passed).Select(g => g.Detail)))
@@ -554,6 +586,32 @@ public sealed class DocumentSet
             ? new DocumentFeedback(source, int.Parse(line.Groups[1].Value, CultureInfo.InvariantCulture), problem.Text.Substring(line.Length))
             : new DocumentFeedback(source, 0, problem.Text);
     }).ToArray();
+
+    /// <summary>K2 gap package 11: takes what the live editor found in the text that this document has now.</summary>
+    public void Checked(Document of, IReadOnlyList<TextFinding> found)
+    {
+        if (opened.Contains(of)) of.Check = new TextCheck(++checkNumber, of.Digest, found.OrderBy(one => one.Line).ThenBy(one => one.Column).ToArray());
+    }
+
+    /// <summary>K2 gap package 11: the live window's Problems of the open texts, document by document: what a document says of its file, what the
+    /// editor found from the first line on, and what a compile found beside that. The newest check of a text counts. While the text has other
+    /// bytes than it had then, its rows are dim and say which check it was.</summary>
+    public IReadOnlyList<Problem> Rows()
+    {
+        var rows = new List<Problem>();
+        foreach (Document doc in Documents)
+        {
+            string now = doc.Digest, name = Documents.Count(one => one.Name == doc.Name) > 1 ? doc.Path ?? doc.Name : doc.Name;
+            void Row(Severity severity, TextFinding found, string digest, string check) =>
+                rows.Add(new Problem(0, severity, digest == now ? found.Text : found.Text + " · " + check, name, found.Line, null, 1) { At = new TextPlace(doc, digest, found.Column, digest != now, found.Code) });
+            if (doc.Held?.PlaceNote is { } place) Row(Severity.Warning, new TextFinding(place, 0, 0), now, "");
+            foreach (TextFinding found in doc.Check?.Findings ?? Array.Empty<TextFinding>()) Row(Severity.Error, found, doc.Check!.Digest, FormattableString.Invariant($"check {doc.Check.Number}"));
+            if (doc.Compile is not { } result || doc.Check is { } check && check.Digest != result.Digest) continue;
+            foreach (string problem in result.Problems.Concat(result.Gates.Where(gate => !gate.Passed).Select(gate => gate.Detail)))
+                if (doc.Check?.Findings.Any(found => found.Text == problem) != true) Row(Severity.Error, new TextFinding(problem, 0, 0), result.Digest, FormattableString.Invariant($"compile {result.Number}"));
+        }
+        return rows;
+    }
 
     public IReadOnlyList<Document> Visible(int fit) => Documents.Take(Math.Max(1, fit)).ToArray();
     public IReadOnlyList<Document> Overflow(int fit) => Documents.Skip(Math.Max(1, fit)).ToArray();
@@ -629,6 +687,7 @@ public sealed class DocumentSet
         SaveRow or SaveAsRow when doc.Kind == DocumentKind.Session => "the session is saved at exit without a prompt",
         OpenRow or SaveAsRow when string.IsNullOrWhiteSpace(argument) => "give a path",
         SaveAsRow when NormalPath(argument!).Length == 0 => "give a path",
+        SaveRow when doc is { Path: null, Held.PlaceWords: { } place } => place + " · use Save as",
         SaveRow when doc.Path == null => "never saved · use Save as",
         SaveAsRow when opened.Any(other => other != doc && SamePath(other.Path, argument!)) => "that path is already open",
         // ADR-D03 D16: while both versions are kept, a save does not write over the file on disk.
@@ -716,5 +775,8 @@ public sealed class DocumentSet
         return parts.Count <= held ? "" : root + string.Join("/", parts);
     }
     private static string KindWord(DocumentKind kind) => kind == DocumentKind.Log ? "log" : "script";
+    /// <summary>K2 gap package 11: the name of the script with this id while it has no file, or null for any other id.</summary>
+    public static string? UntitledScript(string? id) => id?.StartsWith(UntitledPrefix, StringComparison.Ordinal) == true ? UntitledName(id, DocumentKind.Script) : null;
+
     private static string UntitledName(string id, DocumentKind kind) => $"Untitled {KindWord(kind)} {id[UntitledPrefix.Length..]}";
 }

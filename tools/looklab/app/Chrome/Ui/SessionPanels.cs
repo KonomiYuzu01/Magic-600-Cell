@@ -124,6 +124,8 @@ public sealed partial class CommitBar : PanelContainer
     public bool ShowCheck { get; set; }
     public Func<(CheckMode Mode, CheckResult Net, CheckResult Strict)>? Check { get; set; }
     public Button? CheckChip { get; private set; }
+    // K2 gap package 15: what a check said of the draft, or null where there is none. A preview has a verdict of its own instead.
+    public Func<(string Text, string Tip, string Colour)?>? DraftMark { get; set; }
     public event Action<string, string?>? Command;
     // Inline parameters (ADR-D01.11): the numbers of the staged statement, edited in place. The host rebuilds the
     // preview when one changes; the bar never does.
@@ -278,6 +280,15 @@ public sealed partial class CommitBar : PanelContainer
         {
             row.AddChild(SessionWidgets.Chip(Model.Working == null ? "no preview" : shownMark.Text, t.C(shownMark.Colour)));
             if (Model.Working != null) row.AddChild(StopWork(t));
+            else if (DraftMark?.Invoke() is { } mark)
+            {
+                Button draft = ChromeWidgets.Tool(mark.Text, mark.Tip); draft.Name = "DraftMark";
+                // The mark keeps its words where a check cannot be asked for: the reason follows them.
+                if (RowGate.Tip(Unavailable, SolveDraft.CheckRow, null) is { } off) { draft.Disabled = true; draft.TooltipText += '\n' + off; }
+                foreach (string part in new[] { "font_color", "font_disabled_color" }) draft.AddThemeColorOverride(part, t.C(mark.Colour));
+                draft.Pressed += () => Send(SolveDraft.CheckRow);
+                row.AddChild(draft);
+            }
             row.AddChild(refusal);
             if (LastCommit != null)
             {
@@ -391,7 +402,8 @@ public sealed partial class PreviewPanel : VBoxContainer
     public PreviewCompare Compare { get; }
     public Label Title { get; } = ChromeWidgets.Text("", "HeadingLabel");
     private readonly Func<TokenSet> tokens;
-    private readonly HBoxContainer head = new();
+    // It wraps in a narrow pane, as the lines under it are shortened: the pane gets no bar to scroll sideways.
+    private readonly HFlowContainer head = new() { Name = "PreviewHead" };
     private readonly HSplitContainer body = new() { SizeFlagsVertical = SizeFlags.ExpandFill };
     private readonly Label stageNote = ChromeWidgets.Text("", "DimLabel");
     private readonly bool drawn;
@@ -559,7 +571,7 @@ public sealed partial class PreviewPanel : VBoxContainer
             Label touched = ChromeWidgets.Text(summary, "CodeLabel"); touched.Name = "PreviewRange"; touched.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             touched.TooltipText = "The range this preview touches over its whole sequence"; touched.MouseFilter = MouseFilterEnum.Pass; Effects.AddChild(touched);
         }
-        Effects.AddChild(ChromeWidgets.Text("EFFECT ON EVERY ORBIT", "MicroLabel"));
+        Effects.AddChild(ChromeWidgets.Text("EFFECT ON EVERY ORBIT", "MicroLabel", drawn));
         // ADR-D01.70: the preview's complete effect as the one effect signature, in the rail's order; a preview that
         // was not evaluated reads every orbit unknown, never untouched.
         if (RailOrder?.Invoke() is { } order) Effects.AddChild(SessionWidgets.Signature(t, LibraryModel.Signature(p.Effects, order), "preview"));
@@ -574,14 +586,15 @@ public sealed partial class PreviewPanel : VBoxContainer
         foreach (OrbitEffect effect in p.Effects)
         {
             var line = new HBoxContainer();
-            Label name = ChromeWidgets.Text(effect.Orbit, "", true); name.CustomMinimumSize = new Vector2(t.Px("dock.width") * .45f, 0); line.AddChild(name);
+            Label name = ChromeWidgets.Text(effect.Orbit, "", true); name.CustomMinimumSize = new Vector2(t.Px("dock.width") * (drawn ? .2f : .45f), 0); line.AddChild(name);
+            if (drawn) name.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             var bar = new ProgressBar { MinValue = 0, MaxValue = effect.Total, Value = effect.Moved, ShowPercentage = false, SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ShrinkCenter, CustomMinimumSize = new Vector2(0, t.Px("space.2")) };
             // The host of a long word gives no size of an orbit, so nothing is drawn as a share of it.
             bar.Visible = effect.Total > 0; line.AddChild(bar);
             Label count = ChromeWidgets.Text(effect.Moved == 0 ? "untouched" : effect.Total > 0 ? $"{effect.Moved:N0} of {effect.Total:N0}" : $"{effect.Moved:N0} moved", effect.Moved == 0 ? "DimLabel" : "CodeLabel");
             if (effect.Net is int net) { count.TooltipText = $"{net:N0} pieces changed at the end"; count.MouseFilter = MouseFilterEnum.Pass; }
-            count.CustomMinimumSize = new Vector2(t.Px("dock.width") * .5f, 0); count.HorizontalAlignment = HorizontalAlignment.Right; line.AddChild(count);
+            if (!drawn) count.CustomMinimumSize = new Vector2(t.Px("dock.width") * .5f, 0); count.HorizontalAlignment = HorizontalAlignment.Right; line.AddChild(count);
             Effects.AddChild(line);
         }
         Label protection = ChromeWidgets.Text(p.Protection, "", true);

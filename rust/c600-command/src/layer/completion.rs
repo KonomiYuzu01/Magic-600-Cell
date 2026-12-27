@@ -28,13 +28,18 @@ use c600_jumble::state::{EngineError, Pose, State};
 use c600_jumble::{levels, Context};
 use c600_kernel::completion::moments::{MomentMachine, MomentOutput, MomentStep, SolveStart, StateFacts, StepKind};
 use c600_kernel::completion::{self as retained, CompletionTracker};
-use c600_kernel::{Kernel, Snapshot, PIECES};
+use c600_kernel::json::Value;
+use c600_kernel::{Kernel, Recipe, Snapshot, PIECES};
 
+use super::marks::{Marks, RESTORE_ROW};
 use super::scramble::{self, Scramble, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
-use super::{CommandLayer, Tree, JUMBLE_WORD_ROW, PARTIAL_UNDO_ROW};
+use super::{solving, CommandLayer, Tree, JUMBLE_WORD_ROW, PARTIAL_UNDO_ROW};
 use crate::documents::LOG_IMPORT_ROW;
+use crate::jumble::JUMBLE_TWIST_ROW;
+use crate::macros::{literal_digest, Alphabet, MACRO_PREFIX};
 use crate::receipt::Revision;
 use crate::store::{Store, Transaction, TransactionKind};
+use crate::twist::TWIST_ROW;
 
 /// The moments of a solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,11 +88,15 @@ pub struct CompletionReading {
     pub moments: Vec<Moment>,
 }
 
+/// The action since which an orbit has stayed finished, or `None` while it is not.
+pub(super) type Since = Option<u64>;
+
 /// What an action did that put another solve in the place of the present one.
-#[derive(Clone, Copy)]
 struct Turnover {
     before: u64,
     after: u64,
+    /// The orbits as the solve before had them.
+    left: Option<Vec<Since>>,
 }
 
 /// A scramble that an action staged: what it says of itself, and the literal digest of its word.
@@ -110,9 +119,9 @@ pub(super) struct Completion {
     solves: BTreeMap<u64, MomentMachine>,
     /// The actions that changed the present solve, by their order: every beginning, and some partial undos.
     turnovers: BTreeMap<u64, Turnover>,
-    solve: u64,
+    pub(super) solve: u64,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
-    practice: bool,
+    pub(super) practice: bool,
     /// Every moment the session earned, oldest first.
     earned: Vec<Moment>,
     /// The scrambles by the action that staged each.
@@ -121,6 +130,17 @@ pub(super) struct Completion {
     scrambles: BTreeMap<u64, u64>,
     /// The resets that made turns.
     resets: BTreeSet<u64>,
+    /// The solves that an import began.
+    pub(super) imports: BTreeSet<u64>,
+    /// The rows of the facts at the head: the fixed centres and the orbits 0 to 34. When the facts are lost these are too,
+    /// until another solve begins.
+    finished: Option<Vec<Since>>,
+    /// What an action on the line or in the redo changed of them: the row, and since when before and after.
+    finishes: BTreeMap<u64, Vec<(usize, Since, Since)>>,
+    /// The macros in a commit's word, where the journal tells them ([`CommandLayer::named_macros`]).
+    pub(super) macros: BTreeMap<u64, BTreeSet<String>>,
+    /// The solver's words that the newest write of a record took the place of ([`super::solve_record`]).
+    pub(super) earlier: BTreeMap<String, String>,
 }
 
 impl Completion {
@@ -139,9 +159,15 @@ impl Completion {
             staged: BTreeMap::new(),
             scrambles: BTreeMap::new(),
             resets: BTreeSet::new(),
+            imports: BTreeSet::new(),
+            finished: None,
+            finishes: BTreeMap::new(),
+            macros: BTreeMap::new(),
+            earlier: BTreeMap::new(),
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());
+        kept.settle(0, &[], None, &Marks::default(), kept.facts());
         kept
     }
 
@@ -181,6 +207,9 @@ impl Completion {
             machine.step(MomentStep { kind, before: None, after });
         }
         self.solves.insert(order, machine);
+        if kind == StepKind::Import {
+            self.imports.insert(order);
+        }
         if order != self.solve {
             self.turn_over(order, order);
         }
@@ -188,8 +217,48 @@ impl Completion {
 
     /// Makes `after` the present solve, by the action `order`.
     fn turn_over(&mut self, order: u64, after: u64) {
-        self.turnovers.insert(order, Turnover { before: self.solve, after });
+        self.turnovers.insert(order, Turnover { before: self.solve, after, left: self.finished.clone() });
         self.solve = after;
+    }
+
+    /// The solve that the action `order` on the line is in: an undo or a new action drops the beginnings that only a redo
+    /// could reach, so it is the one of the last beginning up to it.
+    pub(super) fn solve_at(&self, order: u64) -> u64 {
+        self.turnovers.range(..=order).next_back().map_or(0, |(_, over)| over.after)
+    }
+
+    pub(super) fn start_of(&self, solve: u64) -> SolveStart {
+        self.solves.get(&solve).map_or(SolveStart::Unknown, MomentMachine::start)
+    }
+
+    /// The orbits before the action `order`, which has left them as `finished`.
+    fn before(&self, order: u64, mut finished: Option<Vec<Since>>) -> Option<Vec<Since>> {
+        if let Some(over) = self.turnovers.get(&order) {
+            return over.left.clone();
+        }
+        for (finished, changed) in finished.iter_mut().zip(self.finishes.get(&order)) {
+            changed.iter().for_each(|&(row, before, _)| finished[row] = before);
+        }
+        finished
+    }
+
+    /// Follows the new action `order` at the end of `line` to the orbits that are finished with these facts. One that goes
+    /// back into the entry `inside` finishes nothing itself: the orbits are again as that entry's first turns left them.
+    /// A return takes them as they were at its mark.
+    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, marks: &Marks, facts: Option<CompletionFacts>) {
+        let left = self.finished.take();
+        let begun = || self.solves.contains_key(&order).then(|| vec![None; 36]);
+        let undone = line.iter().rev().take_while(|order| inside.is_some_and(|entry| **order >= entry));
+        let undone = || undone.fold(left.clone(), |finished, order| self.before(*order, finished));
+        let kept = marks.of(order).map_or_else(undone, |mark| mark.finished.clone()).or_else(begun);
+        let Some((mut finished, facts)) = kept.zip(facts) else { return };
+        for (since, row) in finished.iter_mut().zip(&facts.orbits) {
+            *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
+        }
+        let before = |row: usize| left.as_ref().and_then(|left| left[row]);
+        let changed = finished.iter().enumerate().map(|(row, after)| (row, before(row), *after));
+        self.finishes.insert(order, changed.filter(|(_, before, after)| before != after).collect());
+        self.finished = Some(finished);
     }
 
     /// Takes the solver's committed action `order` to the present solve's machine. A practice copy earns nothing.
@@ -372,7 +441,7 @@ impl<S: Store> CommandLayer<S> {
             revision: self.revision.clone(),
             facts: kept.facts().filter(|_| self.counted()),
             solve: kept.solve,
-            start: kept.solves.get(&kept.solve).map_or(SolveStart::Unknown, MomentMachine::start),
+            start: kept.start_of(kept.solve),
             practice: kept.practice,
             moments: kept.earned.iter().filter(|moment| moment.solve == kept.solve).copied().collect(),
         }
@@ -417,12 +486,43 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether the value of `record` was written in the present solve. An undo gives a value back with the action that
-    /// wrote it, and a new action drops the beginnings that only a redo could reach, so the last beginning up to that
-    /// action is the solve it was written in.
+    /// wrote it.
     pub(super) fn of_this_solve(&self, record: &str) -> bool {
-        let Some(origin) = self.origins.get(record) else { return false };
-        let begun = self.completion.turnovers.range(..=origin.order).next_back();
-        begun.map_or(0, |(_, over)| over.after) == self.completion.solve
+        self.origins.get(record).is_some_and(|origin| self.completion.solve_at(origin.order) == self.completion.solve)
+    }
+
+    /// The centres and the orbits 0 to 34 as the solve `solve` has them, or as it left them when another one began: `None`
+    /// for a solve that is not on the line, and an inner `None` when they are not known.
+    pub(super) fn finished_in(&self, solve: u64) -> Option<Option<&Vec<Since>>> {
+        let kept = &self.completion;
+        if solve == kept.solve {
+            return Some(kept.finished.as_ref().filter(|_| self.counted()));
+        }
+        // What only a redo can reach has a number above every action on the line. A step back into an earlier solve takes
+        // the later ones off it.
+        let line = ..self.redo.last().copied().unwrap_or(u64::MAX);
+        let mut left = kept.turnovers.range(line).rev().map(|(_, over)| over).take_while(|over| over.after >= solve);
+        left.find(|over| over.before == solve).map(|over| over.left.as_ref())
+    }
+
+    /// The macros in the `turns` turns that `t` commits, as far as the journal tells: none in one pressed turn, and the
+    /// ones that the phases of the draft name when these are its first turns.
+    fn named_macros(&self, t: &Transaction, turns: usize) -> Option<BTreeSet<String>> {
+        if t.row == TWIST_ROW || t.row == JUMBLE_TWIST_ROW {
+            return Some(BTreeSet::new());
+        }
+        let (mut word, mut names) = (Vec::new(), BTreeSet::new());
+        let phases = solving::phases(self);
+        for part in phases.iter().flat_map(|(_, parts)| *parts) {
+            if t.row != "operation.execute" || word.len() >= turns {
+                break;
+            }
+            word.extend(self.read_phase(std::slice::from_ref(part), None).ok()?);
+            let name = part.get("record").and_then(Value::as_str).and_then(|name| name.strip_prefix(MACRO_PREFIX));
+            names.extend(name.map(str::to_owned));
+        }
+        word.truncate(turns);
+        (!names.is_empty() && literal_digest(Alphabet::Full, &word) == t.literal).then_some(names)
     }
 
     /// Whether the facts are those of the head.
@@ -443,16 +543,25 @@ impl<S: Store> CommandLayer<S> {
                 None => self.completion.follow_labels(&self.kernel, &self.current),
             }
         }
-        let after = self.completion.state_facts();
+        let facts = self.completion.facts();
+        let after = facts.as_ref().map(StateFacts::from);
         match tree {
             Tree::Push { node, .. } => {
                 for order in &self.redo {
                     self.completion.solves.remove(order);
                     self.completion.turnovers.remove(order);
+                    self.completion.finishes.remove(order);
+                    self.completion.macros.remove(order);
                 }
                 let scramble = self.keep_whole(t);
                 match self.solve_step(t, scramble) {
-                    Some(StepKind::Committed) => self.completion.turn(t.order, before, after),
+                    Some(StepKind::Committed) => {
+                        self.completion.turn(t.order, before, after);
+                        let turns =
+                            node.as_ref().and_then(|(_, node)| node.recipe.as_ref()).map(Recipe::primitive_count);
+                        let named = turns.and_then(|turns| self.named_macros(t, turns));
+                        self.completion.macros.extend(named.map(|names| (t.order, names)));
+                    }
                     Some(begin) => self.completion.begin(t.order, begin, after),
                     None => {
                         if let Some((entry, keep)) = node.as_ref().and_then(|(_, node)| node.partial) {
@@ -463,15 +572,24 @@ impl<S: Store> CommandLayer<S> {
                         }
                     }
                 }
+                let inside = node.as_ref().and_then(|(_, node)| node.partial).map(|(entry, _)| entry);
+                self.completion.settle(t.order, &self.undo, inside, &self.marks, facts);
             }
             Tree::Undo => {
                 if let Some(over) = self.undo.last().and_then(|order| self.completion.turnovers.get(order)) {
                     self.completion.solve = over.before;
                 }
+                if let Some(order) = self.undo.last() {
+                    self.completion.finished = self.completion.before(*order, self.completion.finished.clone());
+                }
             }
             Tree::Redo => {
                 if let Some(over) = self.redo.last().and_then(|order| self.completion.turnovers.get(order)) {
                     self.completion.solve = over.after;
+                }
+                let changed = self.redo.last().and_then(|order| self.completion.finishes.get(order));
+                for (finished, changed) in self.completion.finished.iter_mut().zip(changed) {
+                    changed.iter().for_each(|&(row, _, after)| finished[row] = after);
                 }
             }
             _ => {}
@@ -495,7 +613,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
     /// stood when the entry was made, or the one that the entry began.
-    fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
+    pub(super) fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
         let kept = &self.completion;
         let later = self.undo.iter().rev().take_while(|order| **order > entry);
         let first = later.filter_map(|order| kept.turnovers.get(order)).last();
@@ -515,33 +633,60 @@ impl<S: Store> CommandLayer<S> {
             "session.reset" => Some(StepKind::Reset),
             "session.practice" => Some(StepKind::Practice),
             LOG_IMPORT_ROW => Some(StepKind::Import),
-            PARTIAL_UNDO_ROW => None,
+            PARTIAL_UNDO_ROW | RESTORE_ROW => None,
             JUMBLE_SCRAMBLE_ROW if word => Some(StepKind::New),
             _ if scramble => Some(StepKind::New),
             _ => word.then_some(StepKind::Committed),
         }
     }
 
-    /// The action that staged the scramble whose word `t` commits, while that scramble still stands in the draft.
-    fn scramble_of(&self, t: &Transaction) -> Option<u64> {
-        if t.kind == TransactionKind::JumbleWord && t.row == JUMBLE_WORD_ROW {
-            let staging = self.origins.get(JUMBLE_SCRAMBLE_RECORD)?.order;
-            return self.completion.staged.get(&staging).is_some_and(|s| s.literal == t.literal).then_some(staging);
+    /// Follows `t`, which the layer has seen only as a stand-in that moves nothing, to the solve that it began or, as a
+    /// partial undo, went back to. `inside` is the entry the head then stands in, and how many of its turns stay.
+    pub(crate) fn follow_solve(&mut self, t: &Transaction, inside: Option<(u64, u64)>) {
+        let scramble = self.keep_whole(t);
+        let solve = match self.solve_step(t, scramble) {
+            Some(StepKind::Committed) => return,
+            Some(_) => t.order,
+            None => inside.map_or(self.completion.solve, |(entry, keep)| self.solve_inside(entry, keep as usize)),
+        };
+        if solve != self.completion.solve {
+            self.completion.turn_over(t.order, solve);
         }
-        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
-        let mut standing = self.origins.values().map(|origin| origin.order).filter(|_| commit);
-        standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
     }
 
-    /// Remembers `t` when it is undone only as a whole, as a scramble's commit or a reset ([`CommandLayer::may_undo_part`]),
-    /// and says whether it is a scramble's.
-    pub(crate) fn keep_whole(&mut self, t: &Transaction) -> bool {
+    pub(super) fn crosses_solve(&self, order: u64) -> bool {
+        self.completion.turnovers.contains_key(&order)
+    }
+
+    /// The action that staged this word while it still stands in the draft.
+    pub(super) fn staged_literal(&self, literal: &str) -> Option<u64> {
+        let mut standing = self.origins.values().map(|origin| origin.order);
+        standing.find(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == literal))
+    }
+
+    /// Remembers `t` when it is undone only as a whole, as a scramble's commit, a return or a reset
+    /// ([`CommandLayer::may_undo_part`]), and says whether it is a scramble's.
+    fn keep_whole(&mut self, t: &Transaction) -> bool {
+        self.follow_return(t);
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);
         }
-        let staging = self.scramble_of(t);
+        let staging = match (t.kind, t.row.as_str()) {
+            (TransactionKind::Commit, "operation.execute") => self.staged_literal(&t.literal),
+            // A jumbled scramble stands in a record of its own, not in a phase of the draft.
+            (TransactionKind::JumbleWord, JUMBLE_WORD_ROW) => {
+                let order = self.origins.get(JUMBLE_SCRAMBLE_RECORD).map(|origin| origin.order);
+                order.filter(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == t.literal))
+            }
+            _ => None,
+        };
         self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
         staging.is_some()
+    }
+
+    /// Every scramble that this session staged, committed or not.
+    pub(super) fn staged_scrambles(&self) -> impl Iterator<Item = &Scramble> {
+        self.completion.staged.values().map(|staged| &staged.made)
     }
 
     /// Whether the action `order` is a reset.

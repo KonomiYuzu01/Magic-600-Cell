@@ -146,6 +146,11 @@ fn retained_reset_stops_at_the_solved_pose_before_an_exit() {
     let exit = shell.invoke(&mut layer, "jumble.off", json::object([("revision", rev)])).unwrap();
     assert!(matches!(exit.status, Status::Committed(_)), "{:?}", exit.status);
     assert_ne!(layer.revision().digest, labels);
+    // A practice copy of the state behind the exit is made with the same retained turns.
+    let way = layer.way_here().unwrap();
+    let (mut copy, mut other) = fixture(Profile::Solving);
+    commit(&mut copy, &mut other, vec![word(&way)]);
+    assert_eq!(copy.revision().digest, layer.revision().digest);
     let reset = shell.invoke(&mut layer, "session.reset", action("session.reset", true)).unwrap();
     assert!(matches!(reset.status, Status::Committed(_)), "{:?}", reset.status);
     assert_eq!(layer.revision().digest, labels);
@@ -311,4 +316,193 @@ fn session_resume_checks_exclusive_lane() {
         "session.resume must respect exclusive lane: {:?}",
         answer.status
     );
+}
+
+fn word(moves: &[i64]) -> Value {
+    let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
+    json::object([("kind", Value::String("word".into())), ("moves", moves)])
+}
+
+/// Commits `steps` as one recipe.
+fn commit(layer: &mut CommandLayer, shell: &mut Shell, steps: Vec<Value>) {
+    let draft = c600_command::draft_args(&Value::Array(steps));
+    let job = shell.invoke(layer, "operation.preview", draft).unwrap().job.unwrap();
+    layer.run_jobs();
+    c600_command::HeadlessFrames::after(layer).present(shell, layer, job).unwrap();
+    let done = shell.invoke(layer, "operation.execute", json::object([("preview", Value::Int(job as i64))])).unwrap();
+    assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
+}
+
+fn step(layer: &mut CommandLayer, shell: &mut Shell, row: &str) -> Status {
+    let direction = if row == "session.redo" { Direction::Redo } else { Direction::Undo };
+    let hint =
+        layer.undo_hint(direction).unwrap_or(c600_command::ActionHint { order: layer.position().order, target: 1 });
+    shell.invoke(layer, row, json::object([("hint", hint.to_json())])).unwrap().status
+}
+
+/// A practice copy is made by the turns that the solver made: every letter of them in its order, with what undid itself,
+/// without what was undone, and from the last time that the puzzle was solved.
+#[test]
+fn the_way_here_is_the_solvers_own_letter_for_letter() {
+    let (mut layer, mut shell) = fixture(Profile::Solving);
+    assert_eq!(layer.way_here().unwrap(), [0; 0]);
+    commit(&mut layer, &mut shell, vec![word(&[1, 2]), word(&[-2, 5])]);
+    commit(&mut layer, &mut shell, vec![word(&[9, -9, 600, -599])]);
+    assert_eq!(layer.way_here().unwrap(), [1, 2, -2, 5, 9, -9, 600, -599]);
+    commit(&mut layer, &mut shell, vec![word(&[7])]);
+    assert!(matches!(step(&mut layer, &mut shell, "session.undo"), Status::Committed(_)));
+    let part = json::object([("entry", Value::Int(2)), ("move", Value::Int(3))]);
+    assert!(matches!(shell.invoke(&mut layer, "session.undo.partial", part).unwrap().status, Status::Committed(_)));
+    let way = layer.way_here().unwrap();
+    let (mut copy, mut other) = fixture(Profile::Solving);
+    commit(&mut copy, &mut other, vec![word(&way)]);
+    assert_eq!(copy.revision().digest, layer.revision().digest);
+    assert_eq!(way[..8], [1, 2, -2, 5, 9, -9, 600, -599], "the part that was undone stands in the way too");
+    let reset = shell.invoke(&mut layer, "session.reset", action("session.reset", true)).unwrap();
+    assert!(matches!(reset.status, Status::Committed(_)), "{:?}", reset.status);
+    assert_eq!(layer.way_here().unwrap(), [0; 0]);
+    commit(&mut layer, &mut shell, vec![word(&[3, 4])]);
+    assert_eq!(layer.way_here().unwrap(), [3, 4]);
+}
+
+/// There is no way to copy while a commit is in flight, with Jumble on, and beyond what one recipe holds. Each says why.
+#[test]
+fn the_way_here_is_refused_with_its_reason() {
+    let (mut layer, mut shell) = fixture(Profile::Solving);
+    commit(&mut layer, &mut shell, vec![word(&[1])]);
+    layer.hold_commit_lane(true);
+    assert_eq!(layer.way_here().unwrap_err().code, code::COMMIT_IN_FLIGHT);
+    layer.hold_commit_lane(false);
+    assert_eq!(layer.way_here().unwrap(), [1]);
+    let long = word(&(0..100_000).map(|n| 1 + n % 600).collect::<Vec<i64>>());
+    commit(&mut layer, &mut shell, vec![long.clone(); 30]);
+    let over = layer.way_here().unwrap_err();
+    assert_eq!(over.code, c600_kernel::codes::PRIMITIVE_CEILING);
+    assert!(over.detail.contains("practice copy") && over.detail.contains("3,000,000"), "{}", over.detail);
+
+    let (mut layer, mut shell, ..) = jumble_fixture();
+    let revision = json::object([("revision", layer.revision().to_json())]);
+    let on = shell.invoke(&mut layer, "jumble.on", revision).unwrap();
+    assert!(matches!(on.status, Status::Committed(_)), "{:?}", on.status);
+    let on = layer.way_here().unwrap_err();
+    assert_eq!(on.code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+    assert!(on.detail.contains("practice copy"), "{}", on.detail);
+}
+
+/// What made a practice copy is none of the solver's actions: from the opening on nothing undoes it, and the history
+/// says so. A journal that was written before that still opens, also with some of it undone.
+#[test]
+fn what_made_a_practice_copy_is_not_undone() {
+    let resume = |layer: &mut CommandLayer, shell: &mut Shell| {
+        let args = json::object([("session", Value::String("solve".into()))]);
+        assert_eq!(shell.invoke(layer, "session.resume", args).unwrap().status, Status::Accepted);
+    };
+    let open = |layer: &CommandLayer| {
+        let secret = Secret::launch();
+        let store = layer.store().clone();
+        let opened = CommandLayer::open(layer.kernel().clone(), Table::h08(), secret.clone(), store).unwrap();
+        assert!(opened.recovery().is_none(), "{:?}", opened.recovery());
+        (opened, Shell::new(secret, "shell"))
+    };
+    let states = |layer: &CommandLayer| {
+        let whole = br#"{"history":"moves","limit":20,"before":null,"at":null}"#;
+        let page = layer.history_page(&json::parse(whole).unwrap()).unwrap();
+        let entries = page.get("entries").unwrap().as_array().unwrap().to_vec();
+        let state = |entry: &Value| entry.get("state").unwrap().as_str().unwrap().to_owned();
+        entries.iter().map(state).collect::<Vec<String>>()
+    };
+    for undone in 0..4 {
+        for row in ["session.practice", "session.new"] {
+            let (made, _) = fixture(Profile::Solving);
+            let secret = Secret::launch();
+            let (kernel, solved, none) = (made.kernel().clone(), made.kernel().solved(), ProtectedSet::none());
+            let store = MemoryStore::default();
+            let mut made = CommandLayer::new(kernel, Table::h08(), secret.clone(), store, "solve", solved, none);
+            let mut start = Shell::new(secret, "start");
+            start.invoke(&mut made, row, action(row, true)).unwrap();
+            commit(&mut made, &mut start, vec![word(&[1, 2, 3])]);
+            let strict = json::object([("policy", Value::String("strict".into())), ("confirm", Value::Bool(true))]);
+            let strict = start.invoke(&mut made, "protection.policy.set", strict).unwrap();
+            assert!(matches!(strict.status, Status::Committed(_) | Status::Completed(_)), "{:?}", strict.status);
+            let digest = made.revision().digest.clone();
+            assert_eq!(made.position().moves.undo, 3);
+            // A copy of an earlier build, in which the solver went back past the start.
+            let mut first = open(&made);
+            for _ in 0..undone {
+                if first.0.undo_hint(Direction::Undo).is_some() {
+                    step(&mut first.0, &mut first.1, "session.undo");
+                }
+            }
+            let went = first.0.position().moves;
+            let (mut layer, mut shell) = open(&first.0);
+            assert_eq!(layer.position().moves, went);
+            resume(&mut layer, &mut shell);
+            if row == "session.new" {
+                assert_eq!(layer.position().moves, went, "a solve of one's own keeps its history");
+                assert_eq!(layer.nothing_to_undo().detail, "no eligible target");
+                continue;
+            }
+            let at = layer.position();
+            assert_eq!((at.moves.undo, at.moves.undo_target), (0, None), "{undone} undone");
+            assert_eq!((at.moves.redo, at.moves.redo_target), (0, None), "{undone} undone");
+            assert_eq!(step(&mut layer, &mut shell, "session.undo").code(), Some(code::UNDO_SUPERSEDED));
+            assert_eq!(layer.nothing_to_undo().detail, "the practice starts here");
+            for row in ["session.undo", "session.undo.partial", "session.rollback"] {
+                let why = layer.availability(row).unwrap_err();
+                let words = "the practice starts here";
+                assert_eq!((why.code, &*why.detail), (code::UNDO_SUPERSEDED, words), "{row}, {undone} undone");
+            }
+            let part = json::object([("entry", Value::Int(2)), ("move", Value::Int(1))]);
+            let part = shell.invoke(&mut layer, "session.undo.partial", part).unwrap();
+            assert_eq!(part.status.code(), Some(code::UNDO_SUPERSEDED));
+            assert!(states(&layer).iter().all(|state| state == "not_undoable"), "{:?}", states(&layer));
+            resume(&mut layer, &mut shell);
+            assert_eq!(layer.position(), at, "a second time changes nothing");
+            commit(&mut layer, &mut shell, vec![word(&[4])]);
+            commit(&mut layer, &mut shell, vec![word(&[5])]);
+            assert_eq!(layer.position().moves.undo, 2);
+            let hint = c600_command::ActionHint { order: layer.position().order, target: 0 };
+            shell.invoke(&mut layer, "session.rollback", json::object([("hint", hint.to_json())])).unwrap();
+            assert_eq!(layer.position().moves.undo, 0);
+            assert_eq!(layer.revision().digest, at.revision.digest, "a jump to the start ends where practice began");
+            if undone == 0 {
+                assert_eq!(layer.revision().digest, digest);
+            }
+            step(&mut layer, &mut shell, "session.redo");
+            let (mut again, mut other) = open(&layer);
+            resume(&mut again, &mut other);
+            assert_eq!(again.position().moves, layer.position().moves, "{undone} undone");
+            // What an earlier build undid and a turn then replaced is told as replaced.
+            if undone == 0 {
+                assert_eq!(states(&again), states(&layer));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_old_copy_with_a_part_of_its_way_undone_still_opens() {
+    let (made, _) = fixture(Profile::Solving);
+    let secret = Secret::launch();
+    let (kernel, solved, none) = (made.kernel().clone(), made.kernel().solved(), ProtectedSet::none());
+    let mut old =
+        CommandLayer::new(kernel, Table::h08(), secret.clone(), MemoryStore::default(), "solve", solved, none);
+    let mut start = Shell::new(secret.clone(), "start");
+    start.invoke(&mut old, "session.practice", action("session.practice", true)).unwrap();
+    commit(&mut old, &mut start, vec![word(&[1, 2, 3])]);
+    // Opened by an earlier build, which let the solver step inside the way.
+    let secret = Secret::launch();
+    let mut old = CommandLayer::open(old.kernel().clone(), Table::h08(), secret.clone(), old.store().clone()).unwrap();
+    let mut shell = Shell::new(secret, "shell");
+    let part = json::object([("entry", Value::Int(2)), ("move", Value::Int(1))]);
+    let part = shell.invoke(&mut old, "session.undo.partial", part).unwrap();
+    assert!(matches!(part.status, Status::Committed(_)), "{:?}", part.status);
+    let secret = Secret::launch();
+    let mut layer =
+        CommandLayer::open(old.kernel().clone(), Table::h08(), secret.clone(), old.store().clone()).unwrap();
+    assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
+    let resume = json::object([("session", Value::String("solve".into()))]);
+    Shell::new(secret, "shell").invoke(&mut layer, "session.resume", resume).unwrap();
+    assert_eq!(layer.position().moves.undo, 1);
+    assert_eq!(layer.revision().digest, old.revision().digest);
 }

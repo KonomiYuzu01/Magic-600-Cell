@@ -54,8 +54,9 @@ K2 P2: a launch that opens a fresh copy of a fixture sets `M600_MEASURED=1`: the
 cannot switch to another, which every measured run and the sample window rely on. The two starts below are the solver's
 and set none.
 
-`--solve` is the solver's start: the frame and the twist menu, with no session and no fixture. The window opens without a
-solve, and the solver makes one there (`session.new`, which asks for the puzzle) or resumes one (`session.resume`). It is
+`--solve` is the solver's start: the frame and the twist menu, with no session and no fixture. The window opens the
+solve that stood open last in such a window, beside its first frames (SessionLifecycle.Step), or shows the list of the solves
+with the reason why not. A user without a solve makes one there (`session.new`, which asks for the puzzle). It is
 refused with every flag that brings a session, and with `--puzzle jumble-on`: the puzzle is chosen when a solve is made.
 `launch.json` records it as `solver_start`.
 
@@ -130,7 +131,7 @@ SHELL_VARIABLES = ("M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS
                    "M600_LX4_DLL", "M600_LX4_FIXTURES", "M600_SESSION_FIXTURE", "M600_RUNTIME",
                    "M600_EXIT_AT_FIRST_FRAME", "M600_LX2", "M600_CHROME", "M600_EDITOR", "M600_EDITOR_DLL",
                    "M600_D02", "M600_D02_STATE", "M600_D02_FIXTURE", "M600_D02_SCRIPT", "M600_D02_FOREGROUND",
-                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE", "M600_MEASURED")
+                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE", "M600_MEASURED", "M600_PRACTICE")
 # The file of an LX-4 fixture folder that the launcher checks and records (renderer/bridge/lx4's fixtures.rs).
 LX4_MANIFEST = "MANIFEST.json"
 # LX-2's fault variables, which the injection child reads at its start: a run starts with them unset, and only LX-2's
@@ -490,7 +491,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                         help="open the existing solve in this folder, not a copy of the build's session fixture; "
                              "opens the frame too")
     parser.add_argument("--solve", action="store_true",
-                        help="the solver's start: the frame without a session, where a solve is made or resumed")
+                        help="the solver's start: the frame, which opens the solve that was open last, or where one is made")
     parser.add_argument("--dry-run", action="store_true", help="check and print; create and start nothing")
     args = parser.parse_args(argv)
     args.frame = args.frame or args.session is not None or args.solve

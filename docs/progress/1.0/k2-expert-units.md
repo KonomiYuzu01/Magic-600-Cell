@@ -100,6 +100,69 @@ stricter one stands.
   of 35 orbits at one hour each on average are 35 hours; the rest is reserve for waits, wrong turns and reading.
 - The twists are reported against the reference and do not decide.
 
+### The orbit tool, automation and convenience (owner, 26 December 2026)
+
+The owner's requirement, by an example: while restoring an orbit the solver develops with 600 Cell Script one extension for orbits that holds
+everything in one place. It keeps the buffers and the protection in view, has a base of macros with a test of what is a star operation, joins
+them in different ways, and shows on the puzzle itself how the pieces are carried to their places. It works for every piece, belongs to the
+program in look and handling, and makes it easier to find one's way, above all for the eye. Other tools and other ways are welcome. The expert
+level has the highest weight, and it asks for thinking like a person who restores the puzzle. The numbers below are the integrator's **draft**.
+
+**The tool.** ES asks for at least one such tool of the solver's own. It meets all eight lines, or ES is not passed.
+
+| | The tool | How it is checked |
+| --- | --- | --- |
+| T1 | shows both buffers of the orbit, what stands in them and how it is turned | against the exact state, at 50 commits |
+| T2 | names every locked thing that a word would move, before the preview | against the word's complete effect; none missed |
+| T3 | keeps the solver's macros for this orbit and finds the ones that fit | the solver's own list |
+| T4 | tests for a star: exactly one three-cycle through both buffers and the target on this orbit, nothing locked moved; otherwise it says which condition fails | 200 words of the checker, half of them near misses: no wrong yes, no wrong no |
+| T5 | joins in at least four ways: there and back around a core, a commutator, a chain of several, a correction of frames in pairs or triples | each used at least once in the solve |
+| T6 | shows for a chosen piece where it is, where it goes, the stops between and how it lies at the end, on the puzzle in the Global and the Local view | a second model reads the pictures of 50 previews and names the places: at least 95% right |
+| T7 | is one tool for all 35 orbits and every piece; only its data differ | 20 places in each orbit: a right preview, or the right reason why there is none |
+| T8 | is opened by its name, lives in the program's panels with its colours, keys and undo, and is there after a restart | played |
+
+**Automation.** The three thresholds of the pass table stay. Two are added:
+
+| Measure | Threshold (draft) |
+| --- | --- |
+| Time for the same ten pieces in each of three orbits: with the tool, against the built-in functions alone | at most one tenth |
+| Inputs from a finished orbit to the first preview in the next one (lock, switch, buffers, tool) | at most 10 |
+
+**Convenience**, counted over all commits of the solve, mostly what the eyes have to do:
+
+| Measure | Threshold (draft) |
+| --- | --- |
+| Inputs from "what next" to a preview that can be committed | median at most 4, nine of ten at most 8 |
+| The piece and its goal are in sight without turning the view or searching | at least 95% |
+| Panels looked at before a commit | at most 2 |
+| Words that have to be read before a commit | median at most 20 |
+| The solver says before the commit what will move where, and is right (50 commits, drawn by the checker) | at least 95% |
+| Time per factor in the last ten orbits against the first five, for factors of like length | at most half |
+| From coming back after a break to the next preview | at most 2 minutes |
+
+**Like a person.** Before each orbit the solver writes down in the program, in a few sentences, what it wants to do and why this way; it looks at
+the result and changes the way when another one is better. One script that runs through the puzzle without the solver looking is no pass, even with
+every number met. The boundary of 6 December holds: the solver's own tool may search and rank, its result is a preview, and each commit is the
+solver's.
+
+**Weights (draft)**, to compare run 1 with run 2 and to order the findings; points never make up for a missed threshold:
+
+| Part | Points of 100 |
+| --- | --- |
+| ES: automation 16, convenience 14, planning and method 10 | 40 |
+| EJ | 25 |
+| M3, M6, M8, M10 (solver and expert) | 20 |
+| M1, M2, M4, M5, M7, M9, M11 | 15 |
+
+**What the program has to give for it.** There: the complete effect of a word on each orbit (`recipes.effect_report`, `orbit_report`), the checks
+of locks (`protection.net_check`, `strict_check`), the setups to a place (`setups.setups_for`), stars by their table place (`recipes.star_step`).
+Missing, and wanted before run 1:
+
+1. a script that reads the solve in progress, its buffers, roles and locks included;
+2. a script that draws on the puzzle: marks at pieces and places, lines from stop to stop, in both views. Today it draws only in a panel of its own;
+3. a click on a piece as the input of the solver's own tool, and a key or a button that runs it again;
+4. the measured number of factors that one preview holds.
+
 **Needed first.** A test on the real host that one script can prepare a preview with 100 and with 500 factors inside the step, memory and
 recipe limits, with its time; and that a session with a whole solve can be saved, resumed and exported. The legacy log form ends at 2,000,000
 twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists.

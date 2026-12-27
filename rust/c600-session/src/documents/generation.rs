@@ -257,7 +257,9 @@ pub(super) fn restore(
                 Ok(())
             });
         };
-        join(held, tabs, stop, |s| s.drafts.opening = Opening::Ready(head))
+        join(held, tabs, stop, |s| s.drafts.opening = Opening::Ready(head))?;
+        links::follow(held, &folder, stop);
+        Ok(())
     })();
     if let Err(error) = &attempt {
         held.with(|s| {
@@ -377,6 +379,8 @@ fn join(
                     kind: tab.kind,
                     file: None,
                     detached: tab.name,
+                    link: None,
+                    note: None,
                     contents: tab.contents,
                     saved: tab.saved,
                     digest,
@@ -477,6 +481,8 @@ pub(super) fn publish(
     if old.current.is_none() {
         look(held, &AtomicBool::new(false), false)?;
     }
+    // Where a text has its file is only a hint: a place that cannot be written holds no text back.
+    let _ = links::keep(held, root);
     let files = FsFiles::of(root.clone());
     let place = places.acquire(&files, SELECTED)?.ok_or_else(stale)?;
     let next = old.next(artifact)?;

@@ -18,15 +18,21 @@
 //! - `setup.row.use {row}`, `{"for", "orbit", "position", "node"}`, writes Prepare, the way undone, and Cleanup, the way.
 //!   The layer believes no word: it takes the letters from the kernel and checks what they carry. Both phases are one
 //!   action, so one undo brings back what stood in both. Core is never written, and an empty Core refuses the row.
+//!
+//! **A way says whose it is** ([`TableWay`]; BND.53, BND.54). Its part in both phases is `{"letters", "way"}`, and it
+//! keeps `way` as long as its letters stand: in the Cleanup that is made from Prepare, in an edit by hand
+//! ([`keeping_ways`]), and in the source of a macro of the phase. The note of an operation with such a part names the way
+//! ([`Origin::Way`]), so the solver is not said to have typed it. Nothing but this row makes the first mark, and a replay
+//! checks it against the table. Phases that a journal from before the mark holds are bare letters, and stay so.
 
-use super::solving::{literal, parts, phase_value, undone, CLEANUP, CORE, PREPARE};
+use super::solving::{literal, parts, phase_value, spelled, undone, CLEANUP, CORE, PREPARE};
 use super::*;
 
 /// The stickers of a cell, whose slots stand together.
 const CELL_STICKERS: i64 = (c600_kernel::SLOTS / 600) as i64;
 
 const SEARCH: &str = "setup.search";
-const USE: &str = "setup.row.use";
+pub const USE: &str = "setup.row.use";
 
 pub(super) fn row(id: &str) -> bool {
     matches!(id, SEARCH | USE)
@@ -48,6 +54,82 @@ pub struct SetupWay {
     pub word: Vec<i64>,
 }
 
+/// Where the letters of a way are from: the place that the solver named and the node of its orbit's tree, with the digests
+/// of the table's file and of the sources of the kernel that searched it, the entry (BND.53).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableWay {
+    /// `target` or `wanted`.
+    pub named: String,
+    pub orbit: i64,
+    pub position: i64,
+    pub node: i64,
+    pub entry: String,
+    pub table: String,
+}
+
+impl TableWay {
+    pub fn to_json(&self) -> Value {
+        let text = |s: &str| Value::String(s.to_owned());
+        json::object([
+            ("entry", text(&self.entry)),
+            ("for", text(&self.named)),
+            ("node", Value::Int(self.node)),
+            ("orbit", Value::Int(self.orbit)),
+            ("position", Value::Int(self.position)),
+            ("table", text(&self.table)),
+        ])
+    }
+
+    /// Reads [`TableWay::to_json`]'s form and no other.
+    pub fn from_json(value: &Value) -> Option<TableWay> {
+        let text = |key: &str| value.get(key)?.as_str().map(str::to_owned);
+        let int = |key: &str| value.get(key)?.as_i64().filter(|n| *n >= 0);
+        let digest = |key: &str| text(key).filter(|digest| notes::sha256(digest));
+        let named = text("for").filter(|named| matches!(&**named, "target" | "wanted"))?;
+        let (orbit, position, node) = (int("orbit")?, int("position")?, int("node")?);
+        let way = TableWay { named, orbit, position, node, entry: digest("entry")?, table: digest("table")? };
+        (way.to_json() == *value).then_some(way)
+    }
+
+    /// The ways in a list of them.
+    pub(crate) fn list(ways: &[Value]) -> Option<Vec<TableWay>> {
+        ways.iter().map(Self::from_json).collect()
+    }
+
+    /// The way that the part `item` of a phase says it is.
+    pub(super) fn of(item: &Value) -> Option<TableWay> {
+        item.get("way").filter(|_| item.as_object().is_some_and(|part| part.len() == 2)).and_then(Self::from_json)
+    }
+
+    pub(super) fn part(&self, letters: Vec<i64>) -> Value {
+        let Value::Object(mut part) = literal(letters) else { unreachable!("a part is an object") };
+        part.insert("way".to_owned(), self.to_json());
+        Value::Object(part)
+    }
+}
+
+/// The parts of a phase in which `standing` stood and the solver enters `letters`: a way of the table stays one where its
+/// letters still stand together, and all the rest is the solver's. A way of one turn stays one only where the word begins
+/// or ends with it, since a turn among others is the solver's own.
+pub(super) fn keeping_ways(letters: &[i64], standing: &[Value]) -> Vec<Value> {
+    let (mut items, mut rest) = (Vec::new(), letters);
+    for item in standing.iter().filter(|item| TableWay::of(item).is_some()) {
+        let way = spelled(item).unwrap_or_default();
+        let at = match &way[..] {
+            [] => None,
+            [_] if rest.ends_with(&way) && !rest.starts_with(&way) => Some(rest.len() - 1),
+            [_] => rest.starts_with(&way).then_some(0),
+            _ => rest.windows(way.len()).position(|word| word == way),
+        };
+        let Some(at) = at else { continue };
+        items.extend((at > 0).then(|| literal(rest[..at].to_vec())));
+        items.push(item.clone());
+        rest = &rest[at + way.len()..];
+    }
+    items.extend((!rest.is_empty()).then(|| literal(rest.to_vec())));
+    items
+}
+
 fn invalid(detail: impl Into<String>) -> Error {
     Error::new(code::NAMED_OBJECT_INVALID, detail)
 }
@@ -57,9 +139,14 @@ fn changed(detail: impl Into<String>) -> Error {
 }
 
 /// The two phases that a way fills, by the names of their records, which a journal keeps in rising order.
-fn around(way: &[i64]) -> Vec<RecordWrite> {
+/// Without `mark`, as before the ways said whose they are.
+fn around(way: &[i64], mark: Option<&TableWay>) -> Vec<RecordWrite> {
     let phase = |name: &str, letters: Vec<i64>| {
-        let parts = if letters.is_empty() { Vec::new() } else { vec![literal(letters)] };
+        let parts = match mark {
+            _ if letters.is_empty() => Vec::new(),
+            Some(mark) => vec![mark.part(letters)],
+            None => vec![literal(letters)],
+        };
         RecordWrite { name: name.to_owned(), value: Some(phase_value(USE, name, parts)) }
     };
     vec![phase(CLEANUP, way.to_vec()), phase(PREPARE, undone(way))]
@@ -71,25 +158,17 @@ fn result_of(writes: &[RecordWrite]) -> String {
     digest(&Value::Array(writes.iter().map(payload).collect()))
 }
 
+/// Why a press that came without a place has no list: what is wrong with the place or with the table's way to it, or else
+/// that only the window's press gives one.
+fn unlisted(base: Result<i64, Error>) -> Error {
+    let elsewhere = || Error::new(code::ROW_NOT_BUILT, "press the search in the window: only it can show the list");
+    base.err().unwrap_or_else(elsewhere)
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The place that `named`, `target` or `wanted`, says now, or why the table has no way to it.
     pub fn setup_place(&self, named: &str) -> Result<SetupPlace, Error> {
-        self.setup_mode()?;
-        if !matches!(named, "target" | "wanted") {
-            return Err(Error::new(code::ARGUMENT_FORM, "the ways are for the Target or for the wanted piece"));
-        }
-        let target = self.current_target().ok_or_else(|| invalid("name a wanted piece and its Target first"))?;
-        if !target.current {
-            return Err(changed("the puzzle has turned since you named the Target, so name it again"));
-        }
-        let at = &self.positions(&[target.piece])?[0];
-        let position = match named {
-            "target" => target.destination,
-            _ => at.position.ok_or_else(|| invalid("the wanted piece is off the lattice"))? as i64,
-        };
-        let Ok(orbit) = usize::try_from(at.orbit) else {
-            return Err(invalid("the centre of a cell never moves, so no way leads to it"));
-        };
+        let (orbit, position) = self.named_place(named)?;
         let buffers = match roles::buffers(self) {
             [Some(a), Some(b)] => [a, b],
             [None, None] => return Err(invalid("name the buffers A and B first")),
@@ -108,6 +187,27 @@ impl<S: Store> CommandLayer<S> {
             return Err(invalid(format!("position {position} is one of your buffers, and no way leads to a buffer")));
         }
         Ok(SetupPlace { orbit: orbit as i64, position, buffers })
+    }
+
+    /// The orbit and the position that `named` says now.
+    fn named_place(&self, named: &str) -> Result<(usize, i64), Error> {
+        self.setup_mode()?;
+        if !matches!(named, "target" | "wanted") {
+            return Err(Error::new(code::ARGUMENT_FORM, "the ways are for the Target or for the wanted piece"));
+        }
+        let target = self.current_target().ok_or_else(|| invalid("name a wanted piece and its Target first"))?;
+        if !target.current {
+            return Err(changed("the puzzle has turned since you named the Target, so name it again"));
+        }
+        let at = &self.positions(&[target.piece])?[0];
+        let position = match named {
+            "target" => target.destination,
+            _ => at.position.ok_or_else(|| invalid("the wanted piece is off the lattice"))? as i64,
+        };
+        match usize::try_from(at.orbit) {
+            Ok(orbit) => Ok((orbit, position)),
+            Err(_) => Err(invalid("the centre of a cell never moves, so no way leads to it")),
+        }
     }
 
     /// Every way of the table to `place`, in the table's order.
@@ -199,8 +299,18 @@ impl<S: Store> CommandLayer<S> {
             return Err(invalid(format!("the table has no way {node} to position {position}")));
         }
         let way = self.setup_way(orbit, node)?.word;
-        let writes = around(&way);
+        let entry = c600_kernel::build().rsplit(':').next().unwrap_or_default().to_owned();
+        let table = self.kernel.trees_sha256().to_owned();
+        let mark = TableWay { named: named.to_owned(), orbit, position, node, entry, table };
+        let writes = around(&way, Some(&mark));
         self.fits_around(&writes)?;
+        // As with the working orbit: a press that changes nothing must not cost what a redo can bring back.
+        let stands = |write: &RecordWrite| {
+            self.record(&write.name).map(|held| &held.payload) == write.value.as_ref().map(|value| &value.payload)
+        };
+        if writes.iter().all(stands) {
+            return Err(invalid("this way stands in the draft already"));
+        }
         Ok((place, way, writes))
     }
 
@@ -211,6 +321,37 @@ impl<S: Store> CommandLayer<S> {
         let held: Vec<(&str, Vec<Value>)> = writes.iter().map(|write| (&*write.name, items(write))).collect();
         let phases: Vec<(&str, &[Value])> = held.iter().map(|(name, items)| (*name, &**items)).collect();
         self.phases(None, &phases).map(drop)
+    }
+
+    /// The ways of the table that `items` name, each once and in order: the parts that are one, and those of which a macro
+    /// among them was made.
+    pub(super) fn ways_in(&self, items: &[Value]) -> Vec<TableWay> {
+        let mut ways = Vec::new();
+        for item in items {
+            let name = || item.get("record").and_then(Value::as_str);
+            let saved = || Macro::from_payload(&self.record(name()?)?.payload).map(|saved| saved.ways());
+            let found = TableWay::of(item).map(|way| vec![way]).or_else(saved).unwrap_or_default();
+            for way in found {
+                if !ways.contains(&way) {
+                    ways.push(way);
+                }
+            }
+        }
+        ways
+    }
+
+    /// Whether `mark` is what the table says of the way `letters` to the place that the solver names now. The kernel's
+    /// sources are not compared: another build wrote what an old journal holds.
+    fn is_marked(&self, mark: &TableWay, letters: &[i64]) -> bool {
+        self.named_place(&mark.named).is_ok_and(|at| at == (mark.orbit as usize, mark.position))
+            && self.table_word(mark).is_some_and(|word| word == letters)
+    }
+
+    /// The letters that the table has for `mark`, if it has such a way.
+    pub(super) fn table_word(&self, mark: &TableWay) -> Option<Vec<i64>> {
+        let at = self.kernel.setup_nodes(mark.orbit, mark.position).ok()?;
+        let there = mark.table == self.kernel.trees_sha256() && at.contains(&(mark.node as usize));
+        self.setup_way(mark.orbit, mark.node).ok().filter(|_| there).map(|way| way.word)
     }
 
     pub(super) fn write_setup(
@@ -225,7 +366,9 @@ impl<S: Store> CommandLayer<S> {
             let asked = args.get("for").expect("the names check saw it");
             let (Some(named), Some(position)) = (asked.get("named").and_then(Value::as_str), asked.get("position"))
             else {
-                return refused(code::ROW_NOT_BUILT, "press the search in the window: only it can show the list");
+                // The host sends a press on as it came where it found no place, or no base for it.
+                let place = self.setup_place(asked.as_str().unwrap_or_default());
+                return Err(unlisted(place.and_then(|place| self.setup_base(&place))));
             };
             if Value::Int(self.setup_place(named)?.position) != *position {
                 return Err(changed("you name another place now, so press the search again"));
@@ -242,8 +385,9 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether a stored completion under a row of this file is one that `setup.row.use` made: Cleanup and Prepare and no
-    /// other record, Prepare what undoes Cleanup, around a Core that stood there, by the solver. The buffers and the named
-    /// place are not judged again: they decided what the solver could pick, and a phase says nothing of them.
+    /// other record, Prepare what undoes Cleanup, around a Core that stood there, by the solver, and marked with the way
+    /// of the table that the letters are ([`Self::is_marked`]). A journal from before the mark has bare letters. The
+    /// buffers are not judged again: they decided what the solver could pick, and a phase says nothing of them.
     pub(super) fn replay_setup(&self, stored: &Transaction) -> Result<(), Error> {
         let bad = || {
             let detail = format!("{}: phases that `{}` does not write", stored.event, stored.row);
@@ -251,15 +395,30 @@ impl<S: Store> CommandLayer<S> {
         };
         let shell = matches!(stored.caller, Caller::Shell) && !stored.confirm && stored.budget.is_none();
         let way = stored.records.first().and_then(|write| parts(write.value.as_ref()?)).and_then(|items| match items {
-            [] => Some(Vec::new()),
-            [item] => item.get("letters")?.as_array()?.iter().map(Value::as_i64).collect::<Option<Vec<i64>>>(),
+            [] => Some((Vec::new(), None)),
+            [item] => Some((spelled(item)?, TableWay::of(item))),
             _ => None,
         });
-        let own = way.is_some_and(|way| around(&way) == stored.records);
+        let own = way.is_some_and(|(way, mark)| {
+            around(&way, mark.as_ref()) == stored.records && mark.is_none_or(|mark| self.is_marked(&mark, &way))
+        });
         let result = stored.result.as_deref() == Some(&*result_of(&stored.records));
         if stored.row != USE || !shell || !own || !result || self.setups_gate(USE).is_err() {
             return Err(bad());
         }
         self.fits_around(&stored.records).map_err(|_| bad())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table in `assets` has no such way, and a damaged one does not load, so the failed check itself stands in.
+    #[test]
+    fn a_search_whose_way_fails_its_check_says_so() {
+        let failed = Error::new(CERTIFICATE, "the way does not carry what the table says");
+        assert_eq!(unlisted(Err(failed.clone())), failed);
+        assert_eq!(unlisted(Ok(0)).detail, "press the search in the window: only it can show the list");
     }
 }

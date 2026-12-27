@@ -29,6 +29,10 @@
 //! - A key has one entry in one context. Of two in a file by hand one counts; the other one is among the dropped entries
 //!   with the code `duplicate`, and the next write leaves it out.
 //!
+//! The solver's own copies of shipped modules (K2's package C3b) are listed, made, checked and kept by
+//! [`m6h_overlay_copies`] ([`copies`]). One takes the place of its shipped module by an entry of the overlay, which goes the
+//! way of every other change.
+//!
 //! The answers are JSON ([`crate::m6h_answer`]) with `version` [`OVERLAY_VERSION`]. A fault of the overlay's own is in an
 //! answer or in a refusal's message, which name files and never a folder. The exports' C# declarations belong in
 //! `HostLibrary.Overlay.cs`.
@@ -56,6 +60,8 @@ use c600_session::JournalStore;
 use crate::results::{refused, Refusal};
 use crate::turns::{self, Puzzle};
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
+
+mod copies;
 
 /// The version field of every JSON object this module answers.
 pub const OVERLAY_VERSION: i64 = 1;
@@ -135,6 +141,8 @@ impl PartialEq for Place {
 struct Shown {
     id: u64,
     prepared: Prepared,
+    /// The digest that the solver was shown.
+    digest: String,
     /// What the session's modules had registered when the preview was made.
     tools: LiveTools,
     /// The session that was open then, if any.
@@ -331,6 +339,11 @@ pub struct Overlay {
     last_run: u64,
     /// A lay for the window, with the opening that issued it for a live step, if any.
     unseen: Option<Option<Place>>,
+    judged: copies::Judged,
+    /// The requests about the copies that a thread does beside the frame.
+    jobs: copies::Jobs,
+    /// What the solver must be told once of the archive of the copies ([`copies::mended`]).
+    mended: Option<String>,
 }
 
 /// Starts the check of the program's files beside `assets`, the folder that the kernel was loaded from, using the
@@ -576,11 +589,16 @@ impl Overlay {
         self.store.as_ref().ok_or_else(|| refuse("the overlay is not open"))
     }
 
+    /// `product` with `tools`, and with what the program finds now of the copies that `file` names.
+    fn with(&self, product: &Product, tools: &LiveTools, file: &File) -> Product {
+        Product { copies: Some(self.copies(file)), ..with_tools(product, tools) }
+    }
+
     /// `file` over the product with `tools` taking part in per-binding checks, or a refusal when not laid yet.
     fn over(&self, file: &File, tools: &LiveTools) -> Result<Laid, Failure> {
         self.product
             .as_ref()
-            .map(|product| lay(&with_tools(product, tools), file))
+            .map(|product| lay(&self.with(product, tools, file), file))
             .ok_or_else(|| refuse("the overlay is not laid yet"))
     }
 
@@ -598,7 +616,7 @@ impl Overlay {
         let then = self.over(prepared.overlay(), &tools)?;
         let [changes, stored] = self.lists(prepared.overlay(), &then)?;
         self.previews += 1;
-        self.prepared = Some(Shown { id: self.previews, prepared, tools, place, way });
+        self.prepared = Some(Shown { id: self.previews, prepared, digest: then.digest.clone(), tools, place, way });
         let answer = json::object([
             ("version", Value::Int(OVERLAY_VERSION)),
             ("id", Value::Int(self.previews as i64)),
@@ -675,7 +693,8 @@ impl Overlay {
         let recorded = view.recorded.as_ref();
         let no_effect = recorded.map_or(Value::Array(Vec::new()), Recorded::no_effect);
         let (recorded, waits) = recorded.map(Recorded::told).map_or((None, None), |(word, why)| (Some(word), why));
-        let line = self.store.as_mut().and_then(Store::take_notice);
+        let lines = [self.store.as_mut().and_then(Store::take_notice), self.mended.take()];
+        let line = lines.into_iter().flatten().reduce(|one, other| format!("{one} {other}"));
         let found = self.store.as_ref().map(Store::found);
         let file = match found {
             _ if unreadable => "unreadable",
@@ -829,6 +848,8 @@ fn write(
         let overlay = held(shell)?;
         overlay.laid = Some(laid);
         overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
+        let stands = overlay.stands();
+        shell.bench.stand(stands);
     }
     Ok(written?)
 }
@@ -858,13 +879,15 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
     if let Some(base) = base.filter(|_| unreadable.is_none() || overlay.laid.is_none()) {
         let empty = File::default();
         let file = overlay.store.as_ref().filter(|_| unreadable.is_none()).map_or(&empty, Store::overlay);
-        let next = lay(&with_tools(base, &tools), file);
+        let next = lay(&overlay.with(base, &tools, file), file);
         if overlay.laid.as_ref() != Some(&next) {
             let specs = bindings(shell, &next)?;
             install(shell, specs)?;
             let overlay = held(shell)?;
             overlay.laid = Some(next);
             overlay.unseen = Some(None);
+            let stands = overlay.stands();
+            shell.bench.stand(stands);
         }
     }
     if let Some(product) = product {
@@ -915,7 +938,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
                 }
             } else if step.from() == digest {
                 let step = step.clone();
-                let product = with_tools(product, tools);
+                let product = overlay.with(product, tools, file);
                 let why = c600_overlay::step(&product, file, &step)
                     .err()
                     .unwrap_or_else(|| "the file holds the starting settings of this step".into());
@@ -999,7 +1022,7 @@ fn following(shell: &mut ShellHost, one: &OverlayStep) -> Result<Prepared, Failu
     let overlay = held(shell)?;
     let product = overlay.product.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
     let store = overlay.store()?;
-    let (next, _) = step(&with_tools(product, &tools), store.overlay(), one).map_err(refuse)?;
+    let (next, _) = step(&overlay.with(product, &tools, store.overlay()), store.overlay(), one).map_err(refuse)?;
     let prepared = if &next == store.overlay() { store.unchanged() } else { store.prepare(next) };
     prepared.map_err(refuse)
 }
@@ -1105,7 +1128,16 @@ fn carry_out(
                 return Err(stale(&format!("there is no layout {layout}")));
             }
         }
-        _ => held(shell)?.store()?.check(&shown.prepared).map_err(|e| CommitFault { recorded: stands, ..e.into() })?,
+        _ => {
+            let overlay = held(shell)?;
+            overlay.store()?.check(&shown.prepared).map_err(|e| CommitFault { recorded: stands, ..e.into() })?;
+            // Only a copy can be another one than it was: its files lie beside the overlay.
+            if overlay.over(shown.prepared.overlay(), &shown.tools)?.digest != shown.digest {
+                return Err(stale(
+                    "one of your own modules changed on the disk after this preview was made; prepare it again",
+                ));
+            }
+        }
     }
     let one = match &shown.way {
         Way::File => return write(shell, shown.prepared, false, hook),
@@ -1147,7 +1179,9 @@ pub unsafe extern "C" fn m6h_overlay_open(
             if overlay.store.is_some() {
                 return Err(refuse("the overlay is open already"));
             }
-            overlay.store = Some(Store::open(folder, safe_mode != 0));
+            let store = Store::open(folder, safe_mode != 0);
+            overlay.mended = copies::mended(&store.archive());
+            overlay.store = Some(store);
             shell.bench.account_in(folder);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
@@ -1292,6 +1326,13 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
 ///   `customisation`, is refused.
 /// - `{"retry": true}` prepares the recorded change that [`m6h_overlay_state`] calls `pending` or `incomplete`, or refuses it with the reason why it still cannot be put in force.
 ///
+/// Three more change the overlay file in force in one thing, the copy that stands in for a shipped module (package C3b):
+///
+/// - `{"tool": {"replaces": <the shipped module>, "module": <the copy>, "digest": <its digest>}}` puts that copy, as
+///   [`m6h_overlay_copies`] lists it, in the place of the shipped module, or refuses it with the reason. A whole overlay file
+///   that brings in a copy is held to the same.
+/// - `{"shipped": <the shipped module>}` and `{"shipped": null}` give one place, or every one, back to the shipped module.
+///
 /// # Safety
 ///
 /// `handle` is a live handle that no other thread is using; `overlay` points to `overlay_len` readable bytes; `out_id`
@@ -1313,9 +1354,11 @@ pub unsafe extern "C" fn m6h_overlay_preview(
                 Some(request) if request.contains_key("customisation") => return Err(refuse(NO_RUN)),
                 Some(request) if request.contains_key("run") => script(shell, request)?,
                 Some(request) if request.contains_key("retry") => retry(shell, request, view.recorded)?,
-                _ => {
-                    let file = File::parse(bytes);
+                request => {
+                    let asked = request.map_or(Ok(None), |request| copies::asked(shell, request))?;
+                    let file = asked.map_or_else(|| File::parse(bytes), Ok);
                     let file = file.map_err(|fault| (M6H_E_INVALID_ARGUMENT, format!("the overlay: {fault}")))?;
+                    copies::entering(shell, &file)?;
                     let (one, twice) = single(shell, &file)?;
                     left = twice;
                     (held(shell)?.store()?.prepare(one).map_err(refuse)?, Way::File)
@@ -1326,7 +1369,9 @@ pub unsafe extern "C" fn m6h_overlay_preview(
     }
 }
 
-/// Prepares the way back to the overlay before the last write, as [`m6h_overlay_preview`] prepares a write.
+/// Prepares the way back to the overlay before the last write, as [`m6h_overlay_preview`] prepares a write. A copy that the
+/// earlier overlay had in the place of a shipped module and that cannot be read any more is left out, and `dropped` says so
+/// first, with the code `not-there`.
 ///
 /// # Safety
 ///
@@ -1338,7 +1383,12 @@ pub unsafe extern "C" fn m6h_overlay_undo(handle: *mut ShellHost, out_id: *mut u
         with_host(handle, |shell| {
             preview_base(shell)?;
             let prepared = held(shell)?.store()?.undo().map_err(refuse)?;
-            let (one, left) = single(shell, prepared.overlay())?;
+            let (one, mut left) = single(shell, prepared.overlay())?;
+            if !prepared.without().is_empty() {
+                let tools = live_tools(shell);
+                let rest = left.map_or_else(|| held(shell)?.over(&one, &tools).map(|laid| laid.dropped), Ok)?;
+                left = Some([prepared.without(), &rest].concat());
+            }
             show(shell, prepared.with(one), Way::File, left, out_id)
         })
     }
@@ -1371,7 +1421,8 @@ fn script(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(P
     in_use(&tools, done)?;
     let product = overlay.product.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
     let store = overlay.store()?;
-    let plan = plan(&with_tools(product, &tools), store.overlay(), layout, &done.operations, &done.run);
+    let product = overlay.with(product, &tools, store.overlay());
+    let plan = plan(&product, store.overlay(), layout, &done.operations, &done.run);
     let (plan, operations) = (plan.map_err(refuse)?, done.operations.clone());
     let prepared = if plan.change.layout_only() { store.unchanged() } else { store.prepare(plan.overlay) };
     let prepared = prepared.map_err(refuse)?;
@@ -1462,4 +1513,56 @@ unsafe fn show(
 pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> i32 {
     // SAFETY: the contract.
     unsafe { with_host(handle, |shell| commit_with_hook(shell, id, &mut |_| Ok(()))) }
+}
+
+/// Answers `request` (UTF-8 JSON, `request_len` bytes) about the solver's own copies of shipped modules ([`crate::m6h_answer`]).
+/// A copy is named by `module` and `digest`, as the list has them. No request puts one in use: [`m6h_overlay_preview`] does.
+///
+/// Two requests are answered at once, from memory:
+///
+/// - `{"do": "stands"}` has what is in use in the place of a shipped module, for `m6e_set_modules`: `{"version", "stands":
+///   [{"replaces", "digest", "line": [{"record", "text"}], "reason"}]}`, with a `reason` and no line for a copy that cannot be
+///   used. It is the same until the overlay in force changes.
+/// - `{"do": "take"}` has the oldest finished answer to one of the others, once: `{"version", "number", "answer", "refused",
+///   "waits"}`. `refused` is the sentence for the solver where there is no `answer`. Without a finished one `number` is null,
+///   and `waits` says whether another call may have one.
+///
+/// Every other one is done beside the frame, one at a time and in their order. The call gives `{"version", "number"}`, and
+/// `take` the answer with that number, which no other request of this handle has. A newer list takes the place of one that
+/// waits, whose number is answered never. What is asked for is refused when another window of the program keeps the folder
+/// for 5 s. The end of the handle drops what is not done.
+///
+/// | request | answer |
+/// |---|---|
+/// | `{"do": "list"}` | `{"version", "safe_mode", "modules", "entries", "copies", "told"}` |
+/// | `{"do": "copy", "module"}` or with `digest` | a new copy of a shipped module or of a copy: `{"version", "module", "digest", "replaces", "line", "text", "told"}` |
+/// | `{"do": "text", "module", "digest"}` | the same of a copy that is there |
+/// | `{"do": "check", "module", "digest"}` or with `text` | whether it, or the changed `text`, may take the place: `{"version", "module", "replaces", "fits", "reason", "exports"}` |
+/// | `{"do": "keep", "module", "digest", "text"}` | keeps the changed text beside the one before, with a digest of its own; answers as `text` |
+/// | `{"do": "remove", "name"}` | removes a file that was set aside, and answers the list |
+///
+/// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as
+///   `{"replaces", "module", "digest", "in_use", "reason"}`: with a reason the shipped module works in its place.
+/// - `copies` is the archive, each as `{"name", "state", "module", "replaces", "line", "outdated", "in_use", "reason"}`.
+///   `state` is `whole`, `damaged` or `set-aside`, and `name` its digest, or the file's name for one that was set aside. `line`
+///   is what it was copied from, its parent first and the shipped module last. `outdated` says that the shipped module has
+///   another text by now. `reason` says why it cannot be used, and is null for one that can.
+/// - `text` is for a script of the session that is shown as `opened` ([`crate::programs::m6h_program_text`]): the host knows
+///   it as a copy, in this session only: once another one is open, the answers of `copy` and `text` are refused. A changed
+///   text is kept once its script was saved, as the text that the host then knows as this copy's.
+/// - `exports` is each export as `{"name", "became"}`, which is `same`, `other` or `added`.
+/// - `told` are sentences that the solver must see: what a write did to a damaged file, or why nothing is listed.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `request` points to `request_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_overlay_copies(handle: *mut ShellHost, request: *const u8, request_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            shell.answer = copies::ask(shell, utf8(request, request_len, "request")?)?.canonical();
+            Ok(())
+        })
+    }
 }

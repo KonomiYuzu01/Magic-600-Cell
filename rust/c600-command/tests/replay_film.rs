@@ -20,8 +20,8 @@ use c600_command::replay::{
 use c600_command::{
     code, draft_args, identity_json, Caller, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames,
     MemoryStore, Note, Provenance, Receipt, Secret, Shell, Status, Store, Table, Transaction, TransactionKind,
-    JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW,
-    RECORD_ROW, ROLLBACK_ROW, SCRAMBLE_ROW,
+    CHECKPOINT_RESTORE_ROW, CHECKPOINT_SAVE_ROW, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
+    MARK_PREFIX, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SCRAMBLE_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_jumble::codes::PIECE_WOULD_MOVE;
@@ -338,6 +338,16 @@ impl LiveSolve {
 
     fn reset(&mut self) {
         self.ok("session.reset", object([("session", text("s-replay")), ("confirm", Value::Bool(true))]));
+    }
+
+    fn mark(&mut self, name: &str) {
+        let args = [("name", text(name)), ("revision", self.layer.revision().to_json())];
+        self.ok(CHECKPOINT_SAVE_ROW, object(args));
+    }
+
+    fn return_to(&mut self, name: &str) {
+        let mark = object([("record", text(&format!("{MARK_PREFIX}{name}"))), ("version", Value::Int(1))]);
+        self.ok(CHECKPOINT_RESTORE_ROW, object([("checkpoint", mark), ("confirm", Value::Bool(true))]));
     }
 
     fn jumble_on(&mut self) {
@@ -1445,6 +1455,63 @@ fn three_episodes_are_undone_to_the_start_and_redone() {
     film_is_the_solve(&solve);
 }
 
+/// A mark moves nothing and has no place in the film. A return to one is its turns, with Jumble off and on, also when it
+/// is undone and redone.
+#[test]
+fn a_return_to_a_mark_is_in_the_film() {
+    let mut solve = LiveSolve::new("returns", true);
+    solve.commit(&[3, 5]);
+    solve.mark("off");
+    solve.commit(&[7, 9]);
+    solve.return_to("off");
+    solve.undo();
+    solve.redo();
+    solve.commit(&[11]);
+    solve.return_to("off");
+    solve.jumble_on();
+    solve.jumble_twist(0, 1);
+    solve.mark("on");
+    solve.jumble_twist(0, 2);
+    solve.return_to("on");
+    solve.undo();
+    solve.redo();
+    solve.jumble_off();
+    film_is_the_solve(&solve);
+}
+
+/// A journal in which a commit calls itself a return, and one whose return was not confirmed, have no film.
+#[test]
+fn a_return_that_no_mark_leads_to_has_no_film() {
+    let mut solve = LiveSolve::new("forged-return", false);
+    solve.mark("start");
+    solve.commit(&[3, 5]);
+    solve.return_to("start");
+    // The genesis, the mark, the commit and the return.
+    for (frame, field, value) in [(2, "row", text(CHECKPOINT_RESTORE_ROW)), (3, "confirm", Value::Bool(false))] {
+        let journal = fs::read(solve.root.join("journal")).unwrap();
+        let (mut out, mut at, mut frames) = (Vec::new(), 0, 0);
+        while at < journal.len() {
+            let len = u32::from_le_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
+            let mut read = json::parse(&journal[at + 8..at + 8 + len]).unwrap();
+            if let Value::Object(read) = &mut read {
+                if let Some(Value::Object(tx)) = read.get_mut("transaction").filter(|_| frames == frame) {
+                    assert_ne!(tx.insert(field.to_owned(), value.clone()), Some(value.clone()));
+                    tx.insert("confirm".to_owned(), Value::Bool(field == "row"));
+                }
+            }
+            out.extend_from_slice(&FolderStore::frame(read.canonical().as_bytes()));
+            (at, frames) = (at + 8 + len + 32, frames + 1);
+        }
+        let folder = temp_folder("forged-return-journal");
+        let _guard = TempDir(folder.clone());
+        copy_folder(&solve.root, &folder);
+        fs::write(folder.join("journal"), out).unwrap();
+        let film = replay::plan(&folder, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop);
+        assert_eq!(film.unwrap_err().code, code::UNADMITTED_JOURNAL_ACTION, "{field}");
+    }
+    film(&solve.root, None);
+}
+
 /// More exits than the reader keeps the poses of: it plays the older ones again, from the journal.
 #[test]
 fn a_long_row_of_exits_is_undone_and_redone() {
@@ -2244,4 +2311,45 @@ fn bench_silence_and_jumble() {
     let menu = Some(jumble_menu());
     let film = drain_all(&mut replay::open(&solve.root, plan.expect("a plan"), kernel(), menu).expect("open"));
     println!("BENCH jumble: film={:?} positions={}", start.elapsed(), film.len());
+}
+
+/// A solve whose time was kept is read again whatever began it: a mixing, a reset, and an undo or redo across one.
+#[test]
+fn a_timed_solve_replays_across_its_beginnings() {
+    let mut solve = LiveSolve::new("timed", false);
+    let timed = |solve: &mut LiveSolve, after: &str| {
+        solve.ok("session.timer.start", object([]));
+        solve.ok("session.timer.stop", object([]));
+        let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop);
+        assert!(plan.is_ok(), "after {after}: {:?}", plan.err());
+    };
+    timed(&mut solve, "the start");
+    solve.scramble(20);
+    timed(&mut solve, "a mixing");
+    solve.commit(&[1]);
+    timed(&mut solve, "a turn");
+    solve.undo();
+    solve.undo();
+    timed(&mut solve, "the mixing's undo");
+    solve.redo();
+    timed(&mut solve, "the mixing's redo");
+    solve.reset();
+    timed(&mut solve, "a reset");
+    solve.undo();
+    timed(&mut solve, "the reset's undo");
+    solve.commit(&[2, 3, 4]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 1);
+    timed(&mut solve, "a part's undo");
+    solve.mark("mixed");
+    solve.commit(&[5, 6]);
+    timed(&mut solve, "turns after a mark");
+    solve.return_to("mixed");
+    timed(&mut solve, "a return to the mark");
+    solve.undo();
+    timed(&mut solve, "the return's undo");
+    solve.commit(&[7]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 0);
+    timed(&mut solve, "an entry's undo in whole");
 }

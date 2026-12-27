@@ -534,7 +534,7 @@ fn closed(step: &mut Step) {
 }
 
 /// The typed result of `open`'s completed job, which its completion names by digest: a preview's summary, a comparison,
-/// a repair list, a document service's answer or the value a program returned (`reported`). A menu word that builds no
+/// a repair list, a check, a document service's answer or the value a program returned (`reported`). A menu word without a
 /// preview has its typed reason instead (`preview_refused`), by the reason's own digest.
 fn typed(
     layer: &CommandLayer<JournalStore>,
@@ -571,6 +571,8 @@ fn typed(
         ("repair_list", value.clone())
     } else if let Some(value) = layer.jumble_scramble_result(job) {
         ("scramble", value.clone())
+    } else if let Some(value) = layer.checked(job) {
+        ("check", value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
@@ -1846,6 +1848,7 @@ impl Turns {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
                 self.scrambling.turn(layer);
+                self.computing.turn_checks(layer);
                 self.reads.turn(layer, &self.exact);
             }
             layer.run_jobs();

@@ -1780,7 +1780,7 @@ class C14HistoryViews(unittest.TestCase):
         self.assertIn('public const string HoverFault = "d03-history-hover";', ui)
         self.assertIn('GD.Print($"LOOKLAB_D03_HISTORY_OUTLINE entries={moves.Entries.Count} outlined={outlined}");', ui)
         lane = text(LAB / "lane_d03.py")
-        self.assertIn('"d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\\d* outlined=[1-9]\\d*",),', lane)
+        self.assertIn('"d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\\d* outlined=[1-9]\\d*",', lane)
         self.assertIn('("d03-ui", "d03-history-hover"),', lane)
         self.assertIn("if sum(re.fullmatch(also, line) is not None for line in result.stdout.splitlines()) != 1:", lane)
 
@@ -1851,7 +1851,7 @@ class C15Compare(unittest.TestCase):
         # The control is direct manipulation, as the scrub's click is: it runs no row, and no row is named for it.
         self.assertNotIn("Safe.Raise(Command", held[:held.index("head.AddChild(flip);")])
         # Off until a host turns it on: the shell does, with D02 on; Look Lab's own preview view has none.
-        live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name != "D03UiC.cs")
+        live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name not in ("D03UiC.cs", "K2DraftUi.cs"))
         self.assertNotIn("Flips", live)
         preview = text(PROJECT / "D02" / "ShellPreview.cs")
         self.assertIn("panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };", preview)

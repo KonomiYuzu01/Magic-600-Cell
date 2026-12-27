@@ -31,13 +31,15 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_platform::sync_directory;
 
-use crate::file::{create_temp, read, set_aside_locked, write_and_sync, FolderLock, FILE, MAX_BYTES, VERSIONS};
+use crate::file::{create_temp, read, set_aside_locked, write_and_sync, FolderLock, FILE, LOCK, MAX_BYTES, VERSIONS};
 use crate::form::{is_sha256_hex, Overlay, Product, Tool};
 use crate::lay::{lay, Dropped};
 use crate::read::{Reason, MAX_TEXT};
@@ -56,6 +58,10 @@ const ARCHIVE: &str = "archive";
 const FORMAT: &str = "magic600-own-module";
 const ARCHIVE_FORMAT: &str = "magic600-own-modules";
 const VERSION: i64 = 1;
+/// How long a write tries for the lock that another window of the program holds, and how often.
+const PATIENCE: Duration = Duration::from_secs(5);
+const STEP: Duration = Duration::from_millis(10);
+const HELD: &str = "another window of the program is writing in this folder; try again";
 
 /// An own module as the host gives it and gets it back. `record` is one line with its end, which this crate does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +113,8 @@ pub enum Held {
 #[derive(Clone, Debug)]
 pub struct Archive {
     pub(crate) folder: PathBuf,
+    /// Set when its caller goes ([`Archive::until`]).
+    stop: Arc<AtomicBool>,
 }
 
 /// What stands at the place of a module.
@@ -180,6 +188,36 @@ fn parse(file: &[u8]) -> Option<(String, Own, Option<String>)> {
 }
 
 impl Archive {
+    pub(crate) fn of(folder: &Path) -> Archive {
+        Archive { folder: folder.to_owned(), stop: Arc::default() }
+    }
+
+    /// The same archive for a thread that must end soon once `stop` is set: it reads no further file then and waits for no
+    /// lock, so what it does is refused.
+    pub fn until(self, stop: &Arc<AtomicBool>) -> Archive {
+        Archive { stop: Arc::clone(stop), ..self }
+    }
+
+    /// The overlay's lock, tried for as long as [`PATIENCE`] and the caller allow.
+    fn lock(&self) -> Result<FolderLock, String> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match FolderLock::try_acquire(&self.folder, LOCK) {
+                Ok(guard) => return Ok(guard),
+                Err(error) if error.kind() != ErrorKind::WouldBlock => return Err(error.kind().to_string()),
+                Err(_) if self.stop.load(Ordering::Relaxed) || Instant::now() >= deadline => {
+                    return Err(HELD.to_owned())
+                }
+                Err(_) => std::thread::sleep(STEP),
+            }
+        }
+    }
+
+    /// The overlay's folder, which the archive lies in.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     fn modules(&self) -> PathBuf {
         self.folder.join(MODULES)
     }
@@ -206,6 +244,9 @@ impl Archive {
         let at = |why: &str| format!("{MODULES}/{} {why}", file_name(digest));
         if !is_sha256_hex(digest) {
             return Look::Bad("its digest is not a SHA-256 digest".to_owned());
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return Look::Bad(at("was not read, since the program is closing"));
         }
         // Neither the folder nor the file is a link to another place.
         let path = self.modules().join(file_name(digest));
@@ -307,14 +348,18 @@ impl Archive {
 
     /// Makes [`IDENTITY`] again when it is lost and every whole module says the same name, and tells what was done, in
     /// sentences for the solver; nothing when there is nothing to do. The host asks at each start, before
-    /// [`Archive::found`]. The refusal says what the solver can do.
+    /// [`Archive::found`], and with each list. It waits for no lock: while another window writes, it says so, and the next
+    /// call tries again. The refusal says what the solver can do.
     pub fn mend(&self) -> Result<Vec<String>, String> {
         let failed = |error: io::Error| format!("{MODULES}/{IDENTITY} cannot be looked at ({})", error.kind());
         let there = files(&self.modules()).map_err(failed)?;
         if matches!(self.identity()?, Name::Known(_)) || !there.iter().any(|(name, _)| module_of(name).is_some()) {
             return Ok(Vec::new());
         }
-        let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
+        let _guard = FolderLock::try_acquire(&self.folder, LOCK).map_err(|error| match error.kind() {
+            ErrorKind::WouldBlock => format!("{MODULES}/{IDENTITY} is not whole, and {HELD}"),
+            _ => failed(error),
+        })?;
         let mut told = Vec::new();
         let safe = |error: io::Error| {
             format!("{MODULES}/{IDENTITY} was written, but may not survive a power cut ({})", error.kind())
@@ -429,7 +474,7 @@ impl Archive {
         let modules = self.modules();
         hook(KeepStep::MakeFolder).and_then(|()| fs::create_dir_all(&modules)).map_err(failed)?;
         hook(KeepStep::Lock).map_err(failed)?;
-        let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
+        let _guard = self.lock().map_err(|why| refused(&why))?;
         hook(KeepStep::SyncFolder).and_then(|()| sync_directory(&self.folder)).map_err(failed)?;
         // Only a holder of the lock writes here, so a temporary file is one that a stop left.
         let left = |name: &str| name.starts_with("overlay.own-") && name.ends_with(".tmp");
@@ -511,7 +556,7 @@ impl Archive {
         };
         let failed = |error: io::Error| format!("{called} was not removed: {}", error.kind());
         hook(KeepStep::Lock).map_err(failed)?;
-        let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
+        let _guard = self.lock().map_err(|why| format!("{called} was not removed: {why}"))?;
         match is_set_aside(name) {
             true if fs::symlink_metadata(modules.join(name)).is_err() => return Err(format!("there is no {name}")),
             true => {}
@@ -574,7 +619,7 @@ fn entering<'a>(
     had: &'a Overlay,
     next: &'a Overlay,
 ) -> impl Iterator<Item = (&'a Tool, Option<String>)> {
-    let archive = Archive { folder: folder.to_owned() };
+    let archive = Archive::of(folder);
     let new = next.tools.iter().filter(|tool| !had.tools.contains(tool));
     new.map(move |tool| (tool, archive.line(&tool.module, &tool.digest).err()))
 }

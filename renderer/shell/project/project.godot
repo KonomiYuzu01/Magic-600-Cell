@@ -7,6 +7,7 @@ config_version=5
 
 [application]
 config/name="Magic 600 Cell"
+config/windows_native_icon="res://icon/magic600.ico"
 run/main_scene="res://Main.tscn"
 run/low_processor_mode=false
 

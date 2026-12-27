@@ -153,6 +153,14 @@ public sealed class Keymap
     public static string KeyName(bool ctrl, bool alt, bool shift, string key) =>
         (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + key;
 
+    // K2 gap 26w: the host names a key by its place ("Ctrl+Shift+KeyR"). This is what stands on the cap, the other way round of
+    // ShellChrome.PhysicalChord, for every place where the host's keys are shown.
+    public static string CapName(string chord)
+    {
+        int at = chord.LastIndexOf('+') + 1; string key = chord[at..];
+        return chord[..at] + (new[] { "Key", "Digit", "Arrow" }.FirstOrDefault(p => key.StartsWith(p, StringComparison.Ordinal) && key.Length > p.Length) is { } place ? key[place.Length..] : key);
+    }
+
     // A chord's key without its modifiers: what KeyName was given as the key. A chord that ends in "+" has "+" itself
     // as its key.
     public static string KeyOf(string chord) => chord.EndsWith("+", StringComparison.Ordinal) ? "+" : chord[(chord.LastIndexOf('+') + 1)..];
@@ -230,6 +238,11 @@ public sealed class Keymap
 
     public string KeysFor(string command, string? argument) =>
         string.Join(", ", Bindings.Where(b => b.Command == command && b.Argument == argument).Select(b => b.Key).Distinct());
+
+    // The same where these contexts have the keys: of the first that binds the row, and no key that runs another row there.
+    public string KeysFor(string command, string? argument, IReadOnlyList<string> contexts) =>
+        string.Join(", ", contexts.Select(context => Bindings.Where(b => b.Context == context && b.Command == command && b.Argument == argument && ReferenceEquals(Resolve(b.Key, contexts), b)).Select(b => b.Key).Distinct().ToArray())
+            .FirstOrDefault(keys => keys.Length > 0) ?? Array.Empty<string>());
 }
 
 public sealed record PaletteRow(string Command, string? Argument, string Label, string Location, string Keys, string? Unavailable, string Help, bool Pinned)
@@ -324,6 +337,9 @@ public sealed class PaletteModel
     private readonly SortedSet<string> pins = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> aliases = new(StringComparer.Ordinal);
     private long clock;
+    /// <summary>Where the keys went when the list was opened, or null where the host does not say: each row then names its key of there.</summary>
+    public IReadOnlyList<string>? From { get; set; }
+    private string KeysOf(string command, string? argument) => From is { } from ? keymap.KeysFor(command, argument, from) : keymap.KeysFor(command, argument);
 
     public PaletteModel(CommandRegistry registry, Keymap keymap, Func<string, string?, string?> unavailable)
     {
@@ -340,7 +356,7 @@ public sealed class PaletteModel
     {
         ChromeCommand c = registry.Commands[command];
         string id = command + "|" + (argument ?? "");
-        return new PaletteRow(command, argument, label ?? c.Label, CommandRegistry.Location(command), keymap.KeysFor(command, argument), unavailable(command, argument), c.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = registry.ShippedAlias(command) };
+        return new PaletteRow(command, argument, label ?? c.Label, CommandRegistry.Location(command), KeysOf(command, argument), unavailable(command, argument), c.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = registry.ShippedAlias(command) };
     }
 
     // ADR-D03.9 (A19): where the host gives its settings, each is a row of the "Settings" group: settings.show with the
@@ -351,7 +367,7 @@ public sealed class PaletteModel
     private PaletteRow SettingRow(Setting setting)
     {
         string id = SettingsList.Row + "|" + setting.Id;
-        return new PaletteRow(SettingsList.Row, setting.Id, setting.Line, SettingsList.Group + ": " + setting.Area, keymap.KeysFor(SettingsList.Row, setting.Id), unavailable(SettingsList.Row, setting.Id),
+        return new PaletteRow(SettingsList.Row, setting.Id, setting.Line, SettingsList.Group + ": " + setting.Area, KeysOf(SettingsList.Row, setting.Id), unavailable(SettingsList.Row, setting.Id),
             setting.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = setting.Words, Changed = setting.Differs };
     }
 
@@ -381,7 +397,13 @@ public sealed class PaletteModel
     public IReadOnlyList<PaletteRow> All(string query)
     {
         var rows = new List<PaletteRow>(); var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string id in registry.Order) { rows.Add(Row(id, null, null)); seen.Add(id + "|"); }
+        foreach (string id in registry.Order)
+        {
+            // K2 gap 26w: a row that needs one of a few words is a row for each of them, so that one press runs it.
+            string[] words = Form(id)?.Choices ?? Array.Empty<string>();
+            foreach (string word in words) { rows.Add(Row(id, word, $"{Label(id)}: {char.ToUpperInvariant(word[0])}{word[1..]}")); seen.Add(id + "|" + word); }
+            if (words.Length == 0) { rows.Add(Row(id, null, null)); seen.Add(id + "|"); }
+        }
         // A command bound with an argument is a row of its own, under the binding's label.
         foreach (RadialEntry e in keymap.Bindings.Select(b => new RadialEntry(b.Command, b.Argument, b.Label)).Concat(keymap.Radials.Values.SelectMany(r => r.Entries)))
             if (e.Argument != null && seen.Add(e.Command + "|" + e.Argument)) rows.Add(Row(e.Command, e.Argument, e.Label));
@@ -888,6 +910,18 @@ public static class CheckChipWords
     };
 
     private static string Word(CheckResult result) => result.ToString().ToLowerInvariant();
+
+    // K2 gap package 15: the mark of the draft on the commit bar, with its colour role. It says what a check of exactly this draft
+    // said of this state, and "unchecked" for everything else.
+    public static (string Text, string Tip, string Colour) Draft(bool runs, DraftVerdict? said)
+    {
+        if (runs) return ("Draft \u00b7 checking", "The draft is checked now. Nothing is previewed or turned.", "text.dim");
+        if (said == null) return ("Draft \u00b7 unchecked", "Check what the draft would do here, without a preview", "text.dim");
+        string of = $"{said.Mode} check of {SolveHistory.Counted(said.Turns, "turn")}, for the draft, the state and the locks as they are now. ";
+        if (said.Moves.Count == 0) return ("Draft \u00b7 checked: clear", of + "No locked orbit moves.", "chip.check_mode." + said.Mode.ToString().ToLowerInvariant());
+        string names = string.Join(", ", said.Moves.Take(3).Select(OrbitAtlas.Name)) + (said.Moves.Count > 3 ? $" and {said.Moves.Count - 3} more" : "");
+        return ("Draft \u00b7 checked: moves " + names, of + (said.First is { } first ? $"Turn {first} is the first that moves a locked orbit." : "Locked orbits do not end where they were."), "state.invalid");
+    }
 }
 
 // ADR-D03 A6 (D03-P-41; ADR-D01.33): a long list builds only the rows in view. The palette builds a window of Shown rows

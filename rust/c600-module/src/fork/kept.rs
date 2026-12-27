@@ -20,8 +20,8 @@ use c600_syntax::ast::{Item, ParsedFile};
 use c600_syntax::{lexemes, LexemeKind, Span};
 
 use super::{
-    catalogue, check_exports, materialize, parse, prepare, problem, target, Document, Managed, Materialized, Origin,
-    Problem, Request, Snapshot,
+    catalogue, check_exports, materialize, parse, prepare, problem, target, Document, Ingress, Managed, Materialized,
+    Origin, Problem, Request, Snapshot,
 };
 use crate::code::{
     DEPENDENCY_MISSING, DIGEST_MISMATCH, IR_REJECTED, NOT_GRANTED, PERSISTENCE_FORMAT, PERSISTENCE_VERSION,
@@ -87,6 +87,61 @@ impl Kept {
             Misfit::new(problem, format!("{name} is not read: {why}"))
         })?;
         Ok(kept)
+    }
+
+    /// A copy of the shipped module `place`, as this program has it, under the name `id`.
+    pub fn of_shipped(place: &str, id: &str) -> Result<Kept, Problem> {
+        let bytes = target(catalogue(), place)?.source;
+        let record = Origin::shipped(place)?;
+        let shipped = Document { current: Snapshot { record: &record, bytes }, parents: &[] };
+        Ok(Kept { line: vec![shipped.fork_as(id)?] })
+    }
+
+    /// A copy of this one under the name `id`, on the shipped module as it is now.
+    pub fn copy(&self, id: &str) -> Result<Kept, Problem> {
+        self.renewed()?.forked(id)
+    }
+
+    /// This copy with `text` in the place of its own, on the shipped module as it is now. The text says neither the name nor
+    /// the origin: it has to begin with the name that the copy has.
+    pub fn revised(&self, text: &[u8]) -> Result<Kept, Misfit> {
+        let name = &self.line[0].0.key().module;
+        let refused = |problem: Problem| {
+            let other = parse(text, name).ok().map(|file| file.module.unwrap().name.text).filter(|other| other != name);
+            let words = match other {
+                Some(other) => format!("a copy keeps its name, and this text is the one of {other} and not of {name}"),
+                None => format!("the language check refuses {name} ({})", problem.code),
+            };
+            Misfit::new(problem, words)
+        };
+        let mut next = self.renewed().map_err(refused)?;
+        next.line[0] = (next.line[0].0.revise(text, Ingress::Local).map_err(refused)?, text.to_vec());
+        Ok(next)
+    }
+
+    /// The same names, texts and parents, copied anew one after the other from the shipped module as it is now. It is the
+    /// same line while that module has the text that the line began with.
+    fn renewed(&self) -> Result<Kept, Problem> {
+        let first = self.line[0].0.origin().ok_or_else(|| problem(NOT_GRANTED, &self.line[0].0.key().module))?;
+        let mut line: Option<Kept> = None;
+        for (record, text) in self.line.iter().rev() {
+            let name = &record.key().module;
+            let mut next = line.map_or_else(|| Kept::of_shipped(&first.module, name), |parent| parent.forked(name))?;
+            next.line[0] = (next.line[0].0.revise(text, Ingress::Local)?, text.clone());
+            line = Some(next);
+        }
+        Ok(line.expect("a line has a module"))
+    }
+
+    fn forked(mut self, id: &str) -> Result<Kept, Problem> {
+        let copy = self.with(|doc| doc.fork_as(id))?;
+        self.line.insert(0, copy);
+        Ok(self)
+    }
+
+    /// The record of each module of the line and its text, nearest first: what [`Kept::read`] takes.
+    pub fn line(&self) -> &[(Origin, Vec<u8>)] {
+        &self.line
     }
 
     /// Hands the line to `act` as the document that [`super::prepare`] takes.

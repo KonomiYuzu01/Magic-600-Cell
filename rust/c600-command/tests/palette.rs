@@ -121,12 +121,14 @@ fn overlay_commands_appear_in_the_palette() {
     let table: Vec<String> = f.layer.table().rows().map(|row| row.id.clone()).collect();
     let palette = f.shell.read_palette(&f.layer).clone();
     assert_eq!(ids(palette.entries()), table);
-    // H-08's 220 rows: 198 at the LP3 freeze, LP5's eleven research panel rows, its fifth delta
+    // H-08's 222 rows: 198 at the LP3 freeze, LP5's eleven research panel rows, its fifth delta
     // (`docs/progress/1.0/command-rows-research.json`; CM.19), LP4's six document rows
     // (`docs/progress/1.0/command-rows-lp4.json`; ADR-D01.84), ADR-D02's word commit and the setup slot's two rows
-    // (`docs/progress/1.0/command-rows-d02.json`; ADR-D01.12, revision 6; ADR-D01.68), and the two rows of the
-    // program's own settings (`docs/progress/1.0/command-rows-28a.json`; K2 SM-01, SM-12).
-    assert_eq!(palette.entries().len(), 220 + USER_ROWS.len(), "H-08's 220 rows and the four user commands");
+    // (`docs/progress/1.0/command-rows-d02.json`; ADR-D01.12, revision 6; ADR-D01.68), the two rows of the
+    // program's own settings (`docs/progress/1.0/command-rows-28a.json`; K2 SM-01, SM-12), the row of the words on
+    // the record of a solve (`docs/progress/1.0/command-rows-28b.json`; K2 SM-03), and the row of the record as a file
+    // (`docs/progress/1.0/command-rows-28c.json`).
+    assert_eq!(palette.entries().len(), 222 + USER_ROWS.len(), "H-08's 222 rows and the four user commands");
 
     for (id, kind, label) in [
         (INSPECT, Kind::Query, "Pairing check"),

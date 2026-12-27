@@ -174,7 +174,8 @@ internal static partial class Program
         Check(copy is { Can: true, Row: null } && copy.Recipe!.Contains("[3,-7,12,5]", StringComparison.Ordinal), "a copy is the word");
         Check(preview is { Can: true, Row: "operation.preview" } && preview.Args!.Contains(copy.Recipe!, StringComparison.Ordinal), "a preview is a draft of the word");
         Check(first.Entries[0].Actions["undo"] is { Can: false, Row: null } && first.Entries.SelectMany(entry => entry.Actions.Values).All(action => action.Can || action.Refusal!.Why.Length > 0), "what cannot be done says why");
-        Check(!K2ReadTold("action save", SolveRequests.Action(first, head, "save")).Can, "saving an entry has no backend");
+        SolveAction save = K2ReadTold("action save", SolveRequests.Action(first, head, "save"));
+        Check(save is { Can: true, Row: "macro.save", Confirm: true } && save.Args == "{\"word\":{\"history\":{\"first\":8,\"last\":8}}}", "saving an entry names it for macro.save, which asks for the name");
         Check(SolveRequests.Action(first, head, "partial", 2).Json.EndsWith(",\"entry\":8,\"action\":\"partial\",\"move\":2}", StringComparison.Ordinal), "a partial undo names the turns that stay");
     }
 

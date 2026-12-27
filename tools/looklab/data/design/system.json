@@ -211,6 +211,7 @@
       "view": 260,
       "flash": 320,
       "settle": 180,
+      "still": 1500,
       "debounce.caret": 150,
       "debounce.diagnostics": 300
     },
@@ -666,6 +667,10 @@
       "meaning": "The Jumble mark on every view border while Jumble is on, differing in shape from the practice mark (ADR-D02.6).",
       "cue": "a notched corner on the view border"
     },
+    "tile.1": {"group": "encoding", "meaning": "Colour 1 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
+    "tile.2": {"group": "encoding", "meaning": "Colour 2 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
+    "tile.3": {"group": "encoding", "meaning": "Colour 3 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
+    "tile.4": {"group": "encoding", "meaning": "Colour 4 of 4 for a macro's tile. The solver chooses it, and it says nothing else (K2, I5.1).", "cue": "which triangles of the tile are lit, and the name of the macro"},
     "slot.tool.empty": {
       "group": "state",
       "meaning": "Tool slot: empty; nothing was requested (ADR-D01.61, revision 6).",
@@ -907,6 +912,10 @@
     "tooltip.background": "surface.raised"
   },
   "contrast": [
+    {"text": "tile.1", "surface": "surface.panel", "minimum": 3},
+    {"text": "tile.2", "surface": "surface.panel", "minimum": 3},
+    {"text": "tile.3", "surface": "surface.panel", "minimum": 3},
+    {"text": "tile.4", "surface": "surface.panel", "minimum": 3},
     {
       "text": "text.primary",
       "surface": "surface.window",

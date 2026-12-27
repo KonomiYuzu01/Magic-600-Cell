@@ -1,0 +1,24 @@
+{
+ "format": "c600-command-rows-delta-1",
+ "add": [
+  {
+   "id": "solve.record.note",
+   "label": "Write the record's words",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": ["any"],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Keeps the solver's own words on the record of a solve, or on the step that finished an orbit in it: at most 2,000 characters with line ends; an empty text takes them away. The words belong to the solve or the step that they name and to no other. The write is no step of a history: no undo or redo of a turn reaches it, and it changes neither what they do next nor a standing preview or the Target. The record keeps the text before, so that the window can put it back. The words stay in the solve and its backup: a log leaves them out and says how many. The solver's hand only: no program reads or writes them, and no recording keeps them.",
+   "source": "K2 SM-03 (owner, 25 Dec 2026)",
+   "arguments": {"record": "CompletionRecordRef", "text": "Text"}
+  }
+ ],
+ "amend": []
+}

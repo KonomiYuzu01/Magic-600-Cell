@@ -21,12 +21,13 @@ What the class asks, and where it is held:
 | starts a search, or names a place or a buffer | `rust/c600-command/tests/setups.rs::only_the_solver_s_press_through_the_host_is_a_search` and `rust/c600-command/tests/setups.rs::no_way_without_a_named_place_and_the_two_buffers_that_the_table_keeps` |
 | ranks, marks, shortens or leaves out a way | `rust/c600-command/tests/setups.rs::the_list_is_the_whole_table_in_its_own_order` |
 | fills Core, or gives a macro | `rust/c600-command/tests/setups.rs::a_way_is_one_step_around_the_solver_s_core` |
+| passes a way off as the solver's own word: the draft, the history and a macro of it name the table | `rust/c600-command/tests/setups.rs::an_operation_around_a_way_is_not_noted_as_typed` and `rust/c600-command/tests/setups.rs::a_macro_of_a_way_still_names_the_table` |
 | turns the puzzle: the draft waits for the solver's preview and commit | the same test: no piece moves |
 
 ## Specification
 
 - **Function.** `setup.search` lists the ways of one table to one position. `setup.row.use` writes one of them into the
-  draft: Prepare is the way undone, Cleanup is the way.
+  draft: Prepare is the way undone, Cleanup is the way. Both say that they are a way of the table, and which one.
 - **Inputs.** The named place: the Target, or the position where the wanted piece is now. The two buffers that the solver
   assigned. The table: the execution tree of the place's orbit, part of the model.
 - **Parameters and budget.** None. The table is finite, and a list is read whole: at most 60 ways.

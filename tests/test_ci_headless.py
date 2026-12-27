@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -158,7 +159,7 @@ class ShardTests(unittest.TestCase):
         self.assertLessEqual(max(weight(part) for part in parts), max(longest, total / rh.FULL_SHARDS) + longest)
         # The three longest checks land in different shards.
         heavy = sorted(rh.SECONDS, key=rh.SECONDS.get)[-3:]
-        homes = {n for n, part in enumerate(parts) for c in part if c[0] in heavy}
+        homes = {n for n, part in enumerate(parts) for c in part if " ".join(c) in heavy}
         self.assertEqual(len(homes), 3)
 
     def test_a_long_check_has_its_own_limit(self):
@@ -174,7 +175,10 @@ class ShardTests(unittest.TestCase):
                 text = (ROOT / path).read_text(encoding="utf-8")
                 own = int(re.search(r"^TIME_LIMIT_SECONDS = (\d+)$", text, re.M).group(1))
                 self.assertLess(own, limit)
-                self.assertLess(rh.SECONDS[path], own)
+                for check in rh.CHECKS:
+                    if check[0] == path:
+                        self.assertGreater(rh.seconds_of(check, 0), 0)
+                        self.assertLess(rh.seconds_of(check), own)
 
     def test_looklab_runs_first_in_its_shard(self):
         # LookLab's check fails if the checkout changes while it runs, so it comes first in the list and so first in
@@ -269,13 +273,16 @@ class FastTierTests(unittest.TestCase):
         self.assertEqual(sorted(checks + deferred), sorted(selected))
         self.assertEqual(checks, [c for c in selected if c not in deferred])
         for check in deferred:
-            self.assertGreater(rh.SECONDS[check[0]], rh.FAST_BUDGET_SECONDS)
+            self.assertGreater(rh.seconds_of(check, 0), rh.FAST_BUDGET_SECONDS)
         for check in checks:
-            self.assertLessEqual(rh.SECONDS.get(check[0], 0), rh.FAST_BUDGET_SECONDS)
+            if check[0] not in rh.PER_CHANGE_CHECKS:
+                self.assertLessEqual(rh.seconds_of(check, 0), rh.FAST_BUDGET_SECONDS)
         # The whole-workspace cargo checks and the slowest J1 checks wait for the full tier.
-        for path in ("tests/test_language_rust.py", "tests/test_language_rust_checkers.py",
-                     "tests/test_jumbling_store_j1.py", "tests/test_jumbling_rust_candidate.py"):
+        for path in ("tests/test_language_rust_checkers.py", "tests/test_jumbling_store_j1.py",
+                     "tests/test_jumbling_rust_candidate.py"):
             self.assertIn([path], deferred)
+        for part in ("1", "2", "3"):
+            self.assertIn(["tests/test_language_rust.py", "--part", part], deferred)
 
     def test_packaging_changes_run_the_packaging_suite_in_the_fast_tier(self):
         # LP6-18: the language inventory and the build-record checker run on a packaging or Rust change.
@@ -327,7 +334,7 @@ class FastTierTests(unittest.TestCase):
         mode, _, checks, deferred = self.plan(["server.py"])
         self.assertEqual(mode, "pr")
         light = [c for c in rh.CHECKS if c[0] not in rh.HEAVY_AREAS]
-        self.assertEqual(deferred, [c for c in light if rh.SECONDS.get(c[0], 0) > rh.FAST_BUDGET_SECONDS])
+        self.assertEqual(deferred, [c for c in light if rh.seconds_of(c, 0) > rh.FAST_BUDGET_SECONDS])
         self.assertEqual(checks, [c for c in light if c not in deferred])
 
     def test_the_measured_times_move_two_checks_across_the_budget(self):
@@ -342,7 +349,7 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        for part in ("lifecycle", "independent_audit", "writes", "flows", "rest"):
+        for part in ("1", "2", "3", "4", "5"):
             self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
 
@@ -359,7 +366,7 @@ class BridgePartsTests(unittest.TestCase):
     def test_every_part_is_a_check_with_a_time_and_a_pull_request_gives_it_a_shard(self):
         listed = [check for check in rh.CHECKS if check[0] == "tests/test_render_ffi.py"]
         self.assertEqual(sorted(check[1:] for check in listed),
-                         sorted(["--part", part] for part in (*self.ffi.PARTS, self.ffi.REST)))
+                         [["--part", str(part)] for part in range(1, self.ffi.PARTS + 1)])
         for check in listed:
             self.assertIn(" ".join(check), rh.SECONDS)
             self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
@@ -369,28 +376,71 @@ class BridgePartsTests(unittest.TestCase):
         whole = [check for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) for check in part if check in listed]
         self.assertEqual(sorted(whole), sorted(listed))
 
-    def test_the_parts_hold_every_test_program_once(self):
-        programs = sorted([*(name for names in self.ffi.PARTS.values() for name in names), "a_new_one", "turns"])
-        runs = [run for part in (*self.ffi.PARTS, self.ffi.REST) for run in self.ffi.commands(part, programs)]
-        named = [run[n + 1] for run in runs for n, word in enumerate(run) if word == "--test"]
-        self.assertEqual(sorted(named), programs)
-        for kind in ("--lib", "--bins", "--examples", "--doc"):
-            self.assertEqual(sum(run.count(kind) for run in runs), 1)
-        self.assertEqual(self.ffi.commands(None, programs), [[]])
-        with self.assertRaises(ValueError):
-            self.ffi.commands(self.ffi.REST, ["turns"])
+    def test_the_parts_hold_every_test_once_and_are_even(self):
+        names = [f"openings::step_{n:02}" for n in range(37)] + [f"a_{n}" for n in range(50)]
+        listing = "".join(f"{name}: test\n" for name in reversed(names)) + "one: benchmark\n\n36 tests, 1 benchmark\n"
+        # A name that two programs share is listed twice and stands once: the part that has it runs both.
+        # A documentation test is not dealt out: the first part runs them all.
+        listed = self.ffi.names_of(listing + "a_1: test\nhost/src/lib.rs - Host (line 3): test\n")
+        self.assertEqual(listed, sorted(names))
+        parts = [self.ffi.of_part(listed, part) for part in range(1, self.ffi.PARTS + 1)]
+        self.assertEqual(sorted(name for part in parts for name in part), sorted(names))
+        self.assertLessEqual(max(map(len, parts)) - min(map(len, parts)), 1)
+        # Tests that belong together stand beside each other in the list and go to different parts.
+        steps = [sum(name.startswith("openings::") for name in part) for part in parts]
+        self.assertLessEqual(max(steps) - min(steps), 1)
 
-    def test_the_programs_are_those_of_the_metadata(self):
-        metadata = {"packages": [{"targets": [{"name": "a", "kind": ["lib"]}, {"name": "c_api", "kind": ["test"]}]},
-                                 {"targets": [{"name": "c_api", "kind": ["test"]}, {"name": "b", "kind": ["test"]}]}]}
-        self.assertEqual(self.ffi.test_programs(metadata), ["b", "c_api"])
+
+class LanguagePartsTests(unittest.TestCase):
+    """The tests of the Rust workspace run in parts by crate: together with the checker crate's own check, all of it."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("language_rust", rh.ROOT / "tests/test_language_rust.py")
+        self.rust = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.rust)
+        self.without = frozenset({self.rust.CHECKERS})
+
+    def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
+        listed = [check for check in rh.CHECKS if check[0] == "tests/test_language_rust.py"]
+        self.assertEqual([check[1:] for check in listed],
+                         [["--part", str(part)] for part in range(1, self.rust.PARTS + 1)])
+        for check in listed:
+            self.assertIn(" ".join(check), rh.SECONDS)
+            # A part that takes twice its recorded time still ends before its limit.
+            self.assertLess(2 * rh.seconds_of(check), self.rust.TIME_LIMIT_SECONDS)
+        homes = [part for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) if any(check in part for check in listed)]
+        self.assertEqual(len(homes), len(listed))
+
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo names the crates")
+    def test_the_parts_hold_every_crate_once_and_are_even(self):
+        parts = rh.rust_parts(self.rust.PARTS, self.without)
+        members = {package["name"] for package in rh.rust_workspace().values()}
+        self.assertEqual(sorted(name for part in parts for name in part), sorted(members - self.without))
+        self.assertLessEqual(set(rh.WINDOWS_RUST_SECONDS), members)
+        loads = [sum(rh.WINDOWS_RUST_SECONDS.get(name, rh.DEFAULT_RUST_CRATE_SECONDS) for name in part) for part in parts]
+        self.assertLess(max(loads), 1.25 * min(loads))
+
+    def test_crates_that_need_one_call_stay_together_and_no_crate_is_lost_unseen(self):
+        def crate(name, asks=()):
+            return {"name": name, "features": {"more": []} if name == "a" else {}, "targets": [],
+                    "dependencies": [{"name": other, "rename": None, "path": "x", "target": None, "features": features}
+                                     for other, features in asks]}
+        crates = {name: crate(name, asks) for name, asks in
+                  (("a", ()), ("b", (("a", ["more"]),)), ("c", ()), ("d", ()), ("e", ()))}
+        with mock.patch.object(rh, "rust_workspace", return_value=crates):
+            parts = rh.rust_parts(2, frozenset({"e"}))
+            self.assertEqual(sorted(parts), [["a", "b"], ["c", "d"]])
+            # A name that the workspace does not have, and a Cargo that cannot say, are no list.
+            self.assertIsNone(rh.rust_parts(2, frozenset({"gone"})))
+        with mock.patch.object(rh, "rust_workspace", return_value=None):
+            self.assertIsNone(rh.rust_parts(2, self.without))
 
 
 class RustPackagesTests(unittest.TestCase):
     """The fast tier's cargo test runs the workspace members that hold a changed file."""
 
     def test_one_crate_changed(self):
-        self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-kernel"])
+        self.assertEqual(rh.rust_packages(["rust/c600-kernel/src/lib.rs"]), ["c600-jumble", "c600-kernel"])
         # A member whose name starts like another's is told apart, and each package is named once.
         self.assertEqual(rh.rust_packages(["rust/c600-jumble-tool/src/a.rs", "rust/c600-jumble/src/b.rs",
                                            "rust/c600-jumble/tests/c.rs", "server.py"]),
@@ -446,10 +496,12 @@ class RustPackagesTests(unittest.TestCase):
         self.assertEqual(rh.linux_jobs("full", None, rh.CHECKS),
                          {"rust": "true", "packages": "--workspace", "rust_shards": full_shards,
                           "j1": json.dumps(everything)})
+        # c600-jumble's tests read the kernel's sources (no floating point in either), so a change there runs both.
         for changed, rust, packages, expected_pkgs, j1 in (
-                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-kernel", ["c600-kernel"], fast),
-                (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true", "-p c600-ir -p c600-kernel",
-                 ["c600-ir", "c600-kernel"], fast),
+                (["rust/c600-kernel/src/lib.rs"], "true", "-p c600-jumble -p c600-kernel",
+                 ["c600-jumble", "c600-kernel"], fast),
+                (["rust/c600-ir/src/a.rs", "rust/c600-kernel/src/b.rs"], "true",
+                 "-p c600-ir -p c600-jumble -p c600-kernel", ["c600-ir", "c600-jumble", "c600-kernel"], fast),
                 (["rust/Cargo.lock"], "true", "--workspace", None, fast),
                 (["server.py"], "false", "", [], []),
                 (["session.py"], "true", "-p c600-migrate", ["c600-migrate"], []),
@@ -747,7 +799,8 @@ class DispatchTierTests(unittest.TestCase):
         code, _, _, err = self.main("--plan-github", "--base", "abc", changed=["rust/c600-kernel/src/lib.rs"])
         self.assertEqual(code, 0)
         self.assertIn("Deferred to the full tier: ", err)
-        self.assertIn(f"tests/test_language_rust.py ({rh.SECONDS['tests/test_language_rust.py']} s)", err)
+        first = "tests/test_language_rust.py --part 1"
+        self.assertIn(f"{first} ({rh.SECONDS[first]} s)", err)
 
 
 class LookLabCheckEnvironment(unittest.TestCase):

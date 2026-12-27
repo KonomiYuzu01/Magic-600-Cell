@@ -19,7 +19,7 @@ internal sealed record ToldInventory(HeldDocument Session, string? Active, IRead
 
 /// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
 /// dropped an unsaved text.</summary>
-internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded);
+internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded, string Without = "");
 
 /// <summary>What an exit kept: the log that has every unsaved document, or null where only the journal is certain, how many
 /// documents were open, and the log that it could not write, with the reason.</summary>
@@ -58,7 +58,11 @@ internal static class ServiceAnswers
 
     /// <summary>What a row's own receipt says of its document, or null where it names none.</summary>
     public static ToldRow? Row(CommandReceipt? receipt) => receipt?.Document is not { } json ? null
-        : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded")));
+        : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded"), Without(of)));
+
+    /// <summary>What the line of a saved log says of the solver's own texts that it leaves out: nothing where it leaves none.</summary>
+    public static string Without(JsonElement of) =>
+        of.TryGetProperty("left_out", out var texts) && texts.ValueKind == JsonValueKind.Number && texts.TryGetInt64(out long count) && count > 0 ? $", without your words on solves and macros ({count})" : "";
 
     /// <summary>What an exit kept, by its own receipt, or null where that is not the answer of one.</summary>
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
@@ -183,11 +187,17 @@ internal static class ServiceAnswers
             "script" => DocumentKind.Script,
             _ => throw new FormatException("no kind of document"),
         };
+        var place = of.TryGetProperty("place", out var told) && told.ValueKind == JsonValueKind.Object ? told : default(JsonElement?);
         return new HeldDocument(id, kind, file, null, Digest(of) ?? throw new FormatException("no digest"), of.GetProperty("dirty").GetBoolean())
         {
+            Place = place?.GetProperty("state").GetString(), Where = Spoken(place?.GetProperty("path").GetString()), Detached = of.TryGetProperty("detached", out var name) ? name.GetString() : null,
             Opening = opening, Number = of.GetProperty("number").GetInt64(), Edit = of.GetProperty("edit").GetInt64(), Unreadable = of.GetProperty("readable").GetBoolean() ? null : NoText,
         };
     }
+
+    // A whole path as a person writes it: without the mark that Windows' own long form begins with.
+    private static string? Spoken(string? path) => path == null || !path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path
+        : path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + path[8..] : path[4..];
 
     private static string Opening(JsonElement of) => of.GetProperty("opening").GetString() is { Length: > 0 } opening ? opening : throw new FormatException("no opening");
 

@@ -173,6 +173,7 @@
       "fallback": "R"
     },
     "mark.jumble": {"glyph": "square-dashed-bottom", "fallback": "J"},
+    "mark.practice": {"glyph": "flask-conical", "fallback": "Pr"},
     "panel.capmap": {"glyph": "map", "fallback": "Cm"},
     "mark.pending": {
       "glyph": "hourglass",
@@ -441,6 +442,10 @@
     "layer.cycle": {
       "glyph": "eye-off",
       "fallback": "C"
+    },
+    "workspace.finish-": {
+      "glyph": "flag",
+      "fallback": "Fi"
     },
     "workspace.gallery": {
       "glyph": "gallery-vertical-end",

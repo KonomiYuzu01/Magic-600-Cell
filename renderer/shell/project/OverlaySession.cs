@@ -432,6 +432,15 @@ public sealed partial class OverlaySession
         return line;
     }
 
+    /// <summary>The same for a press in the list of the modules: <paramref name="request"/> puts one of the solver's copies in the place of a
+    /// module, or takes modules back. <paramref name="scripts"/> are the open ones that import such a module by its name.</summary>
+    public string PrepareModule(string request, string name, IReadOnlyList<string> scripts)
+    {
+        string line = SessionRows.OtherSession;
+        Within(() => line = Told(Off ?? Ready() ?? Preview(request, "modules." + name, name, FromModules, scripts.Select(script => new PreviewChange(script, null, "check it again")))), () => Leaves(line, true));
+        return line;
+    }
+
     private string Told(string? why)
     {
         string line = why == null ? LayoutPreviews.PreparedLine(_window!.Previews!.Current!) : RowWords.Plain(why)!;
@@ -448,7 +457,7 @@ public sealed partial class OverlaySession
         return Preview("{\"run\":" + number.GetRawText() + ",\"layout\":" + JsonSerializer.Serialize(_window?.Layout) + "}", Text(told.RootElement, "module") + "." + entry, entry, "script");
     }
 
-    private string? Preview(string request, string id, string name, string source)
+    private string? Preview(string request, string id, string name, string source, IEnumerable<PreviewChange>? more = null)
     {
         if (_window?.Previews is not { } previews) return RowWords.NotBuilt;
         Settle();
@@ -474,7 +483,7 @@ public sealed partial class OverlaySession
             string? show = Text(root, "layout");
             string look = LookOver(_window.Look.Store(), _shippedLook, Here().Look, Here(Map(root.GetProperty("look")), under));
             why = NewIssues(_window.Look, look) is { Count: > 0 } issues ? "Low contrast: " + string.Join("; ", issues)
-                : previews.Prepare(id, name, source, Arrangement(show ?? _window.Layout, changes), Lines(changes, In("stored"), look, show), show, number);
+                : previews.Prepare(id, name, source, Arrangement(show ?? _window.Layout, changes), Lines(changes, In("stored"), look, show).Concat(more ?? []).ToArray(), show, number);
             return id;
         }, out string? unread) != null;
         return read ? why : unread;
@@ -491,6 +500,7 @@ public sealed partial class OverlaySession
     {
         if (asked == null) return SessionGate.SolverOnly;
         LayoutPreviews previews = _window!.Previews!; LayoutPreview preview = previews.Current!; ulong number = previews.Overlay!.Value;
+        if (preview.Source == FromModules) return ApplyModules(preview, number);
         Settle();
         // A key that was on its way may have changed the layout.
         if (previews.ApplyReason(preview.Id) is { } late) return late;
@@ -516,7 +526,7 @@ public sealed partial class OverlaySession
     }
 
     // Where a change comes from that is tried again, and the row of the step back or forth that waits.
-    private const string FromSession = "session";
+    private const string FromSession = "session", FromModules = "modules";
     private string? WaitingWay => Waiting?.Step switch { "undo" => UndoRow, "redo" => RedoRow, _ => null };
 
     private static string LeftWords(IReadOnlyList<OverlayLeft> left) =>
@@ -825,14 +835,15 @@ public sealed partial class OverlaySession
             // The file names three of the theme's values otherwise than the appearance does.
             string place = entry.Place == "theme.family" ? "theme.theme" : entry.Place.Replace("theme.knobs.", "theme.knob.").Replace("theme.colours.", "theme.override.");
             if (entry.Reason != null) lines.Add(new PreviewChange(NotInUse, null, entry.Place + ": " + entry.Reason));
-            // In force, and nothing there changes by it: what the entry says stands already.
-            else if (changes.All(c => c.Place != place)) lines.Add(LineOf(new OverlayChange(place, entry.After ?? entry.Before, entry.After ?? entry.Before, null), look));
+            // In force, and nothing there changes by it: what the entry says stands already. A copy that is not in use goes all the same.
+            else if (changes.All(c => c.Place != place)) lines.Add(LineOf(place.StartsWith("tools.", StringComparison.Ordinal) ? entry : new OverlayChange(place, entry.After ?? entry.Before, entry.After ?? entry.Before, null), look));
         }
         return lines.OfType<PreviewChange>().ToArray();
     }
 
     private PreviewChange? LineOf(OverlayChange change, string look)
     {
+        static string Tool(JsonElement? of) => of is { } copy && Text(copy, "module") is { } module ? module + " (" + Text(copy, "digest")?[..12] + ")" : "built-in";
         string[] at = change.Place.Split('.', 3);
         return at[0] switch
         {
@@ -841,6 +852,7 @@ public sealed partial class OverlaySession
             _ when at[0].StartsWith("router[", StringComparison.Ordinal) => null,
             "keymap" => KeyLine(at[1], at[2], change),
             "theme" => LookLine(change.Place["theme.".Length..], look, _window!.Look.Store()),
+            "tools" => new PreviewChange("Tool " + change.Place["tools.".Length..], Tool(change.Before), Tool(change.After)),
             // A place that this window has no word for is named as the host names it.
             _ => new PreviewChange(change.Place, null, "changed"),
         };

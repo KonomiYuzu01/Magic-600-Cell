@@ -2,7 +2,7 @@
  "format": "magic600-start-surfaces-1",
  "read_with": "tests/test_k2_start.py",
  "starts": [
-  {"start": "--solve", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true},
+  {"start": "--solve", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true, "last": true},
   {"start": "--session DIR", "variables": {"M600_CHROME": "1"}, "watched": false, "solving": true},
   {"start": "(none)", "variables": {"M600_MEASURED": "1"}, "watched": false, "solving": false},
   {"start": "--frame", "variables": {"M600_CHROME": "1", "M600_MEASURED": "1"}, "watched": false, "solving": false},
@@ -86,6 +86,9 @@
   "renderer/shell/project/D03/ViewLines.cs": [
    {"at": "ZoomOf(", "verdict": "live", "what": "the zoom in the view's line"}
   ],
+  "renderer/shell/project/PracticeWindow.cs": [
+   {"at": "\"M600_CHROME\"", "verdict": "live", "what": "the practice copy's window has the frame, as the solve's has"}
+  ],
   "renderer/shell/project/Shell.Input.cs": [
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
   ],
@@ -120,6 +123,9 @@
   "renderer/shell/project/ShellAdapters.Filters.cs": [
    {"at": "D02.ShellJumble.Solving &&", "verdict": "live", "what": "the Focus layer's button on Global, which opens the solve's own filter"}
   ],
+  "renderer/shell/project/ShellAdapters.Draft.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the draft of the open solve in the column of the steps"}
+  ],
   "renderer/shell/project/ShellAdapters.Lifecycle.cs": [
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run cannot switch its solve"},
    {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "a solve is opened with the frame only"}
@@ -127,8 +133,14 @@
   "renderer/shell/project/ShellAdapters.Observation.cs": [
    {"at": "if (!D02.ShellJumble.Solving", "verdict": "live", "what": "the facts of the open jumbled solve are followed"}
   ],
+  "renderer/shell/project/ShellAdapters.Practice.cs": [
+   {"at": "D02.ShellJumble.Watched || PracticeWindow.Own ? null", "verdict": "left out", "what": "a watched start opens no practice copy and has no line for one"}
+  ],
   "renderer/shell/project/ShellAdapters.Rail.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}
+  ],
+  "renderer/shell/project/ShellAdapters.Strip.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the relation strip of the open solve in the steps, and its marks in the views"}
   ],
   "renderer/shell/project/ShellChrome.cs": [
    {"at": "SampleOn => System", "verdict": "rule", "what": "sample mode"},
