@@ -201,8 +201,8 @@ public sealed class SolveHistory
             if (!unread) return;
             unread = false;
             SolveAnswer<SolveMark[]> told = reader.Read(SolveRequests.Marks, present);
-            // A key that ended under the reading changed the solve, and its receipt has asked again.
-            if (unread || Present != present) return;
+            // A key that ended under the reading changed the solve: the marks are read once more.
+            if (unread |= Present != present) return;
             (Marks, Unmarked) = ((told as SolveTold<SolveMark[]>)?.Value ?? Array.Empty<SolveMark>(), (told as SolveUntold<SolveMark[]>)?.Reason.Why);
         }
         if (Asked != null && Asked.Reading != Showing.Shown?.Reading) Asked = null;

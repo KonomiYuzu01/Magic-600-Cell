@@ -214,7 +214,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         {
             var row = new HFlowContainer { Name = "HistoryPlaces" }; said.AddChild(row);
             row.AddChild(Press(t, "", "Mark this place in the solve, to return to it later", SolveHistory.MarkRow, null, "Mark this place"));
-            if (history.Marks.Count > 0) row.AddChild(SessionWidgets.Tool(places ? "fold.open" : "fold.closed", "The places that you marked", t, () => { places = !places; Refresh(); }, $"Marked places ({history.Marks.Count})"));
+            if (history.Marks.Count > 0) row.AddChild(SessionWidgets.Tool(places ? "fold.open" : "fold.closed", "The places that you marked", t, () => { places = !places; Refresh(); }, $"Marked places ({(history.Marks.Count < SolveRequests.PageLimit ? "" : "the newest ")}{history.Marks.Count})"));
             if (history.Unmarked is { } unread) { said.AddChild(Line("The marked places could not be read: " + unread, "DimLabel")); said.AddChild(ReadAgain()); }
         }
         if (list.Shown?.Rollback is { Target: { } target } stopped && stopped.Landed < stopped.Of)

@@ -477,6 +477,12 @@ internal static partial class Program
         history.Take(K2HistReceipt("marks page")); history.Step(host, false); SolveHistory open = history; host.Meanwhile = () => { host.Meanwhile = null; open.Take(K2HistReceipt("marks page")); }; history.Step(host, false);
         Equal(history.Why(K2HistReturn, SolveHistory.Of(6)), SolveHistory.Again, "a reading of the state before");
         history.Name(); history.Take(K2HistReceipt("opened first")); Equal((history.Marks.Count, history.Naming), (0, false), "marks of another solve");
+        // Also under the first reading of a solve, when the window knows of no mark yet: the next step reads them once more.
+        var first = new SolveHistory(4); host = new K2HistHost { Now = new[] { "marks page", "marks" } }; CommandReceipt here = K2HistReceipt("marks page");
+        first.Take(here); first.Step(host, false); host.Meanwhile = () => { host.Meanwhile = null; first.Take(here with { Moment = here.Moment! with { State = here.Moment.State + 1 } }); }; first.Step(host, false);
+        first.Take(here); first.Step(host, false); first.Step(host, false); Equal((host.Marks, first.Marks.Count > 0), (2, true), "marks that a key interrupted are not read again");
+        string panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs"); Check(panel.Contains("the newest", StringComparison.Ordinal) && panel.Contains("SolveRequests.PageLimit", StringComparison.Ordinal), "a list that was cut looks whole");
+        Check(SessionGate.Takes(K2HistReturn) && SessionGate.Takes(SolveHistory.RollRow), "a return leaves a typed text behind unasked");
         // A solve without a mark is asked for them once, and again when one is made.
         // A key opened another solve under the reading: the marks of the one that was left are not shown in it.
         (SolveHistory left, K2HistHost behind) = K2HistMarked(); left.Take(K2HistReceipt("marks page")); left.Step(behind, false); behind.Meanwhile = () => { behind.Meanwhile = null; left.Take(K2HistReceipt("opened first")); }; left.Step(behind, false);
