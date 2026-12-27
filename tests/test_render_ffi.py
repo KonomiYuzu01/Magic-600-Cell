@@ -41,8 +41,10 @@ def version(tool: str) -> str:
 
 
 def names_of(listing: str) -> list[str]:
-    """The tests that the programs listed with `--list --format terse`, each name once: two programs may share one."""
-    return sorted({line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")})
+    """The tests that the programs listed with `--list --format terse`, each name once: two programs may share one. A
+    documentation test has spaces in its name, which rustdoc cuts apart; the first part runs those by themselves."""
+    names = {line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")}
+    return sorted(name for name in names if " " not in name)
 
 
 def of_part(names: list[str], part: int) -> list[str]:
@@ -76,7 +78,10 @@ def main() -> int:
             print(f"{len(mine)} of {len(names)} tests", flush=True)
             words = ["--", "--exact", *mine]
         # Every program runs, so that one failure does not hide another.
-        code = subprocess.run([*test, "--no-fail-fast", *words], cwd=CRATE, timeout=max(1, end - time.monotonic())).returncode
+        code = 0
+        for run in [["--doc"], words] if part == 1 else [words]:
+            left = max(1, end - time.monotonic())
+            code = subprocess.run([*test, "--no-fail-fast", *run], cwd=CRATE, timeout=left).returncode or code
     except subprocess.TimeoutExpired:
         print(f"FAIL: cargo test ran over {TIME_LIMIT_SECONDS} s ({what})")
         return 1
