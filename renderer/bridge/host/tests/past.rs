@@ -19,12 +19,13 @@ use c600_kernel::json::{self, Value};
 use c600_render::abi::*;
 use c600_render::{CoreAbi, EngineImage, FakeCore, PoseArrays, PreparationInput};
 use c600_render_ffi::{CoreFunctions, ReferenceFunctions};
-use c600_shell_host::films::{m6h_film_at, m6h_film_close, m6h_film_open, m6h_film_state};
+use c600_shell_host::films::{m6h_film_at, m6h_film_close, m6h_film_open, m6h_film_state, Picture};
 use c600_shell_host::past::{
     m6h_bind_references, m6h_pick_record_poll, m6h_pick_record_request, m6h_set_pane_record,
 };
 use c600_shell_host::preview::m6h_preview_bind;
 use c600_shell_host::readings::m6h_solve_read;
+use c600_shell_host::services::m6h_views;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 
@@ -41,11 +42,20 @@ struct Shim {
     peak_slots: usize,
     ref_prepares: u64,
     ref_pick_polls: u64,
+    /// Raw `(slot, style, flags, resource_set)` submitted by the host BEFORE the fake strips preview flags.
+    raw_ref_frames: Vec<Vec<(u64, u32, u32, u64)>>,
 }
 
 impl Shim {
     fn new() -> Self {
-        Self { fake: FakeCore::on_surface(SIZE), live_slots: BTreeSet::new(), peak_slots: 0, ref_prepares: 0, ref_pick_polls: 0 }
+        Self {
+            fake: FakeCore::on_surface(SIZE),
+            live_slots: BTreeSet::new(),
+            peak_slots: 0,
+            ref_prepares: 0,
+            ref_pick_polls: 0,
+            raw_ref_frames: Vec::new(),
+        }
     }
 }
 
@@ -294,12 +304,17 @@ unsafe extern "C" fn frame_submit_references(
 ) -> i32 {
     let mut panes = unsafe { slice::from_raw_parts(panes, count as usize) }.to_vec();
     let slots = unsafe { slice::from_raw_parts(slots, count as usize) };
+    let s = unsafe { shim(ctx) };
+    // Capture host-submitted bindings BEFORE stripping preview flags for FakeCore.
+    s.raw_ref_frames.push(
+        panes.iter().zip(slots).map(|(p, &slot)| (slot, p.style, p.flags, p.resource_set)).collect(),
+    );
     for (pane, &slot) in panes.iter_mut().zip(slots) {
         if slot == 0 {
             pane.flags &= !(PANE_PREVIEW | PANE_PREVIEW_BEFORE);
         }
     }
-    code_out(unsafe { shim(ctx) }.fake.frame_submit_references(unsafe { &*input }, &panes, slots), |f| unsafe { *out = f })
+    code_out(s.fake.frame_submit_references(unsafe { &*input }, &panes, slots), |f| unsafe { *out = f })
 }
 unsafe extern "C" fn frame_reference(ctx: *mut c_void, id: u64, pane: u32, out: *mut Sa2ReferenceRow) -> i32 {
     code_out(unsafe { shim(ctx) }.fake.frame_reference(id, pane), |r| unsafe { *out = r })
@@ -803,12 +818,23 @@ fn never_2_earlier_state_never_taken_for_present() {
                 assert!(row.get(k).is_some(), "missing {k} in {}", row.canonical());
             }
         }
-        // Frame rows where only Local is live and pane 1 is a record on VIEW must NOT count Global (actions == 1, not 3).
+        // Each `past` row must match a delivered `frame` row submitted AFTER the record was there, with actions == 1 (live Local only, never live Global).
         let frame_rows: Vec<&Value> = rows.iter().filter(|r| r.get("kind") == Some(&text_val("frame"))).collect();
-        assert!(
-            frame_rows.iter().any(|r| r.get("actions").and_then(Value::as_i64) == Some(1)),
-            "record pane on VIEW must not be counted as live Global in evidence frame row"
-        );
+        fn fkey(r: &Value) -> (Option<&Value>, Option<&Value>, Option<&Value>, Option<&Value>) {
+            (r.get("epoch"), r.get("id"), r.get("row"), r.get("frame"))
+        }
+        for past in &past_rows {
+            let matched = frame_rows
+                .iter()
+                .find(|fr| fkey(fr) == fkey(past))
+                .unwrap_or_else(|| panic!("no matching frame row for past {}", past.canonical()));
+            assert_eq!(
+                matched.get("actions").and_then(Value::as_i64),
+                Some(1),
+                "matching frame row for past must count only live Local, not VIEW record pane: {}",
+                matched.canonical()
+            );
+        }
     }
 }
 
@@ -1070,6 +1096,9 @@ fn never_5_frame_thread_never_waits_for_worker_or_holds_live() {
         "expected intermediate positions to be skipped, got {} builds",
         stats_after.builds - stats_before.builds
     );
+
+    // RPH-04 case in never_5: an undo leaving the solve during a long replay never blocks the frame thread.
+    check_undo_during_long_replay("never5-rph04");
 }
 
 // ================================================================================================
@@ -1197,12 +1226,398 @@ fn never_7_no_live_style_filter_or_preview_on_record_pane() {
     assert_eq!(unsafe { m6h_set_pane_flags(run.host, 1, AFTER) }, M6H_E_INVALID_ARGUMENT);
     release.store(true, Ordering::Release);
     run.wait_drawn(ID, 0);
-    // Also refused after upload!
+    // Also refused after upload, and inspect raw host-submitted flags BEFORE fake strips anything!
     assert_eq!(unsafe { m6h_set_pane_flags(run.host, 1, AFTER) }, M6H_E_INVALID_ARGUMENT);
+    unsafe { run.ok(m6h_set_pane_flags(run.host, 0, AFTER)); }
+    run.frame();
+    let last_raw = run.shim_mut().raw_ref_frames.last().expect("raw reference frame captured").clone();
+    assert_eq!(last_raw.len(), 2);
+    // Live pane 0 carried AFTER before fake stripped it; record pane 1 carried style=0, flags=0, resource_set=0.
+    assert_eq!(last_raw[0].0, 0);
+    assert_eq!(last_raw[0].2 & PANE_PREVIEW, PANE_PREVIEW, "host must submit live preview flag untouched");
+    assert_ne!(last_raw[1].0, 0);
+    assert_eq!((last_raw[1].1, last_raw[1].2 & !PANE_ANTIPODE, last_raw[1].3), (0, 0, 0));
 
     // Returning pane 1 to live via empty name unlocks style/preview again.
     run.bind_pane(1, "");
     run.ok(unsafe { m6h_set_pane_flags(run.host, 1, AFTER) });
+}
+
+// ================================================================================================
+// Repair regression tests for RPH-01 .. RPH-08 (each reproduces the exact counterexample)
+// ================================================================================================
+
+/// RPH-01: Confirm pos 0, seek to 1, upload & submit 1, seek back to 0 before confirming 1,
+/// confirm 1, then leave selection at 0 and keep submitting/confirming: pos 0 MUST reappear.
+#[test]
+fn rph_01_seek_back_before_confirm_never_blanks_record_pane() {
+    let run = Run::open("rph01", M6H_PUZZLE_JUMBLE_OFF, true);
+    let d0 = run.live_digest();
+    run.press("KeyJ");
+    let d1 = run.live_digest();
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+
+    let st0 = run.wait_drawn(ID, 0);
+    assert_eq!(at(&st0, &["drawn", "digest"]), &text_val(&d0));
+
+    // Seek to 1, wait until a frame with revision 1 is submitted (do NOT confirm it yet!).
+    run.film_at(ID, 1);
+    let until = Instant::now() + Duration::from_secs(10);
+    let frame_of_1 = loop {
+        let f = run.frame();
+        let id = run.fake().submitted.len() as u64;
+        run.fake().complete();
+        if f.panes == 2 && run.fake().frame_reference(id, 1).unwrap().revision == 1 {
+            break id;
+        }
+        assert!(Instant::now() < until, "pos 1 was never submitted");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+
+    // Seek back to 0 BEFORE confirming frame_of_1!
+    run.film_at(ID, 0);
+
+    // Now confirm frame_of_1: drawn truthfully reflects 1, and pos 0 MUST NOT be lost!
+    assert!(run.fake().show(frame_of_1));
+    let mut rows = vec![M6hPresented::default(); 32];
+    let mut count = 0;
+    run.ok(unsafe { m6h_read_presented(run.host, rows.as_mut_ptr(), 32, &mut count) });
+    assert_eq!(at(&run.film_state(ID), &["drawn", "digest"]), &text_val(&d1));
+
+    // Leave selection at 0 without seeking again: subsequent frames MUST draw and confirm pos 0!
+    let back = run.wait_drawn(ID, 0);
+    assert_eq!(at(&back, &["drawn", "position"]), &Value::Int(0));
+    assert_eq!(at(&back, &["drawn", "digest"]), &text_val(&d0));
+}
+
+/// RPH-02: Returning a record pane to live must keep live picks refused over that rectangle
+/// until a replacement frame without the record is confirmed.
+#[test]
+fn rph_02_unbind_blocks_live_pick_until_replacement_confirmed() {
+    let run = Run::open("rph02", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    run.wait_drawn(ID, 0);
+
+    // Unbind pane 1 back to live and submit a 2-live-pane replacement frame WITHOUT confirming it.
+    run.bind_pane(1, "");
+    let f = run.frame();
+    assert_eq!((f.panes, f.held), (2, 0));
+    run.fake().complete();
+    run.fake().place(550, 200, 17);
+
+    // Screen still shows the confirmed record on the right: live pick MUST be refused!
+    let mut ticket = 0;
+    assert_eq!(
+        unsafe { m6h_pick_request(run.host, 550, 200, &mut ticket) },
+        M6H_E_UNAVAILABLE,
+        "live pick accepted over unconfirmed replacement of a record pane"
+    );
+
+    // Once the replacement frame is confirmed, live picks work again.
+    run.confirm();
+    run.ok(unsafe { m6h_pick_request(run.host, 550, 200, &mut ticket) });
+    run.fake().complete();
+    let mut pick = M6hPick::default();
+    run.ok(unsafe { m6h_pick_poll(run.host, ticket, &mut pick) });
+    assert_eq!((pick.state, pick.hit, pick.slot), (M6H_PICK_READY, 1, 17));
+}
+
+/// RPH-03: Healthy-device refused recovery preserves film & slots; direct m6h_destroy retires live slots.
+#[test]
+fn rph_03_healthy_recover_and_destroy_never_abandon_slots() {
+    let run = Run::open("rph03", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    run.wait_drawn(ID, 0);
+    assert_eq!(run.shim_mut().live_slots.len(), 1);
+
+    // Healthy-device m6h_recover is refused and MUST NOT drop the film or abandon the live slot.
+    assert_ne!(unsafe { m6h_recover(run.host) }, M6H_OK);
+    let st = run.film_state(ID);
+    assert_eq!(at(&st, &["view"]), &text_val(ID), "healthy recover must keep film open");
+    assert_eq!(run.shim_mut().live_slots.len(), 1);
+    run.film_close(ID);
+    run.frame();
+    run.confirm();
+    assert_eq!(run.shim_mut().live_slots.len(), 0, "closing after healthy recover must retire slot");
+
+    // Direct m6h_destroy with an active drawn film while retaining the shim MUST retire its slots!
+    let shim = Box::into_raw(Box::new(Shim::new()));
+    let assets = checkout().join("assets").to_str().unwrap().to_owned();
+    let folder = fresh_folder("rph03-destroy");
+    let mut host = ptr::null_mut();
+    let table = base_table();
+    let refs = ref_table();
+    unsafe {
+        assert_eq!(m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
+        (*shim).fake.complete();
+        assert_eq!(m6h_pump(host), M6H_OK);
+        assert_eq!(m6h_set_viewport(host, SIZE.0, SIZE.1), M6H_OK);
+        assert_eq!(m6h_set_camera(host, CAMERA.as_ptr()), M6H_OK);
+        assert_eq!(m6h_bind_references(host, &refs, size_of::<ReferenceFunctions>()), M6H_OK);
+        let (f, m) = (folder.to_str().unwrap(), menu_path());
+        assert_eq!(m6h_open_session(host, M6H_PUZZLE_JUMBLE_OFF, f.as_ptr(), f.len(), m.as_ptr(), m.len(), ptr::null(), 0, ptr::null_mut()), M6H_OK);
+        for _ in 0..2 { (*shim).fake.complete(); assert_eq!(m6h_pump(host), M6H_OK); }
+        let half = SIZE.0 / 2;
+        assert_eq!(m6h_set_pane(host, 0, VIEW.0, 0, 0, half, SIZE.1, 0), M6H_OK);
+        assert_eq!(m6h_set_pane(host, 1, VIEW.0, half as i32, 0, half, SIZE.1, 0), M6H_OK);
+        let open = json::object([("view", text_val(ID)), ("source", json::object([("built_in", text_val("record/0"))]))]).canonical();
+        let mut job = 0;
+        assert_eq!(m6h_invoke(host, b"view.open".as_ptr(), 9, open.as_ptr(), open.len(), &mut job), M6H_OK);
+        assert_eq!(m6h_film_open(host, ID.as_ptr(), ID.len()), M6H_OK);
+        assert_eq!(m6h_set_pane_record(host, 1, ID.as_ptr(), ID.len()), M6H_OK);
+        let until = Instant::now() + Duration::from_secs(10);
+        while (*shim).live_slots.is_empty() {
+            let mut fr = M6hFrame::default();
+            assert_eq!(m6h_frame(host, &mut fr), M6H_OK);
+            (*shim).fake.complete();
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!((*shim).live_slots.len(), 1);
+        m6h_destroy(host);
+        let remaining = (*shim).live_slots.len();
+        drop(Box::from_raw(shim));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(remaining, 0, "m6h_destroy abandoned live reference slots");
+    }
+}
+
+/// RPH-04 (also called by never_5): A posted undo leaving the solve during a long replay must NOT block
+/// m6h_frame or m6h_read_presented while the replay worker delays exiting after stop.
+fn check_undo_during_long_replay(tag: &str) {
+    let run = Run::open(tag, M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    // Reset to enter solve 2, then open record/2 with watch_film holding exit for 1.5s after stop is set.
+    let rev = unsafe { (*run.host).turns_for_test().revision_ref().unwrap() };
+    let reset_args = json::object([("session", at(&rev, &["session"]).clone()), ("confirm", Value::Bool(true))]);
+    let reset = unsafe { (*run.host).turns_for_test().invoke("session.reset", reset_args).unwrap() };
+    assert!(matches!(reset.status, c600_command::Status::Committed(_)));
+    run.install();
+    run.set_two_panes();
+
+    let open = json::object([("view", text_val(ID)), ("source", json::object([("built_in", text_val("record/2"))]))]);
+    let r = run.invoke("view.open", &open);
+    assert_eq!(at(&r, &["status", "name"]), &text_val("accepted"));
+
+    let (started_tx, started_rx) = channel();
+    let (saw_stop_tx, saw_stop_rx) = channel();
+    let release = Arc::new(AtomicBool::new(false));
+    let release_w = release.clone();
+    unsafe {
+        (*run.host).watch_film(Some(Arc::new(move |stop| {
+            let _ = started_tx.send(());
+            let limit = Instant::now() + Duration::from_secs(10);
+            while !stop.load(Ordering::Acquire) && Instant::now() < limit {
+                std::thread::yield_now();
+            }
+            let _ = saw_stop_tx.send(());
+            // Delay exit up to 1.5s unless released early (so a blocking frame thread fails fast instead of hanging).
+            let hold_until = Instant::now() + Duration::from_millis(1500);
+            while !release_w.load(Ordering::Acquire) && Instant::now() < hold_until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })));
+    }
+    run.ok(unsafe { m6h_film_open(run.host, ID.as_ptr(), ID.len()) });
+    started_rx.recv_timeout(Duration::from_secs(5)).expect("replay worker started");
+    run.bind_pane(1, ID);
+
+    // Post Ctrl+KeyZ (undo reset -> leaves solve 2 -> key worker drops film -> hits watch_film delay).
+    let mut ticket = 0;
+    run.ok(unsafe { m6h_key_post(run.host, b"Ctrl+KeyZ".as_ptr(), 9, 0, 0, 0, 0, &mut ticket) });
+    saw_stop_rx.recv_timeout(Duration::from_secs(5)).expect("key worker began dropping film");
+
+    // While key worker is blocked joining replay worker, m6h_frame and m6h_read_presented MUST NOT wait!
+    let t0 = Instant::now();
+    let f = run.frame();
+    let dt_frame = t0.elapsed();
+    let t1 = Instant::now();
+    run.confirm();
+    let dt_pres = t1.elapsed();
+    release.store(true, Ordering::Release);
+    run.ok(unsafe { m6h_key_drain(run.host) });
+
+    assert_eq!((f.held, f.panes), (0, 1), "live frame must draw alone and exclude retired film");
+    assert!(dt_frame < Duration::from_millis(250), "m6h_frame waited on key/replay worker: {dt_frame:?}");
+    assert!(dt_pres < Duration::from_millis(250), "m6h_read_presented waited on key/replay worker: {dt_pres:?}");
+}
+
+#[test]
+fn rph_04_frame_never_waits_for_posted_undo_and_replay_stop() {
+    check_undo_during_long_replay("rph04");
+}
+
+/// RPH-05: m6h_views must not count a pane bound to a record on VIEW as live Global.
+#[test]
+fn rph_05_views_readout_excludes_record_pane_from_live_views() {
+    let run = Run::open("rph05", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    run.ok(unsafe { m6h_open_local(run.host) });
+    run.install();
+    let half = SIZE.0 / 2;
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, LOCAL.0, 0, 0, half, SIZE.1, 0));
+        run.ok(m6h_set_pane(run.host, 1, VIEW.0, half as i32, 0, half, SIZE.1, 0));
+    }
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    run.wait_drawn(ID, 0);
+
+    run.ok(unsafe { m6h_views(run.host) });
+    let ans = run.answer();
+    let views = at(&ans, &["views"]).as_array().unwrap();
+    let drawn_of = |name: &str| {
+        views
+            .iter()
+            .find(|v| v.get("view").and_then(Value::as_str) == Some(name))
+            .and_then(|v| v.get("drawn"))
+            .and_then(|v| match v {
+                Value::Bool(b) => Some(*b),
+                _ => None,
+            })
+    };
+    assert_eq!(drawn_of("global"), Some(false), "record pane on VIEW must not mark global drawn: {views:?}");
+    assert_eq!(drawn_of("local"), Some(true));
+    assert_eq!(drawn_of(ID), Some(true));
+}
+
+/// RPH-06: A record pane bound to LOCAL must respect Local visibility (hide, resize, show).
+#[test]
+fn rph_06_record_bound_to_local_respects_local_visibility() {
+    let run = Run::open("rph06", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    run.ok(unsafe { m6h_open_local(run.host) });
+    run.install();
+    let half = SIZE.0 / 2;
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, half, SIZE.1, 0));
+        run.ok(m6h_set_pane(run.host, 1, LOCAL.0, half as i32, 0, half, SIZE.1, 0));
+    }
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    run.wait_drawn(ID, 0);
+
+    // Hide Local: record bound to Local must leave the composite frame and survive viewport shrink!
+    run.ok(unsafe { m6h_set_view_visible(run.host, LOCAL.0, 0) });
+    let f = run.frame();
+    assert_eq!((f.panes, f.held), (1, 0), "hidden Local record pane must be omitted");
+    run.fake().target_size = (half, SIZE.1);
+    run.ok(unsafe { m6h_set_viewport(run.host, half, SIZE.1) });
+    let f_resized = run.frame();
+    assert_eq!((f_resized.panes, f_resized.held), (1, 0), "hidden Local record pane must not break resize");
+    run.confirm();
+    assert_eq!(run.film_state(ID).get("drawn"), Some(&Value::Null), "drawn must be null while Local hidden");
+
+    // Restore viewport and show Local again -> record pane comes back and confirms.
+    run.fake().target_size = SIZE;
+    run.ok(unsafe { m6h_set_viewport(run.host, SIZE.0, SIZE.1) });
+    run.ok(unsafe { m6h_set_view_visible(run.host, LOCAL.0, 1) });
+    let restored = run.wait_drawn(ID, 0);
+    assert_eq!(at(&restored, &["drawn", "position"]), &Value::Int(0));
+}
+
+/// RPH-07: Rapid alternating seeks while worker is held must not retain O(N) label snapshots.
+#[test]
+fn rph_07_rapid_seeks_bound_queued_memory_and_avoid_frame_thread_copies() {
+    let run = Run::open("rph07", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    run.press("KeyK");
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+
+    let release = Arc::new(AtomicBool::new(false));
+    let release_w = release.clone();
+    let (entered_tx, entered_rx) = channel();
+    let once = Arc::new(AtomicBool::new(false));
+    unsafe {
+        (*run.host).watch_past(Some(Arc::new(move || {
+            if !once.swap(true, Ordering::AcqRel) {
+                let _ = entered_tx.send(());
+                let until = Instant::now() + Duration::from_secs(15);
+                while !release_w.load(Ordering::Acquire) && Instant::now() < until {
+                    std::thread::yield_now();
+                }
+            }
+        })));
+    }
+    run.bind_pane(1, ID);
+    entered_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered on pos 0");
+
+    // Alternate pos 1 and pos 2 for 200 seeks without calling m6h_frame; track weak refs to Film.values!
+    let mut weaks = Vec::new();
+    let mut peak_alive = 0usize;
+    for i in 0..200u32 {
+        let pos = if i % 2 == 0 { 1 } else { 2 };
+        run.film_at(ID, pos);
+        if let Some(Picture::Labels(arc)) = unsafe { (*run.host).at(ID) } {
+            weaks.push(Arc::downgrade(&arc));
+            drop(arc);
+        }
+        let alive = weaks.iter().filter(|w| w.strong_count() > 0).count();
+        peak_alive = peak_alive.max(alive);
+    }
+    release.store(true, Ordering::Release);
+    let final_st = run.wait_drawn(ID, 2);
+    assert_eq!(at(&final_st, &["drawn", "position"]), &Value::Int(2));
+    let stats = unsafe { (*run.host).past_stats() };
+    // Film itself holds 1 `values` buffer; worker mailbox holds at most 1 job (built from checkpoint, not Film.values!).
+    eprintln!(
+        "RPH07_PEAK peak_alive_label_snapshots={peak_alive} peak_jobs={} peak_bundles={} peak_queued_bytes={} bundle_bytes={} gpu_bytes={} slots={}",
+        stats.peak_jobs, stats.peak_bundles, stats.peak_queued_bytes, stats.bundle_bytes, stats.gpu_bytes, stats.slots_held
+    );
+    assert!(peak_alive <= 2, "unbounded label snapshots retained across 200 quick seeks: {peak_alive}");
+    assert!(stats.peak_jobs <= 1, "expected at most 1 waiting job, got {}", stats.peak_jobs);
+    assert!(stats.peak_bundles <= 2, "expected at most 2 bundles, got {}", stats.peak_bundles);
+}
+
+/// RPH-08: Delayed confirmation beyond 256 submitted frames must still update `drawn` and emit `past`.
+#[test]
+fn rph_08_delayed_confirmations_survive_beyond_256_frames() {
+    let run = Run::open("rph08", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    let d1 = run.live_digest();
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    run.wait_drawn(ID, 0);
+
+    // Seek to 1, wait for frame carrying pos 1 to be submitted, complete & show it WITHOUT reading presentations!
+    run.film_at(ID, 1);
+    let until = Instant::now() + Duration::from_secs(10);
+    let changed_id = loop {
+        let f = run.frame();
+        let id = run.fake().submitted.len() as u64;
+        run.fake().complete();
+        if f.panes == 2 && run.fake().frame_reference(id, 1).unwrap().revision == 1 {
+            break id;
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(run.fake().show(changed_id));
+
+    // Submit 260 newer frames without calling m6h_read_presented.
+    for _ in 0..260 {
+        run.frame();
+        run.fake().complete();
+    }
+
+    // Now read the queued confirmation (changed_id): `drawn` MUST update to pos 1!
+    let mut rows = vec![M6hPresented::default(); 64];
+    let mut count = 0;
+    run.ok(unsafe { m6h_read_presented(run.host, rows.as_mut_ptr(), 64, &mut count) });
+    assert!(count > 0);
+    let st = run.film_state(ID);
+    assert_eq!(at(&st, &["drawn", "position"]), &Value::Int(1), "delayed confirmation dropped after 256 frames");
+    assert_eq!(at(&st, &["drawn", "digest"]), &text_val(&d1));
 }
 
 // ================================================================================================

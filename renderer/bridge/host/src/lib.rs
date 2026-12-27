@@ -946,11 +946,18 @@ impl ShellHost {
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
-        self.past.on_device_lost();
-        self.end_film();
+        let was_lost = self.device_lost();
+        if was_lost {
+            self.past.on_device_lost();
+            self.end_film();
+        }
         self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
+            if !was_lost {
+                self.past.on_device_lost();
+                self.end_film();
+            }
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
                 self.host.pump();
             } else {
@@ -1500,32 +1507,37 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.last_references.clear();
-        self.past.record_submitted(frame.sequence, 0, &[]);
+        self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
         self._recorded.drawn(&stamp, &self.preview, &[]);
         Ok(frame)
     }
 
-    /// The panes of the table that a frame draws, in pane order: not a hidden Local's, no preview pane without a
-    /// current picture, and no record pane whose first image is not ready.
-    fn drawn_panes(&self) -> Vec<Pane> {
+    /// The single pane classification for frames, `m6h_views`, evidence `frame` rows and picking:
+    /// visibility first (a hidden Local has no pane, record or not), then record/reference binding.
+    pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>) {
         let preview = self.preview.current(self.revision, self.assigned);
-        let mut out = Vec::with_capacity(M6H_PANES_MAX as usize);
+        let (mut live, mut references) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new());
         for (idx, slot) in self.panes.iter().enumerate() {
             let Some(mut pane) = *slot else { continue };
-            if let Some(view) = self.past.panes[idx].as_deref() {
-                let Some(ref_slot) = self.past.active_slot_for(view) else { continue };
-                pane.reference = ref_slot;
-                out.push(pane);
+            if pane.view != VIEW && !self.local_visible {
                 continue;
             }
-            if (pane.view == VIEW || self.local_visible) && (pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview)
-            {
-                out.push(pane);
+            if let Some(view) = self.past.panes[idx].as_deref() {
+                if let Some(ref_slot) = self.past.active_slot_for(view) {
+                    pane.reference = ref_slot;
+                    references.push(pane);
+                }
+                continue;
+            }
+            if pane.reference != 0 {
+                references.push(pane);
+            } else if pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview {
+                live.push(pane);
             }
         }
-        out
+        (live, references)
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
@@ -1534,14 +1546,11 @@ impl ShellHost {
     /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let mut drawn = self.drawn_panes();
-        // The first pane supplies the live stamp. Keep live rows together for the live-only preview report.
-        // Rectangles do not overlap. Stable order within each group preserves the layout and live pane order.
-        let live_count = drawn.iter().filter(|pane| pane.reference == 0).count();
-        if live_count != drawn.len() {
-            drawn.sort_by_key(|pane| pane.reference != 0);
-        }
-        let (live, references) = drawn.split_at(live_count);
+        let (live, references) = self.classify_panes();
+        let mut drawn = Vec::with_capacity(live.len() + references.len());
+        drawn.extend_from_slice(&live);
+        drawn.extend_from_slice(&references);
+        let (live, references) = drawn.split_at(live.len());
         if drawn.iter().any(|pane| !pane.rect().inside(viewport)) {
             return Err((
                 M6H_E_INVALID_ARGUMENT,
@@ -1613,7 +1622,7 @@ impl ShellHost {
         self.last_references.clear();
         self.last_references.extend(references.iter().map(Pane::rect));
         let frame_id = self.host.backend.newest_frame().unwrap_or(0);
-        self.past.record_submitted(frame.sequence, frame_id, &drawn);
+        self.past.record_submitted(frame.sequence, frame_id, &drawn, references);
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, live, self.shows_preview());
         // The record of a unit counts what shows the present state: a pane of an earlier one is none of it.
@@ -1677,6 +1686,18 @@ impl ShellHost {
             sequence: s.sequence,
         };
         LayerFrame { preview, stamp, chain: FrameChain::BuiltIn }
+    }
+}
+
+impl Drop for ShellHost {
+    fn drop(&mut self) {
+        if self.past.bound {
+            if self.device_lost() {
+                self.past.on_device_lost();
+            } else {
+                self.past.retire_all(&mut self.host.backend);
+            }
+        }
     }
 }
 
@@ -2115,11 +2136,8 @@ pub unsafe extern "C" fn m6h_pick_request(handle: *mut ShellHost, x: u32, y: u32
             if shell.last_frame.publication_revision != shell.last_frame.engine_revision {
                 return Err((M6H_E_UNAVAILABLE, "the frame's pick resources are not ready".to_owned()));
             }
-            // The live pick API resolves IDs against the adopted head. A reference has its own labels.
-            if shell.last_references.iter().any(|r| {
-                (0..i64::from(r.width)).contains(&(i64::from(x) - i64::from(r.x)))
-                    && (0..i64::from(r.height)).contains(&(i64::from(y) - i64::from(r.y)))
-            }) {
+            // Live picks stay refused in any rect where the last confirmed frame or any frame submitted since showed a record.
+            if shell.past.blocks_live_pick(x, y) {
                 return Err((M6H_E_UNAVAILABLE, "a reference pane has no live pick".to_owned()));
             }
             let ticket = shell.host.backend.request_pick(frame, x, y).map_err(host_error)?;

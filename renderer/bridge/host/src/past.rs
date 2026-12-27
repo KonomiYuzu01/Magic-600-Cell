@@ -1,26 +1,29 @@
 //! K2 past pane: ABI 12 reference binding, off-thread bundle builds, bounded uploads and record panes.
-//! Never blocks the frame thread on bundle builds or replay, holds at most two GPU slots per film,
-//! and keeps record panes isolated from live frame stamps, previews, completions, picks and styles.
+//! Never blocks the frame thread on bundle builds, replay, or Open mutex; holds at most two GPU slots per
+//! film (one shown, one next) and at most two bundles plus one waiting job in memory.
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::{ffi::c_void, mem::size_of, ptr, thread::JoinHandle, time::Instant};
+use c600_display::pick::FrameStamp;
 use c600_display::plan::{Mode, PosedInput, RevisionRef};
 use c600_display::produce::{full_set, GeometryInput};
 use c600_display::validate::{validate_engine_bundle, BoundArray, EngineBundle};
 use c600_display::{array::Array, host::Backend, jumble as display_jumble};
 use c600_jumble::{state::Pose, Context as Exact};
 use c600_kernel::json::{self, Value};
-use c600_render::abi::{MAX_POSES, PANE_ANTIPODE, PICK_PENDING, PICK_READY, PIECES, SLOTS};
+use c600_render::abi::{Sa2Pane, MAX_POSES, PANE_ANTIPODE, PICK_PENDING, PICK_READY, PIECES, SLOTS};
 use c600_render::{backend::PickTicket, RenderBackend};
 use c600_render_ffi::{DllCore, ReferenceFunctions};
-use crate::films::{Drawn, Picture};
+use crate::evidence;
+use crate::films::{Drawn, Recipe};
+use crate::further_views::Open;
 use crate::services::text;
 use crate::{host_error, utf8, with_host, Failure, Pane, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_PANES_MAX};
 
 const UNBOUND: &str = "This build cannot draw an earlier state.";
-const SUBMITTED_LIMIT: usize = 256;
+const SUBMITTED_LIMIT: usize = 1024;
+const PENDING_DRAWN_LIMIT: usize = 16;
 
 pub type PastWatch = Arc<dyn Fn() + Send + Sync>;
 
@@ -28,41 +31,157 @@ pub type PastWatch = Arc<dyn Fn() + Send + Sync>;
 pub struct PastStats {
     pub slots_held: usize, pub bundle_bytes: usize, pub gpu_bytes: usize,
     pub last_build_ns: u64, pub last_upload_ns: u64, pub builds: u64,
+    pub peak_jobs: usize, pub peak_bundles: usize, pub peak_queued_bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Key { film_id: u64, position: u64, entry: u64 }
 #[derive(Clone, Debug)]
 struct Stamp { key: Key, digest: String, raw: [u8; 32] }
-struct Job { key: Key, picture: Picture, exact: Option<Arc<Exact>> }
+struct Job { key: Key, recipe: Recipe, exact: Option<Arc<Exact>> }
 struct Built { stamp: Stamp, bundle: EngineBundle, bundle_bytes: usize, gpu_bytes: usize, build_ns: u64 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase { Uploaded, Submitted, Shown }
 #[derive(Clone, Debug)]
-struct Slot { slot: u64, stamp: Stamp, gpu_bytes: usize }
-struct FramePast { sequence: u64, frame_id: u64, drawn: Option<(u32, u64, Stamp)> }
+struct Slot { handle: u64, stamp: Stamp, phase: Phase, gpu_bytes: usize }
 
-struct Worker { tx: Option<Sender<Job>>, rx: Receiver<Result<Built, String>>, thread: Option<JoinHandle<()>> }
+/// Single owner of both GPU reference slots: at most one `shown` and one `next`.
+#[derive(Default)]
+struct Slots { shown: Option<Slot>, next: Option<Slot> }
+impl Slots {
+    fn has(&self, key: &Key) -> bool { self.next.as_ref().is_some_and(|s| &s.stamp.key == key) || self.shown.as_ref().is_some_and(|s| &s.stamp.key == key) }
+    fn active(&self, wanted: Option<&Key>) -> Option<&Slot> {
+        wanted.and_then(|k| self.next.as_ref().filter(|s| &s.stamp.key == k).or_else(|| self.shown.as_ref().filter(|s| &s.stamp.key == k)))
+            .or(self.next.as_ref().or(self.shown.as_ref()))
+    }
+    fn find(&self, handle: u64) -> Option<&Slot> {
+        self.next.as_ref().filter(|s| s.handle == handle).or_else(|| self.shown.as_ref().filter(|s| s.handle == handle))
+    }
+    fn mark_submitted(&mut self, handle: u64) {
+        if let Some(s) = self.next.as_mut().filter(|s| s.handle == handle && s.phase == Phase::Uploaded) { s.phase = Phase::Submitted; }
+    }
+    fn install_uploaded(&mut self, slot: Slot, backend: &mut RenderBackend<DllCore>) {
+        if let Some(old) = self.next.replace(slot) { let _ = backend.retire_reference(old.handle); }
+    }
+    fn drop_unwanted_next(&mut self, wanted: &Key, backend: &mut RenderBackend<DllCore>) {
+        if self.shown.as_ref().is_some_and(|s| &s.stamp.key == wanted) && self.next.as_ref().is_some_and(|s| &s.stamp.key != wanted) {
+            if let Some(old) = self.next.take() { let _ = backend.retire_reference(old.handle); }
+        }
+    }
+    /// Only the slot this confirmed frame drew becomes `Shown`, and only then retires the older slot.
+    /// A late confirmation of a no-longer-wanted slot never retires the slot that is wanted.
+    fn confirm(&mut self, handle: u64, wanted: Option<&Key>, backend: &mut RenderBackend<DllCore>) {
+        if self.next.as_ref().is_some_and(|s| s.handle == handle) {
+            let mut slot = self.next.take().unwrap();
+            let keep_shown = self.shown.as_ref().is_some_and(|s| wanted == Some(&s.stamp.key)) && wanted != Some(&slot.stamp.key);
+            if keep_shown {
+                let _ = backend.retire_reference(slot.handle);
+            } else {
+                slot.phase = Phase::Shown;
+                if let Some(old) = self.shown.replace(slot).filter(|o| o.handle != handle) { let _ = backend.retire_reference(old.handle); }
+            }
+        } else if let Some(s) = self.shown.as_mut().filter(|s| s.handle == handle) {
+            s.phase = Phase::Shown;
+        }
+    }
+    fn retire_all(&mut self, backend: &mut RenderBackend<DllCore>) {
+        for s in [self.next.take(), self.shown.take()].into_iter().flatten() { let _ = backend.retire_reference(s.handle); }
+    }
+    fn drop_all(&mut self) { (self.next, self.shown) = (None, None); }
+    fn any(&self) -> bool { self.next.is_some() || self.shown.is_some() }
+    fn count(&self) -> usize { usize::from(self.shown.is_some()) + usize::from(self.next.is_some()) }
+    fn gpu_bytes(&self) -> usize { self.shown.as_ref().map_or(0, |s| s.gpu_bytes) + self.next.as_ref().map_or(0, |s| s.gpu_bytes) }
+}
+
+struct FramePast { sequence: u64, frame_id: u64, drawn: Option<(u32, u64, Stamp)>, ref_rects: Vec<Sa2Pane> }
+struct PendingDrawn { stamp: FrameStamp, verified: Option<Stamp> }
+
+#[derive(Default)]
+struct Mailbox {
+    pending: Option<Job>, building: Option<Key>, finished: Option<Built>, closed: bool,
+    builds: u64, last_build_ns: u64, last_bundle_bytes: usize,
+    peak_jobs: usize, peak_bundles: usize, peak_queued_bytes: usize,
+}
+impl Mailbox {
+    fn note_peak(&mut self) {
+        self.peak_jobs = self.peak_jobs.max(usize::from(self.pending.is_some()));
+        self.peak_bundles = self.peak_bundles.max(usize::from(self.finished.is_some()) + usize::from(self.building.is_some()));
+        let bytes = self.pending.as_ref().map_or(0, |j| j.recipe.owned_bytes()) + self.finished.as_ref().map_or(0, |b| b.bundle_bytes);
+        self.peak_queued_bytes = self.peak_queued_bytes.max(bytes);
+    }
+    fn on_way(&self, key: &Key) -> bool {
+        self.pending.as_ref().is_some_and(|j| &j.key == key)
+            || self.building.as_ref() == Some(key)
+            || self.finished.as_ref().is_some_and(|b| &b.stamp.key == key)
+    }
+}
+
+struct Worker { shared: Arc<(Mutex<Mailbox>, Condvar)>, thread: Option<JoinHandle<()>> }
 impl Worker {
     fn start(geometry: &GeometryInput, assets: PathBuf, watch: Arc<Mutex<Option<PastWatch>>>) -> Option<Self> {
-        let ((tx, inbox), (outbox, rx)) = (channel::<Job>(), channel());
+        let shared = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
+        let worker_shared = shared.clone();
         let (geometry, full) = (geometry.clone(), Array::u8s(vec![SLOTS as u64], &full_set()));
         let thread = std::thread::Builder::new().name("c600-past-bundle".into()).spawn(move || {
+            let (lock, wake) = &*worker_shared;
             let mut cached: Option<Arc<Exact>> = None;
-            while let Ok(mut job) = inbox.recv() {
-                while let Ok(newer) = inbox.try_recv() { job = newer; }
+            loop {
+                let mut job = {
+                    let mut m = lock.lock().unwrap();
+                    while m.pending.is_none() && !m.closed { m = wake.wait(m).unwrap(); }
+                    if m.closed { return; }
+                    let job = m.pending.take().unwrap();
+                    m.building = Some(job.key.clone()); m.note_peak(); job
+                };
                 if let Some(hook) = watch.lock().unwrap().clone() { hook(); }
-                while let Ok(newer) = inbox.try_recv() { job = newer; }
-                if job.exact.is_none() && matches!(job.picture, Picture::Poses(..)) {
+                {
+                    let mut m = lock.lock().unwrap();
+                    if m.closed { m.building = None; return; }
+                    if let Some(newer) = m.pending.take() { job = newer; m.building = Some(job.key.clone()); m.note_peak(); }
+                }
+                if job.exact.is_none() && job.recipe.poses.is_some() {
                     if cached.is_none() { cached = crate::preload::load_exact(&assets).ok(); }
                     job.exact = cached.clone();
                 }
-                if outbox.send(build_bundle(&geometry, &full, job)).is_err() { return; }
+                let result = build_bundle(&geometry, &full, job);
+                let mut m = lock.lock().unwrap();
+                m.building = None;
+                if let Ok(built) = result {
+                    (m.builds, m.last_build_ns, m.last_bundle_bytes) = (m.builds + 1, built.build_ns, built.bundle_bytes);
+                    if m.pending.is_none() && !m.closed { m.finished = Some(built); m.note_peak(); }
+                }
             }
         }).ok()?;
-        Some(Self { tx: Some(tx), rx, thread: Some(thread) })
+        Some(Self { shared, thread: Some(thread) })
+    }
+    fn submit(&self, job: Job) {
+        let (lock, wake) = &*self.shared;
+        let mut m = lock.lock().unwrap();
+        if m.finished.as_ref().is_some_and(|b| b.stamp.key != job.key) { m.finished = None; }
+        m.pending = Some(job); m.note_peak(); wake.notify_one();
+    }
+    fn clear_except(&self, keep: Option<&Key>) {
+        let mut m = self.shared.0.lock().unwrap();
+        if keep.is_none_or(|k| m.pending.as_ref().is_some_and(|j| &j.key != k)) { m.pending = None; }
+        if keep.is_none_or(|k| m.finished.as_ref().is_some_and(|b| &b.stamp.key != k)) { m.finished = None; }
+    }
+    fn on_way(&self, key: &Key) -> bool { self.shared.0.lock().unwrap().on_way(key) }
+    fn take_finished(&self) -> Option<Built> { self.shared.0.lock().unwrap().finished.take() }
+    fn restore_finished(&self, built: Built) {
+        let mut m = self.shared.0.lock().unwrap();
+        if m.finished.is_none() && m.pending.is_none() && !m.closed { m.finished = Some(built); m.note_peak(); }
     }
 }
 impl Drop for Worker {
-    fn drop(&mut self) { self.tx = None; if let Some(t) = self.thread.take() { let _ = t.join(); } }
+    fn drop(&mut self) {
+        { let (lock, wake) = &*self.shared; let mut m = lock.lock().unwrap(); (m.closed, m.pending, m.finished) = (true, None, None); wake.notify_all(); }
+        if let Some(t) = self.thread.take() { let _ = t.join(); }
+    }
+}
+
+fn in_rect(r: &Sa2Pane, x: u32, y: u32) -> bool {
+    (0..i64::from(r.width)).contains(&(i64::from(x) - i64::from(r.x)))
+        && (0..i64::from(r.height)).contains(&(i64::from(y) - i64::from(r.y)))
 }
 
 #[derive(Default)]
@@ -71,21 +190,25 @@ pub(crate) struct Past {
     pub(crate) panes: [Option<String>; M6H_PANES_MAX as usize],
     pub(crate) exact: Option<Arc<Exact>>,
     worker: Option<Worker>, watch: Arc<Mutex<Option<PastWatch>>>,
-    active_film: Option<(u64, String)>, requested: Option<Key>, pending_upload: Option<Built>,
-    shown: Option<Slot>, next: Option<Slot>, submitted: VecDeque<FramePast>,
-    picks: BTreeMap<u64, Option<(String, u64)>>,
-    last_bundle_bytes: usize, last_build_ns: u64, last_upload_ns: u64, builds: u64,
+    active_film: Option<(u64, String)>, wanted: Option<Key>,
+    slots: Slots, submitted: VecDeque<FramePast>, confirmed_ref_rects: Vec<Sa2Pane>,
+    pending_drawn: VecDeque<PendingDrawn>, picks: BTreeMap<u64, Option<(String, u64)>>, last_upload_ns: u64,
 }
 
 impl Past {
     fn has_pane(&self, view: &str) -> bool { self.panes.iter().any(|p| p.as_deref() == Some(view)) }
     pub(crate) fn active_slot_for(&self, view: &str) -> Option<u64> {
         self.active_film.as_ref().filter(|(_, v)| v == view)?;
-        self.next.as_ref().or(self.shown.as_ref()).map(|s| s.slot)
+        self.slots.active(self.wanted.as_ref()).map(|s| s.handle)
     }
-    fn retire_all(&mut self, backend: &mut RenderBackend<DllCore>) {
-        for s in [self.next.take(), self.shown.take()].into_iter().flatten() { let _ = backend.retire_reference(s.slot); }
-        (self.pending_upload, self.requested, self.active_film) = (None, None, None);
+    pub(crate) fn blocks_live_pick(&self, x: u32, y: u32) -> bool {
+        self.confirmed_ref_rects.iter().any(|r| in_rect(r, x, y))
+            || self.submitted.iter().any(|f| f.ref_rects.iter().any(|r| in_rect(r, x, y)))
+    }
+    pub(crate) fn retire_all(&mut self, backend: &mut RenderBackend<DllCore>) {
+        self.slots.retire_all(backend);
+        if let Some(w) = &self.worker { w.clear_except(None); }
+        (self.wanted, self.active_film) = (None, None);
     }
     pub(crate) fn clear_pane(&mut self, pane: u32, backend: &mut RenderBackend<DllCore>) {
         if let Some(view) = self.panes.get_mut(pane as usize).and_then(Option::take) {
@@ -93,61 +216,58 @@ impl Past {
         }
     }
     pub(crate) fn on_device_lost(&mut self) {
-        (self.shown, self.next, self.pending_upload, self.requested, self.active_film) = (None, None, None, None, None);
-        self.submitted.clear(); self.picks.clear();
+        self.slots.drop_all();
+        if let Some(w) = &self.worker { w.clear_except(None); }
+        (self.wanted, self.active_film) = (None, None);
+        self.submitted.clear(); self.confirmed_ref_rects.clear(); self.pending_drawn.clear(); self.picks.clear();
     }
     pub(crate) fn on_session_end(&mut self, backend: &mut RenderBackend<DllCore>) {
-        self.retire_all(backend); self.submitted.clear(); self.picks.clear(); self.exact = None;
+        self.retire_all(backend);
+        self.submitted.clear(); self.confirmed_ref_rects.clear(); self.pending_drawn.clear(); self.picks.clear(); self.exact = None;
     }
-    fn request(&mut self, geometry: &GeometryInput, assets: &Path, key: Key, picture: Picture) {
-        let kept = self.next.as_ref().is_some_and(|s| s.stamp.key == key)
-            || (self.shown.as_ref().is_some_and(|s| s.stamp.key == key) && self.next.is_none());
-        if kept { (self.requested, self.pending_upload) = (Some(key), None); return; }
-        if self.requested.as_ref() == Some(&key) { return; }
+    fn ensure_wanted(&mut self, geometry: &GeometryInput, assets: &Path, key: Key, recipe: Recipe, backend: &mut RenderBackend<DllCore>) {
+        self.wanted = Some(key.clone());
+        if self.slots.has(&key) {
+            self.slots.drop_unwanted_next(&key, backend);
+            if let Some(w) = &self.worker { w.clear_except(Some(&key)); }
+            return;
+        }
+        if self.worker.as_ref().is_some_and(|w| w.on_way(&key)) { return; }
         if self.worker.is_none() { self.worker = Worker::start(geometry, assets.to_path_buf(), self.watch.clone()); }
-        if let Some(tx) = self.worker.as_ref().and_then(|w| w.tx.as_ref()) {
-            if tx.send(Job { key: key.clone(), picture, exact: self.exact.clone() }).is_ok() { self.requested = Some(key); }
-        }
-    }
-    fn drain_worker(&mut self) {
-        let Some(worker) = &self.worker else { return };
-        let mut newest = None;
-        loop {
-            match worker.rx.try_recv() {
-                Ok(Ok(b)) => {
-                    (self.builds, self.last_build_ns, self.last_bundle_bytes) = (self.builds + 1, b.build_ns, b.bundle_bytes);
-                    if self.active_film.as_ref().is_some_and(|(id, _)| *id == b.stamp.key.film_id)
-                        && self.requested.as_ref() == Some(&b.stamp.key) { newest = Some(b); }
-                }
-                Ok(Err(_)) => {}
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
-        }
-        if let Some(b) = newest { self.pending_upload = Some(b); }
+        if let Some(w) = &self.worker { w.submit(Job { key, recipe, exact: self.exact.clone() }); }
     }
     fn upload_one(&mut self, backend: &mut RenderBackend<DllCore>) {
-        let Some(b) = self.pending_upload.take() else { return };
-        if self.active_film.as_ref().is_none_or(|(id, _)| *id != b.stamp.key.film_id)
-            || self.requested.as_ref() != Some(&b.stamp.key) { return; }
-        if let Some(old_next) = self.next.take() { let _ = backend.retire_reference(old_next.slot); }
+        let Some(built) = self.worker.as_ref().and_then(Worker::take_finished) else { return };
+        if self.wanted.as_ref() != Some(&built.stamp.key) || self.slots.has(&built.stamp.key) { return; }
         let started = Instant::now();
-        match backend.upload_reference(&b.bundle) {
-            Ok(slot) => {
+        match backend.upload_reference(&built.bundle) {
+            Ok(handle) => {
                 self.last_upload_ns = started.elapsed().as_nanos() as u64;
-                self.next = Some(Slot { slot, stamp: b.stamp, gpu_bytes: b.gpu_bytes });
+                self.slots.install_uploaded(Slot { handle, stamp: built.stamp, phase: Phase::Uploaded, gpu_bytes: built.gpu_bytes }, backend);
             }
-            Err(_) if backend.describe_backend().is_ok() => self.pending_upload = Some(b),
+            Err(_) if backend.describe_backend().is_ok() => if let Some(w) = &self.worker { w.restore_finished(built); },
             Err(_) => self.on_device_lost(),
         }
     }
-    pub(crate) fn record_submitted(&mut self, sequence: u64, frame_id: u64, panes: &[Pane]) {
-        let drawn = panes.iter().enumerate().find_map(|(i, p)| {
-            let s = (p.reference != 0).then(|| self.next.as_ref().filter(|s| s.slot == p.reference)
-                .or_else(|| self.shown.as_ref().filter(|s| s.slot == p.reference))).flatten()?;
-            Some((i as u32, s.slot, s.stamp.clone()))
-        });
-        self.submitted.push_back(FramePast { sequence, frame_id, drawn });
+    pub(crate) fn record_submitted(&mut self, sequence: u64, frame_id: u64, drawn: &[Pane], references: &[Pane]) {
+        let mut active = None;
+        for (i, p) in drawn.iter().enumerate().filter(|(_, p)| p.reference != 0) {
+            self.slots.mark_submitted(p.reference);
+            if active.is_none() { active = self.slots.find(p.reference).map(|s| (i as u32, s.handle, s.stamp.clone())); }
+        }
+        self.submitted.push_back(FramePast { sequence, frame_id, drawn: active, ref_rects: references.iter().map(Pane::rect).collect() });
         while self.submitted.len() > SUBMITTED_LIMIT { self.submitted.pop_front(); }
+    }
+    pub(crate) fn flush_drawn(&mut self, open: &mut Open, recorded: &mut evidence::Host) {
+        while let Some(item) = self.pending_drawn.pop_front() {
+            let Some(film) = open.film.as_mut() else { continue };
+            match item.verified.filter(|s| s.key.film_id == film.id) {
+                Some(s) => if film.set_drawn(Some(Drawn { position: s.key.position, entry: s.key.entry, digest: s.digest })) {
+                    recorded.past(&item.stamp, s.key.entry, &s.raw);
+                },
+                None => { film.set_drawn(None); }
+            }
+        }
     }
 }
 
@@ -181,14 +301,15 @@ fn pose_digest(exact: &Exact, pose_ids: &[i32], poses: &[Pose]) -> Result<(Strin
 
 fn build_bundle(geometry: &GeometryInput, full: &Array, job: Job) -> Result<Built, String> {
     let started = Instant::now();
+    let (values, poses) = job.recipe.materialize();
     let rev = |identity, mode, digest| RevisionRef {
         session: "record".into(), epoch: 1, identity, mode, head: job.key.entry,
         state: job.key.entry, workspace: 1, protection: 0, digest,
     };
-    let (bundle, digest, raw, gpu_bytes) = match job.picture {
-        Picture::Labels(labels) => {
-            if labels.len() != SLOTS { return Err("record labels length mismatch".into()); }
-            let u32s: Vec<u32> = labels.iter()
+    let (bundle, digest, raw, gpu_bytes) = match poses {
+        None => {
+            if values.len() != SLOTS { return Err("record labels length mismatch".into()); }
+            let u32s: Vec<u32> = values.iter()
                 .map(|&v| u32::try_from(v).ok().filter(|&u| (u as usize) < SLOTS).ok_or("label out of range"))
                 .collect::<Result<_, _>>()?;
             let arr = Array::u32s(vec![SLOTS as u64], &u32s);
@@ -198,10 +319,10 @@ fn build_bundle(geometry: &GeometryInput, full: &Array, job: Job) -> Result<Buil
                 .into_iter().map(|(n, array)| BoundArray { name: n.into(), revision: revision.state, array }).collect();
             (EngineBundle { revision, arrays }, digest, raw, (SLOTS * 4).next_multiple_of(65536))
         }
-        Picture::Poses(pose_ids, poses) => {
+        Some(poses) => {
             let exact = job.exact.as_deref().ok_or("missing exact model for posed record")?;
-            if pose_ids.len() != PIECES || poses.is_empty() || poses.len() > MAX_POSES { return Err("record pose table out of range".into()); }
-            let (digest, raw) = pose_digest(exact, &pose_ids, &poses)?;
+            if values.len() != PIECES || poses.is_empty() || poses.len() > MAX_POSES { return Err("record pose table out of range".into()); }
+            let (digest, raw) = pose_digest(exact, &values, &poses)?;
             let (mut matrices, mut lattice) = (Vec::with_capacity(poses.len() * 16), Vec::with_capacity(poses.len()));
             for (id, pose) in poses.iter().enumerate() {
                 lattice.push(pose.kidx().map_or(-1, i32::from));
@@ -211,7 +332,7 @@ fn build_bundle(geometry: &GeometryInput, full: &Array, job: Job) -> Result<Buil
                 }
             }
             let posed = PosedInput {
-                pose_index: Array::i32s(vec![PIECES as u64], &pose_ids),
+                pose_index: Array::i32s(vec![PIECES as u64], &values),
                 poses: Array::f32s(vec![poses.len() as u64, 4, 4], &matrices),
                 pose_lattice: Array::i32s(vec![poses.len() as u64], &lattice),
             };
@@ -230,41 +351,44 @@ impl ShellHost {
     pub fn watch_past(&mut self, watch: Option<PastWatch>) { *self.past.watch.lock().unwrap() = watch; }
     #[doc(hidden)]
     pub fn past_stats(&self) -> PastStats {
-        let slots = [self.past.shown.as_ref(), self.past.next.as_ref()];
+        let (bundle_bytes, last_build_ns, builds, peak_jobs, peak_bundles, peak_queued_bytes) =
+            self.past.worker.as_ref().map_or((0, 0, 0, 0, 0, 0), |w| {
+                let m = w.shared.0.lock().unwrap();
+                let bb = m.finished.as_ref().map_or(m.last_bundle_bytes, |b| b.bundle_bytes);
+                (bb, m.last_build_ns, m.builds, m.peak_jobs, m.peak_bundles, m.peak_queued_bytes)
+            });
         PastStats {
-            slots_held: slots.into_iter().flatten().count(),
-            bundle_bytes: self.past.pending_upload.as_ref().map_or(self.past.last_bundle_bytes, |b| b.bundle_bytes),
-            gpu_bytes: slots.into_iter().flatten().map(|s| s.gpu_bytes).sum(),
-            last_build_ns: self.past.last_build_ns, last_upload_ns: self.past.last_upload_ns, builds: self.past.builds,
+            slots_held: self.past.slots.count(), bundle_bytes, gpu_bytes: self.past.slots.gpu_bytes(),
+            last_build_ns, last_upload_ns: self.past.last_upload_ns, builds, peak_jobs, peak_bundles, peak_queued_bytes,
         }
     }
     pub(crate) fn sync_past_request(&mut self) {
         if !self.past.bound { return; }
-        let current = self.further.upgrade().and_then(|o| {
-            let mut o = o.lock().unwrap(); let f = o.film.as_mut()?;
-            Some((f.id, f.view.clone(), f.current_picture()))
-        });
+        let Some(open_arc) = self.further.upgrade() else {
+            if self.past.active_film.is_some() || self.past.slots.any() { self.past.retire_all(&mut self.host.backend); }
+            return;
+        };
+        let Ok(mut open) = open_arc.try_lock() else { return };
+        self.past.flush_drawn(&mut open, &mut self._recorded);
+        let current = open.film.as_mut().map(|f| (f.id, f.view.clone(), f.current_recipe()));
+        drop(open);
         match current {
             Some((id, view, pic)) if self.past.has_pane(&view) => {
                 if self.past.active_film.as_ref().is_some_and(|(old, _)| *old != id) { self.past.retire_all(&mut self.host.backend); }
                 self.past.active_film = Some((id, view));
-                if let Some((position, entry, picture)) = pic {
-                    let key = Key { film_id: id, position, entry };
-                    if self.past.shown.as_ref().is_some_and(|s| s.stamp.key == key) {
-                        if let Some(old) = self.past.next.take() { let _ = self.host.backend.retire_reference(old.slot); }
-                    }
-                    self.past.request(&self.geometry, &self.assets, key, picture);
+                if let Some((position, entry, recipe)) = pic {
+                    self.past.ensure_wanted(&self.geometry, &self.assets, Key { film_id: id, position, entry }, recipe, &mut self.host.backend);
                 }
             }
-            _ if self.past.active_film.is_some() || self.past.shown.is_some() || self.past.next.is_some() => self.past.retire_all(&mut self.host.backend),
+            _ if self.past.active_film.is_some() || self.past.slots.any() => self.past.retire_all(&mut self.host.backend),
             _ => {}
         }
     }
     pub(crate) fn sync_past(&mut self) {
         self.sync_past_request();
-        if self.past.bound { self.past.drain_worker(); self.past.upload_one(&mut self.host.backend); }
+        if self.past.bound { self.past.upload_one(&mut self.host.backend); }
     }
-    pub(crate) fn confirm_past(&mut self, stamp: &c600_display::pick::FrameStamp) {
+    pub(crate) fn confirm_past(&mut self, stamp: &FrameStamp) {
         let mut matched = None;
         while let Some(front) = self.past.submitted.front() {
             if front.sequence < stamp.sequence { self.past.submitted.pop_front(); }
@@ -272,31 +396,16 @@ impl ShellHost {
             else { break; }
         }
         let Some(frame) = matched else { return };
+        self.past.confirmed_ref_rects = frame.ref_rects;
         let verified = frame.drawn.filter(|(idx, slot, st)| {
             self.host.backend.frame_reference(frame.frame_id, *idx).map_or(true, |r| r.slot == *slot && r.digest == st.raw)
         });
-        if let Some((_, slot, _)) = &verified {
-            if self.past.next.as_ref().is_some_and(|s| s.slot == *slot) {
-                let (promoted, old) = (self.past.next.take(), self.past.shown.take());
-                self.past.shown = promoted;
-                if let Some(old) = old.filter(|o| o.slot != *slot) { let _ = self.host.backend.retire_reference(old.slot); }
-            } else if self.past.shown.as_ref().is_some_and(|s| s.slot != *slot) {
-                if let Some(old) = self.past.shown.take() { let _ = self.host.backend.retire_reference(old.slot); }
-            }
+        if let Some((_, handle, _)) = &verified { self.past.slots.confirm(*handle, self.past.wanted.as_ref(), &mut self.host.backend); }
+        self.past.pending_drawn.push_back(PendingDrawn { stamp: stamp.clone(), verified: verified.map(|(_, _, st)| st) });
+        while self.past.pending_drawn.len() > PENDING_DRAWN_LIMIT { self.past.pending_drawn.pop_front(); }
+        if let Some(open_arc) = self.further.upgrade() {
+            if let Ok(mut open) = open_arc.try_lock() { self.past.flush_drawn(&mut open, &mut self._recorded); }
         }
-        let mut emit = None;
-        if let Some(open) = self.further.upgrade() {
-            let mut open = open.lock().unwrap();
-            if let Some(film) = open.film.as_mut() {
-                match verified.as_ref().filter(|(_, _, s)| s.key.film_id == film.id).map(|(_, _, s)| s) {
-                    Some(s) => if film.set_drawn(Some(Drawn { position: s.key.position, entry: s.key.entry, digest: s.digest.clone() })) {
-                        emit = Some((s.key.entry, s.raw));
-                    },
-                    None => { film.set_drawn(None); }
-                }
-            }
-        }
-        if let Some((entry, raw)) = emit { self._recorded.past(stamp, entry, &raw); }
     }
     fn set_pane_record(&mut self, pane: u32, view: &str) -> Result<(), Failure> {
         if !self.past.bound { return Err((M6H_E_UNAVAILABLE, UNBOUND.to_owned())); }
@@ -317,13 +426,11 @@ impl ShellHost {
     fn pick_record_request(&mut self, x: u32, y: u32) -> Result<u64, Failure> {
         if !self.past.bound { return Err((M6H_E_UNAVAILABLE, UNBOUND.to_owned())); }
         let frame = self.host.backend.newest_frame().ok_or_else(|| (M6H_E_UNAVAILABLE, "no frame was submitted yet".into()))?;
-        let in_ref = self.last_references.iter().any(|r| {
-            (0..i64::from(r.width)).contains(&(i64::from(x) - i64::from(r.x)))
-                && (0..i64::from(r.height)).contains(&(i64::from(y) - i64::from(r.y)))
-        });
-        if !in_ref { return Err((M6H_E_INVALID_ARGUMENT, "that point is not in a record pane".to_owned())); }
+        if !self.last_references.iter().any(|r| in_rect(r, x, y)) {
+            return Err((M6H_E_INVALID_ARGUMENT, "that point is not in a record pane".to_owned()));
+        }
         let ticket = self.host.backend.request_pick(frame, x, y).map_err(host_error)?;
-        let meta = self.past.active_film.as_ref().and_then(|(_, v)| Some((v.clone(), self.past.next.as_ref().or(self.past.shown.as_ref())?.stamp.key.position)));
+        let meta = self.past.active_film.as_ref().and_then(|(_, v)| Some((v.clone(), self.past.slots.active(self.past.wanted.as_ref())?.stamp.key.position)));
         self.past.picks.insert(ticket.0, meta);
         Ok(ticket.0)
     }

@@ -24,11 +24,33 @@ pub enum Picture {
     Poses(Arc<[i32]>, Arc<[Pose]>),
 }
 
+/// Checkpoint plus at most 29 XOR deltas so the bundle worker copies labels off the frame thread.
+pub(crate) struct Recipe {
+    pub(crate) base: Arc<[i32]>,
+    pub(crate) deltas: Vec<Arc<[(u32, i32)]>>,
+    pub(crate) poses: Option<Arc<[Pose]>>,
+}
+
+impl Recipe {
+    pub(crate) fn materialize(self) -> (Vec<i32>, Option<Arc<[Pose]>>) {
+        let mut values = self.base.to_vec();
+        for delta in &self.deltas {
+            for &(i, x) in delta.iter() {
+                values[i as usize] ^= x;
+            }
+        }
+        (values, self.poses)
+    }
+    pub(crate) fn owned_bytes(&self) -> usize {
+        self.deltas.capacity() * std::mem::size_of::<Arc<[(u32, i32)]>>()
+    }
+}
+
 struct Frame {
     entry: u64,
     key: Option<Arc<[i32]>>,
     back: Option<Arc<[i32]>>,
-    changes: Box<[(u32, i32)]>,
+    changes: Arc<[(u32, i32)]>,
     poses: Option<Arc<[Pose]>>,
     bytes: usize,
 }
@@ -67,7 +89,7 @@ impl Job {
             let key = (crossing || (n - self.from) % 30 == 0).then(|| values.clone());
             let back = (crossing && !previous.is_empty()).then(|| previous.clone());
             let pairs = previous.iter().zip(values.iter()).enumerate().take(if crossing { 0 } else { values.len() });
-            let changes: Box<[_]> = pairs.filter_map(|(i, (a, b))| (a != b).then_some((i as u32, a ^ b))).collect();
+            let changes: Arc<[_]> = pairs.filter_map(|(i, (a, b))| (a != b).then_some((i as u32, a ^ b))).collect();
             // Charge shared matrices again at each use. Leave 40 MB for the reader, cursor and scratch.
             bytes += 256 + 8 * changes.len() + 4 * (key.iter().chain(&back).map(|a| a.len()).sum::<usize>());
             for pose in poses.iter().flat_map(|a| a.iter()) {
@@ -137,11 +159,13 @@ impl Film {
         self.drawn = drawn;
         is_new
     }
-    pub(crate) fn current_picture(&mut self) -> Option<(u64, u64, Picture)> {
+    pub(crate) fn current_recipe(&mut self) -> Option<(u64, u64, Recipe)> {
         self.poll();
         let frame = self.frames.get(self.selected)?;
-        let pic = match &frame.poses { None => Picture::Labels(self.values.clone()), Some(t) => Picture::Poses(self.values.clone(), t.clone()) };
-        Some((self.selected as u64, frame.entry, pic))
+        let k = (0..=self.selected).rev().find(|&i| self.frames[i].key.is_some())?;
+        let base = self.frames[k].key.clone()?;
+        let deltas = self.frames[k + 1..=self.selected].iter().map(|f| f.changes.clone()).collect();
+        Some((self.selected as u64, frame.entry, Recipe { base, deltas, poses: frame.poses.clone() }))
     }
     pub fn status(&self) -> (&'static str, &'static str) {
         match (self.end, self.updates.is_some() || self.thread.is_none()) {
@@ -202,7 +226,7 @@ impl Film {
                 self.values = if to < self.selected { back.clone() } else { f.key.clone().unwrap() };
             } else {
                 let values = Arc::make_mut(&mut self.values);
-                for &(i, x) in &f.changes {
+                for &(i, x) in f.changes.iter() {
                     values[i as usize] ^= x;
                 }
             }
@@ -234,9 +258,8 @@ impl Film {
 
 impl ShellHost {
     pub(crate) fn end_film(&self) {
-        if let Some(open) = self.further.upgrade() {
-            open.lock().unwrap().end_film();
-        }
+        let dropped = self.further.upgrade().and_then(|open| open.lock().unwrap().take_film());
+        drop(dropped);
     }
     /// Only the future record pane consumes this. Never a command or a pick.
     pub fn at(&self, view: &str) -> Option<Picture> {
@@ -273,10 +296,12 @@ unsafe fn ask(host: *mut ShellHost, id: *const u8, len: usize, what: Ask) -> i32
             let bad = || (M6H_E_INVALID_ARGUMENT, "Open this record first.".to_owned());
             let open = shell.further.upgrade().ok_or_else(bad)?;
             let mut open = open.lock().unwrap();
+            shell.past.flush_drawn(&mut open, &mut shell._recorded);
             let film = open.film.as_mut().filter(|f| f.view == view).ok_or_else(bad)?;
             if matches!(what, Ask::Close) {
-                open.end_film();
+                let dropped = open.take_film();
                 drop(open);
+                drop(dropped);
                 shell.sync_past();
                 shell.answer = json::object([("view", text(view)), ("status", text("closed"))]).canonical();
                 return Ok(());
