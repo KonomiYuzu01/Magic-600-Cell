@@ -23,7 +23,8 @@ public sealed partial class TimerCell : PanelContainer
     private readonly Label time = ChromeWidgets.Text("", "CodeLabel");
     private readonly Label lamp = ChromeWidgets.Text("", "MicroLabel");
     private readonly Button key = ChromeWidgets.Tool("", SessionTimer.Certifies);
-    private long shownSecond = -1;
+    private SolveTime? live;
+    private string shownText = "";
     public event Action<string>? Command;
 
     public TimerCell(SessionTimer timer, Func<TokenSet> tokens, Func<double> now)
@@ -46,33 +47,35 @@ public sealed partial class TimerCell : PanelContainer
         Refresh();
     }
 
-    public override void _EnterTree()
+    public void Bind(SolveTime? host)
     {
-        timer.Changed += Refresh;
-        Refresh();
+        if (ReferenceEquals(live, host)) return;
+        if (live != null && IsInsideTree()) live.Changed -= Refresh;
+        live = host; timer.HostRunning = host == null ? null : () => host.Running;
+        if (live != null && IsInsideTree()) live.Changed += Refresh;
+        shownText = ""; Refresh();
     }
 
-    public override void _ExitTree() => timer.Changed -= Refresh;
+    public override void _EnterTree() { timer.Changed += Refresh; if (live != null) live.Changed += Refresh; Refresh(); }
+    public override void _ExitTree() { timer.Changed -= Refresh; if (live != null) live.Changed -= Refresh; }
     public override void _Process(double delta) => RefreshTime();
 
     public void Refresh()
     {
-        bool running = timer.Running;
-        string word = running ? "running" : "paused";
-        SessionCellWidgets.Lamp(lamp, "lamp.running", running, $"Timer is {word}. {SessionTimer.Certifies}", tokens());
+        bool running = live?.Running ?? timer.Running;
+        TooltipText = time.TooltipText = live?.Tooltip ?? SessionTimer.Certifies;
+        SessionCellWidgets.Lamp(lamp, "lamp.running", running, $"Timer is {(running ? "running" : "paused")}. {SessionTimer.Certifies}", tokens());
         key.Text = running ? "Pause" : "Start";
         key.TooltipText = key.Text + " the timer. " + SessionTimer.Certifies;
-        RefreshTime();
-        SetProcess(running);
+        key.Disabled = live is { Open: false };
+        RefreshTime(); SetProcess(running);
     }
 
     private void RefreshTime()
     {
-        double seconds = timer.Elapsed(now());
-        long whole = (long)seconds;
-        if (shownSecond == whole) return;
-        shownSecond = whole;
-        time.Text = SessionTimer.Text(seconds);
+        string text = live != null ? live.Text(now()) : SessionTimer.Text(timer.Elapsed(now()));
+        if (shownText == text) return;
+        shownText = text; time.Text = text;
     }
 }
 
