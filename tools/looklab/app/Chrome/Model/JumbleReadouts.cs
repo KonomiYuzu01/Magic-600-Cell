@@ -54,11 +54,20 @@ public sealed record GlobalTotals(Numeral N, Numeral OnGrip, Numeral OffGrip, Nu
     // K2 P7: the totals of the host's observation of the open solve. Seams that were not all counted give no total.
     public static GlobalTotals Observed(JsonElement seen)
     {
-        JsonElement heights = seen.GetProperty("heights"), bins = heights.GetProperty("bins"), seams = seen.GetProperty("seams"), sums = seams.GetProperty("totals");
+        JsonElement seams = seen.GetProperty("seams"), sums = seams.GetProperty("totals");
         bool whole = seams.GetProperty("status").GetString() == "complete" && sums.ValueKind == JsonValueKind.Object;
         Numeral Seam(string key) => whole ? Of(sums, key) : Numeral.Incomplete;
+        return Early(seen, seen.GetProperty("domains").GetArrayLength()) with
+        {
+            N = Seam("total_n"), OnGrip = Seam("on_grip"), OffGrip = Seam("off_grip"),
+        };
+    }
+
+    internal static GlobalTotals Early(JsonElement seen, int domains)
+    {
+        JsonElement heights = seen.GetProperty("heights"), bins = heights.GetProperty("bins");
         Numeral above = Of(bins, "n_above_6");
-        return new GlobalTotals(Seam("total_n"), Seam("on_grip"), Seam("off_grip"), Numeral.Of(seen.GetProperty("domains").GetArrayLength()), Of(seen, "off_lattice"),
+        return new GlobalTotals(Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Of(domains), Of(seen, "off_lattice"),
             Of(bins, "n_2"), Of(bins, "n_4"), Of(bins, "n_6"), above, above.Number is 0 ? Numeral.Undefined : Of(heights, "max_above_6"));
     }
 

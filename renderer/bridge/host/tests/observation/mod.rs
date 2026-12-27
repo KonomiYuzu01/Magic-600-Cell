@@ -199,6 +199,13 @@ fn observation(run: &Run, cap: u32) -> Value {
     assert_eq!((field(&answer, "version"), field(&answer, "counter")), (int(1), int(counter as i64)));
     let state = state(&answer);
     let seen = field(&answer, "observation");
+    let early = field(&answer, "early");
+    if early != Value::Null {
+        assert_eq!(state, "pending");
+        assert_eq!(field(&early, "state_digest"), field(&answer, "key/digest"));
+        assert_eq!(field(&answer, "revision"), int(*run.adopted().last().unwrap() as i64));
+        assert!(early.get("caps").is_none() && early.get("complete").is_none());
+    }
     assert_eq!(seen != Value::Null, ["complete", "incomplete"].contains(&state.as_str()), "{state}");
     assert_eq!(field(&answer, "message") != Value::Null, state == "failed", "{state}");
     assert_eq!(field(&answer, "key") == Value::Null, state == "off", "{state}");
@@ -259,6 +266,89 @@ fn shown_at(run: &Run) -> Value {
 
 fn head(run: &Run) -> String {
     field(&run.receipt(), "after/digest").as_str().expect("a digest").to_owned()
+}
+
+// The probe holds the worker just after it offers the first part. No sleeps to guess which part a frame will see.
+fn between_parts(name: &str) -> (Run, Arc<Worker>, Probe, Value) {
+    let run = Run::empty(name);
+    let (worker, probe) = watch(&run, true);
+    begin(&run, jumbled(&run, &run.folder, 3), Path::new(&run.folder));
+    let first = observation(&run, 56);
+    assert_eq!(field(&first, "early"), Value::Null);
+    wait(|| worker.started().len() == 1, "the question starts a read");
+    worker.at.store(u64::MAX, Ordering::SeqCst);
+    wait(|| worker.reads()[0].1 == u64::MAX, "early publication");
+    let part = observation(&run, 56);
+    assert_ne!(field(&first, "counter"), field(&part, "counter"));
+    assert_ne!(field(&part, "early"), Value::Null);
+    (run, worker, probe, part)
+}
+
+#[test]
+fn early_is_only_of_the_adopted_head() {
+    let (run, worker, _, part) = between_parts("early-head");
+    assert_eq!(run.press("KeyL").0, M6H_PRESS_COMMITTED);
+    run.settle();
+    let next = observation(&run, 56);
+    worker.hold(false);
+    assert_ne!(field(&part, "key/digest"), field(&next, "key/digest"));
+    assert_eq!(field(&next, "early"), Value::Null);
+    assert_eq!(field(&next, "observation"), Value::Null);
+    assert_eq!(field(&settled(&run, 56), "observation/state_digest"), field(&next, "key/digest"));
+}
+
+#[test]
+fn early_never_reports_a_cap_or_a_finished_read() {
+    let (run, worker, _, part) = between_parts("early-pending");
+    assert_eq!(state(&part), "pending");
+    assert_eq!(field(&part, "observation"), Value::Null);
+    assert_eq!(observation(&run, 56), part);
+    worker.hold(false);
+    let whole = settled(&run, 56);
+    assert_eq!(state(&whole), "complete");
+    assert_eq!(field(&whole, "early"), Value::Null);
+    assert_ne!(field(&whole, "counter"), field(&part, "counter"));
+    for k in ["off_lattice", "heights", "state_digest"] {
+        assert_eq!(field(&part, &format!("early/{k}")), field(&whole, &format!("observation/{k}")));
+    }
+    assert_eq!(
+        field(&part, "early/domains"),
+        int(field(&whole, "observation/domains").as_array().unwrap().len() as i64)
+    );
+}
+
+#[test]
+fn early_cancelled_read_stays_gone_even_on_undo_and_joins_on_drop() {
+    let (run, worker, probe, part) = between_parts("early-undo");
+    assert_eq!(run.press("KeyL").0, M6H_PRESS_COMMITTED);
+    run.settle();
+    undo(&run);
+    let back = observation(&run, 56);
+    worker.hold(false);
+    assert_eq!(field(&part, "key/digest"), field(&back, "key/digest"));
+    assert_eq!(field(&back, "early"), Value::Null);
+    assert_eq!(field(&back, "observation"), Value::Null);
+    drop(run);
+    assert_eq!(Arc::strong_count(&probe), 1);
+    assert_eq!(worker.reads()[0].1, u64::MAX, "cancel ended the read at the first part");
+}
+
+#[test]
+fn early_needs_a_question_and_frames_do_not_wait() {
+    let (run, worker) = begun("early-asked", true);
+    for _ in 0..5 {
+        run.settle();
+    }
+    assert!(worker.started().is_empty());
+    let first = observation(&run, M6H_NONE);
+    worker.begins(&run, 1);
+    let start = Instant::now();
+    for _ in 0..5 {
+        run.settle();
+        assert_eq!(observation(&run, M6H_NONE), first);
+    }
+    worker.hold(false);
+    assert!(start.elapsed() < Duration::from_secs(10), "a frame waited for the 20 s hold");
 }
 
 /// The first head's read is held while ten more heads follow: no answer shows it under another key, and it leaves one
@@ -891,6 +981,8 @@ fn the_answers_are_those_kept_for_the_windows_tests() {
     let (worker, _) = watch(&run, true);
     begin(&run, jumbled(&run, &run.folder, 3), Path::new(&run.folder));
     keep("pending", observation(&run, M6H_NONE));
+    worker.holds_at(&run, 1, u64::MAX);
+    keep("early", observation(&run, M6H_NONE));
     worker.hold(false);
     keep("complete", settled(&run, M6H_NONE));
     run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![int(0)]))]));

@@ -116,7 +116,7 @@ public static class ShellJumble
         }
         var before = Live;
         // That an answer is on its way is nothing new for a reader that has no facts.
-        if (!Reading.Follow(host) || (Live.Facts, Live.Why) == (before.Facts, before.Why))
+        if (!Reading.Follow(host) || (Live.Facts, Live.Early, Live.Why) == (before.Facts, before.Early, before.Why))
         {
             return;
         }
@@ -197,7 +197,7 @@ public static class ShellJumble
     {
         if (Bound is not { } state)
         {
-            return Live.Facts?.Totals ?? GlobalTotals.Pending;
+            return Live.Facts?.Totals ?? Live.Early ?? GlobalTotals.Pending;
         }
         var path = Path.Combine(JumbleFolder(), state, "totals.json");
         return Kept(path, text => GlobalTotals.Read(text, SeamCoverage.Complete)) ?? GlobalTotals.Pending;
