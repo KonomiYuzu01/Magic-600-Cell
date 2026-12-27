@@ -16,6 +16,9 @@ public sealed record ArgumentForm(string Words, string Example, IReadOnlyList<st
     // K2 P0 (R5): an argument of several words has the words of each, in the order of Kinds; one word has only Words.
     public IReadOnlyList<string>? Parts { get; init; }
 
+    // K2 gap 26w: the words of a row that needs one of them and nothing else, or none.
+    public string[] Choices => Needed && Kinds.Count == 1 && Kinds[0].Contains('|') ? Kinds[0].Split('|') : Array.Empty<string>();
+
     // The words of this form that an argument gives already, each spelled as the handler reads it, or null where it is
     // no beginning of one: a word of the wrong kind is the handler's to refuse, and a whole argument lacks nothing.
     public IReadOnlyList<string>? Begun(string? argument)
@@ -89,10 +92,15 @@ public static class SampleArguments
     public static ArgumentForm? Form(string command) => Forms.TryGetValue(command, out ArgumentForm? form) ? form : null;
 }
 
-// K2 gap package 12: the row of the live window whose argument the palette asks for.
+// K2 gap package 12: the rows of the live window whose argument the palette asks for, or has a row for each word of.
 public static class LiveArguments
 {
-    public static ArgumentForm? Form(string command) => command == Found.Row ? new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }) : null;
+    public static ArgumentForm? Form(string command) => command switch
+    {
+        Found.Row => new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }),
+        "file.document.new" => new("log or script", "script", new[] { "log|script" }),
+        _ => null,
+    };
 }
 
 // The acceptance run of 8 December 2026 (A4): a buffer's step passes the Target and the other buffer, as the Target's own

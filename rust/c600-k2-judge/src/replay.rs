@@ -123,6 +123,8 @@ impl<'a> Fold<'a> {
             ("exit", "jumble.off") => "jumble_off",
             ("jumble_move", "jumble.twist.menu") => "turn",
             ("jumble_word", "jumble.word.commit") => "word",
+            ("commit" | "jumble_word", "session.checkpoint.restore") => "return",
+            ("workspace", "session.checkpoint.save") => return Ok(("record", "none")),
             ("policy", "protection.policy.set")
             | ("protection", "protection.orbit.set" | "protection.orbit.unlock") => "protection",
             ("record", "session.new" | "session.practice" | "session.reset") => "record",

@@ -1,6 +1,7 @@
 //! Solver actions at a session boundary. The host owns folders and their locks. A switch
 //! is authorized on the source, then journalled only on the staged destination.
 use super::*;
+use c600_jumble::q5::Mat4;
 use c600_kernel::request::{menu_request, Binding as Rotation, MenuPin, Operation};
 
 /// An opening's range holds 2^32 job IDs.
@@ -319,17 +320,19 @@ impl<S: Store> CommandLayer<S> {
     /// leave the undo and redo stacks for good, and the history lists them as not undoable. That is done at the opening,
     /// behind the replay, so a journal in which an earlier build undid some of them still opens.
     fn settle_practice_start(&mut self) {
-        if !self.is_practice() {
-            return;
-        }
-        let shell = Caller::Shell.scope();
-        let took = self.rec.took.iter().filter(|((scope, id), _)| *scope == shell && id.starts_with("start/"));
-        let start: BTreeSet<u64> = took.map(|(_, order)| *order).collect();
+        let start = self.practice_start();
         for order in self.undo.iter().chain(&self.redo).filter(|order| start.contains(order)) {
             self.ledger.end(History::Moves, *order, "not_undoable", 1);
         }
         self.undo.retain(|order| !start.contains(order));
         self.redo.retain(|order| !start.contains(order));
+    }
+
+    /// The actions that made a practice copy; none in another session.
+    pub(super) fn practice_start(&self) -> BTreeSet<u64> {
+        let shell = Caller::Shell.scope();
+        let took = self.rec.took.iter().filter(|_| self.is_practice());
+        took.filter(|((scope, id), _)| *scope == shell && id.starts_with("start/")).map(|(_, order)| *order).collect()
     }
 
     /// Whether the session's first action made it a practice copy.
@@ -346,8 +349,12 @@ impl<S: Store> CommandLayer<S> {
 
     // A solve often has more than the kernel's 256 recipe steps, so its way back is packed into word steps.
     fn reset_recipe(&self) -> Result<Recipe, Error> {
-        let steps = self
-            .way_back("reset")?
+        self.word_steps(&self.way_back("reset")?)
+    }
+
+    /// `letters` as one recipe of word steps.
+    pub(super) fn word_steps(&self, letters: &[i64]) -> Result<Recipe, Error> {
+        let steps = letters
             .chunks(100_000)
             .map(|chunk| {
                 json::object([
@@ -394,7 +401,6 @@ impl<S: Store> CommandLayer<S> {
     /// order so repeated resets stay linear rather than growing exponentially.
     fn reset_poses(&self, meta: Meta, solved_poses: &str) -> Result<Adoption, Error> {
         let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
-        let menu = &twists.menu;
         let solved = self.kernel.solved();
         let solved_labels = solved.digest();
         let mut letters = Vec::new();
@@ -414,27 +420,7 @@ impl<S: Store> CommandLayer<S> {
             }
             key = node.parent;
         }
-        let mut word = Vec::new();
-        let mut rotations = Vec::new();
-        for letter in &letters {
-            let inverse = transpose(&letter.matrix);
-            let at_cap = menu
-                .for_cap(&twists.context, letter.grip)
-                .map_err(|e| Error::new(code::STATE_HASH_MISMATCH, e.to_string()))?;
-            let item = at_cap
-                .iter()
-                .position(|t| *t.matrix == inverse)
-                .ok_or_else(|| Error::new(code::STATE_HASH_MISMATCH, "the menu has no exact inverse"))?;
-            let binding = Rotation {
-                request: menu_request(&menu.identity, &menu.order, item as u64),
-                cap: letter.grip as u32,
-                operation: Operation::MenuDirect,
-                menu: Some(MenuPin { set: menu.identity.clone(), order: menu.order.clone() }),
-            };
-            let resolved = rotation::resolve(&twists.context, Some(menu), &binding)?;
-            rotations.push(resolved.to_json());
-            word.push(resolved.twist);
-        }
+        let (word, rotations) = self.pinned(letters.iter().map(|letter| (letter.grip, transpose(&letter.matrix))))?;
         if word.is_empty() {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved poses"));
         }
@@ -443,5 +429,31 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the inverse did not reach solved poses"));
         }
         Ok(plan)
+    }
+
+    /// The items of the pinned menu that turn each cap by its matrix, as exact twists with their rotation records.
+    pub(super) fn pinned(&self, turns: impl Iterator<Item = (usize, Mat4)>) -> Result<(Vec<Twist>, Vec<Value>), Error> {
+        let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
+        let menu = &twists.menu;
+        let (mut word, mut rotations) = (Vec::new(), Vec::new());
+        for (grip, matrix) in turns {
+            let at_cap = menu
+                .for_cap(&twists.context, grip)
+                .map_err(|e| Error::new(code::STATE_HASH_MISMATCH, e.to_string()))?;
+            let item = at_cap
+                .iter()
+                .position(|t| *t.matrix == matrix)
+                .ok_or_else(|| Error::new(code::STATE_HASH_MISMATCH, "the menu has no exact inverse"))?;
+            let binding = Rotation {
+                request: menu_request(&menu.identity, &menu.order, item as u64),
+                cap: grip as u32,
+                operation: Operation::MenuDirect,
+                menu: Some(MenuPin { set: menu.identity.clone(), order: menu.order.clone() }),
+            };
+            let resolved = rotation::resolve(&twists.context, Some(menu), &binding)?;
+            rotations.push(resolved.to_json());
+            word.push(resolved.twist);
+        }
+        Ok((word, rotations))
     }
 }

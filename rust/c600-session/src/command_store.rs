@@ -573,19 +573,8 @@ impl Inner {
             Ok(bytes) => bytes,
             Err(error) => return Fate::RolledBack(error),
         };
-        for (name, object) in objects {
-            if self.synced.contains(name) {
-                continue;
-            }
-            let written = match self.journal.get_object(name) {
-                Ok(Some(stored)) if stored == *object => self.journal.sync_object(name),
-                Ok(_) => self.journal.put_object(name, object),
-                Err(_) => Err(Written::RolledBack),
-            };
-            if written.is_err() {
-                return Fate::RolledBack(Error::new(code::DISK_FULL, format!("the object {name} was not written")));
-            }
-            self.synced.insert(name.clone());
+        if let Err(error) = self.put(objects) {
+            return Fate::RolledBack(error);
         }
         match self.journal.append(&bytes) {
             Ok(()) => {
@@ -598,6 +587,25 @@ impl Inner {
                 Fate::Unknown
             }
         }
+    }
+
+    /// Makes `objects` durable, as [`Inner::append`] says.
+    fn put(&mut self, objects: &[(String, Vec<u8>)]) -> Result<(), Error> {
+        for (name, object) in objects {
+            if self.synced.contains(name) {
+                continue;
+            }
+            let written = match self.journal.get_object(name) {
+                Ok(Some(stored)) if stored == *object => self.journal.sync_object(name),
+                Ok(_) => self.journal.put_object(name, object),
+                Err(_) => Err(Written::RolledBack),
+            };
+            if written.is_err() {
+                return Err(Error::new(code::DISK_FULL, format!("the object {name} was not written")));
+            }
+            self.synced.insert(name.clone());
+        }
+        Ok(())
     }
 
     /// Appends a workspace record outside the action order ([`WORKSPACE`]): `value` under `id` and `kind`, as a record
@@ -680,6 +688,15 @@ impl Store for JournalStore {
             inner.held.genesis = Some(genesis.clone());
         }
         fate
+    }
+
+    /// The state of a mark, as an object that no frame cites: the journal leads to the state without it.
+    fn keep_state(&mut self, digest: &str, labels: &[i32]) -> Result<(), Error> {
+        self.inner().put(&[(digest.to_owned(), object_bytes(labels))])
+    }
+
+    fn kept_state(&self, digest: &str) -> Option<Vec<i32>> {
+        object_labels(&self.inner().journal.get_object(digest).ok()??)
     }
 
     fn begin_epoch(&mut self, epoch: u64) -> Fate {

@@ -339,10 +339,11 @@ class ShellProject(unittest.TestCase):
         self.assertIn('GetEnvironmentVariable("M600_EDITOR_DLL")', panel)
         self.assertIn('GetEnvironmentVariable("M600_RUNTIME")', panel)
         self.assertIn("M600_EDITOR_DLL", self.shell_variables())
-        # Check and Activate are the panel's own palette entries; only Activate registers a row, and only after the
-        # library activated the candidate.
+        # Check and Activate are the panel's own two buttons; only Activate registers a row, and only after the library
+        # activated the candidate.
         self.assertIn('public const string CheckEntry = "editor.check";', panel)
-        self.assertIn('public const string ActivateEntry = "editor.activate";', panel)
+        self.assertIn('own.AddChild(Press("Check", Check, ', panel)
+        self.assertIn('own.AddChild(Press("Activate", Activate, ', panel)
         activate = panel[panel.index("private void Activate()"):panel.index("private void Pump()")]
         check = panel[panel.index("private void Check()"):panel.index("private void Activate()")]
         self.assertNotIn("RegisterRow", check)
@@ -374,7 +375,7 @@ class ShellProject(unittest.TestCase):
         for route in re.search(r'private const string Typed = "(\w+)", Opened = "(\w+)";', panel).groups():
             self.assertRegex(texts, rf'"{route}" => |route == "{route}"')
         # The solver reads whose the script is and what the host says once of its record; a field without a script says neither.
-        self.assertIn("Tell(_whose, ScriptField.Whose(author));", sync)
+        self.assertIn("Tell(_whose, ScriptField.Whose(author, lineage));", sync)
         self.assertIn('told.RootElement.GetProperty("notice").GetString() is { } notice', sync)
         self.assertIn("Tell(_record, notice);", sync)
         self.assertIn("Tell(_whose, null);", show)
@@ -409,10 +410,10 @@ class ShellProject(unittest.TestCase):
         # The commit key goes to the window with the solver's press; nothing here commits, runs a row or prepares by itself.
         self.assertIn("OwnKey(key, name, row)", adapter)
         self.assertEqual(re.findall(r"\.(?:Send|Commit|Invoke\(Context)\w*\(", adapter), [])
-        # New and Open are the panel's two buttons, each one press for its own row.
+        # New, Open and Modules are the panel's three buttons, each one press for its own row.
         presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
-        self.assertEqual(presses, ["NewRow", "OpenRow"])
-        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 2)
+        self.assertEqual(presses, ["NewRow", "OpenRow", "ModulesRow"])
+        self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 3)
         # A script has no second, read-only copy beside the live editor.
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
@@ -4443,7 +4444,7 @@ class OverlayShellTests(unittest.TestCase):
         # Every text that OverlaySession compares is a name of a place; the host's sentences are only shown.
         session = text(PROJECT / "OverlaySession.cs")
         self.assertEqual(set(re.findall(r'\.(?:Contains|StartsWith|EndsWith|IndexOf|Equals)\("([^"]*)"', session)),
-                         {"knob.", "override.", "router[", "theme."})
+                         {"knob.", "override.", "router[", "theme.", "tools."})
         self.assertNotRegex(session, r"(?:Message|Reason|error|LastError\(\))\s*(?:==|!=|is)\s*\"")
         self.assertNotIn("using Godot;", session, "LookLab's core lane compiles OverlaySession")
 
@@ -4826,6 +4827,7 @@ class ControlRows(unittest.TestCase):
         "work.changes.keep": "it writes the solver's file of customisations by the rows that the host stages (K2 C1)",
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
+        "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.

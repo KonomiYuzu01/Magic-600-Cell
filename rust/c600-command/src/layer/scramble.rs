@@ -190,6 +190,9 @@ impl<S: Store> CommandLayer<S> {
         if self.reset_at(entry) {
             return Err(form("a reset is undone only as a whole"));
         }
+        if self.marks.of(entry).is_some() {
+            return Err(form("a return is undone only as a whole"));
+        }
         // What the head is inside stands on the undo stack, but for what made a practice copy.
         if !self.undo.contains(&entry) {
             return Err(self.nothing_to_undo());

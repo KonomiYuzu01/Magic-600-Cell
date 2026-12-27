@@ -58,6 +58,7 @@ use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved, SESSION_DOCUMENT,
 };
 use c600_command::layer::macro_notes::NOTE_PREFIX;
+use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
 use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
     code as layer_code, Error, History, Note, Origin, RecordWrite, Table, Transaction, TransactionKind, UndoClass,
@@ -916,14 +917,17 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
     noted_log(kernel, table, history, &BTreeMap::new())
 }
 
-/// The records of the solver's own words: on a solve, on a step of it and on a macro.
-const WORDS: [&str; 2] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX];
+/// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
+const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
 
 /// How many texts of the solver's own words stand at the end of the history: not those that the solver or an undo took away.
 fn texts(history: &History) -> usize {
     let mut stand = BTreeSet::new();
     for write in history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)).filter(|w| words(w)) {
-        let said = write.value.as_ref().and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")));
+        let said = write
+            .value
+            .as_ref()
+            .and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")).or_else(|| v.payload.get("name")));
         stand.remove(&write.name);
         stand.extend(said.filter(|said| said.as_str() != Some("")).map(|_| &write.name));
     }
@@ -990,7 +994,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             TransactionKind::Workspace => {
                 let records: Vec<_> = t.records.iter().filter(goes).map(|r| r.to_json()).collect();
                 // No undo or redo names the row that writes them alone.
-                if t.row == SOLVE_NOTE_ROW {
+                if [SOLVE_NOTE_ROW, MARK_ROW].contains(&&*t.row) {
                     continue;
                 }
                 let records = Value::Array(records);

@@ -86,7 +86,8 @@ public sealed unsafe partial class HostLibrary
 
     /// <summary>
     /// Answers one <paramref name="request"/> about the solver's own copies of shipped modules in <see cref="Answer"/>:
-    /// <c>list</c>, <c>copy</c>, <c>text</c>, <c>check</c>, <c>keep</c> or <c>remove</c>. None of them puts a copy in use:
+    /// <c>list</c>, <c>copy</c>, <c>text</c>, <c>check</c>, <c>keep</c> or <c>remove</c> gives <c>{"number"}</c> at once, and
+    /// <c>take</c> the finished answer with that number, once. <c>stands</c> is answered at once. None of them puts a copy in use:
     /// <see cref="OverlayPreview"/> takes <c>{"tool": {"replaces", "module", "digest"}}</c> and <c>{"shipped": name or null}</c>.
     /// </summary>
     public int OverlayCopies(IntPtr host, string request)

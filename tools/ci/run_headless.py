@@ -189,11 +189,11 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
     # --locked --offline --workspace in renderer/bridge, in five parts, each on a shard of its own in a pull request.
-    ["tests/test_render_ffi.py", "--part", "lifecycle"],
-    ["tests/test_render_ffi.py", "--part", "independent_audit"],
-    ["tests/test_render_ffi.py", "--part", "writes"],
-    ["tests/test_render_ffi.py", "--part", "flows"],
-    ["tests/test_render_ffi.py", "--part", "rest"],
+    ["tests/test_render_ffi.py", "--part", "1"],
+    ["tests/test_render_ffi.py", "--part", "2"],
+    ["tests/test_render_ffi.py", "--part", "3"],
+    ["tests/test_render_ffi.py", "--part", "4"],
+    ["tests/test_render_ffi.py", "--part", "5"],
     # The renderer core's CPU self-test (S-A2, C9): Visual Studio's C++ tools and the Windows SDK's dxc build the core
     # in an ignored folder under work/build, and its self-test runs the device-free checks. It creates no D3D12 device,
     # so a pass is source and build evidence, not Windows/DirectX evidence; --gpu, --stages and --poses are the owner's.
@@ -691,13 +691,11 @@ SECONDS = {
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there. The lifecycle's time
-    # is an estimate, after 305 s of its tests. The writes (243 s and 110 s) left the rest when that ran over its 1100 s
-    # the same evening, with about 450 s of other tests. The flows (365 s) left it on 26 December, when a build of
-    # 314 s and more than 786 s of tests ran over the limit again.
-    "tests/test_render_ffi.py --part lifecycle": 750, "tests/test_render_ffi.py --part independent_audit": 590,
-    "tests/test_render_ffi.py --part writes": 600, "tests/test_render_ffi.py --part flows": 680,
-    "tests/test_render_ffi.py --part rest": 800,
+    # Estimates until a CI run measures them: a debug build of 245 s to 314 s and a fifth of 1,900 s of tests, by the runs
+    # of 26 December 2026. The parts are even (tests/test_render_ffi.py), so they grow together.
+    "tests/test_render_ffi.py --part 1": 680, "tests/test_render_ffi.py --part 2": 680,
+    "tests/test_render_ffi.py --part 3": 680, "tests/test_render_ffi.py --part 4": 680,
+    "tests/test_render_ffi.py --part 5": 680,
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.

@@ -342,7 +342,7 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        for part in ("lifecycle", "independent_audit", "writes", "flows", "rest"):
+        for part in ("1", "2", "3", "4", "5"):
             self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
 
@@ -359,7 +359,7 @@ class BridgePartsTests(unittest.TestCase):
     def test_every_part_is_a_check_with_a_time_and_a_pull_request_gives_it_a_shard(self):
         listed = [check for check in rh.CHECKS if check[0] == "tests/test_render_ffi.py"]
         self.assertEqual(sorted(check[1:] for check in listed),
-                         sorted(["--part", part] for part in (*self.ffi.PARTS, self.ffi.REST)))
+                         [["--part", str(part)] for part in range(1, self.ffi.PARTS + 1)])
         for check in listed:
             self.assertIn(" ".join(check), rh.SECONDS)
             self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
@@ -369,21 +369,19 @@ class BridgePartsTests(unittest.TestCase):
         whole = [check for part in rh.shards(rh.CHECKS, rh.FULL_SHARDS) for check in part if check in listed]
         self.assertEqual(sorted(whole), sorted(listed))
 
-    def test_the_parts_hold_every_test_program_once(self):
-        programs = sorted([*(name for names in self.ffi.PARTS.values() for name in names), "a_new_one", "turns"])
-        runs = [run for part in (*self.ffi.PARTS, self.ffi.REST) for run in self.ffi.commands(part, programs)]
-        named = [run[n + 1] for run in runs for n, word in enumerate(run) if word == "--test"]
-        self.assertEqual(sorted(named), programs)
-        for kind in ("--lib", "--bins", "--examples", "--doc"):
-            self.assertEqual(sum(run.count(kind) for run in runs), 1)
-        self.assertEqual(self.ffi.commands(None, programs), [[]])
-        with self.assertRaises(ValueError):
-            self.ffi.commands(self.ffi.REST, ["turns"])
-
-    def test_the_programs_are_those_of_the_metadata(self):
-        metadata = {"packages": [{"targets": [{"name": "a", "kind": ["lib"]}, {"name": "c_api", "kind": ["test"]}]},
-                                 {"targets": [{"name": "c_api", "kind": ["test"]}, {"name": "b", "kind": ["test"]}]}]}
-        self.assertEqual(self.ffi.test_programs(metadata), ["b", "c_api"])
+    def test_the_parts_hold_every_test_once_and_are_even(self):
+        names = [f"openings::step_{n:02}" for n in range(37)] + [f"a_{n}" for n in range(50)]
+        listing = "".join(f"{name}: test\n" for name in reversed(names)) + "one: benchmark\n\n36 tests, 1 benchmark\n"
+        # A name that two programs share is listed twice and stands once: the part that has it runs both.
+        # A documentation test is not dealt out: the first part runs them all.
+        listed = self.ffi.names_of(listing + "a_1: test\nhost/src/lib.rs - Host (line 3): test\n")
+        self.assertEqual(listed, sorted(names))
+        parts = [self.ffi.of_part(listed, part) for part in range(1, self.ffi.PARTS + 1)]
+        self.assertEqual(sorted(name for part in parts for name in part), sorted(names))
+        self.assertLessEqual(max(map(len, parts)) - min(map(len, parts)), 1)
+        # Tests that belong together stand beside each other in the list and go to different parts.
+        steps = [sum(name.startswith("openings::") for name in part) for part in parts]
+        self.assertLessEqual(max(steps) - min(steps), 1)
 
 
 class RustPackagesTests(unittest.TestCase):

@@ -1835,8 +1835,7 @@ fn twist_args(index: u64) -> Value {
 /// conversion holds a token or a preview ID, and none is replayed: a recorded preview and a recorded word commit
 /// wait for the solver's step actions, the commit's with a new whole-word preview of the stored word, never the
 /// recorded preview ID; a recorded checkpoint save waits too, and its step action mints a new token and fills the
-/// current revision (the layer does not build `session.checkpoint.save`, so its send is refused, which stops the
-/// playback). A recorded live twist (ONE.78) takes no preview: its step action commits it as a press does. A
+/// current revision, so the mark is the solver's own act (no recording takes one, `checkpoints.rs`). A recorded live twist (ONE.78) takes no preview: its step action commits it as a press does. A
 /// recording of a commit converts to a draft and to source whose records and calls hold no token, binding, nonce,
 /// confirmation or preview ID.
 #[test]
@@ -1884,8 +1883,8 @@ fn ct_ev4_09_no_token_is_stored_or_replayed() {
     assert!(press.token.is_some(), "the solver's action mints a new token");
     f.layer.begin_step("t2", &press).unwrap();
     let saved = f.shell.send(&mut f.layer, press);
-    assert_eq!(code_of(&saved), Some(code::ROW_NOT_BUILT));
-    assert_eq!(f.state("t2").status, PlayStatus::Stopped(Stop::Outcome(ChildOutcome::Refused)));
+    assert!(matches!(saved.status, Status::Completed(_)), "{:?}", saved.status);
+    assert_eq!(f.state("t2").status, PlayStatus::Finished);
 
     // A live twist: recorded with its retained word, played with no preview.
     let mut f = fixture();

@@ -16,6 +16,7 @@
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
 //! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record and the words on it ([`c600_command::layer::solve_record`]) |
+//! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
@@ -143,6 +144,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "macro.word" => layer.macro_word(&asked),
         "solve.completion" => completion(layer, &asked),
         "solve.record" => record(layer, &asked),
+        "checkpoints" => checkpoints(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
@@ -172,6 +174,15 @@ fn record<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Err
     let solve = asked.get("solve").and_then(Value::as_i64).and_then(|solve| u64::try_from(solve).ok());
     let solve = solve.filter(|_| asked.as_object().is_some_and(|fields| fields.len() == 1));
     layer.solve_record(solve.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "a record is that of one solve"))?)
+}
+
+fn checkpoints<S: Store>(layer: &CommandLayer<S>, asked: &Value) -> Result<Value, Error> {
+    let fields = asked.as_object().filter(|fields| fields.len() == 2 && fields.contains_key("after"));
+    let number = |name| fields?.get(name)?.as_i64().and_then(|number| u64::try_from(number).ok());
+    let (limit, after) = (number("limit").filter(|n| (1..=PAGE_LIMIT as u64).contains(n)), number("after"));
+    let limit = limit.filter(|_| after.is_some() || asked.get("after") == Some(&Value::Null));
+    let form = || Error::new(code::ARGUMENT_FORM, "a page of the marks takes a limit and the last one before it");
+    layer.checkpoints(after, limit.ok_or_else(form)? as usize)
 }
 
 fn library<S: Store>(layer: &CommandLayer<S>, effects: &Effects, asked: &Value) -> Result<Value, Error> {

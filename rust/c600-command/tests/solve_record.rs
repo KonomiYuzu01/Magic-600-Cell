@@ -805,7 +805,13 @@ fn a_record_says_what_the_solver_did() {
     let receipt = f.press(COMPLETION, json::object([("completion", reference(begun, Some(last)))]));
     assert_eq!(receipt.status, Status::Accepted);
 
+    // The solve that a session begins with is of the full puzzle until Jumble is turned on.
     let mut f = Solve::new();
+    assert_eq!(f.read(0).get("puzzle"), Some(&text("jumble-off")));
+    f.turn(&[7]);
+    let read = f.read(0);
+    assert_eq!((read.get("puzzle"), read.get("commits")), (Some(&text("jumble-off")), Some(&number(1))));
+    f.undo();
     let revision = f.layer.revision().to_json();
     f.done(JUMBLE_ON_ROW, json::object([("revision", revision)]));
     let read = f.read(0);

@@ -425,7 +425,6 @@ fn serving_refuses_a_row_the_layer_cannot_check_and_changes_nothing() {
         // `app.exit` is a layer row since LP4-14 (the document service saves the live session), so the LAYER_ROWS
         // cases below refuse it as a conflict; `app.reconnect` is the stored `app` row here.
         "app.reconnect",
-        "session.checkpoint.save",
         "jumble.release.check",
         "jumble.scramble",
         "keymap.save",
