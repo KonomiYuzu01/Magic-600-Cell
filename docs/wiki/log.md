@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-26] decision | Automation and convenience of the standard expert unit
+
+Recorded in [owner-decisions-2026-12-26-expert-automation](decisions/owner-decisions-2026-12-26-expert-automation.md): the orbit tool, two thresholds for automation, seven for convenience, and the weights.
+
 ## [2026-12-26] decision | What the wiring does first
 
 Recorded in [owner-decisions-2026-12-26-wiring-priority](decisions/owner-decisions-2026-12-26-wiring-priority.md): picks wait for run 1, what is built stays; the plan of wiring round 1 follows.

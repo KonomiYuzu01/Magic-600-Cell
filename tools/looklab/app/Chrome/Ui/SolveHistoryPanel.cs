@@ -18,7 +18,8 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     private readonly LayoutHistory window;
     private readonly Func<TokenSet> tokens;
     private readonly Func<string, string?> label;
-    private readonly HBoxContainer head = new();
+    // A side dock at its least width has no room for the two tabs and the three presses in one line: they go on in a second one.
+    private readonly HFlowContainer head = new() { Name = "HistoryHead" };
     private readonly VBoxContainer said = new() { Name = "HistorySaid" };
     private readonly ScrollContainer scroll;
     // The height that every row has: the taller of a plain and a selected one under these tokens.
