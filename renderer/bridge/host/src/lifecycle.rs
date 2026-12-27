@@ -1698,13 +1698,11 @@ fn failed_exit(error: &Error, unsaved: Option<String>) -> Result<String, Failure
 /// ([`crate::services`]), or null when it failed.
 pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no solve is open"))?;
-    if unsaved(shell).is_none() {
-        pause(shell);
-    }
-    let expected = shell.turns()?.position().clone();
-    let digest = text(&expected.revision.digest);
+    // The exit pauses a running time, so the head that the second replay must reach is the one after it.
     let sent = shell.turns()?.send("app.exit", json::object([]));
     shell.reconcile();
+    let expected = shell.turns()?.position().clone();
+    let digest = text(&expected.revision.digest);
     let receipt = match sent.map_err(fail)? {
         Ok(Receipt { status: Status::Failed(error) | Status::Refused(error), .. }) | Err(error) => {
             let reason = failed_exit(&error, unsaved(shell))?;

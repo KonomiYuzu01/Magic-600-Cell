@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-26] decision | Six open points of the wiring
+
+Recorded in [owner-decisions-2026-12-26-six-points](decisions/owner-decisions-2026-12-26-six-points.md): the owner took the recommended answer on all six.
+
 ## [2026-12-26] decision | Automation and convenience of the standard expert unit
 
 Recorded in [owner-decisions-2026-12-26-expert-automation](decisions/owner-decisions-2026-12-26-expert-automation.md): the orbit tool, two thresholds for automation, seven for convenience, and the weights.
