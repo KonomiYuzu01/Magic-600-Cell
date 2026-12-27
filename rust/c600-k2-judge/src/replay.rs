@@ -397,6 +397,9 @@ impl<'a> Fold<'a> {
         Ok(object([
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
+            ("off_lattice", int(u64::from(self.on && self.poses.as_ref().is_some_and(Poses::off_lattice)))),
+            ("revision", int(self.state)),
+            ("protection", int(self.protection)),
             ("epoch", int(self.epoch)),
             ("row", field(tx, "row")?.clone()),
             ("command", text(unnamed(string(tx, "command")?))),

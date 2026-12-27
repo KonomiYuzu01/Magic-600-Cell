@@ -107,6 +107,7 @@ public sealed partial class JumbleHost
     public IReadOnlyList<RepairRow> Picks => picks;
     private readonly List<RepairRow> picks = new();
     public event Action<RepairRow>? RepairPicked;
+    public Action<uint, long, ulong>? Evidence { get; set; }
     public BoundaryLedger Ledger { get; } = new();
     public RepairStage Stage { get; }
     // B10: the kept twist checks at the named cap and revision, the session's release record, and the sample jobs'
@@ -311,7 +312,10 @@ public sealed partial class JumbleHost
         if (Repair == null) return;
         picks.Add(row);
         // The solver picked the row from the repair list: the solver's own word (the 17 October exception).
-        Stage.Stage(Repair, row, RepairSteps, asked, Origin.Solver);
+        var staged = Stage.Stage(Repair, row, RepairSteps, asked, Origin.Solver);
+        if (staged != null && Evidence != null)
+            Evidence(row.DeltaN is < 0 and > -1048576 ? 11u : 0u, Repair.Job,
+                ((ulong)-row.DeltaN << 44) | ((ulong)row.Number << 28) | ((ulong)row.X << 22) | ((ulong)row.D << 12) | ((ulong)row.Y << 6) | (uint)row.Z);
         Safe.Raise(RepairPicked, row);
     }
 
@@ -416,7 +420,11 @@ public sealed partial class JumbleHost
     private static int? Whole(string? argument) =>
         int.TryParse(argument?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value) ? value : null;
 
-    public bool Name(int cap) => Naming.Name(cap);
+    public bool Name(int cap)
+    {
+        if (Evidence != null && cap >= 0 && cap < CapLayout.Caps) Evidence(9, cap, 0);
+        return Naming.Name(cap);
+    }
 
     // Words that send the reader to the palette by a key another surface holds, rerouted to the palette's own key; the
     // shell sets it in sample mode, where the key map holds F1 (B32 findings, ShellJumble.PaletteRoute). Null keeps them.
@@ -480,7 +488,7 @@ public sealed partial class JumbleHost
         // D02-08: the result answers the active request (cap, state, menu pin, tie rule, contract) or it is refused.
         Repair = record != null && cap is int requested
             ? RepairListModel.Answering(record, revision, RepairVariant, RequestSource is { } request ? request(requested) : null) : null;
-        if (Repair != null) Repair.Ledger = Ledger;
+        if (Repair != null) { Repair.Ledger = Ledger; Repair.Evidence = Evidence; }
         RepairSteps = record != null ? RepairSteps.From(record) : new RepairSteps();
         Local.SetCount("repair_list", Repair?.Rows.Count ?? 0, unavailable ?? Repair?.SectionStatus);
         Surface.SetRepair(Repair, RepairSteps, Scrub);

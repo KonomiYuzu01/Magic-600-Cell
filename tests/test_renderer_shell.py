@@ -623,6 +623,13 @@ class ShellProject(unittest.TestCase):
         self.assertIn("_received = posted.Qpc", shell)
         self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", shell)
 
+    def test_evidence_of_the_solvers_repair(self):
+        host = text(ROOT / "tools/looklab/app/Chrome/Ui/JumbleHost.cs")
+        self.assertIn("Evidence(9", host)
+        self.assertLess(host.index("Stage.Stage(Repair"), host.index("11u : 0u, Repair.Job"))
+        self.assertIn("Evidence(10", text(ROOT / "tools/looklab/app/Chrome/Ui/JumbleLists.cs"))
+        self.assertIn("jumble.Evidence = ", text(PROJECT / "Shell.cs"))
+
     def test_the_shell_routes_physical_keys_in_c600_inputs_chord_form(self):
         # The chord tables are c600_command::keys::chord's since LP4-8; c600-input re-exports them.
         chord = text(ROOT / "rust" / "c600-command" / "src" / "keys" / "chord.rs")

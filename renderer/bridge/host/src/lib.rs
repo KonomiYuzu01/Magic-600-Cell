@@ -962,7 +962,7 @@ impl ShellHost {
                 let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
                 self.assigned += 1;
                 let revision = self.assigned;
-                turns.solve.handed(turns.position().order, revision);
+                turns.solve.handed(&mut self._recorded, None, revision);
                 self.again.push(revision);
                 let adopted = self.adopt(&head, revision);
                 self.picture(revision, adopted);
@@ -981,7 +981,7 @@ impl ShellHost {
         turns.services().opening = self.opening.clone();
         turns.begin(&self.bench, self.lifecycle.of_the_solver());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
-        turns.solve.handed(opening.after.order, revision);
+        turns.solve.handed(&mut self._recorded, Some(opening.after.order), revision);
         if revision == self.revision { self._recorded.adopted(revision, &opening.after.revision.digest); }
         self.lifecycle.describe_opening(&mut opening);
         self.start = revision;

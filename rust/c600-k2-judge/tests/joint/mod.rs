@@ -21,13 +21,19 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     let output = driver(&[copy.root.to_str().unwrap(), twin, &c600_kernel::build(), programs]);
     let info = output.as_array().unwrap();
     let dir = &copy.root;
-    copy.folder = copy.root.join("world/M1/session");
+    let task = if twin.starts_with('M') { twin } else { "M1" };
+    copy.folder = copy.root.join("world").join(task).join("session");
     let ends = copy.root.join("ends-1.json");
     let mut folders = vec![copy.folder.clone()];
     if twin == "second" { folders.push(copy.root.join("world/M4/session")); }
     evidence(&dir.join("stream.jsonl"), &ends, &folders).unwrap();
     let sealed = json::parse(&fs::read(ends).unwrap()).unwrap();
-    let report = copy.judge(&v(&sealed, "solves").as_array().unwrap()[0], 0);
+    let mut seal = v(&sealed, "solves").as_array().unwrap()[0].clone();
+    if task != "M1" {
+        let Value::Object(fields) = &mut seal else { unreachable!() };
+        fields.insert("jumble".into(), jumble_pin());
+    }
+    let report = copy.judge(&seal, 0);
     let bodies = |file| -> Vec<Value> {
         fs::read_to_string(dir.join(file)).unwrap().lines().skip(1)
             .map(|line| v(&json::parse(line.as_bytes()).unwrap(), "body").clone()).collect()
@@ -35,7 +41,8 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     let rows = bodies("stream.jsonl");
     let choices = bodies("choices.jsonl");
     let initial = &info[0];
-    assert_eq!(v(actions(&report)[0], "before"), initial);
+    let prepared = if task == "M8" { 3 } else { 0 };
+    assert_eq!(v(actions(&report)[prepared], "before"), initial);
     let num = |r: &Value| r.as_i64().unwrap() as u64;
     let deliveries: Vec<_> = rows.iter().filter(|r| is(r, "delivery")).collect();
     let mut pictures = Vec::new();
@@ -47,16 +54,21 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
         pictures.push((i as u64 + 1, text(&sha256_hex(index.to_string().as_bytes())), key, num(&pair[1])));
     }
     let first = rows.iter().find(|r| is(r,"handed")).unwrap();
-    assert_eq!(num(v(first, "order")), 0);
+    assert_eq!(num(v(first, "order")), prepared as u64);
+    if task != "M1" {
+        return trials(task, &report, &rows, &choices, &pictures, initial);
+    }
     if twin == "draft" {
         assert_eq!(v(actions(&report).last().unwrap(), "row"), &text("operation.phase.append_twist"));
     }
     if twin == "unknown" {
         assert!(choices.iter().any(|r| r.get("outcome") == Some(&text("unknown"))));
     }
-    if twin == "retry" {
+    if twin.starts_with("retry") {
+        if twin == "retry_draft" { assert_eq!(v(actions(&report).last().unwrap(),"row"), &text("operation.phase.append_twist")); }
         let assignments: Vec<_> = rows.iter().filter(|r| is(r,"handed") && num(v(r,"order")) == 2).collect();
         assert_eq!(assignments.len(), 2);
+        if twin == "retry_draft" { return }
     }
     assert_eq!(judge(&report, &rows, &choices, &pictures, Ok(initial), true), expected, "{twin}");
 }
@@ -68,6 +80,92 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
 #[test] fn pending_redo() { play("pending", Unprovable); }
 #[test] fn another_opening() { play("second", Passed); }
 #[test] fn retry_handed() { play("retry", Passed); }
+#[test] fn j5_retry_after_draft() { play("retry_draft", Passed); }
 #[test] fn resize_only() { play("resize", Unprovable); }
 #[test] fn away_again() { play("away", Failed); }
 #[test] fn unknown_camera_press() { play("unknown", Unprovable); }
+
+#[test] fn joint_m7() { play("M7", Passed); }
+#[test] fn joint_m8() { play("M8", Passed); }
+
+fn trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
+          pictures: &[c600_k2_judge::m1::Picture], initial: &Value) {
+    use c600_k2_judge::m1::*;
+    let check = |journal: &Value, stream: &[Value]| {
+        if task == "M7" {
+            let (all, lines) = m7(journal, stream, choices, pictures, Ok(initial));
+            (all,lines.to_vec())
+        } else {
+            let (all, lines) = m8(journal, stream, choices, pictures, Ok(initial));
+            (all,lines.to_vec())
+        }
+    };
+    let mut errors = vec![];
+    let mut test = |case: &str, line: usize, want: Outcome, journal: &Value, stream: &[Value]| {
+        let (all, lines) = check(journal, stream);
+        if all != want || lines[line] != want || want == Passed && !lines.iter().all(|v| *v == Passed) {
+            errors.push(format!("{case}: {all:?}, {lines:?} instead of {want:?} at {}",line+1));
+        }
+    };
+    let mutate = |kind: &str, key: &str, value: Value| {
+        let mut stream = rows.to_vec();
+        let record = stream.iter_mut().find(|r| is(r,kind)).unwrap_or_else(|| panic!("missing {kind}"));
+        *change(record,key) = value;
+        stream
+    };
+    let alter = |index: usize, key: &str, value: Value| {
+        let mut journal = report.clone();
+        let Value::Array(entries) = change(&mut journal,"entries") else { unreachable!() };
+        let entry = entries.iter_mut().filter(|e| e.get("number").is_some()).nth(index).unwrap();
+        *change(entry,key) = value;
+        journal
+    };
+    test(task,0,Passed,report,rows);
+    if task == "M7" {
+        test("never left lattice",0,Failed,&alter(1,"off_lattice",int(0)),rows);
+        test("wrong reason",1,Failed,report,&mutate("refused","command",text(&sha256_hex(b"other"))));
+        test("changed",1,Failed,report,&mutate("refused","actions",int(1)));
+        test("no receipt",1,Unprovable,report,&rows.iter().filter(|r| !is(r,"refused")).cloned().collect::<Vec<_>>());
+        test("no solver",1,Unprovable,report,&{
+            let refused = rows.iter().find(|r| is(r,"refused")).unwrap();
+            let mut stream = rows.to_vec();
+            let d = stream.iter_mut().find(|r| is(r,"dispatch") && v(r,"id")==v(refused,"id")).unwrap();
+            *change(d,"press")=int(0);
+            stream
+        });
+        test("other labels",2,Failed,&alter(0,"before",text(&sha256_hex(b"other"))),rows);
+    } else {
+        test("automatic",0,Failed,report,&mutate("decision","press",int(0)));
+        test("another cap",0,Failed,report,&mutate("decision","look",int(1)));
+        test("preselected",0,Failed,report,&mutate("events","actions",int(1)));
+        test("marked",1,Failed,report,&mutate("events","actions",int(1)));
+        test("reordered",1,Failed,report,&mutate("rows","last",text(&sha256_hex(b"other"))));
+        test("short",1,Failed,report,&mutate("rows","rows",int(0)));
+        test("stale",1,Failed,report,&mutate("rows","actions",int(1)));
+        test("stopped",1,Failed,report,&mutate("rows","actions",int(2)));
+        test("another base",1,Failed,report,&mutate("rows","order",int(8)));
+        test("not displayed",1,Unprovable,report,&rows.iter().filter(|r| !is(r,"events")).cloned().collect::<Vec<_>>());
+        test("typed",2,Failed,report,&rows.iter().cloned().map(|mut r| {
+            if is(&r,"dispatch") && v(&r,"row")==&text(&sha256_hex(b"operation.preview")) { *change(&mut r,"decision")=int(0) }
+            r
+        }).collect::<Vec<_>>());
+        test("wrong list",2,Failed,report,&mutate("actions","id",int(999)));
+        let mut replaced = rows.to_vec();
+        let at = replaced.iter().position(|r| is(r,"actions")).unwrap();
+        let mut replacement = replaced.iter().find(|r| is(r,"events")).unwrap().clone();
+        *change(&mut replacement,"seq") = v(&replaced[at-1],"seq").clone();
+        *change(&mut replacement,"id") = int(123);
+        replaced.insert(at,replacement);
+        test("replaced",2,Failed,report,&replaced);
+        let mut old = choices.to_vec();
+        *change(old.iter_mut().filter(|r| is(r,"decision")).nth(2).unwrap(),"delivery") = int(1);
+        let (all,lines) = m8(report,rows,&old,pictures,Ok(initial));
+        assert_eq!((all,lines[2]),(Failed,Failed),"choice before delivery");
+        test("wrong index",2,Failed,report,&mutate("actions","row",int(0)));
+        test("not chosen",2,Unprovable,report,&rows.iter().filter(|r| !is(r,"actions")).cloned().collect::<Vec<_>>());
+        test("wrong delta",3,Failed,report,&mutate("actions","events",int(0)));
+        test("partial undo",4,Failed,&alter(4,"target",int(2)),rows);
+        test("partial redo",4,Failed,&alter(5,"target",int(2)),rows);
+    }
+    assert!(errors.is_empty(), "{}",errors.join("\n"));
+}

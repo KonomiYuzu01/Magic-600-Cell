@@ -137,6 +137,7 @@ fn fixture() -> &'static Value {
         json::parse(&fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap()
     })
 }
+pub fn jumble_pin() -> Value { identity_json(&ctx().identity(Some(&menu()))) }
 fn menu() -> Menu {
     Menu::from_record(&ctx(), v(fixture(), "menu")).unwrap()
 }

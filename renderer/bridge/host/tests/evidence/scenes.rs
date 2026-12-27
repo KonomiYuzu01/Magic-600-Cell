@@ -359,7 +359,8 @@ fn m1(root: &Path) {
     let twin = std::env::var("J4_CASE").unwrap();
     let run = preview_host();
     let shim = run.shim;
-    run.resume(&root.join("M1/session"));
+    let task = if twin.starts_with('M') { &twin } else { "M1" };
+    run.resume(&root.join(task).join("session"));
     let mut event = 100;
     let mut press = || {
         signal("press");
@@ -385,6 +386,9 @@ fn m1(root: &Path) {
         show();
     };
     show();
+    if task != "M1" {
+        return jumble(&run, task, press, show);
+    }
     if twin == "early" || twin == "pending" {
         press();
         camera(true);
@@ -409,7 +413,7 @@ fn m1(root: &Path) {
     m6h_evidence(3, id, 0);
     press();
     if twin == "zero" { m6h_evidence(1, 0, 0); }
-    if twin == "retry" {
+    if twin.starts_with("retry") {
         // As in results.rs, occupy the first turn's revision so the deferred adoption fails.
         let labels: Vec<_> = (0..SLOTS as u32).collect();
         let image = EngineImage { revision: 3, labels: &labels, pose: None, digest: [0; 32] };
@@ -420,13 +424,15 @@ fn m1(root: &Path) {
     assert_eq!(word(&run.answer(), "status/name"), "committed");
     // SAFETY: same live handle and pane.
     unsafe {
-        if twin == "retry" {
+        if twin.starts_with("retry") {
             assert_eq!(m6h_pump(run.host), M6H_E_UNAVAILABLE);
+            if twin == "retry_draft" { run.key("KeyJ"); }
             run.ok(m6h_recover(run.host));
         }
         run.ok(m6h_set_pane_flags(run.host, 0, 0));
     }
     show();
+    if twin == "retry_draft" { return }
     for row in ["session.undo", "session.redo"] {
         press();
         let order = if row == "session.undo" { 2 } else { 3 };
@@ -460,6 +466,93 @@ fn m1(root: &Path) {
         run.resume(&root.join("M4/session"));
         press();
         run.key("KeyJ");
+        show();
+    }
+}
+
+fn jumble(run: &Run, task: &str, mut press: impl FnMut(), show: impl Fn()) {
+    use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+    use c600_render::abi::PANE_PREVIEW;
+    use c600_shell_host::preview::m6h_preview_build;
+    let base = || at(run.receipts().last().unwrap(), "after").clone();
+    let revision = || json::object([("revision", base())]);
+    if task == "M7" {
+        press();
+        run.invoke("jumble.on", revision());
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        show();
+        press();
+        let set = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c".to_owned();
+        let order = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c".to_owned();
+        let letter = Binding { request: menu_request(&set, &order, 17), cap: 57, operation: Operation::MenuDirect,
+            menu: Some(MenuPin { set, order }) };
+        let Value::Object(mut fields) = letter.to_json() else { unreachable!() };
+        let cap = fields.remove("cap").unwrap();
+        run.invoke("jumble.twist.menu", json::object([("cap", cap), ("letter", Value::Object(fields)), ("revision", base())]));
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        show();
+        press();
+        run.invoke("jumble.off", revision());
+        assert_eq!(word(&run.answer(),"status/name"), "refused");
+        show();
+        press();
+        run.invoke("session.undo", hint(2,2));
+        show();
+        press();
+        run.invoke("jumble.off", revision());
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        return show()
+    }
+    press();
+    m6h_evidence(9,57,0);
+    show();
+    press();
+    let job = run.invoke("jumble.repair.list", json::object([
+        ("snapshot", base()), ("cap", Value::Int(57)), ("max_chunk", Value::Int(8))]));
+    assert_ne!(job,0);
+    let sent = run.answer();
+    let command = word(&sent,"command");
+    let start = Instant::now();
+    while !run.ended(job as i64) {
+        assert!(start.elapsed().as_secs() < 300);
+        run.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // SAFETY: live handle, readable command and empty optional digests.
+    run.ok(unsafe { m6h_job_result(run.host,command.as_ptr(),command.len(),ptr::null(),0,ptr::null(),0) });
+    let answer = run.answer();
+    let list = at(&answer,"value/rows");
+    let rows = list.as_array().unwrap();
+    let index = rows.len() as u64;
+    let row = rows.last().unwrap().as_array().unwrap();
+    let [x,d,y,z] = [0,1,2,3].map(|i| row[i].as_i64().unwrap() as u64);
+    let tag = u64::from_str_radix(&sha256_hex(list.canonical().as_bytes())[..15],16).unwrap();
+    m6h_evidence(10,job,tag);
+    show();
+    press();
+    m6h_evidence(11,job,((-row[4].as_i64().unwrap() as u64)<<44)|(index<<28)|(x<<22)|(d<<12)|(y<<6)|z);
+    show();
+    press();
+    let word = [[57,x as u32],[d as u32,y as u32],[57,z as u32]];
+    // SAFETY: the word and the single fake pane live through these calls.
+    unsafe {
+        run.ok(m6h_preview_build(run.host, word.as_ptr(), if z == 0 { 2 } else { 3 }));
+        let built = run.answer();
+        let id = at(&built,"id").as_i64().unwrap();
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+        show();
+        m6h_evidence(3,id as u64,0);
+        press();
+        run.invoke("jumble.word.commit", at(&built,"commit_args").clone());
+        assert_eq!(at(&run.answer(),"status/name").as_str(),Some("committed"));
+        run.ok(m6h_set_pane_flags(run.host, 0, 0));
+    }
+    show();
+    for (order, row) in [(4,"session.undo"),(5,"session.redo")] {
+        press();
+        run.invoke(row,hint(order,4));
+        assert_eq!(at(&run.answer(),"status/name").as_str(),Some("committed"));
         show();
     }
 }

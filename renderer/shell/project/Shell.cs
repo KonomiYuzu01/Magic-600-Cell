@@ -239,6 +239,7 @@ public partial class Shell : Control
         try
         {
             _chrome = new ShellChrome(this, folder, _host != IntPtr.Zero, () => RotationLinked);
+            if (_evidence != null && _chrome.Jumble is { } jumble) jumble.Evidence = _evidence.Evidence;
             // ADR-D03 C5: both main views' status lines name the sticker under the pointer (the shared pick's hover).
             if (D02.ShellJumble.On)
             {
