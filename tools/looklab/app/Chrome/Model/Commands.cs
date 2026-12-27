@@ -353,6 +353,8 @@ public sealed class PaletteModel
 
     // K2 P4-02: why a row that the list shows cannot run now. The list keeps the reason of the moment in which it was made.
     public string? Why(PaletteRow row) => unavailable(row.Command, row.Argument);
+    // Rows that commit get no solver-assigned key (overlay rule).
+    public bool CanBind(string command) => !registry.Commands.TryGetValue(command, out ChromeCommand? c) || c.Kind != "commit";
 
     private PaletteRow Row(string command, string? argument, string? label)
     {

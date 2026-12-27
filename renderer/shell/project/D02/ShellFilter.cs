@@ -122,7 +122,7 @@ internal sealed partial class ShellFilter : VBoxContainer
         bool asked = _replace.HasFocus() || _keep.HasFocus();
         FilterState? now = _filter.Now;
         bool jumbled = now?.Jumble == true;
-        string? closed = now == null ? RowWords.Plain(SessionRows.NoSession) : now.Jumble ? SolveRail.JumbleOff : !_filter.Current ? SolveFilter.Earlier : _filter.Busy ? "It still works on the last press" : null;
+        string? closed = _filter.Closed ?? (_filter.Busy ? "It still works on the last press" : null);
         _applied.Text = jumbled ? "" : now?.Filter?.Text ?? ""; _applied.Visible = _applied.Text.Length > 0;
         (string text, string token, string more) = _filter.Sign ?? ("Every piece shows", "text.dim", "");
         Say(_state, now == null || jumbled ? closed : text, token); _state.TooltipText = jumbled ? "" : more;

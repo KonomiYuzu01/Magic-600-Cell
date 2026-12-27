@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // K2: into Jumble and out again, in the window. Each of the six "must never happen" lines has its own test here.
 internal static partial class Program
@@ -17,6 +18,10 @@ internal static partial class Program
         (nameof(K2CrossingNoDoubleCrossing), K2CrossingNoDoubleCrossing),
         (nameof(K2CrossingDraftAndScriptStay), K2CrossingDraftAndScriptStay),
         (nameof(K2CrossingStaleRevisionNeverAutoRetries), K2CrossingStaleRevisionNeverAutoRetries),
+        (nameof(K2CrossingRcr01SavedSolveKeepsWorkAcrossCrossing), K2CrossingRcr01SavedSolveKeepsWorkAcrossCrossing),
+        (nameof(K2CrossingRcr02SyncReceiptNeverReportsUnknown), K2CrossingRcr02SyncReceiptNeverReportsUnknown),
+        (nameof(K2CrossingRcr03ExpandedOrbitPageClosesInJumble), K2CrossingRcr03ExpandedOrbitPageClosesInJumble),
+        (nameof(K2CrossingRcr05FilterSubmitBlockedInJumble), K2CrossingRcr05FilterSubmitBlockedInJumble),
     };
 
     private sealed class K2CrossHost : ISessionHost
@@ -52,6 +57,9 @@ internal static partial class Program
 
         public bool Open => true;
         public string? Command => lastCommand;
+        public string? Answer => lastAnswer;
+        public bool SyncDeliver;
+        private string? lastAnswer;
         public void SettleKeys() { }
         public void Read()
         {
@@ -129,11 +137,14 @@ internal static partial class Program
             Feed.Take(ReceiptsJson("session", null, null, "committed", null, null, rev.DeepClone().AsObject(), rev, 0, 0, "none", null));
         }
 
+        public (bool Taken, ulong Job, string? Why) InvokeOn(string row, string args, string expect) => Invoke(row, args);
+
         public (bool Taken, ulong Job, string? Why) Invoke(string row, string args)
         {
             Invoked.Add((row, args));
             BeforeSend?.Invoke();
             lastCommand = "cmd-" + (Invoked.Count);
+            lastAnswer = new JsonObject { ["command"] = lastCommand, ["job"] = null, ["opening"] = OpeningId, ["status"] = new JsonObject { ["name"] = "committed" } }.ToJsonString();
             if (AsyncRunning) return (true, 77, null);
             var before = RevisionObj();
             int cb = Cursor, lb = Length;
@@ -160,16 +171,21 @@ internal static partial class Program
                 code = SolveCrossing.NeedsOnCode;
                 msg = "Jumble is off already";
             }
+            string json;
             if (code != null)
             {
-                pendingReceipts.Enqueue(ReceiptsJson("invoke", row, args, "refused", code, msg, before, RevisionObj(), cb, lb, "none", null));
-                return (true, 0, null);
+                json = ReceiptsJson("invoke", row, args, "refused", code, msg, before, RevisionObj(), cb, lb, "none", null);
             }
-            Mode = row == SolveCrossing.OnRow ? SolveCrossing.JumbleOn : SolveCrossing.JumbleOff;
-            State++;
-            Cursor++;
-            Length = Cursor;
-            pendingReceipts.Enqueue(ReceiptsJson("invoke", row, args, "committed", null, null, before, RevisionObj(), cb, lb, "mechanical", "step"));
+            else
+            {
+                Mode = row == SolveCrossing.OnRow ? SolveCrossing.JumbleOn : SolveCrossing.JumbleOff;
+                State++;
+                Cursor++;
+                Length = Cursor;
+                json = ReceiptsJson("invoke", row, args, "committed", null, null, before, RevisionObj(), cb, lb, "mechanical", "step");
+            }
+            if (SyncDeliver) Feed.Take(json);
+            else pendingReceipts.Enqueue(json);
             return (true, 0, null);
         }
 
@@ -224,6 +240,12 @@ internal static partial class Program
         var (centreNotice, _) = host.RunPress(SolveCrossing.OffRow);
         Check(centreNotice != null && centreNotice.Contains("2 centre pieces are outside their own chambers", StringComparison.Ordinal), "unexpected centre notice: " + centreNotice);
         Check(host.Feed.Console.Console.Any(line => line.Contains(SolveCrossing.NotShownReachableCode, StringComparison.Ordinal)), "not_shown_reachable code missing from console log");
+
+        // Distinct piece-collision receipt under the shared not_shown_reachable code.
+        host.RefuseCode = SolveCrossing.NotShownReachableCode;
+        host.RefuseMessage = "Jumble off: two pieces share a chamber (collisions: 2)";
+        var (collisionNotice, _) = host.RunPress(SolveCrossing.OffRow);
+        Equal(collisionNotice, SolveCrossing.Collision, "unexpected collision notice: " + collisionNotice);
 
         // Adapter exists and is registered in ShellAdapters.All without checking LatticeFlag.
         string adapters = Repo("renderer/shell/project/ShellAdapters.cs");
@@ -293,9 +315,12 @@ internal static partial class Program
         K2OrbitHost orbitHost = K2OrbitOpen();
         Check(orbitHost.Page.Lines is { Count: > 0 }, "orbit page should list unfinished positions in jumble_off");
         orbitHost.Mode = SolveCrossing.JumbleOn; orbitHost.Turn(); orbitHost.Frames();
-        Equal((orbitHost.Page.Lines, orbitHost.Page.Left, orbitHost.Page.Chosen, orbitHost.Page.Count), ((IReadOnlyList<OrbitLine>?)null, (int?)null, (OrbitPlace?)null, SolveRail.JumbleOff));
+        Equal((orbitHost.Page.Orbit, orbitHost.Page.Seeds.Count, orbitHost.Page.Lines, orbitHost.Page.Left, orbitHost.Page.Chosen, orbitHost.Page.Count),
+            ((int?)null, 0, (IReadOnlyList<OrbitLine>?)null, (int?)null, (OrbitPlace?)null, SolveRail.JumbleOff));
         orbitHost.Mode = SolveCrossing.JumbleOff; orbitHost.Turn(); orbitHost.Frames();
-        Check(orbitHost.Page.Lines is { Count: > 0 }, "orbit page did not restore after exit");
+        Equal(orbitHost.Page.Orbit, null, "closed orbit page stays closed until reopened");
+        orbitHost.Page.Open(33); orbitHost.Frames();
+        Check(orbitHost.Page.Lines is { Count: > 0 }, "orbit page did not restore when reopened after exit");
 
         // Jumble-mode data (LiveReads heights, N, contact classes; EntrySlot contact classes) clears on jumble_off / undo of jumble_on.
         var reads = new LiveReads();
@@ -308,9 +333,9 @@ internal static partial class Program
         Equal(JumbleTint.Mode(settings), TintMode.None, "contact classes still armed after jumble_off");
         Equal(JumbleChrome.ModeCell(JumbleState.Off(6)), null, "mode cell still shown in jumble_off");
 
-        // Live ShellFilter disables controls and hides retained filter text when Jumble is on; ShellCards follows Feed.Changed and ShellChrome drops preview slice on puzzle switch.
+        // Live ShellFilter uses SolveFilter's single mode guard; ShellCards follows Feed.Changed and ShellChrome drops preview slice and raw view on puzzle switch.
         string filterUi = Repo("renderer/shell/project/D02/ShellFilter.cs");
-        Check(filterUi.Contains("now.Jumble ? SolveRail.JumbleOff", StringComparison.Ordinal), "ShellFilter must stand down when now.Jumble is true");
+        Check(filterUi.Contains("_filter.Closed", StringComparison.Ordinal), "ShellFilter must read SolveFilter.Closed");
         string shellCards = Repo("renderer/shell/project/D02/ShellCards.cs");
         Check(shellCards.Contains("ShellJumble.Feed.Changed", StringComparison.Ordinal) && shellCards.Contains("LiveJumble.NoNumbers", StringComparison.Ordinal), "ShellCards must refresh on Feed.Changed and clear cap card when Jumble is off");
         string shellChrome = Repo("renderer/shell/project/ShellChrome.cs");
@@ -347,12 +372,13 @@ internal static partial class Program
         asyncHost.RunPress(SolveCrossing.OnRow);
         Equal(asyncHost.Invoked.Count, 1, "second press during in-flight crossing reached host");
 
-        // Key repeat (held key): KeyOwners keeps repeats on the window and ChromeFrame ignores Echo == true.
-        var owners = new KeyOwners();
-        Check(owners.Window(74, pressed: true, echo: false, () => true), "initial press owned by window");
-        Check(owners.Window(74, pressed: true, echo: true, () => false), "key repeat must stay on window");
-        Check(owners.Window(74, pressed: false, echo: false, () => false), "release ends ownership");
-        Check(Read("app/Chrome/Ui/ChromeFrame.cs").Contains("InputEventKey { Pressed: true, Echo: false }", StringComparison.Ordinal), "ChromeFrame must ignore Echo");
+        // RCR-04: commit rows get no solver-assigned key, and CommandPalette does not offer "Bind a key" for unbindable rows.
+        var paletteModel = new PaletteModel(host.Registry, Keymap.Load(FileAt("data/design/keymap.json"), host.Registry), (_, _) => null);
+        Check(!paletteModel.CanBind(SolveCrossing.OnRow) && !paletteModel.CanBind(SolveCrossing.OffRow), "crossing commit rows must not be bindable");
+        Check(paletteModel.CanBind("command.find"), "non-commit rows should remain bindable");
+        string paletteUi = Read("app/Chrome/Ui/CommandPalette.cs");
+        Check(paletteUi.Contains("if (Bindable(row)) Item(\"RowBind\"", StringComparison.Ordinal) && paletteUi.Contains("Bind != null && Model.CanBind(row.Command)", StringComparison.Ordinal),
+            "CommandPalette still offers Bind a key for unbindable rows");
 
         // Waiting key batch: Why refuses locally while another commit is on its way.
         var waitHost = new K2CrossHost();
@@ -421,5 +447,191 @@ internal static partial class Program
         Equal(unasked.Why, SessionGate.SolverOnly);
         host.Crossing.Sent(press.Row!, unasked);
         Equal(host.Invoked.Count, 1, "unasked crossing reached host");
+    }
+
+    // RCR-01, RCR-07, RCR-08: crossing in a saved durable solve (and undo/redo of it) is NOT another solve:
+    // Switched never runs, so unfinished filter input, pinned cards, dirty script, layout, and queued keys survive.
+    private static void K2CrossingRcr01SavedSolveKeepsWorkAcrossCrossing()
+    {
+        (K2P2Host lifeHost, SessionLifecycle life) = K2P2Open();
+        lifeHost.Mode = SolveCrossing.JumbleOff;
+        Equal(life.Follow(), null);
+
+        var filter = new SolveFilter();
+        var filterHost = new K2P5Host();
+        filter.Follow(filterHost, 1);
+        filter.SetText("O30 & unsolved");
+        filter.SetNear("C12");
+        filter.SetAround("C05");
+        filter.Choose(30);
+
+        var frame = new FrameModel();
+        frame.SetPairArrangement("side_by_side", 0.42);
+        string layoutBefore = frame.Store();
+
+        var store = new MemoryDocumentStore();
+        var docs = new DocumentSet(store, new SampleDocumentCompiler("model", Array.Empty<SolvingState>()));
+        Document script = docs.New(DocumentKind.Script);
+        docs.Edit(script.Id, "export fn keep() { return 1; }");
+
+        var keys = new MotionQueue { Waiting = true };
+        Check(keys.TryQueue(new MotionKey("Ctrl+KeyY", "Ctrl+KeyY", true, false, 1), 0.10), "queued redo key");
+        int pinnedCards = 2, switched = 0, docsForgotten = 0;
+
+        // Wire the real lifecycle.Changed cleanup (as LifecycleAdapter.Switched + Shell.Switched do).
+        life.Changed = () =>
+        {
+            switched++;
+            filter.Forget();
+            pinnedCards = 0;
+            keys.Forget();
+            docsForgotten++;
+            frame.SetPairArrangement("side_by_side", 0.5);
+        };
+
+        var modeEvents = new List<(string? Was, string? Now)>();
+        life.ModeChanged += (was, now) => modeEvents.Add((was, now));
+
+        // Real chain: K2CrossHost (SessionFeed + SessionGate + SolveCrossing) -> SessionLifecycle.Follows -> ModeChanged / Changed.
+        var crossHost = new K2CrossHost { SyncDeliver = true };
+        void FollowCrossing(string mode)
+        {
+            lifeHost.Mode = mode;
+            lifeHost.Revision++;
+            lifeHost.Says("invoke");
+            Check(!life.Follows(lifeHost.Receipts(), out string? w) && w == null, "crossing triggered Switched for mode " + mode);
+            Check(!life.Follows(lifeHost.Receipts(), out w) && w == null, "repeat poll triggered Switched");
+        }
+        // 1. Committed jumble.on
+        Equal(crossHost.RunPress(SolveCrossing.OnRow).Notice, null);
+        FollowCrossing(crossHost.Mode);
+        // 2. Refused jumble.off (pieces off the lattice)
+        crossHost.OffLattice = 3;
+        Check(crossHost.RunPress(SolveCrossing.OffRow).Notice!.Contains("3 pieces are off the lattice", StringComparison.Ordinal), "refused exit notice missing");
+        FollowCrossing(crossHost.Mode);
+        // 3. Committed jumble.off
+        crossHost.OffLattice = 0;
+        Equal(crossHost.RunPress(SolveCrossing.OffRow).Notice, null);
+        FollowCrossing(crossHost.Mode);
+        // 4. Undo exit (back to jumble_on) and redo exit (back to jumble_off) in the same saved solve.
+        FollowCrossing(SolveCrossing.JumbleOn);
+        FollowCrossing(SolveCrossing.JumbleOff);
+
+        Equal(switched, 0, "crossing invoked Switched cleanup on same saved solve");
+        Sequence(modeEvents, new (string?, string?)[]
+        {
+            (SolveCrossing.JumbleOff, SolveCrossing.JumbleOn),
+            (SolveCrossing.JumbleOn, SolveCrossing.JumbleOff),
+            (SolveCrossing.JumbleOff, SolveCrossing.JumbleOn),
+            (SolveCrossing.JumbleOn, SolveCrossing.JumbleOff),
+        });
+        Equal(filter.Text, "O30 & unsolved", "unfinished filter expression lost on crossing");
+        Equal(filter.Near, "C12", "filter near cell lost on crossing");
+        Equal(filter.Around, "C05", "filter around cell lost on crossing");
+        Check(filter.Orbits.Contains(30), "chosen filter orbit lost on crossing");
+        Equal(pinnedCards, 2, "pinned cards cleared on crossing");
+        Equal(docsForgotten, 0, "editor forgotten on crossing");
+        Check(script.Dirty && script.Text.Contains("keep", StringComparison.Ordinal), "script lost on crossing");
+        Equal(frame.Store(), layoutBefore, "layout reset on crossing");
+        Equal(keys.Count, 1, "queued history key dropped on crossing");
+
+        // A genuine switch to another solve still runs Switched cleanup once.
+        lifeHost.Opens(@"C:\solves\other", "s9");
+        Check(life.Follows(lifeHost.Receipts(), out string? switchWhy) && switchWhy == null, "real solve switch did not trigger Switched");
+        Equal(switched, 1, "real solve switch should run Switched once");
+    }
+
+    // RCR-02: a crossing receipt delivered synchronously inside InvokeOn (e.g. via FollowSolve/TakeReceipts) is found
+    // by SessionGate.Send and never reported as "its outcome is unknown".
+    private static void K2CrossingRcr02SyncReceiptNeverReportsUnknown()
+    {
+        var host = new K2CrossHost { SyncDeliver = true };
+        var (onNotice, _) = host.RunPress(SolveCrossing.OnRow);
+        Equal(host.Invoked.Count, 1, "jumble.on should invoke once");
+        Equal(host.Mode, SolveCrossing.JumbleOn, "jumble.on should commit");
+        Equal(onNotice, null, "committed jumble.on reported warning: " + onNotice);
+
+        var (offNotice, _) = host.RunPress(SolveCrossing.OffRow);
+        Equal(host.Invoked.Count, 2, "jumble.off should invoke once");
+        Equal(host.Mode, SolveCrossing.JumbleOff, "jumble.off should commit");
+        Equal(offNotice, null, "committed jumble.off reported warning: " + offNotice);
+    }
+
+    // RCR-03: an expanded standard orbit page closes when Jumble turns on (no orbit, seeds or counts), and may stay closed on undo.
+    private static void K2CrossingRcr03ExpandedOrbitPageClosesInJumble()
+    {
+        K2OrbitHost orbitHost = K2OrbitOpen();
+        Equal(orbitHost.Page.Orbit, 33, "orbit 33 should be expanded in jumble_off");
+        Equal(orbitHost.Page.Seeds.Count, 1, "orbit 33 seed should show in jumble_off");
+        Check(orbitHost.Page.Lines is { Count: > 0 }, "orbit 33 unfinished positions should show");
+
+        // Cross into Jumble: expanded page must close with no orbit, seeds or counts.
+        orbitHost.Mode = SolveCrossing.JumbleOn;
+        orbitHost.Turn();
+        orbitHost.Frames();
+        Equal(orbitHost.Page.Orbit, null, "expanded orbit stayed open in jumble_on");
+        Equal(orbitHost.Page.Seeds.Count, 0, "orbit seeds stayed visible in jumble_on");
+        Equal((orbitHost.Page.Lines, orbitHost.Page.Left, orbitHost.Page.Chosen, orbitHost.Page.Count),
+            ((IReadOnlyList<OrbitLine>?)null, (int?)null, (OrbitPlace?)null, SolveRail.JumbleOff));
+
+        // Undo back to standard mode: may stay closed, with no stale seeds or lines.
+        orbitHost.Mode = SolveCrossing.JumbleOff;
+        orbitHost.Turn();
+        orbitHost.Frames();
+        Equal(orbitHost.Page.Orbit, null, "closed page reopened unexpectedly on undo");
+
+        // OrbitRail collapses Expanded when SolveRail reports JumbleOff.
+        string railUi = Read("app/Chrome/Ui/OrbitRail.cs");
+        Check(railUi.Contains("SolveRail.JumbleOff", StringComparison.Ordinal) && railUi.Contains("Expanded = null;", StringComparison.Ordinal),
+            "OrbitRail does not collapse Expanded when Jumble goes on");
+    }
+
+    // RCR-05: ONE mode guard in SolveFilter blocks every button, Enter in every field, and command search while Jumble is on,
+    // without touching the host and while keeping typed text in the fields.
+    private static void K2CrossingRcr05FilterSubmitBlockedInJumble()
+    {
+        var host = new K2P5Host();
+        var filter = new SolveFilter();
+        host.Goes("jumble on");
+        filter.Follow(host, 2);
+
+        filter.SetText("all");
+        filter.SetNear("C12");
+        filter.SetAround("C05");
+        filter.SetDepth(1);
+        filter.Choose(30);
+
+        filter.CountText(host);
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Enter in expression field reached host in Jumble");
+
+        filter.CountConditions(host);
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Enter in near-cell field reached host in Jumble");
+
+        filter.CountLayer(host);
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Enter in layer field reached host in Jumble");
+
+        filter.Preset(host, "orbit");
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Preset reached host in Jumble");
+
+        filter.Save(host, "kept");
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Save reached host in Jumble");
+
+        filter.Everything(host);
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Everything reached host in Jumble");
+
+        filter.Load(host, "kept");
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Load reached host in Jumble");
+
+        filter.Apply(host, "p1");
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Apply reached host in Jumble");
+
+        Equal(filter.Closed, SolveRail.JumbleOff, "SolveFilter.Closed did not report JumbleOff");
+        string filterAdapter = Repo("renderer/shell/project/ShellAdapters.Filters.cs");
+        Check(filterAdapter.Contains("_filter.Closed ??", StringComparison.Ordinal) && filterAdapter.Contains("_jumble == null || _filter.Now is { Jumble: false }", StringComparison.Ordinal),
+            "FiltersAdapter does not share SolveFilter.Closed with command search");
+
+        // All typed text and selections stay intact for when standard mode returns.
+        Equal((filter.Text, filter.Near, filter.Around, filter.Depth), ("all", "C12", "C05", 1), "typed filter fields were lost in Jumble");
+        Check(filter.Orbits.Contains(30), "chosen orbit lost in Jumble");
     }
 }

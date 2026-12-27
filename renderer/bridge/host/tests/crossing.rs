@@ -12,6 +12,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_render::FakeCore;
 use c600_shell_host::filters::m6h_filters;
+use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::observation::m6h_observation;
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::results::m6h_receipts;
@@ -88,21 +89,17 @@ impl Run {
         assert_eq!(unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) }, M6H_OK);
         let run = Run { shim, host, folder: fresh(name) };
         let menu = menu_path();
+        let args = json::object([
+            ("session", string(&run.folder)),
+            ("menu", string(&menu)),
+            ("confirm", Value::Bool(true)),
+        ]);
+        let request = json::object([("row", string("session.new")), ("args", args)]).canonical();
         // SAFETY: live handle and readable bytes.
         unsafe {
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run.ok(m6h_set_camera(host, CAMERA.as_ptr()));
-            run.ok(m6h_open_session(
-                run.host,
-                M6H_PUZZLE_JUMBLE_OFF,
-                run.folder.as_ptr(),
-                run.folder.len(),
-                menu.as_ptr(),
-                menu.len(),
-                ptr::null(),
-                0,
-                ptr::null_mut(),
-            ));
+            run.ok(m6h_lifecycle(run.host, request.as_ptr(), request.len()));
         }
         run.settle();
         run
@@ -182,6 +179,12 @@ impl Run {
     fn solve_read(&self, request: &str) -> Value {
         // SAFETY: live handle and readable bytes.
         self.ok(unsafe { m6h_solve_read(self.host, request.as_ptr(), request.len()) });
+        self.answer()
+    }
+
+    fn lifecycle_status(&self) -> Value {
+        // SAFETY: live handle and readable bytes.
+        self.ok(unsafe { m6h_lifecycle(self.host, b"{}".as_ptr(), 2) });
         self.answer()
     }
 
@@ -270,15 +273,27 @@ fn crossing_walk_on_turn_refused_exit_undo_exit_undo_redo_and_stale() {
     let turn_answer = run.invoke("jumble.twist.menu", Value::Object(turn_args));
     assert_eq!(at(&turn_answer, "status/name"), &string("committed"), "{}", turn_answer.canonical());
     run.settle();
-    let turn_receipt = run.latest_receipt();
     let off_digest = run.state_digest();
     let off_count = at(&off_digest, "off_lattice").as_i64().expect("off_lattice count");
     assert!(off_count > 0, "expected pieces off the lattice after jumbling turn, got {off_count}");
 
-    // 3. Refused exit while pieces are off the lattice: refusal reaches the host's receipts and changes nothing.
+    // 3. Refused exit while pieces are off the lattice: lock a non-empty orbit set and verify the refusal
+    // reaches the host's receipts and changes nothing (draft phases, locked orbits, revision, both histories, digest).
+    let lock = run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
+    assert_eq!(at(&lock, "status/name"), &string("completed"), "{}", lock.canonical());
+    let lock_receipt = run.latest_receipt();
     let before_refusal_rev = run.revision();
-    let before_refusal_mech = at(&turn_receipt, "history/mechanical/after").clone();
-    let before_refusal_ws = at(&turn_receipt, "history/workspace/after").clone();
+    let before_refusal_mech = at(&lock_receipt, "history/mechanical/after").clone();
+    let before_refusal_ws = at(&lock_receipt, "history/workspace/after").clone();
+    let before_refusal_draft = run.solve_read(r#"{"read":"draft.phases"}"#);
+    let before_refusal_core = &at(&before_refusal_draft, "value/phases").as_array().expect("phases")[1];
+    assert_eq!(at(before_refusal_core, "phase"), &string("Core"));
+    assert_eq!(
+        at(&at(before_refusal_core, "parts").as_array().expect("parts")[0], "letters"),
+        &Value::Array(vec![Value::Int(3), Value::Int(-4)])
+    );
+    let before_refusal_locks = at(&run.lifecycle_status(), "protection").clone();
+    assert_eq!(before_refusal_locks, Value::Array(vec![Value::Int(0)]), "expected orbit 0 locked");
     let refused_answer = run.invoke("jumble.off", json::object([("revision", before_refusal_rev.clone())]));
     assert_eq!(at(&refused_answer, "status/name"), &string("refused"), "{}", refused_answer.canonical());
     assert_eq!(at(&refused_answer, "status/error/code"), &string("KN5:input.jumble_off_pieces_off_lattice"));
@@ -297,9 +312,15 @@ fn crossing_walk_on_turn_refused_exit_undo_exit_undo_redo_and_stale() {
     assert_eq!(at(&refused_receipt, "history/mechanical/after"), &before_refusal_mech);
     assert_eq!(at(&refused_receipt, "history/workspace/after"), &before_refusal_ws);
     assert_eq!(run.state_digest(), off_digest);
+    assert_eq!(run.solve_read(r#"{"read":"draft.phases"}"#), before_refusal_draft, "refused exit altered draft phases");
+    assert_eq!(at(&run.lifecycle_status(), "protection"), &before_refusal_locks, "refused exit altered locked orbits");
 
-    // 4. Undo the jumbling turn: pieces return to the lattice, mode stays jumble_on.
-    let undo_turn = run.undo(&refused_receipt);
+    // 4. Undo the lock step and the jumbling turn: pieces return to the lattice, mode stays jumble_on.
+    let undo_lock = run.undo(&refused_receipt);
+    assert_eq!(at(&undo_lock, "status/name"), &string("committed"), "{}", undo_lock.canonical());
+    run.settle();
+    let undo_lock_receipt = run.latest_receipt();
+    let undo_turn = run.undo(&undo_lock_receipt);
     assert_eq!(at(&undo_turn, "status/name"), &string("committed"), "{}", undo_turn.canonical());
     run.settle();
     let undo_turn_receipt = run.latest_receipt();

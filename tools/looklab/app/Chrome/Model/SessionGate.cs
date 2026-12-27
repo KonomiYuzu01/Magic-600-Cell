@@ -131,23 +131,31 @@ public sealed class SessionGate
         if ((!host.Open ? SessionRows.NoSession : asked == null && Changes(row) ? SolverOnly : Confirms(args) && asked is not { Confirms: true } ? NotConfirmed : null) is { } refused)
             return new SentCall(SentState.NotSent, Why: refused);
         if (Takes(row) && Guard?.Invoke() is { } held) return new SentCall(SentState.NotSent, Why: held);
-        (bool taken, ulong job, string? why) = expect == null ? host.Invoke(row, args) : host.InvokeOn(row, args, expect);
-        string? command = taken ? host.Command : null, answer = expect == null ? null : host.Answer;
+        var seen = new List<CommandReceipt>();
+        void Collect(CommandReceipt receipt) => seen.Add(receipt);
+        feed.Received += Collect;
+        (bool taken, ulong job, string? why) sent;
+        string? command = null, answer = null;
+        try
+        {
+            sent = expect == null ? host.Invoke(row, args) : host.InvokeOn(row, args, expect);
+            (command, answer) = (sent.taken ? host.Command : null, expect == null ? null : host.Answer);
+            host.Read();
+        }
+        finally { feed.Received -= Collect; }
         CommandReceipt? own = null;
         bool ended = false, over = false;
-        // The call's own receipt has its command. A session that opens meanwhile gives the names and the numbers again.
-        void Follow(CommandReceipt receipt)
+        // The call's own receipt has its command, whether read during invoke or in host.Read. A session that opens meanwhile gives the names and the numbers again.
+        foreach (CommandReceipt receipt in seen)
         {
             over |= receipt.Opens;
-            if (over || command != null && receipt.Command != command) return;
+            if (over || command != null && receipt.Command != command) continue;
             if (command != null) own = receipt;
-            ended |= receipt.Job == job;
+            ended |= receipt.Job == sent.job;
         }
-        feed.Received += Follow;
-        try { host.Read(); }
-        finally { feed.Received -= Follow; }
-        return (!taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job)
-            : new SentCall(SentState.Ended, job != 0 ? job : null) { Receipt = own }) with { Answer = answer };
+        if (own == null && !over && command != null && feed.Last?.Command == command) { own = feed.Last; ended |= own.Job == sent.job; }
+        return (!sent.taken ? new SentCall(SentState.NotSent, Why: sent.why) : sent.job != 0 && !ended ? new SentCall(SentState.Running, sent.job)
+            : new SentCall(SentState.Ended, sent.job != 0 ? sent.job : null) { Receipt = own }) with { Answer = answer };
     }
 
     /// <summary>Whether a row writes to the session: the commits, the history's rows among them, and the rows of the workspace,

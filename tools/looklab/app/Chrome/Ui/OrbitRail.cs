@@ -171,6 +171,7 @@ public sealed partial class OrbitRail : PanelContainer
         if (wish.Met() is { } met && (source.Sample != null || Opened != null)) Expanded = met;
         // In an open solve the opened cell is the working orbit's, so it goes over to the next one with a switch.
         if (source.Sample == null && Expanded != null && Cells().FirstOrDefault(cell => cell.Working) is { } works) Expanded = works.Orbit;
+        if (source.Sample == null && source.Note == SolveRail.JumbleOff) { wish.Drop(); Expanded = null; }
         Control? next = Expanded is { } open ? source.Sample != null ? Expansion(open, t) : Opened?.Invoke(open) : null;
         if (next != expansion)
         {

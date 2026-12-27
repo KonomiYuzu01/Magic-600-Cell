@@ -105,6 +105,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         seat.Feed.Closed += page.Close;
         seat.Frame.Rebuilt += rail.Refresh;
         seat.Frame.Recoloured += rail.Refresh;
+        ShellAdapters.Lifecycle.ModeChanged += OnModeChanged;
         if (seat.Feed.Last is { } last)
         {
             model.Take(last);
@@ -122,10 +123,20 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
             seat.Feed.Closed -= page.Close;
             seat.Frame.Rebuilt -= rail.Refresh;
             seat.Frame.Recoloured -= rail.Refresh;
+            ShellAdapters.Lifecycle.ModeChanged -= OnModeChanged;
         }
         _model?.Close();
         _page?.Close();
         (_seat, _model, _rail, _map, _page, _view, _picked) = (null, null, null, null, null, null, default);
+    }
+
+    private void OnModeChanged(string? _, string? now)
+    {
+        if (now is SolveCrossing.JumbleOn or SessionLifecycle.Jumbling)
+        {
+            _page?.Open(null);
+            _rail?.Expand(null);
+        }
     }
 
     /// <summary>At most one reading, after the frame is submitted, and none while the rail is out of sight, a turn moves or a
