@@ -175,7 +175,7 @@ float4 styledPs(StyledOut input) : SV_Target {
     if (rolesOn != 0) {
         role = referenceOnly ? 0 : input.style >> 30;
         float base = (tintMode & 2) != 0 && ((input.style >> 8) & 15u) != 0 ? outlineWidth : 0.0;
-        roled = role != 0 && roleInk(roles[role], input.corner, edge - base);
+        roled = role != 0 && roles[role].colour.a > 0 && roleInk(roles[role], input.corner, edge - base);
     }
     // A mark, or the ink of a role itself, stays in a cut band's opening; neither answers a pick there.
     if (sliceHole(input.style, input.corner) && !marked && !roled) discard;

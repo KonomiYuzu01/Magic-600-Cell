@@ -571,7 +571,7 @@ class CoreStatesRepairTests(unittest.TestCase):
     def test_repair5_only_the_ink_of_a_role_stays_in_a_slices_opening(self):
         hlsl = text(CORE / "shaders" / "styled.hlsl")
         ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
-        self.assertIn("roled = role != 0 && roleInk(roles[role], input.corner, edge - base);", ps)
+        self.assertIn("roled = role != 0 && roles[role].colour.a > 0 && roleInk(roles[role], input.corner, edge - base);", ps)
         self.assertIn("if (sliceHole(input.style, input.corner) && !marked && !roled) discard;", ps)
         self.assertEqual(ps.count("roleInk("), 1)  # what stays in the opening and what is inked are one question
 

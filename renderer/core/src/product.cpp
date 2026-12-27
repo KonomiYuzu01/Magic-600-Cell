@@ -794,7 +794,8 @@ FramePlan Product::plan(const sa2_frame_input& input, uint32_t width, uint32_t h
     out.shape = shape(input.view);
     turn(out.shape); // ADR-D02 B18
     const bool has_roles = style_ && style_->role && role_style_.has_value();
-    if (style_) {
+    // Role bits without a role table draw nothing, so they ask for no copy of their own.
+    if (style_ && (style_->original() || style_->any[SA2_STYLE_CHANNEL_STATUS] || has_roles)) {
         out.style = &style_->packed;
         out.style_version = style_->version;
         out.pick_style_version = style_->pick_version;

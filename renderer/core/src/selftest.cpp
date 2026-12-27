@@ -1400,7 +1400,8 @@ void run_cpu(Suite& suite, const Options& options) {
             status_bytes[5] = uint8_t(SA2_ROLE_TARGET << 6);
             role_prod.set_style(1, status_bytes.data(), SA2_STYLE_CHANNEL_STATUS);
             auto rplan = role_prod.plan(role_in, 256, 256);
-            expect(!rplan.roles && !rplan.status && !rplan.styled, "role-only bytes without a role table drew styled");
+            expect(!rplan.roles && !rplan.status && !rplan.styled && rplan.style_version == 0 && !rplan.upload,
+                "role-only bytes without a role table drew styled or asked for a copy");
             role_prod.set_role_style(&roles);
             rplan = role_prod.plan(role_in, 256, 256);
             expect(rplan.roles && rplan.status && !rplan.styled && rplan.style_version != 0 && rplan.upload && rplan.pick_style_version == 0,

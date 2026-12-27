@@ -13,7 +13,7 @@ claims:
   - {id: pg1126-share-today, evidence_kind: actual_windows_directx, path: work/experiments/presented-gap-20261126/results/presented-share-20261126.json, sha256: 1c0d93195d59682923d506c9b7c62d2db42480a94576a46cff81ee1758cb6f22, checked_at: 2026-11-26}
   - {id: pg1126-core-sample, evidence_kind: source, path: renderer/core/src/interop.cpp, line: 112, sha256: d1045c402c58011937414fec7255a0156c2252afcf1c16140b7e83bd24b1a4a7, checked_at: 2026-12-07}
   - {id: pg1126-latency-wait, evidence_kind: source, path: renderer/core/src/product.h, line: 295, sha256: c59f2b4d7599e39d25c0d25c2232f893de0fe19407b3065dd9c8688d263db2aa, checked_at: 2026-12-07}
-  - {id: pg1126-latency-wait-check, evidence_kind: fixture, path: renderer/core/src/selftest.cpp, line: 1798, sha256: 5b4b95e647101585c9ac16cd8b5a68397a88e78c2a347c76600085d49fee151e, checked_at: 2026-12-07}
+  - {id: pg1126-latency-wait-check, evidence_kind: fixture, path: renderer/core/src/selftest.cpp, line: 1799, sha256: fd394a15508a507e2f6fbcf7f4ae315a14cd4335e104160abc11b5a7fe389049, checked_at: 2026-12-07}
   - {id: pg1126-keys, evidence_kind: actual_windows_directx, path: work/experiments/presented-gap-20261126/results/keys-sittings.json, sha256: ec047018b3a3c2ab610fca11293ec2ebc84a051b0646e64394f32e1f6392db50, checked_at: 2026-11-26}
   - {id: pg1126-gate-not-required, evidence_kind: performance, path: work/experiments/owner-sitting-20261125/results/u7-s1125-lx2.json, line: 81, sha256: 854f4c729a9d22e2c0fb394ea3a71fdc8adb7d2861c6f4499b44e0e61f689346, checked_at: 2026-11-26}
 ---
