@@ -845,6 +845,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("setups.rs", &[]),
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
+        ("timer.rs", &[("take_interruption", false)]),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));

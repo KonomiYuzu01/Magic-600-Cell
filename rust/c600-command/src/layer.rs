@@ -197,6 +197,8 @@ pub mod scramble;
 pub mod setups;
 pub mod solve_record;
 pub mod solving;
+pub mod timer;
+use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
 use computing::Held;
@@ -1085,6 +1087,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     ledger: history::Ledger,
     /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
     completion: completion::Completion,
+    timer: Box<timer::Timer>,
     marks: marks::Marks,
     undo: Vec<u64>,
     redo: Vec<u64>,
@@ -1119,7 +1122,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// clock's time when the layer read that frame (ADR-D01.9's settle interval).
     run: Option<(u64, FrameStamp, Duration)>,
     /// The clock and the settle interval of ADR-D01.9 ([`CommandLayer::set_clock`], [`CommandLayer::set_settle`]).
-    clock: Box<dyn Clock>,
+    clock: Arc<dyn Clock>,
     settle_interval: Duration,
     /// The preview the solver last saw, while no action of theirs has ended it (ADR-D01.9's mark; draft): a frame the
     /// layer read presented it, also when that presentation has lapsed since. A preview built now carries it as the
@@ -1245,6 +1248,7 @@ impl<S: Store> CommandLayer<S> {
             ledger,
             completion,
             marks: marks::Marks::default(),
+            timer: Box::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1261,7 +1265,7 @@ impl<S: Store> CommandLayer<S> {
             ends: Ends::default(),
             frame: None,
             run: None,
-            clock: Box::new(MonotonicClock::new()),
+            clock: Arc::new(MonotonicClock::new()),
             settle_interval: SETTLE_DRAFT,
             last_seen: None,
             records: BTreeMap::new(),
@@ -1476,6 +1480,7 @@ impl<S: Store> CommandLayer<S> {
         layer.ledger.notes = layer.store.notes();
         layer.recall_handed_out();
         layer.next_epoch();
+        layer.interrupt_timer();
         Ok(layer)
     }
 
@@ -1497,6 +1502,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
+        if !self.timer_valid(stored) {
+            return Err(unadmitted("invalid solve timer entry"));
+        }
         let meta = Meta::replay(stored);
         if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
             return Err(unadmitted("a solving row must write one record"));
@@ -2637,7 +2645,7 @@ impl<S: Store> CommandLayer<S> {
     /// Gives the layer the clock it measures ADR-D01.9's settle interval with; until then it is the process's
     /// [`MonotonicClock`]. A presentation already running waits the whole interval again on the new clock.
     pub fn set_clock(&mut self, clock: Box<dyn Clock>) {
-        self.clock = clock;
+        self.clock = Arc::from(clock);
         if let Some((_, _, since)) = &mut self.run {
             *since = self.clock.now();
         }
@@ -2794,6 +2802,7 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         self.next_epoch();
+        self.interrupt_timer();
         self.end_plays();
         self.generation += 1;
     }
@@ -3095,6 +3104,7 @@ impl<S: Store> CommandLayer<S> {
             }
             SAVE_ROW | RESTORE_ROW | "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
             MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW | COMPLETION_ROW | SOLVE_NOTE_ROW => Ok(()),
+            START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if setups::row(id) => self.setups_gate(id),
@@ -3247,6 +3257,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != MACRO_METADATA_ROW
             && row.id != CHECK_ROW
             && !solve_record::row(&row.id)
+            && !matches!(&*row.id, START | STOP | REPORT)
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
             && row.id != WORKSHEET_COMPARE_ROW
@@ -3454,6 +3465,7 @@ impl<S: Store> CommandLayer<S> {
                 self.check_solve_record(COMPLETION_ROW, &invocation.args).map(|()| (None, Status::Accepted))
             }
             SOLVE_NOTE_ROW => self.write_solve_note(caller, invocation, request),
+            START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
             SAVE_ROW => self.save_mark(caller, invocation, request, &row),
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
@@ -4006,6 +4018,9 @@ impl<S: Store> CommandLayer<S> {
         };
         let end = self.recheck(p, Some(&bound.deps))?;
         let (recipe, literal, block) = (p.recipe.clone(), p.literal.clone(), self.commit_block(p)?);
+        if self.timer_open() && self.staged_literal(&literal).is_some() {
+            self.pause_timer()?;
+        }
         let mut adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
         adoption.transaction.block = block;
         self.transact(adoption)
@@ -4356,6 +4371,7 @@ impl<S: Store> CommandLayer<S> {
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
         self.follow_completion(&transaction, &tree);
+        self.follow_timer(&transaction);
         self.follow_marks(&transaction);
         match tree {
             Tree::Push { node, change } => {
@@ -4578,6 +4594,9 @@ impl<S: Store> CommandLayer<S> {
         };
         if keep == 0 && derived.state.digest() != self.nodes[&self.nodes[&entry].parent].digest {
             return refused(code::STATE_HASH_MISMATCH, "the partial undo does not reach the entry's recorded start");
+        }
+        if self.timer_open() && self.solve_inside(entry, keep) != self.completion.solve {
+            self.pause_timer()?;
         }
         let meta = Meta::of(caller, invocation, request);
         let adoption = self.commit_adoption(meta, recipe, derived.state, derived.word, None);
@@ -4905,6 +4924,9 @@ impl<S: Store> CommandLayer<S> {
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
+        if history == History::Moves {
+            self.pause_before_steps(direction, 1)?;
+        }
         if matches!((history, direction), (History::Moves, Direction::Undo))
             && self.opening_undo.as_ref().is_some_and(|gate| gate.target == hint.target)
         {
@@ -4965,6 +4987,7 @@ impl<S: Store> CommandLayer<S> {
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
+        self.pause_before_steps(direction, of)?;
         if direction == Direction::Undo && self.opening_undo.is_some() {
             return self.undo_opening(caller, invocation);
         }
@@ -6818,7 +6841,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(String, Vec<RecordWrite>), Error> {
         // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
         // customisations only by the solver's confirmation.
-        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX, MARK_PREFIX];
+        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX, MARK_PREFIX, START, STOP];
         let kept = |name: &str| kept.iter().any(|prefix| name.starts_with(prefix));
         if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || kept(name)) {
             let detail =
@@ -6875,7 +6898,9 @@ impl<S: Store> CommandLayer<S> {
 }
 
 /// The prefixes of the records that one row writes, each with its row.
-const OWNERS: [(&str, &str); 6] = [
+const OWNERS: [(&str, &str); 8] = [
+    (START, START),
+    (STOP, STOP),
     (SAVED_SET_PREFIX, SET_SAVE_ROW),
     (GRIP_PREFIX, GRIP_REBIND_ROW),
     (MACRO_PREFIX, MACRO_SAVE_ROW),

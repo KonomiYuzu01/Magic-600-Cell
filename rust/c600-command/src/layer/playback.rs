@@ -416,6 +416,8 @@ impl<S: Store> CommandLayer<S> {
                     | super::check::CHECK_ROW
                     | super::marks::SAVE_ROW
                     | super::marks::RESTORE_ROW
+                    | super::timer::START
+                    | super::timer::STOP
                     | "session.practice"
             );
         if !matches!(caller, Caller::Shell) || unrecorded || self.scrambles(invocation) {

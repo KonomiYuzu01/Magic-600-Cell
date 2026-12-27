@@ -605,7 +605,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
     /// stood when the entry was made, or the one that the entry began.
-    fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
+    pub(super) fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
         let kept = &self.completion;
         let later = self.undo.iter().rev().take_while(|order| **order > entry);
         let first = later.filter_map(|order| kept.turnovers.get(order)).last();
@@ -632,11 +632,14 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The action that staged the scramble whose word `t` commits, while that scramble still stands in the draft.
-    fn scramble_of(&self, t: &Transaction) -> Option<u64> {
-        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
-        let mut standing = self.origins.values().map(|origin| origin.order).filter(|_| commit);
-        standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
+    pub(super) fn crosses_solve(&self, order: u64) -> bool {
+        self.completion.turnovers.contains_key(&order)
+    }
+
+    /// The action that staged this word while it still stands in the draft.
+    pub(super) fn staged_literal(&self, literal: &str) -> Option<u64> {
+        let mut standing = self.origins.values().map(|origin| origin.order);
+        standing.find(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == literal))
     }
 
     /// Remembers `t` when it is undone only as a whole, as a scramble's commit, a return or a reset
@@ -646,7 +649,8 @@ impl<S: Store> CommandLayer<S> {
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);
         }
-        let staging = self.scramble_of(t);
+        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
+        let staging = if commit { self.staged_literal(&t.literal) } else { None };
         self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
         staging.is_some()
     }

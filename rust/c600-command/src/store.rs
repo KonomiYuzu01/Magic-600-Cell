@@ -585,6 +585,14 @@ pub enum Fate {
 }
 
 pub trait Store {
+    fn watch_timer(&self, _pulse: std::sync::Weak<crate::layer::timer::Pulse>) {}
+    fn timer_seconds(&self, _key: &str) -> u64 {
+        0
+    }
+    fn opening_pending(&self) -> bool {
+        false
+    }
+
     fn transact(&mut self, transaction: &Transaction) -> Fate;
 
     /// Whether the event is durable: read at a restart to settle a transaction whose fate was unknown. `None` when the

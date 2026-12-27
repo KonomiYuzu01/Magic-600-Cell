@@ -35,7 +35,7 @@ const WORKSPACE_APPLY: &str = "tool.full.apply";
 /// A stored workspace row whose undo class is `none`, which the tests serve: no undo reaches its job's writes.
 /// A stored workspace row whose undo class is `none`, which an entry serves here (`recording.play` played this part
 /// until LP4-9 built it in the layer).
-const PLAY: &str = "session.timer.start";
+const PLAY: &str = "grip.select";
 
 /// The record the canonical `structure.layer` job writes, and the generic record used by `WORKSPACE_APPLY`.
 const PREDICATE: &str = "structure.layer";
@@ -244,10 +244,10 @@ impl Fixture {
         self.finish(job, output(Value::Null, records))
     }
 
-    /// A job of `session.timer.start`, a stored row whose undo class is `none`, whose output writes `payload` to `name`: no
+    /// A job of `grip.select`, a stored row whose undo class is `none`, whose output writes `payload` to `name`: no
     /// undo reaches the write.
     fn play(&mut self, name: &str, payload: Value) -> Receipt {
-        let job = self.start(PLAY, json::object([]));
+        let job = self.start(PLAY, json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]));
         self.finish(job, output(Value::Null, &[(name, payload)]))
     }
 

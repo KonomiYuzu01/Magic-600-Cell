@@ -410,7 +410,7 @@ fn resolve_object_ref(folder: &Path, value: &mut Value) -> Result<(), Error> {
 /// The transaction of an action's frame, with the objects it names.
 fn transaction(folder: &Path, frame: Value) -> Result<Transaction, Error> {
     let Value::Object(mut fields) = frame else { return Err(recovery("invalid action shape")) };
-    let shape = fields.len() == 2;
+    let shape = fields.len() == 2 || fields.len() == 3 && fields.get("elapsed").and_then(nat).is_some();
     let mut value = fields.remove("transaction").filter(|_| shape).ok_or_else(|| recovery("invalid action shape"))?;
     if let Value::Object(fields) = &mut value {
         for key in ["record", "records"] {

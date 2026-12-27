@@ -994,7 +994,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             TransactionKind::Workspace => {
                 let records: Vec<_> = t.records.iter().filter(goes).map(|r| r.to_json()).collect();
                 // No undo or redo names the row that writes them alone.
-                if [SOLVE_NOTE_ROW, MARK_ROW].contains(&&*t.row) {
+                if [SOLVE_NOTE_ROW, MARK_ROW, "session.timer.start", "session.timer.stop"].contains(&&*t.row) {
                     continue;
                 }
                 let records = Value::Array(records);

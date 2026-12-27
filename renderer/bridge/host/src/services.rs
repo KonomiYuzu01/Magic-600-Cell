@@ -910,6 +910,21 @@ pub(super) unsafe fn invoke(
                 out_job.write(job);
             }
             let mut answer = stamped(receipt.to_json(), &shell.opening);
+            if let (Value::Object(fields), Status::Completed(done)) = (&mut answer, &receipt.status) {
+                match row {
+                    "session.report" => {
+                        let layer = shell.turns()?.layer().map_err(|e| (M6H_E_SESSION, e))?;
+                        fields.insert("report".into(), layer.session_report());
+                    }
+                    "session.timer.start" | "session.timer.stop" => {
+                        fields.insert("changed".into(), Value::Bool(done.result.is_some()));
+                        if row == "session.timer.start" && done.result.is_none() {
+                            fields.insert("message".into(), text("The timer is already running."));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
                 fields.insert("document".to_owned(), document.clone());
             }
