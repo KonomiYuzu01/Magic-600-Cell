@@ -22,6 +22,7 @@ use c600_jumble::state::{State, Status as TurnStatus};
 
 use super::notes::{Entered, Maker};
 use super::preview::{blocked, by_orbit, engine, resolved, Named, MARKS};
+use super::scramble::{draw_jumble, JumbleRecord, StagedJumble, MAX_STEP_RETRIES};
 use super::*;
 
 /// The layer's half of a preview that is computed elsewhere.
@@ -99,6 +100,8 @@ enum Of {
         letters: Vec<Value>,
         named: Option<Named>,
         whole: bool,
+        hidden: bool,
+        scramble: Option<(JumbleRecord, Option<Arc<StagedJumble>>)>,
     },
 }
 
@@ -176,6 +179,10 @@ impl JobKind {
     fn letters(&self) -> Option<usize> {
         match self {
             JobKind::Preview { recipe, .. } => Some(recipe.primitive_count()),
+            JobKind::Word(draft) if draft.hidden => {
+                let (rec, _) = draft.scramble.as_ref()?;
+                Some((rec.meta.lattice_length().unwrap_or(0) + rec.meta.length) as usize)
+            }
             JobKind::Word(draft) if !draft.whole => Some(draft.letters.len()),
             _ => None,
         }
@@ -186,6 +193,9 @@ impl Work {
     fn letters(&self) -> usize {
         match &self.of {
             Of::Retained { recipe, .. } => recipe.primitive_count(),
+            Of::Word { scramble: Some((rec, _)), .. } => {
+                (rec.meta.lattice_length().unwrap_or(0) + rec.meta.length) as usize
+            }
             Of::Word { letters, .. } => letters.len(),
         }
     }
@@ -227,12 +237,44 @@ impl Work {
                 let result = digest(&preview.summary());
                 Some(Made::Preview(Slot::Retained(Box::new(preview)), result, maker))
             }
-            Of::Word { twists, base, start, letters, named, whole } => {
-                let (word, rotations) = match named {
-                    Some(named) => named,
-                    None => match resolved(&twists, &letters, &mut || go_on(None)) {
-                        Err(error) => return Some(Made::Failed(error)),
-                        Ok(named) => named?,
+            Of::Word { twists, base, start, letters, named, whole, hidden, scramble } => {
+                let (word, rotations, precomputed) = match scramble {
+                    Some((_rec, Some(staged))) => {
+                        (staged.word.clone(), staged.rotations.clone(), Some(staged.end.clone()))
+                    }
+                    Some((rec, None)) => {
+                        let progress = Default::default();
+                        let drawn = draw_jumble(
+                            &twists,
+                            start.clone(),
+                            base.clone(),
+                            rec.meta.seed,
+                            rec.meta.length,
+                            MAX_STEP_RETRIES,
+                            &progress,
+                            &mut |_, _| go_on(None),
+                        );
+                        let staged = match drawn {
+                            Err(error) => return Some(Made::Failed(error)),
+                            Ok(None) => return None,
+                            Ok(Some(staged)) => staged,
+                        };
+                        if staged.record.literal != rec.literal || staged.record.post != rec.post {
+                            let err = Error::new(
+                                code::STATE_HASH_MISMATCH,
+                                "the recomputed scramble does not match its staged record",
+                            );
+                            return Some(Made::Failed(err));
+                        }
+                        (staged.word, staged.rotations, Some(staged.end))
+                    }
+                    None => match named {
+                        Some((w, r)) => (w, r, None),
+                        None => match resolved(&twists, &letters, &mut || go_on(None)) {
+                            Err(error) => return Some(Made::Failed(error)),
+                            Ok(Some((w, r))) => (w, r, None),
+                            Ok(None) => return None,
+                        },
                     },
                 };
                 head.literal = levels::word_digest(&word);
@@ -246,6 +288,7 @@ impl Work {
                     word,
                     rotations,
                     whole,
+                    hidden,
                     base,
                     post: String::new(),
                     revision,
@@ -259,7 +302,16 @@ impl Work {
                     marks: Vec::new(),
                     every,
                 };
-                match judge(&twists, &mut preview, go_on)? {
+                let fast = precomputed
+                    .filter(|_| preview.policy == ProtectionMode::Net || preview.protected.is_empty());
+                let judged = match fast {
+                    Some(end) => {
+                        preview.end = end;
+                        Some(finish_word_endpoint(&twists, &mut preview, Vec::new()))
+                    }
+                    None => judge(&twists, &mut preview, go_on),
+                };
+                match judged? {
                     Err(error) => Some(Made::Failed(error)),
                     Ok(Some((error, reason))) => Some(Made::Refused(error, reason)),
                     Ok(None) => {
@@ -289,7 +341,7 @@ fn judge(
     let strict = preview.policy == ProtectionMode::Strict;
     let mut refused = Vec::new();
     let mut turn = |preview: &mut WordPreview, at: usize| -> Result<Option<Blocked>, Error> {
-        if at > 0 && at % preview.every == 0 {
+        if !preview.hidden && at > 0 && at % preview.every == 0 {
             preview.marks.push(preview.end.clone());
         }
         let twist = &preview.word[at];
@@ -317,18 +369,27 @@ fn judge(
             answer => return Some(answer),
         }
     }
+    Some(finish_word_endpoint(twists, preview, refused))
+}
+
+fn finish_word_endpoint(
+    twists: &Twists,
+    preview: &mut WordPreview,
+    mut refused: Vec<u32>,
+) -> Result<Option<Blocked>, Error> {
+    let ctx = &*twists.context;
+    let strict = preview.policy == ProtectionMode::Strict;
     let (start, end) = (&preview.start, &preview.end);
     let moves = |piece: &u32| start.pose_of(*piece as usize) != end.pose_of(*piece as usize);
     if !strict {
+        let protect = jumble::protected_pieces(twists, &preview.protected);
         refused = protect.iter().copied().filter(moves).collect();
     }
-    let support = by_orbit(ctx, (0..start.pose_ids().len() as u32).filter(moves));
-    let rows = support.and_then(|support| Ok((support, by_orbit(ctx, refused.into_iter())?)));
+    let support = by_orbit(ctx, (0..start.pose_ids().len() as u32).filter(moves))?;
+    let conflicts = by_orbit(ctx, refused.into_iter())?;
     let post = end.digest(ctx);
-    Some(rows.map(|(support, conflicts)| {
-        (preview.support, preview.conflicts, preview.post) = (support, conflicts, post);
-        None
-    }))
+    (preview.support, preview.conflicts, preview.post) = (support, conflicts, post);
+    Ok(None)
 }
 
 /// The set and the order of the pinned menu.
@@ -431,9 +492,9 @@ impl<S: Store> CommandLayer<S> {
             JobKind::Word(draft) => {
                 self.jumble_mode("operation.preview")?;
                 let (Some(twists), Some(jumbled)) = (&self.twists, &self.jumbled) else { unreachable!("Jumble is on") };
-                let WordDraft { digest, letters, named, origin, source, prepared, whole } = *draft;
+                let WordDraft { digest, letters, named, origin, source, prepared, whole, hidden, scramble } = *draft;
                 let (base, start) = (jumbled.digest.clone(), jumbled.derived.state().clone());
-                let of = Of::Word { twists: twists.clone(), base, start, letters, named, whole };
+                let of = Of::Word { twists: twists.clone(), base, start, letters, named, whole, hidden, scramble };
                 (head(Caller::Shell, &digest, source, prepared), origin, of)
             }
             _ => unreachable!("only a queued preview is computed"),
@@ -521,6 +582,9 @@ impl<S: Store> CommandLayer<S> {
         let outdated = |job: &Job| matches!(&job.kind, JobKind::Computing(held) if !self.basis_current(&held.basis));
         if self.jobs.iter().any(outdated) {
             self.end_computing(CancelReason::ReplacedRevision);
+        }
+        if self.jobs.iter().any(|job| matches!(&job.kind, JobKind::Scrambling(s) if !self.scramble_current(s))) {
+            self.end_scrambling(CancelReason::ReplacedRevision);
         }
     }
 

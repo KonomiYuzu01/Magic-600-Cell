@@ -685,6 +685,47 @@ fn coset_factored_jumble_after_lattice_prefix() {
     assert_eq!(v(a[5], "after"), v(a[1], "after"));
 }
 
+/// Invariant 8: The judge accepts a journal that the program wrote with `jumble.scramble` (stage, preview, commit,
+/// undo, redo, reopen) and refuses one whose scramble origin has altered, missing, or extra fields.
+#[test]
+fn jumble_scramble_journal_passes_and_altered_origin_refused() {
+    let copy = Copy::new("jumble-scramble");
+    let mut s = Solve::new(&copy.folder);
+    s.cross("jumble.on");
+    s.jumble_scramble(17, 5);
+    let mut s = s.reopen();
+    s.step("session.undo");
+    s.step("session.redo");
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    assert_eq!(v(a[1], "row"), &text("jumble.scramble"));
+    assert_eq!(v(a[2], "row"), &text("jumble.word.commit"));
+    assert_eq!(v(v(a[2], "origin"), "kind"), &text("scramble"));
+    assert_eq!(v(v(a[2], "origin"), "lattice_length"), &Value::Int(10_000));
+    assert_eq!(v(v(a[2], "origin"), "length"), &Value::Int(5));
+    assert_eq!(v(v(a[2], "origin"), "seed"), &Value::Int(17));
+    assert_eq!(v(a[4], "after"), v(a[2], "after"));
+
+    // Mutating the scramble origin in notes (extra field, missing field, wrong lattice_length, part of scramble) is refused.
+    let notes_path = copy.folder.join("notes");
+    let original_notes = fs::read_to_string(&notes_path).unwrap();
+    let good_origin = r#"{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":10000,"length":5,"seed":17}"#;
+    assert!(original_notes.contains(good_origin), "expected jumble scramble origin in notes");
+    for bad_origin in [
+        r#"{"extra":1,"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":10000,"length":5,"seed":17}"#,
+        r#"{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":0,"length":5,"seed":17}"#,
+        r#"{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":null,"length":5,"seed":17}"#,
+        r#"{"generator":"","kind":"scramble","lattice_length":10000,"length":5,"seed":17}"#,
+        r#"{"first":1,"from":{"generator":"c600-jumble-scramble-10000-1","kind":"scramble","lattice_length":10000,"length":5,"seed":17},"kind":"part","of":5}"#,
+    ] {
+        fs::write(&notes_path, original_notes.replace(good_origin, bad_origin)).unwrap();
+        copy.judge(&expect, 2);
+    }
+    fs::write(&notes_path, &original_notes).unwrap();
+    copy.judge(&expect, 0);
+}
+
 /// The long solve of the README's table: `K2_STRETCHES` stretches, and an episode of Jumble after each `K2_EPISODES`.
 #[test]
 #[ignore = "release workload generation, run separately from the measured processes"]

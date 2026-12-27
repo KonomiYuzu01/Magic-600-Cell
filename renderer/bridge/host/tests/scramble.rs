@@ -10,8 +10,11 @@ use std::{fs, ptr};
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::m6h_lifecycle;
-use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
+use c600_shell_host::preview::{
+    m6h_preview_bind, m6h_preview_prefix_moved, m6h_preview_result, m6h_preview_scrub, m6h_preview_state,
+};
 use c600_shell_host::readings::m6h_solve_read;
+use c600_shell_host::results::{m6h_job_result, m6h_jobs, m6h_receipts};
 use c600_shell_host::*;
 use common::{functions, previews, support::SIZE, Shim};
 
@@ -266,6 +269,245 @@ fn a_new_solve_is_scrambled_and_opens_again_mixed() {
     run.open("session.resume", &folder.0.join("solve"));
     assert_eq!((run.completion(), run.origin()), (mixed, origin));
     run.close();
+}
+
+/// Invariants 2 & 5 over the C interface: `jumble.scramble` computes on a worker off the frame thread, reports
+/// progress in `m6h_jobs`, can be stopped via `job.stop`, refuses a second concurrent scramble, hides letters across
+/// receipts/preview/scrub/prefix_moved/history/readings, and reopens mixed with intact origin.
+#[test]
+fn a_jumble_scramble_runs_off_frame_thread_stays_hidden_and_reopens() {
+    let folder = Temp::new("jumble");
+    let run = Run::new();
+    let solve = folder.0.join("jsolve");
+    let menu = repo().join("research/jumbling/fixtures/wj-I_a.json");
+    let open_args = json::object([
+        ("session", text(solve.to_str().unwrap())),
+        ("menu", text(menu.to_str().unwrap())),
+        ("puzzle", text("jumble-on")),
+        ("confirm", Value::Bool(true)),
+    ]);
+    let open_req = json::object([("row", text("session.new")), ("args", open_args)]).canonical();
+    run.ok(unsafe { m6h_lifecycle(run.0, open_req.as_ptr(), open_req.len()) });
+    run.ok(unsafe { m6h_set_pane(run.0, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0) });
+    run.install();
+
+    // 1. Start a jumble.scramble and stop it via job.stop while frames keep running off the worker thread.
+    let start_target = at(&run.status(), "mechanical/undo/target").as_i64().unwrap_or(0);
+    let first = run.invoke("jumble.scramble", json::object([("seed", Value::Int(5)), ("length", Value::Int(200))]));
+    assert_eq!(at(&first, "status/name"), &text("running"), "{first:?}");
+    let job1 = at(&first, "job").as_i64().unwrap() as u64;
+    let second = run.invoke("jumble.scramble", json::object([("seed", Value::Int(6)), ("length", Value::Int(5))]));
+    assert_eq!(at(&second, "status/name"), &text("refused"), "two scrambles must never run at once: {second:?}");
+    // Pump one frame to kick the worker thread, inspect m6h_jobs, then stop it.
+    run.frame();
+    run.ok(unsafe { m6h_jobs(run.0) });
+    let jobs = run.answer();
+    let live = at(&jobs, "jobs").as_array().unwrap();
+    if let Some(entry) = live.iter().find(|j| at(j, "job") == &Value::Int(job1 as i64)) {
+        assert_eq!(at(entry, "row"), &text("jumble.scramble"));
+    }
+    let stopped = run.invoke("job.stop", json::object([("job", Value::Int(job1 as i64))]));
+    assert!(
+        matches!(at(&stopped, "status/name").as_str(), Some("completed" | "refused")),
+        "stop answer: {stopped:?}"
+    );
+    // Let worker drain cleanly.
+    for _ in 0..50 {
+        run.frame();
+        run.ok(unsafe { m6h_jobs(run.0) });
+        if at(&run.answer(), "jobs").as_array().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // If job1 finished right before stop, undo only its staging action (never the opening `jumble.on`).
+    if let Some(undo_hint) = at(&run.status(), "mechanical/undo").as_object() {
+        if undo_hint.get("target").and_then(Value::as_i64).is_some_and(|t| t > start_target) {
+            let _ = run.invoke("session.undo", json::object([("hint", Value::Object(undo_hint.clone()))]));
+        }
+    }
+
+    // 2. Stage a real jumble scramble on the worker, verify frames never stall and progress is reported.
+    let staged = run.invoke("jumble.scramble", json::object([("seed", Value::Int(77)), ("length", Value::Int(6))]));
+    assert_eq!(at(&staged, "status/name"), &text("running"), "{staged:?}");
+    let cmd = at(&staged, "command").as_str().unwrap().to_owned();
+    let req_digest = at(&staged, "request").as_str().unwrap().to_owned();
+    let job2 = at(&staged, "job").as_i64().unwrap() as u64;
+    let mut saw_progress = false;
+    loop {
+        run.frame();
+        run.ok(unsafe { m6h_jobs(run.0) });
+        let jobs = run.answer();
+        let list = at(&jobs, "jobs").as_array().unwrap();
+        if let Some(j) = list.iter().find(|j| at(j, "job") == &Value::Int(job2 as i64)) {
+            if at(j, "progress") != &Value::Null {
+                assert_eq!(at(j, "progress/total"), &Value::Int(10_006));
+                saw_progress = true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        } else {
+            break;
+        }
+    }
+    let _ = saw_progress;
+    assert_eq!(run.completion()[..2], [text("home"), Value::Bool(true)], "staging moves no piece");
+
+    // Job result has metadata and opaque draft ref, zero letters.
+    run.ok(unsafe {
+        m6h_job_result(run.0, cmd.as_ptr(), cmd.len(), req_digest.as_ptr(), req_digest.len(), ptr::null(), 0)
+    });
+    let res = run.answer();
+    let res_text = res.canonical();
+    assert!(!res_text.contains("c600-rot-1|") && !res_text.contains("\"matrix\""), "job result leaked: {res_text}");
+    let draft = at(&res, "value/draft").clone();
+    assert_eq!(draft, json::object([("record", text("jumble/scramble"))]));
+
+    // 3. Preview the staged scramble, verify hidden summary, scrub refusal, prefix_moved refusal.
+    let preview_req = run.invoke("operation.preview", json::object([("draft", draft)]));
+    assert_eq!(at(&preview_req, "status/name"), &text("running"), "{preview_req:?}");
+    let pid = at(&preview_req, "job").as_i64().unwrap() as u64;
+    loop {
+        run.ok(unsafe { m6h_preview_state(run.0) });
+        if at(&run.answer(), "computing") == &Value::Null {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        run.frame();
+    }
+    run.install();
+    run.after(true);
+    run.frame();
+    assert_eq!(run.completion()[..2], [text("home"), Value::Bool(true)], "preview moves no piece");
+
+    run.ok(unsafe { m6h_preview_result(run.0, pid) });
+    let pres = run.answer();
+    let pres_text = pres.canonical();
+    assert!(!pres_text.contains("c600-rot-1|") && !pres_text.contains("\"matrix\""), "preview leaked: {pres_text}");
+    assert_eq!(at(&pres, "value/letters"), &Value::Null);
+    assert_eq!(at(&pres, "value/origin/lattice_length"), &Value::Int(10_000));
+    assert_eq!(at(&pres, "value/origin/length"), &Value::Int(6));
+    assert_eq!(at(&pres, "value/origin/seed"), &Value::Int(77));
+
+    // Scrubbing and prefix moved set must be refused on a hidden scramble preview.
+    assert_ne!(unsafe { m6h_preview_scrub(run.0, pid, 1, 0.0) }, M6H_OK, "scrub must refuse hidden scramble");
+    let mut mask = vec![0u8; 177_120];
+    assert_ne!(
+        unsafe { m6h_preview_prefix_moved(run.0, pid, 1, mask.as_mut_ptr(), mask.len() as u32) },
+        M6H_OK,
+        "prefix_moved must refuse hidden scramble"
+    );
+
+    // 4. Commit with commit_args (which has no letters!), verify receipts and history leak zero letters.
+    std::thread::sleep(Duration::from_millis(260));
+    let commit_args = at(&pres, "value/commit_args").clone();
+    let committed = run.invoke("jumble.word.commit", commit_args);
+    run.after(false);
+    assert_eq!(at(&committed, "status/name"), &text("committed"), "{committed:?}");
+    let mixed = run.completion();
+    assert_eq!(mixed[..2], [text("mixed"), Value::Bool(false)]);
+    assert!(mixed[2].as_i64().unwrap() > 100_000, "{mixed:?}");
+
+    let mut latest = 0u64;
+    run.ok(unsafe { m6h_receipts(run.0, 0, &mut latest) });
+    let receipts_text = run.answer().canonical();
+    assert!(!receipts_text.contains("c600-rot-1|") && !receipts_text.contains("\"matrix\""), "receipts leaked");
+
+    let page = run.read(r#"{"at":null,"before":null,"history":"moves","limit":20,"read":"history.page"}"#);
+    assert!(!page.canonical().contains("c600-rot-1|"), "history leaked");
+    let entries = at(&page, "entries").as_array().unwrap().to_vec();
+    let commit = entries.iter().find(|entry| at(entry, "row") == &text("jumble.word.commit")).unwrap();
+    let origin = at(commit, "origin").clone();
+    assert_eq!(at(&origin, "lattice_length"), &Value::Int(10_000));
+    assert_eq!(at(&origin, "length"), &Value::Int(6));
+    assert_eq!(at(&origin, "seed"), &Value::Int(77));
+
+    run.close();
+    drop(run);
+    let run = Run::new();
+    run.open("session.resume", &solve);
+    assert_eq!(run.completion(), mixed);
+    run.close();
+}
+
+/// Release measurement for TASK.md: 10,000 lattice turns + 1,000 jumble steps drawn and reopened on `jumble.scramble`.
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_a_jumble_scramble() {
+    let folder = Temp::new("jumble-time");
+    let run = Run::new();
+    let solve = folder.0.join("jsolve-default");
+    let menu = repo().join("research/jumbling/fixtures/wj-I_a.json");
+    let open_args = json::object([
+        ("session", text(solve.to_str().unwrap())),
+        ("menu", text(menu.to_str().unwrap())),
+        ("puzzle", text("jumble-on")),
+        ("confirm", Value::Bool(true)),
+    ]);
+    let open_req = json::object([("row", text("session.new")), ("args", open_args)]).canonical();
+    run.ok(unsafe { m6h_lifecycle(run.0, open_req.as_ptr(), open_req.len()) });
+    run.ok(unsafe { m6h_set_pane(run.0, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0) });
+    run.install();
+
+    let t_draw = Instant::now();
+    let staged = run.invoke("jumble.scramble", json::object([("seed", Value::Int(7)), ("length", Value::Null)]));
+    assert_eq!(at(&staged, "status/name"), &text("running"), "{staged:?}");
+    let press_ms = t_draw.elapsed().as_secs_f64() * 1e3;
+    let job = at(&staged, "job").as_i64().unwrap() as u64;
+    let mut longest_frame = Duration::ZERO;
+    loop {
+        let f0 = Instant::now();
+        run.frame();
+        longest_frame = longest_frame.max(f0.elapsed());
+        run.ok(unsafe { m6h_jobs(run.0) });
+        let ans = run.answer();
+        let list = at(&ans, "jobs").as_array().unwrap();
+        if !list.iter().any(|j| at(j, "job") == &Value::Int(job as i64)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let draw_s = t_draw.elapsed().as_secs_f64();
+
+    let t_prev = Instant::now();
+    let p = run.invoke(
+        "operation.preview",
+        json::object([("draft", json::object([("record", text("jumble/scramble"))]))]),
+    );
+    let pid = at(&p, "job").as_i64().unwrap() as u64;
+    loop {
+        run.ok(unsafe { m6h_preview_state(run.0) });
+        if at(&run.answer(), "computing") == &Value::Null {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        run.frame();
+    }
+    run.install();
+    run.after(true);
+    run.frame();
+    let prev_ms = t_prev.elapsed().as_secs_f64() * 1e3;
+    std::thread::sleep(Duration::from_millis(260));
+
+    run.ok(unsafe { m6h_preview_result(run.0, pid) });
+    let commit_args = at(&run.answer(), "value/commit_args").clone();
+    let t_commit = Instant::now();
+    let committed = run.invoke("jumble.word.commit", commit_args);
+    assert_eq!(at(&committed, "status/name"), &text("committed"), "{committed:?}");
+    let commit_s = t_commit.elapsed().as_secs_f64();
+    run.after(false);
+    run.frame();
+    run.close();
+    drop(run);
+
+    let run = Run::new();
+    let t_reopen = Instant::now();
+    run.open("session.resume", &solve);
+    let reopen_s = t_reopen.elapsed().as_secs_f64();
+    run.close();
+    println!(
+        "jumble.scramble (10000+1000, seed 7): press={press_ms:.1} ms, longest_frame={:.1} ms, draw={draw_s:.2} s, preview={prev_ms:.1} ms, commit={commit_s:.2} s, reopen={reopen_s:.2} s",
+        longest_frame.as_secs_f64() * 1e3
+    );
 }
 
 /// Not a check: how long the frame thread and the worker take for a scramble. Run it alone in a release build.

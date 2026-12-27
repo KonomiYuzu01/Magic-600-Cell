@@ -712,3 +712,337 @@ impl Poses {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> usize {
+            let over = n.wrapping_neg() % n;
+            loop {
+                let d = self.next();
+                if d >= over {
+                    return (d % n) as usize;
+                }
+            }
+        }
+    }
+
+    /// Flat test-only reference: one exact 4x4 matrix per piece, no cosets, no slots, no anchors.
+    struct FlatPoses {
+        id: Arc<Mat4>,
+        mats: Vec<Arc<Mat4>>,
+    }
+
+    impl FlatPoses {
+        fn solved() -> Self {
+            let id = Arc::new(q5::identity4());
+            Self { mats: vec![Arc::clone(&id); PIECES], id }
+        }
+
+        fn are_solved(&self) -> bool {
+            self.mats.iter().all(|m| Arc::ptr_eq(m, &self.id) || **m == *self.id)
+        }
+
+        fn classify_cut(&self, ctx: &Context, e: usize) -> std::result::Result<Vec<u32>, ()> {
+            let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
+            let mut inside = Vec::new();
+            let mut by_ptr: HashMap<usize, (&Mat4, Vec<u32>)> = HashMap::new();
+            for (p, m) in self.mats.iter().enumerate() {
+                if Arc::ptr_eq(m, &self.id) {
+                    if model.in_sig(p, e) {
+                        inside.push(p as u32);
+                    }
+                    continue;
+                }
+                let key = Arc::as_ptr(m) as usize;
+                by_ptr.entry(key).or_insert_with(|| (m.as_ref(), Vec::new())).1.push(p as u32);
+            }
+            let (pole, pole_iv) = (&model.poles[e], &model.pole_iv[e]);
+            for (_, (m, members)) in by_ptr {
+                let y = pullback(m, pole);
+                if let Some(f) = model.pole_of(&y) {
+                    for p in members {
+                        if model.in_sig(p as usize, f) {
+                            inside.push(p);
+                        }
+                    }
+                    continue;
+                }
+                let y_iv = mat_iv(m).and_then(|iv| iv_pullback(&iv, pole_iv));
+                let exact: OnceCell<Evaluator> = OnceCell::new();
+                for p in members {
+                    let (o, k) = reg.rep_of(p as usize);
+                    match eval_cut(
+                        y_iv,
+                        &exact,
+                        m,
+                        pole,
+                        Some((kp.int_matrix(k, model), kp.int_mat_iv(k, model))),
+                        &reg.rep_vform[o],
+                        reg.rep_iv[o].as_deref(),
+                    ) {
+                        Class::In(_) => inside.push(p),
+                        Class::Out(_) => {}
+                        Class::Straddle { .. } | Class::Uncertain(_) => return Err(()),
+                    }
+                }
+            }
+            inside.sort_unstable();
+            Ok(inside)
+        }
+
+        fn apply_twist(&mut self, ctx: &Context, t: &Twist) -> std::result::Result<Vec<u32>, ()> {
+            let inside = self.classify_cut(ctx, t.grip)?;
+            let mut cache: HashMap<usize, Arc<Mat4>> = HashMap::new();
+            for &p in &inside {
+                let key = Arc::as_ptr(&self.mats[p as usize]) as usize;
+                let new_m = match cache.get(&key) {
+                    Some(m) => Arc::clone(m),
+                    None => {
+                        let prod = q5::matmul(&t.matrix, self.mats[p as usize].as_ref());
+                        let arc = if prod == *self.id { Arc::clone(&self.id) } else { Arc::new(prod) };
+                        cache.insert(key, Arc::clone(&arc));
+                        arc
+                    }
+                };
+                self.mats[p as usize] = new_m;
+            }
+            Ok(inside)
+        }
+
+        fn digest(&self) -> String {
+            let mut text_cache: HashMap<usize, Option<String>> = HashMap::new();
+            let mut groups: HashMap<String, Vec<u32>> = HashMap::new();
+            for (p, m) in self.mats.iter().enumerate() {
+                if Arc::ptr_eq(m, &self.id) {
+                    continue;
+                }
+                let key = Arc::as_ptr(m) as usize;
+                let text = text_cache
+                    .entry(key)
+                    .or_insert_with(|| (**m != *self.id).then(|| q5::matrix_spaced(m)));
+                if let Some(s) = text {
+                    groups.entry(s.clone()).or_default().push(p as u32);
+                }
+            }
+            let mut items: Vec<(String, Vec<u32>)> = groups.into_iter().collect();
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut hash = Sha256::new();
+            for (key, members) in items {
+                hash.update(key.as_bytes());
+                for p in members {
+                    hash.update(&p.to_le_bytes());
+                }
+            }
+            hex(&hash.finish())
+        }
+    }
+
+    fn poses_matrix(poses: &Poses, ctx: &Context, p: usize) -> Mat4 {
+        let u = poses.coset_of[p] as usize;
+        let k = poses.k_of[p];
+        if u == 0 {
+            ctx.kplus.matrix(k, &ctx.model).clone()
+        } else {
+            let h = &poses.cosets[u].as_ref().expect("coset").mat;
+            if k == 0 {
+                (**h).clone()
+            } else {
+                q5::matmul(h, ctx.kplus.matrix(k, &ctx.model))
+            }
+        }
+    }
+
+    fn rotation_tx(exact: &Exact, cap: usize, item: usize) -> Value {
+        let pin = MenuPin { set: exact.menu.identity.clone(), order: exact.menu.order.clone() };
+        let request = menu_request(&exact.menu.identity, &exact.menu.order, item as u64);
+        let binding = Binding { request, cap: cap as u32, operation: Operation::MenuDirect, menu: Some(pin) };
+        let res = rotation::resolve(&exact.ctx, Some(&exact.menu), &binding).expect("resolve");
+        object([("rotation", res.to_json())])
+    }
+
+    fn compare_all(poses: &mut Poses, flat: &FlatPoses, exact: &Exact, probe_caps: &[usize], tag: &str) {
+        assert_eq!(poses.are_solved(), flat.are_solved(), "{tag}: solved");
+        assert_eq!(poses.hash(exact), flat.digest(), "{tag}: digest");
+        let mut verified: HashMap<(u32, u16, usize), bool> = HashMap::new();
+        for p in 0..PIECES {
+            let (u, k) = (poses.coset_of[p], poses.k_of[p]);
+            let ptr = Arc::as_ptr(&flat.mats[p]) as usize;
+            if u == 0 && k == 0 && Arc::ptr_eq(&flat.mats[p], &flat.id) {
+                continue;
+            }
+            let ok = *verified
+                .entry((u, k, ptr))
+                .or_insert_with(|| poses_matrix(poses, &exact.ctx, p) == *flat.mats[p]);
+            assert!(ok, "{tag}: pose of piece {p}");
+        }
+        for &cap in probe_caps {
+            let got = poses.classify_cut(&exact.ctx, cap).map(|mut v| {
+                v.sort_unstable();
+                v
+            });
+            let want = flat.classify_cut(&exact.ctx, cap);
+            match (got, want) {
+                (Ok(g), Ok(w)) => assert_eq!(g, w, "{tag}: cap {cap} inside"),
+                (Err(_), Err(())) => {}
+                (g, w) => panic!("{tag}: cap {cap} admissibility mismatch: poses={:?}, flat={:?}", g.is_ok(), w.is_ok()),
+            }
+        }
+    }
+
+    #[test]
+    fn poses_match_flat_reference_across_60_seeded_words() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let exact = Exact::load(&root).expect("load exact");
+        let id4 = q5::identity4();
+        let non_id: Vec<usize> =
+            exact.menu.items.iter().enumerate().filter(|(_, (_, m))| *m != id4).map(|(i, _)| i).collect();
+        let lattice_items: Vec<usize> = exact
+            .menu
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| *m != id4 && exact.ctx.kplus.index_of_matrix(m, &exact.ctx.model).is_some())
+            .map(|(i, _)| i)
+            .collect();
+        let off_items: Vec<usize> = exact
+            .menu
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| exact.ctx.kplus.index_of_matrix(m, &exact.ctx.model).is_none())
+            .map(|(i, _)| i)
+            .collect();
+        let inv: Vec<usize> = exact
+            .menu
+            .items
+            .iter()
+            .map(|(_, m)| {
+                let t = q5::transpose(m);
+                exact.menu.items.iter().position(|(_, n)| *n == t).expect("inverse")
+            })
+            .collect();
+        assert!(!lattice_items.is_empty() && !off_items.is_empty());
+
+        // Precompute one neighbor cap per cap (shares pieces at solved, so turning one off-lattice blocks the other).
+        let neighbor: Vec<usize> = (0..POLES)
+            .map(|c| {
+                let first = exact.ctx.model.cap_members(c)[0] as usize;
+                exact
+                    .ctx
+                    .model
+                    .signature(first)
+                    .iter()
+                    .map(|&e| e as usize)
+                    .find(|&e| e != c)
+                    .unwrap_or((c + 1) % POLES)
+            })
+            .collect();
+
+        let mut rng = Rng(0x2026_1226_F1A7_0060);
+        let mut words_left_lattice = 0usize;
+        let mut words_returned_lattice = 0usize;
+        let mut words_returned_solved = 0usize;
+        let mut blocked_seen = 0usize;
+        let mut admissible_seen = 0usize;
+
+        for seed in 0..64usize {
+            let mut poses = Poses::solved();
+            let mut flat = FlatPoses::solved();
+            let mut applied: Vec<(usize, usize)> = Vec::new();
+            let mut left_lattice = false;
+
+            // Optional retained prefix on half the words.
+            if seed % 2 == 1 {
+                let mut ret = Vec::new();
+                for _ in 0..3 {
+                    let g = 1 + rng.below(1200) as i32;
+                    let m = if g % 2 == 0 && rng.below(2) == 1 { -g } else { g };
+                    ret.push(m);
+                }
+                poses.retained(&exact, &ret).expect("retained");
+                for &m in &ret {
+                    let tw = levels::primitive(&exact.ctx, m as i64).expect("prim");
+                    flat.apply_twist(&exact.ctx, &tw).expect("flat retained");
+                }
+                compare_all(&mut poses, &flat, &exact, &[0, (seed * 7) % POLES], &format!("w={seed} retained"));
+            }
+
+            // Forward steps: mix off-lattice jumble items, lattice items, blocked-neighbor probes, and random menu items.
+            let target_steps = if seed % 4 == 0 { 4 } else { 3 };
+            let mut tries = 0usize;
+            while applied.len() < target_steps && tries < 30 {
+                tries += 1;
+                let cap = if tries == 2 && !applied.is_empty() {
+                    neighbor[applied[0].0]
+                } else {
+                    rng.below(POLES as u64)
+                };
+                let item = match (applied.len(), seed % 3) {
+                    (0, _) => off_items[rng.below(off_items.len() as u64)],
+                    (1, 0) | (2, 1) => lattice_items[rng.below(lattice_items.len() as u64)],
+                    _ => non_id[rng.below(non_id.len() as u64)],
+                };
+                let tw = exact.menu.item_at(&exact.ctx, cap, item).expect("item_at");
+                let tx = rotation_tx(&exact, cap, item);
+                let got_res = poses.apply(&exact, &tx, false, &[], false);
+                let want_res = flat.apply_twist(&exact.ctx, &tw);
+                match (got_res, want_res) {
+                    (Ok(_), Ok(_)) => {
+                        admissible_seen += 1;
+                        applied.push((cap, item));
+                        if poses.cosets.len() > 1 {
+                            left_lattice = true;
+                        }
+                    }
+                    (Err(_), Err(())) => {
+                        blocked_seen += 1;
+                    }
+                    (g, w) => panic!("w={seed} try={tries} cap={cap} item={item}: poses={:?}, flat={:?}", g.is_ok(), w.is_ok()),
+                }
+                let next_cap = if tries == 1 { neighbor[cap] } else { (cap + 1 + seed) % POLES };
+                compare_all(&mut poses, &flat, &exact, &[next_cap], &format!("w={seed} fwd try={tries}"));
+            }
+
+            if left_lattice {
+                words_left_lattice += 1;
+            }
+
+            // Unwind applied turns in reverse so the state returns to the lattice (and to solved when no prefix).
+            for &(cap, item) in applied.iter().rev() {
+                let inv_item = inv[item];
+                let tw = exact.menu.item_at(&exact.ctx, cap, inv_item).expect("inv item_at");
+                let tx = rotation_tx(&exact, cap, inv_item);
+                poses.apply(&exact, &tx, false, &[], false).expect("unwind poses");
+                flat.apply_twist(&exact.ctx, &tw).expect("unwind flat");
+                compare_all(&mut poses, &flat, &exact, &[(cap + 13) % POLES], &format!("w={seed} unwind"));
+            }
+            if left_lattice && poses.cosets.len() == 1 {
+                words_returned_lattice += 1;
+            }
+            if seed % 2 == 0 {
+                assert!(poses.are_solved() && flat.are_solved(), "w={seed} back at solved");
+                words_returned_solved += 1;
+            }
+        }
+
+        assert!(words_left_lattice >= 60, "words_left_lattice={words_left_lattice}");
+        assert!(words_returned_lattice >= 60, "words_returned_lattice={words_returned_lattice}");
+        assert!(words_returned_solved >= 30, "words_returned_solved={words_returned_solved}");
+        assert!(admissible_seen >= 180, "admissible_seen={admissible_seen}");
+        assert!(blocked_seen >= 20, "blocked_seen={blocked_seen}");
+    }
+}

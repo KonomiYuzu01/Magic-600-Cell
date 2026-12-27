@@ -208,11 +208,17 @@ fn check_origin(origin: &Value) -> Result<()> {
             3
         }
         // What drew the word: a named rule, how many turns, and the number that it started at.
+        // A jumbled scramble also states its lattice turn count (`lattice_length`).
         "scramble" => {
             ensure(!string(origin, "generator")?.is_empty(), "scramble generator")?;
             ensure((1..=10_000).contains(&nat(origin, "length")?), "scramble length")?;
             nat(origin, "seed")?;
-            4
+            if origin.get("lattice_length").is_some() {
+                ensure((1..=10_000).contains(&nat(origin, "lattice_length")?), "scramble lattice_length")?;
+                5
+            } else {
+                4
+            }
         }
         // A scramble is committed and undone only as a whole, so no word is a part of one.
         "part" => {

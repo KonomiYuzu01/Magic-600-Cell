@@ -96,8 +96,12 @@ impl Origin {
             Origin::Repair => ("repair", vec![]),
             Origin::Import => ("import", vec![]),
             Origin::Scramble(made) => {
-                let known = [("generator", text(&made.generator)), ("length", Value::Int(made.length as i64))];
-                ("scramble", known.into_iter().chain([("seed", Value::Int(made.seed as i64))]).collect())
+                let mut fields = vec![("generator", text(&made.generator)), ("length", Value::Int(made.length as i64))];
+                if let Some(lattice) = made.lattice_length() {
+                    fields.push(("lattice_length", Value::Int(lattice as i64)));
+                }
+                fields.push(("seed", Value::Int(made.seed as i64)));
+                ("scramble", fields)
             }
             Origin::Part { first, of, from } => {
                 let counts = [("first", Value::Int(*first as i64)), ("of", Value::Int(*of as i64))];
@@ -706,6 +710,7 @@ mod tests {
             Origin::Repair,
             Origin::Import,
             Origin::Scramble(Scramble { generator: "g".into(), length: 9, seed: 4 }),
+            Origin::Scramble(Scramble { generator: "c600-jumble-scramble-10000-1".into(), length: 9, seed: 4 }),
             saved.clone().part(0, 9),
             Origin::Workspace,
         ];

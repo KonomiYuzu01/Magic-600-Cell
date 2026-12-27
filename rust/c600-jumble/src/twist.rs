@@ -475,11 +475,16 @@ impl Menu {
     /// [`Menu::contains`] for the exact rotation of the K⁺ element k at cap c: with the cap's frame f in K⁺, fᵀgf is the
     /// matrix of an element too, so none is multiplied.
     pub fn contains_element(&self, ctx: &Context, c: usize, k: u16) -> bool {
+        self.index_of_element(ctx, c, k).is_some()
+    }
+
+    /// The pinned menu index of K⁺ element `k` at cap `c`, without multiplying matrices.
+    pub fn index_of_element(&self, ctx: &Context, c: usize, k: u16) -> Option<usize> {
         let kp = &ctx.kplus;
-        c < POLES && {
+        (c < POLES).then(|| {
             let f = kp.frame_idx[c];
-            self.keys.contains_key(kp.matrix(kp.compose(kp.compose(kp.inv[f as usize], k), f), &ctx.model))
-        }
+            self.keys.get(kp.matrix(kp.compose(kp.compose(kp.inv[f as usize], k), f), &ctx.model)).copied()
+        })?
     }
 }
 

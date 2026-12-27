@@ -90,7 +90,7 @@ use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
-use crate::computing::Computing;
+use crate::computing::{Computing, Scrambling};
 use crate::evidence::{goes_on, Fate, Held, Solve, Work};
 use crate::fixture::Fixture;
 use crate::grip::Grip;
@@ -319,6 +319,8 @@ pub struct Turns {
     counts: Counts,
     /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
     computing: Computing,
+    /// Jumbled scrambles computed off the frame thread. Boxed so `Turns` stays under its stack bound; stands after `layer`.
+    scrambling: Box<Scrambling>,
     /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. It stands after `layer` too.
     reads: Reads,
 }
@@ -483,7 +485,9 @@ fn last_twist(args: &Value) -> Option<Value> {
 
 /// Whether `args` are a twist row's or a word's: the control replays such a commit letter by letter.
 pub(crate) fn twists(args: &Value) -> bool {
-    ["letters", "letter", "rotation"].iter().any(|field| args.get(field).is_some())
+    args.get("letters").is_some_and(|v| v.as_array().is_some())
+        || args.get("letter").is_some()
+        || args.get("rotation").is_some()
 }
 
 /// The menu letters of a twist row's or a word's arguments as `(cap, item)`, in order; `None` for other arguments and
@@ -565,6 +569,8 @@ fn typed(
         ("comparison", value.clone())
     } else if let Some(value) = layer.repair_list(job) {
         ("repair_list", value.clone())
+    } else if let Some(value) = layer.jumble_scramble_result(job) {
+        ("scramble", value.clone())
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
@@ -1008,6 +1014,7 @@ impl Turns {
             programs,
             counts: Counts::default(),
             computing: Computing::default(),
+            scrambling: Box::default(),
             reads: Reads::default(),
         })
     }
@@ -1838,6 +1845,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
+                self.scrambling.turn(layer);
                 self.reads.turn(layer, &self.exact);
             }
             layer.run_jobs();
@@ -1990,7 +1998,7 @@ impl Turns {
         let live = self.layer.take().map(|layer| head_digest(&layer));
         self.solve = Solve::default();
         // The layer's end has stopped their workers.
-        (self.computing, self.reads) = (Computing::default(), Reads::default());
+        (self.computing, self.scrambling, self.reads) = (Computing::default(), Box::default(), Reads::default());
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);

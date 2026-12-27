@@ -812,6 +812,13 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let listing = ["take_repair_job", "finish_repair_job"].map(|name| (name, false));
     // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
     let library = [("fault_replace_record", true)];
+    // K2 jumble.scramble: the host takes a jumbled scramble job to its worker and reports what came of it; the retry
+    // bound hook is test-only.
+    let scramble = [
+        ("fault_jumble_scramble_retry_bound", true),
+        ("take_jumble_scramble_job", false),
+        ("finish_jumble_scramble_job", false),
+    ];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("completion.rs", &[]),
@@ -834,7 +841,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("preview.rs", &[]),
         ("roles.rs", &[]),
         ("run_preview.rs", &runs),
-        ("scramble.rs", &[]),
+        ("scramble.rs", &scramble),
         ("setups.rs", &[]),
         ("solving.rs", &solving),
     ];
