@@ -47,7 +47,9 @@ if ($gateRun) {
 $captureMode = $Mode -eq 'run'
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 $administrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if ($captureMode -and -not $administrator -and -not $DryRun) { throw 'PresentMon requires administrator rights. Run this script in an administrator PowerShell.' }
+# PresentMon's trace needs an administrator or a member of Performance Log Users (S-1-5-32-559).
+$mayCapture = $administrator -or $principal.IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-559'))
+if ($captureMode -and -not $mayCapture -and -not $DryRun) { throw 'PresentMon requires administrator rights or an account in the group Performance Log Users.' }
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $finalizer = Join-Path $PSScriptRoot 'finalize_run.py'
 $guardScript = Join-Path $PSScriptRoot 'file_guard.py'
@@ -278,7 +280,7 @@ if ($DryRun) {
     } else { Write-Host '  user stages: none (the built-in chain)' }
     if ($wj) { Write-Host "  W-J data: $dataDirectory" }
     Write-Host "  run directory (created at the run): $directory"
-    Write-Host "  administrator: $(if ($administrator) { 'yes' } else { 'no' })$(if ($captureMode) { ' (a run needs yes)' } else { ' (not needed)' })"
+    Write-Host "  administrator: $(if ($administrator) { 'yes' } else { 'no' }), may capture: $(if ($mayCapture) { 'yes' } else { 'no' })$(if ($captureMode) { ' (a run needs yes)' } else { ' (not needed)' })"
     Write-Host "  PresentMon 2.6.0.0: $(if ($presentMonFound) { 'found' } else { 'missing' })$(if ($captureMode) { '' } else { ' (not used)' })"
     Write-Host "  machine idle now: $idle"
     Write-Host "  protected files: $($planned.Count)"
