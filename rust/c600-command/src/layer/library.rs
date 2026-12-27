@@ -555,4 +555,44 @@ impl<S: Store> CommandLayer<S> {
             && ways.iter().all(|way| self.way_stands(way, &run.letters))
             && as_written
     }
+
+    pub(super) fn macro_library_snapshot(&self) -> crate::documents::MacroSnap {
+        let (mut rows, mut ex) = (Vec::new(), BTreeMap::new());
+        for (n, r) in &self.records {
+            if n.starts_with(MACRO_PREFIX) || n.starts_with(super::macro_notes::NOTE_PREFIX) {
+                let d = r.value.as_ref().map_or(Value::Null, |v| Value::String(v.digest()));
+                let v = Value::Int(r.version as i64);
+                rows.push(json::object([("d", d), ("n", Value::String(n.clone())), ("v", v)]));
+            }
+            if let (Some(short), Some(v)) = (n.strip_prefix(MACRO_PREFIX), &r.value) {
+                let w = Macro::read(&v.payload).ok().map(|m| (m.alphabet, m.identity, m.literal));
+                ex.insert(short.to_owned(), w);
+            }
+        }
+        let menu = self.twists.as_ref().map(|t| (t.context.identity(Some(&*t.menu)), t.menu.items.len()));
+        (menu, digest(&Value::Array(rows)), ex)
+    }
+
+    pub(super) fn macro_export(&self, macros: &Value, dest: &str) -> Result<crate::documents::MacroExport, Error> {
+        let form = |m: &str| Error::new(code::ARGUMENT_FORM, m);
+        dest.ends_with(crate::documents::MACRO_SET_SUFFIX).then_some(()).ok_or_else(|| form("need `.c600macros`"))?;
+        let list = macros.as_array().filter(|l| !l.is_empty()).ok_or_else(|| form("empty"))?;
+        let (mut seen, mut entries, mut parts) = (BTreeSet::new(), Vec::with_capacity(list.len()), BTreeMap::new());
+        for item in list {
+            let pin = self.macro_pin(item)?;
+            seen.insert(pin.record.clone()).then_some(()).ok_or_else(|| form("duplicate"))?;
+            let val = self.record(&pin.record).expect("checked");
+            let prov = if val.provenance == MACRO_PROVENANCE {
+                let r = self.provenance.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "needs reader"))?;
+                r.assemble("draft", None, &[])?
+            } else {
+                self.provenance.as_ref().map_or(Ok(()), |r| r.check(val.provenance.as_bytes()))?;
+                val.provenance.clone()
+            };
+            parts.extend(self.parts_of(&[&prov]));
+            entries.push((read_macro(val)?, self.macro_note(&pin.record), prov));
+        }
+        entries.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        Ok((self.kernel.identity(), entries, parts))
+    }
 }

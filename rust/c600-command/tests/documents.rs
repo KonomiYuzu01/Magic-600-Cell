@@ -16,7 +16,7 @@ use c600_command::{
     PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Reserved, Secret, Shell, Status, Stop, Table,
     TransactionKind, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
     DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
-    RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ORBITS};
@@ -256,6 +256,15 @@ fn args_of(row: &str) -> Value {
             ("destination", text("logs/solve.json")),
             ("record", json::object([("entry", Value::Null), ("solve", Value::Int(0))])),
             ("words", Value::Bool(false)),
+        ]),
+        MACRO_EXPORT_ROW => json::object([
+            ("destination", text("logs/set.c600macros")),
+            ("macros", Value::Array(vec![json::object([("record", text("macro/a")), ("version", Value::Int(1))])])),
+        ]),
+        MACRO_CHECK_ROW => json::object([("file", text("logs/set.c600macros"))]),
+        MACRO_IMPORT_ROW => json::object([
+            ("checked", CheckedFile { file: "logs/set.c600macros".to_owned(), sha256: SHA.to_owned() }.to_json()),
+            ("confirm", Value::Bool(true)),
         ]),
         other => panic!("not a document row: {other}"),
     }

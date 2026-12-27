@@ -55,7 +55,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use c600_command::documents::{
-    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved, SESSION_DOCUMENT,
+    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan, MacroSnap, Made,
+    Reserved, SESSION_DOCUMENT,
 };
 use c600_command::layer::macro_notes::NOTE_PREFIX;
 use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
@@ -464,6 +465,16 @@ impl Root {
         // The folder may have changed while the file was read.
         self.file(name)?;
         Ok(bytes)
+    }
+
+    fn read_bounded(&self, name: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let (u, big) = (|e| unread(name, e), || Error::new(crate::persist::codes::SIZE, format!("`{name}` > {max} B")));
+        let f = std::fs::File::open(self.file(name).map_err(u)?).map_err(u)?;
+        (f.metadata().map_err(u)?.len() <= max as u64).then_some(()).ok_or_else(big)?;
+        let mut b = Vec::new();
+        f.take((max + 1) as u64).read_to_end(&mut b).map_err(u)?;
+        self.file(name).map_err(u)?;
+        (b.len() <= max).then_some(b).ok_or_else(big)
     }
 
     /// Sync a fresh temporary file, then publish it under the folder's bounded naming turn.
@@ -1304,6 +1315,7 @@ pub struct DocumentStore {
     /// One exclusive document job can be live. Only the host pins its input at admission.
     admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
+    macro_checks: BTreeMap<(String, String), Result<MacroImportPlan, Error>>,
     inventory: u64,
 }
 
@@ -1339,6 +1351,7 @@ impl DocumentStore {
             turns: Arc::default(),
             admitted: None,
             checks: BTreeMap::new(),
+            macro_checks: BTreeMap::new(),
             inventory: 0,
         }
     }
@@ -2379,6 +2392,8 @@ enum Input {
     Log(LogFormat, Result<Arc<Written>, Error>),
     /// A file that the layer made (K2 SM-11).
     Made(Arc<Made>),
+    /// A canonical `c600-macro-set` file (K2).
+    MacroSet(Arc<Vec<u8>>, usize),
 }
 
 /// The issuing store, the agreed conversion and the only name publication can use.
@@ -2430,6 +2445,9 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
             (format.name(), bytes, left_out.clone().map(|n| ("left_out", n)))
         }
         Input::Made(made) => (made.format, made.bytes.clone(), Some(("texts", Value::Int(made.texts as i64)))),
+        Input::MacroSet(bytes, count) => {
+            (crate::persist::macro_set::FORMAT_SET, (*bytes).clone(), Some(("macros", Value::Int(count as i64))))
+        }
     };
     let fields = [("format", text(format)), ("file", text(&destination)), ("sha256", text(&sha256_hex(&bytes)))];
     let fields = fields.into_iter().chain(texts);
@@ -2470,6 +2488,35 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
         return Err(Error::new(code::DIGEST_MISMATCH, "the file's bytes changed since its check"));
     }
     Ok(plan)
+}
+
+fn read_bounded(files: &dyn Files, file: &str, max: usize) -> Result<Vec<u8>, Error> {
+    let p = files.place(file, false)?;
+    if let Some(f) = p.folder {
+        return f.read_bounded(&p.name, max);
+    }
+    let b = files.read(file)?;
+    (b.len() <= max).then_some(b).ok_or_else(|| Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B")))
+}
+
+fn check_macros(held: &mut impl Held, file: &str, snap: &MacroSnap) -> Result<Value, Error> {
+    let (files, model) = held.with(|s| Ok((s.files.clone(), s.model.clone())))?;
+    let bytes = read_bounded(&*files, file, crate::persist::macro_set::MAX_BYTES)?;
+    let (answer, plan) = crate::persist::macro_set::check(file, &bytes, &model.kernel, snap);
+    held.decide()?;
+    held.with(|s| {
+        s.macro_checks.insert((file.to_owned(), sha256_hex(&bytes)), plan);
+        Ok(answer)
+    })
+}
+
+fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile) -> Result<MacroImportPlan, Error> {
+    let (files, plan) = held.with(|s| {
+        let r = s.macro_checks.get(&(ch.file.clone(), ch.sha256.clone()));
+        Ok((s.files.clone(), r.ok_or_else(|| Error::new(layer_code::RESULT_GONE, "no check"))?.clone()?))
+    })?;
+    let b = read_bounded(&*files, &ch.file, crate::persist::macro_set::MAX_BYTES)?;
+    (sha256_hex(&b) == ch.sha256).then_some(plan).ok_or_else(|| Error::new(code::DIGEST_MISMATCH, "changed"))
 }
 
 fn checkpoint(held: &mut impl Held) -> Result<String, Error> {
@@ -2564,6 +2611,12 @@ macro_rules! documents {
             fn reserve_made(&mut self, made: Made, name: &str) -> Result<Reserved, Error> {
                 reserve_for(self, name, |_| Ok(Input::Made(Arc::new(made))))
             }
+            fn reserve_macro_export(&mut self, export: MacroExport, name: &str) -> Result<Reserved, Error> {
+                let (n, b) = (export.1.len(), crate::persist::macro_set::write(&export.0, &export.1, &export.2)?);
+                reserve_for(self, name, |_| Ok(Input::MacroSet(Arc::new(b), n)))
+            }
+            fn check_macros(&mut self, file: &str, snap: &MacroSnap) -> Result<Value, Error> { check_macros(self, file, snap) }
+            fn macro_import_plan(&mut self, checked: &CheckedFile) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked) }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
             fn checkpoint(&mut self) -> Result<String, Error> { checkpoint(self) }

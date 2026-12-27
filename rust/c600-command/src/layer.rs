@@ -982,8 +982,12 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     }
     // `jumble.word.commit` names the preview it commits beside its row's arguments (K2 P4, rule 2; draft).
     let shown = row.id == JUMBLE_WORD_ROW;
+    let macro_import = row.id == crate::documents::MACRO_IMPORT_ROW;
     let names = args.keys().map(String::as_str).filter(|name| {
-        !(confirmable && *name == "confirm") && !(replaceable && *name == REPLACE) && !(shown && *name == PREVIEW)
+        !(confirmable && *name == "confirm")
+            && !(replaceable && *name == REPLACE)
+            && !(shown && *name == PREVIEW)
+            && !(macro_import && matches!(*name, "leave_out" | "rename"))
     });
     if !forms::names_fit(row, names) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{}` takes {:?}", row.id, row.arguments)));
@@ -1684,11 +1688,15 @@ impl<S: Store> CommandLayer<S> {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
                 let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
-                if stored.records.iter().any(|write| note(write).is_some()) {
+                if stored.row != crate::documents::MACRO_IMPORT_ROW
+                    && stored.records.iter().any(|write| note(write).is_some())
+                {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
                 if stored.row == JUMBLE_SCRAMBLE_ROW {
                     self.replay_jumble_scramble(stored)?;
+                } else if stored.row == crate::documents::MACRO_IMPORT_ROW {
+                    self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
                 } else if !roles::switches(&stored.row)
@@ -2828,6 +2836,7 @@ impl<S: Store> CommandLayer<S> {
         let documents = documents.map(|job| (job.scope.clone(), job.command.clone()));
         let documents: Vec<Key> = documents.chain(self.awaited_document().cloned()).collect();
         self.end_document_jobs();
+        self.docs.macro_checks.clear();
         self.jobs.clear();
         self.running.clear();
         self.fenced.clear();
@@ -3200,9 +3209,9 @@ impl<S: Store> CommandLayer<S> {
     /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
     /// backup vouches for it.
     fn mutates(row: &Row) -> bool {
-        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW};
+        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
@@ -4361,6 +4370,9 @@ impl<S: Store> CommandLayer<S> {
         let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
         let written = written.map(|value| &value.provenance).chain(&transaction.block);
         let mut new = self.parts_of(&written.map(String::as_str).collect::<Vec<_>>());
+        for block in &transaction.blocks {
+            new.entry(sha256_hex(block.as_bytes())).or_insert_with(|| block.clone());
+        }
         new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
@@ -7054,6 +7066,9 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     }
     if solving::reserved(name) {
         return solving::row(&transaction.row) || setups::row(&transaction.row);
+    }
+    if transaction.row == crate::documents::MACRO_IMPORT_ROW {
+        return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
     }
     match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
         Some((_, row)) => transaction.row == row,

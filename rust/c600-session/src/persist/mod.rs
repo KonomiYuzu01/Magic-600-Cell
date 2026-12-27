@@ -70,6 +70,7 @@ pub mod codec;
 pub mod facts;
 pub mod inventory;
 pub mod legacy;
+pub mod macro_set;
 pub mod migrate;
 pub mod pick;
 pub mod record;

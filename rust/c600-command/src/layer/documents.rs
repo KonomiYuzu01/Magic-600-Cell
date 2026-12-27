@@ -25,7 +25,8 @@
 //!   and every playback state is stopped; the commit is one retained move whose word is the legal witness from the
 //!   head back to the session's start and along the log's line.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -35,17 +36,21 @@ use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel};
 
+use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, Reserved, SolveMoment,
-    BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, RECORD_FILE_ROW,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Reserved,
+    SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
+    MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
+use crate::macros::{macro_record, Macro, MACRO_PREFIX};
 use crate::receipt::{code, digest, CancelReason, Completion, CompletionKind, Error, ResultRef, Status};
-use crate::store::{Reopen, Store};
+use crate::store::{Reopen, Store, Transaction};
 use crate::table::{Lane, Row, Table};
 use crate::token::Secret;
+use crate::workspace::{RecordValue, RecordWrite};
 
 /// No proved path joins the session's head and the log's saved state (chapter 13: a target branch lacks a proved
 /// journal navigation path): the log does not start at this session's start, or the line from the head back to the start
@@ -74,6 +79,8 @@ pub(super) struct Docs {
     backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
+    /// Macro checks `(file, sha256)` run in this solve and epoch.
+    pub(super) macro_checks: BTreeSet<(String, String)>,
 }
 
 type Answer = (CompletionKind, Result<Value, Error>);
@@ -249,7 +256,7 @@ impl Drop for Worker {
 /// What a document job of `row` completes.
 fn kind(row: &str) -> CompletionKind {
     match row {
-        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW => CompletionKind::Query,
+        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
         _ => CompletionKind::File,
     }
 }
@@ -260,6 +267,10 @@ fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reser
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
+        MACRO_CHECK_ROW => {
+            let snap = reserved.inspect(|s: &MacroSnap| s.clone()).unwrap_or_default();
+            service.check_macros(field("file"), &snap)
+        }
         BACKUP_ROW => backup(service.backup_reserved(reserved, end.stopped(), &mut || end.decide()), args),
         _ => service.export_reserved(reserved),
     };
@@ -296,6 +307,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
     matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
+        || matches!(row, MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -490,19 +502,29 @@ impl<S: Store> CommandLayer<S> {
         if row.id == LOG_IMPORT_ROW {
             return self.import(caller, invocation, request);
         }
+        if row.id == MACRO_IMPORT_ROW {
+            return self.import_macros(caller, invocation, request);
+        }
         if row.id == BACKUP_ROW {
             return self.admit_backup(caller, invocation, row, args);
         }
         if document_job(&row.id) {
             self.exclusive_free()?;
             let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
+            let dest = text(args, "destination");
+            let m_exp = (row.id == MACRO_EXPORT_ROW).then(|| self.macro_export(&args["macros"], dest)).transpose()?;
+            let m_snap = (row.id == MACRO_CHECK_ROW).then(|| self.macro_library_snapshot());
             let service = self.docs.service.as_mut().expect("checked above");
             let reserved = if let Some(made) = made {
-                service.reserve_made(made, text(args, "destination"))?
+                service.reserve_made(made, dest)?
+            } else if let Some(export) = m_exp {
+                service.reserve_macro_export(export, dest)?
+            } else if let Some(snap) = m_snap {
+                Reserved::new(snap)
             } else if row.id == LOG_EXPORT_ROW {
                 let format = LogFormat::named(text(args, "format"))
                     .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))?;
-                service.reserve(format, text(args, "destination"))?
+                service.reserve(format, dest)?
             } else {
                 Reserved::default()
             };
@@ -650,7 +672,14 @@ impl<S: Store> CommandLayer<S> {
                 self.keep_answer(Some(id), answer);
                 Status::UnknownOutcome
             }
-            Ok(answer) => self.document_answer(kind, Some(id), answer),
+            Ok(answer) => {
+                if row == MACRO_CHECK_ROW {
+                    let pair =
+                        answer.get("file").and_then(Value::as_str).zip(answer.get("sha256").and_then(Value::as_str));
+                    self.docs.macro_checks.extend(pair.map(|(f, s)| (f.to_owned(), s.to_owned())));
+                }
+                self.document_answer(kind, Some(id), answer)
+            }
             Err(error) => Status::Failed(error),
         };
         self.settle(key, status);
@@ -752,4 +781,102 @@ impl<S: Store> CommandLayer<S> {
         let adoption = self.commit_adoption(meta, recipe, derived.state, derived.word, None);
         self.transact(adoption)
     }
+
+    fn import_macros(&mut self, caller: &Caller, inv: &Invocation, req: &str) -> Result<(Option<u64>, Status), Error> {
+        let ok = |c: bool, k: &'static str, m: &str| c.then_some(()).ok_or_else(|| Error::new(k, m));
+        let ch = inv.args.get("checked").and_then(CheckedFile::from_json);
+        let checked = ch.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "bad `checked`"))?;
+        ok(inv.args.get("confirm") == Some(&Value::Bool(true)), code::CONFIRMATION_REQUIRED, "needs confirm")?;
+        let (leave, rename) = parse_resolutions(&inv.args)?;
+        let key = (checked.file.clone(), checked.sha256.clone());
+        ok(self.docs.macro_checks.contains(&key), code::RESULT_GONE, "no check in this solve")?;
+        let (p_ch, p_lib, full_id, menu_id, entries, parts) =
+            self.docs.service.as_mut().expect("checked").macro_import_plan(&checked)?;
+        let menu = self.twists.as_ref().map(|t| t.context.identity(Some(&*t.menu)));
+        ok(p_ch == checked, code::STATE_HASH_MISMATCH, "plan mismatch")?;
+        ok(p_lib == self.macro_library_snapshot().1, code::REVISION_CHANGED, "library changed")?;
+        ok(full_id == self.kernel.identity() && menu_id == menu, c600_kernel::codes::IDENTITY_MISMATCH, "wrong model")?;
+        let names: BTreeSet<&str> = entries.iter().map(|((m, _, _), _)| m.name.as_str()).collect();
+        ok(leave.iter().chain(rename.keys()).all(|n| names.contains(n.as_str())), code::ARGUMENT_FORM, "unknown name")?;
+        let (mut records, mut blocks, mut targets) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for ((m, note, prov), needed) in &entries {
+            if leave.contains(&m.name) {
+                continue;
+            }
+            let target = rename.get(&m.name).unwrap_or(&m.name);
+            ok(targets.insert(target.clone()), code::SAVED_SET_EXISTS, "duplicate target")?;
+            let rec = macro_record(target);
+            if let Some(ex) = self.record(&rec) {
+                let same = Macro::from_payload(&ex.payload)
+                    .is_some_and(|e| e.alphabet == m.alphabet && e.identity == m.identity && e.literal == m.literal);
+                ok(same, code::SAVED_SET_EXISTS, "conflict")?;
+                continue;
+            }
+            if let Some(r) = &self.provenance {
+                r.check(prov.as_bytes())?;
+                for d in needed {
+                    let p = parts.get(d).ok_or_else(|| Error::new(code::PROVENANCE_INCOMPATIBLE, "no part"))?;
+                    r.check(p.as_bytes())?;
+                }
+            }
+            let src = json::object([("import", Value::String(checked.sha256.clone()))]);
+            let mac = Macro { name: target.clone(), start: self.state_digest().to_owned(), source: src, ..m.clone() };
+            let val = RecordValue { payload: mac.to_payload(), provenance: prov.clone() };
+            records.push(RecordWrite { name: rec, value: Some(val) });
+            if note.tile.is_some() || !note.note.is_empty() {
+                let nr = format!("{NOTE_PREFIX}{target}");
+                let tile = note.tile.map_or(Value::Null, macro_notes::Tile::to_json);
+                let payload = json::object([("note", Value::String(note.note.clone())), ("tile", tile)]);
+                let provenance = format!("{MACRO_METADATA_ROW}/{nr}/{}", digest(&payload));
+                records.push(RecordWrite { name: nr, value: Some(RecordValue { payload, provenance }) });
+            }
+            blocks.extend(needed.iter().filter_map(|d| parts.get(d).cloned()));
+        }
+        records.sort_by(|a, b| a.name.cmp(&b.name));
+        let res = digest(&Value::Array(records.iter().map(RecordWrite::to_json).collect()));
+        let writes = self.checked_writes(MACRO_IMPORT_ROW, &res, Cow::Owned(records))?;
+        let job = self.next_job();
+        let mut adoption = self.workspace_adoption(Meta::of(caller, inv, req), job, writes, None);
+        (adoption.transaction.confirm, adoption.transaction.blocks) = (true, blocks);
+        self.transact(adoption)
+    }
+
+    pub(super) fn replay_macro_import(&self, stored: &Transaction) -> Result<(), String> {
+        let res = digest(&Value::Array(stored.records.iter().map(RecordWrite::to_json).collect()));
+        if !stored.confirm || stored.result.as_deref() != Some(res.as_str()) {
+            return Err("macro import lacks confirmation or result".into());
+        }
+        let mut imported = BTreeSet::new();
+        for RecordWrite { name, value } in &stored.records {
+            let Some(val) = value else { return Err(format!("cleared `{name}`")) };
+            if let Some(short) = name.strip_prefix(MACRO_PREFIX) {
+                let imp = json::parse(val.provenance.as_bytes()).ok();
+                let imp = imp.and_then(|b| b.get("producer")?.get("kind")?.as_str().map(|k| k == "import"));
+                let ok = self.record(name).is_none()
+                    && Macro::from_payload(&val.payload).is_some_and(|m| m.name == short)
+                    && crate::store::block_reads(&val.provenance)
+                    && imp == Some(true);
+                ok.then(|| imported.insert(short)).ok_or_else(|| format!("invalid imported macro `{name}`"))?;
+            } else if !name.starts_with(NOTE_PREFIX) || macro_notes::read(name, val).is_none() {
+                return Err(format!("macro import wrote `{name}`"));
+            }
+        }
+        let orphan =
+            stored.records.iter().any(|w| w.name.strip_prefix(NOTE_PREFIX).is_some_and(|s| !imported.contains(s)));
+        (!orphan).then_some(()).ok_or_else(|| "orphan macro note".into())
+    }
+}
+
+fn parse_resolutions(args: &Value) -> Result<(BTreeSet<String>, BTreeMap<String, String>), Error> {
+    let (mut leave, mut rename, err) =
+        (BTreeSet::new(), BTreeMap::new(), || Error::new(code::ARGUMENT_FORM, "bad args"));
+    for x in args.get("leave_out").map(|l| l.as_array().ok_or_else(err)).transpose()?.into_iter().flatten() {
+        let n = x.as_str().filter(|s| !s.is_empty()).ok_or_else(err)?;
+        leave.insert(n.to_owned()).then_some(()).ok_or_else(err)?;
+    }
+    for (k, v) in args.get("rename").map(|m| m.as_object().ok_or_else(err)).transpose()?.into_iter().flatten() {
+        let to = v.as_str().filter(|s| !s.is_empty() && !k.is_empty() && !leave.contains(k)).ok_or_else(err)?;
+        rename.insert(k.clone(), to.to_owned());
+    }
+    Ok((leave, rename))
 }
