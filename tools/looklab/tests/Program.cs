@@ -539,6 +539,8 @@ internal static partial class Program
         tests.AddRange(K2LastTests());
         // K2 gap package 8a: the fifth layout, Finish, with the plain map of the orbits.
         tests.AddRange(K2FinishTests());
+        // K2 gap package 11w: the window of a solve's record.
+        tests.AddRange(K2RecordTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

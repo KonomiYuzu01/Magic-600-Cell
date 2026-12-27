@@ -519,6 +519,7 @@ public partial class Shell
             lost.Add(new Loss("A preview that is not committed"));
         }
         lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));
+        lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));
         if (_chrome is { } chrome)
         {
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>

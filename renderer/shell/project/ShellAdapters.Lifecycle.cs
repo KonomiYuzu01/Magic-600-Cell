@@ -171,7 +171,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered, Texts = () => _texts };
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).ToArray(), Texts = () => _texts };
         // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
         var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
         lifecycle.Begins(measured, folder);

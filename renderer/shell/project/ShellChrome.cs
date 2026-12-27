@@ -477,6 +477,7 @@ public sealed class ShellChrome
             // has a switch of its own.
             learnPane.Marks = look.Marks;
             learnPane.Rewards = look.Rewards;
+            ShellAdapters.Record.Rewards = look.Marks(Occasions.Whole);
             frame.ApplyTokens(look.Resolve(), rebuild);
             if (history != null && history.Rewards != look.Marks(Occasions.Orbit))
             {
@@ -624,6 +625,7 @@ public sealed class ShellChrome
                     // One Escape does one thing: it closes the topmost transient, and cancels only when none is open
                     // (ADR-D01.26). An open overlay closes first: it holds the keys. Then the pinned key map lets go.
                     if (frame.OpenOverlay is { } open) open.Close();
+                    else if (ShellAdapters.Record.Escape()) { }
                     else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
                     // close only when no change is pending.
