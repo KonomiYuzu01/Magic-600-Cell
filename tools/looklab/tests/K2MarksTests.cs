@@ -20,6 +20,12 @@ internal static partial class Program
         K2MarksNeverWaitsTruncatesOrRebuildsUnchangedFrame,
         K2MarksRefuseNonSolverAuthor,
         K2MarksExistingThreeLayoutsUnchanged,
+        K2MarksSplitLocalMarksOnlyDrawnHalf,
+        K2MarksResizedGlobalTracksDrawnRect,
+        K2MarksStillStepsNeverCallPanesOrAllocate,
+        K2MarksHoverLabelAsksMarkFrontFirstNotCore,
+        K2MarksRecolourThenHideOrStaleClearsReadoutLine,
+        K2MarksWaitForAdoptedPictureOfDrawingState,
     }.Select(run => (run.Method.Name, run));
 
     private const string K2MarksModelPath = "tools/looklab/app/Chrome/Model/PuzzleMarks.cs";
@@ -37,11 +43,11 @@ internal static partial class Program
         return SolveMoment.Of(opening, rev.ToJsonString())!;
     }
 
-    private static CommandReceipt K2MarksReceipt(SolveMoment moment, string? row = "twist.apply") =>
-        new K2MacHost().Receipt(CommandOutcome.Committed, null) with { Row = row, Moment = moment };
+    private static CommandReceipt K2MarksReceipt(SolveMoment moment, string? row = "twist.apply", ulong revision = 10) =>
+        new K2MacHost().Receipt(CommandOutcome.Committed, null) with { Row = row, Moment = moment, EngineRevision = revision };
 
     private static string K2MarksDrawing(IEnumerable<(int Row, int Piece, string Mark, int? Place, string? Status, string? Label)> marks,
-        IEnumerable<(int From, int To)>? edges = null, string author = "own", string module = "mytool")
+        IEnumerable<(int From, int To)>? edges = null, string author = "own", string module = "mytool", int state = 1, string? digest = null)
     {
         var list = marks.ToArray();
         var edgeArr = (edges ?? Array.Empty<(int, int)>()).ToArray();
@@ -51,7 +57,7 @@ internal static partial class Program
         var cellJson = string.Join(",", list.Select(m =>
             "[" + m.Row + "," + S(m.Status) + ",[" + S(m.Label) + ",\"" + m.Mark + "\",\"" + m.Piece + "\"]]"));
         var edgeJson = string.Join(",", edgeArr.Select(e => $"[{e.From},{e.To}]"));
-        return "{\"version\":1,\"module\":\"" + module + "\",\"entry\":\"draw\",\"author\":\"" + author + "\",\"layout\":\"puzzle\",\"sheet\":[1200,800],\"cell\":null,\"rows\":" + list.Length
+        return "{\"version\":1,\"module\":\"" + module + "\",\"entry\":\"draw\",\"author\":\"" + author + "\",\"layout\":\"puzzle\",\"state\":" + state + ",\"digest\":\"" + (digest ?? "d" + state) + "\",\"sheet\":[1200,800],\"cell\":null,\"rows\":" + list.Length
             + ",\"marks\":[" + markJson + "],\"edges\":[" + edgeJson + "],\"columns\":[\"label\",\"mark\",\"piece\"],\"cells\":[" + cellJson
             + "],\"unplaced_rows\":[],\"unplaced_edges\":[],\"coverage\":null,\"legend\":{\"value\":\"\",\"cuts\":[],\"ink\":[],\"size\":\"\",\"radii\":[]}}";
     }
@@ -98,21 +104,25 @@ internal static partial class Program
         Equal((marks.Active, marks.Marks.Count, marks.Line), (false, 0, null), "marks stayed after state receipt");
 
         // Adopted revision advances without receipt: clears immediately.
+        var pm2 = new PuzzleMarks();
+        pm2.Take(K2MarksReceipt(m1, revision: 10));
         var v2 = K2MarksView(answer, 2);
-        marks.Sync(v2, m1, 10);
-        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
-        Check(marks.Active, "active at adopted 10");
-        marks.Sync(v2, m1, 11);
-        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
-        Equal((marks.Active, marks.Marks.Count), (false, 0), "marks stayed after adopted revision advanced");
+        pm2.Sync(v2, m1, 10);
+        pm2.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        Check(pm2.Active, "active at adopted 10");
+        pm2.Sync(v2, m1, 11);
+        pm2.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        Equal((pm2.Active, pm2.Marks.Count), (false, 0), "marks stayed after adopted revision advanced");
 
         // Another solve opens or closes: clears immediately.
+        var pm3 = new PuzzleMarks();
+        pm3.Take(K2MarksReceipt(m1, revision: 10));
         var freshView = K2MarksView(answer, 3);
-        marks.Sync(freshView, m1, 11);
-        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
-        Check(marks.Active, "active before solve switch");
-        marks.Take(K2MarksReceipt(K2MarksMoment(opening: "o2", session: "s2", state: 1), null));
-        Equal((marks.Active, marks.Marks.Count, marks.Line), (false, 0, null), "marks crossed into another solve");
+        pm3.Sync(freshView, m1, 10);
+        pm3.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        Check(pm3.Active, "active before solve switch");
+        pm3.Take(K2MarksReceipt(K2MarksMoment(opening: "o2", session: "s2", state: 1), null, revision: 12));
+        Equal((pm3.Active, pm3.Marks.Count, pm3.Line), (false, 0, null), "marks crossed into another solve");
     }
 
     // Must never happen 2: a mark points at another piece or place than the row names, also after turns, in both views, and with Jumble on.
@@ -128,11 +138,11 @@ internal static partial class Program
             (4, 300, "stop", 300, "admissible", "hidden 1"),
             (5, 301, "stop", 301, "admissible", "hidden 2"),
         };
-        string answer = K2MarksDrawing(rows, new[] { (0, 2), (2, 3), (3, 4) }, module: "mytool");
+        string answer = K2MarksDrawing(rows, new[] { (0, 2), (2, 3), (3, 4) }, module: "mytool", state: 3);
         var view = K2MarksView(answer, 1);
         var marks = new PuzzleMarks();
         var m = K2MarksMoment(state: 3);
-        marks.Take(K2MarksReceipt(m));
+        marks.Take(K2MarksReceipt(m, revision: 20));
         marks.Sync(view, m, 20);
 
         // Pane 0 (Global) sees 105, 42, 115, 237; Pane 1 (Local) sees 105 and 237; 300 and 301 are out of sight in both.
@@ -161,7 +171,7 @@ internal static partial class Program
 
         // > 12 marks: labels shown ONLY on hover.
         var many = Enumerable.Range(0, 15).Select(i => (i, i + 10, i == 0 ? "piece" : "stop", (int?)(i + 100), (string?)"admissible", (string?)$"m{i}")).ToArray();
-        var manyView = K2MarksView(K2MarksDrawing(many), 2);
+        var manyView = K2MarksView(K2MarksDrawing(many, state: 3), 2);
         marks.Sync(manyView, m, 20);
         marks.Project(8, 1, (_, pos) => (pos, pos), chosen: -1, hoveredPlace: 103, hoveredPiece: null);
         Equal(marks.Marks.Where(one => one.ShowLabel).Select(one => one.Row).ToArray().Length, 1, "only hovered mark shows label above 12");
@@ -227,7 +237,7 @@ internal static partial class Program
         var view = K2MarksView(K2MarksDrawing(rows64, edges64), 1);
         var marks = new PuzzleMarks();
         var m = K2MarksMoment();
-        marks.Take(K2MarksReceipt(m));
+        marks.Take(K2MarksReceipt(m, revision: 1));
         marks.Sync(view, m, 1);
         (double X, double Y)? Spot(int pane, int pos) => (pos * 10.0 + pane * 700, pos * 5.0);
         Check(marks.Project(42, 2, Spot, -1, null, null), "first frame should build");
@@ -276,7 +286,7 @@ internal static partial class Program
         {
             var view = K2MarksView(K2MarksDrawing(row, author: ok), 2);
             var marks = new PuzzleMarks();
-            marks.Take(K2MarksReceipt(m));
+            marks.Take(K2MarksReceipt(m, revision: 1));
             marks.Sync(view, m, 1);
             marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
             Check(marks.Active && marks.Marks.Count == 1, "solver author refused: " + ok);
@@ -300,5 +310,148 @@ internal static partial class Program
             marks.Project(1, 2, (_, pos) => (pos, pos), -1, null, null);
             Equal((marks.Active, marks.Marks.Count, marks.Line), (false, 0, null), layout + " layout drew on puzzle");
         }
+    }
+
+    // Repair 1: split Local marks only the half whose slice layer draws the slot; both marks and strip ask one function.
+    private static void K2MarksSplitLocalMarksOnlyDrawnHalf()
+    {
+        var inside = new byte[200];
+        inside[42] = 1; // position 42 is in the inside layer; position 99 is in the outside layer.
+        Check(!PuzzleMarks.PaneDrawsSlot("Local", split: true, 42, inside), "inside piece marked in Local outside half");
+        Check(PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 42, inside), "inside piece missing from Local inside half");
+        Check(PuzzleMarks.PaneDrawsSlot("Local", split: true, 99, inside), "outside piece missing from Local outside half");
+        Check(!PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 99, inside), "outside piece marked in Local inside half");
+        Check(PuzzleMarks.PaneDrawsSlot("Local", split: false, 42, inside) && PuzzleMarks.PaneDrawsSlot("Local", split: false, 99, inside), "unsplit Local draws both");
+        Check(PuzzleMarks.PaneDrawsSlot("Global", split: true, 42, inside) && PuzzleMarks.PaneDrawsSlot("Global", split: true, 99, inside), "Global draws both");
+        // Blocked cap (inside == null): outside draws all, inside draws none (styled.hlsl:42).
+        Check(PuzzleMarks.PaneDrawsSlot("Local", split: true, 42, null) && !PuzzleMarks.PaneDrawsSlot("Local inside", split: true, 42, null), "null inside layer wrong");
+        // Both ShellAdapters.Marks.cs and ShellAdapters.Strip.cs ask the same shared function.
+        string marksSrc = Repo(K2MarksAdapterPath), stripSrc = Repo("renderer/shell/project/ShellAdapters.Strip.cs");
+        Check(marksSrc.Contains("PaneDrawsSlot(", StringComparison.Ordinal) && stripSrc.Contains("PaneDraws", StringComparison.Ordinal), "marks and strip do not share the split pane check");
+    }
+
+    // Repair 2: Local hidden, Global resized -> GripPanes hands out the drawn rectangle (_area), not the ahead opening.
+    private static void K2MarksResizedGlobalTracksDrawnRect()
+    {
+        var drawnArea = new PaneRect(10, 20, 600, 400);
+        var aheadOpening = new PaneRect(10, 20, 900, 500);
+        // With Local hidden (_layout == null, _paned.Global == null), drawn rect stays drawnArea while resizing.
+        PaneRect got = PuzzleMarks.DrawnGlobalRect(null, null, drawnArea, aheadOpening);
+        Equal(got, drawnArea, "global pane ran ahead of drawn surface");
+        // A press at a sticker whose normalized centre is (0.5, 0.5) lands at drawnArea's centre (310, 220), not aheadOpening's (460, 270).
+        (double X, double Y) hitAt = (got.X + 0.5 * got.Width, got.Y + 0.5 * got.Height);
+        Equal(hitAt, (310.0, 220.0), "press during resize steps missed the drawn place");
+        // When a pane layout stands, layoutGlobal (offset by area) is used.
+        PaneRect withLayout = PuzzleMarks.DrawnGlobalRect(new PaneRect(0, 0, 400, 400), null, drawnArea, aheadOpening);
+        Equal(withLayout, new PaneRect(10, 20, 400, 400), "layout pane not offset by area");
+        // Source check on Shell.cs GripPanes: uses DrawnGlobalRect / _area rather than opening when _layout is null.
+        string gripBody = K2P4Body(Repo("renderer/shell/project/Shell.cs"), "private IEnumerable<D02.ShellGrip.GripPane> GripPanes(");
+        Check(gripBody.Contains("DrawnGlobalRect(", StringComparison.Ordinal) || gripBody.Contains("new Rect2(_area.Position, _area.Size)", StringComparison.Ordinal),
+            "GripPanes still uses chrome opening when _layout is null");
+    }
+
+    // Repair 3: 100 still steps call Panes once total and allocate 0 bytes on still steps.
+    private static void K2MarksStillStepsNeverCallPanesOrAllocate()
+    {
+        var rows64 = Enumerable.Range(0, 64).Select(i => (i, i, "stop", (int?)i, (string?)"admissible", (string?)$"s{i}")).ToArray();
+        var edges64 = Enumerable.Range(0, 64).Select(i => (i, (i + 1) % 64)).ToArray();
+        var view = K2MarksView(K2MarksDrawing(rows64, edges64, state: 1), 1);
+        var marks = new PuzzleMarks();
+        var m = K2MarksMoment(state: 1);
+        marks.Take(K2MarksReceipt(m, revision: 10));
+        marks.Sync(view, m, 10);
+        int panesCalls = 0;
+        Func<int> getPanes = () => { panesCalls++; return 2; };
+        Func<int, int> countOf = static count => count;
+        Func<int, int, int, (double X, double Y)?> spotOf = static (_, pane, pos) => (pos * 10.0 + pane * 700, pos * 5.0);
+
+        Check(marks.Step(42L, -1, 0, 0, 1, getPanes, countOf, spotOf), "first step should build");
+        Equal(panesCalls, 1, "first step should ask Panes once");
+        int builds = marks.BuildCount;
+        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int s = 0; s < 100; s++)
+            Check(!marks.Step(42L, -1, 0, 0, 1, getPanes, countOf, spotOf), "still step rebuilt");
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+        Equal(panesCalls, 1, "Panes called again during 100 still steps");
+        Equal(marks.BuildCount, builds, "BuildCount grew during 100 still steps");
+        Equal(allocated, 0L, "still steps allocated bytes");
+        // Verify ShellAdapters.Marks.cs checks view stamp before calling seat.Panes.
+        string marksSrc = Repo(K2MarksAdapterPath);
+        Check(marksSrc.Contains("ViewStamp", StringComparison.Ordinal), "Marks overlay does not check view stamp before seat.Panes");
+    }
+
+    // Repair 4: >12 marks hover asks the mark directly (nearest within a few pixels, front first), even for dimmed/covered pieces.
+    private static void K2MarksHoverLabelAsksMarkFrontFirstNotCore()
+    {
+        var many = Enumerable.Range(0, 15).Select(i => (i, i + 10, "stop", (int?)(i + 100), (string?)"admissible", (string?)$"m{i}")).ToArray();
+        var view = K2MarksView(K2MarksDrawing(many, state: 1), 1);
+        var marks = new PuzzleMarks();
+        var m = K2MarksMoment(state: 1);
+        marks.Take(K2MarksReceipt(m, revision: 10));
+        marks.Sync(view, m, 10);
+        // Marks 2 and 9 coincide at (200, 200) (covered piece); mark 5 is at (206, 200); others far away.
+        static int GetPanes() => 1;
+        static int CountOf(int c) => c;
+        static (double X, double Y)? SpotOf(int _, int pane, int pos) => pos switch
+        {
+            102 => (200.0, 200.0), 109 => (200.0, 200.0), 105 => (206.0, 200.0), _ => (pos * 30.0, 500.0),
+        };
+        marks.Step(1L, -1, 0, 0, 1, GetPanes, CountOf, SpotOf);
+        Check(Enumerable.Range(0, marks.Marks.Count).All(i => !marks.LabelShown(i)), "labels shown without hover above 12");
+        // Pointer at (200, 200): marks 2 and 9 coincide -> front-first (row 9) wins!
+        marks.Step(1L, -1, 200, 200, 1, GetPanes, CountOf, SpotOf);
+        Equal(marks.HoveredIndex, 9, "frontmost coincident mark did not win");
+        Check(marks.LabelShown(9) && !marks.LabelShown(2), "only frontmost mark's label should show");
+        // Pointer at (205, 200): mark 5 (dist 1px) is closer than mark 9 (dist 5px) -> nearest wins!
+        marks.Step(1L, -1, 205, 200, 1, GetPanes, CountOf, SpotOf);
+        Equal(marks.HoveredIndex, 5, "nearest mark did not win");
+        // Pointer far away: no label shown.
+        marks.Step(1L, -1, 999, 999, 1, GetPanes, CountOf, SpotOf);
+        Equal(marks.HoveredIndex, -1, "label stayed when pointer moved away");
+        // Source check: Marks overlay asks pointer/mark directly, never ShellPick.HoverAtPointer.
+        Check(!Repo(K2MarksAdapterPath).Contains("HoverAtPointer", StringComparison.Ordinal), "Marks still asks core hover piece");
+    }
+
+    // Repair 5: after a colour change, hiding marks or going stale still clears the readout line.
+    private static void K2MarksRecolourThenHideOrStaleClearsReadoutLine()
+    {
+        string answer = K2MarksDrawing(new (int, int, string, int?, string?, string?)[] { (0, 42, "piece", 42, "admissible", "p42") }, state: 1);
+        var view = K2MarksView(answer, 1);
+        var marks = new PuzzleMarks();
+        var m = K2MarksMoment(state: 1);
+        marks.Take(K2MarksReceipt(m, revision: 10));
+        marks.Sync(view, m, 10);
+        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        string? shownLine = null; int shownColour = 0;
+        Check(marks.SyncLine(1, ref shownLine, ref shownColour) && shownLine == "mytool: 1 mark", "initial line not set");
+        // Colours change (colourVersion = 2), THEN marks are hidden -> SyncLine MUST report change and clear shownLine to null!
+        marks.ToggleHidden();
+        marks.Sync(view, m, 10);
+        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        Check(marks.SyncLine(2, ref shownLine, ref shownColour), "line update skipped after recolour + hide");
+        Equal(shownLine, null, "readout line stayed after recolour + hide");
+        // Source check: Redraw must not lie by setting _line = null without clearing the label.
+        Check(!Repo(K2MarksAdapterPath).Contains("_line = null", StringComparison.Ordinal), "Redraw nulls _line without clearing label");
+    }
+
+    // Repair 7: receipt of a turn, drawing of new state arrives while old picture stands (nothing drawn), then new picture is adopted (appears without a new run).
+    private static void K2MarksWaitForAdoptedPictureOfDrawingState()
+    {
+        var marks = new PuzzleMarks();
+        var m1 = K2MarksMoment(state: 1);
+        marks.Take(K2MarksReceipt(m1, "session.new", revision: 10));
+        // Turn commits: state 2 at EngineRevision 11.
+        var m2 = K2MarksMoment(state: 2);
+        marks.Take(K2MarksReceipt(m2, "twist.apply", revision: 11));
+        // Drawing of state 2 arrives while old picture (adopted = 10, state 1) still stands.
+        string draw2 = K2MarksDrawing(new (int, int, string, int?, string?, string?)[] { (0, 42, "piece", 105, "admissible", "p42") }, state: 2, digest: "d2");
+        var view = K2MarksView(draw2, 1);
+        marks.Sync(view, m2, adopted: 10);
+        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        Equal((marks.Active, marks.Marks.Count, marks.Line), (false, 0, null), "drawing of state 2 appeared over state 1 picture");
+        // New picture (adopted = 11) is adopted: drawing appears immediately without a new run!
+        marks.Sync(view, m2, adopted: 11);
+        marks.Project(1, 1, (_, pos) => (pos, pos), -1, null, null);
+        Equal((marks.Active, marks.Marks.Count, marks.Line), (true, 1, "mytool: 1 mark"), "drawing did not appear once state 2 picture was adopted");
     }
 }

@@ -1441,7 +1441,12 @@ public partial class Shell : Control
         Rect2 Rect(Magic600.Chrome.PaneRect pane) => new(pane.X + _area.Position.X, pane.Y + _area.Position.Y, pane.Width, pane.Height);
         if (_chrome?.Opening() is { Size.X: > 0, Size.Y: > 0 } opening && _globalShape is { } shape)
         {
-            var rect = _layout is { } panes ? Rect(panes.Panes[0].Rect) : new Rect2(opening.Position, opening.Size);
+            var drawn = Magic600.Chrome.PuzzleMarks.DrawnGlobalRect(
+                _layout is { } panes ? panes.Panes[0].Rect : null,
+                _paned.Global is { Size.X: > 0, Size.Y: > 0 } pg ? new(pg.Position.X, pg.Position.Y, pg.Size.X, pg.Size.Y) : null,
+                new(_area.Position.X, _area.Position.Y, _area.Size.X, _area.Size.Y),
+                new(opening.Position.X, opening.Position.Y, opening.Size.X, opening.Size.Y));
+            var rect = new Rect2(drawn.X, drawn.Y, drawn.Width, drawn.Height);
             var view = GlobalProjection(shape, (double)rect.Size.X / rect.Size.Y);
             if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain)
                 view = view with { Chart = D02.ShellGrip.Chart(D02.ShellHopf.Drawn, places, Transposed(_camera.Spin)) };

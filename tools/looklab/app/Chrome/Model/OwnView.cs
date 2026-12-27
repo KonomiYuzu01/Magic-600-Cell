@@ -26,6 +26,8 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
 {
     public string Author { get; init; } = "";
     public string Module { get; init; } = "";
+    public long? State { get; init; }
+    public string? Digest { get; init; }
     public IReadOnlyList<PuzzleMark> PuzzleMarks { get; init; } = Array.Empty<PuzzleMark>();
     public IReadOnlyList<string> Columns { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string?[]> Cells { get; init; } = Array.Empty<string?[]>();
@@ -94,6 +96,8 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
         {
             Author = author,
             Module = module,
+            State = layout == "puzzle" && root.TryGetProperty("state", out JsonElement st) && st.ValueKind == JsonValueKind.Number ? st.GetInt64() : null,
+            Digest = layout == "puzzle" && root.TryGetProperty("digest", out JsonElement dg) ? Text(dg) : null,
             PuzzleMarks = puzzleMarks,
             Columns = root.GetProperty("columns") is { ValueKind: JsonValueKind.Array } columns ? columns.EnumerateArray().Select(name => name.GetString()!).ToArray() : Array.Empty<string>(),
             Cells = cells.Select(row => row[2].EnumerateArray().Select(Text).ToArray()).ToArray(),

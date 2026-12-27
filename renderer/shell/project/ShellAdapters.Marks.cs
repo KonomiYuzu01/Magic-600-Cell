@@ -7,16 +7,34 @@ namespace Magic600.Shell;
 
 // K2: draws a solver's own tool's "puzzle" marks over Global and Local beneath Target, buffers, Wanted and found place.
 // Takes left.patch's slot-index screen lookup and dark-ground dashed line style, with four colour-independent forms
-// (piece: ring; place: brackets; stop: small diamond; end: double ring), midpoint arrows, labels, and out-of-sight line.
+// (piece: ring; place: brackets; stop: small diamond; end: double ring), midpoint arrows, front-first mark hover, and readout line.
 internal sealed class PuzzleMarksOverlay
 {
     private readonly PuzzleMarks _model = new();
+    private readonly Func<IReadOnlyList<D02.ShellGrip.GripPane>> _getPanes;
+    private readonly Func<IReadOnlyList<D02.ShellGrip.GripPane>, int, int, (double X, double Y)?> _spotPane;
+    private static readonly Func<IReadOnlyList<D02.ShellGrip.GripPane>, int> CountPanes = static panes => panes.Count;
     private PuzzleMarksLayer? _layer;
     private int[]? _head, _next;
     private string? _line;
+    private int _colourVersion = 1, _lineColour;
+    private AdapterSeat? _stepSeat;
+    private StripPlaces? _stepTables;
+    private ulong _stepAdopted;
+
+    public PuzzleMarksOverlay()
+    {
+        _getPanes = () => _stepSeat!.Panes(_stepTables!.Core).Panes;
+        _spotPane = (panes, p, pos) => Spot(_stepTables!, panes[p], pos, _stepAdopted);
+    }
 
     public bool Hidden => _model.Hidden;
     public void ToggleHidden() => _model.ToggleHidden();
+
+    /// <summary>Shared split-Local visibility check for puzzle marks and strip squares (styled.hlsl:42).</summary>
+    internal static bool PaneDraws(D02.ShellGrip.GripPane pane, int position, ulong? adopted = null) =>
+        PuzzleMarks.PaneDrawsSlot(pane.Name, D02.ShellSlice.Split && !D02.ShellRaw.On, position,
+            adopted is { } rev ? D02.ShellTurn.InsideFor(D02.ShellTurn.Row, rev) : D02.ShellTurn.Row?.Moving);
 
     public void Attach(AdapterSeat seat)
     {
@@ -35,30 +53,39 @@ internal sealed class PuzzleMarksOverlay
             seat.Frame.Rebuilt -= Redraw; seat.Frame.Recoloured -= Redraw;
             ViewLine.Set(seat.Frame.Global, "PuzzleMarksLine", null, null, seat.Frame.Tokens.C("text.dim"));
         }
-        _model.Close(); (_layer, _line) = (null, null);
+        _model.Close(); (_layer, _line, _lineColour, _stepSeat, _stepTables) = (null, null, 0, null, null);
     }
 
-    private void Redraw() { _line = null; _layer?.QueueRedraw(); }
+    private void Redraw() { _colourVersion++; _layer?.QueueRedraw(); }
 
     public void Step(AdapterSeat seat, OwnView view, ulong adopted)
     {
         if (_layer is not { } layer || !GodotObject.IsInstanceValid(layer)) return;
         _model.Sync(view, seat.Feed.Last?.Moment, adopted);
         if (!_model.Active || ShellAdapters.Strip.Places() is not { } tables)
-        { if (layer.HasMarks) layer.Put([], []); SetLine(seat, null); return; }
+        {
+            if (layer.HasMarks) layer.Put([], [], -1);
+            SyncLine(seat);
+            return;
+        }
         if (layer.GetIndex() != 0) seat.Frame.Overlays.MoveChild(layer, 0);
-        var (views, panes) = seat.Panes(tables.Core);
-        var hover = D02.ShellPick.HoverAtPointer is { } h && h.Revision == adopted ? h : null;
-        int? hoverPiece = hover is not null ? (int)hover.Piece : null;
-        int? hoverPlace = hover?.Slot is { } s ? tables.Position((int)s) : null;
-        if (!_model.Project(views, panes.Count, (p, pos) => Spot(tables, panes[p], pos), view.Focus, hoverPlace, hoverPiece)) return;
-        layer.Put(_model.Marks, _model.Edges); SetLine(seat, _model.Line);
+        (_stepSeat, _stepTables, _stepAdopted) = (seat, tables, adopted);
+        long stamp = Shell.CurrentViewStamp() ?? seat.Panes(tables.Core).Seen;
+        Vector2 mouse = layer.GetLocalMousePosition();
+        if (_model.Step(stamp, view.Focus, mouse.X, mouse.Y, _colourVersion, _getPanes, CountPanes, _spotPane))
+            layer.Put(_model.Marks, _model.Edges, _model.HoveredIndex);
+        SyncLine(seat);
     }
 
-    private void SetLine(AdapterSeat seat, string? text) { if (text != _line) ViewLine.Set(seat.Frame.Global, "PuzzleMarksLine", _line = text, text, seat.Frame.Tokens.C("text.dim")); }
-
-    private (double X, double Y)? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
+    private void SyncLine(AdapterSeat seat)
     {
+        if (_model.SyncLine(_colourVersion, ref _line, ref _lineColour))
+            ViewLine.Set(seat.Frame.Global, "PuzzleMarksLine", _line, _line, seat.Frame.Tokens.C("text.dim"));
+    }
+
+    private (double X, double Y)? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position, ulong adopted)
+    {
+        if (!PaneDraws(pane, position, adopted)) return null;
         if (_head is null)
         {
             (_head, _next) = (new int[CorePlaces.Pieces], new int[CorePlaces.Slots]); Array.Fill(_head, -1);
@@ -75,10 +102,11 @@ internal sealed partial class PuzzleMarksLayer : Control
     private readonly Func<TokenSet> _tokens;
     private IReadOnlyList<PlacedPuzzleMark> _marks = [];
     private IReadOnlyList<PlacedPuzzleEdge> _edges = [];
+    private int _hovered = -1;
 
     public bool HasMarks => _marks.Count > 0 || _edges.Count > 0;
     public PuzzleMarksLayer(Func<TokenSet> tokens) { (_tokens, Name, MouseFilter) = (tokens, "PuzzleMarks", MouseFilterEnum.Ignore); SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); }
-    public void Put(IReadOnlyList<PlacedPuzzleMark> marks, IReadOnlyList<PlacedPuzzleEdge> edges) { (_marks, _edges) = (marks, edges); QueueRedraw(); }
+    public void Put(IReadOnlyList<PlacedPuzzleMark> marks, IReadOnlyList<PlacedPuzzleEdge> edges, int hovered) { (_marks, _edges, _hovered) = (marks, edges, hovered); QueueRedraw(); }
 
     public override void _Draw()
     {
@@ -102,8 +130,9 @@ internal sealed partial class PuzzleMarksLayer : Control
                 DrawPolyline(arrow, ground, w + 2.2f, true); DrawPolyline(arrow, fg, w, true);
             }
         }
-        foreach (var m in _marks)
+        for (int i = 0; i < _marks.Count; i++)
         {
+            var m = _marks[i];
             Vector2 at = new((float)m.X, (float)m.Y); float d = m.Stressed ? r * 1.2f : r, gw = m.Stressed ? 5.2f : 4f, fw = m.Stressed ? 2.8f : 1.8f;
             Color fg = m.Stressed ? strong : m.Status is not (null or "admissible") ? dim : stroke;
             switch (m.Kind)
@@ -121,7 +150,7 @@ internal sealed partial class PuzzleMarksLayer : Control
                     DrawArc(at, d * .58f, 0, Mathf.Tau, 24, ground, gw, true); DrawArc(at, d * .95f, 0, Mathf.Tau, 28, ground, gw, true);
                     DrawArc(at, d * .58f, 0, Mathf.Tau, 24, fg, fw, true); DrawArc(at, d * .95f, 0, Mathf.Tau, 28, fg, fw, true); break;
             }
-            if (m.ShowLabel && !string.IsNullOrEmpty(m.Label))
+            if ((m.ShowLabel || i == _hovered) && !string.IsNullOrEmpty(m.Label))
             {
                 Vector2 pos = at + new Vector2(d + 5f, fontSize * .35f);
                 DrawStringOutline(font, pos, m.Label, HorizontalAlignment.Left, -1, fontSize, 3, ground);

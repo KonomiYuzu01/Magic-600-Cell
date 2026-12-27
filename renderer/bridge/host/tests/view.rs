@@ -807,6 +807,14 @@ mod k2_puzzle_marks {
         let drawing = json::parse(drawing_str.expect("puzzle drawing").as_bytes()).unwrap();
         assert_eq!(drawing.get("version").and_then(Value::as_i64), Some(1));
         assert_eq!(drawing.get("layout").and_then(Value::as_str), Some("puzzle"));
+        assert!(
+            drawing.get("state").and_then(Value::as_i64).is_some_and(|s| s > 0),
+            "puzzle drawing must carry state: {drawing:?}"
+        );
+        assert!(
+            drawing.get("digest").and_then(Value::as_str).is_some_and(|d| !d.is_empty()),
+            "puzzle drawing must carry digest: {drawing:?}"
+        );
         let marks = drawing.get("marks").and_then(Value::as_array).expect("marks array");
         assert_eq!(marks.len(), 4);
         assert_eq!(marks[0].get("piece").and_then(Value::as_i64), Some(piece as i64));

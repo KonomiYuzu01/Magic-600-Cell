@@ -967,7 +967,10 @@ pub fn validate(raw: RawViewRecord, bounds: &SubjectBounds, tokens: &TokenTable)
         for (sel, name) in [(&raw.selectors.x, "x"), (&raw.selectors.y, "y"), (&raw.selectors.value, "value"), (&raw.selectors.size, "size")] {
             if exists(sel, name)? == Some(ColumnKind::Text) { return Err(fail(RefusalKind::InvalidType, format!("`{name}` cannot reference Text"), name, None)); }
         }
-        let _ = exists(&raw.selectors.label, "label")?;
+        let label_kind = exists(&raw.selectors.label, "label")?;
+        if raw.layout == ViewLayout::Puzzle && matches!(label_kind, Some(k) if k != ColumnKind::Text) {
+            return Err(fail(RefusalKind::InvalidType, format!("`puzzle` requires Text `label`, got `{}`", raw.selectors.label), "label", None));
+        }
         if exists(&raw.selectors.link, "link")? == Some(ColumnKind::Text) { return Err(fail(RefusalKind::InvalidLink, "`link` cannot be Text", "link", None)); }
         if matches!(exists(&raw.selectors.status, "status")?, Some(k) if k != ColumnKind::Text) {
             return Err(fail(RefusalKind::InvalidStatus, "`status` must be Text", "status", None));

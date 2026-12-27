@@ -1950,3 +1950,35 @@ fn puzzle_layout_admits_bounds_and_refuses_invalid_rows_naming_row_and_value() {
         assert_eq!(err.field.as_deref(), Some(field), "{err}");
     }
 }
+
+#[test]
+fn puzzle_layout_refuses_numeric_label_while_old_layouts_keep_it() {
+    let tokens = chart_token_table();
+    let num_row = Value::record(vec![
+        ("mark", Value::text("piece")),
+        ("num", Value::int(7)),
+        ("opt", Value::list(vec![Value::int(3)])),
+        ("piece", Value::int(42)),
+    ]);
+    for col in ["piece", "num", "opt"] {
+        let rec = record_value(
+            Value::int(1), "puzzle", "piece", "", "", "", "", col, "piece", "",
+            vec![], vec![], vec![], vec![num_row.clone()], vec![],
+        );
+        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens)
+            .expect_err(&format!("numeric label `{col}` must be refused in puzzle layout"));
+        assert_eq!(err.kind, RefusalKind::InvalidType, "{err}");
+        assert_eq!(err.field.as_deref(), Some("label"), "{err}");
+    }
+    // Old layouts keep accepting numeric labels.
+    let xy = record_value(
+        Value::int(1), "xy", "piece", "num", "num", "", "", "num", "piece", "",
+        vec![], vec![], vec![], vec![num_row.clone()], vec![],
+    );
+    let tbl = record_value(
+        Value::int(1), "table", "piece", "", "", "", "", "num", "piece", "",
+        vec![], vec![], vec![], vec![num_row], vec![],
+    );
+    assert!(validate(decode(&xy).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+    assert!(validate(decode(&tbl).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+}

@@ -145,6 +145,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
 
     private static Vector2? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
     {
+        if (!PuzzleMarksOverlay.PaneDraws(pane, position)) return null;
         foreach (var slot in tables.Slots(position))
         {
             if (tables.Core.Place(slot, pane.View) is { } at) return pane.Rect.Position + new Vector2((float)at.X, (float)at.Y) * pane.Rect.Size;

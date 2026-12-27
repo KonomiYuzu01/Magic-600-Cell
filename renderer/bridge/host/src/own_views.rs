@@ -301,7 +301,7 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>, places: &[Option<usize>]) 
     let exact = |numbers: &[crate::panels::record::ExactNumber]| {
         Json::Array(numbers.iter().map(|number| text(number.display_text())).collect())
     };
-    json::object([
+    let mut out = json::object([
         ("version", Json::Int(OWN_VIEWS_VERSION)),
         ("module", text(maker.module)),
         ("entry", text(maker.entry)),
@@ -327,7 +327,15 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>, places: &[Option<usize>]) 
                 ("radii", exact(&legend.radii)),
             ]),
         ),
-    ])
+    ]);
+    if layout.layout() == ViewLayout::Puzzle {
+        if let Json::Object(ref mut fields) = out {
+            let base = &view.drawing().0.base;
+            fields.insert("state".into(), Json::Int(base.state as i64));
+            fields.insert("digest".into(), text(base.digest.clone()));
+        }
+    }
+    out
 }
 
 /// Whether a published record with these fields is a drawing: it has a layout, and not the `op` that every change of the
@@ -492,6 +500,7 @@ impl OwnViews {
     }
 
     /// Follows the drawing to the session `now`: out of date from the first change on, and gone after a reset.
+    /// Only a program that read choices goes stale when choices change (`programs.rs`); one that did not keeps its drawing.
     pub(crate) fn follow(&mut self, now: &Basis) {
         let Some(shown) = &mut self.shown else { return };
         if shown.stale.is_none() {
