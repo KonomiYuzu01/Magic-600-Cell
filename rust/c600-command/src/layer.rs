@@ -790,6 +790,30 @@ pub(crate) struct Jumbled {
     pub(crate) digest: String,
 }
 
+/// The jumbling engine's value after `word` from `head`, under `policy` with the orbits `locked`
+/// ([`CommandLayer::pose_word`], which says what it refuses).
+fn derived_after(
+    twists: &Twists,
+    head: &Jumbled,
+    policy: ProtectionMode,
+    locked: &[usize],
+    word: &[Twist],
+) -> Result<Jumbled, Error> {
+    let ctx = &*twists.context;
+    let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
+    let protect = jumble::protected_pieces(twists, locked);
+    let derivation = levels::derive_flat(ctx, base, identity, word, policy, &protect);
+    let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
+    match derivation.map_err(engine)? {
+        Err(refusal) => Err(refusal.into()),
+        Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
+        Ok(levels::Derivation::Derived(derived)) => {
+            let digest = derived.digest(ctx);
+            Ok(Jumbled { derived, digest })
+        }
+    }
+}
+
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
 /// left, and the exit's record. The digest of the journal to the exit's poses is kept too, so that a later exit does
 /// not read the journal from solved again.
@@ -6505,11 +6529,16 @@ impl<S: Store> CommandLayer<S> {
                 (p.word.clone(), p.rotations.clone())
             }
         };
+        // What the preview's computation derived for this head; another word is derived below.
+        let derived = self.derived_word(id);
+        if derived.as_ref().is_some_and(|value| value.digest != post) {
+            return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
+        }
         // The scramble begins a solve: the time that runs stops first and stays with the solve that ends.
         if hidden_scramble && self.timer_open() {
             self.pause_timer()?;
         }
-        let mut adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
+        let mut adoption = self.plan_poses(Meta::of(caller, invocation, request), word, None, rotations, derived)?;
         adoption.preview = Some(id);
         if adoption.transaction.post != post {
             return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
@@ -6520,14 +6549,14 @@ impl<S: Store> CommandLayer<S> {
     /// A pose move with Jumble on (FP.31's `jumble_move`, JI.27; draft): [`CommandLayer::plan_poses`] for `twist`, an
     /// item of the pinned menu, with `rotation`, the move's rotation record, which the journal keeps.
     fn plan_pose(&self, meta: Meta, twist: Twist, rotation: Value) -> Result<Adoption, Error> {
-        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new())
+        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new(), None)
     }
 
     /// A word commit with Jumble on (`jumble_word`; ADR-D01.12, revision 6; draft): [`CommandLayer::plan_poses`] for
     /// `word`, items of the pinned menu in the order they apply, with `rotations`, their rotation records in that
     /// order, which the journal keeps.
     fn plan_word(&self, meta: Meta, word: Vec<Twist>, rotations: Vec<Value>) -> Result<Adoption, Error> {
-        self.plan_poses(meta, word, None, rotations)
+        self.plan_poses(meta, word, None, rotations, None)
     }
 
     /// A pose action with Jumble on (JI.27; draft): the head hash, then `word` derived from the head's value in one
@@ -6542,11 +6571,12 @@ impl<S: Store> CommandLayer<S> {
         word: Vec<Twist>,
         rotation: Option<Value>,
         rotations: Vec<Value>,
+        derived: Option<Jumbled>,
     ) -> Result<Adoption, Error> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
-        let jumbled = self.pose_word(&word)?;
+        let jumbled = derived.map_or_else(|| self.pose_word(&word), Ok)?;
         let kind = match rotation {
             Some(_) => TransactionKind::JumbleMove,
             None => TransactionKind::JumbleWord,
@@ -6621,19 +6651,7 @@ impl<S: Store> CommandLayer<S> {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };
-        let ctx = &*twists.context;
-        let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
-        let protect = jumble::protected_pieces(twists, self.protected.orbits());
-        let derivation = levels::derive_flat(ctx, base, identity, word, self.policy, &protect);
-        let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-        match derivation.map_err(engine)? {
-            Err(refusal) => Err(refusal.into()),
-            Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
-            Ok(levels::Derivation::Derived(derived)) => {
-                let digest = derived.digest(ctx);
-                Ok(Jumbled { derived, digest })
-            }
-        }
+        derived_after(twists, head, self.policy, self.protected.orbits(), word)
     }
 
     /// The jumbling engine's value at node `to` for an undo whose exact inverse the menu does not hold (draft): the

@@ -572,6 +572,11 @@ fn a_jumbled_scramble_ends_the_running_time() {
     assert_eq!(f.layer.solve_time().get("running"), Some(&Value::Bool(true)));
     f.stage_sync(Value::Int(3), Value::Int(2));
     let preview = f.preview_scramble();
+    let Value::Object(mut wrong) = f.layer.word_preview().unwrap().commit_args() else { panic!("arguments") };
+    wrong.insert("post".into(), Value::String(f.layer.revision().digest.clone()));
+    let refused = f.call(JUMBLE_WORD_ROW, Value::Object(wrong));
+    assert_eq!(refused.status.code(), Some(code::STATE_HASH_MISMATCH), "{:?}", refused.status);
+    assert_eq!(f.layer.solve_time().get("running"), Some(&Value::Bool(true)), "a refused commit stops no time");
     let committed = f.commit_scramble(preview);
     assert!(matches!(committed.status, Status::Committed(_)), "{:?}", committed.status);
     assert_ne!(f.layer.completion().solve, before, "the scramble begins a solve");
@@ -581,4 +586,34 @@ fn a_jumbled_scramble_ends_the_running_time() {
     assert_eq!(undone.status.code(), None, "{:?}", undone.status);
     assert_eq!(f.layer.completion().solve, before);
     assert_eq!(f.layer.solve_time().get("running"), Some(&Value::Bool(false)));
+}
+
+/// Once committed, a staged scramble is used up: the same state may come back, by a reset or because the solver finished
+/// the puzzle, and the next scramble is a new one. Undoing the commit gives the staged one back.
+#[test]
+fn a_committed_scramble_is_no_longer_staged() {
+    let mut f = fixture(true);
+    let first = |f: &mut Fixture, seed: i64| {
+        let (_, staged) = f.stage_sync(Value::Int(seed), Value::Int(2));
+        assert_eq!(staged.status.code(), None, "{:?}", staged.status);
+        let preview = f.preview_scramble();
+        assert!(f.layer.word_preview().is_some_and(|word| word.derived()));
+        let committed = f.commit_scramble(preview);
+        assert!(matches!(committed.status, Status::Committed(_)), "{:?}", committed.status);
+        f.layer.revision().digest.clone()
+    };
+    let one = first(&mut f, 3);
+    let session = Value::String(f.layer.revision().session.clone());
+    let reset = f.call("session.reset", json::object([("session", session), ("confirm", Value::Bool(true))]));
+    assert_eq!(reset.status.code(), None, "{:?}", reset.status);
+    let old = f.call("operation.preview", json::object([("draft", draft_ref())]));
+    assert_eq!(old.status.code(), Some(code::NAMED_OBJECT_INVALID), "the old scramble is not shown again");
+    let two = first(&mut f, 4);
+    assert_ne!(one, two);
+    let undone = f.step(Direction::Undo);
+    assert_eq!(undone.status.code(), None, "{:?}", undone.status);
+    let preview = f.preview_scramble();
+    let again = f.commit_scramble(preview);
+    assert!(matches!(again.status, Status::Committed(_)), "{:?}", again.status);
+    assert_eq!(f.layer.revision().digest, two, "the undone commit gave its scramble back");
 }

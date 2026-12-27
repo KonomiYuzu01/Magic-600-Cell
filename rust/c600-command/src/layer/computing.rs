@@ -102,6 +102,8 @@ enum Of {
         whole: bool,
         hidden: bool,
         scramble: Option<(JumbleRecord, Option<Arc<StagedJumble>>)>,
+        /// The head's value, for a hidden word, whose commit adopts what is derived from it here.
+        head_value: Option<Box<Jumbled>>,
     },
 }
 
@@ -237,7 +239,7 @@ impl Work {
                 let result = digest(&preview.summary());
                 Some(Made::Preview(Slot::Retained(Box::new(preview)), result, maker))
             }
-            Of::Word { twists, base, start, letters, named, whole, hidden, scramble } => {
+            Of::Word { twists, base, start, letters, named, whole, hidden, scramble, head_value } => {
                 let (word, rotations, precomputed) = match scramble {
                     Some((_rec, Some(staged))) => {
                         (staged.word.clone(), staged.rotations.clone(), Some(staged.end.clone()))
@@ -301,9 +303,10 @@ impl Work {
                     start,
                     marks: Vec::new(),
                     every,
+                    derived: None,
                 };
-                let fast = precomputed
-                    .filter(|_| preview.policy == ProtectionMode::Net || preview.protected.is_empty());
+                let fast =
+                    precomputed.filter(|_| preview.policy == ProtectionMode::Net || preview.protected.is_empty());
                 let judged = match fast {
                     Some(end) => {
                         preview.end = end;
@@ -315,6 +318,17 @@ impl Work {
                     Err(error) => Some(Made::Failed(error)),
                     Ok(Some((error, reason))) => Some(Made::Refused(error, reason)),
                     Ok(None) => {
+                        if let Some(head) = head_value.filter(|_| preview.conflicts.is_empty()) {
+                            if !go_on(None) {
+                                return None;
+                            }
+                            let locked = preview.protected.as_slice();
+                            preview.derived = match derived_after(&twists, &head, policy, locked, &preview.word) {
+                                Ok(value) if value.digest == preview.post => Some(Box::new(value)),
+                                Ok(_) => return Some(Made::Failed(engine("the word's two ends differ"))),
+                                Err(error) => return Some(Made::Failed(error)),
+                            };
+                        }
                         let result = digest(&preview.summary());
                         Some(Made::Preview(Slot::Word(Box::new(preview)), result, maker))
                     }
@@ -494,7 +508,9 @@ impl<S: Store> CommandLayer<S> {
                 let (Some(twists), Some(jumbled)) = (&self.twists, &self.jumbled) else { unreachable!("Jumble is on") };
                 let WordDraft { digest, letters, named, origin, source, prepared, whole, hidden, scramble } = *draft;
                 let (base, start) = (jumbled.digest.clone(), jumbled.derived.state().clone());
-                let of = Of::Word { twists: twists.clone(), base, start, letters, named, whole, hidden, scramble };
+                let head_value = hidden.then(|| Box::new(jumbled.clone()));
+                let twists = twists.clone();
+                let of = Of::Word { twists, base, start, letters, named, whole, hidden, scramble, head_value };
                 (head(Caller::Shell, &digest, source, prepared), origin, of)
             }
             _ => unreachable!("only a queued preview is computed"),

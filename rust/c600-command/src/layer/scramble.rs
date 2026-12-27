@@ -511,12 +511,13 @@ impl<S: Store> CommandLayer<S> {
         self.scramble_retry_bound = Some(bound);
     }
 
-    /// The `jumble/scramble` record if it matches the current head and pinned menu.
+    /// The `jumble/scramble` record if it matches the current head and pinned menu and no action before the head has
+    /// committed it: a reset or a finished puzzle brings the same state back, not the scramble.
     pub(super) fn current_jumble_scramble_record(&self) -> Option<JumbleRecord> {
         let twists = self.twists.as_ref()?;
         self.jumbled.as_ref()?;
         let rec = JumbleRecord::from_record(self.record(JUMBLE_SCRAMBLE_RECORD)?)?;
-        (rec.base == self.state_digest() && rec.menu == pin(twists)).then_some(rec)
+        (rec.base == self.state_digest() && rec.menu == pin(twists) && !self.used_jumble_scramble()).then_some(rec)
     }
 
     /// The part that `session.scramble` writes for `args`.
@@ -692,7 +693,8 @@ impl<S: Store> CommandLayer<S> {
         }
         let summary = staged.record.summary();
         let result = digest(&summary);
-        let write = RecordWrite { name: JUMBLE_SCRAMBLE_RECORD.to_owned(), value: Some(staged.record.to_record_value()) };
+        let write =
+            RecordWrite { name: JUMBLE_SCRAMBLE_RECORD.to_owned(), value: Some(staged.record.to_record_value()) };
         let writes = match self.checked_writes(JUMBLE_SCRAMBLE_ROW, &result, Cow::Owned(vec![write])) {
             Ok(writes) => writes,
             Err(error) => {

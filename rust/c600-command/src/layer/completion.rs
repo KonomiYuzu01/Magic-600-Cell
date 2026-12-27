@@ -684,6 +684,13 @@ impl<S: Store> CommandLayer<S> {
         staging.is_some()
     }
 
+    /// Whether an action that stands before the head committed the scramble of the record `jumble/scramble`.
+    pub(super) fn used_jumble_scramble(&self) -> bool {
+        let Some(staging) = self.origins.get(JUMBLE_SCRAMBLE_RECORD).map(|origin| origin.order) else { return false };
+        let mut commits = self.completion.scrambles.iter().filter(|(_, of)| **of == staging);
+        commits.any(|(commit, _)| self.undo.contains(commit))
+    }
+
     /// Every scramble that this session staged, committed or not.
     pub(super) fn staged_scrambles(&self) -> impl Iterator<Item = &Scramble> {
         self.completion.staged.values().map(|staged| &staged.made)

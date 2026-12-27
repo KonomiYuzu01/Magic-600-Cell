@@ -110,6 +110,9 @@ pub struct WordPreview {
     /// The states after every `every`-th letter before the last.
     pub(super) marks: Vec<State>,
     pub(super) every: usize,
+    /// The engine's value after a hidden word, derived where the preview was computed, so that the commit of a long
+    /// scramble does not derive it again ([`CommandLayer::derived_word`]).
+    pub(super) derived: Option<Box<super::Jumbled>>,
 }
 
 impl Deref for WordPreview {
@@ -121,6 +124,12 @@ impl Deref for WordPreview {
 }
 
 impl WordPreview {
+    /// Whether the preview holds the engine's value that its commit adopts.
+    #[doc(hidden)]
+    pub fn derived(&self) -> bool {
+        self.derived.is_some()
+    }
+
     /// The poses before the word.
     pub fn start(&self) -> &State {
         &self.start
@@ -544,6 +553,17 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
+    /// The engine's value after the word of the pending preview `id`, when the preview holds it and still speaks of the
+    /// head, the locks and the policy: the value that [`CommandLayer::pose_word`] would derive again.
+    pub(super) fn derived_word(&self, id: u64) -> Option<super::Jumbled> {
+        let slot = self.slot.as_ref().filter(|slot| slot.id == id && self.slot_fresh(slot))?;
+        let Slot::Word(preview) = slot else { return None };
+        let same = preview.base == self.state_digest()
+            && preview.policy == self.policy
+            && preview.protected == self.protected.orbits();
+        preview.derived.as_deref().filter(|_| same).cloned()
+    }
+
     /// `jumble.word.commit`'s availability once Jumble is on: that of `operation.execute`, for a menu word.
     pub(super) fn word_gate(&self) -> Result<(), Error> {
         self.none_computing()?;
@@ -606,7 +626,8 @@ impl<S: Store> CommandLayer<S> {
                 return Err(Error::new(code::NOT_GRANTED, "only the solver previews a scramble"));
             }
             self.draft_mode(draft)?;
-            let Some(val) = self.record(super::scramble::JUMBLE_SCRAMBLE_RECORD) else {
+            let unused = self.record(super::scramble::JUMBLE_SCRAMBLE_RECORD).filter(|_| !self.used_jumble_scramble());
+            let Some(val) = unused else {
                 return Err(Error::new(code::NAMED_OBJECT_INVALID, "no staged jumble scramble"));
             };
             let Some(rec) = JumbleRecord::from_record(val) else {
@@ -620,7 +641,14 @@ impl<S: Store> CommandLayer<S> {
             let draft_digest = digest(&json::object([
                 ("draft", draft.clone()),
                 ("literal", text(&rec.literal)),
-                ("record", super::RecordRead::of(super::scramble::JUMBLE_SCRAMBLE_RECORD, self.records.get(super::scramble::JUMBLE_SCRAMBLE_RECORD)).to_json()),
+                (
+                    "record",
+                    super::RecordRead::of(
+                        super::scramble::JUMBLE_SCRAMBLE_RECORD,
+                        self.records.get(super::scramble::JUMBLE_SCRAMBLE_RECORD),
+                    )
+                    .to_json(),
+                ),
             ]));
             let origin = Entered::Known(Some(Origin::Scramble(rec.meta.clone())));
             let word = WordDraft {
