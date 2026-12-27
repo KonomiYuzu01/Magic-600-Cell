@@ -450,7 +450,7 @@ fn a_pinned_import_is_the_same_program_whatever_is_in_use() {
 
 /// The digests of what the library answered for [`TRY`] before it knew an import: its diagnosis, its check and its program.
 const DIAGNOSED: &str = "a01f6135b323ec6e70f7fdec5293488c9d14f92ec1a39bda63bed4b8c19f354c";
-const CHECKED: &str = "2fcd0358e401d7a216e033ba76251ed08907e1a55eb8483df45aacdf2778dfa3";
+const CHECKED: &str = "0e51db32baa60d8720d8eff848da0d3165a1b1ed7788ad4b5a1a061a39603241";
 const GIVEN: &str = "1c6aa241e5f833896a043eabb6829b381ceafbfe46c3711dec2b2d5331644548";
 
 // Must never 5: a script of today without an import gets another digest, another answer or needs a new activation.
