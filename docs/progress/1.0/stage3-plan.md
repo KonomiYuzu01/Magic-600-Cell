@@ -126,7 +126,7 @@ Each round is one night on the owner's machine plus one day of fixing in the clo
 ## 9. Budget and caps
 
 - Claude subagents run in the subscription, with no API.
-- Gemini calls come from the GBP 35 pool that `AGENTS.md` sets for solver-agent and stage 3 runs. Before round 1 the
+- Gemini calls come from what `AGENTS.md` leaves beside the two formal solver-agent runs, about GBP 5 at the end of December 2026. Before round 1 the
   integrator reports the estimate once and sets a hard cap in code.
 - Free GitHub-hosted runners cost nothing. GCP runs and any paid GPU machine are put to the owner first.
 - Every paid run and every owner-machine command is rehearsed first on a free runner.

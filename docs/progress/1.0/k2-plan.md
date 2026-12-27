@@ -33,8 +33,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   RTX 4070 Laptop GPU and 11501 MHz for the RTX 4080 SUPER, the maximum that this machine's driver reports (`nvidia-smi`, 24 and
   25 December 2026). A GPU without a value is refused. `renderer/acceptance/finalize_run.py` expects the RTX 4080 SUPER unless
   `--adapter` names another card. The thresholds are unchanged.
-- The Claude Platform credit of USD 100 may pay for part of the solver agent, under a hard cap in code and after one
-  reported estimate.
+- The two formal runs together have ceilings of USD 100 (Claude Platform, Opus 5.6), USD 50 (Gemini API) and 7,000 ChatGPT Credits
+  (Astra), split 1:4 between run 1 and run 2, under hard caps in code and after one reported estimate (owner, 27 December 2026:
+  [decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
 
 **K2 started on 24 December 2026** (owner: [decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-start.md)): step 1 is done, with no Nexus cards.
 
@@ -164,7 +165,7 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - The six render-core changes of ADR-D03 section 9 are accepted for K2
      ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-k2-render-core.md)). Each is
      built where K2 first needs it; this step's full frame-rate gate and run 2's entry gate measure them.
-6. **Wiring round 2.**
+6. **Wiring round 2.** Its engine halves may be built while step 5 runs (owner, 27 December 2026).
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.
    - It wires the second batch of script customisation, if that batch stays in 1.0.
@@ -196,7 +197,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 ADR-D03's runs showed that a run without a reference gate, or with an untested prompt, measures the harness instead
 of the program. So:
 
-1. One benchmark, fixed in step 2, serves both runs. Run 1 is run 2 at small scale.
+1. One benchmark, fixed in step 2, serves both runs. Run 1 is run 2 at small scale: all short tasks, three orbits of the standard expert unit, height 4 of the
+   Jumbling one. In run 2 each of the 22 short units and both expert units passes by itself (owner, 27 December 2026).
 2. Every benchmark task has a reference script that passes on the current build. The reference scripts and the
    six-flow checks run again after every merge that changes the product in step 3, the customisation overlay, step 5
    or step 6, and an art landing may not turn one red.
@@ -224,9 +226,8 @@ in the [decision](../../wiki/decisions/owner-decisions-2026-12-09-k2-waits-for-t
 - **K2's lines and step 5's split.** Recommended: prepare the art work that does not depend on run 1 on sample data,
   in parallel with step 3 and with no API: the themes and scene looks, the icon ADR, the motion table, the sound table
   and the learning text. Step 5 then keeps the landing, the refinement and the gate.
-- **Funding of the formal runs.** The order of 27 November names the API on Opus at effort max. The sprint rules put
-  solver-agent runs in Gemini's pool, and ADR-D03's runs used the subscription. The budget reservation is confirmed
-  before run 1, and the USD 300 ceiling step is not set.
+- **Funding of the formal runs.** Settled by the owner on 27 December 2026 ([decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
+  The USD 300 ceiling step is not set.
 - **Nexus cards.** The order of 26 November has them enter the product in K2. On 1 December the owner ruled them out
   of the program (`taste-lab-reduced-plan.md`), recorded on 9 December
   ([decision](../../wiki/decisions/owner-decisions-2026-12-01-nexus-cards.md)).
