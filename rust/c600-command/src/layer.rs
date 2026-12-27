@@ -197,6 +197,8 @@ pub mod scramble;
 pub mod setups;
 pub mod solve_record;
 pub mod solving;
+pub mod timer;
+use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
 use computing::Held;
@@ -209,6 +211,7 @@ pub use notes::Origin;
 use preview::{Drafted, Ends, Slot, WordDraft};
 pub use preview::{PreviewHead, WordPreview, PREVIEW};
 pub use run_preview::{run_is_stale, RunEnd, RunWord};
+use scramble::{jumble_scramble_letters, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW};
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
 pub const MODE: &str = "jumble_off";
@@ -523,6 +526,14 @@ enum JobKind {
     },
     /// A repair list that the host took to compute it on a worker ([`listing`]).
     Listing(Box<Listing>),
+    /// `jumble.scramble`'s job: the seed, jumble length and per-step retry bound.
+    JumbleScramble {
+        seed: u64,
+        length: u64,
+        retry_bound: u64,
+    },
+    /// A jumbled scramble that the host took to compute it on a worker ([`scramble`]).
+    Scrambling(Box<scramble::Scrambling>),
     /// `operation.check`'s job, which waits or which a worker computes ([`check`]).
     Check(Box<Check>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
@@ -779,6 +790,30 @@ pub(crate) struct Jumbled {
     pub(crate) digest: String,
 }
 
+/// The jumbling engine's value after `word` from `head`, under `policy` with the orbits `locked`
+/// ([`CommandLayer::pose_word`], which says what it refuses).
+fn derived_after(
+    twists: &Twists,
+    head: &Jumbled,
+    policy: ProtectionMode,
+    locked: &[usize],
+    word: &[Twist],
+) -> Result<Jumbled, Error> {
+    let ctx = &*twists.context;
+    let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
+    let protect = jumble::protected_pieces(twists, locked);
+    let derivation = levels::derive_flat(ctx, base, identity, word, policy, &protect);
+    let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
+    match derivation.map_err(engine)? {
+        Err(refusal) => Err(refusal.into()),
+        Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
+        Ok(levels::Derivation::Derived(derived)) => {
+            let digest = derived.digest(ctx);
+            Ok(Jumbled { derived, digest })
+        }
+    }
+}
+
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
 /// left, and the exit's record. The digest of the journal to the exit's poses is kept too, so that a later exit does
 /// not read the journal from solved again.
@@ -938,6 +973,13 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     if replaceable && args.get(REPLACE).is_some_and(|replace| !matches!(replace, Value::Bool(_))) {
         return Err(Error::new(code::ARGUMENT_FORM, "`replace` is a boolean"));
     }
+    // `jumble.scramble` takes `{seed?, length?}` per K2 task contract (superseding frozen table's `policy`).
+    if row.id == JUMBLE_SCRAMBLE_ROW {
+        if !args.keys().all(|name| matches!(name.as_str(), "seed" | "length")) {
+            return Err(Error::new(code::ARGUMENT_FORM, format!("`{JUMBLE_SCRAMBLE_ROW}` takes `seed` and `length`")));
+        }
+        return Ok(args);
+    }
     // `jumble.word.commit` names the preview it commits beside its row's arguments (K2 P4, rule 2; draft).
     let shown = row.id == JUMBLE_WORD_ROW;
     let names = args.keys().map(String::as_str).filter(|name| {
@@ -1085,6 +1127,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     ledger: history::Ledger,
     /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
     completion: completion::Completion,
+    timer: Box<timer::Timer>,
     marks: marks::Marks,
     undo: Vec<u64>,
     redo: Vec<u64>,
@@ -1119,7 +1162,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// clock's time when the layer read that frame (ADR-D01.9's settle interval).
     run: Option<(u64, FrameStamp, Duration)>,
     /// The clock and the settle interval of ADR-D01.9 ([`CommandLayer::set_clock`], [`CommandLayer::set_settle`]).
-    clock: Box<dyn Clock>,
+    clock: Arc<dyn Clock>,
     settle_interval: Duration,
     /// The preview the solver last saw, while no action of theirs has ended it (ADR-D01.9's mark; draft): a frame the
     /// layer read presented it, also when that presentation has lapsed since. A preview built now carries it as the
@@ -1159,6 +1202,12 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The newest complete list of `jumble.repair.list`, by its job, and after it a newer job's answer without rows, of a
     /// blocked or a closed cap (draft). They are transient: a reopen keeps none.
     repairs: Vec<(u64, Value)>,
+    /// Engine-private witness of the staged jumbled scramble; transient, never exported or read out.
+    staged_jumble: Option<Arc<scramble::StagedJumble>>,
+    /// Metadata-only summaries of completed `jumble.scramble` jobs, by job ID; transient.
+    jumble_scramble_results: BTreeMap<u64, Value>,
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    scramble_retry_bound: Option<u64>,
     /// The newest check's job, its answer and what it was made from ([`check`]). It is transient: a reopen keeps none.
     checked: Option<(u64, Value, computing::Basis)>,
     /// The host's provenance reader (PS1.16, KN5.26). Without one, record writes are refused, and so are record
@@ -1245,6 +1294,7 @@ impl<S: Store> CommandLayer<S> {
             ledger,
             completion,
             marks: marks::Marks::default(),
+            timer: Box::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1261,7 +1311,7 @@ impl<S: Store> CommandLayer<S> {
             ends: Ends::default(),
             frame: None,
             run: None,
-            clock: Box::new(MonotonicClock::new()),
+            clock: Arc::new(MonotonicClock::new()),
             settle_interval: SETTLE_DRAFT,
             last_seen: None,
             records: BTreeMap::new(),
@@ -1275,6 +1325,10 @@ impl<S: Store> CommandLayer<S> {
             filter_state: filters::FilterState::default(),
             comparison: None,
             repairs: Vec::new(),
+            staged_jumble: None,
+            jumble_scramble_results: BTreeMap::new(),
+            #[cfg(any(debug_assertions, feature = "test-hooks"))]
+            scramble_retry_bound: None,
             checked: None,
             blocks: BTreeMap::new(),
             provenance: None,
@@ -1476,6 +1530,7 @@ impl<S: Store> CommandLayer<S> {
         layer.ledger.notes = layer.store.notes();
         layer.recall_handed_out();
         layer.next_epoch();
+        layer.interrupt_timer();
         Ok(layer)
     }
 
@@ -1497,6 +1552,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
+        if !self.timer_valid(stored) {
+            return Err(unadmitted("invalid solve timer entry"));
+        }
         let meta = Meta::replay(stored);
         if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
             return Err(unadmitted("a solving row must write one record"));
@@ -1629,7 +1687,9 @@ impl<S: Store> CommandLayer<S> {
                 if stored.records.iter().any(|write| note(write).is_some()) {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
-                if setups::row(&stored.row) {
+                if stored.row == JUMBLE_SCRAMBLE_ROW {
+                    self.replay_jumble_scramble(stored)?;
+                } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
                 } else if !roles::switches(&stored.row)
                     && stored.records.iter().any(|write| reserved_by_row(&write.name))
@@ -2397,13 +2457,15 @@ impl<S: Store> CommandLayer<S> {
                 JobKind::Program(program) => program.row.as_str(),
                 JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
                 JobKind::Repair { .. } | JobKind::Listing(_) => REPAIR_LIST_ROW,
+                JobKind::JumbleScramble { .. } | JobKind::Scrambling(_) => JUMBLE_SCRAMBLE_ROW,
                 JobKind::Check(_) => CHECK_ROW,
                 JobKind::Document { row, .. } => row.as_str(),
             };
-            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_))
+            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Scrambling(_))
                 || matches!(&job.kind, JobKind::Check(check) if check.job.is_none());
             let progress = match &job.kind {
                 JobKind::Listing(list) => list.progress(),
+                JobKind::Scrambling(scrambling) => scrambling.progress(),
                 JobKind::Check(check) => Some((check.turned.load(Ordering::Relaxed), check.letters as u64)),
                 _ => None,
             };
@@ -2637,7 +2699,7 @@ impl<S: Store> CommandLayer<S> {
     /// Gives the layer the clock it measures ADR-D01.9's settle interval with; until then it is the process's
     /// [`MonotonicClock`]. A presentation already running waits the whole interval again on the new clock.
     pub fn set_clock(&mut self, clock: Box<dyn Clock>) {
-        self.clock = clock;
+        self.clock = Arc::from(clock);
         if let Some((_, _, since)) = &mut self.run {
             *since = self.clock.now();
         }
@@ -2771,6 +2833,8 @@ impl<S: Store> CommandLayer<S> {
         self.fenced.clear();
         self.comparison = None;
         self.repairs.clear();
+        self.staged_jumble = None;
+        self.jumble_scramble_results.clear();
         self.retire_filter_transients();
         self.commit_held = false;
         self.explore = None;
@@ -2794,6 +2858,7 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         self.next_epoch();
+        self.interrupt_timer();
         self.end_plays();
         self.generation += 1;
     }
@@ -3090,11 +3155,13 @@ impl<S: Store> CommandLayer<S> {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
                 self.exclusive_free()
             }
+            JUMBLE_SCRAMBLE_ROW => self.jumble_scramble_gate(),
             SAVE_ROW | RESTORE_ROW if self.commit_held => {
                 Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"))
             }
             SAVE_ROW | RESTORE_ROW | "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
             MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW | COMPLETION_ROW | SOLVE_NOTE_ROW => Ok(()),
+            START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if setups::row(id) => self.setups_gate(id),
@@ -3247,6 +3314,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != MACRO_METADATA_ROW
             && row.id != CHECK_ROW
             && !solve_record::row(&row.id)
+            && !matches!(&*row.id, START | STOP | REPORT)
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
             && row.id != WORKSHEET_COMPARE_ROW
@@ -3382,6 +3450,9 @@ impl<S: Store> CommandLayer<S> {
             if invocation.token.is_some() {
                 return refused(code::TOKEN_INVALID, "the runtime never holds a token (KN5.15)");
             }
+            if row.takes_token() {
+                return refused(code::TOKEN_INVALID, format!("`{}` needs a user-action token", row.id));
+            }
         }
         if self.recovery.is_some() && Self::mutates(&row) {
             return refused(code::READ_ONLY_RECOVERY, "the session is in read-only recovery");
@@ -3445,6 +3516,7 @@ impl<S: Store> CommandLayer<S> {
             JUMBLE_TWIST_ROW => self.twist_menu(caller, invocation, request, &row),
             JUMBLE_WORD_ROW => self.word_commit(caller, invocation, request, &row),
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
+            JUMBLE_SCRAMBLE_ROW => self.admit_jumble_scramble(caller, invocation),
             CHECK_ROW => self.admit_check(invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
@@ -3454,6 +3526,7 @@ impl<S: Store> CommandLayer<S> {
                 self.check_solve_record(COMPLETION_ROW, &invocation.args).map(|()| (None, Status::Accepted))
             }
             SOLVE_NOTE_ROW => self.write_solve_note(caller, invocation, request),
+            START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
             SAVE_ROW => self.save_mark(caller, invocation, request, &row),
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
@@ -3834,9 +3907,11 @@ impl<S: Store> CommandLayer<S> {
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
-                JobKind::Program(_) | JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_) => {
-                    keep.push_back(job)
-                }
+                JobKind::Program(_)
+                | JobKind::Computing(_)
+                | JobKind::Listing(_)
+                | JobKind::Scrambling(_)
+                | JobKind::Check(_) => keep.push_back(job),
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -3847,6 +3922,10 @@ impl<S: Store> CommandLayer<S> {
                 }
                 JobKind::Repair { cap, chunk } => {
                     self.build_list(&job, cap, chunk);
+                    ran += 1;
+                }
+                JobKind::JumbleScramble { .. } => {
+                    self.build_jumble_scramble(job);
                     ran += 1;
                 }
                 JobKind::Document { row, args, reserved } => {
@@ -4006,6 +4085,9 @@ impl<S: Store> CommandLayer<S> {
         };
         let end = self.recheck(p, Some(&bound.deps))?;
         let (recipe, literal, block) = (p.recipe.clone(), p.literal.clone(), self.commit_block(p)?);
+        if self.timer_open() && self.staged_literal(&literal).is_some() {
+            self.pause_timer()?;
+        }
         let mut adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
         adoption.transaction.block = block;
         self.transact(adoption)
@@ -4356,6 +4438,7 @@ impl<S: Store> CommandLayer<S> {
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
         self.follow_completion(&transaction, &tree);
+        self.follow_timer(&transaction);
         self.follow_marks(&transaction);
         match tree {
             Tree::Push { node, change } => {
@@ -4578,6 +4661,9 @@ impl<S: Store> CommandLayer<S> {
         };
         if keep == 0 && derived.state.digest() != self.nodes[&self.nodes[&entry].parent].digest {
             return refused(code::STATE_HASH_MISMATCH, "the partial undo does not reach the entry's recorded start");
+        }
+        if self.timer_open() && self.solve_inside(entry, keep) != self.completion.solve {
+            self.pause_timer()?;
         }
         let meta = Meta::of(caller, invocation, request);
         let adoption = self.commit_adoption(meta, recipe, derived.state, derived.word, None);
@@ -4905,6 +4991,9 @@ impl<S: Store> CommandLayer<S> {
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
+        if history == History::Moves {
+            self.pause_before_steps(direction, 1)?;
+        }
         if matches!((history, direction), (History::Moves, Direction::Undo))
             && self.opening_undo.as_ref().is_some_and(|gate| gate.target == hint.target)
         {
@@ -4965,6 +5054,7 @@ impl<S: Store> CommandLayer<S> {
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
+        self.pause_before_steps(direction, of)?;
         if direction == Direction::Undo && self.opening_undo.is_some() {
             return self.undo_opening(caller, invocation);
         }
@@ -6381,13 +6471,19 @@ impl<S: Store> CommandLayer<S> {
         let Some(orbits) = orbits else {
             return refused(code::ARGUMENT_FORM, "`orbits` is a list of orbits");
         };
-        let Some(letters) = args.get("letters").and_then(Value::as_array).filter(|letters| !letters.is_empty()) else {
-            return refused(code::ARGUMENT_FORM, "`letters` is a non-empty list of menu letters with their caps");
-        };
         let Some(id) = nat(args.get(PREVIEW)) else {
             return refused(code::ARGUMENT_FORM, "`preview` is the number of the preview that shows the word");
         };
-        let (word, rotations) = self.menu_word(letters)?;
+        let hidden_scramble = args.get("letters") == Some(&jumble_scramble_letters());
+        let explicit = if hidden_scramble {
+            None
+        } else {
+            let Some(letters) = args.get("letters").and_then(Value::as_array).filter(|letters| !letters.is_empty())
+            else {
+                return refused(code::ARGUMENT_FORM, "`letters` is a non-empty list of menu letters with their caps");
+            };
+            Some(self.menu_word(letters)?)
+        };
         if self.jumbled.is_none() {
             return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
         }
@@ -6410,8 +6506,39 @@ impl<S: Store> CommandLayer<S> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return refused(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
         }
-        self.shown_word(id, token.preview.as_ref(), &word)?;
-        let mut adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
+        let (word, rotations) = match explicit {
+            Some((word, rotations)) => {
+                self.shown_word(id, token.preview.as_ref(), &word)?;
+                (word, rotations)
+            }
+            None => {
+                let Some(bound) = token.preview.as_ref() else {
+                    return refused(code::NO_FRESH_PREVIEW, format!("no frame shows preview {id}"));
+                };
+                let slot = self.shown_slot(id, bound)?;
+                let Slot::Word(p) = slot else {
+                    return refused(code::TOKEN_MISMATCH, format!("preview {id} shows another word"));
+                };
+                let matches_record = self.current_jumble_scramble_record().is_some_and(|r| r.literal == p.literal);
+                if !p.hidden || !matches_record {
+                    return refused(code::TOKEN_MISMATCH, format!("preview {id} does not show the staged scramble"));
+                }
+                if !self.slot_fresh(slot) || slot.deps != bound.deps {
+                    return refused(code::REVISION_CHANGED, "the preview's dependencies changed");
+                }
+                (p.word.clone(), p.rotations.clone())
+            }
+        };
+        // What the preview's computation derived for this head; another word is derived below.
+        let derived = self.derived_word(id);
+        if derived.as_ref().is_some_and(|value| value.digest != post) {
+            return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
+        }
+        // The scramble begins a solve: the time that runs stops first and stays with the solve that ends.
+        if hidden_scramble && self.timer_open() {
+            self.pause_timer()?;
+        }
+        let mut adoption = self.plan_poses(Meta::of(caller, invocation, request), word, None, rotations, derived)?;
         adoption.preview = Some(id);
         if adoption.transaction.post != post {
             return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
@@ -6422,14 +6549,14 @@ impl<S: Store> CommandLayer<S> {
     /// A pose move with Jumble on (FP.31's `jumble_move`, JI.27; draft): [`CommandLayer::plan_poses`] for `twist`, an
     /// item of the pinned menu, with `rotation`, the move's rotation record, which the journal keeps.
     fn plan_pose(&self, meta: Meta, twist: Twist, rotation: Value) -> Result<Adoption, Error> {
-        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new())
+        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new(), None)
     }
 
     /// A word commit with Jumble on (`jumble_word`; ADR-D01.12, revision 6; draft): [`CommandLayer::plan_poses`] for
     /// `word`, items of the pinned menu in the order they apply, with `rotations`, their rotation records in that
     /// order, which the journal keeps.
     fn plan_word(&self, meta: Meta, word: Vec<Twist>, rotations: Vec<Value>) -> Result<Adoption, Error> {
-        self.plan_poses(meta, word, None, rotations)
+        self.plan_poses(meta, word, None, rotations, None)
     }
 
     /// A pose action with Jumble on (JI.27; draft): the head hash, then `word` derived from the head's value in one
@@ -6444,11 +6571,12 @@ impl<S: Store> CommandLayer<S> {
         word: Vec<Twist>,
         rotation: Option<Value>,
         rotations: Vec<Value>,
+        derived: Option<Jumbled>,
     ) -> Result<Adoption, Error> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
-        let jumbled = self.pose_word(&word)?;
+        let jumbled = derived.map_or_else(|| self.pose_word(&word), Ok)?;
         let kind = match rotation {
             Some(_) => TransactionKind::JumbleMove,
             None => TransactionKind::JumbleWord,
@@ -6523,19 +6651,7 @@ impl<S: Store> CommandLayer<S> {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };
-        let ctx = &*twists.context;
-        let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
-        let protect = jumble::protected_pieces(twists, self.protected.orbits());
-        let derivation = levels::derive_flat(ctx, base, identity, word, self.policy, &protect);
-        let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-        match derivation.map_err(engine)? {
-            Err(refusal) => Err(refusal.into()),
-            Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
-            Ok(levels::Derivation::Derived(derived)) => {
-                let digest = derived.digest(ctx);
-                Ok(Jumbled { derived, digest })
-            }
-        }
+        derived_after(twists, head, self.policy, self.protected.orbits(), word)
     }
 
     /// The jumbling engine's value at node `to` for an undo whose exact inverse the menu does not hold (draft): the
@@ -6818,7 +6934,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(String, Vec<RecordWrite>), Error> {
         // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
         // customisations only by the solver's confirmation.
-        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX, MARK_PREFIX];
+        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX, MARK_PREFIX, START, STOP];
         let kept = |name: &str| kept.iter().any(|prefix| name.starts_with(prefix));
         if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || kept(name)) {
             let detail =
@@ -6875,7 +6991,9 @@ impl<S: Store> CommandLayer<S> {
 }
 
 /// The prefixes of the records that one row writes, each with its row.
-const OWNERS: [(&str, &str); 6] = [
+const OWNERS: [(&str, &str); 8] = [
+    (START, START),
+    (STOP, STOP),
     (SAVED_SET_PREFIX, SET_SAVE_ROW),
     (GRIP_PREFIX, GRIP_REBIND_ROW),
     (MACRO_PREFIX, MACRO_SAVE_ROW),
@@ -6890,6 +7008,12 @@ const OWNERS: [(&str, &str); 6] = [
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
 /// customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if name == JUMBLE_SCRAMBLE_RECORD {
+        return Err(Error::new(
+            code::ARGUMENT_FORM,
+            format!("`{JUMBLE_SCRAMBLE_RECORD}` is reserved; only `{JUMBLE_SCRAMBLE_ROW}` writes it"),
+        ));
+    }
     if solving::reserved(name) {
         return Err(Error::new(code::ARGUMENT_FORM, "only the solving rows write the current target and draft"));
     }
@@ -6913,6 +7037,9 @@ fn reserved_name(name: &str) -> Result<(), Error> {
 
 /// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
 fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if name == JUMBLE_SCRAMBLE_RECORD {
+        return transaction.row == JUMBLE_SCRAMBLE_ROW;
+    }
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
@@ -6931,7 +7058,11 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
-    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name) || roles::reserved(name)
+    name == JUMBLE_SCRAMBLE_RECORD
+        || name.starts_with(GRIP_PREFIX)
+        || name.starts_with(MACRO_PREFIX)
+        || solving::reserved(name)
+        || roles::reserved(name)
 }
 
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of

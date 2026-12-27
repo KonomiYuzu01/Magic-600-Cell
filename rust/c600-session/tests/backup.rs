@@ -1760,6 +1760,22 @@ fn reference_preferences_keep_settings() {
     assert!(omitted.contains(&Json::text("local metadata omitted")));
 }
 
+/// The line beside the journal that keeps the time is known, and named as nothing foreign.
+#[test]
+fn the_line_of_the_time_is_no_unrelated_entry() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let foreign = |name: &str, zip: &str| {
+        fs::write(s.path.join(name), b"1 x\n").unwrap();
+        let manifest = s.save(&Backup::new(&k, None, &disk), &tmp.file(zip));
+        let Json::List(omitted) = manifest.get("payload").unwrap().get("excluded").unwrap() else { panic!() };
+        omitted.contains(&Json::text("unrelated session entries"))
+    };
+    assert!(!foreign("timer", "timed"));
+    assert!(foreign("other", "foreign"));
+}
+
 #[test]
 fn folder_uses_selected_tabs() {
     let tmp = Temp::new();

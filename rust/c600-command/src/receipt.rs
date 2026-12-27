@@ -76,6 +76,8 @@ pub mod code {
     pub const RECORDING_NOT_CONVERTIBLE: &str = "EV4:input.recording_not_convertible";
     /// The engine was lost (KN5.23); a playback found `running` with no live job at a reopen stops with it.
     pub const ENGINE_LOST: &str = "KN5:resource_limit.engine_lost";
+    /// A bounded host or generator search reached its limit without completing.
+    pub const HOST_EXHAUSTED: &str = "KN7:resource_limit.host_exhausted";
 
     /// Drafts that chapter 13 does not register yet.
     pub const UNKNOWN_ROW: &str = "KN5:input.unknown_row";

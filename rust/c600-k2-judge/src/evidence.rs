@@ -31,7 +31,17 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 8] = [
+const KINDS: [(&str, &str, &[&str]); 18] = [
+    ("press", "host", &["id"]),
+    ("pressed", "host", &["id", "press"]),
+    ("dispatch", "host", &["id", "press", "events", "row", "previews", "look", "decision"]),
+    ("refused", "host", &["id", "work", "command", "press", "actions"]),
+    ("previews", "host", &["opening", "id", "order", "state", "command", "last", "actions"]),
+    ("look", "host", &["previews"]),
+    ("handed", "host", &["opening", "order", "id"]),
+    ("done", "host", &["id", "state"]),
+    ("frame", "host", &["epoch", "id", "row", "frame", "order", "previews", "state", "actions"]),
+    ("delivery", "host", &["epoch", "id", "row", "frame"]),
     ("launch", "driver", &["nonce"]),
     ("exit", "driver", &["code"]),
     ("opening", "host", &["epoch", "genesis", "opening"]),
@@ -288,10 +298,19 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 confirm(works.is_empty() && open.is_empty(), format!("work without an end in launch {number}"))?;
                 stopped = true;
             }
-            _ => {
+            "exit" => {
                 confirm(stopped, format!("launch {number} has no last row of the program"))?;
                 confirm(row.get("code") == Some(field(end, "exit")?), "the driver saw another exit")?;
                 break;
+            }
+            _ => {
+                for &name in KINDS[one_of(&KINDS.map(|k| k.0), &row, "kind")?].2 {
+                    match (name, kind) {
+                        ("command" | "last" | "state", _) | ("row", "dispatch") => { hash(&row, name)?; }
+                        ("work", _) => { one_of(&WORKS, &row, name)?; }
+                        _ => { nat(&row, name)?; }
+                    }
+                }
             }
         }
     }

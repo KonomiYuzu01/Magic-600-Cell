@@ -431,8 +431,7 @@ class SweepShell(unittest.TestCase):
 
     def test_the_rows_and_reduced_motion_come_from_the_motion_table(self):
         chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn("D02.ShellTurn.MotionRow = id => (motions.Seconds(id, design, look.ReducedMotion), "
-                      "design.Curves[motions[id].Curve]);", chrome)
+        self.assertIn("D02.ShellTurn.MotionRow = id => motions.Resolve(id, design, look.ReducedMotion);", chrome)
         self.assertIn("half ? MotionUses.HalfTurn : MotionUses.JumbleSweep", self.turn)
         self.assertIn("MotionRow(MotionUses.QueuedSweep)", self.turn)
         self.assertIn('seconds <= 0 ? "static" : half ? "flash" : "sweep"', self.turn)
@@ -606,7 +605,7 @@ class ChromeOpening(unittest.TestCase):
         self.assertIn("foreach (Rect2 open in new[] { last, lastLocal })", frame)
         self.assertIn("foreach (PaneRect piece in ViewPanes.Ground(all, holes))", frame)
         chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On }", chrome)
+        self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions }", chrome)
         # ADR-D03 C23: a drawn Local has its own line; one that is not drawn says so and names no gesture.
         self.assertIn('        if (Frame.LocalDrawn)\n            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));\n'
                       '        else\n            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);\n', chrome)

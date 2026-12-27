@@ -374,6 +374,7 @@ public sealed class TokenSet
     public bool OtherCharacter { get; init; }
     public bool Lines => (Theme.Character == "lines") != OtherCharacter;
     public bool ReducedMotion { get; init; }
+    public FaceStep FaceStep { get; init; } = FaceStep.Quiet;
 
     public TokenSet(DesignSystem system, ThemeFamily theme, string density, double displayScale,
         IReadOnlyDictionary<string, double>? knobs = null, IReadOnlyDictionary<string, Oklch>? overrides = null, bool highContrast = false)

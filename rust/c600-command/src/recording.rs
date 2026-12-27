@@ -491,7 +491,8 @@ impl Eligibility {
 /// ([`crate::customisation`]), and the solver's target (P4-03) and way around Core (ADR-D01.68), picks at the state the
 /// solver saw, which a playback would otherwise bind to the state it reached.
 fn confirmed_by_layer(row: &Row) -> bool {
-    row.id == crate::layer::POLICY_ROW
+    matches!(&*row.id, crate::layer::timer::START | crate::layer::timer::STOP)
+        || row.id == crate::layer::POLICY_ROW
         || row.id == "protection.orbit.set"
         || row.id == crate::layer::solving::TARGET_ROW
         || row.id == crate::layer::setups::USE

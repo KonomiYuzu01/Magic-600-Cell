@@ -92,6 +92,9 @@
   "renderer/shell/project/Shell.Input.cs": [
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
   ],
+  "renderer/shell/project/Shell.Evidence.cs": [
+   {"at": "\"M600_EVIDENCE\"", "verdict": "live", "what": "the private run records window input and confirmed previews in the host pipe"}
+  ],
   "renderer/shell/project/Shell.cs": [
    {"at": "if (D02.ShellJumble.On) D02.D02Window.Settle();", "verdict": "watched", "what": "D02Window asks for the watched start itself"},
    {"at": "_chrome.Sample is { } sample && D02.ShellJumble.On", "verdict": "sample", "what": "sample mode's hooks into the shell"},

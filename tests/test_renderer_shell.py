@@ -188,7 +188,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
         for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial = text(PROJECT / f"HostLibrary.{package}.cs")
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
@@ -4924,6 +4924,273 @@ class ControlRows(unittest.TestCase):
             self.assertRegex(source, r'NOT_GRANTED(?:: &str)? = "LG3:capability\.not_granted"')
         for row in ("sound.set", "reward.set"):
             self.assertEqual((self.table[row]["kind"], self.table[row]["lane"], self.table[row]["undo"]), ("workspace", "none", "layout"))
+
+
+class K2Hooks(unittest.TestCase):
+    """K2 hooks (row faces, scene value, unified motion): the six guards."""
+
+    DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
+    MODEL = ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model"
+
+    # Single-row controls that keep a reasoned exception instead of a static <=12-char face.
+    SINGLE_ROW_EXCEPTIONS = {
+        ("ChromeFrame.cs", "Session layout"): "14 chars exceeds 12-char short-name limit; kept unchanged today",
+        ("LibraryPanel.cs", "fold.open"): "toggles fold.open/fold.closed with dynamic branch title and count",
+        ("SetupSlotView.cs", "Wanted's place"): "14 chars exceeds 12-char short-name limit; kept unchanged today",
+        ("SolveHistoryPanel.cs", "Mark this place"): "15 chars exceeds 12-char short-name limit; kept unchanged today",
+        ("SolveHistoryPanel.cs", "fold.open"): "toggles fold.open/fold.closed by entry expanded state",
+        ("SolveMacrosPanel.cs", "Add to "): "dynamic active phase name appended at runtime (Add to Prepare/Core/Cleanup)",
+    }
+
+    @classmethod
+    def known_rows(cls) -> set[str]:
+        rows = set()
+        for path in (ROOT / "docs" / "progress" / "1.0" / "command-table.json",
+                     cls.DESIGN / "command-rows-draft.json",
+                     cls.DESIGN / "command-rows-d02.json",
+                     cls.DESIGN / "command-rows-d03.json"):
+            rows |= {r["id"] for r in json.loads(text(path))["commands"]}
+        own = text(cls.MODEL / "OwnChanges.cs")
+        rows |= set(re.findall(r'\b\w+Row = "([a-z]+(?:\.[a-z_]+)+)"', own))
+        return rows
+
+    def test_k2_hooks_1_visible_picture_and_times_unchanged(self):
+        labels = json.loads(text(self.DESIGN / "command-labels.json"))
+        self.assertEqual(labels["version"], 2)
+        self.assertIn("faces", labels)
+        faces = labels["faces"]
+        # Shipped icons and words must match before; default FaceStep is Quiet.
+        expected = {
+            "command.find": {"icon": "search"},
+            "help.open": {"icon": "help.keys"},
+            "theme.select@preset.next": {"icon": "preset.next"},
+            "workspace.reset": {"icon": "workspace.reset"},
+            "work.layout.reset": {"icon": "workspace.reset"},
+            "workspace.set@focus": {"icon": "pair.focus"},
+            "operation.execute": {"short": "Commit"},
+            "operation.preview": {"icon": "preview.moves"},
+            "operation.preview@history": {"icon": "history.replay"},
+            "operation.preview@draft": {"short": "Preview"},
+            "operation.preview.cancel": {"short": "Discard"},
+            "operation.preview.cancel@stop": {"short": "Stop"},
+            "view.preview.open": {"icon": "preview.moves"},
+            "view.preview.scrub@back": {"icon": "step.back"},
+            "view.preview.scrub@forward": {"icon": "step.forward"},
+            "macro.save": {"icon": "preview.promote"},
+            "macro.add": {"icon": "step.forward"},
+            "history.copy": {"icon": "history.copy"},
+            "layout.undo": {"icon": "history.undo"},
+            "layout.redo": {"icon": "history.redo"},
+            "layout.roll": {"icon": "history.roll"},
+            "session.undo": {"icon": "history.undo"},
+            "session.redo": {"icon": "history.redo"},
+            "session.undo.partial": {"icon": "history.partial"},
+            "session.rollback": {"icon": "history.roll"},
+            "session.rollback@continue": {"short": "Go on"},
+            "target.current.set": {"icon": "ref.pick"},
+            "card.track": {"icon": "follow.goto"},
+            "card.pin": {"icon": "palette.pin"},
+            "protection.position.protect": {"icon": "mark.protected"},
+            "operation.cleanup.from_prepare": {"icon": "step.back"},
+            "operation.phase.edit": {"icon": "preview.discard"},
+            "operation.phase.edit@write": {"icon": "step.forward"},
+            "palette.show_all": {"short": "Show all"},
+            "setup.search": {"short": "Run"},
+            "work.changes.keep": {"short": "Keep"},
+            "work.changes.keep@all": {"short": "Keep all"},
+            "work.changes.restore": {"short": "Put back"},
+        }
+        for key, want in expected.items():
+            self.assertIn(key, faces, key)
+            for field, value in want.items():
+                self.assertEqual(faces[key].get(field), value, f"{key}.{field}")
+        motions = {m["id"]: m for m in json.loads(text(self.DESIGN / "motion.json"))["motions"]}
+        self.assertEqual(motions["panel.open"]["duration"], "instant")
+        self.assertEqual(motions["panel.close"]["duration"], "instant")
+        for mid, dur in (("dock.open", "fast"), ("strip.change", "flash"), ("jumble.sweep", "twist"), ("view.transition", "view")):
+            self.assertEqual(motions[mid]["duration"], dur, mid)
+        self.assertIn("public FaceStep FaceStep { get; set; } = FaceStep.Quiet;", text(self.MODEL / "Appearance.cs"))
+
+    def test_k2_hooks_2_control_face_matches_carried_row(self):
+        # Every FaceTool call passes the same command row to face lookup and to its action/gate.
+        panels = text(FRAME / "SessionPanels.cs")
+        self.assertIn("public static Button RowTool(", panels)
+        checked = 0
+        for path in (*sorted(FRAME.glob("*.cs")), PROJECT / "ShellChrome.cs"):
+            src = text(path)
+            for m in re.finditer(r"SessionWidgets\.FaceTool\(([^,]+),\s*[^,]+,\s*[^,]+,\s*\(\)\s*=>\s*(?:Send|Safe\.Raise\(Command,)\s*\(?([^,)]+)", src):
+                checked += 1
+                self.assertEqual(m.group(1).strip(), m.group(2).strip(), f"{path.name}: face row != action row")
+            for m in re.finditer(r"SessionWidgets\.RowTool\(([^,]+),", src):
+                checked += 1
+        self.assertGreaterEqual(checked, 20)
+
+    def test_k2_hooks_3_faces_table_validates_icons_short_and_rows(self):
+        labels = json.loads(text(self.DESIGN / "command-labels.json"))
+        self.assertIn("faces", labels)
+        icons = set(json.loads(text(self.DESIGN / "icons.json"))["icons"])
+        rows = self.known_rows()
+        for key, entry in labels["faces"].items():
+            self.assertIsInstance(entry, dict, key)
+            self.assertLessEqual(set(entry), {"icon", "short"}, key)
+            row, _, place = key.partition("@")
+            if "@" in key:
+                self.assertTrue(place and "@" not in place, key)
+            self.assertIn(row, rows, f"faces key {key} names unknown row {row}")
+            if "icon" in entry:
+                self.assertIn(entry["icon"], icons, f"faces key {key} names unknown icon {entry['icon']}")
+            if "short" in entry:
+                self.assertTrue(0 < len(entry["short"]) <= 12, f"faces key {key} short over 12 chars: {entry['short']!r}")
+        row_faces = text(self.MODEL / "RowFaces.cs")
+        self.assertIn("public const int MaxShort = 12;", row_faces)
+        self.assertIn("unknown icon", row_faces)
+
+    def test_k2_hooks_4_no_literal_icon_or_label_on_single_row_control(self):
+        # Source guard: no single-row control in Chrome/Ui or ShellChrome names a literal icon or static label directly.
+        bad = []
+        row_action = re.compile(r"\b(?:Send|Execute|RowCommand|Press)\(|Safe\.Raise\(Command\b|Safe\.Raise\(Asked\b|palette\.Open|NextPreset|(?<!\.)\bAsk\(")
+        lit_tool = re.compile(r'SessionWidgets\.Tool\(\s*"([^"]+)"|ChromeIcons\.Apply\([^,]+,\s*"([^"]+)"\s*,(?!\s*(?:t|tokens|Tokens|frame\.Tokens)\b)')
+        lit_btn = re.compile(r'ChromeWidgets\.Tool\(\s*"([^"]+)"')
+        lit_fold = re.compile(r'SessionWidgets\.Tool\([^,]*\?\s*"(fold\.open)"')
+        lit_text = re.compile(r'\b(?:Press|FaceTool|RowTool)\([^;\n]*text:\s*"([^"]+)"')
+        seen_exceptions = set()
+        for path in (*sorted(FRAME.glob("*.cs")), PROJECT / "ShellChrome.cs"):
+            lines = text(path).splitlines()
+            for i, line in enumerate(lines):
+                stripped = line.strip()
+                if stripped.startswith("//"):
+                    continue
+                window = "\n".join(lines[i:min(len(lines), i + 6)])
+                if not row_action.search(window):
+                    continue
+                for pat in (lit_tool, lit_btn, lit_fold, lit_text):
+                    for m in pat.finditer(line):
+                        lit = next(g for g in m.groups() if g is not None)
+                        key = (path.name, lit)
+                        if key in self.SINGLE_ROW_EXCEPTIONS:
+                            seen_exceptions.add(key)
+                        else:
+                            bad.append(f"{path.name}:{i + 1}: literal {lit!r} on single-row control")
+        self.assertEqual(bad, [], "\n".join(bad))
+        self.assertEqual(seen_exceptions, set(self.SINGLE_ROW_EXCEPTIONS), "stale exception in SINGLE_ROW_EXCEPTIONS")
+
+    def test_k2_hooks_5_scene_leaves_looking_on_all_four_ends(self):
+        scene_model = text(self.MODEL / "Scene.cs")
+        self.assertIn("public enum SceneKind { Solving, Looking, Display }", scene_model)
+        self.assertIn("public sealed class SceneState", scene_model)
+        # Only ShellScene.cs sets the scene value, and Apply hands it over in one place.
+        setters = [p.name for p in sorted(PROJECT.rglob("*.cs"))
+                   if not {"obj", "bin", ".godot"} & set(p.parts) and re.search(r"\b(?:SceneState|SceneKind|ShellScene\.State)\b", text(p))]
+        self.assertEqual(setters, ["ShellScene.cs"])
+        shell_scene = text(PROJECT / "D02" / "ShellScene.cs")
+        self.assertIn("public static SceneState State { get; } = new();", shell_scene)
+        self.assertIn("ShellExplore.Changed += FollowExplore;", shell_scene)
+        self.assertIn("HandOverScene(State.Current);", shell_scene[shell_scene.index("public static void Apply("):])
+        # Existing ways explore ends clear ShellExplore.State; Esc and focus loss must not silently re-enable commits.
+        self.assertIn("State.SetArgument(argument)", text(PROJECT / "D02" / "ShellExplore.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        esc = chrome.split('case "transient.close":')[1].split("break;")[0]
+        self.assertNotIn("ShellExplore.State.Set(false)", esc)
+        let_go = chrome[chrome.index("internal void LetGo()"):chrome.index("private bool Stray(")]
+        self.assertNotIn("ShellExplore.State.Set(false)", let_go)
+        self.assertIn("D02.ShellExplore.State.Set(false);", text(PROJECT / "ShellAdapters.Lifecycle.cs"))
+
+    def test_k2_hooks_6_keyboard_motion_never_waits(self):
+        gallery = text(self.MODEL / "Gallery.cs")
+        self.assertIn("public (double Seconds, double[] Curve) Resolve(string id, DesignSystem system, bool reduced, bool byKeyboard = false)", gallery)
+        self.assertIn("byKeyboard && IsInstantByKeyboard(id)", gallery)
+        palette = text(FRAME / "CommandPalette.cs")
+        self.assertIn("Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)", palette)
+        strip = text(FRAME / "SolvingSurface.cs")
+        self.assertIn("table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion)", strip)
+        frame = text(FRAME / "ChromeFrame.cs")
+        self.assertIn("MotionUses.PanelOpen", frame)
+        self.assertIn("MotionUses.PanelClose", frame)
+        self.assertIn("Motions?.Resolve(", frame)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("motions.Resolve(id, design, look.ReducedMotion)", chrome)
+
+    def _row_labels(self) -> dict[str, str]:
+        labels = {}
+        for path in (ROOT / "docs" / "progress" / "1.0" / "command-table.json",
+                     self.DESIGN / "command-rows-draft.json",
+                     self.DESIGN / "command-rows-d02.json",
+                     self.DESIGN / "command-rows-d03.json"):
+            for r in json.loads(text(path))["commands"]:
+                labels[r["id"]] = r["label"]
+        for m in re.finditer(r'new\("([a-z.]+)",\s*"([^"]+)"', text(self.MODEL / "OwnChanges.cs")):
+            labels[m.group(1)] = m.group(2)
+        labels.update(json.loads(text(self.DESIGN / "command-labels.json")).get("labels", {}))
+        return labels
+
+    def _quiet_face(self, row: str, place: str | None, faces: dict, labels: dict) -> tuple[str | None, str | None]:
+        entry = (faces.get(f"{row}@{place}") if place else None) or faces.get(row)
+        if entry:
+            if entry.get("icon"):
+                return (entry["icon"], None)
+            if entry.get("short"):
+                return (None, entry["short"])
+        return (None, labels.get(row, row))
+
+    def test_k2_repair_1_macro_copy_words_match_row(self):
+        faces = json.loads(text(self.DESIGN / "command-labels.json")).get("faces", {})
+        labels = self._row_labels()
+        self.assertEqual(self._quiet_face("macro.replace", None, faces, labels), (None, "Edit a copy"))
+        self.assertEqual(self._quiet_face("macro.replace", "open", faces, labels), (None, "Open a copy"))
+
+    def test_k2_repair_2_open_copy_has_no_gate(self):
+        panel = text(FRAME / "SolveMacrosPanel.cs")
+        line = next(l for l in panel.splitlines() if "if (open.Asked is { } asked)" in l)
+        self.assertNotIn("Press(", line)
+        self.assertNotIn("Gate(", line)
+        self.assertIn("SessionWidgets.RowTool(MacroBlocks.CopyRow, asked.Text", line)
+
+    def test_k2_repair_3_word_only_tools_keep_icon_small_size(self):
+        icons = text(FRAME / "ChromeIcons.cs")
+        self.assertIn("bool textSize = false", icons)
+        self.assertIn('if (textSize) button.AddThemeFontSizeOverride("font_size", size);', icons)
+        for rel, needle in (
+            ("SessionPanels.cs", 'private Button StopWork(TokenSet t)'),
+            ("SessionPanels.cs", '"Discard the preview (Esc)"'),
+            ("SessionPanels.cs", 'Commit = SessionWidgets.FaceTool("operation.execute"'),
+            ("OwnChangesSheet.cs", 'all.Name = KeepAllName'),
+            ("OwnChangesSheet.cs", 'keep.Name = KeepName'),
+            ("OwnChangesSheet.cs", 'back.Name = BackName'),
+            ("SolveHistoryPanel.cs", 'SolveHistory.RollRow, "", t, Send, SolveHistory.Of(target), "continue"'),
+            ("SolveHistoryPanel.cs", 'Press(t, SolveHistory.ReturnRow,'),
+            ("SolveMacrosPanel.cs", '"Preview the draft; nothing is committed until you commit it"'),
+        ):
+            lines = text(FRAME / rel).splitlines()
+            idx = next(i for i, l in enumerate(lines) if needle in l)
+            stmt = "\n".join(lines[idx:min(len(lines), idx + 2)])
+            self.assertIn("textSize: true", stmt, f"{rel}:{idx + 1} lost icon.small size")
+
+    def test_k2_repair_4_explore_not_ended_by_esc_or_focus_loss(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        esc = chrome.split('case "transient.close":')[1].split("break;")[0]
+        self.assertNotIn("ShellExplore.State.Set(false)", esc)
+        let_go = chrome[chrome.index("internal void LetGo()"):chrome.index("private bool Stray(")]
+        self.assertNotIn("ShellExplore.State.Set(false)", let_go)
+
+    def test_k2_repair_5_strip_change_always_keeps_time(self):
+        strip = text(FRAME / "SolvingSurface.cs")
+        self.assertNotIn("bool byKeyboard = Demo.By != null;", strip)
+        self.assertIn("table.Resolve(MotionUses.StripChange, t.System, t.ReducedMotion)", strip)
+        gallery = text(self.MODEL / "Gallery.cs")
+        self.assertNotIn("byKeyboard && !IsTurn(id)", gallery)
+
+    def test_k2_repair_6_overlay_cause_passed_at_open_not_flag(self):
+        palette = text(FRAME / "CommandPalette.cs")
+        self.assertNotIn("ByKeyboard", palette)
+        self.assertIn("public virtual void Open(bool byKeyboard)", palette)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertNotIn("ByKeyboard", chrome)
+        self.assertIn('case "command.find": palette.Open(asked?.Kind == "key"); break;', chrome)
+        self.assertIn('case "command.find" when argument != null && sample != null && asked?.Kind == "key": palette.OpenOver(sample.Solve.SelectionOf(argument), true); break;', chrome)
+
+    def test_k2_repair_7_relabel_without_faces_keeps_existing(self):
+        commands = text(self.MODEL / "Commands.cs")
+        self.assertIn('if (d.RootElement.TryGetProperty("faces", out _)) Faces = RowFaces.Parse(text, this);', commands)
 
 
 if __name__ == "__main__":

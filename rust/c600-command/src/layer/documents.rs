@@ -735,6 +735,7 @@ impl<S: Store> CommandLayer<S> {
         if derived.state.digest() != plan.state {
             return refused(code::STATE_HASH_MISMATCH, "the log's line does not reach its saved state");
         }
+        self.pause_timer()?;
         let service = self.docs.service.as_mut().expect("checked at admission");
         let checkpoint = match service.checkpoint() {
             Ok(name) => name,

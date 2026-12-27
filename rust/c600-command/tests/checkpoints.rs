@@ -29,6 +29,8 @@ use c600_kernel::{Kernel, ProtectedSet};
 const SAVE: &str = "session.checkpoint.save";
 const RESTORE: &str = "session.checkpoint.restore";
 
+mod timer;
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

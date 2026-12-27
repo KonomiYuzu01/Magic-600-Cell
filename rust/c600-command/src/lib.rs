@@ -752,7 +752,10 @@ pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
-pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
+pub use layer::scramble::{
+    jumble_scramble_draft, jumble_scramble_letters, BuiltJumbleScramble, JumbleScrambleJob, Scramble, GENERATOR,
+    JUMBLE_GENERATOR, JUMBLE_LATTICE_TURNS, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW,
+};
 pub use layer::setups::TableWay;
 pub use layer::solving;
 pub use layer::{
@@ -850,6 +853,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
+    ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),

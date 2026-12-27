@@ -119,7 +119,20 @@ The first line is the header, with exactly `format` (`c600-k2-evidence-1`), `att
 | `stop` | `host` | `lost` | Last row of the program, with the number of rows that it could not hand over |
 | `exit` | `driver` | `code` | Last row of the launch |
 
-The command's ID goes in as a digest because the ID of a played step holds the name of a recording. No row holds a path, a name, a text of the solver or a key. A new kind or field needs a new `format`.
+The command's ID goes in as a digest because the ID of a played step holds the name of a recording. No row holds a path, a name, a text of the solver or a key.
+
+J4 uses the driver's existing vocabulary and header. These additional host bodies require the J4 reader. The window submits through `m6h_evidence` to the host's own sequence and queue. The driver's choices have a separate sequence.
+
+| Kind | Fields and transition |
+| --- | --- |
+| `press`, `pressed` | Window down gives `id` (performance counter tick). Posting a key pairs ticket `id` with `press`, possibly after its worker answered. |
+| `dispatch` | Resolved dispatch `id`, command row digest `row`, synchronous `press` or ticket `events`, preview argument `previews`, cap and menu item in `look` and `decision` (piece and destination for a target). Zero means no event, ticket or preview. |
+| `refused` | `work`, `id`, `press`, reason digest `command`, position changed bit `actions`. Window refusals have id zero and hash a little-endian u32 for explore (4), held document (5), post (6) or click (7). |
+| `previews`, `look` | Full job completion gives `opening`, preview `id`, journal `order`, base `state`, draft digest `command`, literal digest `last`, moved slots `actions`. The window's first PreviewShown gives `previews`. |
+| `handed`, `done` | Assign revision `id` to `opening` and journal `order`. Adoption records `id` and `state`. |
+| `frame`, `delivery` | Submission and confirmation both carry device `epoch`, surface `id`, generation `row` and sequence `frame`. Submission adds revision `order`, whole `previews`, Global rotation, zoom and pan digest `state`, and `actions` bits 1 live and 2 live Global. Held calls submit nothing. |
+
+`m1::judge` takes the replay output, validated stream and choice bodies, and independently matched pictures with journal prefix lengths counted in frames. Supply the checked start digest only after the external checks in its contract. An absent or ambiguous picture match leaves the unit unprovable. The last flag requires coverage even for a head superseded before adoption.
 
 ### The ends
 

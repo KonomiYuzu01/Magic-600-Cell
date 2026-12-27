@@ -256,7 +256,7 @@ class MotionUses(unittest.TestCase):
         ui = CHROME / "Ui"
         palette = text(ui / "CommandPalette.cs")
         self.assertIn("bool opening = !Visible;", palette)
-        self.assertIn("Motions?.Seconds(MotionUses.DockOpen, t.System, t.ReducedMotion)", palette)
+        self.assertIn("Motions?.Resolve(MotionUses.DockOpen, t.System, t.ReducedMotion, byKeyboard)", palette)
         strip = text(ui / "SolvingSurface.cs")
         self.assertIn("Demo.LastChanged.Contains(cell.Slot)", strip)
         self.assertIn("seconds(MotionUses.StripChange)", strip)

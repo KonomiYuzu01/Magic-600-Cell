@@ -699,6 +699,15 @@ pub unsafe extern "C" fn m6h_preview_scrub(handle: *mut ShellHost, id: u64, step
                 .as_ref()
                 .filter(|p| p.id() == id)
                 .ok_or_else(|| invalid("the preview ID has changed"))?;
+            if shell
+                .turns
+                .as_ref()
+                .and_then(Turns::session)
+                .and_then(|s| s.layer.word_preview())
+                .is_some_and(|w| w.hidden)
+            {
+                return Err(invalid("a hidden scramble preview cannot be scrubbed"));
+            }
             let (step, steps) = (step as usize, picture.steps());
             if !(0.0..=1.0).contains(&phase) || step > steps || (step == steps && phase != 0.0) {
                 return Err(invalid("scrub needs a valid prefix and a phase of its next twist"));
@@ -818,6 +827,15 @@ pub unsafe extern "C" fn m6h_preview_prefix_moved(
                 .as_ref()
                 .filter(|p| p.id() == id && step <= p.steps())
                 .ok_or_else(|| invalid("the preview ID or prefix has changed"))?;
+            if shell
+                .turns
+                .as_ref()
+                .and_then(Turns::session)
+                .and_then(|s| s.layer.word_preview())
+                .is_some_and(|w| w.hidden)
+            {
+                return Err(invalid("a hidden scramble preview has no prefix view"));
+            }
             let mask = std::slice::from_raw_parts_mut(out, PIECES);
             let steps = match picture {
                 Picture::Repair(repair) => &repair.steps[..step],

@@ -20,6 +20,124 @@ use c600_kernel::json::Value;
 
 use crate::receipt::Error;
 
+use crate::replay::{PositionState as State, MAX_POSITIONS};
+use crate::{CommandLayer, History, MemoryStore, Secret, Table, Transaction, TransactionKind as Kind};
+use c600_jumble::levels::{derive_flat, Base, Derivation as Poses};
+use c600_jumble::{q5::transpose, rotation, twist::Twist};
+use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode};
+use std::sync::Arc;
+
+/// The worker replays an immutable history in memory. Neither pass can reach the live layer.
+#[derive(Clone)]
+pub struct FilmInputs(Arc<History>, Arc<Kernel>, Option<crate::twist::Twists>);
+
+pub fn film_inputs<S: crate::Store>(layer: &CommandLayer<S>, history: History) -> FilmInputs {
+    FilmInputs(Arc::new(history), layer.kernel().clone(), layer.twists.clone())
+}
+
+impl FilmInputs {
+    fn start(&self) -> Option<CommandLayer> {
+        let (g, k) = (&self.0.genesis, &self.1);
+        let start = k.state_from_labels(g.labels.clone()).filter(|s| s.digest() == g.digest)?;
+        let guard = k.protected_set(&g.orbits.iter().map(|&o| o as i64).collect::<Vec<_>>()).ok()?;
+        let (table, key, store) = (Table::h08().with_drafts(), Secret::fixed([0; 32]), MemoryStore::default());
+        let mut l = CommandLayer::new_with_profile(k.clone(), table, key, store, &g.session, start, guard, g.profile);
+        l.revision.epoch = g.epoch;
+        l.epochs.extend(&self.0.epochs);
+        l.twists = self.2.clone();
+        Some(l)
+    }
+
+    /// Count only movements inside the solve. A change of solve, including its inverse, gives no turns.
+    pub fn play<E>(
+        &self,
+        solve: u64,
+        mut keep: std::collections::BTreeSet<u64>,
+        stop: &mut dyn FnMut() -> bool,
+        mut emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
+        unread: impl Fn(u64) -> E,
+    ) -> Result<(), E> {
+        let log = &self.0.transactions;
+        let source = |t: &Transaction| &log[t.target.unwrap_or(t.order) as usize - 1];
+        let start = || self.start().ok_or_else(|| unread(0));
+        let mut layer = start()?;
+        let (mut here, mut spans, mut entries) = (solve == 0, 0, Vec::new());
+        for t in log {
+            if stop() || layer.replay(t).is_err() {
+                return Err(unread(t.order));
+            }
+            let before = std::mem::replace(&mut here, layer.completion().solve == solve);
+            let src = source(t);
+            spans += match src.kind {
+                _ if !before || !here => continue,
+                Kind::Commit => self.1.recipe(&src.recipe).map_err(|_| unread(t.order))?.primitive_count().max(1),
+                Kind::JumbleWord => src.rotations.len(),
+                Kind::JumbleMove | Kind::Crossing | Kind::Exit => 1,
+                _ => continue,
+            };
+            entries.push(t.order);
+        }
+        drop(layer);
+        // Reserve the opening, the last entry and all orbit finishes, then space the rest evenly.
+        keep.retain(|order| entries.binary_search(order).is_ok());
+        keep.insert(solve);
+        keep.extend(entries.last().copied());
+        entries.retain(|order| !keep.contains(order));
+        let slots = entries.len().min(MAX_POSITIONS.checked_sub(keep.len()).ok_or_else(|| unread(solve))?);
+        keep.extend((1..=slots).map(|i| entries[i * entries.len() / slots - 1]));
+
+        let (whole, mut layer) = (spans < MAX_POSITIONS, start()?);
+        let state = |l: &CommandLayer| match l.jumbled() {
+            Some(p) => State::Poses(Box::new(p.clone())),
+            None => State::Labels(l.snapshot().clone()),
+        };
+        let mut done = 0;
+        for n in keep {
+            let err = || unread(n);
+            for t in log.get(done..n as usize).ok_or_else(err)? {
+                let mut at = (whole && t.order == n && n != solve).then(|| state(&layer));
+                if stop() || layer.replay(t).is_err() {
+                    return Err(err());
+                }
+                let Some(ref mut at) = at else { continue };
+                let (src, back, k) = (source(t), t.kind == Kind::Undo, &self.1);
+                let letters = || k.letters(&k.recipe(&src.recipe)?);
+                let word = if src.kind == Kind::Commit { letters().map_err(|_| err())? } else { vec![] };
+                let count = if src.kind == Kind::JumbleWord { src.rotations.len() } else { word.len() };
+                for i in 1..count {
+                    let j = if back { count - i } else { i - 1 };
+                    match at {
+                        State::Labels(s) => {
+                            let v = i64::from(word[j]);
+                            let one = k.word(&[if back { -v } else { v }]).map_err(|_| err())?;
+                            let d = k.derive(s, &one, &ProtectedSet::none()).map_err(|_| err())?;
+                            let Derivation::Derived(end) = d else { return Err(err()) };
+                            *s = end.state;
+                        }
+                        State::Poses(p) => {
+                            let ctx = &self.2.as_ref().ok_or_else(err)?.context;
+                            let t = rotation::replay(ctx, &src.rotations[j]).map_err(|_| err())?;
+                            let undo = || Twist::new(ctx, t.grip, transpose(&t.matrix)).map_err(|_| err());
+                            let t = if back { undo()? } else { t };
+                            let d = derive_flat(ctx, Base::Derived(p), p.identity(), &[t], ProtectionMode::Net, &[]);
+                            let Ok(Ok(Poses::Derived(end))) = d else { return Err(err()) };
+                            **p = end;
+                        }
+                    }
+                    if stop() || emit(n, at.clone(), whole)? {
+                        return Ok(());
+                    }
+                }
+            }
+            done = n as usize;
+            if emit(n, state(&layer), whole)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `view.open`.
 pub const VIEW_OPEN_ROW: &str = "view.open";
 /// `view.close`.

@@ -1082,7 +1082,7 @@ impl<'a> Source<'a> {
                 job.check()?;
                 match name.as_str() {
                     JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
-                    | "permissions" => (),
+                    | "permissions" | "timer" => (),
                     "saves" | "start" => {
                         if let Some(root) = files.root() {
                             let dir = b.disk.hold(&root.join(&name), false).map_err(storage)?;

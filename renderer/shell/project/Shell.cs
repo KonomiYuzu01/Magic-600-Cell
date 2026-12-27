@@ -412,6 +412,7 @@ public partial class Shell : Control
     {
         var coreLibrary = _core = CoreLibrary.Load(core);
         var hostLibrary = _hostLibrary = HostLibrary.Load(host);
+        BeginEvidence(hostLibrary);
         var puzzle = EventLog.PuzzleFromEnvironment();
         var session = System.Environment.GetEnvironmentVariable("M600_SESSION_DIR");
         var menu = System.Environment.GetEnvironmentVariable("M600_TWIST_MENU");
@@ -598,7 +599,7 @@ public partial class Shell : Control
         // K2 P4-02: a key of the preview is the window's; the session's router never hears of it.
         if (key.Own is { } own)
         {
-            if (key.Pressed && !key.Echo) _chrome?.RunOwn?.Invoke(own);
+            if (key.Pressed && !key.Echo) RunOwnKey(own, key.Qpc);
             return;
         }
         if (!key.Pressed)
@@ -612,6 +613,7 @@ public partial class Shell : Control
             if (!key.Echo)
             {
                 _chrome?.Frame.Say(refusal, true);
+                _evidence?.Evidence(4, qpc);
             }
             return;
         }
@@ -623,6 +625,7 @@ public partial class Shell : Control
             if (!key.Echo)
             {
                 _chrome?.Frame.Say(held, true);
+                _evidence?.Evidence(5, qpc);
             }
             return;
         }
@@ -641,12 +644,14 @@ public partial class Shell : Control
         if (code != HostLibrary.Ok)
         {
             GD.PushWarning($"m6h_key_post_as {chord}: {code}: {library.LastError(_host)}");
+            _evidence?.Evidence(6, qpc);
             FollowSolve();
             return;
         }
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.
         staticMotion |= !D02.ShellMotion.Sweeps;
         _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now());
+        _evidence?.Evidence(2, key.Echo ? 0 : qpc, ticket);
         D02.ShellMotion.KeyPosted(staticMotion);
         FollowSolve();
     }
@@ -774,6 +779,7 @@ public partial class Shell : Control
             }
             let = true;
         }
+        if (_evidence != null) Received(@event);
         _chrome?.SawInput(@event);
         // K2 P2: a letter or a digit with no view chosen is nobody's, and a held one acts once (Shell.Input.cs).
         if (@event is InputEventKey previewKey && (_chrome?.NobodyTakes(previewKey) == true
@@ -782,7 +788,7 @@ public partial class Shell : Control
             GetViewport().SetInputAsHandled();
             return;
         }
-        var qpc = EventLog.Now();
+        var qpc = _evidence != null && @event is InputEventKey { Pressed: true, Echo: false } ? _received : EventLog.Now();
         // K2 P2: the question about a solve holds the pointer as the menu does, so its buttons pick nothing under them.
         bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet or QuestionSheet;
         bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;
@@ -1463,6 +1469,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
+        _evidence?.Evidence(1, 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();
         if (_uiFrames)

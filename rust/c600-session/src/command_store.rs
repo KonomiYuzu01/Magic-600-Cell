@@ -59,6 +59,7 @@ use crate::store::{self as journal, Fate as Written};
 use crate::types::code;
 
 mod notes;
+mod timer;
 pub use notes::{HANDED, NOTES};
 
 /// The record format (a draft).
@@ -94,6 +95,7 @@ pub(crate) struct Inner {
 /// What the journal holds, in order.
 #[derive(Default)]
 struct Held {
+    timer: timer::Timer,
     prefix: Prefix,
     genesis: Option<Genesis>,
     epochs: Vec<u64>,
@@ -298,6 +300,10 @@ fn session_record(genesis: &Genesis) -> Value {
 
 /// Reads one record strictly: canonical bytes, a known record name, every field and no other.
 pub(crate) fn read_record(payload: &[u8]) -> Option<Record> {
+    read_timed(payload, &mut 0)
+}
+
+fn read_timed(payload: &[u8], elapsed: &mut u64) -> Option<Record> {
     let value = json::parse(payload).ok()?;
     (value.canonical().as_bytes() == payload).then_some(())?;
     let fields = value.as_object()?.len();
@@ -320,7 +326,13 @@ pub(crate) fn read_record(payload: &[u8]) -> Option<Record> {
             })
         }
         EPOCH if fields == 2 => Some(Record::Epoch(nat(value.get("epoch")?)?)),
-        ACTION if fields == 2 => Some(Record::Action(value.get("transaction")?.clone())),
+        ACTION if fields == 2 || fields == 3 && value.get("elapsed").is_some() => {
+            *elapsed = match value.get("elapsed") {
+                None => 0,
+                Some(n) => nat(n)?,
+            };
+            Some(Record::Action(value.get("transaction")?.clone()))
+        }
         WORKSPACE if fields == 4 => Some(Record::Workspace {
             id: value.get("id")?.as_str()?.to_owned(),
             kind: value.get("kind")?.as_str()?.to_owned(),
@@ -354,7 +366,7 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
     held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
     for (index, payload) in records.enumerate() {
         held.prefix.include(&payload);
-        let read = match read_record(&payload) {
+        let read = match read_timed(&payload, &mut held.timer.elapsed) {
             Some(Record::Epoch(epoch)) => {
                 held.epochs.push(epoch);
                 true
@@ -541,15 +553,22 @@ impl Inner {
 
     /// Appends one action, and holds it once it is durable.
     fn act(&mut self, action: &Transaction) -> Fate {
-        let (record, objects) = match action_record(action) {
+        let (mut record, objects) = match action_record(action) {
             Ok(written) => written,
             Err(error) => return Fate::RolledBack(error),
         };
+        if let (Some(pulse), Value::Object(fields)) = (self.held.timer.pulse.upgrade(), &mut record) {
+            fields.insert("elapsed".into(), Value::Int(pulse.sample(false).0 as i64));
+        }
         let fate = self.append(&record, &objects);
         if matches!(fate, Fate::Durable | Fate::Unknown) {
             self.held.prefix.pending_note = Some(action.order);
         }
         if fate == Fate::Durable {
+            self.held.timer.elapsed = record.get("elapsed").and_then(nat).unwrap_or(0);
+            if action.row == c600_command::layer::timer::STOP {
+                self.held.timer = timer::Timer::default();
+            }
             self.held.transactions.push(action.clone());
             self.held.digests.push(sha256_hex(record.canonical().as_bytes()));
         }
@@ -657,6 +676,18 @@ impl Inner {
 }
 
 impl Store for JournalStore {
+    fn opening_pending(&self) -> bool {
+        self.inner().opening.as_ref().is_some_and(|o| o.pending().is_some())
+    }
+
+    fn watch_timer(&self, pulse: std::sync::Weak<c600_command::layer::timer::Pulse>) {
+        self.watch(pulse);
+    }
+
+    fn timer_seconds(&self, key: &str) -> u64 {
+        self.inner().seconds(key)
+    }
+
     fn transact(&mut self, transaction: &Transaction) -> Fate {
         let mut inner = self.inner();
         if inner.held.genesis.is_none() {

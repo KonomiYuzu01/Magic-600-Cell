@@ -1479,6 +1479,57 @@ fn a_return_to_a_mark_is_in_the_film() {
     film_is_the_solve(&solve);
 }
 
+#[test]
+fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
+    let mut solve = LiveSolve::new("record-stretches", true);
+    solve.scramble(7);
+    let start = solve.layer.completion().solve;
+    solve.commit(&[3, 5]);
+    solve.mark("here");
+    let left = solve.layer.position().order;
+    solve.reset();
+    solve.commit(&[7, 9]);
+    solve.undo();
+    solve.undo();
+    assert_eq!(solve.layer.completion().solve, start);
+    let resumed = solve.layer.position().order;
+    solve.commit(&[4, 6, 8]);
+    solve.return_to("here");
+    solve.undo();
+    solve.redo();
+    solve.jumble_on();
+    solve.mark("jumbled");
+    solve.jumble_twist(0, 1);
+    solve.jumble_twist(0, 2);
+    solve.return_to("jumbled");
+    solve.undo();
+    solve.redo();
+
+    let expected = film_is_the_solve(&solve);
+    let opening = expected.iter().rposition(|p| p.entry == start).unwrap();
+    let own = expected[opening..].iter().filter(|p| p.entry <= left || p.entry > resumed);
+    let store = solve.layer.store();
+    let history = c600_command::History {
+        genesis: store.genesis.clone().unwrap(),
+        epochs: vec![1],
+        transactions: store.log.clone(),
+        damaged: None,
+    };
+    let mut seen = Vec::new();
+    let capture = |entry, state, whole: bool| {
+        assert!(whole);
+        let digest = match state {
+            PositionState::Labels(s) => s.digest().to_owned(),
+            PositionState::Poses(s) => s.digest(&ctx()),
+        };
+        seen.push((entry, digest));
+        Ok(false)
+    };
+    let inputs = c600_command::view::film_inputs(&solve.layer, history);
+    inputs.play(start, BTreeSet::new(), &mut never_stop, capture, |order| order).unwrap();
+    assert_eq!(seen, own.map(|p| (p.entry, p.digest.clone())).collect::<Vec<_>>());
+}
+
 /// A journal in which a commit calls itself a return, and one whose return was not confirmed, have no film.
 #[test]
 fn a_return_that_no_mark_leads_to_has_no_film() {
@@ -2311,4 +2362,45 @@ fn bench_silence_and_jumble() {
     let menu = Some(jumble_menu());
     let film = drain_all(&mut replay::open(&solve.root, plan.expect("a plan"), kernel(), menu).expect("open"));
     println!("BENCH jumble: film={:?} positions={}", start.elapsed(), film.len());
+}
+
+/// A solve whose time was kept is read again whatever began it: a mixing, a reset, and an undo or redo across one.
+#[test]
+fn a_timed_solve_replays_across_its_beginnings() {
+    let mut solve = LiveSolve::new("timed", false);
+    let timed = |solve: &mut LiveSolve, after: &str| {
+        solve.ok("session.timer.start", object([]));
+        solve.ok("session.timer.stop", object([]));
+        let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop);
+        assert!(plan.is_ok(), "after {after}: {:?}", plan.err());
+    };
+    timed(&mut solve, "the start");
+    solve.scramble(20);
+    timed(&mut solve, "a mixing");
+    solve.commit(&[1]);
+    timed(&mut solve, "a turn");
+    solve.undo();
+    solve.undo();
+    timed(&mut solve, "the mixing's undo");
+    solve.redo();
+    timed(&mut solve, "the mixing's redo");
+    solve.reset();
+    timed(&mut solve, "a reset");
+    solve.undo();
+    timed(&mut solve, "the reset's undo");
+    solve.commit(&[2, 3, 4]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 1);
+    timed(&mut solve, "a part's undo");
+    solve.mark("mixed");
+    solve.commit(&[5, 6]);
+    timed(&mut solve, "turns after a mark");
+    solve.return_to("mixed");
+    timed(&mut solve, "a return to the mark");
+    solve.undo();
+    timed(&mut solve, "the return's undo");
+    solve.commit(&[7]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 0);
+    timed(&mut solve, "an entry's undo in whole");
 }

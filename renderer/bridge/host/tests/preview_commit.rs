@@ -5,6 +5,10 @@
 mod common;
 mod references;
 
+mod record_views {
+    mod films;
+}
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
