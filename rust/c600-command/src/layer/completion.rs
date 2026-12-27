@@ -632,6 +632,20 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// Follows `t`, which the layer has seen only as a stand-in that moves nothing, to the solve that it began or, as a
+    /// partial undo, went back to. `inside` is the entry the head then stands in, and how many of its turns stay.
+    pub(crate) fn follow_solve(&mut self, t: &Transaction, inside: Option<(u64, u64)>) {
+        let scramble = self.keep_whole(t);
+        let solve = match self.solve_step(t, scramble) {
+            Some(StepKind::Committed) => return,
+            Some(_) => t.order,
+            None => inside.map_or(self.completion.solve, |(entry, keep)| self.solve_inside(entry, keep as usize)),
+        };
+        if solve != self.completion.solve {
+            self.completion.turn_over(t.order, solve);
+        }
+    }
+
     pub(super) fn crosses_solve(&self, order: u64) -> bool {
         self.completion.turnovers.contains_key(&order)
     }
@@ -644,7 +658,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Remembers `t` when it is undone only as a whole, as a scramble's commit, a return or a reset
     /// ([`CommandLayer::may_undo_part`]), and says whether it is a scramble's.
-    pub(crate) fn keep_whole(&mut self, t: &Transaction) -> bool {
+    fn keep_whole(&mut self, t: &Transaction) -> bool {
         self.follow_return(t);
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);

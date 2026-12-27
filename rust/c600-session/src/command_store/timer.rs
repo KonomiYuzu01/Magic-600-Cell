@@ -49,6 +49,8 @@ impl Inner {
     pub(super) fn seconds(&mut self, key: &str) -> u64 {
         let bytes = self.journal.read_start("timer", 96).ok().flatten().unwrap_or_default();
         let n = std::str::from_utf8(&bytes).ok().and_then(|s| s.split_once(' ')?.0.parse::<i64>().ok());
-        n.filter(|&n| n >= 0 && line(key, n as u64).as_bytes() == bytes).map_or(self.held.timer.elapsed, |n| n as u64)
+        n.filter(|&n| n >= 0 && line(key, n as u64).as_bytes() == bytes)
+            .map_or(0, |n| n as u64)
+            .max(self.held.timer.elapsed)
     }
 }

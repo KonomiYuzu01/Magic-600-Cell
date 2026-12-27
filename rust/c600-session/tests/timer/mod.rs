@@ -196,12 +196,14 @@ fn a_kill_uses_the_last_line_and_a_gap_freezes_at_it() {
             assert!(!f.layer.store().timer_tick());
             assert!(press(&mut f, PAUSE));
         }
-        check(&f, 60, false, true);
+        // The turn proves its own second, later than the last line.
+        let sum = if kill { 79 } else { 60 };
+        check(&f, sum, false, true);
         drop(f);
         let mut f = Solve::open(Box::new(disk.clone()));
-        check(&f, 60, false, false);
+        check(&f, sum, false, false);
         assert!(press(&mut f, START));
         drop(f);
-        check(&Solve::open(Box::new(disk)), 60, false, true);
+        check(&Solve::open(Box::new(disk)), sum, false, true);
     }
 }
