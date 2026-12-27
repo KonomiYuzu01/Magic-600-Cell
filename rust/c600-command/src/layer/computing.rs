@@ -486,6 +486,7 @@ impl<S: Store> CommandLayer<S> {
             replaced: self.replacing(),
             source,
             origin: None,
+            import: None,
         };
         let (head, entered, of) = match kind {
             JobKind::Preview { recipe, drafted, caller } => {
@@ -494,12 +495,13 @@ impl<S: Store> CommandLayer<S> {
                 if let Caller::Runtime { run } = &caller {
                     self.run_may_preview(run)?;
                 }
-                let Drafted { digest, resolved, origin, whole, prepared, block } = drafted;
+                let Drafted { digest, resolved, origin, import, whole, prepared, block } = drafted;
                 let source = match &block {
                     Some(block) => self.block_source(block).map(|(label, _)| label),
                     None => self.source_of(resolved.as_ref()).or(whole),
                 };
-                let head = head(caller, &digest, source, prepared);
+                let mut head = head(caller, &digest, source, prepared);
+                head.import = import;
                 let (kernel, base) = (Arc::clone(&self.kernel), self.current.clone());
                 (head, origin, Of::Retained { kernel, base, recipe, resolved, block })
             }
@@ -541,7 +543,10 @@ impl<S: Store> CommandLayer<S> {
                 Status::Failed(error)
             }
             Made::Preview(mut slot, mut result, maker) => {
-                let named = maker.is_some_and(|maker| self.name_maker(&mut slot, &maker));
+                let named = maker.is_some();
+                if let Some(maker) = maker {
+                    self.name_maker(&mut slot, &maker);
+                }
                 let summary = match (&mut slot, self.replacing()) {
                     (Slot::Retained(preview), replaced) if named || preview.replaced != replaced => {
                         preview.replaced = replaced;

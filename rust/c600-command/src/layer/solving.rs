@@ -515,7 +515,7 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         let block = self.joined(&blocks).filter(|_| again)?;
-        let made = notes::Maker { block, document: None };
+        let made = notes::Maker { block, document: None, import: None };
         Some((self.maker_origin(&made), made.block))
     }
 
