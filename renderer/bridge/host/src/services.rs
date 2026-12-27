@@ -62,6 +62,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
+use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
     DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
     DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
@@ -289,7 +290,13 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     if !place.pending {
         keep_documents(&mut services, layer, place.kernel, place.folder);
     }
-    services.views = Some(SessionViews::install(layer, place.kernel.clone()));
+    let opened = SessionViews::install(layer);
+    let absent = |why| {
+        let reason = Error::new(ENGINE_LOST, format!("the views do not open: {why}"));
+        c600_tools::views::refuse(layer, reason.clone());
+        services.absent.insert("views", reason);
+    };
+    services.views = opened.map_err(absent).ok();
     Ok(services)
 }
 
@@ -355,7 +362,11 @@ pub type Finished = (u64, Result<JobOutput, Error>);
 /// key worker. A change of solve retires the further views.
 pub fn run_jobs(services: &mut Services, layer: &mut CommandLayer<JournalStore>) -> Result<Vec<Finished>, Refusal> {
     if let Some(views) = &mut services.views {
-        views.follow(layer);
+        services.absent.remove("views");
+        if let Err(why) = views.follow(layer) {
+            let reason = Error::new(ENGINE_LOST, format!("the views do not follow: {why}"));
+            services.absent.insert("views", reason);
+        }
     }
     Ok(filters::run_jobs(layer))
 }

@@ -18,7 +18,11 @@ impl Run {
     }
 
     fn mix(&self) {
-        let args = json::object([("phase", text("Core")), ("length", Value::Int(7)), ("seed", Value::Int(42))]);
+        self.mix_turns(7);
+    }
+
+    fn mix_turns(&self, length: i64) {
+        let args = json::object([("phase", text("Core")), ("length", Value::Int(length)), ("seed", Value::Int(42))]);
         self.invoke("session.scramble", &args).unwrap();
         let id = self.preview(c600_command::solving::draft_ref());
         self.pane(AFTER);
@@ -219,6 +223,91 @@ fn only_the_hand_and_only_after_mixing() {
 }
 
 #[test]
+fn record_continues_after_an_undone_reset() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+    run.install();
+    let first = run.labels();
+    let revision = unsafe { (*run.host).turns_for_test().revision_ref().unwrap() };
+    let args = json::object([("session", member(&revision, &["session"]).clone()), ("confirm", Value::Bool(true))]);
+    // This fixture opens a journal directly, without the window's folder inventory.
+    let reset = unsafe { (*run.host).turns_for_test().invoke("session.reset", args).unwrap() };
+    assert!(matches!(reset.status, c600_command::Status::Committed(_)));
+    run.install();
+    assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER);
+    run.install();
+    assert!(run.labels() == first);
+    assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+    run.install();
+    run.record("record/0");
+    assert_eq!(number(&run.play(), &["calculated"]), 3);
+    run.step(1);
+    run.same(&first);
+    assert_eq!(number(&run.step(2), &["entry"]), 4);
+    run.same(&run.labels());
+}
+
+#[test]
+fn record_continues_after_redoing_the_mix_without_showing_it() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    run.mix();
+    let mixed = run.labels();
+    for key in ["Ctrl+KeyZ", "Ctrl+KeyY"] {
+        assert_eq!(run.press(key), M6H_PRESS_OTHER);
+        run.install();
+    }
+    assert!(run.labels() == mixed);
+    assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+    run.install();
+    run.record("record/2");
+    assert_eq!(number(&run.play(), &["calculated"]), 2);
+    run.same(&mixed);
+    assert_eq!(number(&run.step(1), &["entry"]), 5);
+    run.same(&run.labels());
+}
+
+#[test]
+fn record_counts_positions_from_after_the_mix() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    run.mix_turns(1800);
+    let mixed = run.labels();
+    let id = run.preview(letters(&[1, 2, 3]));
+    run.pane(AFTER);
+    run.shown();
+    run.wait();
+    committed(run.execute(id));
+    run.install();
+    run.record("record/2");
+    let done = run.play();
+    assert_eq!(number(&done, &["calculated"]), 4);
+    assert_eq!(done.get("whole_steps"), Some(&Value::Bool(true)));
+    run.same(&mixed);
+    run.step(3);
+    run.same(&run.labels());
+}
+
+#[test]
+fn record_reports_omitted_turns_and_keeps_the_finish() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let moves: Vec<_> = (0..900).flat_map(|_| [1, -1]).collect();
+    for part in [&moves[..1], &moves[1..]] {
+        let id = run.preview(letters(part));
+        run.pane(AFTER);
+        run.shown();
+        run.wait();
+        committed(run.execute(id));
+        run.install();
+    }
+    run.record("record/0");
+    let done = run.play();
+    assert_eq!(done.get("whole_steps"), Some(&Value::Bool(false)));
+    assert_eq!(number(&done, &["calculated"]), 3);
+    assert_eq!(number(&run.step(1), &["entry"]), 1);
+    assert_eq!(number(&run.step(2), &["entry"]), 2);
+    run.same(kernel().solved().labels());
+}
+
+#[test]
 fn every_exit_releases_the_worker_and_storage() {
     for exit in ["view", "film", "device", "session", "solve"] {
         let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
@@ -295,7 +384,6 @@ fn sources_and_limits() {
         "record/0/1-2/3",
         "record/0/+1-2",
         "record/1",
-        "full_600_cell",
     ] {
         assert_eq!(run.told("view.open", &open("bad", bad)).unwrap().0, "refused", "{bad}");
     }

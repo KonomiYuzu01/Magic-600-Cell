@@ -1,23 +1,21 @@
-//! A record is display data only. The worker never owns the session, renderer or command layer.
+//! A record is display data only. The worker never owns the session, renderer or live command layer.
 use crate::{services::text, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
-use c600_command::replay::{self, JumbleMenu, JumblePolicy, Position, PositionState, Prefix};
+use c600_command::replay::{self, PositionState};
+use c600_command::view::FilmInputs;
 use c600_jumble::state::Pose;
 use c600_kernel::json::{self, Value};
-use c600_kernel::Kernel;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Weak};
 
 #[derive(Clone)]
 pub(crate) struct Job {
-    pub folder: std::path::PathBuf,
-    pub kernel: Arc<Kernel>,
-    pub menu: Option<JumbleMenu>,
-    pub prefix: Prefix,
+    pub inputs: FilmInputs,
+    pub finishes: BTreeSet<u64>,
     pub solve: u64,
     pub from: u64,
     pub to: Option<u64>,
-    pub target: u64,
 }
 
 /// Piece indices in the second variant refer to this position's exact pose table.
@@ -46,26 +44,18 @@ const SHORT: &str = "The record ends before that step.";
 
 impl Job {
     fn build(&self, send: &Sender<Update>, stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
-        let (dir, prefix) = (&self.folder, Some(&self.prefix));
-        let open = |target, stop: &mut dyn FnMut() -> bool| {
-            let (k, m) = (self.kernel.clone(), self.menu.clone());
-            let plan = replay::plan(dir, prefix, Some(target), k.clone(), m.clone(), JumblePolicy::Show, stop)?;
-            let cap = replay::MAX_POSITIONS as u64;
-            let limits = (plan.turns >= cap || plan.entries >= cap, plan.entries >= cap);
-            replay::open(dir, plan, k, m).map(|reader| (reader, limits))
-        };
-        let (mut reader, (compressed, sampled)) = open(self.target, stop).map_err(|_| (UNREAD, 0))?;
-        if compressed {
-            let _ = send.send(Update::Whole);
-        }
-        let (mut previous, mut index, mut bytes) = (Arc::<[i32]>::default(), 0, 0);
-        let mut emit = |p: Position| {
+        let (mut previous, mut index, mut bytes, mut last) = (Arc::<[i32]>::default(), 0, 0, self.solve);
+        let emit = |entry, state, whole| {
+            last = entry;
             let n = index;
+            if n == 0 && whole {
+                let _ = send.send(Update::Whole);
+            }
             index += 1;
             if n < self.from {
                 return Ok(false);
             }
-            let (values, poses): (Arc<[i32]>, Option<Arc<[Pose]>>) = match p.state {
+            let (values, poses): (Arc<[i32]>, Option<Arc<[Pose]>>) = match state {
                 PositionState::Labels(s) => (s.labels().into(), None),
                 PositionState::Poses(s) => {
                     let s = s.state();
@@ -88,38 +78,17 @@ impl Job {
                 }
             }
             if bytes > 160_000_000 {
-                return Err(("The record reached its memory limit.", p.entry));
+                return Err(("The record reached its memory limit.", entry));
             }
             previous = values;
-            let frame = Frame { entry: p.entry.max(self.solve), key, back, changes, poses, bytes };
+            let frame = Frame { entry, key, back, changes, poses, bytes };
             Ok(send.send(Update::Frame(frame)).is_err() || self.to == Some(n))
         };
-        // Keep only the final position of the opening action, and of each sampled commit in a long film.
-        let mut pending: Option<Position> = None;
-        // Sampling can omit the solve's opening entry. A plan ending there always includes it.
-        let separate = sampled && self.solve > 0;
-        if separate {
-            let (mut start, _) = open(self.solve, stop).map_err(|_| (UNREAD, self.solve))?;
-            while let Some(next) = start.next_position(stop) {
-                pending = Some(next.map_err(|_| (UNREAD, start.entry()))?);
-            }
-        }
-        while let Some(next) = reader.next_position(stop) {
-            let p = next.map_err(|_| (UNREAD, reader.entry()))?;
-            if separate && p.entry <= self.solve {
-                continue;
-            }
-            if let Some(last) = pending.take() {
-                if p.entry > self.solve && (!compressed || p.entry != last.entry) && emit(last)? {
-                    return Ok(());
-                }
-            }
-            pending = Some(p);
-        }
-        if pending.map(&mut emit).transpose()? == Some(true) || self.to.is_none() && index > self.from {
+        self.inputs.play(self.solve, self.finishes.clone(), stop, emit, |entry| (UNREAD, entry))?;
+        if index > self.to.unwrap_or(self.from) {
             Ok(())
         } else {
-            Err((SHORT, reader.entry()))
+            Err((SHORT, last))
         }
     }
 }
