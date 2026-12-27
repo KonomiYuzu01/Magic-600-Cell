@@ -479,6 +479,7 @@ fn domain_key(units: &[Quat], m: &Mat4) -> String {
 // ------------------------------------------------------------------------------------------------ the tables
 
 /// One exact pose: its pose key (the compact JSON matrix), domain ID, tree heights and branches.
+#[derive(Clone)]
 pub struct Facts {
     pub key: String,
     pub domain: String,
@@ -767,7 +768,11 @@ fn pose_facts(ctx: &Context, t: &Tables, state: &State) -> Result<Vec<Arc<Facts>
 fn pose_facts_until(ctx: &Context, t: &Tables, state: &State, cancel: Cancel) -> Result<Vec<Arc<Facts>>, Halt> {
     let mut facts = Vec::with_capacity(state.poses().len());
     let mut added: Vec<(String, Arc<Facts>)> = Vec::new();
-    for pose in state.poses() {
+    // A single stored frame can carry thousands of distinct right K+ factors. Reuse only the domain,
+    // distances and first branches (see height_totals_until). The exact pose key and left factor stay its own.
+    let mut by_frame: Vec<Option<Arc<Facts>>> = vec![None; state.coset_count()];
+    let mut frame_of = Vec::new();
+    for (pid, pose) in state.poses().iter().enumerate() {
         cancel.check()?;
         match pose {
             Pose::K(_) => facts.push(t.facts(ctx, pose)?),
@@ -777,7 +782,20 @@ fn pose_facts_until(ctx: &Context, t: &Tables, state: &State, cancel: Cancel) ->
                 let f = match hit {
                     Some(f) => f,
                     None => {
-                        let f = t.compute_m_facts(key.clone(), m)?;
+                        if frame_of.is_empty() {
+                            frame_of.resize(state.poses().len(), 0);
+                            for (&id, &frame) in state.pose_ids().iter().zip(state.coset_entries().2) {
+                                frame_of[id as usize] = frame;
+                            }
+                        }
+                        let same = &mut by_frame[frame_of[pid] as usize];
+                        let f = if let Some(base) = same {
+                            Arc::new(Facts { key: key.clone(), left: t.trees.factors(m)?.0, ..(**base).clone() })
+                        } else {
+                            let f = t.compute_m_facts(key.clone(), m)?;
+                            *same = Some(f.clone());
+                            f
+                        };
                         added.push((key, f.clone()));
                         f
                     }
@@ -814,14 +832,18 @@ struct LeftStats {
 }
 
 fn left_stats(facts: &[Arc<Facts>], counts: &[i64]) -> LeftStats {
+    left_histogram(facts.iter().map(|f| f.dl), counts)
+}
+
+fn left_histogram(heights: impl Iterator<Item = i64>, counts: &[i64]) -> LeftStats {
     let mut out = LeftStats { counts: BTreeMap::new(), phi: 0, max: 0 };
-    for (f, &n) in facts.iter().zip(counts) {
+    for (h, &n) in heights.zip(counts) {
         if n == 0 {
             continue;
         }
-        *out.counts.entry(f.dl).or_default() += n;
-        out.phi += n * (f.dl - 2).max(0);
-        out.max = out.max.max(f.dl);
+        *out.counts.entry(h).or_default() += n;
+        out.phi += n * (h - 2).max(0);
+        out.max = out.max.max(h);
     }
     out
 }
@@ -887,6 +909,85 @@ pub fn pose_rows(ctx: &Context, state: &State) -> Result<(String, Vec<PoseRow>),
         count,
     });
     Ok((t.lattice_key.clone(), rows.collect()))
+}
+
+/// The live totals need no flat pose table. A pose h k has the same domain and the same two tree vertices as
+/// its frame h: k in K+ permutes the unit icosians and fixes both roots. Distinct frames may share a domain.
+/// Count pieces by frame, including the lattice domain even when its identity row is empty.
+pub fn height_totals_until(
+    ctx: &Context,
+    state: &State,
+    workers: usize,
+    cancel: Cancel,
+) -> Result<(Value, usize), Halt> {
+    // On the first question don't wait for the chamber and cut tables. Only the small tree basis
+    // and unit set are needed. Later reads borrow them from the completed model tables.
+    let cold;
+    let (trees, lattice_key) = if let Some(built) = ctx.observe.get() {
+        let t = built.as_ref().map_err(|e| Halt::Failed(e.clone()))?;
+        (&t.trees, t.lattice_key.clone())
+    } else {
+        cold = Trees::build_until(cancel)?;
+        (&cold, domain_key(&cold.units, &identity4()))
+    };
+    let (frames, _, ids, _, _) = state.coset_entries();
+    let mut counts = vec![0; frames.len()];
+    for group in ids.chunks(CHECKED) {
+        cancel.check()?;
+        for &id in group {
+            counts[id as usize] += 1;
+        }
+    }
+    let read = |frames: &[Option<Arc<Mat4>>], cancel: Cancel| {
+        frames
+            .iter()
+            .map(|frame| {
+                cancel.check()?;
+                std::thread::yield_now();
+                match frame {
+                    None => Ok((lattice_key.clone(), 0)),
+                    Some(m) => Ok((domain_key(&trees.units, m), trees.dist(&trees.factors(m)?.0)?)),
+                }
+            })
+            .collect::<Result<Vec<_>, Halt>>()
+    };
+    let limit = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
+    let lanes = workers.clamp(1, limit);
+    let mut chunks = frames.chunks(frames.len().div_ceil(lanes).max(16));
+    let first = chunks.next().expect("the lattice frame");
+    // Cancel can borrow thread-local state. Only this thread polls it. Helpers check a shared stop flag
+    // between frames, and the scope joins every helper before this read returns, even on error.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
+    let facts = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in chunks {
+            let stopped = &stopped;
+            handles.push(scope.spawn(move || read(chunk, Cancel(Some(stopped)))));
+        }
+        let halt = |_: &Halt| stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut facts = read(first, cancel).inspect_err(halt)?;
+        for handle in handles {
+            while !handle.is_finished() {
+                cancel.check().inspect_err(halt)?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            facts.extend(handle.join().expect("the frame reader panicked")?);
+        }
+        Ok::<_, Halt>(facts)
+    })?;
+    let stats = left_histogram(facts.iter().map(|(_, h)| *h), &counts);
+    let domains = facts.iter().map(|(domain, _)| domain).collect::<HashSet<_>>().len();
+    Ok((
+        obj(vec![
+            ("height_counts", counts_value(&stats.counts)),
+            ("off", int(state.off_lattice_count() as i64)),
+            ("phi", int(stats.phi)),
+            ("max_left_height", int(stats.max)),
+            ("lattice_key", text(&lattice_key)),
+        ]),
+        domains,
+    ))
 }
 
 /// JI.6 heights: every occupied pose with its domain ID, heights and branches, the X5 counts and both
@@ -1998,6 +2099,37 @@ mod tests {
         }
         assert_eq!(p.processed, 1);
         assert!(p.cancelled);
+    }
+
+    #[test]
+    fn factored_pose_facts_match_individual_exact_poses() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Context::load(&root.join("assets")).unwrap();
+        let file = std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let file = c600_kernel::json::parse(&file).unwrap();
+        let mut state = State::new(None);
+        for turn in 1..=60 {
+            let twist = crate::levels::primitive(&ctx, turn).unwrap();
+            assert_eq!(state.apply(&ctx, &twist, None, &[]).unwrap().status, Status::Admissible);
+        }
+        for rec in &file.get("journal").unwrap().get("records").unwrap().as_array().unwrap()[..12] {
+            let twist = Twist::from_record(&ctx, rec).unwrap();
+            assert_eq!(state.apply(&ctx, &twist, None, &[]).unwrap().status, Status::Admissible);
+        }
+        let t = tables(&ctx).unwrap();
+        let got = pose_facts(&ctx, t, &state).unwrap();
+        let mut checked = 0;
+        for (pose, row) in state.poses().iter().zip(got) {
+            if let Pose::M(m) = pose {
+                let full = t.compute_m_facts(matrix_compact(m), m).unwrap();
+                assert_eq!(
+                    (&row.key, &row.domain, row.dl, row.dr, row.bl, row.br, &row.left),
+                    (&full.key, &full.domain, full.dl, full.dr, full.bl, full.br, &full.left)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > state.coset_count() - 1);
     }
 
     /// A read past the kept number of pose facts keeps this state's and drops the others', and answers as before.

@@ -12,6 +12,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2P7LiveTests() => new (string, Action)[]
     {
         ("K2P7LiveOnlyTheShownStateHasFacts", K2P7LiveOnlyTheShownStateHasFacts),
+        ("K2P7LiveOnlyTheShownStateHasEarlyTotals", K2P7LiveOnlyTheShownStateHasEarlyTotals),
         ("K2P7LiveWhatHasNoAnswerIsNotKnown", K2P7LiveWhatHasNoAnswerIsNotKnown),
         ("K2P7LiveNoLateAnswerComesBack", K2P7LiveNoLateAnswerComesBack),
         ("K2P7LiveOtherLocksAreAnotherRecord", K2P7LiveOtherLocksAreAnotherRecord),
@@ -112,6 +113,26 @@ internal static partial class Program
     }
 
     // Never (2): zero, "none" or "allowed" where there is no answer yet.
+    private static void K2P7LiveOnlyTheShownStateHasEarlyTotals()
+    {
+        var (reads, host) = K2P7Shown("pending");
+        GlobalTotals all = K2P7Shown().Reads.Now.Facts!.Totals;
+        GlobalTotals part = all with { N = Numeral.Pending, OnGrip = Numeral.Pending, OffGrip = Numeral.Pending };
+        host.Rows = null;
+        Check(reads.Follow(host.Gives(K2P7Real("early"))), "the early totals were missed");
+        Equal(reads.Now.Early, part);
+        Check(reads.Now is { State: LiveState.Pending, Facts: null }, "early numbers gave a cap or poses");
+        Check(reads.Show(K2P7Digest, 3) && reads.Now.Early == null, "early survived the revision");
+        Check(!reads.Follow(host), "a stale early part came back");
+        reads.Show(K2P7Digest, 2);
+        reads.Follow(host.Gives(K2P7Real("early", ("early.state_digest", new string('0', 64)))));
+        Check(reads.Now is { State: LiveState.Failed, Early: null, Facts: null }, "wrong digest gave early numbers");
+        reads.Follow(host.Gives(K2P7Real("early")));
+        host.Rows = K2P7Rows();
+        reads.Follow(host.Gives(K2P7Real("complete")));
+        Check(reads.Now.Early == null && reads.Now.Facts?.Totals == all, "early numbers survived completion");
+    }
+
     private static void K2P7LiveWhatHasNoAnswerIsNotKnown()
     {
         var (reads, _) = K2P7Shown("pending");
@@ -228,7 +249,7 @@ internal static partial class Program
     private static void K2P7LiveEveryReaderReadsTheRecord()
     {
         string jumble = Repo(K2P4Shell + "D02/ShellJumble.cs"), host = Read("app/Chrome/Ui/JumbleHost.cs"), slice = Repo(K2P4Shell + "D02/ShellSlice.cs");
-        foreach (string read in new[] { "return Live.Facts?.Totals ?? GlobalTotals.Pending;", "return Live.Facts?.Caps ?? CapMapModel.Pending();", "return Live.Facts?.Style;", "return Live.Facts?.Contact;", "return Live.Facts is { } facts ? (facts.Poses, Live.Digest) : null;" })
+        foreach (string read in new[] { "return Live.Facts?.Totals ?? Live.Early ?? GlobalTotals.Pending;", "return Live.Facts?.Caps ?? CapMapModel.Pending();", "return Live.Facts?.Style;", "return Live.Facts?.Contact;", "return Live.Facts is { } facts ? (facts.Poses, Live.Digest) : null;" })
             Check(jumble.Contains(read, StringComparison.Ordinal), read);
         // What was known goes before the window says that the next state is on the screen, in each of the three ways there.
         K2P4InOrder(jumble, "a state that is bound", "JumbleState next = JumbleFeed.Read(digests, revision);", "Shows(next.Mode ? StateDigest : null, revision);", "Feed.Adopt(next);");

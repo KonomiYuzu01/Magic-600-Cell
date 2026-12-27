@@ -56,6 +56,49 @@ fn replay_records(n: usize) -> State {
     state
 }
 
+#[test]
+fn early_and_whole_are_identical_for_every_worker_count() {
+    let e = &fixture().engine;
+    let state = replay_records(40);
+    assert!(state.coset_count() > 16);
+    observe::tables(e).unwrap();
+    // Interrupt a parallel read after counting the pieces, while its frame readers are active.
+    let calls = Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() > state.pose_ids().len().div_ceil(4096) + 1
+    };
+    let stopped =
+        obs::live_observation_parts(e, &mut state.clone(), None, &WHOLE, None, Cancel(Some(&stop)), 4, |_| {
+            panic!("a cancelled read offered a part")
+        });
+    assert_eq!(stopped.unwrap_err(), Missing::Incomplete { row: "J07", status: "cancelled".to_owned() });
+    for budget in [None, Some(1)] {
+        let one = obs::live_observation(e, &mut state.clone(), Some(56), &WHOLE, budget).unwrap();
+        let metadata = one.canonical_metadata();
+        for workers in [1, 2, 4, 2] {
+            let mut first = None;
+            let whole = obs::live_observation_parts(
+                e,
+                &mut state.clone(),
+                Some(56),
+                &WHOLE,
+                budget,
+                Cancel::NEVER,
+                workers,
+                |part| first = Some(part),
+            )
+            .unwrap();
+            let first = first.unwrap();
+            for key in ["state_digest", "heights", "off_lattice"] {
+                assert_eq!(first.get(key), metadata.get(key));
+            }
+            assert_eq!(first.get("domains"), Some(&Value::Int(one.domains.len() as i64)));
+            assert_eq!(whole.canonical_bytes(), one.canonical_bytes());
+        }
+    }
+}
+
 fn replay_letters(letters: &Value) -> State {
     let f = fixture();
     let mut state = State::new(Some(f.menu.clone()));
@@ -432,8 +475,10 @@ fn p7_03_a_read_told_to_stop_does_nothing_more_and_leaves_the_next_one_whole() {
     let live = |cancel: Cancel| {
         obs::live_observation_until(e, &mut state.clone(), None, &WHOLE, None, cancel).err() == Some(cancelled.clone())
     };
-    let reads: [(&str, &dyn Fn(Cancel) -> bool); 5] = [
+    let heights = |cancel: Cancel| observe::height_totals_until(e, &state, 1, cancel) == Err(Halt::Cancelled);
+    let reads: [(&str, &dyn Fn(Cancel) -> bool); 6] = [
         ("a cap", &cap),
+        ("the heights", &heights),
         ("the seams", &seams),
         ("the rims", &rims),
         ("the contacts", &touching),
@@ -447,8 +492,8 @@ fn p7_03_a_read_told_to_stop_does_nothing_more_and_leaves_the_next_one_whole() {
         }
         asked
     });
-    let [_, seams, rims, touching, live] = questions;
-    assert_eq!(live, seams + rims + touching);
+    let [_, heights, seams, rims, touching, live] = questions;
+    assert_eq!(live, heights + 1 + seams + rims + touching); // also check after the early callback
     assert!(rims >= POLES as u64, "{rims}");
     let again = obs::live_observation_until(e, &mut state.clone(), Some(56), &WHOLE, None, Cancel(Some(&|| false)));
     assert_eq!(again.unwrap().canonical_bytes(), whole.canonical_bytes());
