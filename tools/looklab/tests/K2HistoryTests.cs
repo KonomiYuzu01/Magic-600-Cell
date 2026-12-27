@@ -25,6 +25,13 @@ internal static partial class Program
         (nameof(K2HistWhatCannotBeDoneSaysWhy), K2HistWhatCannotBeDoneSaysWhy),
         (nameof(K2HistALineSaysWhatTheEntryWas), K2HistALineSaysWhatTheEntryWas),
         (nameof(K2HistThereIsOneHistory), K2HistThereIsOneHistory),
+        (nameof(K2HistAMarkSaysWhereItIsAndHowFar), K2HistAMarkSaysWhereItIsAndHowFar),
+        (nameof(K2HistAReturnIsAskedFirst), K2HistAReturnIsAskedFirst),
+        (nameof(K2HistAReturnThatCannotBeSaysWhy), K2HistAReturnThatCannotBeSaysWhy),
+        (nameof(K2HistATakenNameIsAskedFirst), K2HistATakenNameIsAskedFirst),
+        (nameof(K2HistALongReturnIsSaidBeforeTheWindowStandsStill), K2HistALongReturnIsSaidBeforeTheWindowStandsStill),
+        (nameof(K2HistMarksAreOfTheStateThatStands), K2HistMarksAreOfTheStateThatStands),
+        (nameof(K2HistTheShellSendsWhatTheSolverAgreedTo), K2HistTheShellSendsWhatTheSolverAgreedTo),
     };
 
     private sealed record K2HistCase(JsonNode Request, SolveMoment Present, HistoryPlace Moves, string Answer);
@@ -41,15 +48,18 @@ internal static partial class Program
     {
         public string[] Now = Array.Empty<string>();
         public string? Fails;
-        public int Reads;
+        public int Reads, Marks;
         // What happens under a reading: a key that was on its way ends first.
         public Action? Meanwhile;
         // Another answer than the recorded one, by its name.
         public Func<string, string, string> Says = (_, answer) => answer;
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
-            Reads++;
+            // A record that names no marks is of a solve without one. Their reading is counted apart from the pages'.
+            bool marks = typeof(T) == typeof(SolveMark[]);
+            if (marks) Marks++; else Reads++;
             if (Fails != null) return request.Failed(Fails);
+            if (marks && !Now.Any(name => name.StartsWith("marks", StringComparison.Ordinal))) return (SolveAnswer<T>)(object)new SolveTold<SolveMark[]>(present, Array.Empty<SolveMark>());
             JsonNode asked = JsonNode.Parse(request.Json)!;
             string name = Now.FirstOrDefault(name => JsonNode.DeepEquals(K2HistRecord.Value[name].Request, asked)) ?? throw new Exception("the host was never asked " + request.Json);
             Meanwhile?.Invoke();
@@ -298,7 +308,7 @@ internal static partial class Program
         string panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs");
         Check(!Regex.IsMatch(panel, @"macro\.save|""save""|""branch""|session\.branch"), "what is not built has a control");
         // A button is made by Press, which has the row's reason, or it is one of the six that are named here.
-        Equal(Regex.Matches(panel, @"ChromeWidgets\.Tool\(").Count, 5, "a button that no one gives a reason"); Equal(Regex.Matches(panel, @"SessionWidgets\.Tool\(").Count, 2, "a button beside Press and the row that is measured");
+        Equal(Regex.Matches(panel, @"ChromeWidgets\.Tool\(").Count, 5, "a button that no one gives a reason"); Equal(Regex.Matches(panel, @"SessionWidgets\.Tool\(").Count, 3, "a button beside Press, the row that is measured and the fold of the marks");
         (SolveHistory start, _) = K2HistOpen(4, "history empty"); Equal(start.Why("session.undo.partial", SolveHistory.Of(start.Moves.Shown!.At)), SessionRows.NothingToUndo, "a step back in a new solve");
     }
 
@@ -336,5 +346,157 @@ internal static partial class Program
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
         Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("Follow = FollowSolve };", StringComparison.Ordinal), "the packages follow by another way");
         Equal((HistoryReadouts.Position(K2HistRecord.Value["lived first"].Moves).Value, HistoryReadouts.Position((HistoryPlace?)null).Value), ("55/58", "0/0"));
+    }
+
+    // ----- marked places (K2 gap 25) -----
+
+    private const string K2HistMark = "session.checkpoint.save", K2HistReturn = "session.checkpoint.restore";
+
+    // A solve with three marks, the first of which has given its name to the last. `change` writes another answer about them.
+    private static (SolveHistory History, K2HistHost Host) K2HistMarked(Action<JsonNode>? change = null)
+    {
+        var history = new SolveHistory(4); var host = new K2HistHost { Now = new[] { "marks page", "marks" } };
+        host.Says = (name, answer) => { if (name != "marks" || change == null) return answer; JsonNode other = JsonNode.Parse(answer)!; change(other["value"]!); return other.ToJsonString(); };
+        history.Take(K2HistReceipt("marks page")); history.Step(host, false); history.Step(host, false);
+        Equal((host.Reads, host.Marks), (1, 1), "a page and the marks, one a frame");
+        return (history, host);
+    }
+
+    private static void K2HistFar(JsonNode value, long turns) => value["marks"]![0]!["return"]!["turns"] = turns;
+
+    private static void K2HistAMarkSaysWhereItIsAndHowFar()
+    {
+        (SolveHistory history, _) = K2HistMarked(value =>
+        {
+            K2HistFar(value, 622); value["marks"]![0]!["finished"] = 3; value["marks"]![1]!["entry"] = 0; value["marks"]![1]!["finished"] = null; value["marks"]![1]!["utc"] = null;
+            value["marks"]![0]!["return"]!["better"] = JsonNode.Parse("[5,33]"); value["marks"]![0]!["return"]!["worse"] = JsonNode.Parse("[0,1,2,7,9,10]");
+        });
+        Sequence(history.Marks.Select(mark => (mark.Name, mark.Saved, mark.Newest)), new[] { ("first try", 6L, true), ("before Jumble", 4L, true), ("first try", 2L, false) }, "the host's marks, in its order");
+        const string time = " \u00b7 2026-12-25 11:03";
+        Sequence(history.Marks.Select(mark => SolveHistoryWords.Detail(mark, TimeZoneInfo.Utc)), new[]
+        {
+            "entry 5 \u00b7 622 turns away \u00b7 3 of 35 orbits finished" + time, "start \u00b7 3 turns away", "entry 1 \u00b7 4 turns away \u00b7 0 of 35 orbits finished" + time + " \u00b7 older place of this name",
+        }, "where a mark is, and how far");
+        Equal((history.Marks[0].Better, history.Marks[0].Worse, history.Marks[1].Better), ("5, 33", "0 to 2, 7, 9, 10", "0 to 34"), "a long row of orbits by its ends");
+        SolveEntry entry = K2HistOpen(SolveHistory.PageSize, K2HistLived).History.Moves.Shown!.Entries[0];
+        Equal(SolveHistoryWords.Name(entry with { Class = "return", Letters = 622, Partial = null }, _ => "Restore checkpoint"), "Return to a marked place, 622 turns");
+    }
+
+    // Never: a return is sent that the solver did not agree to, with the words before their eyes; or twice for one agreement.
+    private static void K2HistAReturnIsAskedFirst()
+    {
+        (SolveHistory history, K2HistHost host) = K2HistMarked(); string mark = SolveHistory.Of(6);
+        Equal(history.Why(K2HistReturn, mark), null); K2HistNotSent(history.Press(K2HistReturn, mark, host), null, "a return that nobody was asked about");
+        HistoryQuestion asked = history.Asked ?? throw new Exception("no question");
+        Equal(asked.Text, "Return to \u201cfirst try\u201d: 1 turn. More pieces home in orbits 0 to 34. Roles, filters, layout and locks stay as they are now. One undo takes it back.");
+        Equal((asked.Row, asked.Yes), (K2HistReturn, "Return"));
+        Equal((asked with { Mark = asked.Mark! with { Better = "", Worse = "7" } }).Text, "Return to \u201cfirst try\u201d: 1 turn. Fewer pieces home in orbit 7. Roles, filters, layout and locks stay as they are now. One undo takes it back.");
+        Equal((asked with { Mark = asked.Mark! with { Better = "5, 33", Worse = "0 to 2" } }).Text.Split(". ")[2], "Fewer pieces home in orbits 0 to 2");
+        K2HistNotSent(history.Press(K2HistReturn, asked.Argument, host), SolveHistory.NotAsked, "a return whose question no frame has shown");
+        history.Press(K2HistReturn, mark, host); history.Step(host, false); K2HistNotSent(history.Press(K2HistReturn, mark, host), null, "a second press on the first control");
+        history.Step(host, false); K2HistNotSent(history.Press(K2HistReturn, mark + ":2", host), SolveHistory.NotAsked, "a return with another number of turns");
+        history.Press(K2HistReturn, SolveHistory.Of(4), host); history.Step(host, false); K2HistNotSent(history.Press(K2HistReturn, asked.Argument, host), SolveHistory.NotAsked, "the answer to the question about another mark");
+        history.Press(K2HistReturn, mark, host); history.Step(host, false); SolvePress press = history.Press(K2HistReturn, asked.Argument, host);
+        Check(press is { Row: K2HistReturn, Confirms: true, Why: null } && JsonNode.DeepEquals(JsonNode.Parse(press.Args!), JsonNode.Parse("{\"checkpoint\":{\"record\":\"checkpoint/first try\",\"version\":2},\"confirm\":true}")), "the return is not to the mark: " + press.Args);
+        K2HistNotSent(history.Press(K2HistReturn, asked.Argument, host), SolveHistory.NotAsked, "one agreement for two returns");
+        // Another step of the solve takes the question with it.
+        history.Press(K2HistReturn, mark, host); history.Step(host, false); history.Take(K2HistReceipt("marks page")); Equal(history.Asked, null, "a question about the state before");
+        // The older place of the name has a return of its own; the list of the entries may be scrolled meanwhile.
+        (history, host) = K2HistMarked(); history.Press(K2HistReturn, SolveHistory.Of(2), host); history.Step(host, false); history.Step(host, false); press = history.Press(K2HistReturn, history.Asked!.Argument, host);
+        Equal((long)JsonNode.Parse(press.Args!)!["checkpoint"]!["version"]!, 1L, "the version of the older place");
+        // The line that the Console wrote names the place too.
+        Equal(history.Why(K2HistReturn, "{\"record\":\"checkpoint/before Jumble\",\"version\":1}"), null);
+    }
+
+    // Never: no way back, and the solver is not told why.
+    private static void K2HistAReturnThatCannotBeSaysWhy()
+    {
+        JsonNode locked = K2HistValue("marks locked");
+        (SolveHistory history, K2HistHost host) = K2HistMarked(value => value["marks"] = locked["marks"]!.DeepClone());
+        const string why = "The return would change locked orbits: 4."; Check(history.Marks.Count == 3 && history.Marks.All(mark => mark.Why == why), "a mark without its reason");
+        Equal((history.Why(K2HistReturn, SolveHistory.Of(6)), SolveHistoryWords.Detail(history.Marks[1], TimeZoneInfo.Utc)), (why, "entry 3 \u00b7 0 of 35 orbits finished \u00b7 2026-12-25 11:03"), "a place that no return leads to is so many turns away");
+        K2HistNotSent(history.Press(K2HistReturn, SolveHistory.Of(6), host), why, "a return over a lock"); Equal((history.Asked, history.Refused!.Value.Why), ((HistoryQuestion?)null, why));
+        foreach (string? none in new[] { null, "history:5", "first try" }) K2HistNotSent(history.Press(K2HistReturn, none, host), SolveHistory.NeedsMark, "a return to " + none);
+        var closed = new SolveHistory(); Equal((closed.Why(K2HistReturn, SolveHistory.Of(6)), closed.Why(K2HistMark, null)), (SessionRows.NoSession, SessionRows.NoSession));
+        string panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs");
+        Check(panel.Contains("if (mark.Why is { } why) above.AddChild(Line(why, ", StringComparison.Ordinal), "the reason stands only in a tooltip");
+    }
+
+    // Never: a name goes to another place without the solver's word.
+    private static void K2HistATakenNameIsAskedFirst()
+    {
+        (SolveHistory history, K2HistHost host) = K2HistMarked(); JsonNode revision = JsonNode.Parse(K2HistRecord.Value["marks page"].Present.Revision())!;
+        SolvePress press = history.Press(K2HistMark, "a \"new\" place", host); JsonNode args = JsonNode.Parse(press.Args!)!;
+        Check(press is { Row: K2HistMark, Confirms: false } && args["confirm"] == null && (string)args["name"]! == "a \"new\" place" && JsonNode.DeepEquals(args["revision"], revision), "a new name: " + press.Args);
+        history.Name(); Equal(history.Naming, true);
+        K2HistNotSent(history.Press(K2HistMark, "first try", host), null, "a taken name"); HistoryQuestion asked = history.Asked!;
+        Equal((asked.Text, asked.Yes, asked.Row), ("\u201cfirst try\u201d is the place at entry 5. Give the name to this place? The older place stays.", "Mark this place", K2HistMark));
+        K2HistNotSent(history.Press(K2HistMark, asked.Argument, host), SolveHistory.NotAsked, "a name whose question no frame has shown");
+        history.Press(K2HistMark, "first try", host); history.Step(host, false); K2HistNotSent(history.Press(K2HistMark, "first try", host), null, "the Enter key once more on the same name");
+        // No: the name can be changed. No once more: nothing is marked.
+        history.Stay(); Equal((history.Asked, history.Naming), ((HistoryQuestion?)null, true)); history.Stay(); Equal(history.Naming, false);
+        history.Name(); history.Press(K2HistMark, "first try", host); history.Step(host, false); press = history.Press(K2HistMark, history.Asked!.Argument, host); args = JsonNode.Parse(press.Args!)!;
+        Equal((press.Row, press.Confirms, (bool)args["confirm"]!, (string)args["name"]!, history.Naming), (K2HistMark, true, true, "first try", true), "the solver's word for the name");
+        // The host refuses a name that was taken before the list could be read; its words stay beside the name.
+        history.Name(); history.Sent(history.Press(K2HistMark, "x", host), new SentCall(SentState.NotSent, Why: "no")); Equal((history.Refused!.Value.Why, history.Naming), ("no", true), "a refused name is to be written once more");
+        history.Take(K2HistReceipt("marks page")); Equal(history.Naming, true, "a turn takes the name that is being written"); history.Take(K2HistReceipt("marks page", K2HistMark) with { Outcome = CommandOutcome.Refused }); Equal(history.Naming, true, "a refused name takes its field with it"); history.Take(K2HistReceipt("marks page", K2HistMark)); Equal(history.Naming, false, "the place is marked and the field stays");
+    }
+
+    // Never: the window stands still for seconds and has not said so; or it sends a long return for a solve that has gone on.
+    private static void K2HistALongReturnIsSaidBeforeTheWindowStandsStill()
+    {
+        SolvePress? Agreed(long turns, out SolveHistory history, out K2HistHost host)
+        {
+            (history, host) = K2HistMarked(value => K2HistFar(value, turns)); history.Press(K2HistReturn, SolveHistory.Of(6), host); history.Step(host, false);
+            Equal(history.Asked!.Text.EndsWith(" The window stands still until it is done.", StringComparison.Ordinal), turns >= SolveHistory.LongWay, "the solver agrees to a long wait unknowingly");
+            return history.Press(K2HistReturn, history.Asked!.Argument, host);
+        }
+        int asked = 0; string? Free() { asked++; return null; }
+        Check(Agreed(SolveHistory.LongWay - 1, out SolveHistory history, out K2HistHost host) is { Row: K2HistReturn } && history.Going == null && history.Go(Free) == null, "a short return waits");
+        K2HistNotSent(Agreed(3_000_000, out history, out host)!, null, "a long return before its words"); int told = 0; history.Changed += () => told++;
+        Equal((history.Going, history.Asked), ("Returning to \u201cfirst try\u201d: 3000000 turns. The window stands still until it is done.", (HistoryQuestion?)null));
+        for (int frame = 0; frame < SolveHistory.ShownFrames; frame++) { Equal(history.Go(Free), null, "frame " + frame); history.Step(host, false); Check(history.Going != null, "the words went before the return"); }
+        Check(history.Go(Free) is { Row: K2HistReturn, Confirms: true } sent && (int)JsonNode.Parse(sent.Args!)!["checkpoint"]!["version"]! == 2, "the return was not sent"); Equal((asked, history.Going, history.Go(Free)), (1, (string?)null, (SolvePress?)null), "it was sent twice");
+        Check(SolveHistory.ShownFrames >= 3, "a rebuilt panel takes two frames to stand");
+        // The solve goes on while the words come to the screen, or a key that was on its way ends as the return is sent.
+        Agreed(3_000_000, out history, out host); history.Take(K2HistReceipt("marks page")); Equal((history.Going, history.Refused?.Why), ((string?)null, SessionGate.Changed)); for (int i = 0; i < 9; i++) Equal(history.Go(Free), null, "a return for the state before");
+        Agreed(3_000_000, out SolveHistory late, out host); for (int i = 0; i < SolveHistory.ShownFrames; i++) late.Go(Free); Equal(late.Go(() => { late.Take(K2HistReceipt("marks page")); return null; }), null, "a key came first"); Equal(late.Refused?.Why, SessionGate.Changed);
+        Agreed(3_000_000, out history, out host); for (int i = 0; i < SolveHistory.ShownFrames; i++) history.Go(Free); Check(history.Go(() => "busy") is { Row: null, Why: "busy" }, "a return while a key cannot be ended"); Equal((history.Refused?.Why, history.Going), ("busy", (string?)null));
+        // Another press, or another solve, comes instead of it.
+        Agreed(3_000_000, out history, out host); history.Press(K2HistReturn, SolveHistory.Of(4), host); Equal(history.Going, null, "two returns at once");
+        Agreed(3_000_000, out history, out host); history.Close(); Equal((history.Going, history.Go(Free)), ((string?)null, (SolvePress?)null), "a return into another solve");
+    }
+
+    // Never: a mark of another solve or a way that was counted before the last step is pressed; or a list that did not come looks like no marks.
+    private static void K2HistMarksAreOfTheStateThatStands()
+    {
+        (SolveHistory history, K2HistHost host) = K2HistMarked(); history.Take(K2HistReceipt("marks page"));
+        K2HistNotSent(history.Press(K2HistReturn, SolveHistory.Of(6), host), SolveHistory.Again, "a way from the state before"); history.Step(host, true); Equal(host.Marks, 1, "a reading while a turn moves");
+        history.Step(host, false); history.Step(host, false); Equal((host.Marks, history.Why(K2HistReturn, SolveHistory.Of(6))), (2, (string?)null));
+        // A key opened the next state under the reading: what it says is of the one before.
+        history.Take(K2HistReceipt("marks page")); history.Step(host, false); SolveHistory open = history; host.Meanwhile = () => { host.Meanwhile = null; open.Take(K2HistReceipt("marks page")); }; history.Step(host, false);
+        Equal(history.Why(K2HistReturn, SolveHistory.Of(6)), SolveHistory.Again, "a reading of the state before");
+        history.Name(); history.Take(K2HistReceipt("opened first")); Equal((history.Marks.Count, history.Naming), (0, false), "marks of another solve");
+        // A solve without a mark is asked for them once, and again when one is made.
+        // A key opened another solve under the reading: the marks of the one that was left are not shown in it.
+        (SolveHistory left, K2HistHost behind) = K2HistMarked(); left.Take(K2HistReceipt("marks page")); left.Step(behind, false); behind.Meanwhile = () => { behind.Meanwhile = null; left.Take(K2HistReceipt("opened first")); }; left.Step(behind, false);
+        Equal((behind.Marks, left.Marks.Count, left.Why(K2HistReturn, SolveHistory.Of(6))), (2, 0, SolveHistory.Again), "marks of the solve that was left");
+        host.Now = K2HistTold; history.Take(K2HistReceipt("history first")); history.Step(host, false); history.Step(host, false); int read = host.Marks; history.Take(K2HistReceipt("history first")); history.Step(host, false); history.Step(host, false); Equal(host.Marks, read, "each turn reads the marks of a solve that has none");
+        history.Take(K2HistReceipt("history first", K2HistMark)); history.Step(host, false); history.Step(host, false); Equal(host.Marks, read + 1, "a new mark is not read");
+        (history, host) = K2HistMarked(); host.Fails = null; host.Says = (name, answer) => name == "marks" ? "{}" : answer; history.Take(K2HistReceipt("marks page")); history.Step(host, false); history.Step(host, false);
+        Check(!string.IsNullOrWhiteSpace(history.Unmarked) && history.Why(K2HistReturn, SolveHistory.Of(6)) == history.Unmarked, "a list that did not come: " + history.Unmarked);
+        host.Says = (_, answer) => answer; history.ReadAgain(); history.Step(host, false); history.Step(host, false); Equal((history.Unmarked, history.Marks.Count), ((string?)null, 3), "Read again reads the marks again");
+    }
+
+    private static void K2HistTheShellSendsWhatTheSolverAgreedTo()
+    {
+        string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs"), panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs");
+        Check(SolveHistory.Handles(K2HistReturn, null) && SolveHistory.Handles(K2HistMark, null) && SolveHistory.Handles(K2HistMark, "x"), "a row of the marks without its owner");
+        Equal(Regex.Matches(adapter, @"_history\.Go\(seat\.Prepare\)").Count, 1, "the return that waits is sent at one place"); Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 1, "a second way to the session");
+        // Its words are on the screen before the call: the panel shows them where the question stood.
+        Check(panel.Contains("if (history.Going is { } going) said.AddChild(Line(going, \"AccentLabel\"));", StringComparison.Ordinal), "the words of a long return have no place");
+        Check(!Regex.IsMatch(panel, "[Rr]emove|[Dd]elete"), "a row removes a mark");
+        // A dock that was out of sight is drawn after the frame gave the focus: the field takes the keys as it appears.
+        Check(Regex.IsMatch(panel, @"if \(naming && !PlaceName\.Visible\) PlaceName\.CallDeferred\(Control\.MethodName\.GrabFocus\);\s*PlaceName\.Visible = naming;"), "the field for the name does not take the keys");
     }
 }

@@ -30,11 +30,13 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     // How far the solver has scrolled into the entry at the top. Settling: a rebuilt list still has to go back there, for the
     // two frames that its layout takes (from); after them the scroll is the solver's again.
     private double into;
-    private bool settling, stale = true;
+    private bool settling, stale = true, places;
     private ulong from;
 
     public VBoxContainer List { get; } = new() { Name = "HistoryRows", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     public ScrollContainer Scroll => scroll;
+    // The name of the place that the solver marks. The host refuses a name that it cannot keep.
+    public LineEdit PlaceName { get; } = new() { Name = "PlaceName", Visible = false, PlaceholderText = "Name of this place", MaxLength = 80, TooltipText = "Enter marks the place, Escape lets go" };
     // Why a row cannot run now, or null (RowGate). The press is the shell's to carry out.
     public Func<string, string?, string?>? Unavailable { get; set; }
     // The macro of a record, for its tile beside its name.
@@ -44,7 +46,12 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     public SolveHistoryPanel(SolveHistory history, LayoutHistory window, Func<TokenSet> tokens, Func<string, string?> label)
     {
         (this.history, this.window, this.tokens, this.label, Name) = (history, window, tokens, label, "SolveHistoryPanel");
-        AddChild(head); AddChild(new HSeparator()); AddChild(said);
+        AddChild(head); AddChild(new HSeparator()); AddChild(said); AddChild(PlaceName);
+        PlaceName.GuiInput += e =>
+        {
+            if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { PlaceName.AcceptEvent(); Callable.From(history.Stay).CallDeferred(); }
+            NameFieldKeys.SubmitLater(PlaceName, e, name => { if (name.Trim() is { Length: > 0 } given) Send(SolveHistory.MarkRow, given); });
+        };
         scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         VScrollBar bar = scroll.GetVScrollBar();
@@ -112,8 +119,12 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         SessionWidgets.Clear(head); SessionWidgets.Clear(said); SessionWidgets.Clear(List);
         if (!ReferenceEquals(t, measured)) Measure(t);
         Head(t); Said(t, list);
+        if (!history.Naming) PlaceName.Text = "";
+        bool naming = history.Naming && !history.ShowsLayout;
+        if (naming && !PlaceName.Visible) PlaceName.CallDeferred(Control.MethodName.GrabFocus);
+        PlaceName.Visible = naming;
         var above = new VBoxContainer { Name = "HistoryAbove" }; List.AddChild(above);
-        if (history.ShowsLayout) Window(t, above);
+        if (history.ShowsLayout) Window(t, above); else if (places) Places(t, above);
         Notices(above, list);
         top = above.GetCombinedMinimumSize().Y;
         above.Resized += () => { top = above.Size.Y; Settle(); };
@@ -199,14 +210,36 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     // What the solver has to see wherever the list stands: a jump that stopped, a question, and why a press was not carried out.
     private void Said(TokenSet t, SolveList list)
     {
+        if (!history.ShowsLayout)
+        {
+            var row = new HFlowContainer { Name = "HistoryPlaces" }; said.AddChild(row);
+            row.AddChild(Press(t, "", "Mark this place in the solve, to return to it later", SolveHistory.MarkRow, null, "Mark this place"));
+            if (history.Marks.Count > 0) row.AddChild(SessionWidgets.Tool(places ? "fold.open" : "fold.closed", "The places that you marked", t, () => { places = !places; Refresh(); }, $"Marked places ({history.Marks.Count})"));
+            if (history.Unmarked is { } unread) { said.AddChild(Line("The marked places could not be read: " + unread, "DimLabel")); said.AddChild(ReadAgain()); }
+        }
         if (list.Shown?.Rollback is { Target: { } target } stopped && stopped.Landed < stopped.Of)
         {
             said.AddChild(Line(SolveHistoryWords.Stopped(stopped), "AccentLabel"));
             said.AddChild(Press(t, "history.roll", "", SolveHistory.RollRow, SolveHistory.Of(target), "Go on"));
         }
+        if (history.Going is { } going) said.AddChild(Line(going, "AccentLabel"));
         if (history.Asked is { } asked) said.AddChild(Question(asked));
         if (history.Refused is { } refused && refused.Layout == history.ShowsLayout) said.AddChild(Line(refused.Why, "AccentLabel"));
     }
+
+    // The marked places, the newest first, above the entries: one may be at an entry that was undone, or far down.
+    private void Places(TokenSet t, Control above)
+    {
+        foreach (SolveMark mark in history.Marks)
+        {
+            above.AddChild(Row(false, !mark.Newest, mark.Name, SolveHistoryWords.Detail(mark, TimeZoneInfo.Local), null, Return(t, mark, "Return \u2026")));
+            if (mark.Why is { } why) above.AddChild(Line(why, "MicroLabel"));
+        }
+        above.AddChild(new HSeparator());
+    }
+
+    private Button Return(TokenSet t, SolveMark mark, string text) =>
+        Press(t, "history.roll", $"Return to \u201c{mark.Name}\u201d: {SolveHistory.Counted(mark.Turns, "turn")}", SolveHistory.ReturnRow, SolveHistory.Of(mark.Saved), text);
 
     // Above the entries: why there are none, and what the host could not record.
     private void Notices(Control above, SolveList list)
@@ -244,7 +277,8 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     private Control EntryRow(TokenSet t, SolveHistoryPage page, SolveEntry entry)
     {
         bool open = history.Opened == entry.Entry, here = page.At == entry.Entry; string argument = SolveHistory.Of(entry.Entry);
-        string detail = SolveHistoryWords.Detail(entry, TimeZoneInfo.Local) + (here ? " \u00b7 now" : "");
+        string marks = page.Layout ? "" : string.Concat(history.Marks.Where(one => one.Entry == entry.Entry).Select(one => $"marked \u201c{one.Name}\u201d \u00b7 "));
+        string detail = marks + SolveHistoryWords.Detail(entry, TimeZoneInfo.Local) + (here ? " \u00b7 now" : "");
         Control row = Row(here, entry.State is not ("applied" or "not_undoable"), SolveHistoryWords.Name(entry, label), detail,
             Press(t, open ? "fold.open" : "fold.closed", open ? "Hide what can be done with this entry" : "Show what can be done with this entry", SolveHistory.ToggleRow, argument), null, SolveHistoryWords.Macros(entry.Origin));
         row.SetMeta("entry", entry.Entry);
@@ -264,6 +298,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         {
             row.AddChild(Press(t, "history.partial", "Step back one move inside this entry", SolveHistory.PartialRow, argument));
             if (Roll(t, entry.Entry) is { } roll) row.AddChild(roll);
+            foreach (SolveMark place in history.Marks.Where(one => one.Entry == entry.Entry)) row.AddChild(Return(t, place, $"Return to \u201c{place.Name}\u201d \u2026"));
             row.AddChild(Press(t, "history.copy", "Copy this entry's moves as script text", HistoryWord.CopyRow, argument));
             row.AddChild(Press(t, "history.replay", "Bring this entry's moves back as a preview you commit; the replay itself never commits", PreviewWords.BuildRow, argument));
             (long first, long last) = history.Stretch(entry.Entry);
