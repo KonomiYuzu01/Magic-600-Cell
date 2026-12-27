@@ -142,9 +142,9 @@ public sealed partial class PastViewPanel : VBoxContainer
 
     public PastViewPanel(PastView view, Func<long, (int? Step, int Total)> describe)
     {
-        (_view, _describe, Name, FocusMode) = (view, describe, "PastView", FocusModeEnum.None);
+        (_view, _describe, Name) = (view, describe, "PastView");
         _head = ChromeWidgets.Text("", "MicroLabel", true); _head.Name = "PastHead"; _head.SizeFlagsHorizontal = SizeFlags.ExpandFill; AddChild(_head);
-        _stage = new Control { Name = "PastStage", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore, FocusMode = FocusModeEnum.None }; AddChild(_stage);
+        _stage = new Control { Name = "PastStage", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore }; AddChild(_stage);
         _status = ChromeWidgets.Text("", "DimLabel"); _status.Name = "PastStatus"; _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.HorizontalAlignment = HorizontalAlignment.Center; _status.VerticalAlignment = VerticalAlignment.Center; _status.SetAnchorsPreset(LayoutPreset.FullRect); _status.MouseFilter = MouseFilterEnum.Ignore;
         _stage.AddChild(_status); Refresh();
