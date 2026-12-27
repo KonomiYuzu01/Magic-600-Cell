@@ -123,7 +123,8 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (MenuRow < 0 || MenuRow >= Rows.Count) return;
         AliasFor = Rows[MenuRow]; MenuRow = -1; Query.Text = "=" + (AliasFor.Alias ?? ""); Query.CaretColumn = Query.Text.Length; Selected = 0; Refresh(); Query.GrabFocus();
     }
-    public void MenuBind() { if (MenuRow < 0 || MenuRow >= Rows.Count) return; PaletteRow row = Rows[MenuRow]; MenuRow = -1; Close(); Safe.Raise(Bind, row); }
+    public bool Bindable(PaletteRow row) => Bind != null && Model.CanBind(row.Command);
+    public void MenuBind() { if (MenuRow < 0 || MenuRow >= Rows.Count || !Bindable(Rows[MenuRow])) return; PaletteRow row = Rows[MenuRow]; MenuRow = -1; Close(); Safe.Raise(Bind, row); }
     // ADR-D03.49 (A17): where the host edits radial menus, the row menu also adds its row to one of them. The host
     // gives the menus that take a row; with none given the row menu is as it was. The host runs radial.edit.
     public Func<IEnumerable<RadialMenu>>? RadialTargets { get; set; }
@@ -354,7 +355,7 @@ public sealed partial class CommandPalette : ChromeOverlay
             void Item(string name, string text, string tip, Action act) { Button b = ChromeWidgets.Tool(text, tip); b.Name = name; b.FocusMode = FocusModeEnum.All; b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); }; menu.AddChild(b); }
             Item("RowPin", row.Pinned ? "Unpin (P)" : "Pin (P)", "A pinned row stays at the top", MenuPin);
             Item("RowAlias", "Alias (A)", "Give the row a second name of your own", MenuAlias);
-            Item("RowBind", "Bind a key (B)", "The next key you press runs this command", MenuBind);
+            if (Bindable(row)) Item("RowBind", "Bind a key (B)", "The next key you press runs this command", MenuBind);
             if (RadialTargets?.Invoke() is { } targets)
                 foreach (RadialMenu target in targets)
                 {

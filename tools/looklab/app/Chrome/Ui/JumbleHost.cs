@@ -856,6 +856,7 @@ public sealed partial class JumbleHost
     private void Follow(JumbleState state)
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
+        if (!Samples && !state.Mode && Naming.Named != null) Naming.Unname();
         Entry.Follow(state, Samples);
         ShowLayerKeys();
         frame.SetModeCell(JumbleChrome.ModeCell(state), state.LatticeFlag

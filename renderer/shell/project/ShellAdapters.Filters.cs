@@ -68,6 +68,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         seat.Feed.Received += Received;
         seat.Frame.Recoloured += Redraw;
         seat.Frame.Rebuilt += Dress;
+        ShellAdapters.Lifecycle.ModeChanged += OnModeChanged;
         D02.ShellStyle.Filtered = _filter.PictureAt;
         D02.ShellStyle.Counted = _filter.MarkedAt;
         D02.ShellStyle.CountedInk = () => seat.Frame.Tokens.Colour("lamp.active");
@@ -83,11 +84,14 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             seat.Feed.Received -= Received;
             seat.Frame.Recoloured -= Redraw;
             seat.Frame.Rebuilt -= Dress;
+            ShellAdapters.Lifecycle.ModeChanged -= OnModeChanged;
             (D02.ShellStyle.Filtered, D02.ShellStyle.Counted, D02.ShellStyle.CountedInk) = (null, null, null);
         }
         _signs.Clear();
         (_seat, _host, _panel, _jumble, _adopted, _styled, _signed) = (null, null, null, null, 0, -1, null);
     }
+
+    private void OnModeChanged(string? _, string? __) => Redraw();
 
     public void Forget()
     {
@@ -228,9 +232,13 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && _filter.Now is { Jumble: false } && SolveFilterRows.All.Contains(command);
+    public bool Handles(string command, string? argument) => _seat != null && (_jumble == null || _filter.Now is { Jumble: false }) && SolveFilterRows.All.Contains(command);
 
-    public string? Unavailable(string command, string? argument) => command switch
+    // Opening the panel and choosing the working orbit ask the host nothing, so a count or a filter at work does not hold them.
+    private string? Closed(string command) =>
+        command is SolveFilterRows.Open or SolveFilterRows.Working && _filter.Now is { Jumble: false } ? null : _filter.Closed;
+
+    public string? Unavailable(string command, string? argument) => Closed(command) ?? command switch
     {
         SolveFilterRows.Edit => _filter.NoEdit,
         SolveFilterRows.Preset => Preset(argument) is { Not: { } not } ? not : null,

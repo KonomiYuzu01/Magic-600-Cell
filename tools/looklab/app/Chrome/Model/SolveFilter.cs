@@ -225,7 +225,9 @@ public sealed class SolveFilter
     /// <summary>The kept count that the solver asked for, fresh or not, or null while there is none.</summary>
     public FilterCount? Counted => s.Doing is Doing.Counting or Doing.Staging or Doing.Staged ? null : s.Now?.Counts.FirstOrDefault(one => one.Predicate == s.Asked);
     /// <summary>What the Apply button applies, or null while it cannot be pressed.</summary>
-    public string? Applicable => !Busy && s.Current && Counted is { Fresh: true } count ? count.Preview : null;
+    public string? Applicable => Not() == null && !Busy && s.Current && Counted is { Fresh: true } count ? count.Preview : null;
+    /// <summary>Why no filter question can run now, or null (one mode and state guard shared by panel, Enter and command search).</summary>
+    public string? Closed => Not();
 
     /// <summary>The picture that a frame of this revision draws, or null for every piece. While the present state is counted it is
     /// the one before, which goes with the pieces and is marked as earlier (<see cref="Sign"/>).</summary>
@@ -330,7 +332,7 @@ public sealed class SolveFilter
     public void Edit() { if (NoEdit == null) SetText(s.Now!.Filter!.Text); }
 
     // Why nothing can be asked of the host now, or null. A count that still runs gives way to the next one.
-    private string? Not() => s.Now == null ? SessionRows.NoSession : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? "It still works on the last press." : null;
+    private string? Not() => s.Now == null ? SessionRows.NoSession : s.Now.Jumble ? SolveRail.JumbleOff : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? "It still works on the last press." : null;
 
     private bool Begin(Action<IFilterHost> again)
     {
@@ -344,7 +346,7 @@ public sealed class SolveFilter
     /// <summary>Counts the two conditions: any of the orbits, the places on the cells that share a face with the cell, or both.</summary>
     public void CountConditions(IFilterHost host)
     {
-        if (NoConditions is { } no) { s.Problem = no; return; }
+        if ((Not() ?? NoConditions) is { } no) { s.Problem = no; return; }
         (int? cell, string? bad) = s.Near.Trim().Length == 0 ? (null, null) : CapNaming.Parse(s.Near);
         if (bad != null) { s.Problem = bad; return; }
         var conditions = new List<string>();
@@ -357,7 +359,7 @@ public sealed class SolveFilter
     public string? NoLayer => s.Around.Trim().Length == 0 ? "Type a cell first" : s.Depth == null ? "Choose a layer" : null;
     public void CountLayer(IFilterHost host)
     {
-        (int? cell, string? bad) = NoLayer is { } no ? (null, no) : CapNaming.Parse(s.Around);
+        (int? cell, string? bad) = (Not() ?? NoLayer) is { } no ? (null, no) : CapNaming.Parse(s.Around);
         if (cell is not { } around) { s.Problem = bad; return; }
         if (!Begin(CountLayer)) return;
         s.Layer = (around, s.Depth!.Value);
@@ -367,7 +369,7 @@ public sealed class SolveFilter
     public string? NoText => s.Text.Trim().Length == 0 ? "Type an expression first" : null;
     public void CountText(IFilterHost host)
     {
-        if (NoText is { } no) { s.Problem = no; return; }
+        if ((Not() ?? NoText) is { } no) { s.Problem = no; return; }
         Prepare(host, "{\"text\":" + JsonSerializer.Serialize(s.Text.Trim()) + "}", CountText);
     }
 
@@ -375,6 +377,7 @@ public sealed class SolveFilter
     public string? NoEverything => s.Now is { Applied: "none" } or null ? "Every piece shows" : s.Now.Pairs.TryGetValue("left_out", out FilterPair left) && left.Pieces == 0 ? "Every piece shows" : null;
     public void Everything(IFilterHost host)
     {
+        if (Not() is { } no) { s.Problem = no; return; }
         if (NoEverything != null) return;
         Prepare(host, """{"text":"all"}""", Everything);
         s.Everything = s.Asked != null;
@@ -396,7 +399,7 @@ public sealed class SolveFilter
     public string? NoPreset => s.Orbits.Count == 1 ? null : "Choose one orbit first";
     public void Preset(IFilterHost host, string preset)
     {
-        if (NoPreset is { } no) { s.Problem = no; return; }
+        if ((Not() ?? NoPreset) is { } no) { s.Problem = no; return; }
         int orbit = s.Orbits.First();
         Stage(host, SolveFilterRows.Preset, "{\"object\":{\"id\":" + orbit.ToString(CultureInfo.InvariantCulture) + ",\"kind\":\"orbit\"},\"preset\":" + JsonSerializer.Serialize(preset) + "}", again => Preset(again, preset));
     }
@@ -404,7 +407,7 @@ public sealed class SolveFilter
     public string? NoLoad(string? name) => s.Now?.Saved.FirstOrDefault(one => one.Name == name) is not { } saved ? "No focus layer has this name" : saved.Why;
     public void Load(IFilterHost host, string name)
     {
-        if (NoLoad(name) is { } no) { s.Problem = RowWords.Plain(no); return; }
+        if ((Not() ?? NoLoad(name)) is { } no) { s.Problem = RowWords.Plain(no); return; }
         Stage(host, SolveFilterRows.Load, "{\"filter\":" + s.Now!.Saved.First(one => one.Name == name).Filter + "}", again => Load(again, name));
     }
 
@@ -425,6 +428,7 @@ public sealed class SolveFilter
     public void Apply(IFilterHost host, string shown)
     {
         if (Busy) return;
+        if (Not() is { } no) { s.Problem = no; return; }
         if (Applicable != shown) { s.Problem = Late; return; }
         (s.Problem, s.Done) = (null, null);
         Send(host, Doing.Applying, SolveFilterRows.Apply, "{\"preview\":" + shown + "}");

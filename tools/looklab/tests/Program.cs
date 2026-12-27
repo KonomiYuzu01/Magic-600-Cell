@@ -550,6 +550,8 @@ internal static partial class Program
         tests.AddRange(K2TimeTests());
         // K2: a solver's own tool draws on the puzzle itself.
         tests.AddRange(K2MarksTests());
+        // K2: into Jumble and out again, in the window.
+        tests.AddRange(K2CrossingTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

@@ -29,6 +29,9 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>The solve that is open.</summary>
     OpenSolve Open => OpenSolve.None;
 
+    /// <summary>The mode changed within the open solve: (old mode, new mode), told once per adoption.</summary>
+    event Action<string?, string?>? ModeChanged { add { } remove { } }
+
     /// <summary>What happens in it, for every part of the window that shows or sounds it (SolveEventsLive.cs).</summary>
     SolveEventsLive Events { get; }
 
@@ -113,6 +116,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public string? Unread => _lifecycle?.Unread;
     public int ExitCode => _lifecycle?.ExitCode ?? 0;
     public SolveEventsLive Events { get; } = new();
+    public event Action<string?, string?>? ModeChanged;
 
     // The events wait for their picture here. A switch of the solve does not: it is made where the comparison finds it.
     void IShellAdapter.Step(ulong adopted)
@@ -207,6 +211,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
         lifecycle.Changed = () => Switched(seat, lifecycle);
+        lifecycle.ModeChanged += OnModeChanged;
         lifecycle.Listed = ShellAdapters.Solves.Folder;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
@@ -540,6 +545,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             seat.Frame.Say(words, true);
         }
     }
+
+    private void OnModeChanged(string? oldMode, string? newMode) => ModeChanged?.Invoke(oldMode, newMode);
 
     // SessionLifecycle.Changed: the earlier solve's marks, picks and words go first, so that nothing the shell then reads meets
     // them. The shell forgets that session's preview, keys, jobs and history and takes the next one over (AdapterSeat.Switched).
