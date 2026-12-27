@@ -166,6 +166,7 @@ use crate::workspace::{
 };
 use library::MACRO_SELECT_ROW;
 use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
+use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
 pub mod check;
@@ -183,6 +184,7 @@ pub mod library;
 mod lifecycle;
 pub mod listing;
 pub mod macro_notes;
+pub mod marks;
 mod names;
 pub mod notes;
 mod origins;
@@ -926,7 +928,8 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
         return Err(Error::new(code::ARGUMENT_FORM, "the arguments are not an object"));
     };
     // A row that confirms a release takes an optional boolean `confirm` beside its table arguments (draft; LI.26).
-    let confirmable = row.has_gate("confirm") || row.action_guard.is_some() || row.id == POLICY_ROW;
+    let confirmable =
+        row.has_gate("confirm") || row.action_guard.is_some() || [POLICY_ROW, SAVE_ROW].contains(&&*row.id);
     if confirmable && args.get("confirm").is_some_and(|confirm| !matches!(confirm, Value::Bool(_))) {
         return Err(Error::new(code::ARGUMENT_FORM, "`confirm` is a boolean"));
     }
@@ -1082,6 +1085,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     ledger: history::Ledger,
     /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
     completion: completion::Completion,
+    marks: marks::Marks,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// ADR-D01.14's layout history: the undo and redo stacks of the completions whose row's undo class is `layout`
@@ -1240,6 +1244,7 @@ impl<S: Store> CommandLayer<S> {
             changes: BTreeMap::new(),
             ledger,
             completion,
+            marks: marks::Marks::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1499,6 +1504,10 @@ impl<S: Store> CommandLayer<S> {
         if roles::row(&stored.row) {
             self.replay_role_action(stored).map_err(|detail| unadmitted(&detail))?;
         }
+        if !self.may_return(stored) {
+            return Err(unadmitted("a return that was not confirmed, or that ends at no mark of the solve"));
+        }
+        self.replay_mark(stored).map_err(|detail| unadmitted(&detail))?;
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1686,7 +1695,7 @@ impl<S: Store> CommandLayer<S> {
             // row derives it; neither the producer nor the chooser runs again (KN3.9). Only the solver's own action
             // commits a word (KN5.15).
             TransactionKind::JumbleWord => {
-                if stored.row != JUMBLE_WORD_ROW || self.jumbled.is_none() {
+                if ![JUMBLE_WORD_ROW, RESTORE_ROW].contains(&&*stored.row) || self.jumbled.is_none() {
                     return Err(broken("a word commit is not a menu word of `jumble.word.commit` with Jumble on"));
                 }
                 if !matches!(stored.caller, Caller::Shell) {
@@ -3081,7 +3090,10 @@ impl<S: Store> CommandLayer<S> {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
                 self.exclusive_free()
             }
-            "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
+            SAVE_ROW | RESTORE_ROW if self.commit_held => {
+                Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"))
+            }
+            SAVE_ROW | RESTORE_ROW | "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW => Ok(()),
             MACRO_SAVE_ROW | MACRO_SELECT_ROW | MACRO_METADATA_ROW | COMPLETION_ROW | SOLVE_NOTE_ROW => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
@@ -3442,6 +3454,8 @@ impl<S: Store> CommandLayer<S> {
                 self.check_solve_record(COMPLETION_ROW, &invocation.args).map(|()| (None, Status::Accepted))
             }
             SOLVE_NOTE_ROW => self.write_solve_note(caller, invocation, request),
+            SAVE_ROW => self.save_mark(caller, invocation, request, &row),
+            RESTORE_ROW => self.return_to_mark(caller, invocation, request),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
@@ -4342,6 +4356,7 @@ impl<S: Store> CommandLayer<S> {
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
         self.follow_completion(&transaction, &tree);
+        self.follow_marks(&transaction);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -6803,7 +6818,7 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(String, Vec<RecordWrite>), Error> {
         // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
         // customisations only by the solver's confirmation.
-        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX];
+        let kept = [OVERLAY_PREFIX, NOTE_PREFIX, SOLVE_NOTE_PREFIX, MARK_PREFIX];
         let kept = |name: &str| kept.iter().any(|prefix| name.starts_with(prefix));
         if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || kept(name)) {
             let detail =
@@ -6860,12 +6875,13 @@ impl<S: Store> CommandLayer<S> {
 }
 
 /// The prefixes of the records that one row writes, each with its row.
-const OWNERS: [(&str, &str); 5] = [
+const OWNERS: [(&str, &str); 6] = [
     (SAVED_SET_PREFIX, SET_SAVE_ROW),
     (GRIP_PREFIX, GRIP_REBIND_ROW),
     (MACRO_PREFIX, MACRO_SAVE_ROW),
     (NOTE_PREFIX, MACRO_METADATA_ROW),
     (SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW),
+    (MARK_PREFIX, SAVE_ROW),
 ];
 
 /// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`

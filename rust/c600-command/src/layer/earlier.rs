@@ -38,16 +38,31 @@ impl States {
     }
 }
 
-/// The words from one node to another: back over the first ones, then forward over the second ones, last first.
+/// The nodes from one to another: back over the first ones, then forward over the second ones, last first.
 #[derive(Default)]
-struct Way<'a> {
-    back: Vec<&'a Recipe>,
-    forward: Vec<&'a Recipe>,
+pub(super) struct Way<'a> {
+    back: Vec<&'a Node>,
+    forward: Vec<&'a Node>,
 }
 
 impl Way<'_> {
-    fn letters(&self) -> usize {
-        self.back.iter().chain(&self.forward).map(|recipe| recipe.primitive_count()).sum()
+    pub(super) fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.back.iter().chain(self.forward.iter().rev()).copied()
+    }
+
+    /// How many turns it has.
+    pub(super) fn letters(&self) -> usize {
+        self.nodes().map(|node| node.recipe.as_ref().map_or(node.twists.len(), Recipe::primitive_count)).sum()
+    }
+
+    /// Whether only retained words lie on it.
+    fn retained(&self) -> bool {
+        self.nodes().all(|node| node.recipe.is_some())
+    }
+
+    /// Whether Jumble is on all along it, or off.
+    pub(super) fn in_one_mode(&self) -> bool {
+        self.retained() || self.nodes().all(|node| !node.twists.is_empty())
     }
 }
 
@@ -95,11 +110,14 @@ impl<S: Store> CommandLayer<S> {
         while self.nodes[&root].recipe.is_some() {
             root = self.nodes[&root].parent;
         }
+        if let Some(state) = self.kept_state(node) {
+            return Ok(state);
+        }
         let states = &self.ledger.states;
         let kept = states.kept.get(&root).map(|state| (root, state));
         let last = states.last.as_ref().map(|(node, state)| (*node, state));
         let stored = [kept, last, Some((head, &self.current))].into_iter().flatten();
-        let ways = stored.filter_map(|(from, state)| Some((state, self.way(from, node)?)));
+        let ways = stored.map(|(from, state)| (state, self.way(from, node))).filter(|(_, way)| way.retained());
         let Some((state, way)) = ways.min_by_key(|(_, way)| way.letters()) else {
             let detail = format!(
                 "The state of this entry is no longer kept. Only the {EXITS} newest exits from Jumble keep theirs."
@@ -114,33 +132,46 @@ impl<S: Store> CommandLayer<S> {
         Ok(state)
     }
 
-    /// `None` when something else than retained words lies between the nodes.
-    fn way(&self, mut from: u64, mut to: u64) -> Option<Way<'_>> {
+    /// The way between two nodes. A return leads on from the entry of its mark, so it is on no way itself.
+    pub(super) fn way(&self, mut from: u64, mut to: u64) -> Way<'_> {
         let mut way = Way::default();
         while from != to {
-            let (a, b) = (&self.nodes[&from], &self.nodes[&to]);
-            if a.depth >= b.depth {
-                way.back.push(a.recipe.as_ref()?);
-                from = a.parent;
-            } else {
-                way.forward.push(b.recipe.as_ref()?);
-                to = b.parent;
-            }
+            let (node, passed) = if from > to { (&mut from, &mut way.back) } else { (&mut to, &mut way.forward) };
+            *node = match self.marks.of(*node) {
+                Some(mark) => mark.entry,
+                None => {
+                    passed.push(&self.nodes[node]);
+                    self.nodes[node].parent
+                }
+            };
         }
-        Some(way)
+        way
+    }
+
+    /// The turns of a way over retained words.
+    pub(super) fn letters_of(&self, way: &Way) -> Result<Vec<i64>, Error> {
+        let mut letters = Vec::with_capacity(way.letters());
+        for recipe in way.back.iter().filter_map(|node| node.recipe.as_ref()) {
+            letters.extend(self.kernel.letters(recipe)?.iter().rev().map(|&letter| -i64::from(letter)));
+        }
+        for recipe in way.forward.iter().rev().filter_map(|node| node.recipe.as_ref()) {
+            letters.extend(self.kernel.letters(recipe)?.iter().map(|&letter| i64::from(letter)));
+        }
+        Ok(letters)
+    }
+
+    /// The turns of a way with Jumble on, each an item of the pinned menu with its rotation record.
+    pub(super) fn pinned_word(&self, way: &Way) -> Result<(Vec<Twist>, Vec<Value>), Error> {
+        let back = way.back.iter().flat_map(|node| node.twists.iter().rev());
+        let forward = way.forward.iter().rev().flat_map(|node| &node.twists);
+        let back = back.map(|twist| (twist.grip, transpose(&twist.matrix)));
+        self.pinned(back.chain(forward.map(|twist| (twist.grip, (*twist.matrix).clone()))))
     }
 
     fn along(&self, state: &Snapshot, way: &Way) -> Result<Snapshot, Error> {
         // A read commits nothing, so no orbit is protected from it.
         let mut replay = self.kernel.replay(state, &ProtectedSet::none())?;
-        for recipe in &way.back {
-            let letters = self.kernel.letters(recipe)?;
-            replay.push(&letters.iter().rev().map(|&letter| -i64::from(letter)).collect::<Vec<_>>())?;
-        }
-        for recipe in way.forward.iter().rev() {
-            let letters = self.kernel.letters(recipe)?;
-            replay.push(&letters.iter().map(|&letter| i64::from(letter)).collect::<Vec<_>>())?;
-        }
+        replay.push(&self.letters_of(way)?)?;
         match replay.finish() {
             Derivation::Derived(derived) => Ok(derived.state),
             Derivation::Refused(refused) => Err(refused.refusal.into()),
