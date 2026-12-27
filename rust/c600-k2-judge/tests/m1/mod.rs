@@ -64,6 +64,13 @@ fn b1(twin: &str, expected: &str) {
         rows.push(host("handed", [("opening", int(1)), ("order", int(order)), ("id", int(rev))]));
         rows.push(host("done", [("id", int(rev)), ("state", state.clone())]));
     };
+    if twin == "outside" {
+        let opening = rows.pop().unwrap();
+        show(&mut rows, 9, 1, 0, "loading");
+        rows.push(opening);
+        choices.push(driver("look", 1003, [("look", int(9)), ("frame", hash("9"))]));
+        pictures.push((9, hash("9"), [7,8,9,9], 1));
+    }
     assign(&mut rows, 0, 10, initial);
     show(&mut rows, 1, 10, 0, "home");
     let mut next = 2;
@@ -132,6 +139,11 @@ fn b1(twin: &str, expected: &str) {
             ]));
         }
         rows.push(r.clone());
+        if twin == "outside" && is(r,"closing") {
+            show(&mut rows, 10, 13, 0, "closed");
+            choices.push(driver("look", 1000 + rows.len(), [("look", int(10)), ("frame", hash("10"))]));
+            pictures.push((10, hash("10"), [7,8,9,10], 5));
+        }
     }
     run.told(&rows).expect("the stream must be readable before M1 can be judged");
     let mut bodies: Vec<_> = written(&rows).0.split(|b| *b == b'\n').skip(1).filter(|b| !b.is_empty())
@@ -150,9 +162,9 @@ fn b1(twin: &str, expected: &str) {
     if twin == "missing" { pictures.remove(1); }
     if twin == "ambiguous" { pictures.push(pictures[1].clone()); }
     let initial = initial.clone();
-    if matches!(twin, "camera_record" | "camera_history" | "panel") {
+    if matches!(twin, "camera_record" | "camera_history" | "layout" | "panel") {
         let row = if twin == "camera_record" { "view.reset" } else { "panel" };
-        let history = if twin == "camera_history" { "moves" } else { "none" };
+        let history = match twin { "camera_history" => "moves", "layout" => "layout", _ => "none" };
         let Value::Array(entries) = change(&mut report,"entries") else { unreachable!() };
         let epoch = v(entries.last().unwrap(), "epoch").clone();
         entries.push(object([("frame", int(6)), ("epoch", epoch), ("row", text(row)), ("history", text(history))]));
@@ -179,7 +191,9 @@ fn b1(twin: &str, expected: &str) {
 #[test] fn J4_superseded_before_adoption() { b1("superseded", "Failed"); }
 #[test] fn J4_unknown_job() { b1("unknown_job", "Unprovable"); }
 #[test] fn J4_camera_record() { b1("camera_record", "Failed"); }
-#[test] fn J4_camera_history() { b1("camera_history", "Failed"); }
+#[test] fn J5_camera_history() { b1("camera_history", "Unprovable"); }
+#[test] fn J5_camera_layout() { b1("layout", "Unprovable"); }
+#[test] fn J5_outside_frames() { b1("outside", "Passed"); }
 #[test] fn J4_panel() { b1("panel", "Passed"); }
 #[test] fn J4_same_epoch() { b1("same_epoch", "Unprovable"); }
 #[test] fn J4_automatic_target() { b1("automatic", "Unprovable"); }

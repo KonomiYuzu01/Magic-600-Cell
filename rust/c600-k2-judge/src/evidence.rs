@@ -31,7 +31,11 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 18] = [
+const KINDS: [(&str, &str, &[&str]); 22] = [
+    ("decision","host",&["press","look"]),
+    ("rows","host",&["id","command","look","state","order","epoch","rows","last","actions"]),
+    ("events","host",&["id","row","actions"]),
+    ("actions","host",&["press","id","row","look","order","decision","frame","events"]),
     ("press", "host", &["id"]),
     ("pressed", "host", &["id", "press"]),
     ("dispatch", "host", &["id", "press", "events", "row", "previews", "look", "decision"]),

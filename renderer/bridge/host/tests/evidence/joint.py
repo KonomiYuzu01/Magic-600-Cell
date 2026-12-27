@@ -39,13 +39,14 @@ def build():
 
 def play(folder, twin, host, maker):
     world = folder / "world"
-    tasks = ["--task", "M1"] + (["--task", "M4"] if twin == "second" else [])
+    task = twin.split("_")[0] if twin.startswith(("M7", "M8")) else "M1"
+    tasks = ["--task", task] + (["--task", "M4"] if twin == "second" else [])
     subprocess.run([maker, "--assets", ROOT / "assets", "--menu", ROOT / "research/jumbling/fixtures/wj-I_a.json",
                     "--out", world, *tasks], check=True, stdout=subprocess.DEVNULL)
-    journal = world / "M1/session/journal"
+    journal = world / task / "session/journal"
     data = journal.read_bytes()
     genesis = json.loads(data[8:8 + int.from_bytes(data[:4], "little")])
-    record = FixtureRecord(folder, "joint", folder, dict(unit="M1", build=sha(b"build"), fixture=sha(data)),
+    record = FixtureRecord(folder, "joint", folder, dict(unit=task, build=sha(b"build"), fixture=sha(data)),
                     dict(identity=genesis["identity"], kernel=sys.argv[3]), world)
     record.begin([])
     assert not record.lost, record.lost
@@ -73,7 +74,7 @@ def play(folder, twin, host, maker):
                     outcome = "interrupted" if twin == "unknown" and len(pictures) == 7 else DONE
                     tell("became", events=[1], outcome=outcome)
                     pending = False
-                frame = len(pictures) + (message.strip() != ">> held")
+                frame = (pictures[-1][0] if pictures else 0) + (message.strip() != ">> held")
                 pictures.append([frame, solve(journal.read_bytes())["frames"]])
                 image = sha(str(frame).encode())
                 tell("seen", frame=image, previews=0)
@@ -84,7 +85,7 @@ def play(folder, twin, host, maker):
     record.exit(code)
     assert not code and not record.lost, (code, record.lost)
     assert record.close(dict(decisions=len(pictures)-1, actions=len(pictures)-1))["state"] == "kept"
-    print(json.dumps([genesis["start"], pictures]))
+    print(json.dumps([solve(data)["last"] if task == "M8" else genesis["start"], pictures]))
 
 
 if __name__ == "__main__":

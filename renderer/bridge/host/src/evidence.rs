@@ -92,6 +92,10 @@ enum Row {
     Press(u64),
     Posted(u64, u64),
     Seen(u64),
+    Named(u64, u64),
+    List { id: u64, command: Digest, cap: u64, state: Digest, revision: u64, protection: u64, len: u64, hash: Digest, end: u64 },
+    Displayed(u64, u64),
+    Staged(u64, u64, u64),
     Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64 },
     Refusal { work: Kind, id: u64, press: u64, reason: Digest, changed: bool },
     Preview { opening: u64, id: u64, order: u64, base: Digest, draft: Digest, literal: Digest, size: u64 },
@@ -132,6 +136,14 @@ impl Line {
             Row::Press(id) => ("press", vec![("id", int(*id))]),
             Row::Posted(id, press) => ("pressed", vec![("id", int(*id)), ("press", int(*press))]),
             Row::Seen(id) => ("look", vec![("previews", int(*id))]),
+            Row::Named(press, cap) => ("decision", vec![("press",int(*press)),("look",int(*cap))]),
+            Row::List { id, command, cap, state, revision, protection, len, hash, end } => ("rows", vec![
+                ("id",int(*id)),("command",digest(command)),("look",int(*cap)),("state",digest(state)),
+                ("order",int(*revision)),("epoch",int(*protection)),("rows",int(*len)),("last",digest(hash)),("actions",int(*end))]),
+            Row::Displayed(id, tag) => ("events",vec![("id",int(*id)),("row",int(tag & ((1<<60)-1))),("actions",int(tag>>60))]),
+            Row::Staged(press, job, row) => ("actions",vec![("press",int(*press)),("id",int(*job)),
+                ("row",int((row>>28)&65535)),("look",int((row>>22)&63)),("order",int((row>>12)&1023)),
+                ("decision",int((row>>6)&63)),("frame",int(row&63)),("events",int(row>>44))]),
             Row::Route { id, press, ticket, row, preview, cap, item } => ("dispatch", vec![
                 ("id", int(*id)), ("press", int(*press)), ("events", int(*ticket)), ("row", digest(row)),
                 ("previews", int(*preview)), ("look", int(*cap)), ("decision", int(*item)),
@@ -332,7 +344,7 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
 
 /// One host of the launch, the first of which starts the record. Its drop comes after everything else of it: the last
 /// one's ends the record.
-pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>);
+pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>, u64);
 
 impl Host {
     pub(crate) fn new() -> Host {
@@ -340,7 +352,7 @@ impl Host {
         if let Some(record) = record {
             record.hosts.fetch_add(1, Ordering::SeqCst);
         }
-        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))))
+        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))), 0)
     }
 }
 
@@ -396,6 +408,9 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         8 => { state.press = value; return }
         2 => Row::Posted(other, value),
         3 => Row::Seen(value),
+        9 => Row::Named(state.press, value),
+        10 => Row::Displayed(value, other),
+        11 => Row::Staged(state.press, value, other),
         4..=7 => Row::Refusal { work: Kind::Dispatch, id: 0, press, reason: sha256(&kind.to_le_bytes()), changed: false },
         _ => { state.lost += 1; return }
     };
@@ -407,6 +422,21 @@ fn key(s: &c600_display::pick::FrameStamp) -> [u64; 4] {
 }
 
 impl Host {
+    pub(crate) fn list(&self, row: &crate::results::ResultRow, answer: &Value) {
+        let Some(r) = self.0.filter(|_| row.kind == "repair_list") else { return };
+        // A job can end without handing over a list. Its terminal fate is already recorded.
+        let (Some(base), Some(value)) = (&row.made,&row.value) else { return };
+        let stale = answer.get("stale") == Some(&Value::Bool(true));
+        let cap = value.get("parameters").and_then(|p| p.get("cap")).and_then(Value::as_i64)
+            .and_then(|n| u64::try_from(n).ok());
+        let (Some(cap),Some(state)) = (cap,digest(&base.digest)) else { return r.lose() };
+        let rows = value.get("rows").unwrap_or(&Value::Null);
+        let end = if stale { 1 } else if value.get("status").and_then(Value::as_str) != Some("completed") { 2 } else { 0 };
+        let hash = sha256(rows.canonical().as_bytes());
+        r.state().tell(Row::List { id: row.job, command: sha256(row.command.as_bytes()), cap, state,
+            revision: base.state, protection: base.protection, len: rows.as_array().map_or(0, |a| a.len() as u64), hash, end });
+    }
+
     pub(crate) fn adopted(&self, revision: u64, state: &str) {
         let Some(r) = self.0 else { return };
         let Some(hash) = digest(state) else { return r.lose() };
@@ -432,7 +462,11 @@ impl Work {
     pub(crate) fn route(&self, input: Option<&crate::results::KeyInput>, row: &str, args: &Value) {
         let Some((r, (_, id))) = self.0 else { return };
         let number = |k| args.get(k).and_then(Value::as_i64).unwrap_or(0).max(0) as u64;
-        let (cap, item) = if row == "target.current.set" {
+        let (cap, item) = if row == "jumble.repair.list" {
+            (number("cap"), u64::from(args.get("cap").is_some()))
+        } else if row == "operation.preview" {
+            (0, u64::from(args.get("draft").and_then(|d| d.get("repair")).is_some()))
+        } else if row == "target.current.set" {
             (number("piece"), number("destination"))
         } else if args.get("letters").is_none() && (args.get("rotation").is_some() || args.get("letter").is_some()) {
             let item = crate::turns::letters(args).and_then(|v| v.first().copied()).unwrap_or_default().1;
@@ -519,12 +553,21 @@ impl Default for Solve {
 }
 
 impl Solve {
-    pub(crate) fn handed(&self, order: u64, revision: u64) {
-        if let Some(r) = self.record { r.state().tell(Row::Assigned(self.opening, order, revision)); }
+    pub(crate) fn handed(&self, host: &mut Host, order: Option<u64>, revision: u64) {
+        let Some(r) = self.record else { return };
+        // A retry depicts the last assignment even if the draft or layout advanced.
+        if let Some(order) = order { host.2 = order }
+        r.state().tell(Row::Assigned(self.opening, host.2, revision));
     }
 
     pub(crate) fn preview(&self, layer: &Layer, job: Option<u64>) {
         let Some(r) = self.record else { return };
+        if let Some(p) = layer.word_preview().filter(|p| Some(p.id) == job && !p.hidden) {
+            let (Some(base), Some(draft), Some(literal)) =
+                (digest(&p.base), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
+            return r.state().tell(Row::Preview { opening:self.opening, id:p.id, order:self.told,
+                base, draft, literal, size:p.word.len() as u64 });
+        }
         let Some(p) = layer.preview().filter(|p| Some(p.id) == job) else { return };
         let (Some(base), Some(draft), Some(literal)) =
             (digest(&layer.revision().digest), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
@@ -722,6 +765,36 @@ mod os {
 #[cfg(test)]
 mod tests;
 
+#[test]
+fn j5_list_without_a_value_keeps_recording() {
+    refusal_bits(|solve| {
+        let record = solve.record.unwrap();
+        // The fixture owns the pipe and stops it after this call.
+        let host = std::mem::ManuallyDrop::new(Host(Some(record), None, 0));
+        let mut row = crate::results::ResultRow {
+            opening: String::new(), owner: crate::results::M6H_JOB_SESSION, job: 1, command: "c".into(),
+            request: String::new(), row: None, kind: "repair_list", digest: String::new(),
+            revision: None, state: String::new(), made: None, reads: None, effect: None, value: None,
+        };
+        let before = record.state().seq;
+        host.list(&row, &Value::Null);
+        row.made = Some(c600_command::Revision {
+            session: "s".into(), epoch: 1, identity: "i".into(), mode: "", head: "e1".into(),
+            state: 1, workspace: 0, protection: 0, digest: hex(&[1; 32]),
+        });
+        host.list(&row, &Value::Null);
+        let answer = |cap| json::object([("parameters", json::object([("cap", Value::Int(cap))])),
+            ("status", text("completed")), ("rows", Value::Array(vec![]))]);
+        row.value = Some(answer(57));
+        host.list(&row, &Value::Null);
+        assert_eq!(record.state().lost, 0);
+        assert_eq!(record.state().seq, before + 1);
+        row.value = Some(answer(-1));
+        host.list(&row, &Value::Null);
+        assert_eq!(record.state().lost, 1, "a malformed completed cap must not wrap");
+    });
+}
+
 #[cfg(test)]
 pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
     #[cfg(windows)]
@@ -732,10 +805,14 @@ pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
     let record = Box::leak(Box::new(Record::over(File::from(Owned::from(writer)), 1).unwrap()));
     let mut solve = Solve { record: Some(record), genesis: Some([0; 32]), opening: 0, told: 0 };
     solve.open(1);
+    let drain = std::thread::spawn(move || {
+        let mut rows = String::new();
+        reader.read_to_string(&mut rows).unwrap();
+        rows
+    });
     play(solve);
     record.stop();
-    let mut rows = String::new();
-    reader.read_to_string(&mut rows).unwrap();
+    let rows = drain.join().unwrap();
     rows.lines().map(|line| json::parse(line.as_bytes()).unwrap())
         .filter(|r| r.get("kind") == Some(&text("refused")) && r.get("work") == Some(&text("job")))
         .map(|r| r.get("actions").unwrap().as_i64().unwrap()).collect()

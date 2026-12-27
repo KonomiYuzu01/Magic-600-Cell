@@ -739,7 +739,7 @@ impl ShellHost {
         for (step, at) in steps.iter_mut().zip(&mut shown) {
             match step.head.take() {
                 Some(head) => {
-                    if let Some(turns) = &self.turns { turns.solve.handed(step.after.order, self.assigned + 1); }
+                    if let Some(turns) = &self.turns { turns.solve.handed(&mut self._recorded, Some(step.after.order), self.assigned + 1); }
                     current = Some(self.defer(head));
                 }
                 None if step.moved() => current = None,
@@ -1044,6 +1044,7 @@ pub unsafe extern "C" fn m6h_job_result(
                 || "null".to_owned(),
                 |row| {
                     let mut answer = row.json(&shell.now(), true);
+                    shell._recorded.list(&row, &answer);
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }

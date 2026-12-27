@@ -204,6 +204,13 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
             more.Pressed += () => expand(!expanded);
             AddChild(more);
             if (expanded) AddChild(Line(list.CoverageLine() ?? "", "text.dim", "RepairCoverage"));
+            if (list.Evidence != null) TreeEntered += () =>
+            {
+                var data = list.Rows.Select(r => new long[] { r.X, r.D, r.Y, r.Z, r.DeltaN });
+                var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(data));
+                ulong tag = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(hash) >> 4;
+                list.Evidence(10, list.Job, list.Focused == null ? tag : tag | (1UL << 60));
+            };
         }
         TreeEntered += () => { list.Changed += Refill; scrub.Changed += Refill; Refill(); };
         TreeExiting += () => { list.Changed -= Refill; scrub.Changed -= Refill; };

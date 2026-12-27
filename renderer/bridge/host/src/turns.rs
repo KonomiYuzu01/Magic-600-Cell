@@ -1208,7 +1208,8 @@ impl Turns {
                 steps.push(Step { document, ..step });
             }
         }
-        for mut open in std::mem::take(&mut self.open) {
+        let mut jobs = std::mem::take(&mut self.open).into_iter();
+        while let Some(mut open) = jobs.next() {
             let receipt = layer.outcome(&open.command, &open.request).unwrap_or_else(|| Receipt {
                 command: open.command.clone(),
                 request: open.request.clone(),
@@ -1222,8 +1223,17 @@ impl Turns {
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
-            // Compare the layer's position, before the step gives a refusal its no-effect position.
-            open.work.refusal(Ok(&receipt), &at, &now);
+            // Keep unexplained changes visible, but a sibling's durable receipt owns its change.
+            if open.work.is_told() && matches!(receipt.status, Status::Refused(_) | Status::Failed(_)) {
+                let sibling = at != now && jobs.as_slice().iter().any(|j| {
+                    layer.outcome(&j.command, &j.request).is_some_and(|r| match r.status {
+                        Status::Committed(_) => true,
+                        Status::Completed(c) => c.kind == c600_command::receipt::CompletionKind::Workspace,
+                        _ => false,
+                    })
+                });
+                open.work.refusal(Ok(&receipt), &at, if sibling { &after } else { &now });
+            }
             self.solve.preview(layer, open.job);
             let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
@@ -2154,6 +2164,11 @@ mod tests;
 
 #[test]
 fn refused_job_compares_the_observed_positions() {
+    struct Reader;
+    impl c600_command::Provenance for Reader {
+        fn check(&self, _: &[u8]) -> Result<(), LayerError> { Ok(()) }
+        fn admit(&self, _: &[u8]) -> Result<(), LayerError> { Ok(()) }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let assets = root.join("assets");
     let folder = std::env::current_exe().unwrap().with_file_name(format!("j4-job-{}", std::process::id()));
@@ -2165,17 +2180,34 @@ fn refused_job_compares_the_observed_positions() {
         let row = "camera.rotate";
         let overlay = Overlay { module: "tools/view".into(), entry: "rotate".into() };
         turns.layer.as_deref_mut().unwrap().serve_row(row, overlay).unwrap();
-        for changed in [false, true] {
+        let layer = turns.layer.as_deref_mut().unwrap();
+        layer.set_provenance(Box::new(Reader));
+        layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
+        for case in ["same", "changed", "together"] {
             turns.invoke(row, json::object([("rotation", Value::String("quarter".into())),
                 ("view", Value::String("main".into()))])).unwrap();
             let job = turns.take_job().unwrap().job;
             // Fault injection: a different before digest at this boundary only, without writing a broken journal.
-            if changed { turns.at.revision.digest = "0".repeat(64); }
+            if case == "changed" { turns.at.revision.digest = "0".repeat(64); }
+            if case == "together" {
+                let dawn = Value::String("dawn".into());
+                turns.invoke("theme.select", json::object([("family", dawn.clone())])).unwrap();
+                let other = turns.take_job().unwrap().job;
+                let record = c600_command::RecordValue { payload: dawn, provenance: "block".into() };
+                let records = [("design/theme".to_owned(), record)].into_iter().collect();
+                let output = JobOutput { value: Value::Null, views: vec![], records };
+                let refusal = LayerError::new(code::REVISION_CHANGED, "refused");
+                turns.layer.as_deref_mut().unwrap().finish_program_job_with(job, Err(refusal)).unwrap();
+                turns.layer.as_deref_mut().unwrap().finish_program_job_with(other, Ok(output)).unwrap();
+                assert_eq!(turns.layer.as_deref().unwrap().position().layout.undo, 1);
+                turns.reconcile(None);
+                continue;
+            }
             turns.finish_job(job, Err(LayerError::new(code::REVISION_CHANGED, "refused"))).unwrap();
         }
     });
     std::fs::remove_dir_all(folder).unwrap();
-    assert_eq!(bits, [0, 1]);
+    assert_eq!(bits, [0, 1, 0]);
 }
 
 #[test]
