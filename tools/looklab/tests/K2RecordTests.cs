@@ -141,6 +141,9 @@ internal static partial class Program
         // In a practice copy the line says so too.
         RecordWindow copy = K2RecWindow(); host = new K2RecHost(); Check(copy.Show(host.Event(SolveKind.Solved), true, host.At, true, 0), "nothing is shown"); Equal(copy.Line, "Practice copy · " + solved);
         copy.Show(host.Event(SolveKind.ColoursRestored, 12), true, host.At, true, 0); Equal(copy.Line, "Practice copy · Colours restored · 12 pieces not at home");
+        // Why the row opens nothing: a whole puzzle is never called unsolved.
+        var asked = new K2RecHost(); asked.Lay(true, "home", Array.Empty<object>()); asked.Solve.Turn(); asked.Step(); Equal(asked.Model.Refusal, asked.Model.Head, "a solve that began at home");
+        asked.Lay(false, "mixed", Array.Empty<object>()); asked.Solve.Turn(); asked.Step(); Equal(asked.Model.Refusal, RecordText.NotWhole);
     }
 
     // Never 1, the second half: the host gives the moment once in a solve, and what a redo, a jump or a restart shows is none.
@@ -186,6 +189,8 @@ internal static partial class Program
         // It closes with the state that it stands for; a change of the layout is none.
         host = new K2RecHost(); window = K2RecWindow(); window.Follow(host.At); window.Ask(); window.Step(0, false, true, true, true); Check(window.InView, "it does not open"); host.Solve.Did("layout.apply"); host.Take(); window.Follow(host.At); Check(window.InView, "a change of the layout closes it");
         host.Solve.Turn(how: "undo"); host.Take(); window.Follow(host.At); Check(!window.InView, "it stands over a puzzle that is not solved");
+        // A reset of a solved puzzle leads to the same labels, and what stands then is another solve.
+        host = new K2RecHost(); window = K2RecWindow(); window.Follow(host.At); window.Ask(); window.Step(0, false, true, true, true); window.Follow(host.At! with { Epoch = host.At.Epoch + 1 }); Check(!window.InView, "it stands over the solve after a reset");
         // Asked for by its row in one session, it does not open in the next.
         window.Ask(); host.Solve.Open("s2", 4); host.Take(); window.Follow(host.At); Check(!window.Wants, "it opens over another solve");
     }
@@ -295,7 +300,7 @@ internal static partial class Program
         // A stretch without a date has none in its name, and never the date of the whole solve.
         host.Lay(true, "mixed", new[] { K2RecStep(20, null, 7), K2RecStep(30, "no date", 3) }); host.Solve.Turn(); host.Step(); Equal(model.File()!.Name, "600-cell-solve.json"); model.Choose(host.Of(30)); Equal(model.File()!.Name, "600-cell-solve.json");
         // Words that are not saved yet are saved before a file has them; where they cannot be, there is no file with older ones.
-        int sent = host.Sent.Count; model.Type("New"); model.WithWords = true; Check(model.File() != null && host.Sent.Count == sent + 1, "the file would have the words of before"); host.Step(); model.Type("Newer"); host.Refuses = "no"; model.WithWords = true; Check(model.File() == null, "a file is offered with older words"); Check(model.File() != null, "a file without words needs none"); host.Refuses = null;
+        int sent = host.Sent.Count; model.Type("New"); model.WithWords = true; Check(model.File() != null && host.Sent.Count == sent + 1, "the file would have the words of before"); host.Step(); model.Type("Newer"); host.Refuses = "no"; model.WithWords = true; Check(model.File() == null, "a file is offered with older words"); Equal(host.Said.LastOrDefault(), "! " + RecordText.WordsFirst, "nothing says why there is no file"); host.Said.Clear(); Check(model.File() != null, "a file without words needs none"); host.Refuses = null;
         // A file that is there is asked about, and goes by the answer alone; the end of the job says that it is saved.
         host.There = true; sent = host.Sent.Count; model.Write(plain, "f/a.json"); Equal((host.Sent.Count, host.Asked.Count, host.Said.Count), (sent + 1, 1, 0)); Equal(host.Sent[^1].Expect, Expect.Opening(plain.Opening)); host.There = false; host.Job = 9; model.Write(host.Asked[0].File, host.Asked[0].Destination, true);
         Equal(host.Sent[^1], (SolveRecord.Export, plain.Args("f/a.json"), Expect.Opening(plain.Opening, true))); Equal(host.Said.Count, 0, "it is said to be saved before it is"); host.Solve.Did(SolveRecord.Export, job: 9); host.Take(); Equal(host.Said[^1], "Saved a.json");

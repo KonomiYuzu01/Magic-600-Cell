@@ -110,7 +110,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
         switch (window.Step(Now, busy, _model.Known, _model.Now && _model.Shown!.Whole, Rewards))
         {
             case RecordAct.Light: Light?.Invoke(); break;
-            case RecordAct.Refuse: seat.Frame.Say(_model.Now ? RecordText.NotWhole : _model.Head, true); break;
+            case RecordAct.Refuse: seat.Frame.Say(_model.Refusal, true); break;
         }
         Rect2 frame = seat.Frame.GetGlobalRect(), views = seat.Frame.Global.GetGlobalRect();
         // Half again as wide as a side panel, for the line and the words.

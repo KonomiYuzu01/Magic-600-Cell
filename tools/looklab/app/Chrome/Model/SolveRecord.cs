@@ -43,6 +43,7 @@ public static class RecordText
 {
     public const string Sentence = "A true milestone in human capabilities, congratulations", Reading = "Reading the record\u2026", NotWhole = "This solve is not solved now: its record is in the layout Finish",
         NoteHere = "write them in the record itself", FileHere = "press \u201cSave as file\u201d in the record", OtherSolve = "nothing was saved: the file was chosen for another solve",
+        WordsFirst = "nothing was saved: your words could not be kept first",
         OtherWords = "Not saved: these words are for another solve", GoneStep = "Not saved: this step finishes nothing now";
     private const string Dot = " \u00b7 ", Home = "home from the start";
 
@@ -121,6 +122,8 @@ public sealed class RecordModel
     public string Head => untold ?? (present == null ? SessionRows.NoSession : Shown == null || Shown.Complete != false && !Now ? RecordText.Reading : RecordText.Head(Shown));
     public RecordPlace Place { get; private set; }
     public bool WithWords { get; set; }
+    // Why the row opens no window: the head says it where the puzzle is whole, or where nobody knows.
+    public string Refusal => Now && Shown!.Complete == false ? RecordText.NotWhole : Head;
 
     private RecordStep? Chosen => Place.Solve == Shown?.Solve ? Shown.Step(Place.Entry) : null;
     private string Stands => Place == new RecordPlace(Shown?.Solve ?? -1, null) ? Shown!.Words ?? "" : Chosen?.Words ?? "";
@@ -214,7 +217,9 @@ public sealed class RecordModel
     public RecordFile? File()
     {
         bool words = WithWords; WithWords = false; Save();
-        return !Files || present is not { } at || words && drafts.TryGetValue(Place, out Draft? typed) && !typed.Sent ? null : new RecordFile(at.Opening, Place, words, RecordText.Name(Shown!, Chosen));
+        if (!Files || present is not { } at) return null;
+        if (words && drafts.TryGetValue(Place, out Draft? typed) && !typed.Sent) { host.Say(RecordText.WordsFirst, true); return null; }
+        return new RecordFile(at.Opening, Place, words, RecordText.Name(Shown!, Chosen));
     }
 
     public void Write(RecordFile file, string destination, bool replace = false)
@@ -262,12 +267,13 @@ public sealed class RecordWindow
     public void Ask() => asked = true;
     public bool Close() { bool stood = InView; (InView, Sentence) = (false, false); return stood; }
 
-    // Every receipt: another state of the puzzle takes all of it away. The line that must go, or null.
+    // Every receipt: another state of the puzzle takes all of it away, and so does a reset, which may lead to the same labels in
+    // another solve. The line that must go, or null.
     public string? Follow(SolveMoment? present)
     {
         if (present?.Session != state?.Session) asked = false;
         state = present;
-        if (of == null || (of.Session, of.Digest) == (present?.Session, present?.Digest)) return null;
+        if (of == null || (of.Session, of.Epoch, of.Digest) == (present?.Session, present?.Epoch, present?.Digest)) return null;
         string? line = Line; (of, Line, waits) = (null, null, false); Close();
         return line;
     }
