@@ -119,6 +119,39 @@ pub fn buffers<S: Store>(layer: &CommandLayer<S>) -> [Option<i64>; 2] {
     BUFFERS.map(|record| layer.named_role(record, "position"))
 }
 
+/// Only the names the solver supplied. A run already copies the locked orbits in its protected set.
+#[derive(Clone, Debug)]
+pub struct Choices {
+    pub orbit: Option<i64>,
+    pub buffers: [Option<i64>; 2],
+    /// Destination and wanted piece, both by home position.
+    pub target: Option<(i64, i64)>,
+    pub picked: std::collections::BTreeSet<usize>,
+}
+
+/// Role writes (including undo) and transient picks have separate counters. Locks use the protection revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChoiceRevision {
+    roles: [u64; 4],
+    picked: u64,
+}
+
+impl<S: Store> CommandLayer<S> {
+    pub fn choice_revision(&self) -> ChoiceRevision {
+        let roles = SWITCHED.map(|name| self.records.get(name).map_or(0, |record| record.version));
+        ChoiceRevision { roles, picked: self.filter_state.selected_piece_gen }
+    }
+
+    pub fn choices(&self) -> Choices {
+        Choices {
+            orbit: working_orbit(self),
+            buffers: buffers(self),
+            target: self.named_target().map(|t| (t.destination, t.piece)),
+            picked: self.selected_piece().into_iter().collect(),
+        }
+    }
+}
+
 fn form(detail: &str) -> Error {
     Error::new(code::ARGUMENT_FORM, detail)
 }

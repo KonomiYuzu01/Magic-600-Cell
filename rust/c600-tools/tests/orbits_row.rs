@@ -183,6 +183,147 @@ fn ints(value: &Value) -> Vec<i64> {
     items(value).iter().map(int).collect()
 }
 
+mod choices {
+    use super::*;
+    use c600_command::{Shell, Status};
+    use c600_run::provenance::{field::may_read_state, read};
+
+    const READ: &str = r#"edition "6cs-1";
+module catalogue requires [];
+export command show() -> record {
+    buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>,
+    picked: List<Nat>, target: List<Nat>, wanted: List<Nat>
+} effects [snapshot] {
+    return read_snapshot<record {
+        buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>,
+        picked: List<Nat>, target: List<Nat>, wanted: List<Nat> }>("choices", ());
+}
+"#;
+
+    fn press(layer: &mut CommandLayer, shell: &mut Shell, row: &str, args: &str) {
+        let args = json::parse(args.as_bytes()).unwrap();
+        let status = shell.invoke(layer, row, args).unwrap().status;
+        assert!(matches!(status, Status::Completed(_) | Status::Committed(_)), "{row}: {status:?}");
+    }
+
+    fn session() -> (CommandLayer, Shell) {
+        let key = || Secret::fixed([5; 32]);
+        let mut layer = CommandLayer::new(
+            kernel(),
+            Table::h08().with_drafts(),
+            key(),
+            Default::default(),
+            "catalogue",
+            kernel().solved(),
+            ProtectedSet::none(),
+        );
+        let mut shell = Shell::new(key(), "solver");
+        press(&mut layer, &mut shell, "session.new", r#"{"session":"catalogue","confirm":true}"#);
+        (layer, shell)
+    }
+
+    #[track_caller]
+    fn check(layer: &mut CommandLayer, expected: [&[i64]; 7]) {
+        let before = (layer.revision().clone(), layer.store().log.len());
+        let loaded = load(&lower_source(READ).unwrap()).unwrap();
+        let mut given = context(layer, "show");
+        given.producer.author = Author::Own;
+        given.producer.module = sha256(READ.as_bytes());
+        given.reads_state = false;
+        given.inputs.clear();
+        let mut bridge = Bridge::new(layer, "catalogue");
+        let mut store = Store::default();
+        let mut boundary = Boundary::new(&mut bridge, &mut store, given);
+        let run = loaded.run(MODULE, "show", vec![], &mut boundary, &Options::new(CEILING)).unwrap();
+        assert_eq!(run.summary.code, None, "{:?}", run.summary.stop);
+        let answer = completed(run);
+        assert!(may_read_state(&read(&boundary.block()).unwrap()));
+        assert_eq!(names(&answer), ["buffer_a", "buffer_b", "locked_orbits", "orbit", "picked", "target", "wanted"]);
+        for (name, numbers) in names(&answer).into_iter().zip(expected) {
+            assert_eq!(ints(field(&answer, name)), numbers, "{name}");
+        }
+        assert!(bridge.sent.is_empty());
+        assert_eq!((layer.revision().clone(), layer.store().log.len()), before);
+    }
+
+    #[test]
+    fn empty_is_distinct_from_zero() {
+        let (mut layer, mut shell) = session();
+        check(&mut layer, [&[]; 7]);
+        press(&mut layer, &mut shell, "orbit.switch", r#"{"orbit":0}"#);
+        layer.set_selected_piece(Some(0)).unwrap();
+        check(&mut layer, [&[], &[], &[], &[0], &[0], &[], &[]]);
+    }
+
+    #[test]
+    fn only_named_roles_in_buffer_order() {
+        for (role, a, b) in [("A", &[237][..], &[][..]), ("B", &[], &[237])] {
+            let (mut layer, mut shell) = session();
+            press(&mut layer, &mut shell, "orbit.switch", r#"{"orbit":33}"#);
+            check(&mut layer, [&[], &[], &[], &[33], &[], &[], &[]]);
+            let assign = format!(r#"{{"role":"{role}","position":237}}"#);
+            press(&mut layer, &mut shell, "buffer.assign", &assign);
+            check(&mut layer, [a, b, &[], &[33], &[], &[], &[]]);
+        }
+    }
+
+    #[test]
+    fn switch_reset_and_other_solve_drop_roles() {
+        let (mut layer, mut shell) = session();
+        press(&mut layer, &mut shell, "orbit.switch", r#"{"orbit":33}"#);
+        press(&mut layer, &mut shell, "buffer.assign", r#"{"role":"B","position":115}"#);
+        press(&mut layer, &mut shell, "buffer.assign", r#"{"role":"A","position":237}"#);
+        press(&mut layer, &mut shell, "target.current.set", r#"{"piece":364,"destination":431}"#);
+        press(&mut layer, &mut shell, "protection.orbit.set", r#"{"orbits":[4,1],"confirm":true}"#);
+        check(&mut layer, [&[237], &[115], &[1, 4], &[33], &[], &[431], &[364]]);
+        check(&mut session().0, [&[]; 7]);
+        press(&mut layer, &mut shell, "orbit.switch", r#"{"orbit":30}"#);
+        check(&mut layer, [&[], &[], &[1, 4], &[30], &[], &[], &[]]);
+        press(&mut layer, &mut shell, "buffer.assign", r#"{"role":"A","position":83}"#);
+        layer.set_selected_piece(Some(5)).unwrap();
+        press(&mut layer, &mut shell, "session.reset", r#"{"session":"catalogue","confirm":true}"#);
+        let locks: Vec<_> = layer.protected().orbits().iter().map(|&n| n as i64).collect();
+        check(&mut layer, [&[], &[], &locks, &[], &[], &[], &[]]);
+    }
+
+    #[test]
+    fn selection_is_bounded_ordered_and_never_truncated() {
+        use c600_tools::kernel_rows::{check_picked, choices_type, CHOICES};
+        let (mut layer, mut shell) = session();
+        let locks = (0..ORBITS).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let args = format!(r#"{{"orbits":[{locks}],"confirm":true}}"#);
+        press(&mut layer, &mut shell, "protection.orbit.set", &args);
+        let mut names = layer.choices();
+        // The current window selects a single piece. Exercise the full list contract on a synthetic copy.
+        names.picked = (PIECES - 1000..PIECES).rev().collect();
+        names.buffers = [None, Some(237)];
+        names.orbit = Some(33);
+        names.target = Some((431, 364));
+        let ty = choices_type();
+        let request = Request::SnapshotWith { query: CHOICES, arg: b"null\n", ty: &ty };
+        {
+            let mut bridge = Bridge::new(&mut layer, "test").with_choices(&names);
+            let tariff = bridge.tariff(&request).unwrap();
+            let answer = bridge.perform(&request).unwrap();
+            assert!(answer.size() <= tariff.result_bound);
+            assert_eq!(ints(field(&answer, "picked")), (PIECES as i64 - 1000..PIECES as i64).collect::<Vec<_>>());
+            let bad = Request::SnapshotWith { query: CHOICES, arg: b"0\n", ty: &ty };
+            assert_eq!(bridge.tariff(&bad), Err(code::ARGUMENT_FORM));
+            assert_eq!(bridge.perform(&bad).unwrap_err(), code::ARGUMENT_FORM);
+            let mut other = ty.clone();
+            let c600_ir::Ty::Record(fields) = &mut other.ty else { unreachable!() };
+            fields.swap(0, 1);
+            let wrong = Request::SnapshotWith { query: CHOICES, arg: b"null\n", ty: &other };
+            assert_eq!(bridge.tariff(&wrong), Err(TYPE_MISMATCH));
+            assert_eq!(bridge.perform(&wrong).unwrap_err(), TYPE_MISMATCH);
+        }
+        names.picked.insert(0);
+        assert_eq!(check_picked(&names).unwrap_err().code, code::ARGUMENT_FORM);
+        let mut bridge = Bridge::new(&mut layer, "test").with_choices(&names);
+        assert_eq!(bridge.perform(&request).unwrap_err(), code::ARGUMENT_FORM);
+    }
+}
+
 /// Every orbit, -1 to 34.
 fn every_orbit() -> Vec<i64> {
     (-1..ORBITS as i64).collect()

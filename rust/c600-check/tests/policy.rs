@@ -13,8 +13,8 @@ use c600_ir::build::*;
 use c600_ir::{ChildCaps, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, ReceiptField, Ty};
 use support::tool;
 
-const TABLE_DIGEST: &str = "f61457a29f54f4e23bacc70b1d2bc1bf915596ec1fa97b0d93331ef1ed1b8866";
-const BASE_DIGEST: &str = "80cafbe0b0c34c2522c04dce55d9353ff487bdcdde80fd7644fba8e78cba35ef";
+const TABLE_DIGEST: &str = "9f8b9f0b8a36ac28d484526fe24004226dba1e915c854f801d5725d2c9165971";
+const BASE_DIGEST: &str = "b32c8afa77e2bf0a83ca1fa580666812464a4b7b901727ad74fea91fdd525f12";
 /// An engine row outside the base tier: ν, which the label checkpoint reads (BND.65, LB3.1).
 const OUTSIDE: &str = "nu";
 const TOOL_CLASSES: [AuthorClass; 4] =
@@ -71,7 +71,7 @@ fn b1_shipped_table_loads_and_its_identity_is_the_digest_of_its_bytes() {
 
 #[test]
 fn b1_shipped_files_are_lf_utf8_without_bom() {
-    for (bytes, size) in [(TABLE_V1, 1457), (BASE_TIER_V1, 69292)] {
+    for (bytes, size) in [(TABLE_V1, 1457), (BASE_TIER_V1, 70178)] {
         assert_eq!(bytes.len(), size);
         assert!(str::from_utf8(bytes).is_ok());
         assert!(!bytes.starts_with(b"\xef\xbb\xbf"));
@@ -101,10 +101,10 @@ fn b1_the_table_pins_the_base_tier_digest() {
 fn b0_every_entry_is_ruled_with_reason_and_clauses() {
     let table = PolicyTable::v1().unwrap();
     let tier = table.base_tier();
-    assert_eq!(tier.len(), 63);
-    assert_eq!(tier.iter().filter(|entry| entry.ruling == Ruling::In).count(), 61);
+    assert_eq!(tier.len(), 64);
+    assert_eq!(tier.iter().filter(|entry| entry.ruling == Ruling::In).count(), 62);
     let facts = |kind| tier.iter().filter(|entry| entry.facts == kind).count();
-    assert_eq!((facts(Facts::None), facts(Facts::StateIndependent), facts(Facts::StateDependent)), (22, 17, 24));
+    assert_eq!((facts(Facts::None), facts(Facts::StateIndependent), facts(Facts::StateDependent)), (22, 17, 25));
     let mut out = BTreeSet::new();
     for item in tier {
         assert!(!item.reason.is_empty() && !item.clauses.is_empty(), "{item:?}");
@@ -769,6 +769,44 @@ fn b1_reads_without_preview_are_admitted_for_every_class() {
         assert_eq!(run.separation, Separation { reads_state: true, prepares_previews: false });
         assert!(run.open_cells.is_empty());
     }
+}
+
+#[test]
+fn choices_follow_positions_for_solver_tools_only() {
+    let table = PolicyTable::v1().unwrap();
+    let read = |name| read_snapshot_with(name, unit(), exact(Ty::Nat));
+    let program = command_tool(read("choices"));
+    let summary = check(&program).unwrap();
+    let summary = summary.summary("tool", "go").unwrap();
+    assert!(summary.rows.contains(&c600_check::Row::Read("choices".into())));
+    for author in TOOL_CLASSES {
+        for make in [command_tool, |r| command_tool(preview_after(r)), |r| command_tool(publish_view(r))] {
+            let a = admit_tool(&table, &make(read("choices")), author, &[]);
+            let b = admit_tool(&table, &make(read("positions")), author, &[]);
+            assert_eq!((a.codes(), a.separation), (b.codes(), b.separation), "{author:?}");
+        }
+    }
+}
+
+#[test]
+fn choices_are_closed_to_shipped_code() {
+    let table = PolicyTable::v1().unwrap();
+    let read = || read_snapshot_with("choices", unit(), exact(Ty::Nat));
+    let program = tool(vec![command("go", vec![], exact(Ty::Nat), read()).exported()]);
+    for name in ["positions", "choices"] {
+        let class = BTreeSet::from([c600_check::Row::Read(name.into())]);
+        let built = admit_built_in(&program, "tool", "go", &class, &Grant::none(), &table.policy()).unwrap();
+        assert!(built.codes().contains(&NOT_GRANTED), "{name}: {built:?}");
+    }
+    let mut linked = command_tool(call_in("linalg", "rank_f2", vec![]));
+    linked.modules.push(module(
+        "linalg",
+        vec![
+            helper("rank_f2", vec![], exact(Ty::Nat), call("fact", vec![])).exported(),
+            helper("fact", vec![], exact(Ty::Nat), read()),
+        ],
+    ));
+    assert_eq!(admit_tool(&table, &linked, AuthorClass::Own, &["linalg"]).codes(), [NOT_GRANTED]);
 }
 
 #[test]

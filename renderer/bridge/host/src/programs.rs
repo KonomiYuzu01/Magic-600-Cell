@@ -45,6 +45,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use c600_check::{Grant, Policy, Row};
+use c600_command::layer::roles::{ChoiceRevision, Choices};
 use c600_command::layer::{run_is_stale, MODE};
 use c600_command::macros::literal_digest;
 use c600_command::receipt::Revision;
@@ -253,6 +254,7 @@ struct Installed {
     /// Whether the entry is known to draw: its text publishes a drawing, or a run of it has published one. An entry that
     /// arranges the shell publishes too, and is none.
     draws: bool,
+    reads_choices: bool,
     /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
     /// entry that may publish.
     takes: Option<String>,
@@ -277,6 +279,7 @@ impl Installed {
 pub(crate) struct Basis {
     /// [`Document::changes`].
     changes: u64,
+    choices: Option<ChoiceRevision>,
     revision: Revision,
     profile: SessionProfile,
     /// Where the move history stands. It voids nothing by itself.
@@ -288,7 +291,8 @@ impl Basis {
         let changes = turns.programs.bench.lock().document.changes;
         let layer = turns.layer()?;
         let Position { revision, moves, .. } = layer.position();
-        Ok(Basis { changes, revision, profile: layer.profile(), moves })
+        let choices = Some(layer.choice_revision());
+        Ok(Basis { changes, choices, revision, profile: layer.profile(), moves })
     }
 
     /// What of `now` is not what the run started on, in words; the document's change counts when `document` says so.
@@ -299,6 +303,8 @@ impl Basis {
             "profile"
         } else if document && self.changes != now.changes {
             "document"
+        } else if self.choices.is_some() && self.choices != now.choices {
+            "choice"
         } else {
             return None;
         };
@@ -615,6 +621,7 @@ impl Programs {
             let why = format!("another text of {names} is in use now than at this script's check; check it again");
             return Err(differs(why));
         }
+        let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
         let expected = self.modules.active(module);
         let activation = self
             .modules
@@ -623,7 +630,8 @@ impl Programs {
         // An entry that the new version does not export has no program any more.
         self.installed.retain(|_, program| program.module != module);
         let reference = hex(&candidate.reference.0);
-        let drawing = drawing(&verified.program, module);
+        let drawing = drawing(&verified.program, module, &report);
+        let choices = Row::Read(kernel_rows::CHOICES.into());
         for entry in &entries {
             let (draws, takes) = drawing.get(entry).cloned().unwrap_or_default();
             let program = Installed {
@@ -636,6 +644,7 @@ impl Programs {
                 reference: reference.clone(),
                 document: document.clone(),
                 draws,
+                reads_choices: report.summary(module, entry).is_some_and(|s| s.rows.contains(&choices)),
                 takes,
                 uses: uses.clone(),
             };
@@ -807,8 +816,11 @@ fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
 
 /// Which functions of `module` may publish to the view, by name, each with whether its text publishes a drawing and with
 /// the name of its one parameter when that is a `List<Nat>`.
-fn drawing(program: &c600_ir::Program, module: &str) -> BTreeMap<String, (bool, Option<String>)> {
-    let Ok(report) = c600_check::check(program) else { return BTreeMap::new() };
+fn drawing(
+    program: &c600_ir::Program,
+    module: &str,
+    report: &c600_check::Report,
+) -> BTreeMap<String, (bool, Option<String>)> {
     let functions = program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
     let draws = |name: &str| report.summary(module, name).is_some_and(|summary| summary.rows.contains(&Row::View));
     let list = |ty: &Ty| matches!(ty, Ty::List(item) if item.ty == Ty::Nat && !item.display);
@@ -819,7 +831,7 @@ fn drawing(program: &c600_ir::Program, module: &str) -> BTreeMap<String, (bool, 
                 [one] if list(&one.ty.ty) && !one.ty.display => Some(one.name.clone()),
                 _ => None,
             };
-            (f.name.clone(), (publishes_drawing(program, &report, module, &f.name), takes))
+            (f.name.clone(), (publishes_drawing(program, report, module, &f.name), takes))
         })
         .collect()
 }
@@ -1148,21 +1160,20 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<S
     }
     let binding = bind_job(&turns.programs.modules, job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
-    let basis = Basis::of(turns).map_err(closed)?;
+    let mut basis = Basis::of(turns).map_err(closed)?;
     let layer = turns.layer().map_err(closed)?;
     let launch = Some(overlay::Launch::of(layer, &program.reference));
-    let copy = Copied {
-        kernel: layer.kernel().clone(),
-        revision: layer.revision().clone(),
-        state: layer.snapshot().clone(),
-        witnessed: layer.full_head_witnessed(),
-        protected: layer.protected().clone(),
-        policy: layer.policy(),
-    };
+    let copy = Copied::of(layer);
+    if program.reads_choices {
+        kernel_rows::check_picked(&copy.choices)?;
+    }
     let args = match &program.takes {
         Some(_) => vec![turns.programs.views.input(job.job, &program.closure, &basis)?],
         None => Vec::new(),
     };
+    if !program.reads_choices {
+        basis.choices = None;
+    }
     // Nothing refuses the run from here on: a refused one leaves the idle runtime to the next.
     let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
     let given = Given { program: path.clone(), gate: turns.gate().clone() };
@@ -1285,6 +1296,7 @@ impl Stop {
 /// What a run reads of the session, copied when it starts.
 struct Copied {
     kernel: Arc<Kernel>,
+    choices: Choices,
     revision: Revision,
     state: Snapshot,
     witnessed: bool,
@@ -1293,6 +1305,22 @@ struct Copied {
 }
 
 impl Copied {
+    fn of<S: c600_command::Store>(layer: &CommandLayer<S>) -> Self {
+        Self {
+            kernel: layer.kernel().clone(),
+            choices: layer.choices(),
+            revision: layer.revision().clone(),
+            state: layer.snapshot().clone(),
+            witnessed: layer.full_head_witnessed(),
+            protected: layer.protected().clone(),
+            policy: layer.policy(),
+        }
+    }
+
+    fn bridge<'a>(&'a self, layer: &'a mut CommandLayer, run: &str) -> Bridge<'a> {
+        Bridge::new(layer, run).with_choices(&self.choices)
+    }
+
     /// A layer of its own at the copied state, protection and policy, with nothing of the session's store.
     fn layer(&self) -> Result<CommandLayer, LayerError> {
         let secret = [0; 32];
@@ -1406,7 +1434,7 @@ fn execute(
     pad: Pad,
 ) -> Result<Ran, LayerError> {
     let mut layer = copied.layer()?;
-    let bridge = Bridge::new(&mut layer, &run.run).with_budget(budget);
+    let bridge = copied.bridge(&mut layer, &run.run).with_budget(budget);
     let mut desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);

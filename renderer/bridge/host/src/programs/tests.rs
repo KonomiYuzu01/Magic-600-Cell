@@ -225,6 +225,50 @@ fn flies(turns: &Turns, job: u64) -> bool {
     turns.programs.flight.as_ref().is_some_and(|flight| flight.job == job)
 }
 
+#[test]
+fn choices_and_state_survive_changes_to_the_live_layer_together() {
+    let (mut turns, bench, folder) = open("copied-choices");
+    let layer = turns.layer().unwrap();
+    layer.set_selected_piece(Some(115)).unwrap();
+    let copy = Copied::of(layer);
+    turns.key_down("KeyJ", false).unwrap();
+    let live = turns.layer().unwrap();
+    live.set_selected_piece(Some(237)).unwrap();
+    assert_ne!(copy.revision.digest, live.revision().digest);
+    let mut worker = copy.layer().unwrap();
+    assert_eq!(worker.snapshot().digest(), copy.revision.digest);
+    let mut bridge = copy.bridge(&mut worker, "copy");
+    let picked = bridge
+        .perform(&Request::SnapshotWith {
+            query: kernel_rows::CHOICES,
+            arg: b"null\n",
+            ty: &kernel_rows::choices_type(),
+        })
+        .unwrap();
+    let Value::Record(record) = picked else { panic!("a record") };
+    let expected = Value::list(vec![Value::int(115)]);
+    assert!(c600_run::value::equal(record.get("picked").unwrap(), &expected));
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn choices_changed_and_taken_back_void_a_reading() {
+    let (mut turns, bench, folder) = open("choices");
+    let before = Basis::of(&mut turns).unwrap();
+    let layer = turns.layer().unwrap();
+    layer.set_selected_piece(Some(0)).unwrap();
+    layer.set_selected_piece(None).unwrap();
+    let after = Basis::of(&mut turns).unwrap();
+    assert_eq!(before.revision, after.revision);
+    let stale = before.changed(&after, true);
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+    assert_eq!(stale.map(|why| why.code), Some(code::REVISION_CHANGED));
+}
+
 /// A newer job of a running row fences the run (LI.23): the run is stopped and reported once, and the newest job runs
 /// next, with its own command and request. A job that was fenced before it ran never does.
 #[test]
@@ -286,6 +330,7 @@ fn the_ends_that_are_kept_have_bounds() {
         reference: String::new(),
         document: None,
         draws: false,
+        reads_choices: false,
         takes: None,
         uses: Vec::new(),
     };
