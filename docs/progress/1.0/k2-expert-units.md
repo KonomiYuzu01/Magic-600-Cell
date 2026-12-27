@@ -1,7 +1,8 @@
 # K2: the two expert units of the solver runs
 
 Status: the requirements are the owner's ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md), 24 December
-2026), and so are ES's three thresholds. Everything marked **draft** is the integrator's proposal. The short tasks M1 to M11 of the
+2026), and so are ES's thresholds, its orbit tool and the weights
+([decision](../../wiki/decisions/owner-decisions-2026-12-26-expert-automation.md), 26 December 2026). Everything marked **draft** is the integrator's proposal. The short tasks M1 to M11 of the
 benchmark stay as they are. The expert units are two more, long ones: **ES** on the standard puzzle and **EJ** on the jumbling puzzle.
 
 ## 1. What both units share
@@ -106,7 +107,8 @@ The owner's requirement, by an example: while restoring an orbit the solver deve
 everything in one place. It keeps the buffers and the protection in view, has a base of macros with a test of what is a star operation, joins
 them in different ways, and shows on the puzzle itself how the pieces are carried to their places. It works for every piece, belongs to the
 program in look and handling, and makes it easier to find one's way, above all for the eye. Other tools and other ways are welcome. The expert
-level has the highest weight, and it asks for thinking like a person who restores the puzzle. The numbers below are the integrator's **draft**.
+level has the highest weight, and it asks for thinking like a person who restores the puzzle. The numbers below were
+proposed by the integrator and confirmed by the owner the same day ([decision](../../wiki/decisions/owner-decisions-2026-12-26-expert-automation.md)).
 
 **The tool.** ES asks for at least one such tool of the solver's own. It meets all eight lines, or ES is not passed.
 
@@ -123,14 +125,14 @@ level has the highest weight, and it asks for thinking like a person who restore
 
 **Automation.** The three thresholds of the pass table stay. Two are added:
 
-| Measure | Threshold (draft) |
+| Measure | Threshold |
 | --- | --- |
 | Time for the same ten pieces in each of three orbits: with the tool, against the built-in functions alone | at most one tenth |
 | Inputs from a finished orbit to the first preview in the next one (lock, switch, buffers, tool) | at most 10 |
 
 **Convenience**, counted over all commits of the solve, mostly what the eyes have to do:
 
-| Measure | Threshold (draft) |
+| Measure | Threshold |
 | --- | --- |
 | Inputs from "what next" to a preview that can be committed | median at most 4, nine of ten at most 8 |
 | The piece and its goal are in sight without turning the view or searching | at least 95% |
@@ -145,7 +147,7 @@ the result and changes the way when another one is better. One script that runs 
 every number met. The boundary of 6 December holds: the solver's own tool may search and rank, its result is a preview, and each commit is the
 solver's.
 
-**Weights (draft)**, to compare run 1 with run 2 and to order the findings; points never make up for a missed threshold:
+**Weights**, to compare run 1 with run 2 and to order the findings; points never make up for a missed threshold:
 
 | Part | Points of 100 |
 | --- | --- |
