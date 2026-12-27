@@ -4,6 +4,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "references/mod.rs"]
+mod references;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -250,12 +252,22 @@ fn never2_state_of_one_revision_and_reference_pane() {
             M6H_E_UNAVAILABLE,
             "stale revision status refused"
         );
-        // Earlier-state reference pane refuses live style and carries no role/just-moved from the live head.
+        // Earlier-state reference pane refuses live style and draws with no live role/just-moved from the live head.
+        let ref_slot = references::install(&mut *host);
         assert_eq!(m6h_set_pane(host, 0, VIEW.0, 0, 0, SIZE.0 / 2, SIZE.1, 1), M6H_OK);
         assert_eq!(m6h_set_pane(host, 1, VIEW.0, (SIZE.0 / 2) as i32, 0, SIZE.0 / 2, SIZE.1, 1), M6H_OK);
-        assert!((*host).set_pane_reference(1, 1).is_err(), "reference pane must refuse a live style slot");
+        assert!((*host).set_pane_reference(1, ref_slot).is_err(), "reference pane must refuse a live style slot");
         assert_eq!(m6h_set_pane(host, 1, VIEW.0, (SIZE.0 / 2) as i32, 0, SIZE.0 / 2, SIZE.1, 0), M6H_OK);
-        assert!((*host).set_pane_reference(1, 1).is_ok(), "reference pane accepts style 0 without live roles");
+        (*host).set_pane_reference(1, ref_slot).unwrap();
+        fake().complete();
+        assert_eq!(m6h_frame(host, &mut frame), M6H_OK);
+        assert_eq!((frame.panes, frame.held), (2, 0), "composite frame drew live pane + reference pane");
+        fake().complete();
+        let panes = fake().submitted_panes.last().expect("submitted panes");
+        assert_eq!((panes[0].style, panes[1].style, panes[1].resource_set), (1, 0, 0), "reference pane carries no live style");
+        let ref_src = (*host).pane_source(1).expect("reference pane source");
+        assert_eq!((ref_src.slot, ref_src.revision), (ref_slot, 1), "reference pane drew the earlier state");
+        assert_eq!((*host).pane_source(0).expect("live pane source").slot, 0, "live pane drew live head");
         assert_eq!(m6h_set_role_style(host, ptr::null()), M6H_OK);
         assert_eq!(fake().role_style, None);
         m6h_destroy(host);

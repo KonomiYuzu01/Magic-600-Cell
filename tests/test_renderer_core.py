@@ -545,6 +545,60 @@ class CoreStatesNeverTests(unittest.TestCase):
         self.assertNotIn("rolesOn", text(CORE / "shaders" / "product.hlsl"))
 
 
+class CoreStatesRepairTests(unittest.TestCase):
+    """Failing-first regression checks for K2 core-state repair items 1, 3, 5, 6, 7, 9."""
+
+    def test_repair1_shell_status_is_hook_only(self):
+        cs = text(ROOT / "renderer" / "shell" / "project" / "D02" / "ShellStatus.cs")
+        for forbidden in ("TakeReceipt", "justMoved", "lastMoment", "rolesRead", "SetRoles", "SolveStripRequests.Roles"):
+            self.assertNotIn(forbidden, cs)
+        state = text(ROOT / "renderer" / "shell" / "solve-state.json")
+        for forbidden in ("justMoved", "lastMoment", "rolesRead"):
+            self.assertNotIn(forbidden, state)
+
+    def test_repair3_role_table_bounds_guard(self):
+        host_cs = text(ROOT / "renderer" / "shell" / "project" / "HostLibrary.cs")
+        self.assertIn("e.Code is < 1 or > 3", host_cs)
+        patterns_cs = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn("private RoleTable(", patterns_cs)
+
+    def test_repair4_six_patterns_supported(self):
+        patterns_cs = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn('"just_moved"', patterns_cs)
+        host_cs = text(ROOT / "renderer" / "shell" / "project" / "HostLibrary.cs")
+        self.assertIn("entry.Code is < 1 or > 6", host_cs)
+
+    def test_repair5_slice_keeps_role_band_only_when_roles_on(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        slice_block = ps[ps.index("if (sliceHole("):ps.index("VertexOut v;")]
+        self.assertIn("if (rolesOn != 0)", slice_block)
+        self.assertIn("edge >= base + roles[role].width", slice_block)
+        self.assertIn("else discard;", slice_block)
+        self.assertIn("outlineWidth + roleWidth", text(CORE / "src" / "selftest.cpp"))
+
+    def test_repair6_no_upload_without_role_table(self):
+        self.assertIn("role_version", text(CORE / "src" / "product.h"))
+        prod = text(CORE / "src" / "product.cpp")
+        self.assertIn("has_roles ? style_->role_version : style_->version", prod)
+        self.assertIn("role-only bytes without a role table uploaded", text(CORE / "src" / "selftest.cpp"))
+
+    def test_repair7_capture_reaches_plan_for_role_only(self):
+        prod = text(CORE / "src" / "product.cpp")
+        self.assertIn("style_->any[SA2_STYLE_CHANNEL_STATUS] || has_roles", prod)
+        self.assertIn("role-only bytes with capture did not carry status table", text(CORE / "src" / "selftest.cpp"))
+
+    def test_repair9_pick_and_reference_tests_use_real_targets(self):
+        bridge = text(ROOT / "rust" / "c600-render" / "tests" / "bridge.rs")
+        never4 = bridge[bridge.index("fn never4_"):bridge.index("fn never5_")]
+        self.assertIn("set_role_style", never4)
+        self.assertIn("slot_piece", never4)
+        held = text(ROOT / "renderer" / "bridge" / "host" / "tests" / "style_held.rs")
+        never2 = held[held.index("fn never2_"):]
+        self.assertIn("references::install", never2)
+        self.assertIn("pane_source(1)", never2)
+
+
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=2).result
     sys.exit(0 if result.wasSuccessful() else 1)

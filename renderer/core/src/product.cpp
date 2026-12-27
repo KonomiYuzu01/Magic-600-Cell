@@ -455,11 +455,16 @@ void Product::set_style(uint64_t revision, const uint8_t* bytes, uint32_t channe
     constexpr uint32_t shifts[] = {0, 8, 17, 24}; // fill, outline, slice, status
     const uint32_t shift = shifts[channel];
     const uint32_t mask = (channel == SA2_STYLE_CHANNEL_SLICE ? 1u : 0xffu) << shift;
-    bool any = false, dim = false, error = false, role = false;
+    bool any = false, dim = false, error = false, role = false, non_role_changed = false, role_changed = false;
     for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) {
         const uint32_t value = bytes ? bytes[piece] : 0u;
         auto& packed = style_->packed[piece];
-        packed = (packed & ~mask) | (value << shift);
+        const uint32_t next = (packed & ~mask) | (value << shift);
+        if (channel == SA2_STYLE_CHANNEL_STATUS) {
+            non_role_changed = non_role_changed || ((packed >> 24) & 0x3fu) != (value & 0x3fu);
+            role_changed = role_changed || (packed >> 30) != (value >> 6);
+        } else non_role_changed = non_role_changed || packed != next;
+        packed = next;
         any = any || (value & (channel == SA2_STYLE_CHANNEL_STATUS ? 0x3fu : SA2_STYLE_INDEX)) != 0;
         dim = dim || (value & SA2_STYLE_DIM) != 0;
         error = error || (value & SA2_STYLE_ERROR) != 0;
@@ -470,7 +475,10 @@ void Product::set_style(uint64_t revision, const uint8_t* bytes, uint32_t channe
     if (channel == SA2_STYLE_CHANNEL_OUTLINE) style_->error = error;
     if (channel == SA2_STYLE_CHANNEL_STATUS) style_->role = role;
     if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS] && !style_->role) { style_.reset(); return; }
-    style_->version = ++style_version_;
+    if (non_role_changed || (style_->version == 0 && (style_->original() || style_->any[SA2_STYLE_CHANNEL_STATUS]))) {
+        style_->version = ++style_version_;
+        if (style_->role) style_->role_version = style_->version;
+    } else if (role_changed && style_->role) style_->role_version = ++style_version_;
     if (channel != SA2_STYLE_CHANNEL_STATUS) style_->pick_version = style_->original() ? style_->version : 0;
 }
 static void validate_transform(const float* u, const float* v, float angle, const uint8_t* mask, float phase) {
@@ -519,6 +527,7 @@ void Product::set_transform(uint64_t revision, const float* u, const float* v, f
     if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS] && !style_->role) { style_.reset(); return; }
     if (changed || style_->version == 0) {
         style_->version = ++style_version_;
+        if (style_->role) style_->role_version = style_->version;
         style_->pick_version = style_->original() ? style_->version : 0;
     }
 }
@@ -793,12 +802,14 @@ FramePlan Product::plan(const sa2_frame_input& input, uint32_t width, uint32_t h
     out.pose_count = image_->pose_count;
     out.shape = shape(input.view);
     turn(out.shape); // ADR-D02 B18
-    if (style_) {
+    const bool has_roles = style_ && style_->role && role_style_.has_value();
+    const bool has_non_role = style_ && (style_->original() || style_->any[SA2_STYLE_CHANNEL_STATUS]);
+    if (has_non_role || has_roles) {
         out.style = &style_->packed;
-        out.style_version = style_->version;
+        out.style_version = has_roles ? style_->role_version : style_->version;
         out.pick_style_version = style_->pick_version;
-        if (style_->any[SA2_STYLE_CHANNEL_STATUS] && status_style_) out.status = &*status_style_;
-        if (style_->role && role_style_) out.roles = &*role_style_;
+        if (status_style_ && (style_->any[SA2_STYLE_CHANNEL_STATUS] || has_roles)) out.status = &*status_style_;
+        if (has_roles) out.roles = &*role_style_;
     }
     out.styled = styled(1, out.view_style); // ABI 7: a one-view frame uses style slot 1
     if (charts_) { out.charts = &charts_->packed; out.charts_version = charts_->version; } // ADR-D02 B22 item 1

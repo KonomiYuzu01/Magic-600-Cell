@@ -9,7 +9,7 @@
   "ShellPick.Retire > ShellPick.Clear": "ShellPick: Selection",
   "SolveEventsLive.Drop > SolveEventsLive.Go": "SolveEventsLive: _now",
   "ServicesAdapter.Switched": "ServicesAdapter: _decided",
-  "ShellStatus.Switched": "ShellStatus: conflicts dirty heldKey heldPositions justMoved lastMoment preparedHeld rolesRead sentHeld",
+  "ShellStatus.Switched": "ShellStatus: conflicts dirty heldKey heldPositions preparedHeld sentHeld",
   "ShellStatus.Switched > SolveMarks.Open": "SolveMarks: solve suspended",
   "ShellStatus.Switched > SolveMarks.Open > SolveMarks.Clear": "SolveMarks: Marks Positions PositionsAt",
   "ShellCards.Clear": "ShellCards: _hover _locations _selection",

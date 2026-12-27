@@ -1301,6 +1301,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         var entries = (StatusEntry*)row.Entries;
         foreach (var entry in table.Patterns)
         {
+            if (entry.Code is < 1 or > 6) return InvalidArgument;
             entries[entry.Code] = ResolveStatusEntry(entry, tokens);
         }
         foreach (var entry in table.Marks)
@@ -1335,6 +1336,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         var entries = (RoleEntry*)row.Entries;
         foreach (var e in table.Entries)
         {
+            if (e.Code is < 1 or > 3) return InvalidArgument;
             var c = tokens.Colour(e.Colour);
             entries[e.Code] = new RoleEntry { Shape = e.ShapeCode, Width = e.Width, Red = (float)c.R, Green = (float)c.G, Blue = (float)c.B, Alpha = 1 };
         }

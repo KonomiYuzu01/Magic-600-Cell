@@ -79,17 +79,37 @@ internal static partial class Program
             """;
         var parsed = StatusPatterns.ParseRoles(validRoles, tokens);
         Equal(parsed.Entries.Count, 3);
+        // Repair #3: RoleTable has a private constructor only, so no caller can construct an out-of-range code (e.g. 4).
+        Equal(typeof(StatusPatterns.RoleTable).GetConstructors().Length, 0, "RoleTable must have no public constructor");
+        Check(parsed.Entries.Select(e => e.Code).SequenceEqual(new byte[] { 1, 2, 3 }), "role codes must be 1..3");
         foreach (var bad in new[] {
             validRoles.Replace("\"solid\"", "\"zigzag\"", StringComparison.Ordinal),
             validRoles.Replace("0.08", "0.5", StringComparison.Ordinal),
             validRoles.Replace("0.08", "0.001", StringComparison.Ordinal),
             validRoles.Replace("\"state.invalid\"", "\"not.a.token\"", StringComparison.Ordinal),
+            validRoles.Replace("\"in_the_way\":{\"shape\":\"broken\",\"colour\":\"state.invalid\",\"width\":0.06}",
+                "\"in_the_way\":{\"shape\":\"broken\",\"colour\":\"state.invalid\",\"width\":0.06},\"extra\":{\"shape\":\"solid\",\"colour\":\"state.preview\",\"width\":0.05}", StringComparison.Ordinal),
         })
         {
             bool refused = false;
             try { StatusPatterns.ParseRoles(bad, tokens); } catch (InvalidDataException) { refused = true; }
             Check(refused, "an invalid role table was accepted");
         }
+        // Repair #4: 5-entry shipped status-patterns.json leaves row 6 empty; 6 entries with just_moved populates code 6; 7 entries refused.
+        Equal(table.Patterns.Count, 5);
+        Check(table.Patterns.All(e => e.Code != StatusPatterns.JustMoved), "5-entry table must leave row 6 empty");
+        string shipped = Read("data/design/status-patterns.json");
+        string sixPatterns = shipped.Replace("\"stale\": {",
+            "\"just_moved\": {\"shape\": \"stripes\", \"colour\": \"state.preview\", \"spacing\": 8, \"width\": 0.25, \"angle\": 0.5}, \"stale\": {", StringComparison.Ordinal);
+        var table6 = StatusPatterns.Parse(sixPatterns, tokens);
+        Equal(table6.Patterns.Count, 6);
+        Equal(table6.Patterns[5].Code, StatusPatterns.JustMoved);
+        Equal(table6.Patterns[5].ShapeCode, 5u);
+        string sevenPatterns = sixPatterns.Replace("\"stale\": {",
+            "\"extra\": {\"shape\": \"hatch\", \"colour\": \"state.preview\", \"spacing\": 8, \"width\": 0.25, \"angle\": 0.5}, \"stale\": {", StringComparison.Ordinal);
+        bool refusedSeven = false;
+        try { StatusPatterns.Parse(sevenPatterns, tokens); } catch (InvalidDataException) { refusedSeven = true; }
+        Check(refusedSeven, "7 pattern entries must be refused");
     }
 
     private static void D02DraftRowsWithStatusRequests()

@@ -12,7 +12,30 @@ public sealed class StatusPatterns
 {
     public sealed record Entry(string Id, byte Code, string Shape, uint ShapeCode, string Colour, float Spacing, float Width, float Angle);
     public sealed record RoleEntry(string Id, byte Code, string Shape, uint ShapeCode, string Colour, float Width);
-    public sealed record RoleTable(IReadOnlyList<RoleEntry> Entries);
+    public sealed class RoleTable
+    {
+        public IReadOnlyList<RoleEntry> Entries { get; }
+        private RoleTable(IReadOnlyList<RoleEntry> entries) => Entries = entries;
+        public static RoleTable Parse(string text, TokenSet tokens)
+        {
+            using var file = JsonDocument.Parse(text);
+            var root = file.RootElement;
+            if (root.GetProperty("format").GetString() != "magic600-role-styles/1")
+                throw new InvalidDataException("unknown role style format");
+            var table = root.GetProperty("roles");
+            if (table.EnumerateObject().Count() != RoleIds.Length) throw new InvalidDataException("role table entry count");
+            var entries = new RoleEntry[RoleIds.Length];
+            for (var i = 0; i < RoleIds.Length; i++)
+            {
+                var row = table.GetProperty(RoleIds[i]);
+                int shape = Array.IndexOf(RoleShapes, row.GetProperty("shape").GetString());
+                string colour = row.GetProperty("colour").GetString() ?? "";
+                if (shape < 0 || !tokens.Colours.ContainsKey(colour)) throw new InvalidDataException(RoleIds[i] + ": invalid role");
+                entries[i] = new RoleEntry(RoleIds[i], (byte)(i + 1), RoleShapes[shape], (uint)(shape + 1), colour, Number(row, "width", RoleWidthMin, RoleWidthMax));
+            }
+            return new RoleTable(Array.AsReadOnly(entries));
+        }
+    }
     public sealed record Fixture(string State, int Cap, IReadOnlyList<int[]> Statuses);
     public readonly record struct PreviewFeed(byte[]? Moving, byte[]? Unchecked, byte[]? Stale);
 
@@ -159,23 +182,25 @@ public sealed class StatusPatterns
             || priority.Contains(-1) || priority.Distinct().Count() != PatternIds.Length)
             throw new InvalidDataException("status priority needs each pattern once, with conflict first");
         return new StatusPatterns(
-            ReadEntries(root.GetProperty("patterns"), PatternIds, PatternShapes, 2, 64, tokens),
+            ReadEntries(root.GetProperty("patterns"), PatternIds, PatternShapes, 2, 64, tokens, "just_moved"),
             ReadEntries(root.GetProperty("marks"), MarkIds, MarkShapes, 0.05f, 0.45f, tokens), priority);
     }
 
-    private static Entry[] ReadEntries(JsonElement table, string[] ids, string[] shapes, float min, float max, TokenSet tokens)
+    private static Entry[] ReadEntries(JsonElement table, string[] ids, string[] shapes, float min, float max, TokenSet tokens, string? extraId = null)
     {
-        if (table.EnumerateObject().Count() != ids.Length)
+        int count = table.EnumerateObject().Count();
+        bool hasExtra = extraId is not null && table.TryGetProperty(extraId, out _);
+        if (count != ids.Length + (hasExtra ? 1 : 0))
             throw new InvalidDataException("the status table needs every entry once");
-        var entries = new Entry[ids.Length];
+        var entries = new Entry[count];
         var used = new HashSet<int>();
-        for (var i = 0; i < ids.Length; i++)
+        for (var i = 0; i < count; i++)
         {
-            string id = ids[i];
+            string id = i < ids.Length ? ids[i] : extraId!;
             var row = table.GetProperty(id);
             string? shape = row.GetProperty("shape").GetString();
             int shapeIndex = Array.IndexOf(shapes, shape);
-            if (shapeIndex < 0 || !used.Add(shapeIndex)) throw new InvalidDataException(id + ": unknown or repeated shape");
+            if (shapeIndex < 0 || (i < ids.Length && !used.Add(shapeIndex))) throw new InvalidDataException(id + ": unknown or repeated shape");
             string colour = row.GetProperty("colour").GetString() ?? "";
             if (!tokens.Colours.ContainsKey(colour)) throw new InvalidDataException(id + ": unknown colour token " + colour);
             entries[i] = new Entry(id, (byte)(i + 1), shapes[shapeIndex], (uint)(shapeIndex + 1), colour,
@@ -210,25 +235,7 @@ public sealed class StatusPatterns
         return new Fixture(state, cap, sets);
     }
 
-    public static RoleTable ParseRoles(string text, TokenSet tokens)
-    {
-        using var file = JsonDocument.Parse(text);
-        var root = file.RootElement;
-        if (root.GetProperty("format").GetString() != "magic600-role-styles/1")
-            throw new InvalidDataException("unknown role style format");
-        var table = root.GetProperty("roles");
-        if (table.EnumerateObject().Count() != RoleIds.Length) throw new InvalidDataException("role table entry count");
-        var entries = new RoleEntry[RoleIds.Length];
-        for (var i = 0; i < RoleIds.Length; i++)
-        {
-            var row = table.GetProperty(RoleIds[i]);
-            int shape = Array.IndexOf(RoleShapes, row.GetProperty("shape").GetString());
-            string colour = row.GetProperty("colour").GetString() ?? "";
-            if (shape < 0 || !tokens.Colours.ContainsKey(colour)) throw new InvalidDataException(RoleIds[i] + ": invalid role");
-            entries[i] = new RoleEntry(RoleIds[i], (byte)(i + 1), RoleShapes[shape], (uint)(shape + 1), colour, Number(row, "width", RoleWidthMin, RoleWidthMax));
-        }
-        return new RoleTable(Array.AsReadOnly(entries));
-    }
+    public static RoleTable ParseRoles(string text, TokenSet tokens) => RoleTable.Parse(text, tokens);
 
     // Target occupant piece and wanted piece from solve.roles; in_the_way has no source yet.
     public static int[][] RolesOf(StripRoles? roles, int pieceCount) => new[]

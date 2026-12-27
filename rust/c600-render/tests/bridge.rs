@@ -233,8 +233,14 @@ fn never3_filter_hidden_piece_stays_unpickable_with_role() {
     };
     backend.activate(set, &stamp).expect("activated");
     backend.set_camera_matrix(V1, 1, CAMERA);
+    let mut roles = c600_render::abi::Sa2RoleStyle::default();
+    roles.entries[c600_render::abi::ROLE_TARGET as usize] = c600_render::abi::Sa2RoleEntry {
+        shape: c600_render::abi::ROLE_SOLID, width: 0.08, pad: [0.0; 2], colour: [1.0, 0.5, 0.0, 1.0],
+    };
+    backend.set_role_style(Some(&roles)).expect("role table");
     let mut status = vec![0u8; PIECES];
-    status[0] = 1 << 6; // role Target
+    let hidden_piece = geometry().slot_piece.as_u32()[at.moved] as usize;
+    status[hidden_piece] = 1 << 6; // role Target on the hidden slot's actual piece
     backend.set_piece_style(1, Some(&status), c600_render::abi::STYLE_CHANNEL_STATUS).expect("role accepted");
     backend.core.place(10, 10, at.moved);
     let frame = backend.submit_frame(frame_input(1, 1, 1)).expect("frame");
@@ -274,9 +280,25 @@ fn never4_new_states_do_not_change_pick_pose_or_label() {
     let pick1 = backend.request_pick(frame1, 10, 10).expect("pick1");
     backend.core.complete();
     let before = backend.poll_pick(pick1).expect("before");
+    let c600_render::PickPoll::Ready(Some(hit)) = &before else { panic!("expected a hit before styling: {before:?}") };
+    assert_eq!(hit.instance, InstanceId(77), "pick before must hit the sampled sticker");
+    let pieces = geometry().slot_piece.as_u32();
+    let picked_piece = pieces[at.home as usize] as usize;
+    let slot_piece = pieces[at.moved] as usize;
 
+    let mut status_table = c600_render::abi::Sa2StatusStyle::default();
+    status_table.patterns[6] = c600_render::abi::Sa2StatusPattern {
+        shape: 1, spacing: 6.0, width: 0.4, angle: 0.0, colour: [1.0; 4],
+    };
+    backend.set_status_style(Some(&status_table)).expect("status table");
+    let mut roles = c600_render::abi::Sa2RoleStyle::default();
+    roles.entries[c600_render::abi::ROLE_TARGET as usize] = c600_render::abi::Sa2RoleEntry {
+        shape: c600_render::abi::ROLE_SOLID, width: 0.08, pad: [0.0; 2], colour: [1.0, 0.5, 0.0, 1.0],
+    };
+    backend.set_role_style(Some(&roles)).expect("role table");
     let mut status = vec![0u8; PIECES];
-    status[0] = 6 | (1 << 6); // just moved + Target
+    status[picked_piece] = 6 | (1 << 6); // just moved + Target on the picked sticker's piece
+    status[slot_piece] = 6 | (1 << 6);
     backend.set_piece_style(1, Some(&status), c600_render::abi::STYLE_CHANNEL_STATUS).expect("new states accepted");
     let frame2 = backend.submit_frame(frame_input(2, 1, 1)).expect("frame2");
     let pick2 = backend.request_pick(frame2, 10, 10).expect("pick2");

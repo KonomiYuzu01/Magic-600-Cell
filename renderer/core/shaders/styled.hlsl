@@ -170,7 +170,13 @@ float4 styledPs(StyledOut input) : SV_Target {
     uint status = statusOn != 0 ? (input.style >> 24) & 0x3fu : 0;
     uint markIndex = status >> 3;
     bool marked = markIndex != 0 && markInk(marks[markIndex], input.corner);
-    if (sliceHole(input.style, input.corner) && !marked) discard; // a protection mark can occupy the centre of a cut band
+    if (sliceHole(input.style, input.corner) && !marked) {
+        if (rolesOn != 0) {
+            uint role = input.style >> 30;
+            float base = (tintMode & 2) != 0 && ((input.style >> 8) & 15u) != 0 ? outlineWidth : 0.0;
+            if (role == 0 || roles[role].shape == 0 || edge >= base + roles[role].width) discard;
+        } else discard;
+    }
     VertexOut v;
     v.position = input.position;
     v.projected = input.projected;

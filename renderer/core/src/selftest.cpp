@@ -1317,6 +1317,13 @@ void run_cpu(Suite& suite, const Options& options) {
                 && slices([](sa2_view_style& s) { s.slice_shrink = 1.5f; }) && slices([](sa2_view_style& s) { s.shell_min = 0.6f; })
                 && slices([](sa2_view_style& s) { s.shell_max = 4.0f; }) && slices([](sa2_view_style& s) { s.ghost[1] = 2.0f; }),
                 "an invalid slice was accepted");
+            // K2: an outlined inside-slice piece keeps its role band (outlineWidth + roleWidth) only when roles are on.
+            const auto kept = [](bool rolesOn, float outlineWidth, float roleWidth, float edge) {
+                if (edge < std::max(outlineWidth, 0.08f)) return true;
+                return rolesOn && roleWidth > 0.0f && edge < outlineWidth + roleWidth;
+            };
+            expect(!kept(false, 0.10f, 0.08f, 0.12f) && kept(true, 0.10f, 0.08f, 0.12f) && !kept(true, 0.10f, 0.08f, 0.18f),
+                "slice band did not extend to outlineWidth + roleWidth only when roles are on");
         }
         std::vector<uint8_t> bytes(SA2_PIECES, 0);
         expect(rejects([&] { sa2::validate_piece_style(bytes.data(), 4); }), "a fifth channel was accepted");
@@ -1386,18 +1393,33 @@ void run_cpu(Suite& suite, const Options& options) {
             && bad_role([](sa2_role_style& r) { r.entries[1].colour[0] = std::numeric_limits<float>::infinity(); })
             && bad_role([](sa2_role_style& r) { r.entries[1].pad[0] = 1.0f; }),
             "an invalid role table was accepted");
-        std::fill(status_bytes.begin(), status_bytes.end(), uint8_t(0));
-        status_bytes[5] = uint8_t(SA2_ROLE_TARGET << 6);
-        product.set_style(1, status_bytes.data(), SA2_STYLE_CHANNEL_STATUS);
-        expect(!product.plan(input, 256, 256).roles && !product.plan(input, 256, 256).status
-            && !product.plan(input, 256, 256).styled, "role bytes without a role table drew styled");
-        product.set_role_style(&roles);
-        plan = product.plan(input, 256, 256);
-        expect(plan.roles && !plan.status && !plan.styled && plan.pick_style_version == 0,
-            "role bytes with a role table did not plan roles without touching the ID pass");
-        product.set_role_style(nullptr);
-        product.set_style(1, nullptr, SA2_STYLE_CHANNEL_STATUS);
-        expect(!product.piece_style(), "clearing role-only status left a piece style");
+        // Separate product instance: commit an unstyled baseline copy (style version 0) to verify no upload without a role table.
+        {
+            sa2::Product role_prod;
+            role_prod.adopt(sa2::engine_image(&engine.image));
+            auto role_in = frame_input(1, 1);
+            role_prod.commit(role_in, role_prod.plan(role_in, 256, 256), 1, 0);
+            role_in.sequence = 2;
+            auto cap_status = status;
+            cap_status.flags = SA2_STATUS_CAPTURE;
+            role_prod.set_status_style(&cap_status);
+            std::fill(status_bytes.begin(), status_bytes.end(), uint8_t(0));
+            status_bytes[5] = uint8_t(SA2_ROLE_TARGET << 6);
+            role_prod.set_style(1, status_bytes.data(), SA2_STYLE_CHANNEL_STATUS);
+            auto rplan = role_prod.plan(role_in, 256, 256);
+            expect(!rplan.roles && !rplan.status && !rplan.styled && rplan.style_version == 0 && !rplan.upload,
+                "role-only bytes without a role table uploaded or drew styled");
+            role_prod.set_role_style(&roles);
+            rplan = role_prod.plan(role_in, 256, 256);
+            expect(rplan.roles && rplan.status && !rplan.styled && rplan.style_version != 0 && rplan.upload && rplan.pick_style_version == 0,
+                "role-only bytes with capture did not carry status table and upload once a role table was set");
+            role_prod.set_status_style(nullptr);
+            rplan = role_prod.plan(role_in, 256, 256);
+            expect(rplan.roles && !rplan.status, "role-only bytes kept status table after it was cleared");
+            role_prod.set_role_style(nullptr);
+            role_prod.set_style(1, nullptr, SA2_STYLE_CHANNEL_STATUS);
+            expect(!role_prod.piece_style(), "clearing role-only status left a piece style");
+        }
         // A slot alone, with the identity and nothing to tint, changes nothing: the frame stays on the product pipeline.
         product.set_view_style(1, &style);
         expect(!product.plan(input, 256, 256).styled, "a style that changes nothing draws styled");

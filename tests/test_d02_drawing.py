@@ -1222,5 +1222,40 @@ class GripKeycapsRun(unittest.TestCase):
         self.assertEqual(check(dumps[:2], {}, "wj-ia-300"), ["the grip keycaps script is missing a grip or keycaps checkpoint"])
 
 
+class StatusPatternsReservedRun(unittest.TestCase):
+    """K2 repair 8: d02_run.expect_status_patterns allows pattern 6 and role bits 6..7 and refuses pattern 7 / marks 5..7."""
+
+    def test_status_patterns_allows_just_moved_and_roles_and_refuses_reserved(self):
+        import base64
+        import hashlib
+        import zlib
+        run = shell_module("d02_run")
+        script = run.load(run.SCRIPTS / "status-patterns.json")
+        fixture = run.load(run.SAMPLES / "status-fixture.json")
+
+        def run_with_byte(value: int) -> list[str]:
+            raw = bytearray(177_120)
+            raw[5] = value
+            blob = base64.b64encode(zlib.compress(bytes(raw))).decode("ascii")
+            digest = hashlib.sha256(raw).hexdigest()
+            dump = {
+                "do": "start",
+                "tuning": {"state_digest": "d"},
+                "local": {"opening": [1, 1, 10, 10]},
+                "preview": {"host": {"drawn": {"panes": [{"view": "Global"}, {"view": "Local"}]}}},
+                "status_patterns": {
+                    "sent": True, "channel": 3, "panes": 2, "draw_code": 0, "state_digest": "d",
+                    "bytes_zlib": blob, "bytes_sha256": digest, "statuses": {}, "kinds": {},
+                },
+            }
+            dumps = [dump] + [dict(dump, do=f"s{i}") for i in range(len(script["steps"]))]
+            return [p for p in run.expect_status_patterns(dumps, {}, fixture["state"]) if "reserved bits or codes" in p]
+
+        for allowed in (6, 1 << 6, 2 << 6, 3 << 6, 6 | (4 << 3) | (3 << 6)):
+            self.assertEqual(run_with_byte(allowed), [], f"byte {allowed:#x} wrongly flagged reserved")
+        for reserved in (7, 7 | (1 << 6), 5 << 3, 6 << 3, 7 << 3):
+            self.assertTrue(run_with_byte(reserved), f"reserved byte {reserved:#x} was accepted")
+
+
 if __name__ == "__main__":
     unittest.main()
