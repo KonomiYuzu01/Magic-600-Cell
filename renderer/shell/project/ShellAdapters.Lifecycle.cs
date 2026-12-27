@@ -659,6 +659,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
     private readonly Func<PuzzleChoice> _bodies;
     private readonly Func<SolveQuestion, string, MixWish?, SolveQuestion?> _choose;
     private SolveQuestion? _question;
+    private VBoxContainer? _lines;
 
     /// <summary>The solver's answer, with the press that gave it, or null where the solver left the sheet.</summary>
     public event Action<SolveQuestion, (string Word, UserEvent? Pressed)>? Answered;
@@ -680,6 +681,13 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
 
     public void Ask(SolveQuestion question)
     {
+        // A count that goes on changes the lines alone: a button that is built anew loses the press that is on it.
+        if (IsOpen && _lines is { } standing && question.OnlyLinesOf(_question))
+        {
+            _question = question;
+            Tell(standing, question);
+            return;
+        }
         // A question that still stands is replaced here as SessionLifecycle has replaced it: it gets no answer.
         foreach (var child in Panel.GetChildren())
         {
@@ -711,7 +719,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         column.AddChild(lines);
         column.AddChild(new HSeparator());
         column.AddChild(row);
-        _question = question;
+        (_question, _lines) = (question, lines);
         Open();
         first.GrabFocus();
     }

@@ -107,6 +107,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
 
     /// <summary>How that solve is mixed once it is made, or null: it starts solved.</summary>
     public MixWish? Mix { get; init; }
+
+    /// <summary>Whether it is the standing question with other lines: its buttons stay, so that a press on one is not lost.</summary>
+    public bool OnlyLinesOf(SolveQuestion? standing) => standing != null && (Asks, Row, Title) == (standing.Asks, standing.Row, standing.Title)
+        && Puzzle == null && standing.Puzzle == null && Texts.Count == 0 && standing.Texts.Count == 0 && Answers.SequenceEqual(standing.Answers);
 }
 
 internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside, Listed }

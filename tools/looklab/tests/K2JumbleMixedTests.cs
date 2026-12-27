@@ -22,6 +22,7 @@ internal static partial class Program
         ("K2JumbleNever4NoLetterCapOrAngleLeaks", K2JumbleNever4NoLetterCapOrAngleLeaks),
         ("K2JumbleNever5FrameThreadNeverWaits", K2JumbleNever5FrameThreadNeverWaits),
         ("K2JumbleNever6StandardMixUnchanged", K2JumbleNever6StandardMixUnchanged),
+        ("K2JumbleTheStopButtonStandsWhileItDraws", K2JumbleTheStopButtonStandsWhileItDraws),
     };
 
     private const string K2JScramble = "jumble.scramble", K2JCommit = "jumble.word.commit", K2JStop = "job.stop", K2JUndo = "session.undo";
@@ -130,13 +131,15 @@ internal static partial class Program
         public (ulong Done, ulong Total)? Progress(ulong job)
         {
             ProgressCalls++;
-            using JsonDocument doc = JsonDocument.Parse(jobs);
-            foreach (JsonElement entry in doc.RootElement.GetProperty("jobs").EnumerateArray())
-            {
-                if (entry.GetProperty("job").GetUInt64() == job && entry.GetProperty("progress") is { ValueKind: JsonValueKind.Object } p)
-                    return (p.GetProperty("done").GetUInt64(), p.GetProperty("total").GetUInt64());
-            }
-            return null;
+            return SolveMix.ReadProgress(jobs, job);
+        }
+
+        // The draw goes on: the same answer with another count.
+        public void Draws(ulong done)
+        {
+            JsonNode all = JsonNode.Parse(jobs)!;
+            foreach (JsonNode? entry in all["jobs"]!.AsArray()) if (entry!["progress"] is JsonObject at) at["done"] = done;
+            jobs = all.ToJsonString();
         }
 
         public string? JobResult(string command, string request, string digest) =>
@@ -507,5 +510,27 @@ internal static partial class Program
         Equal(stdMix.Words, "1,000 turns, seed 7");
         Equal(stdLife.Mixing, null);
         Sequence(stdHost.Calls, new[] { K2MixScramble, K2MixPreview, K2MixCommit, K2MixClear });
+    }
+
+    // A button acts on the release: one that is built anew between press and release never does.
+    private static void K2JumbleTheStopButtonStandsWhileItDraws()
+    {
+        (K2JMixHost host, SessionLifecycle life, SolveMix mix, _) = K2JMixBegin();
+        mix.Step(); host.Frame();
+        var seen = new List<SolveQuestion>();
+        foreach (ulong done in new ulong[] { 5000, 6000, 7000 })
+        {
+            host.Draws(done);
+            for (int n = 0; n < 20; n++) { mix.Step(); host.Now += .016; }
+            seen.Add(life.Mixing!);
+        }
+        Check(seen[0].Lines.Count > 0 && !seen[1].Lines.SequenceEqual(seen[2].Lines), "the count did not go on");
+        Check(seen[1].OnlyLinesOf(seen[0]) && seen[2].OnlyLinesOf(seen[1]), "a count builds the buttons anew");
+        SolveQuestion last = seen[2];
+        Check(!last.OnlyLinesOf(null) && !last.OnlyLinesOf(last with { Title = "Other" }) && !last.OnlyLinesOf(last with { Row = "other" })
+            && !last.OnlyLinesOf(last with { Answers = new[] { "Close" } }) && !last.OnlyLinesOf(last with { Puzzle = "jumble-on" }), "another question keeps the old buttons");
+        string sheet = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/ShellAdapters.Lifecycle.cs"));
+        string ask = sheet.Split("    public void Ask(SolveQuestion question)")[1].Split("RemoveChild")[0];
+        Check(ask.Contains("question.OnlyLinesOf(_question)", StringComparison.Ordinal) && ask.Contains("return;", StringComparison.Ordinal), "the sheet takes its buttons away first");
     }
 }
