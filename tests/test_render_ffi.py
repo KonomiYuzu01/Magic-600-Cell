@@ -28,7 +28,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / "renderer" / "bridge"
-TIME_LIMIT_SECONDS = 1100
+# About 500 s of it is the build. One part went over 1100 s on a slow runner on 26 December 2026, with every test passing.
+TIME_LIMIT_SECONDS = 2000
 PARTS = 5
 
 
