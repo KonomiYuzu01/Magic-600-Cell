@@ -15,6 +15,7 @@
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
+//! | `{"read": "solve.time"}` | seconds (null if unknown), running, since, interrupted and a one-time notice |
 //! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record and the words on it ([`c600_command::layer::solve_record`]) |
 //! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
@@ -143,6 +144,14 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
         "solve.completion" => completion(layer, &asked),
+        "solve.time" if bare => {
+            let mut time = layer.solve_time();
+            if let (Value::Object(fields), true) = (&mut time, layer.take_interruption()) {
+                let notice = "The time stopped at an interruption; up to 30 seconds may be missing.";
+                fields.insert("notice".into(), text(notice));
+            }
+            Ok(time)
+        }
         "solve.record" => record(layer, &asked),
         "checkpoints" => checkpoints(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
@@ -370,6 +379,11 @@ pub unsafe extern "C" fn m6h_solve_read(handle: *mut ShellHost, request: *const 
     unsafe {
         with_host(handle, |shell| {
             let request = utf8(request, request_len, "request")?;
+            if shell.turns_read()?.layer().is_ok_and(|layer| layer.timer_interrupted())
+                && json::parse(request.as_bytes()).ok() == Some(json::object([("read", text("solve.time"))]))
+            {
+                crate::lifecycle::pause(shell);
+            }
             let turns = shell.turns_read()?;
             let beside = Beside::of(turns);
             let layer = turns.layer().map_err(|error| (M6H_E_SESSION, error))?;

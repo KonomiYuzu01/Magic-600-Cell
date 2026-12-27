@@ -4,6 +4,24 @@ use std::{fs, path::PathBuf, process::Command};
 use support::*;
 
 #[test]
+fn timer_entries_are_records_without_a_step_or_a_move() {
+    let copy = Copy::new("timer");
+    let mut s = Solve::new(&copy.folder);
+    s.send("session.timer.start", object([]));
+    s.turn(1);
+    s.send("session.timer.stop", object([]));
+    let mut s = s.reopen();
+    s.step("session.undo");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    for n in [0, 2] {
+        assert_eq!(v(a[n], "kind"), &text("record"));
+        assert_eq!(v(a[n], "after"), v(a[n], "before"));
+    }
+    assert_eq!(v(a[3], "target"), &Value::Int(2));
+}
+
+#[test]
 fn full_word_partial_inverse_branch_and_reopens() {
     let copy = Copy::new("full");
     let mut s = Solve::new(&copy.folder);

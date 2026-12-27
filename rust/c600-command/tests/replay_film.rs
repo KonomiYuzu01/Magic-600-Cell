@@ -2312,3 +2312,44 @@ fn bench_silence_and_jumble() {
     let film = drain_all(&mut replay::open(&solve.root, plan.expect("a plan"), kernel(), menu).expect("open"));
     println!("BENCH jumble: film={:?} positions={}", start.elapsed(), film.len());
 }
+
+/// A solve whose time was kept is read again whatever began it: a mixing, a reset, and an undo or redo across one.
+#[test]
+fn a_timed_solve_replays_across_its_beginnings() {
+    let mut solve = LiveSolve::new("timed", false);
+    let timed = |solve: &mut LiveSolve, after: &str| {
+        solve.ok("session.timer.start", object([]));
+        solve.ok("session.timer.stop", object([]));
+        let plan = replay::plan(&solve.root, None, None, kernel(), None, JumblePolicy::Show, &mut never_stop);
+        assert!(plan.is_ok(), "after {after}: {:?}", plan.err());
+    };
+    timed(&mut solve, "the start");
+    solve.scramble(20);
+    timed(&mut solve, "a mixing");
+    solve.commit(&[1]);
+    timed(&mut solve, "a turn");
+    solve.undo();
+    solve.undo();
+    timed(&mut solve, "the mixing's undo");
+    solve.redo();
+    timed(&mut solve, "the mixing's redo");
+    solve.reset();
+    timed(&mut solve, "a reset");
+    solve.undo();
+    timed(&mut solve, "the reset's undo");
+    solve.commit(&[2, 3, 4]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 1);
+    timed(&mut solve, "a part's undo");
+    solve.mark("mixed");
+    solve.commit(&[5, 6]);
+    timed(&mut solve, "turns after a mark");
+    solve.return_to("mixed");
+    timed(&mut solve, "a return to the mark");
+    solve.undo();
+    timed(&mut solve, "the return's undo");
+    solve.commit(&[7]);
+    let entry = solve.layer.position().order;
+    solve.partial_undo(entry, 0);
+    timed(&mut solve, "an entry's undo in whole");
+}

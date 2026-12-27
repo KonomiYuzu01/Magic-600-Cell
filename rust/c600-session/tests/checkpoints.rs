@@ -26,6 +26,8 @@ use c600_session::JournalStore;
 const SAVE: &str = "session.checkpoint.save";
 const RESTORE: &str = "session.checkpoint.restore";
 
+mod timer;
+
 fn text(s: &str) -> Value {
     Value::String(s.to_owned())
 }

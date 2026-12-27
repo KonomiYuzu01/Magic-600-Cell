@@ -687,7 +687,7 @@ fn utc(time: SystemTime) -> Option<String> {
 }
 
 /// The time that [`utc`] writes as `text`; `None` for any other text, a day that no month has included.
-fn read_utc(text: &str) -> Option<SystemTime> {
+pub(super) fn read_utc(text: &str) -> Option<SystemTime> {
     let part = |from: usize, to: usize| text.get(from..to)?.parse::<u64>().ok();
     let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     let seconds = 3_600 * part(11, 13)? + 60 * part(14, 16)? + part(17, 19)?;

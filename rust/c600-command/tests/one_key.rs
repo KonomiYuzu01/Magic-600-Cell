@@ -26,7 +26,7 @@ const FOREIGN: &str = "{\"foreign\":true}\n";
 const SAVE: &str = "tool.save";
 /// A stored workspace row whose undo class is `none`, which an entry serves here (`recording.play` played this part
 /// until LP4-9 built it in the layer).
-const PLAY: &str = "session.timer.start";
+const PLAY: &str = "grip.select";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -140,7 +140,7 @@ impl Fixture {
         self.shell.invoke(&mut self.layer, ONE_KEY_ROW, own(name)).unwrap()
     }
 
-    /// Registers a workspace tool row and serves `session.timer.start`, whose completions write records.
+    /// Registers a workspace tool row and serves `grip.select`, whose completions write records.
     fn with_jobs(&mut self) {
         let overlay = Overlay { module: "tools/save".into(), entry: "run".into() };
         self.layer.register_overlay(SAVE, Kind::Workspace, &[], overlay).unwrap();
@@ -486,7 +486,9 @@ fn every_commit_rechecks_the_head_against_its_recorded_hash() {
 /// committed; once the solver keeps the new value, the press commits it.
 #[test]
 fn a_value_a_job_wrote_is_not_the_solvers_until_they_keep_it() {
-    for (row, args) in [(SAVE, json::object([])), (PLAY, json::object([]))] {
+    for (row, args) in
+        [(SAVE, json::object([])), (PLAY, json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]))]
+    {
         let mut f = fixture(&[]);
         f.with_jobs();
         f.keep("own", &[1]);

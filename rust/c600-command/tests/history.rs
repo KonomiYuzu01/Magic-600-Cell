@@ -307,7 +307,9 @@ fn overlay() -> Overlay {
 
 impl Fixture {
     fn complete(&mut self, row: &str, name: Option<&str>) {
-        let Status::Running(job) = self.ok(row, object([])).status else { panic!() };
+        let args =
+            if row == "grip.select" { object([("cap", Value::Int(1)), ("frame", Value::Int(0))]) } else { object([]) };
+        let Status::Running(job) = self.ok(row, args).status else { panic!() };
         assert_eq!(self.layer.take_program_job().unwrap().job, job);
         let record = RecordValue { payload: text("changed"), provenance: "block".into() };
         let records = name.into_iter().map(|n| (n.into(), record.clone())).collect();
@@ -379,10 +381,10 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
     f.write("shared");
     f.layout("other");
     f.step("layout.undo");
-    let timer = "session.timer.start";
-    f.layer.serve_row(timer, overlay()).unwrap();
-    f.complete(timer, Some("shared"));
-    f.complete(timer, None);
+    let grip = "grip.select";
+    f.layer.serve_row(grip, overlay()).unwrap();
+    f.complete(grip, Some("shared"));
+    f.complete(grip, None);
     let check = |f: &mut Fixture| {
         let moves = page(&f.layer, "moves");
         assert_eq!(get(entry(&moves, 1), "ended_by"), &Value::Int(4));
@@ -390,7 +392,7 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
         assert_eq!(get(&layout, "head.redo.args.hint.target"), &Value::Int(2));
         for order in [4, 5] {
             let step = entry(&layout, order);
-            assert_eq!(get(step, "row"), &text(timer));
+            assert_eq!(get(step, "row"), &text(grip));
             assert_eq!(get(step, "state"), &text("not_undoable"));
             for action in ["undo", "redo"] {
                 assert!(f.resolve(&layout, order, action).get("unavailable").is_some());

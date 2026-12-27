@@ -245,6 +245,9 @@ impl<S: Store> CommandLayer<S> {
             // Including the return from practice. Never put a step on the source's stacks.
             return Ok((None, Status::Accepted));
         }
+        if row.id == "session.reset" {
+            self.pause_timer()?;
+        }
         let plan = self.plan_lifecycle(meta)?;
         self.transact(plan)
     }

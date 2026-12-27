@@ -605,7 +605,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
     /// stood when the entry was made, or the one that the entry began.
-    fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
+    pub(super) fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
         let kept = &self.completion;
         let later = self.undo.iter().rev().take_while(|order| **order > entry);
         let first = later.filter_map(|order| kept.turnovers.get(order)).last();
@@ -632,21 +632,39 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The action that staged the scramble whose word `t` commits, while that scramble still stands in the draft.
-    fn scramble_of(&self, t: &Transaction) -> Option<u64> {
-        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
-        let mut standing = self.origins.values().map(|origin| origin.order).filter(|_| commit);
-        standing.find(|order| self.completion.staged.get(order).is_some_and(|staged| staged.literal == t.literal))
+    /// Follows `t`, which the layer has seen only as a stand-in that moves nothing, to the solve that it began or, as a
+    /// partial undo, went back to. `inside` is the entry the head then stands in, and how many of its turns stay.
+    pub(crate) fn follow_solve(&mut self, t: &Transaction, inside: Option<(u64, u64)>) {
+        let scramble = self.keep_whole(t);
+        let solve = match self.solve_step(t, scramble) {
+            Some(StepKind::Committed) => return,
+            Some(_) => t.order,
+            None => inside.map_or(self.completion.solve, |(entry, keep)| self.solve_inside(entry, keep as usize)),
+        };
+        if solve != self.completion.solve {
+            self.completion.turn_over(t.order, solve);
+        }
+    }
+
+    pub(super) fn crosses_solve(&self, order: u64) -> bool {
+        self.completion.turnovers.contains_key(&order)
+    }
+
+    /// The action that staged this word while it still stands in the draft.
+    pub(super) fn staged_literal(&self, literal: &str) -> Option<u64> {
+        let mut standing = self.origins.values().map(|origin| origin.order);
+        standing.find(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == literal))
     }
 
     /// Remembers `t` when it is undone only as a whole, as a scramble's commit, a return or a reset
     /// ([`CommandLayer::may_undo_part`]), and says whether it is a scramble's.
-    pub(crate) fn keep_whole(&mut self, t: &Transaction) -> bool {
+    fn keep_whole(&mut self, t: &Transaction) -> bool {
         self.follow_return(t);
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);
         }
-        let staging = self.scramble_of(t);
+        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
+        let staging = if commit { self.staged_literal(&t.literal) } else { None };
         self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
         staging.is_some()
     }

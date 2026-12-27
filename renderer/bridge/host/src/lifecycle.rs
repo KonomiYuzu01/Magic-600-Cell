@@ -593,9 +593,21 @@ fn prepare(
 }
 
 fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Failure> {
+    if row == "session.new" {
+        pause(shell);
+    }
     let answer = shell.turns()?.invoke(row, args);
     shell.reconcile();
     checked(answer.map_err(fail)?)
+}
+
+pub(super) fn pause(shell: &mut ShellHost) {
+    if let Some(turns) = shell.turns.as_mut() {
+        if turns.layer().is_ok_and(|layer| layer.timer_open()) {
+            let _ = turns.invoke("session.timer.stop", json::object([]));
+            shell.reconcile();
+        }
+    }
 }
 
 /// [`Services::drafts`](crate::services::Services::drafts) of the open session, for the answer of the row that opened it.
@@ -605,12 +617,17 @@ fn drafts(shell: &mut ShellHost) -> Value {
 
 fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     if shell.turns.is_some() {
+        if row != "session.new" {
+            pause(shell);
+        }
         shell.finish_retirement();
         let _ = shell.sync_preview();
     }
     shell.lifecycle.active = Some(ready.place);
     shell.lifecycle.opening = Some((row.to_owned(), ready.receipt.clone()));
     shell.install_session(ready.turns, ready.head);
+    // Only an accepted opening can write its interrupted pause.
+    pause(shell);
     shell.note_last();
     ready.receipt
 }
@@ -1538,6 +1555,7 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
             return Err(fail("another session is open"));
         }
         let recovery = place.folder.join(format!("recovery-{}", id()?));
+        pause(shell);
         keep_copy(shell, &recovery, |shell, fresh| {
             checkpoint(&place.folder, fresh, "")?;
             // A copy that the ordinary opener would refuse, or would open as another solve, is no copy.
@@ -1680,6 +1698,9 @@ fn failed_exit(error: &Error, unsaved: Option<String>) -> Result<String, Failure
 /// ([`crate::services`]), or null when it failed.
 pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no solve is open"))?;
+    if unsaved(shell).is_none() {
+        pause(shell);
+    }
     let expected = shell.turns()?.position().clone();
     let digest = text(&expected.revision.digest);
     let sent = shell.turns()?.send("app.exit", json::object([]));
