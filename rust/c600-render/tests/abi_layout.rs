@@ -42,6 +42,7 @@ fn declaration(text: &str) -> (String, String, Option<usize>) {
         Some((name, count)) => {
             let count = match count.trim_end_matches(']') {
                 "SA2_STATUS_ENTRIES" => 8,
+                "SA2_ROLE_ENTRIES" => 4,
                 count => count.parse().expect("an array length"),
             };
             (ty.to_owned(), name.to_owned(), Some(count))
@@ -60,7 +61,7 @@ fn c_struct(header: &str, name: &str) -> (usize, Vec<(String, usize)>) {
         let (ty, field, count) = declaration(field);
         let (size, alignment) = if ty.ends_with('*') {
             (8, 8)
-        } else if ty == "sa2_status_pattern" {
+        } else if ty == "sa2_status_pattern" || ty == "sa2_role_entry" {
             (c_struct(header, &ty).0, 4)
         } else {
             let size = scalar(&ty);
@@ -275,6 +276,11 @@ fn every_row_has_the_header_layout() {
     let table = rust_struct!(Sa2StatusStyle { struct_size, flags, patterns, marks });
     assert_eq!(c_struct(&h, "sa2_status_style"), table, "sa2_status_style");
     assert_eq!(Sa2StatusStyle::default().struct_size, 520, "default() sets struct_size");
+    let role_entry = rust_struct!(Sa2RoleEntry { shape, width, pad, colour });
+    assert_eq!(c_struct(&h, "sa2_role_entry"), role_entry, "sa2_role_entry");
+    let role_table = rust_struct!(Sa2RoleStyle { struct_size, reserved, entries });
+    assert_eq!(c_struct(&h, "sa2_role_style"), role_table, "sa2_role_style");
+    assert_eq!(Sa2RoleStyle::default().struct_size, 136, "default() sets struct_size");
     let sizes = [
         Sa2PollRow::new().struct_size,
         Sa2FrameInput::new().struct_size,
@@ -336,7 +342,16 @@ fn every_constant_has_the_header_value() {
         ("STYLE_CHANNEL_FILL".into(), i64::from(STYLE_CHANNEL_FILL)),
         ("STYLE_CHANNEL_OUTLINE".into(), i64::from(STYLE_CHANNEL_OUTLINE)),
         ("STYLE_CHANNEL_STATUS".into(), i64::from(STYLE_CHANNEL_STATUS)),
+        ("STATUS_JUST_MOVED".into(), i64::from(STATUS_JUST_MOVED)),
         ("STATUS_CAPTURE".into(), i64::from(STATUS_CAPTURE)),
+        ("ROLE_NONE".into(), i64::from(ROLE_NONE)),
+        ("ROLE_TARGET".into(), i64::from(ROLE_TARGET)),
+        ("ROLE_WANTED".into(), i64::from(ROLE_WANTED)),
+        ("ROLE_IN_THE_WAY".into(), i64::from(ROLE_IN_THE_WAY)),
+        ("ROLE_ENTRIES".into(), ROLE_ENTRIES as i64),
+        ("ROLE_SOLID".into(), i64::from(ROLE_SOLID)),
+        ("ROLE_DOUBLE".into(), i64::from(ROLE_DOUBLE)),
+        ("ROLE_BROKEN".into(), i64::from(ROLE_BROKEN)),
         ("STYLE_INDEX".into(), i64::from(STYLE_INDEX)),
         ("STYLE_DIM".into(), i64::from(STYLE_DIM)),
         ("STYLE_ERROR".into(), i64::from(STYLE_ERROR)),
@@ -377,6 +392,8 @@ fn every_constant_has_the_header_value() {
         ("SHAPE_ZOOM_MAX", SHAPE_ZOOM_MAX),
         ("STYLE_OUTLINE_MAX", STYLE_OUTLINE_MAX),
         ("STYLE_MATRIX_MAX", STYLE_MATRIX_MAX),
+        ("ROLE_WIDTH_MIN", ROLE_WIDTH_MIN),
+        ("ROLE_WIDTH_MAX", ROLE_WIDTH_MAX),
     ] {
         let line = h
             .lines()

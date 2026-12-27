@@ -1425,16 +1425,13 @@ SA2_API int32_t sa2_scene_look_set(sa2_context* ctx, const sa2_scene_look* look)
  * are another count and a cell id past 599. Chain, focus, slice and raw views never read it.
  */
 SA2_API int32_t sa2_charts_set(sa2_context* ctx, uint64_t revision, const uint32_t* charts, uint32_t count);
-/* ADR-D01.65 (ABI 10 before release): one byte per piece on channel 3, packed into bits 24..31 of the
- * style word. Bits 0..2 select none, protected, conflict, unchecked prefix, preview or stale (0..5);
- * bits 3..5 select none, orbit, position, identity or block (0..4). Other values and bits 6..7 are
- * refused. Like the other channels this byte is dropped on a new adoption. The table applies in all
- * panes after tint, outline, ghost and dim, before the colour matrix. Conflict bypasses focus dim
- * and hide in the colour pass. The ID pass uses the original focus and ignores the status channel.
- * A NULL table clears it. Like sa2_view_style_set, this is device-free, survives recovery and is
- * forgotten on scene unload. A missing table or zero status bytes leave drawing unchanged. */
+/* ADR-D01.65 (ABI 10; K2 adds pattern 6 just moved and bits 6..7 role): one byte per piece on channel 3
+ * (bits 24..31). Bits 0..2: 0..6 (7 refused); bits 3..5: 0..4 (5..7 refused); bits 6..7: 0..3 role.
+ * Dropped on adoption; roles draw inside the outline before patterns/marks; conflict bypasses focus dim/hide;
+ * ID pass and reference panes ignore channel 3. Both tables are device-free, survive recovery, clear on unload. */
 #define SA2_STYLE_CHANNEL_STATUS 3u
 #define SA2_STATUS_CONFLICT 2u
+#define SA2_STATUS_JUST_MOVED 6u
 #define SA2_STATUS_ENTRIES 8u
 #define SA2_STATUS_HATCH 1u
 #define SA2_STATUS_CROSS_HATCH 2u
@@ -1445,6 +1442,16 @@ SA2_API int32_t sa2_charts_set(sa2_context* ctx, uint64_t revision, const uint32
 #define SA2_MARK_DOT 2u
 #define SA2_MARK_CROSS 3u
 #define SA2_MARK_CORNER_TICKS 4u
+#define SA2_ROLE_NONE 0u
+#define SA2_ROLE_TARGET 1u
+#define SA2_ROLE_WANTED 2u
+#define SA2_ROLE_IN_THE_WAY 3u
+#define SA2_ROLE_ENTRIES 4u
+#define SA2_ROLE_SOLID 1u
+#define SA2_ROLE_DOUBLE 2u
+#define SA2_ROLE_BROKEN 3u
+#define SA2_ROLE_WIDTH_MIN 0.01f
+#define SA2_ROLE_WIDTH_MAX 0.25f
 
 typedef struct sa2_status_pattern {
     uint32_t shape; /* 0: none; otherwise SA2_STATUS_* for patterns and SA2_MARK_* for marks */
@@ -1457,15 +1464,20 @@ typedef struct sa2_status_pattern {
 typedef struct sa2_status_style {
     uint32_t struct_size;
     uint32_t flags; /* 0 or SA2_STATUS_CAPTURE */
-    sa2_status_pattern patterns[SA2_STATUS_ENTRIES]; /* entry 0 and entries 6..7 have shape 0 */
+    sa2_status_pattern patterns[SA2_STATUS_ENTRIES]; /* entry 0 and entry 7 have shape 0 */
     sa2_status_pattern marks[SA2_STATUS_ENTRIES]; /* entry 0 and entries 5..7 have shape 0 */
 } sa2_status_style;
+typedef struct sa2_role_entry { uint32_t shape; float width; float pad[2]; float colour[4]; } sa2_role_entry;
+typedef struct sa2_role_style { uint32_t struct_size; uint32_t reserved; sa2_role_entry entries[SA2_ROLE_ENTRIES]; } sa2_role_style;
 #ifdef __cplusplus
 static_assert(sizeof(sa2_status_pattern) == 32, "status pattern ABI");
 static_assert(sizeof(sa2_status_style) == 520, "status style ABI");
+static_assert(sizeof(sa2_role_entry) == 32, "role entry ABI");
+static_assert(sizeof(sa2_role_style) == 136, "role style ABI");
 #endif
 
 SA2_API int32_t sa2_status_style_set(sa2_context* ctx, const sa2_status_style* style);
+SA2_API int32_t sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style);
 /* With SA2_STATUS_CAPTURE, reads the last product frame's rasterized status-bearing pieces for pane
  * 0..SA2_PANES_MAX-1 (0 for a one-view frame). The caller provides SA2_STATUS_WORDS u32s, with piece p
  * at bit p%32 of word p/32. A frame without capture or status returns zero bits. This waits for the

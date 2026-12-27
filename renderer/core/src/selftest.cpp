@@ -168,7 +168,7 @@ void run_cpu(Suite& suite, const Options& options) {
             "sa2_surface_detach", "sa2_surface_swap_chain", "sa2_view_shape_set", "sa2_style_set", "sa2_view_style_set", "sa2_frame_submit_panes", "sa2_frame_panes",
             "sa2_view_focus_set", "sa2_view_layout_set", "sa2_transform_set", "sa2_sticker_colours_set", "sa2_scene_look_set",
             "sa2_charts_set", "sa2_preview_poses_set", "sa2_preview_transform_set",
-            "sa2_status_style_set", "sa2_status_drawn", "sa2_adapter_luid", "sa2_view_pan_set",
+            "sa2_status_style_set", "sa2_role_style_set", "sa2_status_drawn", "sa2_adapter_luid", "sa2_view_pan_set",
             "sa2_reference_create", "sa2_reference_prepare", "sa2_reference_retire", "sa2_frame_submit_references",
             "sa2_frame_reference", "sa2_pick_poll_reference", "sa2_reference_render", "sa2_reference_read", "sa2_reference_stop"};
         // The header declares 19 functions (the packet's count of 21 is not
@@ -1320,10 +1320,14 @@ void run_cpu(Suite& suite, const Options& options) {
         }
         std::vector<uint8_t> bytes(SA2_PIECES, 0);
         expect(rejects([&] { sa2::validate_piece_style(bytes.data(), 4); }), "a fifth channel was accepted");
-        for (uint32_t bad : {6u, 5u << 3, 0x40u, 0x80u}) {
+        for (uint32_t bad : {7u, 7u | (1u << 6), 5u << 3, 6u << 3, 7u << 3}) {
             bytes[5] = uint8_t(bad);
             expect(rejects([&] { sa2::validate_piece_style(bytes.data(), SA2_STYLE_CHANNEL_STATUS); }),
                 "a reserved status byte was accepted");
+        }
+        for (uint32_t good : {6u, 1u << 6, 2u << 6, 3u << 6, 6u | (4u << 3) | (3u << 6)}) {
+            bytes[5] = uint8_t(good);
+            sa2::validate_piece_style(bytes.data(), SA2_STYLE_CHANNEL_STATUS);
         }
         bytes[5] = 1;
         sa2::validate_piece_style(bytes.data(), SA2_STYLE_CHANNEL_SLICE);
@@ -1361,7 +1365,39 @@ void run_cpu(Suite& suite, const Options& options) {
         expect((*plan.style)[5] == ((uint32_t(status_bytes[5]) << 24) | (1u << 17)), "the slice changed the status byte");
         product.set_style(1, nullptr, SA2_STYLE_CHANNEL_SLICE);
         product.set_style(1, nullptr, SA2_STYLE_CHANNEL_STATUS);
-        expect(!product.plan(input, 256, 256).status, "a cleared status byte draws");
+        expect(!product.plan(input, 256, 256).status && !product.plan(input, 256, 256).roles, "a cleared status byte draws");
+        // K2: pattern 6 (just moved) and roles (bits 6..7) with sa2_role_style.
+        static_assert(sizeof(sa2_status_style) == 520 && sizeof(sa2_role_style) == 136);
+        static_assert(offsetof(sa2::ViewStyle, status_on) == 340 && offsetof(sa2::ViewStyle, roles_on) == 344
+            && offsetof(sa2::ViewStyle, ghost) == 352);
+        sa2_role_style roles{};
+        roles.struct_size = sizeof(roles);
+        roles.entries[SA2_ROLE_TARGET] = {SA2_ROLE_SOLID, 0.08f, {0, 0}, {1, 0.5f, 0, 1}};
+        roles.entries[SA2_ROLE_WANTED] = {SA2_ROLE_DOUBLE, 0.10f, {0, 0}, {0, 0.8f, 1, 1}};
+        roles.entries[SA2_ROLE_IN_THE_WAY] = {SA2_ROLE_BROKEN, 0.06f, {0, 0}, {1, 0.2f, 0.2f, 1}};
+        const auto bad_role = [&](auto change) { auto r = roles; change(r); return rejects([&] { product.set_role_style(&r); }); };
+        expect(bad_role([](sa2_role_style& r) { r.struct_size = 0; })
+            && bad_role([](sa2_role_style& r) { r.reserved = 1; })
+            && bad_role([](sa2_role_style& r) { r.entries[0].shape = SA2_ROLE_SOLID; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].shape = 4; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].width = 0.005f; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].width = 0.26f; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].width = std::numeric_limits<float>::quiet_NaN(); })
+            && bad_role([](sa2_role_style& r) { r.entries[1].colour[0] = std::numeric_limits<float>::infinity(); })
+            && bad_role([](sa2_role_style& r) { r.entries[1].pad[0] = 1.0f; }),
+            "an invalid role table was accepted");
+        std::fill(status_bytes.begin(), status_bytes.end(), uint8_t(0));
+        status_bytes[5] = uint8_t(SA2_ROLE_TARGET << 6);
+        product.set_style(1, status_bytes.data(), SA2_STYLE_CHANNEL_STATUS);
+        expect(!product.plan(input, 256, 256).roles && !product.plan(input, 256, 256).status
+            && !product.plan(input, 256, 256).styled, "role bytes without a role table drew styled");
+        product.set_role_style(&roles);
+        plan = product.plan(input, 256, 256);
+        expect(plan.roles && !plan.status && !plan.styled && plan.pick_style_version == 0,
+            "role bytes with a role table did not plan roles without touching the ID pass");
+        product.set_role_style(nullptr);
+        product.set_style(1, nullptr, SA2_STYLE_CHANNEL_STATUS);
+        expect(!product.piece_style(), "clearing role-only status left a piece style");
         // A slot alone, with the identity and nothing to tint, changes nothing: the frame stays on the product pipeline.
         product.set_view_style(1, &style);
         expect(!product.plan(input, 256, 256).styled, "a style that changes nothing draws styled");

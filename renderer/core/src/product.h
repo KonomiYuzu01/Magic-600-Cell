@@ -150,7 +150,7 @@ struct ViewStyle {
     uint32_t matrix_on = 0, slice_mode = 0;
     float slice_shrink = 1, shell_min_cos = 1;
     float shell_max_cos = -1;
-    uint32_t status_on = 0, pad[2]{}; // set in colour constants only
+    uint32_t status_on = 0, roles_on = 0, pad = 0; // set in colour constants only
     std::array<float, 4> ghost{};
     bool operator==(const ViewStyle&) const = default;
 };
@@ -165,6 +165,7 @@ struct PieceStyle {
     bool dim = false; // a fill byte has SA2_STYLE_DIM
     bool moving = false; // ADR-D02 B18: a piece has the moving bit
     bool error = false; // an outline byte has SA2_STYLE_ERROR
+    bool role = false; // a status byte sets role bits 6..7
     uint64_t pick_version = 0; // upload key of the original channels, ignoring status-only writes
     bool original() const { return any[0] || any[1] || any[2] || dim || moving || error; }
 };
@@ -218,6 +219,7 @@ struct FramePlan {
     uint64_t charts_version = 0;
     const PreviewImage* preview = nullptr;
     const sa2_status_style* status = nullptr;
+    const sa2_role_style* roles = nullptr;
     uint64_t pick_style_version = 0;
 };
 // An ID pass: the frame's camera, viewport, engine copy, resource set and (ABI 6) shape.
@@ -427,6 +429,7 @@ public:
     void set_charts(uint64_t revision, const uint32_t* charts, uint32_t count);
 
     void set_status_style(const sa2_status_style* style);
+    void set_role_style(const sa2_role_style* style);
 
 private:
     struct Entry {
@@ -507,6 +510,7 @@ private:
     struct Charts { uint64_t revision = 0, version = 0; std::vector<uint32_t> packed; }; // ADR-D02 B22 item 1
     std::optional<Charts> charts_;
     std::optional<sa2_status_style> status_style_;
+    std::optional<sa2_role_style> role_style_;
 };
 
 // describe_backend's SupportReport and recover's refusal, as JSON. route_b:

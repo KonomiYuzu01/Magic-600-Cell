@@ -543,10 +543,10 @@ impl Sa2ViewStyle {
     }
 }
 
-/// Whether every byte of a piece style channel uses only that channel's bits (ABI 7).
+/// Whether every byte of a piece style channel uses only that channel's bits (ABI 7; K2 adds pattern 6 and roles).
 pub fn piece_style_valid(bytes: &[u8], channel: u32) -> bool {
     if channel == STYLE_CHANNEL_STATUS {
-        return bytes.len() == PIECES && bytes.iter().all(|&b| b & 0xc0 == 0 && b & 7 <= 5 && (b >> 3) & 7 <= 4);
+        return bytes.len() == PIECES && bytes.iter().all(|&b| b & 7 <= 6 && (b >> 3) & 7 <= 4);
     }
     let allowed = match channel {
         STYLE_CHANNEL_FILL => STYLE_INDEX | STYLE_DIM,
@@ -655,8 +655,19 @@ pub struct Sa2StatusPattern {
     pub colour: [f32; 4],
 }
 
+pub const STATUS_JUST_MOVED: u32 = 6;
 pub const STATUS_WORDS: usize = PIECES.div_ceil(32);
 pub const STATUS_CAPTURE: u32 = 1;
+pub const ROLE_NONE: u32 = 0;
+pub const ROLE_TARGET: u32 = 1;
+pub const ROLE_WANTED: u32 = 2;
+pub const ROLE_IN_THE_WAY: u32 = 3;
+pub const ROLE_ENTRIES: usize = 4;
+pub const ROLE_SOLID: u32 = 1;
+pub const ROLE_DOUBLE: u32 = 2;
+pub const ROLE_BROKEN: u32 = 3;
+pub const ROLE_WIDTH_MIN: f32 = 0.01;
+pub const ROLE_WIDTH_MAX: f32 = 0.25;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -678,9 +689,9 @@ impl Sa2StatusStyle {
         if self.struct_size as usize != size_of::<Self>() || self.flags > STATUS_CAPTURE {
             return false;
         }
-        for (entries, last, lo, hi) in [(&self.patterns, 5, 2.0, 64.0), (&self.marks, 4, 0.05, 0.45)] {
+        for (entries, last_entry, last_shape, lo, hi) in [(&self.patterns, 6, 5, 2.0, 64.0), (&self.marks, 4, 4, 0.05, 0.45)] {
             for (i, e) in entries.iter().enumerate() {
-                let max_shape = if i == 0 || i > last { 0 } else { last as u32 };
+                let max_shape = if i == 0 || i > last_entry { 0 } else { last_shape as u32 };
                 if e.shape > max_shape
                     || !(if e.shape == 0 { 0.0 } else { lo }..=hi).contains(&e.spacing)
                     || !(if e.shape == 0 { 0.0 } else { 0.05 }..=0.95).contains(&e.width)
@@ -692,5 +703,30 @@ impl Sa2StatusStyle {
             }
         }
         true
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sa2RoleEntry { pub shape: u32, pub width: f32, pub pad: [f32; 2], pub colour: [f32; 4] }
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sa2RoleStyle { pub struct_size: u32, pub reserved: u32, pub entries: [Sa2RoleEntry; ROLE_ENTRIES] }
+
+impl Default for Sa2RoleStyle {
+    fn default() -> Self { Self { struct_size: size_of::<Self>() as u32, reserved: 0, entries: Default::default() } }
+}
+
+impl Sa2RoleStyle {
+    pub fn in_range(&self) -> bool {
+        self.struct_size as usize == size_of::<Self>()
+            && self.reserved == 0
+            && self.entries.iter().enumerate().all(|(i, e)| {
+                e.shape <= if i == 0 { 0 } else { ROLE_BROKEN }
+                    && (if e.shape == 0 { 0.0 } else { ROLE_WIDTH_MIN }..=ROLE_WIDTH_MAX).contains(&e.width)
+                    && e.pad == [0.0, 0.0]
+                    && e.colour.iter().all(|c| (0.0..=1.0).contains(c))
+            })
     }
 }

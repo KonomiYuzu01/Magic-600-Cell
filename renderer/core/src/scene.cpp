@@ -1523,14 +1523,17 @@ Json Scene::lattice_error(const std::string& error) const {
 
 // ABI 4.
 // The two RGBA/geometry tables follow the original b1 constants, one entry per two registers.
-static void write_style(uint8_t* target, ViewStyle view, const sa2_status_style* status) {
-    static_assert(sizeof(view) + 2 * SA2_STATUS_ENTRIES * sizeof(sa2_status_pattern) <= 1024);
+static void write_style(uint8_t* target, ViewStyle view, const sa2_status_style* status, const sa2_role_style* roles) {
+    constexpr size_t role_offset = sizeof(view) + 2 * SA2_STATUS_ENTRIES * sizeof(sa2_status_pattern);
+    static_assert(role_offset + SA2_ROLE_ENTRIES * sizeof(sa2_role_entry) <= 1024);
     view.status_on = status ? (1u | (status->flags << 1)) : 0u;
+    view.roles_on = roles ? 1u : 0u;
     std::memcpy(target, &view, sizeof(view));
     if (status) {
         std::memcpy(target + sizeof(view), status->patterns, sizeof(status->patterns));
         std::memcpy(target + sizeof(view) + sizeof(status->patterns), status->marks, sizeof(status->marks));
     }
+    if (roles) std::memcpy(target + role_offset, roles->entries, sizeof(roles->entries));
 }
 
 void Scene::product_ready(ID3D12CommandQueue* queue, DXGI_FORMAT format, bool styled, bool panes) {
@@ -1586,7 +1589,7 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
                           D3D12_CPU_DESCRIPTOR_HANDLE target, uint32_t ring, DXGI_FORMAT format) {
     auto& g = *gpu; auto& p = g.product_gpu();
     scene_require(plan.image != nullptr && plan.copy < EngineCopies && ring < SA2_RING_SLOTS, "product frame without a plan", SA2_E_WRONG_STATE);
-    auto* pso = (plan.styled || plan.status) ? (format == DXGI_FORMAT_B8G8R8A8_UNORM ? p.styled_surface_pso.Get() : p.styled_pso.Get())
+    auto* pso = (plan.styled || plan.status || plan.roles) ? (format == DXGI_FORMAT_B8G8R8A8_UNORM ? p.styled_surface_pso.Get() : p.styled_pso.Get())
                             : format == DXGI_FORMAT_B8G8R8A8_UNORM ? p.surface_pso.Get() : p.draw_pso.Get();
     scene_require(pso != nullptr && (format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM),
         "no product pipeline for the frame target's format", SA2_E_WRONG_STATE);
@@ -1607,8 +1610,8 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
     const float* background = product.scene_look().background;
     std::memcpy(p.sticker_colours_data[ring], &product.sticker_colours(), sizeof(StickerColours));
     const Buffer* style = nullptr;
-    if (plan.styled || plan.status) { // the slot's style, host patterns, and the copy's piece style or the zero buffer
-        write_style(p.style_cb_data[ring], plan.view_style, plan.status);
+    if (plan.styled || plan.status || plan.roles) { // the slot's style, host patterns, roles, and the copy's piece style or zero buffer
+        write_style(p.style_cb_data[ring], plan.view_style, plan.status, plan.roles);
         style = plan.style ? &copy.style : &p.no_instances;
     }
     g.product_draw(list, pso, p.cb[ring], copy, plan.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
@@ -1712,9 +1715,10 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         std::memcpy(p.pane_cb_data[slot], &c, sizeof(c));
         ID3D12PipelineState* pso = surface ? p.surface_pso.Get() : p.draw_pso.Get();
         const Buffer* style = nullptr;
-        if (pane.styled || (plan.status && !pane.source.slot)) {
+        if (pane.styled || ((plan.status || plan.roles) && !pane.source.slot)) {
             pso = g.styled_pipeline(format);
-            write_style(p.pane_style_cb_data[slot], pane.view_style, plan.status);
+            write_style(p.pane_style_cb_data[slot], pane.view_style,
+                        pane.source.slot ? nullptr : plan.status, pane.source.slot ? nullptr : plan.roles);
             style = plan.style ? &copy.style : &p.no_instances;
         }
         scene_require(pso != nullptr, "no product pipeline for the frame target's format", SA2_E_WRONG_STATE);

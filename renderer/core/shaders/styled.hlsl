@@ -13,6 +13,7 @@ struct StatusPattern {
     float spacing, width, angle;
     float4 colour;
 };
+struct RoleEntry { uint shape; float width, pad0, pad1; float4 colour; };
 cbuffer ViewStyle : register(b1) {
     float4 palette[16];
     float4 matrixRows[3]; // xyz: a row of the output colour matrix
@@ -21,10 +22,11 @@ cbuffer ViewStyle : register(b1) {
     uint matrixOn, sliceMode; // ADR-D02 B20: the cut slice (SA2_SLICE_*), its shrink, its shell as cosines, its ghost
     float sliceShrink, shellMinCos;
     float shellMaxCos;
-    uint statusOn, slicePad1, slicePad2;
+    uint statusOn, rolesOn, slicePad2;
     float4 ghost;
     StatusPattern patterns[8];
     StatusPattern marks[8];
+    RoleEntry roles[4];
 };
 static const uint SliceInside = 0x20000u; // the piece style word's bit 17: the slice's inside layer
 static const uint Moving = 0x10000u; // bit 16: a moving piece of the transform (B18)
@@ -152,6 +154,13 @@ bool markInk(StatusPattern entry, float3 corner) {
     if (length(p) < r * 0.65 || length(p) >= r * 1.5) return false;
     return (abs(p.x) < w && p.y > 0) || abs(abs(p.x) + 1.732050808 * p.y) < w;
 }
+bool roleInk(RoleEntry e, float3 corner, float t) {
+    if (e.shape == 0 || t < 0.0 || t >= e.width) return false;
+    if (e.shape == 1) return true;
+    if (e.shape == 2) return t < e.width * 0.35 || t >= e.width * 0.65;
+    float hi = max(corner.x, max(corner.y, corner.z)), mid = 1.0 - min(corner.x, min(corner.y, corner.z)) - hi;
+    return frac((hi - mid) * 6.0) < 0.5;
+}
 float4 styledPs(StyledOut input) : SV_Target {
     float edge = min(input.corner.x, min(input.corner.y, input.corner.z));
     float cutWidth = min(fwidth(input.cutDistance), 0.002);
@@ -195,6 +204,14 @@ float4 styledPs(StyledOut input) : SV_Target {
         bool hatch = frac((input.position.x + input.position.y) / 8.0) < 0.5;
         if (edge < outlineWidth ? (outline & 15) == 0 : hatch)
             colour.rgb = lerp(colour.rgb, palette[0].rgb, palette[0].a);
+    }
+    if (rolesOn != 0) {
+        uint role = input.style >> 30;
+        if (role != 0 && !referenceOnly) {
+            if ((statusOn & 2u) != 0) statusDrawn.InterlockedOr((input.piece >> 5) * 4, 1u << (input.piece & 31u));
+            float base = (tintMode & 2) != 0 && (outline & 15) != 0 ? outlineWidth : 0.0;
+            if (roleInk(roles[role], input.corner, edge - base)) colour.rgb = lerp(colour.rgb, roles[role].colour.rgb, roles[role].colour.a);
+        }
     }
     // ADR-D01.65: host statuses after the user stages, before the matrix; a conflict is never dimmed.
     if (status != 0) {

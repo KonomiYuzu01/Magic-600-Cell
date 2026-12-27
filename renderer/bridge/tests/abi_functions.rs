@@ -156,4 +156,6 @@ fn every_function_of_the_table_has_the_header_signature() {
     for (symbol, field) in SYMBOLS.iter().zip(fields) {
         assert_eq!(field, prototype(&h, symbol), "{symbol}");
     }
+    let role_setter: c600_render_ffi::RoleStyleSet = common::role_style_set;
+    assert_eq!(ty(&role_setter), prototype(&h, "sa2_role_style_set"), "sa2_role_style_set");
 }

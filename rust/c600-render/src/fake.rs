@@ -164,6 +164,7 @@ pub struct FakeCore {
     /// ABI 7: the style slots 1 to 4 (index 0 is slot 1).
     pub view_styles: [Option<Sa2ViewStyle>; 4],
     pub status_style: Option<Sa2StatusStyle>,
+    pub role_style: Option<Sa2RoleStyle>,
     /// Every posed adoption: its revision, its pose count and the SHA-256 (hexadecimal) of the little-endian bytes
     /// of its pose index, pose rows and lattice entries, as the bundle's array descriptors name them.
     pub posed: Vec<(u64, u32, [String; 3])>,
@@ -203,6 +204,7 @@ impl FakeCore {
             piece_styles: [None, None, None, None],
             view_styles: [None; 4],
             status_style: None,
+            role_style: None,
             counters: Sa2CounterValues::new(),
             error: String::new(),
             prepared: Vec::new(),
@@ -1103,6 +1105,14 @@ impl CoreAbi for FakeCore {
             return self.fail(Status::INVALID_ARGUMENT, "an invalid status style");
         }
         self.status_style = style.copied();
+        Ok(())
+    }
+
+    fn role_style_set(&mut self, style: Option<&Sa2RoleStyle>) -> Result<(), Status> {
+        if style.is_some_and(|s| !s.in_range()) {
+            return self.fail(Status::INVALID_ARGUMENT, "an invalid role style");
+        }
+        self.role_style = style.copied();
         Ok(())
     }
 

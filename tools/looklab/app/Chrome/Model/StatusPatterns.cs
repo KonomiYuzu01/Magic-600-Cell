@@ -11,6 +11,8 @@ namespace Magic600.Chrome;
 public sealed class StatusPatterns
 {
     public sealed record Entry(string Id, byte Code, string Shape, uint ShapeCode, string Colour, float Spacing, float Width, float Angle);
+    public sealed record RoleEntry(string Id, byte Code, string Shape, uint ShapeCode, string Colour, float Width);
+    public sealed record RoleTable(IReadOnlyList<RoleEntry> Entries);
     public sealed record Fixture(string State, int Cap, IReadOnlyList<int[]> Statuses);
     public readonly record struct PreviewFeed(byte[]? Moving, byte[]? Unchecked, byte[]? Stale);
 
@@ -18,10 +20,14 @@ public sealed class StatusPatterns
     private static readonly string[] MarkIds = { "orbit", "position", "identity", "block" };
     private static readonly string[] PatternShapes = { "hatch", "cross_hatch", "dots", "dashed_edge", "stripes" };
     private static readonly string[] MarkShapes = { "ring", "dot", "cross", "corner_ticks" };
+    private static readonly string[] RoleIds = { "target", "wanted", "in_the_way" };
+    private static readonly string[] RoleShapes = { "solid", "double", "broken" };
     // A piece carries one mark. A direct identity or position takes precedence over a block or an orbit.
     private static readonly int[] MarkOrder = { 0, 3, 1, 2 };
     public const string ProtectionRow = "protection.pick.set", SampleRow = "status.sample.show";
-    public const byte Protected = 1, Conflict = 2, UncheckedPrefix = 3, Preview = 4, Stale = 5;
+    public const byte Protected = 1, Conflict = 2, UncheckedPrefix = 3, Preview = 4, Stale = 5, JustMoved = 6;
+    public const byte RoleNone = 0, RoleTarget = 1, RoleWanted = 2, RoleInTheWay = 3;
+    public const float RoleWidthMin = 0.01f, RoleWidthMax = 0.25f;
 
     public static PreviewFeed RepairFeed(Preview? preview, long revision, byte[]? moving, byte[]? prefix)
     {
@@ -204,14 +210,47 @@ public sealed class StatusPatterns
         return new Fixture(state, cap, sets);
     }
 
+    public static RoleTable ParseRoles(string text, TokenSet tokens)
+    {
+        using var file = JsonDocument.Parse(text);
+        var root = file.RootElement;
+        if (root.GetProperty("format").GetString() != "magic600-role-styles/1")
+            throw new InvalidDataException("unknown role style format");
+        var table = root.GetProperty("roles");
+        if (table.EnumerateObject().Count() != RoleIds.Length) throw new InvalidDataException("role table entry count");
+        var entries = new RoleEntry[RoleIds.Length];
+        for (var i = 0; i < RoleIds.Length; i++)
+        {
+            var row = table.GetProperty(RoleIds[i]);
+            int shape = Array.IndexOf(RoleShapes, row.GetProperty("shape").GetString());
+            string colour = row.GetProperty("colour").GetString() ?? "";
+            if (shape < 0 || !tokens.Colours.ContainsKey(colour)) throw new InvalidDataException(RoleIds[i] + ": invalid role");
+            entries[i] = new RoleEntry(RoleIds[i], (byte)(i + 1), RoleShapes[shape], (uint)(shape + 1), colour, Number(row, "width", RoleWidthMin, RoleWidthMax));
+        }
+        return new RoleTable(Array.AsReadOnly(entries));
+    }
+
+    // Target occupant piece and wanted piece from solve.roles; in_the_way has no source yet.
+    public static int[][] RolesOf(StripRoles? roles, int pieceCount) => new[]
+    {
+        roles?.Target is { Place.Piece: >= 0 and var t } && t < pieceCount ? new[] { t } : Array.Empty<int>(),
+        roles?.Target is { Wanted: >= 0 and var w } && w < pieceCount ? new[] { w } : Array.Empty<int>(),
+        Array.Empty<int>(),
+    };
+
     // The core's channel 3: paint from lower to higher priority, preserving the non-overlapping bit fields.
-    public byte[] Encode(int pieceCount, IReadOnlyList<int[]> patterns, IReadOnlyList<int[]> marks)
+    public byte[] Encode(int pieceCount, IReadOnlyList<int[]> patterns, IReadOnlyList<int[]> marks,
+        int[]? justMoved = null, IReadOnlyList<int[]>? roles = null)
     {
         var bytes = new byte[pieceCount];
+        if (justMoved != null) foreach (int piece in justMoved) bytes[piece] = JustMoved;
         foreach (int i in MarkOrder)
-            foreach (int piece in marks[i]) bytes[piece] = (byte)((i + 1) << 3);
+            foreach (int piece in marks[i]) bytes[piece] = (byte)((bytes[piece] & ~0x38) | ((i + 1) << 3));
         foreach (int i in priority.Reverse())
-            foreach (int piece in patterns[i]) bytes[piece] = (byte)((bytes[piece] & 0x38) | (i + 1));
+            foreach (int piece in patterns[i]) bytes[piece] = (byte)((bytes[piece] & ~7) | (i + 1));
+        if (roles != null)
+            for (int i = Math.Min(roles.Count, RoleIds.Length) - 1; i >= 0; i--)
+                foreach (int piece in roles[i]) bytes[piece] = (byte)((bytes[piece] & 0x3f) | ((i + 1) << 6));
         return bytes;
     }
 }

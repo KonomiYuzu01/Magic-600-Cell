@@ -4,7 +4,7 @@
 
 use crate::abi::{
     Sa2CounterValues, Sa2FrameInput, Sa2FrameReport, Sa2Pane, Sa2PaneRow, Sa2PickRow, Sa2PollRow, Sa2PresentedRow,
-    Sa2ReferenceRow,
+    Sa2ReferenceRow, Sa2RoleStyle,
     Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle, Status, StickerColours,
 };
 
@@ -178,6 +178,8 @@ pub trait CoreAbi {
     fn status_style_set(&mut self, _style: Option<&Sa2StatusStyle>) -> Result<(), Status> {
         Err(Status::UNSUPPORTED)
     }
+    /// K2's device-free role table (bits 6..7 of channel 3).
+    fn role_style_set(&mut self, _style: Option<&Sa2RoleStyle>) -> Result<(), Status> { Err(Status::UNSUPPORTED) }
     /// The last product frame's per-pane status coverage, when capture was requested.
     fn status_drawn(&mut self, _pane: u32, _words: &mut [u32]) -> Result<(), Status> {
         Err(Status::UNSUPPORTED)

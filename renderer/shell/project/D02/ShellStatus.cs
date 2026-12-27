@@ -33,12 +33,16 @@ internal static class ShellStatus
     private static readonly byte[] EmptyBytes = new byte[Pieces];
     private static ChromeFrame? chrome;
     private static StatusPatterns? table;
+    private static StatusPatterns.RoleTable? roleTable, sentRoleTable;
     private static StatusPatterns.Fixture? fixture, activeFixture;
     private static HostLibrary? library;
     private static IntPtr host;
     private static HostLibrary.Submitted lastFrame;
     private static PieceBytes? prepared, sent, drawn;
-    private static TokenSet? sentTokens, drawnTokens;
+    private static TokenSet? sentTokens, drawnTokens, sentRoleTokens;
+    private static (ulong Revision, StripRoles? Roles)? rolesRead;
+    private static (ulong Revision, int[] Pieces)? justMoved;
+    private static SolveMoment? lastMoment;
     private static byte[]? moving;
     private static StatusPatterns.PreviewFeed repair;
     private static bool collect, sampleOn, dirty;
@@ -55,7 +59,8 @@ internal static class ShellStatus
         Switched(null, null);
         fixture = activeFixture = null;
         prepared = sent = drawn = null;
-        sentTokens = drawnTokens = null;
+        sentTokens = drawnTokens = sentRoleTokens = null;
+        roleTable = sentRoleTable = null;
         lastFrame = default;
         moving = null;
         repair = default;
@@ -70,6 +75,7 @@ internal static class ShellStatus
     {
         Solve.Open(folder, practiceOf);
         (preparedHeld, sentHeld, heldKey, heldPositions) = (null, null, null, null);
+        (rolesRead, justMoved, lastMoment) = (null, null, null);
         stamp++;
         dirty = true;
         if (conflicts.Count > 0)
@@ -81,6 +87,21 @@ internal static class ShellStatus
 
     public static bool Handles(string row) => row is Protect or Sample;
     public static bool Conflict(int piece) => conflicts.Contains(piece);
+    internal static void SetRoleTable(StatusPatterns.RoleTable? roles) { roleTable = roles; dirty = true; }
+    internal static void SetRoles(ulong revision, StripRoles? roles) { rolesRead = (revision, roles); dirty = true; }
+    internal static void TakeReceipt(CommandReceipt r, int[]? movedPieces = null)
+    {
+        lastMoment = r.Moment;
+        if (r.Opens) justMoved = null;
+        else if (r.Moved && r.Outcome == CommandOutcome.Committed)
+        {
+            if (movedPieces is null && library is not null)
+                movedPieces = r.Ticket is ulong t && library.KeyRow(host, t, r.EngineRevision) is { } kr ? PieceIds(kr.Moving).ToArray()
+                    : r.Letters.SelectMany(l => library.TwistTransform(host, (uint)l.Cap, (ulong)l.Item, out var row, out _) == HostLibrary.Ok && row is not null ? PieceIds(row.Moving) : Array.Empty<int>()).Distinct().ToArray();
+            justMoved = (r.EngineRevision, movedPieces ?? Array.Empty<int>());
+        }
+        dirty = true;
+    }
 
     public static void Execute(string row, string? argument)
     {
@@ -175,7 +196,13 @@ internal static class ShellStatus
             Solve.PositionsAt = revision;
         }
 
-        var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample, fromSample);
+        if (roleTable is not null && lastMoment is { } moment && rolesRead?.Revision != revision
+            && bridge.SolveRead(handle, SolveStripRequests.Roles, moment) is SolveTold<StripRoles> told)
+            rolesRead = (revision, told.Value);
+
+        var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample, fromSample,
+            justMoved?.Revision == revision ? justMoved.Value.Pieces : null,
+            roleTable is not null && rolesRead?.Revision == revision ? StatusPatterns.RolesOf(rolesRead.Value.Roles, Pieces) : null);
         if (!conflicts.SetEquals(nextConflicts))
         {
             conflicts = nextConflicts;
@@ -216,14 +243,17 @@ internal static class ShellStatus
             heldPositions = (pending, Positions.Count, mask);
             marks[StatusPatterns.MarkCode(ProtectionKinds.Position) - 1] = PieceIds(mask).ToHashSet();
         }
-        var (bytes, sources, _) = Encode(marks, null, repairPreview, activeFixture);
+        var (bytes, sources, _) = Encode(marks, null, repairPreview, activeFixture, false,
+            justMoved?.Revision == pending ? justMoved.Value.Pieces : null,
+            roleTable is not null && rolesRead?.Revision == pending ? StatusPatterns.RolesOf(rolesRead.Value.Roles, Pieces) : null);
         preparedHeld = new PieceBytes(pending, bytes, sources);
     }
 
     // The status bytes of one revision from its marks, the turn row's preview and the sample fixture, with the
     // conflict set (the protected pieces the preview moves).
     private static (byte[] Bytes, string[] Sources, HashSet<int> Conflicts) Encode(HashSet<int>[] marks, byte[]? preview,
-        StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample, bool fromSample = false)
+        StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample, bool fromSample = false,
+        int[]? moved = null, IReadOnlyList<int[]>? roles = null)
     {
         var protectedPieces = marks.SelectMany(set => set).ToHashSet();
         var fed = StatusPatterns.PreviewStatuses(Pieces, protectedPieces, preview, repairPreview);
@@ -237,7 +267,7 @@ internal static class ShellStatus
         }
 
         var nextConflicts = statuses[StatusPatterns.Conflict - 1].ToHashSet();
-        return (table!.Encode(Pieces, statuses, marks.Select(set => set.ToArray()).ToArray()), sources, nextConflicts);
+        return (table!.Encode(Pieces, statuses, marks.Select(set => set.ToArray()).ToArray(), moved, roles), sources, nextConflicts);
     }
 
     // After the other channels, for the adopted revision and (LF1) the one a committed press handed out. Token changes
@@ -247,6 +277,9 @@ internal static class ShellStatus
         if (table is null || chrome is null) return;
         if (sentTokens != chrome.Tokens && bridge.SetStatusStyle(handle, table, chrome.Tokens, collect) == HostLibrary.Ok)
             sentTokens = chrome.Tokens;
+        if ((roleTable != sentRoleTable || (roleTable is not null && sentRoleTokens != chrome.Tokens))
+            && bridge.SetRoleStyle(handle, roleTable, chrome.Tokens) == HostLibrary.Ok)
+            (sentRoleTable, sentRoleTokens) = (roleTable, roleTable is null ? null : chrome.Tokens);
         if (prepared is { } next && next.Revision == revision && next != sent
             && bridge.SetPieceStyle(handle, revision, HostLibrary.StyleStatus, next.Empty ? null : next.Bytes, false) == HostLibrary.Ok)
             sent = next;

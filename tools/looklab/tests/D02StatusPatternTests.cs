@@ -46,6 +46,52 @@ internal static partial class Program
         }
     }
 
+    private static void D02StatusJustMovedAndRoles()
+    {
+        var tokens = new TokenSet(Design, Themes()[0], Design.Densities[0], 1);
+        var table = StatusPatterns.Parse(Read("data/design/status-patterns.json"), tokens);
+        // Never #1: conflict, protected, unchecked_prefix, preview and stale all override just_moved (6),
+        // marks (bits 3..5) and roles (bits 6..7) coexist without replacing any pattern or mark.
+        int[][] patterns = { new[] { 1 }, new[] { 2 }, new[] { 3 }, new[] { 4 }, new[] { 5 } };
+        int[][] marks = { new[] { 1, 6 }, new[] { 2 }, Array.Empty<int>(), Array.Empty<int>() };
+        int[] justMoved = { 1, 2, 3, 4, 5, 6 };
+        var stripRoles = new StripRoles(33, new StripTarget(new StripPlace(7, 2), 6, 1, true), null, null);
+        var roles = StatusPatterns.RolesOf(stripRoles, 8);
+        Check(roles[0].SequenceEqual(new[] { 2 }) && roles[1].SequenceEqual(new[] { 6 }) && roles[2].Length == 0,
+            "target/wanted from solve.roles and empty in_the_way");
+        var bytes = table.Encode(8, patterns, marks, justMoved, roles);
+        Equal(bytes[1], (byte)(StatusPatterns.Protected | (1 << 3)));
+        Equal(bytes[2], (byte)(StatusPatterns.Conflict | (2 << 3) | (StatusPatterns.RoleTarget << 6)));
+        Equal(bytes[3], StatusPatterns.UncheckedPrefix);
+        Equal(bytes[4], StatusPatterns.Preview);
+        Equal(bytes[5], StatusPatterns.Stale);
+        Equal(bytes[6], (byte)(StatusPatterns.JustMoved | (1 << 3) | (StatusPatterns.RoleWanted << 6)));
+        // Without roles or justMoved, output is byte-for-byte identical to the 3-arg Encode.
+        Check(table.Encode(8, patterns, marks, null, null).SequenceEqual(table.Encode(8, patterns, marks)),
+            "default Encode differs");
+        // Never #5: role table validation refuses unknown shape, out-of-range width, and unknown colour token.
+        const string validRoles = """
+            {"format":"magic600-role-styles/1","roles":{
+              "target":{"shape":"solid","colour":"state.preview","width":0.08},
+              "wanted":{"shape":"double","colour":"state.protected","width":0.10},
+              "in_the_way":{"shape":"broken","colour":"state.invalid","width":0.06}
+            }}
+            """;
+        var parsed = StatusPatterns.ParseRoles(validRoles, tokens);
+        Equal(parsed.Entries.Count, 3);
+        foreach (var bad in new[] {
+            validRoles.Replace("\"solid\"", "\"zigzag\"", StringComparison.Ordinal),
+            validRoles.Replace("0.08", "0.5", StringComparison.Ordinal),
+            validRoles.Replace("0.08", "0.001", StringComparison.Ordinal),
+            validRoles.Replace("\"state.invalid\"", "\"not.a.token\"", StringComparison.Ordinal),
+        })
+        {
+            bool refused = false;
+            try { StatusPatterns.ParseRoles(bad, tokens); } catch (InvalidDataException) { refused = true; }
+            Check(refused, "an invalid role table was accepted");
+        }
+    }
+
     private static void D02DraftRowsWithStatusRequests()
     {
         const string request = "ADR-D01.65";

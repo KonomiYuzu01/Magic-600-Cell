@@ -108,7 +108,7 @@ use c600_display::{Error, Status as CommandStatus};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
-    piece_style_valid, Sa2Pane, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
+    piece_style_valid, Sa2Pane, Sa2RoleStyle, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
     StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
     STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
@@ -3730,6 +3730,35 @@ pub unsafe extern "C" fn m6h_set_status_style(handle: *mut ShellHost, style: *co
                 return Err((M6H_E_INVALID_ARGUMENT, "invalid status style value".to_owned()));
             }
             shell.host.backend.set_status_style(style).map_err(host_error)
+        })
+    }
+}
+
+/// K2: bind `sa2_role_style_set` without changing `CoreFunctions`.
+/// # Safety
+/// `handle` is live on this thread; `role_style_set` is null or this core's `sa2_role_style_set`.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_bind_role_style(
+    handle: *mut ShellHost, role_style_set: Option<c600_render_ffi::RoleStyleSet>,
+) -> i32 {
+    unsafe { with_host(handle, |s| { s.host.backend.core.bind_role_style(role_style_set); Ok(()) }) }
+}
+
+/// K2: replace the display-only role table; null clears it.
+/// # Safety
+/// `handle` is live on this thread; non-null `style` points to a readable `Sa2RoleStyle` when `struct_size` matches.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_set_role_style(handle: *mut ShellHost, style: *const Sa2RoleStyle) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            if !style.is_null() && style.cast::<u32>().read() as usize != std::mem::size_of::<Sa2RoleStyle>() {
+                return Err((M6H_E_INVALID_ARGUMENT, "invalid role style size".to_owned()));
+            }
+            let style = style.as_ref();
+            if style.is_some_and(|row| !row.in_range()) {
+                return Err((M6H_E_INVALID_ARGUMENT, "invalid role style value".to_owned()));
+            }
+            shell.host.backend.set_role_style(style).map_err(host_error)
         })
     }
 }

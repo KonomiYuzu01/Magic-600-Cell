@@ -8,7 +8,10 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use c600_render::abi::{STYLE_CHANNEL_FILL, STYLE_CHANNEL_OUTLINE, STYLE_CHANNEL_SLICE, STYLE_CHANNEL_STATUS};
+use c600_render::abi::{
+    Sa2RoleEntry, Sa2RoleStyle, ROLE_SOLID, ROLE_TARGET, STYLE_CHANNEL_FILL, STYLE_CHANNEL_OUTLINE,
+    STYLE_CHANNEL_SLICE, STYLE_CHANNEL_STATUS,
+};
 use c600_render::FakeCore;
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -178,6 +181,83 @@ fn a_twist_under_the_slice_or_a_status_pattern_draws_no_frame_with_another_revis
                 new_frames += 1;
             }
         }
+        m6h_destroy(host);
+        drop(Box::from_raw(shim));
+    }
+}
+
+#[test]
+fn never2_state_of_one_revision_and_reference_pane() {
+    let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+    let fake = || unsafe { &mut (*shim).fake };
+    let assets = checkout().join("assets").to_str().expect("UTF-8").to_owned();
+    let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json").to_str().expect("UTF-8").to_owned();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("role-rev-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let folder = folder.to_str().expect("UTF-8").to_owned();
+    let mut host = ptr::null_mut();
+    unsafe {
+        assert_eq!(m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
+        assert_eq!(m6h_bind_role_style(host, Some(common::role_style_set)), M6H_OK);
+        let mut roles = Sa2RoleStyle::default();
+        roles.entries[ROLE_TARGET as usize] = Sa2RoleEntry { shape: ROLE_SOLID, width: 0.08, pad: [0.0; 2], colour: [1.0, 0.5, 0.0, 1.0] };
+        assert_eq!(m6h_set_role_style(host, &roles), M6H_OK);
+        assert_eq!(fake().role_style, Some(roles));
+        let mut bad_roles = roles;
+        bad_roles.entries[1].shape = 9;
+        assert_eq!(m6h_set_role_style(host, &bad_roles), M6H_E_INVALID_ARGUMENT);
+        assert_eq!(fake().role_style, Some(roles), "refused role table leaves previous table");
+        fake().complete();
+        assert_eq!(m6h_pump(host), M6H_OK);
+        assert_eq!(m6h_set_viewport(host, SIZE.0, SIZE.1), M6H_OK);
+        assert_eq!(
+            m6h_open_session(host, 1, folder.as_ptr(), folder.len(), menu.as_ptr(), menu.len(), ptr::null(), 0, ptr::null_mut()),
+            M6H_OK
+        );
+        let mut frame = M6hFrame::default();
+        assert_eq!(m6h_frame(host, &mut frame), M6H_OK);
+        let at = frame.engine_revision;
+        let mut old_status = vec![0u8; PIECES];
+        old_status[5] = 6 | (1 << 6); // just moved + Target
+        assert_eq!(
+            m6h_set_piece_style(host, at, STYLE_CHANNEL_STATUS, old_status.as_ptr(), old_status.len() as u32, 0),
+            M6H_OK,
+            "pattern 6 + role byte accepted on current revision"
+        );
+        let mut out = M6hKey::default();
+        assert_eq!(m6h_key_down(host, "KeyK".as_ptr(), 4, 0, &mut out), M6H_OK);
+        assert_eq!((out.press, out.engine_revision), (M6H_PRESS_COMMITTED, at + 1));
+        let mut new_status = vec![0u8; PIECES];
+        new_status[8] = 2 << 6; // Wanted on a different piece
+        assert_eq!(
+            m6h_set_piece_style(host, at + 1, STYLE_CHANNEL_STATUS, new_status.as_ptr(), new_status.len() as u32, 0),
+            M6H_OK,
+            "new revision status held"
+        );
+        let mut frames = 0;
+        while frame.engine_revision < at + 1 {
+            assert!(frames < 400, "new revision adopted");
+            assert_eq!(m6h_frame(host, &mut frame), M6H_OK);
+            frames += 1;
+        }
+        assert_eq!(
+            fake().piece_styles[STYLE_CHANNEL_STATUS as usize].as_deref(),
+            Some(&new_status[..]),
+            "old revision's role/just-moved must never draw on the new revision"
+        );
+        assert_eq!(
+            m6h_set_piece_style(host, at, STYLE_CHANNEL_STATUS, old_status.as_ptr(), old_status.len() as u32, 0),
+            M6H_E_UNAVAILABLE,
+            "stale revision status refused"
+        );
+        // Earlier-state reference pane refuses live style and carries no role/just-moved from the live head.
+        assert_eq!(m6h_set_pane(host, 0, VIEW.0, 0, 0, SIZE.0 / 2, SIZE.1, 1), M6H_OK);
+        assert_eq!(m6h_set_pane(host, 1, VIEW.0, (SIZE.0 / 2) as i32, 0, SIZE.0 / 2, SIZE.1, 1), M6H_OK);
+        assert!((*host).set_pane_reference(1, 1).is_err(), "reference pane must refuse a live style slot");
+        assert_eq!(m6h_set_pane(host, 1, VIEW.0, (SIZE.0 / 2) as i32, 0, SIZE.0 / 2, SIZE.1, 0), M6H_OK);
+        assert!((*host).set_pane_reference(1, 1).is_ok(), "reference pane accepts style 0 without live roles");
+        assert_eq!(m6h_set_role_style(host, ptr::null()), M6H_OK);
+        assert_eq!(fake().role_style, None);
         m6h_destroy(host);
         drop(Box::from_raw(shim));
     }

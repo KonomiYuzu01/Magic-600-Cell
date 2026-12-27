@@ -1923,7 +1923,7 @@ int32_t sa2_frame_submit(sa2_context* ctx, const sa2_frame_input* input, uint64_
         scene.require_healthy();
         live(ctx);
         scene.wait_geometry(ctx->config.wait_timeout_ms);
-        scene.product_ready(ctx->producer(), target.format(), plan.styled || plan.status);
+        scene.product_ready(ctx->producer(), target.format(), plan.styled || plan.status || plan.roles);
         if (plan.upload) target.wait(plan.upload_wait); // the copy's staging was last read by that frame
         auto* list = target.open();
         try {
@@ -1966,7 +1966,7 @@ static int32_t submit_panes(sa2_context* ctx, const sa2_frame_input* input, cons
         require(ctx->last_frame < UINT64_MAX - 1, "frame IDs are exhausted", SA2_E_WRONG_STATE);
         const uint64_t frame = ctx->last_frame + 1;
         const auto plan = scene.product.plan_panes(*input, panes, count, target.width(), target.height(), slots);
-        const bool styled = plan.status || std::any_of(plan.panes.begin(), plan.panes.end(), [](const sa2::PanePlan& pane) { return pane.styled; });
+        const bool styled = plan.status || plan.roles || std::any_of(plan.panes.begin(), plan.panes.end(), [](const sa2::PanePlan& pane) { return pane.styled; });
         scene.require_healthy();
         live(ctx);
         scene.wait_geometry(ctx->config.wait_timeout_ms);
@@ -2387,6 +2387,13 @@ extern "C" __declspec(dllexport) void sa2_test_frame_statistics(uint64_t* out) {
 int32_t sa2_status_style_set(sa2_context* ctx, const sa2_status_style* style) {
     return invoke(ctx, "sa2_status_style_set", [&] {
         product_scene(ctx).product.set_status_style(style);
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style) {
+    return invoke(ctx, "sa2_role_style_set", [&] {
+        product_scene(ctx).product.set_role_style(style);
         return SA2_OK;
     });
 }

@@ -125,11 +125,14 @@ pub struct ReferenceFunctions {
     pub reference_stop: unsafe extern "C" fn(*mut c_void, u64) -> i32,
 }
 
+pub type RoleStyleSet = unsafe extern "C" fn(*mut c_void, *const Sa2RoleStyle) -> i32;
+
 /// One attached core context. It holds a raw pointer, so it is neither `Send` nor `Sync`: it stays on the thread
 /// that created it, as the header's threading rule requires.
 pub struct DllCore {
     functions: CoreFunctions,
     references: Option<ReferenceFunctions>,
+    role_style_set: Option<RoleStyleSet>,
     context: *mut c_void,
 }
 
@@ -154,8 +157,12 @@ impl DllCore {
         if unsafe { (functions.abi_version)() } != ABI_VERSION {
             return Err(Status::UNSUPPORTED);
         }
-        Ok(DllCore { functions, references: None, context })
+        Ok(DllCore { functions, references: None, role_style_set: None, context })
     }
+
+    /// # Safety
+    /// `role_style_set` is `None` or `sa2_role_style_set` from the same loaded library.
+    pub unsafe fn bind_role_style(&mut self, role_style_set: Option<RoleStyleSet>) { self.role_style_set = role_style_set; }
 
     /// # Safety
     /// These must be the [`REFERENCE_SYMBOLS`] exports of the same library, valid for this context's lifetime.
@@ -409,6 +416,11 @@ impl CoreAbi for DllCore {
 
     fn status_style_set(&mut self, style: Option<&Sa2StatusStyle>) -> Result<(), Status> {
         Status(unsafe { (self.functions.status_style_set)(self.context, style.map_or(std::ptr::null(), |s| s)) }).check()
+    }
+
+    fn role_style_set(&mut self, style: Option<&Sa2RoleStyle>) -> Result<(), Status> {
+        let f = self.role_style_set.ok_or(Status::UNSUPPORTED)?;
+        Status(unsafe { f(self.context, style.map_or(std::ptr::null(), |s| s)) }).check()
     }
 
     fn status_drawn(&mut self, pane: u32, words: &mut [u32]) -> Result<(), Status> {

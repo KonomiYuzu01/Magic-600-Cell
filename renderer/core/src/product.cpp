@@ -329,8 +329,8 @@ void validate_piece_style(const uint8_t* bytes, uint32_t channel) {
     if (!bytes) return;
     if (channel == SA2_STYLE_CHANNEL_STATUS) {
         argument(std::all_of(bytes, bytes + SA2_PIECES, [](uint8_t b) {
-            return (b & 0xc0u) == 0 && (b & 7u) <= 5 && ((b >> 3) & 7u) <= 4;
-        }), "a status byte names a reserved pattern, mark or bit");
+            return (b & 7u) <= 6 && ((b >> 3) & 7u) <= 4;
+        }), "a status byte names a reserved pattern or mark");
         return;
     }
     const uint8_t allowed = uint8_t(channel == SA2_STYLE_CHANNEL_FILL ? (SA2_STYLE_INDEX | SA2_STYLE_DIM)
@@ -455,7 +455,7 @@ void Product::set_style(uint64_t revision, const uint8_t* bytes, uint32_t channe
     constexpr uint32_t shifts[] = {0, 8, 17, 24}; // fill, outline, slice, status
     const uint32_t shift = shifts[channel];
     const uint32_t mask = (channel == SA2_STYLE_CHANNEL_SLICE ? 1u : 0xffu) << shift;
-    bool any = false, dim = false, error = false;
+    bool any = false, dim = false, error = false, role = false;
     for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) {
         const uint32_t value = bytes ? bytes[piece] : 0u;
         auto& packed = style_->packed[piece];
@@ -463,11 +463,13 @@ void Product::set_style(uint64_t revision, const uint8_t* bytes, uint32_t channe
         any = any || (value & (channel == SA2_STYLE_CHANNEL_STATUS ? 0x3fu : SA2_STYLE_INDEX)) != 0;
         dim = dim || (value & SA2_STYLE_DIM) != 0;
         error = error || (value & SA2_STYLE_ERROR) != 0;
+        role = role || (value & 0xc0u) != 0;
     }
     style_->any[channel] = any;
     if (channel == SA2_STYLE_CHANNEL_FILL) style_->dim = dim;
     if (channel == SA2_STYLE_CHANNEL_OUTLINE) style_->error = error;
-    if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS]) { style_.reset(); return; }
+    if (channel == SA2_STYLE_CHANNEL_STATUS) style_->role = role;
+    if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS] && !style_->role) { style_.reset(); return; }
     style_->version = ++style_version_;
     if (channel != SA2_STYLE_CHANNEL_STATUS) style_->pick_version = style_->original() ? style_->version : 0;
 }
@@ -514,7 +516,7 @@ void Product::set_transform(uint64_t revision, const float* u, const float* v, f
     } else {
         transform_.reset();
     }
-    if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS]) { style_.reset(); return; }
+    if (!style_->original() && !style_->any[SA2_STYLE_CHANNEL_STATUS] && !style_->role) { style_.reset(); return; }
     if (changed || style_->version == 0) {
         style_->version = ++style_version_;
         style_->pick_version = style_->original() ? style_->version : 0;
@@ -608,10 +610,11 @@ void Product::set_status_style(const sa2_status_style* style) {
     const auto within = [](float v, float low, float high) { return std::isfinite(v) && v >= low && v <= high; };
     for (bool marks : {false, true}) {
         const auto& entries = marks ? style->marks : style->patterns;
-        const uint32_t last = marks ? SA2_MARK_CORNER_TICKS : SA2_STATUS_STRIPES;
+        const uint32_t last_entry = marks ? SA2_MARK_CORNER_TICKS : SA2_STATUS_JUST_MOVED;
+        const uint32_t last_shape = marks ? SA2_MARK_CORNER_TICKS : SA2_STATUS_STRIPES;
         for (uint32_t i = 0; i < SA2_STATUS_ENTRIES; ++i) {
             const auto& entry = entries[i];
-            argument(entry.shape <= (i == 0 || i > last ? 0u : last), "unknown or reserved status shape");
+            argument(entry.shape <= (i == 0 || i > last_entry ? 0u : last_shape), "unknown or reserved status shape");
             argument(std::all_of(std::begin(entry.colour), std::end(entry.colour),
                 [&](float v) { return within(v, 0, 1); }), "status RGBA must be finite and within 0..1");
             const float min_spacing = entry.shape == 0 ? 0.0f : marks ? 0.05f : 2.0f;
@@ -621,6 +624,19 @@ void Product::set_status_style(const sa2_status_style* style) {
         }
     }
     status_style_ = *style;
+}
+void Product::set_role_style(const sa2_role_style* style) {
+    if (!style) { role_style_.reset(); return; }
+    argument(style->struct_size == sizeof(*style) && style->reserved == 0, "invalid role style header");
+    const auto within = [](float v, float lo, float hi) { return std::isfinite(v) && v >= lo && v <= hi; };
+    for (uint32_t i = 0; i < SA2_ROLE_ENTRIES; ++i) {
+        const auto& e = style->entries[i];
+        argument(e.shape <= (i == 0 ? 0u : SA2_ROLE_BROKEN), "unknown or reserved role shape");
+        argument(within(e.width, e.shape == 0 ? 0.0f : SA2_ROLE_WIDTH_MIN, SA2_ROLE_WIDTH_MAX), "role width out of range");
+        argument(std::isfinite(e.pad[0]) && e.pad[0] == 0.0f && std::isfinite(e.pad[1]) && e.pad[1] == 0.0f, "role pad must be 0");
+        argument(std::all_of(std::begin(e.colour), std::end(e.colour), [&](float v) { return within(v, 0, 1); }), "role RGBA out of range");
+    }
+    role_style_ = *style;
 }
 bool Product::styled(uint32_t slot, ViewStyle& out) const {
     if (slot < 1 || slot > SA2_STYLE_SLOTS || !view_styles_[slot - 1]) return false;
@@ -782,6 +798,7 @@ FramePlan Product::plan(const sa2_frame_input& input, uint32_t width, uint32_t h
         out.style_version = style_->version;
         out.pick_style_version = style_->pick_version;
         if (style_->any[SA2_STYLE_CHANNEL_STATUS] && status_style_) out.status = &*status_style_;
+        if (style_->role && role_style_) out.roles = &*role_style_;
     }
     out.styled = styled(1, out.view_style); // ABI 7: a one-view frame uses style slot 1
     if (charts_) { out.charts = &charts_->packed; out.charts_version = charts_->version; } // ADR-D02 B22 item 1

@@ -308,6 +308,7 @@ ABI12 = {
     "SA2_API int32_t sa2_reference_render(sa2_context* ctx, uint64_t slot, const float* camera, uint32_t width, uint32_t height, uint64_t* out_ticket);",
     "SA2_API int32_t sa2_reference_read(sa2_context* ctx, uint64_t ticket, uint8_t* rgba, uint32_t bytes);",
     "SA2_API int32_t sa2_reference_stop(sa2_context* ctx, uint64_t ticket);",
+    "SA2_API int32_t sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style);",
 }
 ABI11_DEFINES = {"SA2_VIEW_PAN_MAX": "8191"}
 ABI10_DEFINES = {"SA2_LAYOUT_CHAIN": "0u", "SA2_LAYOUT_HOPF_RINGS": "1u", "SA2_LAYOUT_RING_SHEET": "2u", "SA2_HOPF_RINGS": "20u",
@@ -468,6 +469,80 @@ class AbiTests(unittest.TestCase):
             with self.subTest(struct=name):
                 self.assertIn(f'static_assert(sizeof({name}) == {size}, "{name} requires the x64 ABI");', self.header)
                 self.assertIn(f"static_assert(sizeof({name}) == {size});", text(CORE / "src" / "product.h"))
+
+
+class CoreStatesNeverTests(unittest.TestCase):
+    def setUp(self):
+        self.header = text(CORE / "include" / "sa2_interop.h")
+
+    def test_never1_conflict_and_protection_not_replaced_by_new_states(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        self.assertIn("bool statusConflict(uint style) {\n    return statusOn != 0 && ((style >> 24) & 7u) == 2u;\n}", hlsl)
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        self.assertIn("rolesOn != 0", ps)
+        self.assertLess(ps.index("if (rolesOn != 0)"), ps.index("if (status != 0)"),
+                        "roles must draw before status patterns and marks so conflict/protection are never replaced")
+        patterns = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn("JustMoved = 6", patterns)
+
+    def test_never2_reference_pane_carries_no_role_or_just_moved(self):
+        scene = text(CORE / "src" / "scene.cpp")
+        self.assertIn("pane.source.slot ? nullptr : plan.roles", scene)
+        self.assertIn("pane.source.slot ? nullptr : plan.status", scene)
+        product = text(CORE / "src" / "product.cpp")
+        self.assertIn("style_.reset();", product)
+
+    def test_never3_hidden_piece_never_visible_or_pickable_through_role(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        hides = hlsl[hlsl.index("bool hides("):hlsl.index("bool jumbleOptions(")]
+        self.assertNotIn("rolesOn", hides)
+        self.assertNotIn(">> 30", hides)
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        self.assertIn("if (role != 0 && !referenceOnly)", ps)
+        id_ps = hlsl[hlsl.index("uint styledIdPs("):]
+        self.assertNotIn("rolesOn", id_ps)
+        self.assertNotIn(">> 30", id_ps)
+
+    def test_never5_role_table_and_reserved_byte_validation(self):
+        self.assertIn("typedef struct sa2_role_style {", self.header)
+        self.assertIn("static_assert(sizeof(sa2_status_style) == 520,", self.header)
+        self.assertIn("static_assert(sizeof(sa2_role_style) == 136,", self.header)
+        self.assertIn("sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style);", self.header)
+        product = text(CORE / "src" / "product.cpp")
+        self.assertIn("void Product::set_role_style(const sa2_role_style* style)", product)
+        self.assertIn("(b & 7u) <= 6", product)
+        self.assertIn("((b >> 3) & 7u) <= 4", product)
+
+    def test_never6_no_pixel_branch_without_roles_and_cbuffer_layout_fixed(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        cb = hlsl[hlsl.index("cbuffer ViewStyle : register(b1) {"):hlsl.index("};", hlsl.index("cbuffer ViewStyle : register(b1) {"))]
+        expected_fields = [
+            "float4 palette[16];",
+            "float4 matrixRows[3];",
+            "uint tintMode, dimMode;",
+            "float dimAmount, outlineWidth;",
+            "uint matrixOn, sliceMode;",
+            "float sliceShrink, shellMinCos;",
+            "float shellMaxCos;",
+            "uint statusOn, rolesOn, slicePad2;",
+            "float4 ghost;",
+            "StatusPattern patterns[8];",
+            "StatusPattern marks[8];",
+            "RoleEntry roles[4];",
+        ]
+        pos = -1
+        for field in expected_fields:
+            nxt = cb.find(field)
+            self.assertGreater(nxt, pos, f"cbuffer field missing or moved: {field}")
+            pos = nxt
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        before_roles, after_roles = ps.split("if (rolesOn != 0)", 1)
+        self.assertNotIn("roleInk", before_roles)
+        self.assertNotIn(">> 30", before_roles)
+        self.assertNotIn("roles[", before_roles)
+        self.assertIn("roles_on", text(CORE / "src" / "product.h"))
+        self.assertIn("static_assert(sizeof(ViewStyle) == 368);", text(CORE / "src" / "product.h"))
+        self.assertNotIn("rolesOn", text(CORE / "shaders" / "product.hlsl"))
 
 
 if __name__ == "__main__":

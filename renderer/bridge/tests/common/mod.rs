@@ -333,6 +333,11 @@ unsafe extern "C" fn status_style_set(ctx: *mut c_void, style: *const Sa2StatusS
     code(unsafe { shim(ctx) }.fake.status_style_set(style), |()| ())
 }
 
+pub unsafe extern "C" fn role_style_set(ctx: *mut c_void, style: *const Sa2RoleStyle) -> i32 {
+    let style = unsafe { style.as_ref() };
+    code(unsafe { shim(ctx) }.fake.role_style_set(style), |()| ())
+}
+
 unsafe extern "C" fn status_drawn(ctx: *mut c_void, pane: u32, words: *mut u32, count: u32) -> i32 {
     if words.is_null() || count as usize != STATUS_WORDS {
         return Status::INVALID_ARGUMENT.0;
@@ -542,6 +547,12 @@ impl CoreAbi for Shimmed {
     }
     fn charts_set(&mut self, revision: u64, charts: Option<&[u32]>) -> Result<(), Status> {
         self.dll.charts_set(revision, charts)
+    }
+    fn status_style_set(&mut self, style: Option<&Sa2StatusStyle>) -> Result<(), Status> {
+        self.dll.status_style_set(style)
+    }
+    fn role_style_set(&mut self, style: Option<&Sa2RoleStyle>) -> Result<(), Status> {
+        self.dll.role_style_set(style)
     }
     fn view_pan_set(&mut self, view: u64, dx: i32, dy: i32) -> Result<(), Status> {
         self.dll.view_pan_set(view, dx, dy)

@@ -179,6 +179,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
         "m6h_set_sticker_colours",
         "m6h_set_scene_look",
         "m6h_set_status_style",
+        "m6h_bind_role_style",
+        "m6h_set_role_style",
         "m6h_status_drawn",
         "m6h_status_targets",
         "m6h_grip_report",
@@ -1127,6 +1129,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
         {
             NativeLibrary.TryGetExport(core, "sa2_preview_poses_set", out var poses);
             NativeLibrary.TryGetExport(core, "sa2_preview_transform_set", out var transform);
+            if (NativeLibrary.TryGetExport(core, "sa2_role_style_set", out var roleStyle))
+                ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)_exports["m6h_bind_role_style"])(host, roleStyle);
             return ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int>)_exports["m6h_preview_bind"])(host, poses, transform);
         }
         finally { NativeLibrary.Free(core); }
@@ -1314,6 +1318,27 @@ public sealed unsafe partial class HostLibrary : IDisposable
             Shape = entry.ShapeCode, Spacing = entry.Spacing, Width = entry.Width, Angle = entry.Angle,
             Red = (float)colour.R, Green = (float)colour.G, Blue = (float)colour.B, Alpha = 1,
         };
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RoleEntry { public uint Shape; public float Width, Pad0, Pad1, Red, Green, Blue, Alpha; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RoleStyle { public uint StructSize, Reserved; public fixed uint Entries[32]; }
+
+    public int SetRoleStyle(IntPtr host, StatusPatterns.RoleTable? table, TokenSet tokens)
+    {
+        var call = (delegate* unmanaged[Cdecl]<IntPtr, RoleStyle*, int>)_exports["m6h_set_role_style"];
+        if (table is null) return call(host, null);
+        if (sizeof(RoleStyle) != 136) throw new InvalidOperationException("RoleStyle ABI mismatch");
+        var row = new RoleStyle { StructSize = (uint)sizeof(RoleStyle) };
+        var entries = (RoleEntry*)row.Entries;
+        foreach (var e in table.Entries)
+        {
+            var c = tokens.Colour(e.Colour);
+            entries[e.Code] = new RoleEntry { Shape = e.ShapeCode, Width = e.Width, Red = (float)c.R, Green = (float)c.G, Blue = (float)c.B, Alpha = 1 };
+        }
+        return call(host, &row);
     }
 
     public int StatusDrawn(IntPtr host, uint pane, uint[] words)

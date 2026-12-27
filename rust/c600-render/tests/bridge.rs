@@ -206,3 +206,132 @@ fn tickets_cancel_and_faults_are_kept() {
 fn frames_need_a_camera_and_a_set_and_reports_come_in_batches() {
     frames_and_batches(FakeCore::new(SIZE));
 }
+
+#[test]
+fn never3_filter_hidden_piece_stays_unpickable_with_role() {
+    let state = twisted();
+    let at = slots(state.labels());
+    let base = produce::revision(&geometry().identity, 1, state);
+    let mut hidden_set = full_set();
+    hidden_set[at.moved] = 0;
+    let retained = Primitive::Retained(produce::retained(state, &hidden_set, &full_set(), Vec::new()));
+    let pub_hidden = publication(&base, vec![retained], &[(77, ObjectId::Sticker(at.home))]);
+    let mut backend = RenderBackend::new(FakeCore::new(SIZE), limits());
+    assert_eq!(backend.adopt_engine(&bundle(state, &base)), Ok(1));
+    let ticket = prepare_on(&mut backend, &pub_hidden).expect("prepared");
+    backend.core.complete();
+    let Poll::Ready(set) = backend.poll(ticket) else { panic!("ready") };
+    let stamp = PublicationStamp {
+        command: CommandId(1),
+        view: V1,
+        view_generation: 1,
+        publication_generation: 1,
+        device_epoch: 1,
+        base: base.clone(),
+        dependencies: BTreeMap::new(),
+        input_digest: sha256_hex(b"fixture input"),
+    };
+    backend.activate(set, &stamp).expect("activated");
+    backend.set_camera_matrix(V1, 1, CAMERA);
+    let mut status = vec![0u8; PIECES];
+    status[0] = 1 << 6; // role Target
+    backend.set_piece_style(1, Some(&status), c600_render::abi::STYLE_CHANNEL_STATUS).expect("role accepted");
+    backend.core.place(10, 10, at.moved);
+    let frame = backend.submit_frame(frame_input(1, 1, 1)).expect("frame");
+    let pick = backend.request_pick(frame, 10, 10).expect("pick");
+    backend.core.complete();
+    assert_eq!(backend.poll_pick(pick), Ok(c600_render::PickPoll::Ready(None)), "hidden slot must stay unpickable");
+}
+
+#[test]
+fn never4_new_states_do_not_change_pick_pose_or_label() {
+    let state = twisted();
+    let at = slots(state.labels());
+    let base = produce::revision(&geometry().identity, 1, state);
+    let retained = Primitive::Retained(produce::retained(state, &full_set(), &full_set(), Vec::new()));
+    let pub_full = publication(&base, vec![retained], &[(77, ObjectId::Sticker(at.home))]);
+    let mut backend = RenderBackend::new(FakeCore::new(SIZE), limits());
+    assert_eq!(backend.adopt_engine(&bundle(state, &base)), Ok(1));
+    let adoptions_before = backend.core.adoptions.clone();
+    let posed_before = backend.core.posed.clone();
+    let ticket = prepare_on(&mut backend, &pub_full).expect("prepared");
+    backend.core.complete();
+    let Poll::Ready(set) = backend.poll(ticket) else { panic!("ready") };
+    let stamp = PublicationStamp {
+        command: CommandId(1),
+        view: V1,
+        view_generation: 1,
+        publication_generation: 1,
+        device_epoch: 1,
+        base: base.clone(),
+        dependencies: BTreeMap::new(),
+        input_digest: sha256_hex(b"fixture input"),
+    };
+    backend.activate(set, &stamp).expect("activated");
+    backend.set_camera_matrix(V1, 1, CAMERA);
+    backend.core.place(10, 10, at.moved);
+    let frame1 = backend.submit_frame(frame_input(1, 1, 1)).expect("frame1");
+    let pick1 = backend.request_pick(frame1, 10, 10).expect("pick1");
+    backend.core.complete();
+    let before = backend.poll_pick(pick1).expect("before");
+
+    let mut status = vec![0u8; PIECES];
+    status[0] = 6 | (1 << 6); // just moved + Target
+    backend.set_piece_style(1, Some(&status), c600_render::abi::STYLE_CHANNEL_STATUS).expect("new states accepted");
+    let frame2 = backend.submit_frame(frame_input(2, 1, 1)).expect("frame2");
+    let pick2 = backend.request_pick(frame2, 10, 10).expect("pick2");
+    backend.core.complete();
+    let after = backend.poll_pick(pick2).expect("after");
+    assert_eq!(before, after, "new states must not change the picking pass");
+    assert_eq!(backend.core.adoptions, adoptions_before, "labels unchanged");
+    assert_eq!(backend.core.posed, posed_before, "poses unchanged");
+}
+
+#[test]
+fn never5_invalid_table_and_old_reserved_bytes_refused() {
+    use c600_render::abi::{
+        piece_style_valid, Sa2RoleEntry, Sa2RoleStyle, Sa2StatusPattern, Sa2StatusStyle, ROLE_BROKEN, ROLE_DOUBLE,
+        ROLE_IN_THE_WAY, ROLE_SOLID, ROLE_TARGET, ROLE_WANTED, STYLE_CHANNEL_STATUS,
+    };
+    let mut bytes = vec![0u8; PIECES];
+    for valid in [6u8, 1 << 6, 2 << 6, 3 << 6, 6 | (4 << 3) | (3 << 6)] {
+        bytes[5] = valid;
+        assert!(piece_style_valid(&bytes, STYLE_CHANNEL_STATUS), "valid status byte {valid:#x} refused");
+    }
+    for reserved in [7u8, 7 | (1 << 6), 5 << 3, 6 << 3, 7 << 3] {
+        bytes[5] = reserved;
+        assert!(!piece_style_valid(&bytes, STYLE_CHANNEL_STATUS), "reserved status byte {reserved:#x} accepted");
+    }
+    let mut status_table = Sa2StatusStyle::default();
+    status_table.patterns[6] = Sa2StatusPattern { shape: 1, spacing: 6.0, width: 0.4, angle: 0.0, colour: [1.0; 4] };
+    assert!(status_table.in_range(), "pattern 6 (just moved) in Sa2StatusStyle refused");
+    status_table.patterns[7] = status_table.patterns[6];
+    assert!(!status_table.in_range(), "pattern 7 in Sa2StatusStyle accepted");
+
+    let mut roles = Sa2RoleStyle::default();
+    roles.entries[ROLE_TARGET as usize] = Sa2RoleEntry { shape: ROLE_SOLID, width: 0.08, pad: [0.0; 2], colour: [1.0, 0.5, 0.0, 1.0] };
+    roles.entries[ROLE_WANTED as usize] = Sa2RoleEntry { shape: ROLE_DOUBLE, width: 0.10, pad: [0.0; 2], colour: [0.0, 0.8, 1.0, 1.0] };
+    roles.entries[ROLE_IN_THE_WAY as usize] = Sa2RoleEntry { shape: ROLE_BROKEN, width: 0.06, pad: [0.0; 2], colour: [1.0, 0.2, 0.2, 1.0] };
+    let mut fake = FakeCore::new(SIZE);
+    assert_eq!(fake.role_style_set(Some(&roles)), Ok(()), "valid role table accepted");
+    for mutate in [
+        (|r: &mut Sa2RoleStyle| r.struct_size = 0) as fn(&mut Sa2RoleStyle),
+        |r| r.reserved = 1,
+        |r| r.entries[0].shape = ROLE_SOLID,
+        |r| r.entries[1].shape = 4,
+        |r| r.entries[1].width = 0.0,
+        |r| r.entries[1].width = 0.005,
+        |r| r.entries[1].width = 0.26,
+        |r| r.entries[1].width = f32::NAN,
+        |r| r.entries[1].width = f32::INFINITY,
+        |r| r.entries[1].pad[0] = 1.0,
+        |r| r.entries[1].colour[0] = f32::NAN,
+        |r| r.entries[1].colour[3] = 1.5,
+    ] {
+        let mut bad = roles;
+        mutate(&mut bad);
+        assert!(!bad.in_range(), "invalid role table accepted by in_range");
+        assert!(fake.role_style_set(Some(&bad)).is_err(), "invalid role table accepted by FakeCore");
+    }
+    assert_eq!(fake.role_style, Some(roles), "refused tables must leave the stored table unchanged");
+}

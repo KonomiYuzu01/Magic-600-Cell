@@ -449,6 +449,7 @@ internal static partial class Program
             ("D02StickerColouring", D02StickerColouring),
             ("D02SceneLookDraftRequests", D02SceneLookDraftRequests),
             ("D02StatusPatterns", D02StatusPatterns),
+            ("D02StatusJustMovedAndRoles", D02StatusJustMovedAndRoles),
             ("D02InstrumentPlaceholders", D02InstrumentPlaceholders),
             ("D02FrameFitHeights", D02FrameFitHeights),
             ("D02FrameFitAnnotationArea", D02FrameFitAnnotationArea),

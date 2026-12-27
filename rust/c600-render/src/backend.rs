@@ -388,6 +388,10 @@ impl<C: CoreAbi> RenderBackend<C> {
         self.core.status_style_set(style).map_err(|status| self.error(status))
     }
 
+    pub fn set_role_style(&mut self, style: Option<&Sa2RoleStyle>) -> Result<(), Error> {
+        self.core.role_style_set(style).map_err(|status| self.error(status))
+    }
+
     pub fn status_drawn(&mut self, pane: u32, words: &mut [u32]) -> Result<(), Error> {
         self.core.status_drawn(pane, words).map_err(|status| self.error(status))
     }
