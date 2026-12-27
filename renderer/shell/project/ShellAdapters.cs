@@ -44,7 +44,7 @@ internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, 
     public Func<bool> Follow { get; init; } = () => false;
 
     /// <summary>The views as they are drawn now, and a number that every move of one changes (Shell.Piece.cs).</summary>
-    public Func<CorePlaces, (long Seen, IReadOnlyList<D02.ShellGrip.GripPane> Panes)> Panes { get; init; } = _ => (0, []);
+    public Func<CorePlaces, (long Seen, IReadOnlyList<D02.ShellGrip.GripPane> Panes, IReadOnlyList<D02.ShellGrip.GripPane> Whole)> Panes { get; init; } = _ => (0, [], []);
 }
 
 /// <summary>

@@ -29,18 +29,19 @@ use c600_display::plan::{Mode, ObjectId, RevisionRef, SourceLink, ViewId};
 use c600_display::produce::fixture_context;
 use c600_display::validate::Context;
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::Snapshot;
+use c600_kernel::{Kernel, Snapshot};
 use c600_run::interp::code::HOST_EXHAUSTED;
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::step::Operation;
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 
-use crate::panels::layout::{fit, EncodedInk, EncodedRadius, FitBounds, Viewport};
+use crate::panels::layout::{fit, EncodedInk, EncodedRadius, FitBounds, PlacedMark, Viewport};
 use crate::panels::pick::{resolve_selection, HitCandidate, PickStamp, SelectionOutcome, SelectionTarget};
 use crate::panels::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication};
 use crate::panels::record::{
-    chart_token_table, decode_sink, resolve_columns, validate, RowStatus, SubjectBounds, ViewRefusal,
+    chart_token_table, decode_sink, resolve_columns, validate, MarkKind, RefusalKind, ResolvedLink, RowStatus,
+    SubjectBounds, ViewLayout, ViewRefusal,
 };
 use crate::programs::Basis;
 use crate::{with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
@@ -63,6 +64,7 @@ fn number() -> u64 {
 #[derive(Clone)]
 pub(crate) struct Easel {
     ctx: Arc<Context>,
+    kernel: Arc<Kernel>,
     /// The digest of the solved state, at which a reset ends.
     solved: String,
 }
@@ -136,7 +138,7 @@ impl Easel {
         // The panel draws the plan itself, so the core's report of what it supports says nothing about it.
         let mut ctx = fixture_context(&shell.geometry, shell.host.ctx.limits.clone());
         ctx.tokens = chart_token_table();
-        Easel { ctx: Arc::new(ctx), solved: shell.kernel.solved().digest().to_owned() }
+        Easel { ctx: Arc::new(ctx), kernel: shell.kernel.clone(), solved: shell.kernel.solved().digest().to_owned() }
     }
 
     /// Checks the run's drawing and builds all that the panel shows of it. `stopped` is asked between the steps.
@@ -148,6 +150,12 @@ impl Easel {
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, ViewRefusal> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
+        if !matches!(maker.author, "own" | "forked_built_in") {
+            return Err(ViewRefusal::new(
+                RefusalKind::InvalidSource,
+                format!("author `{}` cannot publish a view", maker.author),
+            ));
+        }
         let checked = validate(decode_sink(&value, &bytes)?, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
         if stopped() {
@@ -171,9 +179,59 @@ impl Easel {
         };
         let inputs = PublicationInputs::default();
         let view = build_publication(TARGET, &base, &self.ctx, &resolved, fitted, &origin, &inputs)?;
-        let answer = drawing(&view, maker).canonical();
+        let places = if view.layout().layout() == ViewLayout::Puzzle {
+            puzzle_places(&self.kernel, state, view.layout().marks())?
+        } else {
+            Vec::new()
+        };
+        let answer = drawing(&view, maker, &places).canonical();
         Ok(Some(Drawn { view, source: maker.text.to_vec(), answer }))
     }
+}
+
+/// Where each mark of a `"puzzle"` drawing stands in `state`: `"piece"` follows the piece to its current position, while
+/// `"place"`, `"stop"` and `"end"` stand at the named position itself.
+fn puzzle_places(kernel: &Kernel, state: &Snapshot, marks: &[PlacedMark]) -> Result<Vec<Option<usize>>, ViewRefusal> {
+    let moved: Vec<i64> = marks
+        .iter()
+        .filter(|m| m.mark == Some(MarkKind::Piece))
+        .filter_map(|m| match m.link {
+            Some(ResolvedLink::Piece(p)) => Some(i64::from(p)),
+            _ => None,
+        })
+        .collect();
+    let mut found = if moved.is_empty() {
+        Vec::new()
+    } else {
+        kernel.positions(state, &moved).map_err(|e| ViewRefusal::new(RefusalKind::InvalidLink, e.message))?
+    }
+    .into_iter();
+    Ok(marks
+        .iter()
+        .map(|m| match (m.mark, m.link) {
+            (Some(MarkKind::Piece), Some(ResolvedLink::Piece(_))) => found.next().and_then(|pos| pos.position),
+            (Some(MarkKind::Place | MarkKind::Stop | MarkKind::End), Some(ResolvedLink::Piece(p))) => Some(p as usize),
+            _ => None,
+        })
+        .collect())
+}
+
+fn puzzle_marks_json(marks: &[PlacedMark], places: &[Option<usize>]) -> Vec<Json> {
+    marks
+        .iter()
+        .zip(places)
+        .filter_map(|(mark, &place)| {
+            let ResolvedLink::Piece(piece) = mark.link? else { return None };
+            Some(json::object([
+                ("row", int(mark.row)),
+                ("piece", Json::Int(i64::from(piece))),
+                ("mark", optional(mark.mark.map(MarkKind::as_str))),
+                ("place", place.map_or(Json::Null, int)),
+                ("status", status(mark.status)),
+                ("label", optional(mark.label.as_deref())),
+            ]))
+        })
+        .collect()
 }
 
 fn text(value: impl Into<String>) -> Json {
@@ -193,7 +251,7 @@ fn status(status: Option<RowStatus>) -> Json {
 }
 
 /// The panel's part of `view`: every mark, edge, label and cell, and by name all that has no place in the drawing.
-fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
+fn drawing(view: &ViewPublication, maker: &Maker<'_>, places: &[Option<usize>]) -> Json {
     let (layout, free) = (view.layout(), view.drawing().1);
     // The shortest text that reads back as the same binary32.
     let real = |v: f32| Json::Number(format!("{v:?}"));
@@ -221,6 +279,8 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
             label,
         ]))
     });
+    let marks =
+        if layout.layout() == ViewLayout::Puzzle { puzzle_marks_json(layout.marks(), places) } else { marks.collect() };
     let edges = layout.edges().iter().map(|edge| Json::Array(vec![int(edge.from_row), int(edge.to_row)]));
     let columns = match layout.bounds() {
         FitBounds::Table { columns, .. } => Json::Array(columns.iter().map(text).collect()),
@@ -241,7 +301,7 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
     let exact = |numbers: &[crate::panels::record::ExactNumber]| {
         Json::Array(numbers.iter().map(|number| text(number.display_text())).collect())
     };
-    json::object([
+    let mut out = json::object([
         ("version", Json::Int(OWN_VIEWS_VERSION)),
         ("module", text(maker.module)),
         ("entry", text(maker.entry)),
@@ -250,7 +310,7 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
         ("sheet", Json::Array(vec![Json::Int(SHEET.0.into()), Json::Int(SHEET.1.into())])),
         ("cell", layout.cap_cell_size().map_or(Json::Null, |[w, h]| Json::Array(vec![real(w), real(h)]))),
         ("rows", int(layout.marks().len())),
-        ("marks", Json::Array(marks.collect())),
+        ("marks", Json::Array(marks)),
         ("edges", Json::Array(edges.collect())),
         ("columns", columns),
         ("cells", Json::Array(cells.collect())),
@@ -267,7 +327,15 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
                 ("radii", exact(&legend.radii)),
             ]),
         ),
-    ])
+    ]);
+    if layout.layout() == ViewLayout::Puzzle {
+        if let Json::Object(ref mut fields) = out {
+            let base = &view.drawing().0.base;
+            fields.insert("state".into(), Json::Int(base.state as i64));
+            fields.insert("digest".into(), text(base.digest.clone()));
+        }
+    }
+    out
 }
 
 /// Whether a published record with these fields is a drawing: it has a layout, and not the `op` that every change of the
@@ -432,6 +500,7 @@ impl OwnViews {
     }
 
     /// Follows the drawing to the session `now`: out of date from the first change on, and gone after a reset.
+    /// Only a program that read choices goes stale when choices change (`programs.rs`); one that did not keeps its drawing.
     pub(crate) fn follow(&mut self, now: &Basis) {
         let Some(shown) = &mut self.shown else { return };
         if shown.stale.is_none() {

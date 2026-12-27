@@ -254,7 +254,7 @@ pub fn hit_test(
                 }
             }
         }
-        ViewLayout::Table => {
+        ViewLayout::Table | ViewLayout::Puzzle => {
             let Some(step) = &view.layout.exact_table_step else { return HitResult::Miss };
             let pad = Value::int(i64::from(vp.padding));
             let (Some(right), Some(top)) = (exact_sub(&w, &pad), exact_sub(&h, &pad)) else { return HitResult::Miss };

@@ -28,18 +28,20 @@ internal sealed partial class ShellOwnView : VBoxContainer
     private readonly VBoxContainer _details = new() { Name = "OwnViewDetails" };
     private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run"), _again = new("OwnViewAgain", "Run again", ""),
         _with = new("OwnViewWith", "Run with marked rows", ""), _clear = new("OwnViewClear", "Clear marks", "Unmark every row"),
-        _fit = new("OwnViewFit", "Fit", "Show the whole drawing");
+        _fit = new("OwnViewFit", "Fit", "Show the whole drawing"), _marks = new("OwnViewMarks", "Hide marks", "Hide or show marks on the puzzle");
+    private readonly Func<bool>? _marksHidden;
     private readonly Sheet _sheet;
     private string _told = "";
 
-    public ShellOwnView(OwnView view, Func<TokenSet> tokens, Action<bool> run, Action stop)
+    public ShellOwnView(OwnView view, Func<TokenSet> tokens, Action<bool> run, Action stop, Action? toggleMarks = null, Func<bool>? marksHidden = null)
     {
-        (_view, _tokens, Name) = (view, tokens, "OwnView");
+        (_view, _tokens, _marksHidden, Name) = (view, tokens, marksHidden, "OwnView");
         _sheet = new Sheet(view, tokens, () => Callable.From(Tell).CallDeferred()) { TooltipText = PanKeys };
         var buttons = new HFlowContainer { Name = "OwnViewButtons" };
         void Add(OwnedButton button, Action pressed) { button.Pressed += pressed; buttons.AddChild(button); }
         Add(_stop, stop); Add(_again, () => run(false)); Add(_with, () => run(true));
         Add(_clear, () => { _view.Unmark(); _sheet.QueueRedraw(); }); Add(_fit, () => { _view.Fit(); _sheet.QueueRedraw(); });
+        if (toggleMarks != null) Add(_marks, toggleMarks);
         foreach (Control part in new Control[] { _title, buttons, _words, _sheet, _counts, _legend, _notes, _details }) AddChild(part);
         Refresh();
     }
@@ -79,6 +81,9 @@ internal sealed partial class ShellOwnView : VBoxContainer
         _again.TooltipText = _view.Again is { } row ? "Run " + OwnView.Name(row) + " once more" : "No program that draws is there to run again";
         _with.Disabled = _view.Again == null || _view.NoInput != null; _with.TooltipText = _view.NoInput is { } no ? "Not now: " + no : "Give the program the marked rows, in the order of the marks";
         _clear.Disabled = _view.Marked.Count == 0; _fit.Disabled = _view.Drawing == null;
+        bool puzzle = _view.Drawing is { Puzzle: true } && _marksHidden != null;
+        _marks.Visible = puzzle;
+        if (puzzle) _marks.Text = _marksHidden!() ? "Show marks" : "Hide marks";
     }
 
     private Label Line(string text, string token)

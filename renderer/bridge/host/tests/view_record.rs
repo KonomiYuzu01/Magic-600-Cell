@@ -1837,3 +1837,148 @@ fn v1c_11_oversized_bigint_rejected_before_gcd_or_decimal() {
     assert_eq!(err_257.kind, RefusalKind::LimitExceeded);
     assert_eq!(err_257.limit.as_ref().map(|l| (l.actual, l.max)), Some((257, 256)));
 }
+
+#[test]
+fn puzzle_layout_admits_bounds_and_refuses_invalid_rows_naming_row_and_value() {
+    let tokens = chart_token_table();
+    let row = |piece: i64, mark: &str, label: &str| {
+        Value::record(vec![
+            ("label", Value::text(label)),
+            ("mark", Value::text(mark)),
+            ("piece", Value::int(piece)),
+        ])
+    };
+    let puzzle = |rows: Vec<Value>, edges: Vec<Value>| {
+        record_value(
+            Value::int(1),
+            "puzzle",
+            "piece",
+            "",
+            "",
+            "",
+            "",
+            "label",
+            "piece",
+            "",
+            vec![],
+            vec![],
+            vec![],
+            rows,
+            edges,
+        )
+    };
+
+    // Valid record with all four mark kinds, a 24-sign label, and edges.
+    let label_24 = "123456789012345678901234";
+    let ok = puzzle(
+        vec![
+            row(42, "piece", label_24),
+            row(115, "place", "buf A"),
+            row(237, "stop", "stop 1"),
+            row(177_119, "end", "goal"),
+        ],
+        vec![edge(0, 1), edge(1, 2), edge(2, 3)],
+    );
+    let raw = decode(&ok).expect("decode puzzle layout");
+    let raw_bytes = decode_canonical(raw.canonical_bytes()).expect("canonical roundtrip");
+    assert_eq!(raw.record_digest(), raw_bytes.record_digest());
+    let validated = validate(raw, &SubjectBounds::default(), &tokens).expect("validate puzzle layout");
+    let resolved = resolve_columns(&validated).expect("resolve puzzle layout");
+    assert_eq!(resolved.layout().as_str(), "puzzle");
+    assert_eq!(resolved.rows().len(), 4);
+    assert_eq!(resolved.rows()[0].link(), Some(ResolvedLink::Piece(42)));
+    assert_eq!(resolved.rows()[0].label(), Some(label_24));
+    assert_eq!(resolved.rows()[3].link(), Some(ResolvedLink::Piece(177_119)));
+
+    // 64 rows and 64 edges pass; 65 rows and 65 edges are refused.
+    let rows64: Vec<Value> = (0..64i64).map(|i| row(i, "stop", "s")).collect();
+    let edges64: Vec<Value> = (0..64i64).map(|i| edge(i, (i + 1) % 64)).collect();
+    assert!(validate(decode(&puzzle(rows64.clone(), edges64.clone())).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+
+    let mut rows65 = rows64.clone();
+    rows65.push(row(64, "stop", "s"));
+    let err = validate(decode(&puzzle(rows65, vec![])).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.field.as_deref(), Some("rows"));
+    assert_eq!(err.limit.as_ref().map(|l| (l.actual, l.max)), Some((65, 64)));
+
+    let mut edges65 = edges64;
+    edges65.push(edge(0, 2));
+    let err = validate(decode(&puzzle(rows64, edges65)).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.field.as_deref(), Some("edges"));
+    assert_eq!(err.limit.as_ref().map(|l| (l.actual, l.max)), Some((65, 64)));
+
+    // Unknown mark names row and value.
+    let bad_mark = puzzle(vec![row(1, "piece", "a"), row(2, "arrow", "b")], vec![]);
+    let err = validate(decode(&bad_mark).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+    assert_eq!(err.row, Some(1));
+    assert!(err.message.contains("arrow"), "{}", err);
+
+    // 25-sign label names row and value.
+    let label_25 = "1234567890123456789012345";
+    let bad_label = puzzle(vec![row(1, "piece", "ok"), row(2, "end", label_25)], vec![]);
+    let err = validate(decode(&bad_label).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.row, Some(1));
+    assert!(err.message.contains(label_25), "{}", err);
+
+    // Piece outside 0..177,119 names row and value.
+    let bad_piece = puzzle(vec![row(177_120, "piece", "bad")], vec![]);
+    let err = validate(decode(&bad_piece).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::InvalidLink);
+    assert_eq!(err.row, Some(0));
+    assert!(err.message.contains("177120"), "{}", err);
+
+    // Missing `mark` field refused.
+    let no_mark = puzzle(vec![Value::record(vec![("label", Value::text("x")), ("piece", Value::int(1))])], vec![]);
+    let err = validate(decode(&no_mark).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+    assert_eq!(err.field.as_deref(), Some("mark"));
+
+    // Non-empty x, y, size, cuts, radii and kind != "piece" refused.
+    let bad_cases = [
+        ("kind", record_value(Value::int(1), "puzzle", "cap", "", "", "", "", "", "piece", "", vec![], vec![], vec![], vec![row(1, "piece", "a")], vec![])),
+        ("x", record_value(Value::int(1), "puzzle", "piece", "piece", "", "", "", "", "piece", "", vec![], vec![], vec![], vec![row(1, "piece", "a")], vec![])),
+        ("y", record_value(Value::int(1), "puzzle", "piece", "", "piece", "", "", "", "piece", "", vec![], vec![], vec![], vec![row(1, "piece", "a")], vec![])),
+        ("size", record_value(Value::int(1), "puzzle", "piece", "", "", "", "piece", "", "piece", "", vec![], vec![], vec![], vec![row(1, "piece", "a")], vec![])),
+        ("cuts", record_value(Value::int(1), "puzzle", "piece", "", "", "piece", "", "", "piece", "", vec![Value::int(1)], vec!["text.dim", "accent.strong"], vec![], vec![row(1, "piece", "a")], vec![])),
+        ("radii", record_value(Value::int(1), "puzzle", "piece", "", "", "", "", "", "piece", "", vec![], vec![], vec![Value::int(1)], vec![row(1, "piece", "a")], vec![])),
+    ];
+    for (field, rec) in bad_cases {
+        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens)
+            .expect_err(&format!("expected refusal for `{field}`"));
+        assert_eq!(err.field.as_deref(), Some(field), "{err}");
+    }
+}
+
+#[test]
+fn puzzle_layout_refuses_numeric_label_while_old_layouts_keep_it() {
+    let tokens = chart_token_table();
+    let num_row = Value::record(vec![
+        ("mark", Value::text("piece")),
+        ("num", Value::int(7)),
+        ("opt", Value::list(vec![Value::int(3)])),
+        ("piece", Value::int(42)),
+    ]);
+    for col in ["piece", "num", "opt"] {
+        let rec = record_value(
+            Value::int(1), "puzzle", "piece", "", "", "", "", col, "piece", "",
+            vec![], vec![], vec![], vec![num_row.clone()], vec![],
+        );
+        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens)
+            .expect_err(&format!("numeric label `{col}` must be refused in puzzle layout"));
+        assert_eq!(err.kind, RefusalKind::InvalidType, "{err}");
+        assert_eq!(err.field.as_deref(), Some("label"), "{err}");
+    }
+    // Old layouts keep accepting numeric labels.
+    let xy = record_value(
+        Value::int(1), "xy", "piece", "num", "num", "", "", "num", "piece", "",
+        vec![], vec![], vec![], vec![num_row.clone()], vec![],
+    );
+    let tbl = record_value(
+        Value::int(1), "table", "piece", "", "", "", "", "num", "piece", "",
+        vec![], vec![], vec![], vec![num_row], vec![],
+    );
+    assert!(validate(decode(&xy).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+    assert!(validate(decode(&tbl).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+}
