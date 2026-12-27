@@ -77,10 +77,10 @@ use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
 use c600_session::documents::{DocumentStore, Folders, FsFiles, Places, SharedDocuments};
 use c600_session::JournalStore;
-use c600_tools::views::{self, SessionViews};
 use c600_tools::workspace::{self, Reader};
 
 use crate::filters;
+use crate::further_views::SessionViews;
 use crate::results::Refusal;
 use crate::turns::Puzzle;
 use crate::{utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW};
@@ -125,7 +125,7 @@ pub struct Services {
     reader: Option<Reader>,
     versions: Versions,
     documents: Option<(Folders, SharedDocuments)>,
-    views: Option<SessionViews>,
+    pub(crate) views: Option<SessionViews>,
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
     pub(crate) names: crate::find::Names,
@@ -290,14 +290,13 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     if !place.pending {
         keep_documents(&mut services, layer, place.kernel, place.folder);
     }
-    match SessionViews::install(layer) {
-        Ok(views) => services.views = Some(views),
-        Err(why) => {
-            let reason = Error::new(ENGINE_LOST, format!("the views do not open: {why}"));
-            views::refuse(layer, reason.clone());
-            services.absent.insert("views", reason);
-        }
-    }
+    let opened = SessionViews::install(layer);
+    let absent = |why| {
+        let reason = Error::new(ENGINE_LOST, format!("the views do not open: {why}"));
+        c600_tools::views::refuse(layer, reason.clone());
+        services.absent.insert("views", reason);
+    };
+    services.views = opened.map_err(absent).ok();
     Ok(services)
 }
 
@@ -360,15 +359,13 @@ pub type Finished = (u64, Result<JobOutput, Error>);
 
 /// Brings the views to the session's revision, and ends the jobs of the rows that the host serves itself
 /// ([`filters::run_jobs`]). The documents' jobs are the layer's own, on their own thread. It runs on the frame thread or the
-/// key worker. Views that cannot follow keep what they show, and [`m6h_services`] says why.
+/// key worker. A change of solve retires the further views.
 pub fn run_jobs(services: &mut Services, layer: &mut CommandLayer<JournalStore>) -> Result<Vec<Finished>, Refusal> {
     if let Some(views) = &mut services.views {
-        match views.follow(layer) {
-            Ok(()) => drop(services.absent.remove("views")),
-            Err(why) => {
-                let reason = Error::new(ENGINE_LOST, format!("the views do not follow: {why}"));
-                services.absent.insert("views", reason);
-            }
+        services.absent.remove("views");
+        if let Err(why) = views.follow(layer) {
+            let reason = Error::new(ENGINE_LOST, format!("the views do not follow: {why}"));
+            services.absent.insert("views", reason);
         }
     }
     Ok(filters::run_jobs(layer))
@@ -899,11 +896,13 @@ pub(super) unsafe fn invoke(
                 let _ =
                     turns.layer().map_err(|e| (M6H_E_SESSION, e))?.approve_filter_save_replace(&predicate, &existing);
             }
+            let hand = crate::further_views::for_hand(turns, row, &args);
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
             let receipt = match asking {
                 Some(docs) => docs.asking(|| turns.invoke(row, args)),
                 None => crate::setups::invoke(turns, row, &args).unwrap_or_else(|| turns.invoke(row, args)),
             };
+            drop(hand);
             shell.reconcile();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
             if let Status::Running(job) = receipt.status {
