@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import renderer_gate  # noqa: E402
 from renderer_gate import (CAPTURE_COLUMNS, NAME, RUNS_MIN, condition_reasons, integer,  # noqa: E402
-                           nearest_rank, number, read_json, read_trace, run_frames, trace_step_reasons,
+                           nearest_rank, number, presents_around, read_json, read_trace, run_frames, trace_step_reasons,
                            validate_run)
 from b412_summary import RunError, markdown_text, sanitize  # noqa: E402
 
@@ -172,7 +172,8 @@ def summarize(directories, timing='presentmon', candidate='s-b'):
         # The gate accepted this run; its imported rules are applied again as a guard.
         # W3f never uses the W3 clock check.
         reasons += condition_reasons(run.get('environment'))
-        reasons += trace_step_reasons(entries, run, ticks)
+        around = presents_around(directory, run, CAPTURE_COLUMNS) if timing == 'presentmon' else None
+        reasons += trace_step_reasons(entries, run, ticks, around)
         window = run.get('window', {})
         if (reasons or run['label_check']['status'] != 'pass'
                 or (timing == 'trace' and (not isinstance(window, dict)

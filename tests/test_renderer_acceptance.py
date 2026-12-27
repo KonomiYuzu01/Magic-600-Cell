@@ -966,11 +966,26 @@ class RouteBFinalizerTests(unittest.TestCase):
         early = [row for row in presented_rows() if row["display_qpc"] >= T0 + 10 * FREQ]
         self.assertEqual(finalize(surface_run(self.base / "early", "c9-early", presented=early)), 0)
 
+    def test_the_step_check_needs_a_capture_over_both_ends(self):
+        # Trace entries every 20 ms, each present 5 ms later, one second off at each end.
+        def check(length, drop=lambda t: False):
+            entries = [{"qpc": t} for t in range(0, length, 20)]
+            rows = [{"qpc": t + 5} for t in range(0, length, 20) if not drop(t)]
+            fr.check_trace_steps(rows, {"qpc_frequency": 1000, "markers": {"trace_start_qpc": 0, "trace_stop_qpc": length}}, entries)
+        for length in (1500, 2000, 2500, 60_000):       # short diagnostic runs have no interior to check
+            with self.subTest(length=length):
+                check(length)
+        for name, drop in (("the last present and all after it", lambda t: t >= 58_980), ("one at the end", lambda t: t == 58_980),
+                           ("one at the start", lambda t: t == 1000), ("the start", lambda t: t <= 1000), ("one inside", lambda t: t == 30_000)):
+            with self.subTest(lost=name), self.assertRaises(ValueError):
+                check(60_000, drop)
+
     def test_a_capture_that_lost_its_first_or_last_rows_is_no_measurement(self):
         # No pair of presents shows such a gap: a run with slow frames at an end was judged without them.
         begin, end = T0 + 10 * FREQ, min(T0 + 190 * FREQ, STOP)
         inside = [i for i in range(FRAMES) if begin <= T0 + i * STEP + PRESENT < end]
-        for name, lost in (("tail", range(inside[-3], FRAMES)), ("head", range(inside[3]))):
+        for name, lost in (("tail", range(inside[-3], FRAMES)), ("head", range(inside[3])), ("last", range(inside[-1], FRAMES)),
+                           ("first", range(inside[0] + 1))):
             with self.subTest(lost=name):
                 shown = [row for row in presented_rows() if row["frame"] not in lost]
                 run = surface_run(self.base / name, f"c9-{name}", presented=shown, missing=tuple(lost))

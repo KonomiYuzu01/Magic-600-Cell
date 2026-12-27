@@ -294,8 +294,11 @@ class GateTests(unittest.TestCase):
         result = gate.summarize([self.run_dir('ends', rows=ends)])
         self.assertIn('presentmon-rows-missing', self.reasons(result))
         self.assertEqual(self.scene(self.three(), 'sb/w3')['verdict'], 'met')   # the complete capture passes
-        # A few rows missing at an end leave no long gap; the trace still names their frames.
-        for name, kept in (('head', lambda ms: ms >= 10_000 + 80), ('tail', lambda ms: ms < 190_000 - 80)):
+        # Rows missing at an end leave no long gap between two presents of the interval. A capture that does not reach over
+        # the end cannot show that it lost none there, not even the last one; where it does, the trace names their frames.
+        for name, kept in (('head', lambda ms: ms >= 10_000 + 80), ('tail', lambda ms: ms < 190_000 - 80),
+                           ('first', lambda ms: ms >= 10_000 + 30), ('last', lambda ms: ms < 190_000 - 30),
+                           ('over the end', lambda ms: not 190_000 - 30 <= ms < 190_000)):
             short = lambda frames: [f for f in frames if kept(f[2] - START)]
             with self.subTest(lost=name):
                 self.assertIn('trace-incomplete', self.reasons(gate.summarize([self.run_dir(name, rows=short)])))

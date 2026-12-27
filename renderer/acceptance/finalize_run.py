@@ -825,13 +825,17 @@ def check_blind_seconds(rows, n, mode, route_b=None):
 def check_trace_steps(rows, n, entries):
     frequency, marks = n['qpc_frequency'], n['markers']
     begin, end = marks['trace_start_qpc'] + frequency, marks['trace_stop_qpc'] - frequency
-    ticks = [row['qpc'] for row in rows if begin <= row['qpc'] <= end]
+    if end <= begin:
+        return
+    ticks = sorted(row['qpc'] for row in rows)
+    # The capture reaches over both ends: rows that were lost at one leave no gap between two presents inside.
+    first, last = bisect.bisect_left(ticks, begin), bisect.bisect_right(ticks, end)
+    require(0 < first <= last < len(ticks))
+    ticks = ticks[first - 1:last + 1]
     times = [entry['qpc'] for entry in entries]
     # Match renderer_gate.trace_step_reasons: (previous present, next present].
     require(all(bisect.bisect_right(times, after) - bisect.bisect_right(times, before) == 1
                 for before, after in zip(ticks, ticks[1:])))
-    # A capture that lost its first or last rows shows no gap between two presents.
-    require(not gate.edges_missing(times, ticks, begin, end))
 
 
 def sha256_hex(value):

@@ -29,6 +29,7 @@ struct Ticket {
     row: Sa2PollRow,
     view: u64,
     view_generation: u64,
+    publication_generation: u64,
     base_revision: u64,
     visibility: Vec<u8>,
     instances: BTreeMap<usize, u32>,
@@ -38,6 +39,7 @@ struct Ticket {
 struct Set {
     view: u64,
     view_generation: u64,
+    publication_generation: u64,
     base_revision: u64,
     visibility: Vec<u8>,
     instances: BTreeMap<usize, u32>,
@@ -170,6 +172,17 @@ pub struct FakeCore {
     pub posed: Vec<(u64, u32, [String; 3])>,
 }
 
+/// What of a pick's own surface or view a newer frame has left behind.
+fn stale_view(newest: Option<&Sa2FrameInput>, views: &BTreeMap<u64, u64>, row: &Sa2PickRow) -> Option<u32> {
+    if newest.is_some_and(|n| n.surface == row.surface && n.surface_generation > row.surface_generation) {
+        Some(PICK_STALE_SURFACE)
+    } else if views.get(&row.view).is_some_and(|&generation| generation > row.view_generation) {
+        Some(PICK_STALE_VIEW)
+    } else {
+        None
+    }
+}
+
 impl FakeCore {
     pub fn new(target_size: (u32, u32)) -> FakeCore {
         FakeCore {
@@ -277,6 +290,7 @@ impl FakeCore {
                     Set {
                         view: ticket.view,
                         view_generation: ticket.view_generation,
+                        publication_generation: ticket.publication_generation,
                         base_revision: ticket.base_revision,
                         visibility: ticket.visibility.clone(),
                         instances: ticket.instances.clone(),
@@ -300,15 +314,7 @@ impl FakeCore {
             if pick.row.state == PICK_STALE {
                 continue;
             }
-            let stale = newest.and_then(|n| {
-                if n.surface == pick.row.surface && n.surface_generation > pick.row.surface_generation {
-                    Some(PICK_STALE_SURFACE)
-                } else if self.views.get(&pick.row.view).is_some_and(|&newest| newest > pick.row.view_generation) {
-                    Some(PICK_STALE_VIEW)
-                } else {
-                    None
-                }
-            });
+            let stale = stale_view(newest.as_ref(), &self.views, &pick.row);
             if let Some(field) = stale {
                 pick.row.state = PICK_STALE;
                 pick.row.stale = field;
@@ -543,6 +549,7 @@ impl CoreAbi for FakeCore {
                 row: Sa2PollRow { state: TICKET_PENDING, resource_set: 1000 + ticket, ..Sa2PollRow::new() },
                 view: input.view,
                 view_generation: input.view_generation,
+                publication_generation: input.publication_generation,
                 base_revision: input.base_revision,
                 visibility: input.visibility.to_vec(),
                 instances,
@@ -898,8 +905,11 @@ impl CoreAbi for FakeCore {
             surface_generation: i.surface_generation,
             view,
             view_generation,
-            // The core gives the frame's publication to its first pane alone.
-            publication_generation: if pane.unwrap_or(0) == 0 { i.publication_generation } else { 0 },
+            // The frame's publication is its first pane's; another pane has its own set's, or none.
+            publication_generation: match pane.unwrap_or(0) {
+                0 => i.publication_generation,
+                _ => self.sets.get(&set).map_or(0, |s| s.publication_generation),
+            },
             camera: i.camera,
             visibility: i.visibility,
             interaction: i.interaction,
@@ -947,7 +957,14 @@ impl CoreAbi for FakeCore {
         if !pick.done {
             return Ok((Sa2PickRow { state: PICK_PENDING, instance: 0, ..pick.row }, pick.source));
         }
-        let pick = self.picks.remove(&ticket).expect("present");
+        let mut pick = self.picks.remove(&ticket).expect("present");
+        // The core asks again when the answer is read: the view may have moved on since the ID pass ended.
+        if pick.row.state == PICK_READY {
+            let newest = self.frames.back().map(|f| f.input);
+            if let Some(field) = stale_view(newest.as_ref(), &self.views, &pick.row) {
+                (pick.row.state, pick.row.stale, pick.row.instance) = (PICK_STALE, field, 0);
+            }
+        }
         Ok((pick.row, pick.source))
     }
 
