@@ -10,7 +10,6 @@ namespace Magic600.Chrome;
 public sealed partial class OwnModulesSheet : ChromeOverlay
 {
     public const string SheetName = "OwnModulesSheet", RowsName = "OwnModulesRows";
-    private const int Shown = 14;
     public event Action<ModulePress>? Pressed;
 
     public OwnModulesSheet(Func<TokenSet> tokens) : base(tokens, .5f, .12f) { Name = SheetName; }
@@ -27,8 +26,10 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
         if (list == null) return;
         var rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         foreach (ModuleLine line in list.Lines) rows.AddChild(Line(line, t));
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, (t.Px("control.height") + 4) * Math.Min(list.Lines.Count, Shown)) };
+        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         scroll.AddChild(rows); column.AddChild(scroll);
+        // As high as its rows are in this theme, as far as the window has room.
+        scroll.CustomMinimumSize = new Vector2(0, Math.Min(rows.GetCombinedMinimumSize().Y, GetViewportRect().Size.Y * .7f));
         Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = at; }).CallDeferred();
         if (list.AllBack is not { } all) return;
         column.AddChild(new HSeparator());
