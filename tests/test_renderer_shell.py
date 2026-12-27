@@ -188,11 +188,12 @@ class ShellProject(unittest.TestCase):
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
         for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
-            partial = text(PROJECT / f"HostLibrary.{package}.cs")
+            partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
+            partial = text(PROJECT / partial_file)
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
-            self.assertEqual(csharp_list(f"{package}Exports", f"HostLibrary.{package}.cs"),
+            self.assertEqual(csharp_list(f"{package}Exports", partial_file),
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))

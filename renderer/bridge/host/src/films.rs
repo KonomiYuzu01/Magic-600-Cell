@@ -5,7 +5,7 @@ use c600_command::view::FilmInputs;
 use c600_jumble::state::Pose;
 use c600_kernel::json::{self, Value};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Weak};
 
@@ -93,9 +93,15 @@ impl Job {
     }
 }
 
+/// The image that the newest confirmed frame showed in a record pane for this film.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Drawn { pub position: u64, pub entry: u64, pub digest: String }
+static NEXT_FILM: AtomicU64 = AtomicU64::new(1);
+
 type Watch = Arc<dyn Fn(&AtomicBool) + Send + Sync>;
 #[derive(Default)]
 pub(crate) struct Film {
+    pub(crate) id: u64,
     pub view: String,
     job: Option<Job>,
     solve: u64,
@@ -108,6 +114,7 @@ pub(crate) struct Film {
     whole: bool,
     end: Option<End>,
     watch: Option<Watch>,
+    pub(crate) drawn: Option<Drawn>,
 }
 
 impl Drop for Film {
@@ -122,8 +129,19 @@ impl Drop for Film {
 impl Film {
     pub fn new(view: &str, job: Job) -> Self {
         let mut film = Self::default();
-        (film.view, film.solve, film.job) = (view.into(), job.solve, Some(job));
+        (film.id, film.view, film.solve, film.job) = (NEXT_FILM.fetch_add(1, Ordering::Relaxed), view.into(), job.solve, Some(job));
         film
+    }
+    pub(crate) fn set_drawn(&mut self, drawn: Option<Drawn>) -> bool {
+        let is_new = drawn.is_some() && self.drawn != drawn;
+        self.drawn = drawn;
+        is_new
+    }
+    pub(crate) fn current_picture(&mut self) -> Option<(u64, u64, Picture)> {
+        self.poll();
+        let frame = self.frames.get(self.selected)?;
+        let pic = match &frame.poses { None => Picture::Labels(self.values.clone()), Some(t) => Picture::Poses(self.values.clone(), t.clone()) };
+        Some((self.selected as u64, frame.entry, pic))
     }
     pub fn status(&self) -> (&'static str, &'static str) {
         match (self.end, self.updates.is_some() || self.thread.is_none()) {
@@ -194,6 +212,9 @@ impl Film {
     fn state(&self) -> Value {
         let num = |n: u64| Value::Int(n as i64);
         let frame = self.frames.get(self.selected);
+        let drawn = self.drawn.as_ref().map_or(Value::Null, |d| {
+            json::object([("position", num(d.position)), ("entry", num(d.entry)), ("digest", text(&d.digest))])
+        });
         json::object([
             ("version", num(1)),
             ("view", text(&self.view)),
@@ -206,6 +227,7 @@ impl Film {
             ("bytes", num(self.frames.last().map_or(0, |f| f.bytes as u64))),
             ("why", self.end.map_or(Value::Null, |(why, _)| text(why))),
             ("stopped_at", self.end.map_or(Value::Null, |(_, at)| num(at))),
+            ("drawn", drawn),
         ])
     }
 }
@@ -254,6 +276,8 @@ unsafe fn ask(host: *mut ShellHost, id: *const u8, len: usize, what: Ask) -> i32
             let film = open.film.as_mut().filter(|f| f.view == view).ok_or_else(bad)?;
             if matches!(what, Ask::Close) {
                 open.end_film();
+                drop(open);
+                shell.sync_past();
                 shell.answer = json::object([("view", text(view)), ("status", text("closed"))]).canonical();
                 return Ok(());
             }
@@ -271,6 +295,8 @@ unsafe fn ask(host: *mut ShellHost, id: *const u8, len: usize, what: Ask) -> i32
                 }
             }
             shell.answer = film.state().canonical();
+            drop(open);
+            shell.sync_past_request();
             Ok(())
         })
     }

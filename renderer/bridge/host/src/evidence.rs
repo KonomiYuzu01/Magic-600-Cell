@@ -99,6 +99,7 @@ enum Row {
     Adopted(u64, Digest),
     Drawn { key: [u64; 4], revision: u64, preview: u64, camera: Digest, panes: u64 },
     Confirmed([u64; 4]),
+    Past { key: [u64; 4], entry: u64, state: Digest },
     Opening { opening: u64, genesis: Digest, epoch: u64 },
     Closing { opening: u64 },
     Begin { work: Kind, id: u64, opening: u64, command: Option<Digest> },
@@ -154,6 +155,11 @@ impl Line {
                 ("frame", own)
             }
             Row::Confirmed(key) => ("delivery", frame(*key)),
+            Row::Past { key, entry, state } => {
+                let mut own = frame(*key);
+                own.extend([("order", int(*entry)), ("state", digest(state))]);
+                ("past", own)
+            }
             Row::Opening { opening, genesis, epoch } => {
                 ("opening", vec![("opening", int(*opening)), ("genesis", digest(genesis)), ("epoch", int(*epoch))])
             }
@@ -425,6 +431,10 @@ impl Host {
 
     pub(crate) fn confirmed(&self, s: &c600_display::pick::FrameStamp) {
         if let Some(r) = self.0 { r.state().tell(Row::Confirmed(key(s))); }
+    }
+
+    pub(crate) fn past(&self, s: &c600_display::pick::FrameStamp, entry: u64, state: &[u8; 32]) {
+        if let Some(r) = self.0 { r.state().tell(Row::Past { key: key(s), entry, state: *state }); }
     }
 }
 

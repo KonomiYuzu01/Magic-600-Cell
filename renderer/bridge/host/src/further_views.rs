@@ -77,8 +77,8 @@ impl SessionViews {
             if name.is_empty() {
                 return modules.next().unwrap();
             }
-            let status = open.film.as_ref().filter(|f| f.view == *id).map_or("current", |f| f.status().0);
-            row(id, text(name), false, status)
+            let film = open.film.as_ref().filter(|f| f.view == *id);
+            row(id, text(name), film.is_some_and(|f| f.drawn.is_some()), film.map_or("current", |f| f.status().0))
         }));
         Value::Array(rows)
     }

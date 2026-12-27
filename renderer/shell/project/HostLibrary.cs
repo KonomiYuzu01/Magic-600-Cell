@@ -325,7 +325,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var names in new[] { Exports, ServicesExports, FiltersExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports })
+            foreach (var names in new[] { Exports, ServicesExports, FiltersExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports })
             {
                 foreach (var name in names)
                 {
@@ -1131,6 +1131,12 @@ public sealed unsafe partial class HostLibrary : IDisposable
             NativeLibrary.TryGetExport(core, "sa2_preview_transform_set", out var transform);
             if (NativeLibrary.TryGetExport(core, "sa2_role_style_set", out var roleStyle))
                 ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)_exports["m6h_bind_role_style"])(host, roleStyle);
+            var refs = new IntPtr[CoreLibrary.ReferenceSymbols.Count];
+            var allRefs = true;
+            for (var i = 0; i < refs.Length; i++)
+                allRefs &= NativeLibrary.TryGetExport(core, CoreLibrary.ReferenceSymbols[i], out refs[i]);
+            if (allRefs)
+                BindReferences(host, refs);
             return ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int>)_exports["m6h_preview_bind"])(host, poses, transform);
         }
         finally { NativeLibrary.Free(core); }
