@@ -128,6 +128,7 @@ use c600_kernel::{
     Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
 };
 
+use crate::assistance::Import;
 use crate::availability::Availability;
 use crate::budget::Budget;
 use crate::customisation::{self, OverlayStep, OVERLAY_PREFIX, OVERLAY_RECORD};
@@ -420,11 +421,7 @@ impl Preview {
         if let (Value::Object(fields), Some(source)) = (&mut summary, &self.source) {
             fields.insert("source".to_owned(), source.clone());
         }
-        if let (Value::Object(fields), Some(origin)) = (&mut summary, self.origin.as_ref().filter(|o| o.is_imported()))
-        {
-            fields.insert("origin".to_owned(), origin.to_json());
-        }
-        summary
+        Import::mark(summary, self.import)
     }
 }
 
@@ -2840,7 +2837,9 @@ impl<S: Store> CommandLayer<S> {
         let documents = documents.map(|job| (job.scope.clone(), job.command.clone()));
         let documents: Vec<Key> = documents.chain(self.awaited_document().cloned()).collect();
         self.end_document_jobs();
-        self.docs.macro_checks.clear();
+        for (_, digest) in self.docs.macro_checks.drain(..) {
+            self.docs.results.remove(&digest);
+        }
         self.jobs.clear();
         self.running.clear();
         self.fenced.clear();
@@ -3681,14 +3680,16 @@ impl<S: Store> CommandLayer<S> {
             // Letters that the solver enters need no admission, whoever made the word first (BND.13, BND.84): when the preview
             // lands, the block says whose it is, in its label, the journal and the assistance.
             let (recipe, origin) = (self.kernel.recipe(recipe)?, self.entered(caller));
-            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared, block: None })
+            let digest = digest(draft);
+            (recipe, Drafted { digest, resolved: None, origin, import: None, whole: None, prepared, block: None })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             self.record_draft(caller, draft, name)?
         } else if let Some(reference) = only("macro") {
             let (recipe, resolved) = self.resolve_macro(caller, draft, reference)?;
             let origin = notes::Entered::Known(self.around_ways(&resolved, |word| self.record_origin(caller, word)));
+            let import = self.word_import(&resolved, None);
             let (digest, resolved) = (resolved.digest(), Some(resolved));
-            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block: None })
+            (recipe, Drafted { digest, resolved, origin, import, whole: None, prepared, block: None })
         } else {
             let detail = "a draft is `{\"recipe\": [...]}`, `{\"record\": name}` or `{\"macro\": reference}`";
             return refused(code::ARGUMENT_FORM, detail);
@@ -3711,9 +3712,10 @@ impl<S: Store> CommandLayer<S> {
             None => self.record_origin(caller, word),
         });
         let block = again.map(|(_, block)| block);
+        let import = self.word_import(&resolved, block.as_deref());
         let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
         let prepared = matches!(caller, Caller::Runtime { .. });
-        Ok((recipe, Drafted { digest, resolved, origin, whole: None, prepared, block }))
+        Ok((recipe, Drafted { digest, resolved, origin, import, whole: None, prepared, block }))
     }
 
     /// Queues a preview's job on the exclusive lane. The solver's preview takes the place of one that a worker still
@@ -3802,16 +3804,10 @@ impl<S: Store> CommandLayer<S> {
             let classes = sources.iter().filter_map(|source| source.get("classes")?.as_array()).flatten();
             let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
             let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
-            let any_imp = sources.iter().any(|s| {
-                s.get("imported") == Some(&Value::Bool(true)) || s.get("imported_parts") == Some(&Value::Bool(true))
-            });
             if let Value::Object(fields) = &mut source {
                 fields.insert("classes".to_owned(), Value::Array(classes));
                 fields.insert("tools".to_owned(), Value::Array(tools.into_values().collect()));
                 fields.insert("sources".to_owned(), Value::Array(sources));
-                if any_imp && fields.get("imported") != Some(&Value::Bool(true)) {
-                    fields.insert("imported_parts".to_owned(), Value::Bool(true));
-                }
             }
         }
         Some(source)
@@ -3861,18 +3857,30 @@ impl<S: Store> CommandLayer<S> {
         if let (Value::Object(fields), false) = (&mut source, tools.len() == 1 && made) {
             fields.insert("tools".to_owned(), Value::Array(tools.clone()));
         }
-        if let Value::Object(fields) = &mut source {
-            match crate::assistance::import_flags(block.as_bytes(), &parts) {
-                (true, _) => _ = fields.insert("imported".to_owned(), Value::Bool(true)),
-                (false, true) => _ = fields.insert("imported_parts".to_owned(), Value::Bool(true)),
-                _ => {}
-            }
-        }
         Some((source, tools))
     }
 
-    pub(super) fn import_flags(&self, block: &str) -> (bool, bool) {
-        crate::assistance::import_flags(block.as_bytes(), &self.parts_of(&[block]))
+    fn block_import(&self, block: &str) -> Option<Import> {
+        Import::of(&[block], true, &self.parts_of(&[block]))
+    }
+
+    fn word_import(&self, word: &ResolvedDraft, extra: Option<&str>) -> Option<Import> {
+        let reads = word.reads.iter().filter(|r| !solving::reserved(&r.record));
+        let records: Vec<_> = reads.map(|r| (&r.record, self.record(&r.record))).collect();
+        let unchanged = match records.as_slice() {
+            [(_, Some(value))] => {
+                let letters = value.operation().or_else(|| Macro::from_payload(&value.payload).map(|m| m.letters));
+                letters.as_ref() == Some(&word.letters)
+            }
+            _ => false,
+        };
+        let blocks = records.iter().filter_map(|(name, value)| {
+            let block = value.map_or("", |v| v.provenance.as_str());
+            // Pre-library inline macros have a marker in place of a block.
+            (!(name.starts_with(MACRO_PREFIX) && block == MACRO_PROVENANCE)).then_some(block)
+        });
+        let blocks: Vec<_> = blocks.chain(extra).collect();
+        Import::of(&blocks, unchanged, &self.parts_of(&blocks))
     }
 
     /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
@@ -4212,6 +4220,7 @@ impl<S: Store> CommandLayer<S> {
                 state: PreviewState::Ready,
                 replaced: self.replacing(),
                 source: self.source_of(Some(&resolved)),
+                import: self.word_import(&resolved, None),
                 origin: self.around_ways(&resolved, |word| self.record_origin(caller, word)),
             },
             resolved: Some(resolved),

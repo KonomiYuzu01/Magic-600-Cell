@@ -203,7 +203,7 @@ fn origins() -> Value {
     let listed = |origin: &Origin| match origin {
         Origin::Turn | Origin::Typed | Origin::Macro { .. } | Origin::Script { .. } => true,
         Origin::Repair | Origin::Import | Origin::Scramble(_) | Origin::Workspace | Origin::Way { .. } => true,
-        Origin::Part { .. } | Origin::ImportedMacro { .. } | Origin::ImportedParts => false,
+        Origin::Part { .. } => false,
     };
     assert!(all.iter().all(listed));
     let parts = all.clone().map(|origin| origin.part(3, 7));

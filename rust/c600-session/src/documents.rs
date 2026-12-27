@@ -48,12 +48,13 @@ pub mod backup;
 pub(crate) mod generation;
 mod links;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use c600_command::assistance::Import;
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan, MacroSnap, Made,
     Reserved, SESSION_DOCUMENT,
@@ -898,19 +899,20 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
         let assistance = if t.commits_word() { "unknown" } else { "manual" };
         return (origin, assistance.to_owned(), String::new());
     };
-    let (direct_import, imported_parts) = c600_command::assistance::import_flags(block.as_bytes(), kept);
-    let origin = if imported || direct_import { IMPORT_ORIGIN } else { HAND_ORIGIN };
+    let import = Import::of(&[block], true, kept);
+    let parts = import == Some(Import::Parts);
+    let origin = if imported || import == Some(Import::Whole) { IMPORT_ORIGIN } else { HAND_ORIGIN };
     let label = json::parse(c600_command::assistance::label(block.as_bytes(), kept).as_bytes()).unwrap_or(Value::Null);
     let field = |key: &str| label.get(key).and_then(Value::as_str).unwrap_or("unknown");
     let classes = label.get("classes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
     let classes = classes.collect::<Vec<_>>().join(", ");
     let picked = json::parse(block.as_bytes()).is_ok_and(|b| b.get("pick").is_some_and(|pick| *pick != Value::Null));
     let assistance = match (field("producer"), &*classes) {
-        ("manual", "own") if !picked && !imported_parts => "manual".to_owned(),
+        ("manual", "own") if !picked && !parts => "manual".to_owned(),
         ("unknown", "unknown") => "unknown".to_owned(),
-        (producer, classes) if picked && imported_parts => format!("{producer} pick with imported parts ({classes})"),
+        (producer, classes) if picked && parts => format!("{producer} pick with imported parts ({classes})"),
         (producer, classes) if picked => format!("{producer} pick ({classes})"),
-        (producer, classes) if imported_parts => format!("{producer} with imported parts ({classes})"),
+        (producer, classes) if parts => format!("{producer} with imported parts ({classes})"),
         (producer, classes) => format!("{producer} ({classes})"),
     };
     match label.get("program").and_then(|program| program.get("module")).and_then(Value::as_str) {
@@ -1322,7 +1324,7 @@ pub struct DocumentStore {
     /// One exclusive document job can be live. Only the host pins its input at admission.
     admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
-    macro_checks: BTreeMap<(u64, String, String), Result<MacroImportPlan, Error>>,
+    macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
     inventory: u64,
 }
 
@@ -1358,7 +1360,7 @@ impl DocumentStore {
             turns: Arc::default(),
             admitted: None,
             checks: BTreeMap::new(),
-            macro_checks: BTreeMap::new(),
+            macro_checks: VecDeque::new(),
             inventory: 0,
         }
     }
@@ -2512,14 +2514,18 @@ fn check_macros(held: &mut impl Held, file: &str, snap: &MacroSnap) -> Result<Va
     let (answer, plan) = crate::persist::macro_set::check(file, &bytes, &model.kernel, snap);
     held.decide()?;
     held.with(|s| {
-        s.macro_checks.insert((snap.check, file.to_owned(), sha256_hex(&bytes)), plan);
+        let checked = CheckedFile { file: file.to_owned(), sha256: sha256_hex(&bytes) };
+        s.macro_checks.push_back((snap.check.clone(), checked, plan));
+        if s.macro_checks.len() > c600_command::documents::MACRO_CHECKS {
+            s.macro_checks.pop_front();
+        }
         Ok(answer)
     })
 }
 
-fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile, check: u64) -> Result<MacroImportPlan, Error> {
+fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile, check: &str) -> Result<MacroImportPlan, Error> {
     let (files, plan) = held.with(|s| {
-        let r = s.macro_checks.get(&(check, ch.file.clone(), ch.sha256.clone()));
+        let r = s.macro_checks.iter().find(|(id, file, _)| id == check && file == ch).map(|(_, _, plan)| plan);
         Ok((s.files.clone(), r.ok_or_else(|| Error::new(layer_code::RESULT_GONE, "no check"))?.clone()?))
     })?;
     let b = read_bounded(&*files, &ch.file, crate::persist::macro_set::MAX_BYTES)?;
@@ -2623,7 +2629,7 @@ macro_rules! documents {
                 reserve_for(self, name, |_| Ok(Input::MacroSet(Arc::new(b), n)))
             }
             fn check_macros(&mut self, file: &str, snap: &MacroSnap) -> Result<Value, Error> { check_macros(self, file, snap) }
-            fn macro_import_plan(&mut self, checked: &CheckedFile, check: u64) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked, check) }
+            fn macro_import_plan(&mut self, checked: &CheckedFile, check: &str) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked, check) }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
             fn checkpoint(&mut self) -> Result<String, Error> { checkpoint(self) }

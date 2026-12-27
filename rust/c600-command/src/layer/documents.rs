@@ -26,7 +26,7 @@
 //!   head back to the session's start and along the log's line.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -74,13 +74,13 @@ pub(super) struct Docs {
     /// The job the worker still runs, while [`CommandLayer::run_jobs`] goes through the queue.
     held: Option<Job>,
     /// Each answer by the digest its receipt's result names (draft): transient, as a comparison is.
-    results: BTreeMap<String, Value>,
+    pub(super) results: BTreeMap<String, Value>,
     /// The results of the backups that published or may have, by their jobs.
     backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
-    /// Macro checks `(check_id, file, sha256)` run in this opening.
-    pub(super) macro_checks: BTreeSet<(u64, String, String)>,
+    /// Check names and result digests, in completion order.
+    pub(super) macro_checks: VecDeque<(String, String)>,
 }
 
 type Answer = (CompletionKind, Result<Value, Error>);
@@ -675,10 +675,13 @@ impl<S: Store> CommandLayer<S> {
             }
             Ok(answer) => {
                 if row == MACRO_CHECK_ROW {
-                    let chk = answer.get("check").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok());
-                    let pair =
-                        answer.get("file").and_then(Value::as_str).zip(answer.get("sha256").and_then(Value::as_str));
-                    self.docs.macro_checks.extend(chk.zip(pair).map(|(c, (f, s))| (c, f.to_owned(), s.to_owned())));
+                    if let Some(name) = answer.get("check").and_then(Value::as_str) {
+                        self.docs.macro_checks.push_back((name.to_owned(), digest(&answer)));
+                        if self.docs.macro_checks.len() > crate::documents::MACRO_CHECKS {
+                            let (_, old) = self.docs.macro_checks.pop_front().unwrap();
+                            self.docs.results.remove(&old);
+                        }
+                    }
                 }
                 self.document_answer(kind, Some(id), answer)
             }
@@ -790,8 +793,8 @@ impl<S: Store> CommandLayer<S> {
         let (checked, check_id) = ch.ok_or_else(|| Error::new(code::ARGUMENT_FORM, "bad `checked`"))?;
         ok(inv.args.get("confirm") == Some(&Value::Bool(true)), code::CONFIRMATION_REQUIRED, "needs confirm")?;
         let (leave, rename) = parse_resolutions(&inv.args)?;
-        let key = (check_id, checked.file.clone(), checked.sha256.clone());
-        ok(self.docs.macro_checks.contains(&key), code::RESULT_GONE, "no such check")?;
+        let held = self.docs.macro_checks.iter().any(|(name, _)| name == check_id);
+        ok(held, code::RESULT_GONE, "no such check")?;
         let (p_ch, p_chk, p_solve, p_lib, full_id, menu_id, entries, parts) =
             self.docs.service.as_mut().expect("checked").macro_import_plan(&checked, check_id)?;
         let menu = self.twists.as_ref().map(|t| t.context.identity(Some(&*t.menu)));

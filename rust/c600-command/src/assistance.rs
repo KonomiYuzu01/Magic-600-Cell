@@ -195,14 +195,40 @@ fn classes(block: &Value, kept: &BTreeMap<String, String>) -> BTreeSet<String> {
     reached(block, kept).into_iter().map(|f| f.map_or_else(|| "unknown".into(), |f| f.author)).collect()
 }
 
-/// Whether `block` itself was imported (`producer == "import"`), or has a nested imported part (`!direct` and any part
-/// has `producer == "import"`), through `kept`.
-pub fn import_flags(block: &[u8], kept: &BTreeMap<String, String>) -> (bool, bool) {
-    let Some(value) = read(block) else { return (false, false) };
-    let found = reached(&value, kept);
-    let direct = found[0].as_ref().is_some_and(|f| f.producer == "import");
-    let parts = !direct && found[1..].iter().flatten().any(|f| f.producer == "import");
-    (direct, parts)
+/// Whether the word is one imported record or includes imported material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Import {
+    Whole,
+    Parts,
+}
+
+impl Import {
+    /// Only a single unchanged record can be a whole import. Missing or unreadable evidence
+    /// cannot establish that the word is free of imported parts.
+    pub fn of(blocks: &[&str], unchanged: bool, kept: &BTreeMap<String, String>) -> Option<Self> {
+        for block in blocks {
+            let Some(value) = read(block.as_bytes()) else { return Some(Self::Parts) };
+            for (i, fact) in reached(&value, kept).into_iter().enumerate() {
+                let Some(fact) = fact.filter(|f| f.producer != "unknown") else { return Some(Self::Parts) };
+                if fact.producer == "import" {
+                    return Some(if unchanged && blocks.len() == 1 && i == 0 { Self::Whole } else { Self::Parts });
+                }
+            }
+        }
+        None
+    }
+
+    /// An absent mark leaves the old JSON byte for byte unchanged.
+    pub fn mark(mut value: Value, import: Option<Self>) -> Value {
+        if let (Value::Object(fields), Some(import)) = (&mut value, import) {
+            let name = match import {
+                Self::Whole => "whole",
+                Self::Parts => "parts",
+            };
+            fields.insert("import".into(), Value::String(name.into()));
+        }
+        value
+    }
 }
 
 /// Whether a word with `block` reached its preview through the admitted-class declassifier under a policy that admits

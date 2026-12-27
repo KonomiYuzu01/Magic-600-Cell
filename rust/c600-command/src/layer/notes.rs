@@ -42,14 +42,6 @@ pub enum Origin {
         record: String,
         version: u64,
     },
-    /// One saved macro whose block was imported (`parts: false`) or has nested imported parts (`parts: true`).
-    ImportedMacro {
-        record: String,
-        version: u64,
-        parts: bool,
-    },
-    /// A typed/composed draft word that includes an imported part.
-    ImportedParts,
     /// A script's result, by its document's name, if the host knows one, and the SHA-256 of its source, as the word's
     /// provenance block names it ([`script`]). `None` for what neither says.
     Script {
@@ -96,30 +88,13 @@ impl Origin {
         }
     }
 
-    /// Whether this origin carries an import mark (direct or nested parts).
-    pub(super) fn is_imported(&self) -> bool {
-        match self {
-            Origin::Import | Origin::ImportedMacro { .. } | Origin::ImportedParts => true,
-            Origin::Part { from, .. } | Origin::Way { from: Some(Some(from)), .. } => from.is_imported(),
-            _ => false,
-        }
-    }
-
     pub fn to_json(&self) -> Value {
         let text = |s: &str| Value::String(s.to_owned());
         let (kind, fields) = match self {
             Origin::Turn => ("turn", vec![]),
             Origin::Typed => ("typed", vec![]),
-            Origin::ImportedParts => ("typed", vec![("imported_parts", Value::Bool(true))]),
             Origin::Macro { record, version } => {
                 ("macro", vec![("record", text(record)), ("version", Value::Int(*version as i64))])
-            }
-            Origin::ImportedMacro { record, version, parts } => {
-                let flag = if *parts { "imported_parts" } else { "imported" };
-                (
-                    "macro",
-                    vec![(flag, Value::Bool(true)), ("record", text(record)), ("version", Value::Int(*version as i64))],
-                )
             }
             Origin::Script { document, source } => {
                 let known = |value: &Option<String>| value.as_deref().map_or(Value::Null, text);
@@ -155,22 +130,10 @@ impl Origin {
         let nat = |key: &str| u64::try_from(value.get(key)?.as_i64()?).ok();
         let origin = match value.get("kind")?.as_str()? {
             "turn" => Origin::Turn,
-            "typed" => match value.get("imported_parts") {
-                Some(Value::Bool(true)) => Origin::ImportedParts,
-                _ => Origin::Typed,
-            },
+            "typed" => Origin::Typed,
             "macro" => {
-                let record = value.get("record")?.as_str().filter(|name| name.starts_with(MACRO_PREFIX))?.to_owned();
-                let version = nat("version")?;
-                match (
-                    value.get("imported") == Some(&Value::Bool(true)),
-                    value.get("imported_parts") == Some(&Value::Bool(true)),
-                ) {
-                    (true, false) => Origin::ImportedMacro { record, version, parts: false },
-                    (false, true) => Origin::ImportedMacro { record, version, parts: true },
-                    (false, false) => Origin::Macro { record, version },
-                    (true, true) => return None,
-                }
+                let record = value.get("record")?.as_str().filter(|name| name.starts_with(MACRO_PREFIX))?;
+                Origin::Macro { record: record.to_owned(), version: nat("version")? }
             }
             "script" => {
                 let known = |key: &str| match value.get(key)? {
@@ -193,15 +156,7 @@ impl Origin {
                     Some(Value::Null) => Some(None),
                     // Only what a draft can hold beside a way.
                     Some(from) => Some(Some(Origin::from_json(from).map(Box::new).filter(|from| {
-                        matches!(
-                            **from,
-                            Origin::Macro { .. }
-                                | Origin::ImportedMacro { .. }
-                                | Origin::Typed
-                                | Origin::ImportedParts
-                                | Origin::Script { .. }
-                                | Origin::Import
-                        )
+                        matches!(**from, Origin::Macro { .. } | Origin::Typed | Origin::Script { .. } | Origin::Import)
                     })?)),
                 },
             },
@@ -230,10 +185,11 @@ pub struct Note {
     pub utc: String,
     /// `None` when the layer does not know where the action came from.
     pub origin: Option<Origin>,
+    pub import: Option<Import>,
 }
 
 impl Note {
-    /// The note as a store keeps it: one line of canonical JSON, `{"digest", "order", "origin", "utc", "v"}`, bound to
+    /// The note as a store keeps it: one line of canonical JSON, with `import` only when present, bound to
     /// its action by `digest`, the SHA-256 of the action's journal record. `None` for a line over [`NOTE_BYTES`]. The
     /// free texts in it are the name of a macro's record and the name of a script's document, which is never a path.
     pub fn line(&self, digest: &str) -> Option<String> {
@@ -248,13 +204,14 @@ impl Note {
     }
 
     fn to_json(&self, digest: &str) -> Value {
-        json::object([
+        let line = json::object([
             ("digest", Value::String(digest.to_owned())),
             ("order", Value::Int(self.order as i64)),
             ("origin", self.origin.as_ref().map_or(Value::Null, Origin::to_json)),
             ("utc", Value::String(self.utc.clone())),
             ("v", Value::Int(VERSION)),
-        ])
+        ]);
+        Import::mark(line, self.import)
     }
 
     fn from_json(value: &Value) -> Option<(String, Note)> {
@@ -262,7 +219,13 @@ impl Note {
             Value::Null => None,
             origin => Some(Origin::from_json(origin)?),
         };
+        let import = match value.get("import").and_then(Value::as_str) {
+            Some("whole") => Some(Import::Whole),
+            Some("parts") => Some(Import::Parts),
+            _ => None,
+        };
         let note = Note {
+            import,
             order: u64::try_from(value.get("order")?.as_i64()?).ok()?,
             utc: value.get("utc")?.as_str().filter(|utc| read_utc(utc).is_some())?.to_owned(),
             origin,
@@ -276,6 +239,7 @@ impl Note {
 /// host gave one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Maker {
+    pub(super) import: Option<Import>,
     pub(super) block: String,
     pub(super) document: Option<String>,
 }
@@ -305,7 +269,7 @@ impl Maker {
         };
         let words = value.get("words")?.as_array()?.iter().map(|word| word.as_str().filter(|word| sha256(word)));
         let words: Vec<String> = words.map(|word| word.map(str::to_owned)).collect::<Option<_>>()?;
-        let maker = Maker { block, document };
+        let maker = Maker { block, document, import: None };
         let form = maker.line(words.iter().map(String::as_str))?;
         (form.trim_matches('\n').as_bytes() == line).then_some((maker, words))
     }
@@ -340,7 +304,9 @@ impl Proposed {
         let known = words.remove(&word);
         let known = known.and_then(|(turn, known)| self.turns.remove(&turn).and(known));
         let maker = match (maker, known.clone()) {
-            (Some(new), Some(old)) if new.document.is_none() && new.block == old.block => Some(old),
+            (Some(new), Some(old)) if new.document.is_none() && new.block == old.block && new.import == old.import => {
+                Some(old)
+            }
             (new, old) => new.or(old),
         };
         let new = maker != known;
@@ -421,13 +387,28 @@ impl<S: Store> CommandLayer<S> {
 
     /// The note of the action that is about to be written, made while the layer still holds what the action came from.
     pub(super) fn begin_note(&mut self, adoption: &Adoption) {
-        self.ledger.noting = self.note(adoption.transaction.order, self.origin_of(adoption));
+        let partial = match &adoption.tree {
+            Tree::Push { node: Some((_, node)), .. } => node.partial,
+            _ => None,
+        };
+        let import = if let Some((entry, _)) = partial {
+            self.import_at(entry).map(|_| Import::Parts)
+        } else if let Some(target) = adoption.transaction.target {
+            self.import_at(target)
+        } else {
+            self.slot.as_ref().filter(|s| adoption.preview == Some(s.id)).and_then(|s| s.import)
+        };
+        self.ledger.noting = self.note(adoption.transaction.order, self.origin_of(adoption), import);
+    }
+
+    pub(super) fn import_at(&self, order: u64) -> Option<Import> {
+        self.ledger.notes.get(&order).and_then(|note| note.import)
     }
 
     /// `None` when the clock names no time that a note can hold. An origin too long for a line is one not known.
-    pub(super) fn note(&self, order: u64, origin: Option<Origin>) -> Option<Note> {
+    pub(super) fn note(&self, order: u64, origin: Option<Origin>, import: Option<Import>) -> Option<Note> {
         let now = self.ledger.clock.map_or_else(SystemTime::now, |clock| clock());
-        let note = Note { order, utc: utc(now)?, origin };
+        let note = Note { order, utc: utc(now)?, origin, import };
         let fits = note.line(&sha256_hex(&[])).is_some();
         Some(if fits { note } else { Note { origin: None, ..note } })
     }
@@ -452,17 +433,14 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn origin_at(&self, order: u64) -> Option<Origin> {
         let noted = self.ledger.notes.get(&order).and_then(|note| note.origin.clone());
         noted
-            .or_else(|| {
-                self.block_origin(self.ledger.block(order)?)
-                    .filter(|o| matches!(o, Origin::Script { .. } | Origin::Import | Origin::ImportedParts))
-            })
+            .or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))
             .or_else(|| self.scramble_at(order).cloned().map(Origin::Scramble))
     }
 
     /// Remembers the word of an inline draft that the layer hands out, with the block that it was made with and the name
     /// of its document ([`Proposed`]).
-    pub(super) fn propose(&mut self, draft: &Value, block: Option<String>, document: Option<String>) {
-        let maker = block.map(|block| Arc::new(Maker { block, document }));
+    pub(super) fn propose(&mut self, draft: &Value, maker: Option<Maker>) {
+        let maker = maker.map(Arc::new);
         if let Some(letters) = draft.get("letters").and_then(Value::as_array) {
             if let Ok((word, _)) = self.menu_word(letters) {
                 self.ledger.proposed.add(c600_jumble::levels::word_digest(&word), maker);
@@ -485,7 +463,7 @@ impl<S: Store> CommandLayer<S> {
     pub fn run_handed_out(&mut self, words: Vec<String>, block: &str, document: Option<String>) {
         // A block that a commit could not keep would keep the solver from the word, so such a word is only not typed.
         let reads = crate::store::block_reads(block);
-        let maker = reads.then(|| Arc::new(Maker { block: block.to_owned(), document }));
+        let maker = reads.then(|| Arc::new(Maker { import: None, block: block.to_owned(), document }));
         let from = words.len().saturating_sub(PROPOSED);
         let words = words.into_iter().skip(from).filter(|word| sha256(word));
         let proposed = &mut self.ledger.proposed;
@@ -538,17 +516,18 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Names `maker`, who made the handed out word of the computed preview `slot`, as the preview's origin, label and
-    /// block, unless the host's reader no longer reads the block. Answers whether it did.
-    pub(super) fn name_maker(&self, slot: &mut Slot, maker: &Maker) -> bool {
+    /// block. An unreadable maker contributes only a conservative mark.
+    pub(super) fn name_maker(&self, slot: &mut Slot, maker: &Maker) {
         if !self.reads_maker(maker) {
-            return false;
+            slot.import = Some(Import::Parts);
+            return;
         }
+        slot.import = maker.import.or_else(|| self.block_import(&maker.block));
         slot.origin = self.maker_origin(maker);
         if let Slot::Retained(preview) = slot {
             preview.source = self.block_source(&maker.block).map(|(label, _)| label);
             preview.block = Some(maker.block.clone());
         }
-        true
     }
 
     /// The origin of a word that `maker` made: a script's, or not known, since it was handed out and nobody typed it first.
@@ -628,24 +607,6 @@ impl<S: Store> CommandLayer<S> {
             return Some(script(&self.source_of(Some(resolved)).unwrap_or(Value::Null), None));
         }
         let origin = saved_origin(resolved, &self.records).or_else(|| self.kept_origin(resolved))?;
-        let origin = match origin {
-            Origin::Macro { record, version } => match self.record(&record).map(|v| self.import_flags(&v.provenance)) {
-                Some((true, _)) => Origin::ImportedMacro { record, version, parts: false },
-                Some((false, true)) => Origin::ImportedMacro { record, version, parts: true },
-                _ => Origin::Macro { record, version },
-            },
-            Origin::Typed => {
-                let any_imp = resolved.reads.iter().filter(|r| !solving::reserved(&r.record)).any(|r| {
-                    self.record(&r.record).is_some_and(|v| self.import_flags(&v.provenance) != (false, false))
-                });
-                if any_imp {
-                    Origin::ImportedParts
-                } else {
-                    Origin::Typed
-                }
-            }
-            other => other,
-        };
         let proposed = || {
             let word = crate::macros::literal_digest(Alphabet::Full, &resolved.letters);
             self.ledger.proposed.get(&word).is_some()
@@ -673,9 +634,7 @@ impl<S: Store> CommandLayer<S> {
             Some("import") => Some(Origin::Import),
             Some("program") => Some(made().unwrap_or_else(|| script(&Value::Null, None))),
             _ if picked && made().is_some() => made(),
-            Some("manual") if !picked && text(read.get("author")).as_deref() == Some("own") => {
-                Some(if self.import_flags(block).1 { Origin::ImportedParts } else { Origin::Typed })
-            }
+            Some("manual") if !picked && text(read.get("author")).as_deref() == Some("own") => Some(Origin::Typed),
             _ => None,
         }
     }
@@ -847,7 +806,7 @@ mod tests {
             Origin::Workspace,
         ];
         for origin in origins.into_iter().map(Some).chain([None]) {
-            let note = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin };
+            let note = Note { import: None, order: 12, utc: "2026-12-25T11:03:04Z".into(), origin };
             let line = note.line(&digest).unwrap();
             assert_eq!(Note::read(line.trim_end().as_bytes()), Some((digest.clone(), note)));
         }
@@ -861,9 +820,15 @@ mod tests {
             r#"{{"entry":"{digest}","for":"wanted","node":100,"orbit":33,"position":7914,"table":"{digest}"}}"#
         );
         let from = |from: &str| format!(r#"{{"from":{from},"kind":"way","ways":[{table}]}}"#);
-        let named = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(around(Some(None))) };
+        let named =
+            Note { import: None, order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(around(Some(None))) };
         assert_eq!(named.line(&digest).unwrap(), form(&from("null")) + "\n");
-        let note = Note { order: 12, utc: "2026-12-25T11:03:04Z".into(), origin: Some(saved.clone().part(2, 9)) };
+        let note = Note {
+            import: None,
+            order: 12,
+            utc: "2026-12-25T11:03:04Z".into(),
+            origin: Some(saved.clone().part(2, 9)),
+        };
         assert_eq!(note.line(&digest).unwrap(), form(&part) + "\n");
         let long = Note {
             origin: Some(Origin::Macro { record: "macro/".to_owned() + &"x".repeat(4_096), version: 1 }),
@@ -909,8 +874,11 @@ mod tests {
 
     #[test]
     fn only_the_newest_proposed_words_are_remembered() {
-        let maker =
-            |block: &str, document: Option<&str>| Maker { block: block.into(), document: document.map(Into::into) };
+        let maker = |block: &str, document: Option<&str>| Maker {
+            import: None,
+            block: block.into(),
+            document: document.map(Into::into),
+        };
         let mut proposed = Proposed::default();
         assert!(!(0..PROPOSED).any(|word| proposed.add(word.to_string(), None)), "no maker is new");
         // Proposed again, so it is the newest, with its new maker.
@@ -933,7 +901,7 @@ mod tests {
     fn a_line_of_handed_out_words_reads_back_in_its_own_form_only() {
         let word = |n: usize| format!("{n:064x}");
         let block = r#"{"producer":{"kind":"program"}}"#.to_owned() + "\n";
-        let maker = Maker { block: block.clone(), document: Some("a.6cs".into()) };
+        let maker = Maker { import: None, block: block.clone(), document: Some("a.6cs".into()) };
         let words = vec![word(1), word(2)];
         let line = maker.line(words.iter().map(String::as_str)).unwrap();
         assert!(line.starts_with('\n') && line.ends_with('\n'));
@@ -957,7 +925,7 @@ mod tests {
         for (n, maker) in [(1, &Arc::new(maker)), (2, &other), (3, &other)] {
             proposed.add(word(n), Some(maker.clone()));
         }
-        proposed.add(word(4), Some(Arc::new(Maker { block: "{}\n".into(), document: None })));
+        proposed.add(word(4), Some(Arc::new(Maker { import: None, block: "{}\n".into(), document: None })));
         proposed.add(word(5), None);
         let read = |lines: String| -> Vec<Vec<String>> {
             lines.split('\n').filter_map(|line| Maker::read(line.as_bytes())).map(|(_, words)| words).collect()

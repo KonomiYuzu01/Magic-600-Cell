@@ -68,7 +68,8 @@ pub struct LibraryMacro {
     pub word: Option<LibraryWord>,
     /// What `macro.add` answers for this macro now, whatever the draft holds; `None` when the draft takes it.
     pub refusal: Option<Error>,
-    /// Where the word came from, `{"kind", "phase", "entries", "label"}` ([`CommandLayer::library_origin`]); null for a
+    pub import: Option<Import>,
+    /// Where the word came from, including the optional `import` for the host ([`CommandLayer::library_origin`]); null for a
     /// record that gives no macro.
     pub origin: Value,
     /// When the version that stands was saved, as `2026-12-25T12:03:04Z`; `None` where no note says it.
@@ -199,12 +200,15 @@ impl<S: Store> CommandLayer<S> {
         let value = held.value.as_ref()?;
         let read = read_macro(value);
         let taken = read.as_ref().map_err(Error::clone).and_then(|read| self.takes_macro(read, value, true));
+        let import = if value.provenance == MACRO_PROVENANCE { None } else { self.block_import(&value.provenance) };
+        let origin = read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance));
         Some(LibraryMacro {
             reference: MacroRevisionRef { record: record.to_owned(), version: held.version },
             name: record.strip_prefix(MACRO_PREFIX)?.to_owned(),
             // Turning Jumble off helps only a macro that nothing else keeps out.
             refusal: taken.and_then(|()| self.retained_mode()).err(),
-            origin: read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance)),
+            import,
+            origin: Import::mark(origin, import),
             saved: self
                 .origins
                 .get(record)
@@ -241,17 +245,12 @@ impl<S: Store> CommandLayer<S> {
             (_, None) => "typed",
         };
         let label = if own { None } else { self.block_source(block).map(|(label, _)| label) };
-        let (_, imp_parts) = self.import_flags(block);
-        let mut out = json::object([
+        json::object([
             ("kind", text(kind)),
             ("phase", phase.map_or(Value::Null, text)),
             ("entries", entries.cloned().unwrap_or(Value::Null)),
             ("label", label.unwrap_or(Value::Null)),
-        ]);
-        if let (Value::Object(fields), true) = (&mut out, imp_parts && kind != "imported") {
-            fields.insert("imported_parts".to_owned(), Value::Bool(true));
-        }
-        out
+        ])
     }
 
     /// A page of the turns of one macro: `{"macro", "after", "limit"}` asks for up to `limit` of them, 1 to [`WORD_LIMIT`],
@@ -285,7 +284,9 @@ impl<S: Store> CommandLayer<S> {
             ("next", next),
         ]);
         if read.alphabet == Alphabet::Full && block != MACRO_PROVENANCE && !own_block(&block, &[]) {
-            self.ledger.proposed.add(read.literal, Some(Arc::new(notes::Maker { block, document: None })));
+            self.ledger
+                .proposed
+                .add(read.literal, Some(Arc::new(notes::Maker { block, document: None, import: None })));
         }
         Ok(page)
     }
@@ -575,7 +576,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let menu = self.twists.as_ref().map(|t| crate::documents::MenuCheck(t.context.clone(), t.menu.clone()));
         crate::documents::MacroSnap {
-            check,
+            check: format!("{}:{check}", self.revision.epoch),
             solve: self.completion.solve,
             menu,
             library: digest(&Value::Array(rows)),

@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use c600_command::assistance::Import;
 use c600_command::{
-    code, draft_args, Caller, CommandLayer, Completion, Direction, Error, HeadlessFrames, PickOrigin, Provenance,
-    Receipt, RecordValue, Secret, Shell, Status, Table,
+    code, draft_args, Caller, CommandLayer, Completion, Direction, Error, HeadlessFrames, Kind, Overlay, PickOrigin,
+    Provenance, Receipt, RecordValue, RunWord, Secret, Shell, Status, Store, Table,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_jumble::twist::Menu;
@@ -716,6 +717,26 @@ fn never_6_limits_first_100mb_and_100k_entries_and_reading_in_job() {
     // SIZE_LIMIT rather than canonical/syntax parse error), and reading happens in the job, not invoke.
     let mem = MemFiles::new();
     let reads = Arc::new(AtomicUsize::new(0));
+    let entries = many_entries();
+    mem.put("many.c600macros", entries.as_bytes());
+
+    let counting = CountingFiles { inner: mem, reads: reads.clone() };
+    let mut fx2 = Fixture::new("s-many", Box::new(counting));
+    let started = fx2.press(CHECK_ROW, json::object([("file", text("many.c600macros"))]));
+    assert!(matches!(started.status, Status::Running(_)));
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "file must not be read during invoke admission");
+    assert_eq!(fx2.layer.run_jobs(), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "file must be read inside the job");
+    let done = fx2.layer.kernel_outcome(&Caller::Shell, &started.command, &started.request);
+    let Status::Completed(Completion { result: Some(r), .. }) = &done.status else {
+        panic!("expected completed check with size problem: {:?}", done.status);
+    };
+    let ans = fx2.layer.document_result(&r.digest).unwrap();
+    assert_eq!(ans.get("passed"), Some(&Value::Bool(false)));
+    assert_eq!(ans.get("problems").unwrap().as_array().unwrap()[0].get("code"), Some(&text(SIZE_LIMIT)));
+}
+
+fn many_entries() -> String {
     let mut entries = String::with_capacity(320_000);
     entries.push_str(
         r#"{"format":"c600-macro-set","identity":{"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":""#,
@@ -734,22 +755,7 @@ fn never_6_limits_first_100mb_and_100k_entries_and_reading_in_job() {
     }
     entries.push_str(r#"],"parts":{}},"provenance":null,"version":1}"#);
     entries.push('\n');
-    mem.put("many.c600macros", entries.as_bytes());
-
-    let counting = CountingFiles { inner: mem, reads: reads.clone() };
-    let mut fx2 = Fixture::new("s-many", Box::new(counting));
-    let started = fx2.press(CHECK_ROW, json::object([("file", text("many.c600macros"))]));
-    assert!(matches!(started.status, Status::Running(_)));
-    assert_eq!(reads.load(Ordering::SeqCst), 0, "file must not be read during invoke admission");
-    assert_eq!(fx2.layer.run_jobs(), 1);
-    assert_eq!(reads.load(Ordering::SeqCst), 1, "file must be read inside the job");
-    let done = fx2.layer.kernel_outcome(&Caller::Shell, &started.command, &started.request);
-    let Status::Completed(Completion { result: Some(r), .. }) = &done.status else {
-        panic!("expected completed check with size problem: {:?}", done.status);
-    };
-    let ans = fx2.layer.document_result(&r.digest).unwrap();
-    assert_eq!(ans.get("passed"), Some(&Value::Bool(false)));
-    assert_eq!(ans.get("problems").unwrap().as_array().unwrap()[0].get("code"), Some(&text(SIZE_LIMIT)));
+    entries
 }
 
 /// Must never happen #7:
@@ -791,178 +797,7 @@ fn never_7_reopen_replays_imported_macros_and_blocks_identically() {
     assert!(reopened.macro_library().is_empty());
 }
 
-/// Repair #1 (a, b, c):
-/// - Direct imported macro preview, receipt/effect, history_page, history_action, and log mark the import.
-/// - Composed phase & macro with nested imported parts keep `own` + `imported_parts: true` in library, preview,
-///   history, second export check, and exported/saved log.
-#[test]
-fn repair_1_import_mark_survives_preview_history_composition_and_log() {
-    let files = MemFiles::new();
-    let mut src = Fixture::new("s-src", Box::new(files.clone()));
-    let r_own = src.save_own_macro("brought", &[1, 2], None, "from friend");
-    src.export(vec![r_own], "set/in.c600macros");
-
-    let mut dst = Fixture::new("s-dst", Box::new(files.clone()));
-    let ans = dst.check("set/in.c600macros");
-    assert_eq!(ans.get("passed"), Some(&Value::Bool(true)));
-    let imp = dst.press(IMPORT_ROW, json::object([("checked", checked_ref(&ans)), ("confirm", Value::Bool(true))]));
-    assert!(matches!(imp.status, Status::Completed(_)), "import: {:?}", imp.status);
-
-    // (1a) Preview and commit of the imported macro carries `"imported": true` in origin, preview_status, history_page,
-    // and history_action preserves the import block when re-previewed.
-    let mref = dst.macro_ref("brought");
-    let (effect, status, _) = dst.preview_and_commit(json::object([("macro", mref.clone())]));
-    let expected_origin = json::object([
-        ("imported", Value::Bool(true)),
-        ("kind", text("macro")),
-        ("record", text("macro/brought")),
-        ("version", Value::Int(1)),
-    ]);
-    assert_eq!(effect.get("origin"), Some(&expected_origin), "preview effect origin: {effect:?}");
-    assert_eq!(status.get("origin"), Some(&expected_origin), "preview status origin: {status:?}");
-
-    let page = dst
-        .layer
-        .history_page(&json::object([
-            ("at", Value::Null),
-            ("before", Value::Null),
-            ("history", text("moves")),
-            ("limit", Value::Int(10)),
-        ]))
-        .unwrap();
-    let entries = page.get("entries").unwrap().as_array().unwrap();
-    let direct_entry = entries[0].get("entry").unwrap().as_i64().unwrap();
-    assert_eq!(entries[0].get("origin"), Some(&expected_origin), "history page origin: {:?}", entries[0]);
-
-    let hist_prev = dst
-        .layer
-        .history_action(&json::object([
-            ("action", text("preview")),
-            ("at", page.get("reading").unwrap().clone()),
-            ("entry", Value::Int(direct_entry)),
-            ("history", text("moves")),
-        ]))
-        .unwrap();
-    let hist_draft = hist_prev.get("args").unwrap().get("draft").unwrap().clone();
-    let started = dst.press("operation.preview", json::object([("draft", hist_draft)]));
-    assert!(matches!(started.status, Status::Running(_)));
-    assert_eq!(dst.layer.run_jobs(), 1);
-    let hist_origin = dst.layer.preview().unwrap().effect_json().get("origin").unwrap().clone();
-    assert_eq!(hist_origin, json::object([("kind", text("import"))]), "history_action preview origin: {hist_origin:?}");
-
-    // (1b) Composed phase (imported macro + typed turn) -> saved as macro -> composed again (nested parts!).
-    let add = dst.press("macro.add", json::object([("macro", mref), ("phase", text("Core"))]));
-    assert!(matches!(add.status, Status::Completed(_)), "macro.add: {:?}", add.status);
-    let add_typed = dst.press(
-        "macro.add",
-        json::object([("macro", json::object([("text", text("word[+3]"))])), ("phase", text("Core"))]),
-    );
-    assert!(matches!(add_typed.status, Status::Completed(_)), "macro.add typed: {:?}", add_typed.status);
-
-    // Previewing the composed draft carries `"imported_parts": true`.
-    let started = dst.press("operation.preview", json::object([("draft", c600_command::solving::draft_ref())]));
-    assert!(matches!(started.status, Status::Running(_)));
-    assert_eq!(dst.layer.run_jobs(), 1);
-    let draft_origin = dst.layer.preview().unwrap().effect_json().get("origin").unwrap().clone();
-    assert_eq!(
-        draft_origin.get("imported_parts"),
-        Some(&Value::Bool(true)),
-        "composed draft origin must carry imported_parts: {draft_origin:?}"
-    );
-
-    // Save the composed phase as `comp1`, then nest it inside `comp2` (nested part-of-part).
-    let save1 = dst.press(
-        "macro.save",
-        json::object([
-            ("confirm", Value::Bool(true)),
-            ("name", text("comp1")),
-            ("word", json::object([("record", text("solving/draft/core"))])),
-        ]),
-    );
-    assert!(matches!(save1.status, Status::Completed(_)), "save comp1: {:?}", save1.status);
-    let comp1_ref = dst.macro_ref("comp1");
-    let rep = dst.press("macro.replace", json::object([("macro", comp1_ref), ("phase", text("Core"))]));
-    assert!(matches!(rep.status, Status::Completed(_)));
-    let add_more = dst.press(
-        "macro.add",
-        json::object([("macro", json::object([("text", text("word[+4]"))])), ("phase", text("Core"))]),
-    );
-    assert!(matches!(add_more.status, Status::Completed(_)));
-    let save2 = dst.press(
-        "macro.save",
-        json::object([
-            ("confirm", Value::Bool(true)),
-            ("name", text("comp2")),
-            ("word", json::object([("record", text("solving/draft/core"))])),
-        ]),
-    );
-    assert!(matches!(save2.status, Status::Completed(_)), "save comp2: {:?}", save2.status);
-
-    // Library reading for `comp2` carries `"imported_parts": true`.
-    let comp2_lib = dst.layer.macro_library().into_iter().find(|m| m.name == "comp2").unwrap();
-    assert_eq!(
-        comp2_lib.origin.get("imported_parts"),
-        Some(&Value::Bool(true)),
-        "library origin for comp2: {:?}",
-        comp2_lib.origin
-    );
-
-    // Preview and commit `comp2` carries `"imported_parts": true` in preview and history.
-    let comp2_ref = dst.macro_ref("comp2");
-    let (comp_effect, _, _) = dst.preview_and_commit(json::object([("macro", comp2_ref.clone())]));
-    assert_eq!(
-        comp_effect.get("origin"),
-        Some(&json::object([
-            ("imported_parts", Value::Bool(true)),
-            ("kind", text("macro")),
-            ("record", text("macro/comp2")),
-            ("version", Value::Int(1)),
-        ])),
-        "comp2 preview origin: {comp_effect:?}"
-    );
-
-    // Second export + check reports `comp2` as `who: "own"` with `imported_parts: true`.
-    dst.export(vec![comp2_ref], "set/second.c600macros");
-    let mut third = Fixture::new("s-third", Box::new(files.clone()));
-    let ans2 = third.check("set/second.c600macros");
-    assert_eq!(ans2.get("passed"), Some(&Value::Bool(true)), "{ans2:?}");
-    let row = &ans2.get("macros").unwrap().as_array().unwrap()[0];
-    assert_eq!(row.get("who"), Some(&text("own")), "comp2 who: {row:?}");
-    assert_eq!(row.get("imported_parts"), Some(&Value::Bool(true)), "comp2 check row: {row:?}");
-
-    // (1c) Exported and saved `.c600log` keeps BOTH the direct import and the composed imported-parts mark.
-    let history = dst.layer.store().history_reader().history().unwrap();
-    let log = session_log(&common::kernel(), &Table::h08().with_drafts(), &history).unwrap();
-    let commits: Vec<_> = log
-        .moves
-        .iter()
-        .filter_map(|e| match &e.action {
-            c600_log::MoveAction::Commit(c) => Some((c.origin.as_str(), c.assistance.as_str())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(commits.len(), 2, "expected 2 commits in log: {commits:?}");
-    assert_eq!(commits[0].0, "import", "direct imported commit in log must have origin import: {:?}", commits[0]);
-    assert!(commits[0].1.contains("import"), "direct imported commit assistance: {:?}", commits[0]);
-    assert!(
-        commits[1].1.contains("imported"),
-        "composed commit with imported parts must not read plain manual in log: {:?}",
-        commits[1]
-    );
-}
-
-/// Repair #2:
-/// `source.ways` and recording `start` digest survive export -> check -> import in library, notes, and log,
-/// while forbidden fields of `source` (`record`, `digest`, `history`, `import`) never leave the session.
-#[test]
-fn repair_2_setup_ways_and_start_digest_round_trip_without_leaking_source_fields() {
-    let files = MemFiles::new();
-    let mut src = Fixture::new("s-way-src", Box::new(files.clone()));
-    // Move once so the recording start digest is a distinct non-solved state.
-    src.preview_and_commit(json::object([("recipe", word(&[7]))]));
-    let expected_start = src.layer.snapshot().digest().to_owned();
-
-    // Set up orbit 0 buffers, target, Core word, and invoke `setup.row.use`.
+fn add_way(src: &mut Fixture) {
     let k = common::kernel();
     let [buf_a, buf_b] = k.orbit_buffers(0).unwrap().map(|b| b as i64);
     let place = (0..c600_kernel::PIECES as i64)
@@ -990,11 +825,6 @@ fn repair_2_setup_ways_and_start_digest_round_trip_without_leaking_source_fields
     let t = src
         .press("target.current.set", json::object([("destination", Value::Int(place)), ("piece", Value::Int(place))]));
     assert!(matches!(t.status, Status::Completed(_)), "target: {:?}", t.status);
-    let core = src.press(
-        "operation.phase.edit",
-        json::object([("phase", text("Core")), ("word", json::object([("text", text("word[+1, -2]"))]))]),
-    );
-    assert!(matches!(core.status, Status::Completed(_)), "core: {:?}", core.status);
     let used = src.press(
         "setup.row.use",
         json::object([(
@@ -1008,6 +838,353 @@ fn repair_2_setup_ways_and_start_digest_round_trip_without_leaking_source_fields
         )]),
     );
     assert!(matches!(used.status, Status::Completed(_)), "setup.row.use: {:?}", used.status);
+}
+
+fn one_file() -> MemFiles {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-src", Box::new(files.clone()));
+    let r = src.save_own_macro("brought", &[1, 2], None, "from friend");
+    src.export(vec![r], "set/in.c600macros");
+    files
+}
+
+impl Fixture {
+    fn reopen(self, files: &MemFiles) -> Self {
+        let disk = self.disk.clone();
+        drop(self);
+        let store = JournalStore::open(Box::new(disk.clone())).unwrap();
+        let history = store.history_reader();
+        let k = common::kernel();
+        let table = Table::h08().with_drafts();
+        let mut layer = CommandLayer::open(k.clone(), table.clone(), Secret::fixed(SECRET), store).unwrap();
+        assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
+        let reader = TestReader::new();
+        layer.set_provenance(Box::new(reader.clone()));
+        let service = DocumentStore::new(k, table, history, Box::new(files.clone()), SESSION_FILE);
+        layer.set_documents(Box::new(SharedDocuments::new(service)));
+        let shell = Shell::new(Secret::fixed(SECRET), "fresh-shell");
+        Self { layer, reader, disk, shell, frames: HeadlessFrames::new() }
+    }
+
+    fn import(&mut self, answer: &Value) -> Status {
+        self.press(IMPORT_ROW, json::object([("checked", checked_ref(answer)), ("confirm", Value::Bool(true))])).status
+    }
+
+    fn write(&mut self, row: &str, args: Value) {
+        let r = self.press(row, args);
+        assert!(matches!(r.status, Status::Completed(_)), "{row}: {:?}", r.status);
+    }
+
+    fn save_word(&mut self, name: &str, source: Value) {
+        self.write(
+            "macro.save",
+            json::object([("confirm", Value::Bool(true)), ("name", text(name)), ("word", source)]),
+        );
+    }
+
+    fn preview(&mut self, draft: Value) -> i64 {
+        let started = self.press("operation.preview", json::object([("draft", draft)]));
+        let Status::Running(pid) = started.status else { panic!("preview: {:?}", started.status) };
+        assert_eq!(self.layer.run_jobs(), 1);
+        assert_eq!(
+            self.layer.preview().map(|p| p.id),
+            Some(pid),
+            "{:?}",
+            self.layer.kernel_outcome(&Caller::Shell, &started.command, &started.request).status
+        );
+        pid as i64
+    }
+
+    fn history_preview(&mut self) -> (Value, Value, Value) {
+        let page = self
+            .layer
+            .history_page(&json::object([
+                ("at", Value::Null),
+                ("before", Value::Null),
+                ("history", text("moves")),
+                ("limit", Value::Int(10)),
+            ]))
+            .unwrap();
+        let entry = page
+            .get("entries")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e.get("row") == Some(&text("operation.execute")))
+            .unwrap()
+            .clone();
+        let action = self
+            .layer
+            .history_action(&json::object([
+                ("action", text("preview")),
+                ("at", page.get("reading").unwrap().clone()),
+                ("entry", entry.get("entry").unwrap().clone()),
+                ("history", text("moves")),
+            ]))
+            .unwrap();
+        self.preview(action.get("args").unwrap().get("draft").unwrap().clone());
+        (entry, action, self.layer.preview().unwrap().effect_json())
+    }
+}
+
+#[test]
+fn unreadable_block_or_missing_part_cannot_clear_the_mark() {
+    let kept = BTreeMap::new();
+    assert_eq!(Import::of(&["bad"], true, &kept), Some(Import::Parts));
+    let program = program_block(Author::BuiltIn, "prepare", &[sha256(b"absent")]);
+    assert_eq!(Import::of(&[&program], true, &kept), Some(Import::Parts));
+}
+
+#[test]
+fn note_without_import_keeps_the_old_line() {
+    let old = concat!(
+        r#"{"digest":"0000000000000000000000000000000000000000000000000000000000000000","#,
+        r#""order":12,"origin":{"kind":"typed"},"utc":"2026-12-25T11:03:04Z","v":1}"#,
+        "\n"
+    );
+    let (digest, note) = c600_command::Note::read(old.trim_end().as_bytes()).unwrap();
+    assert_eq!(note.line(&digest).as_deref(), Some(old));
+}
+
+#[test]
+fn repair_1_import_table() {
+    let mut failures = Vec::new();
+    for (case, expected) in [
+        ("direct", Some("whole")),
+        ("typed-tail", Some("parts")),
+        ("kept", Some("parts")),
+        ("own-tail", Some("parts")),
+        ("saved", Some("parts")),
+        ("nested", Some("parts")),
+        ("cut", Some("parts")),
+        ("way", Some("parts")),
+        ("script", Some("parts")),
+        ("own", None),
+        ("typed", None),
+    ] {
+        let files = one_file();
+        let mut f = Fixture::new("s-dst", Box::new(files.clone()));
+        let answer = f.check("set/in.c600macros");
+        assert!(matches!(f.import(&answer), Status::Completed(_)));
+        let own = f.save_own_macro("mine", &[5, 6], None, "");
+        let brought = f.macro_ref("brought");
+        let core = |item| json::object([("macro", item), ("phase", text("Core"))]);
+        let saved = |r| json::object([("macro", r)]);
+        let phase = || json::object([("record", text("solving/draft/core"))]);
+        let mut library = "fromhistory";
+        let draft = match case {
+            "direct" => {
+                library = "brought";
+                saved(brought)
+            }
+            "script" => {
+                let part = &f.layer.record("macro/brought").unwrap().provenance;
+                let block = program_block(Author::BuiltIn, "prepared", &[f.reader.keep(part)]);
+                let row = "tool.mine.tryword";
+                let overlay = Overlay { module: "mine".into(), entry: "prepared".into() };
+                f.layer.register_overlay(row, Kind::Query, &[], overlay).unwrap();
+                f.layer.set_program_capacity(1);
+                assert!(matches!(f.press(row, json::object([])).status, Status::Running(_)));
+                let job = f.layer.take_program_job().unwrap();
+                let prepared = RunWord {
+                    command: job.command,
+                    revision: job.revision,
+                    profile: f.layer.profile(),
+                    letters: vec![9, 10],
+                    block,
+                    document: None,
+                };
+                f.layer.finish_run(job.job, Value::Null, prepared).unwrap().preview.unwrap();
+                let p = f.layer.preview().unwrap();
+                assert_eq!(p.summary().get("import"), Some(&text("parts")));
+                assert_eq!(p.effect_json().get("import"), Some(&text("parts")));
+                // Preview the same word handed out by the run, then commit it.
+                json::object([("recipe", word(&[9, 10]))])
+            }
+            "cut" => {
+                let id = f.preview(saved(brought));
+                json::object([("part", json::object([("preview", Value::Int(id)), ("first", Value::Int(1))]))])
+            }
+            "typed" => json::object([("recipe", word(&[7, 8]))]),
+            "own" => {
+                library = "mine";
+                saved(own)
+            }
+            _ => {
+                f.write("macro.add", core(brought));
+                match case {
+                    "kept" => {
+                        let manual =
+                            String::from_utf8(provenance::canonical(&provenance::manual(&contract_pin()))).unwrap();
+                        f.write(
+                            "workspace.set",
+                            json::object([
+                                ("record", text("stored/other")),
+                                ("payload", Value::Array(vec![Value::Int(4)])),
+                                ("provenance", text(&manual)),
+                            ]),
+                        );
+                        f.write(
+                            "operation.phase.edit",
+                            json::object([
+                                ("phase", text("Prepare")),
+                                ("word", json::object([("record", text("stored/other"))])),
+                            ]),
+                        );
+                    }
+                    "typed-tail" => f.write("macro.add", core(json::object([("text", text("word[+3]"))]))),
+                    "way" => add_way(&mut f),
+                    _ => f.write("macro.add", core(own.clone())),
+                }
+                if matches!(case, "saved" | "nested") {
+                    f.save_word("saved", phase());
+                    if case == "nested" {
+                        f.write("macro.replace", core(f.macro_ref("saved")));
+                        f.write("macro.add", core(own));
+                        f.save_word("nested", phase());
+                    }
+                    library = case;
+                    saved(f.macro_ref(case))
+                } else {
+                    c600_command::solving::draft_ref()
+                }
+            }
+        };
+        let mark = expected.map(text);
+        let mut cell = |place: &str, views: &[&Value]| {
+            if views.iter().any(|v| v.get("import") != mark.as_ref()) {
+                failures.push(format!("{case}/{place}"));
+            }
+        };
+        let id = f.preview(draft);
+        let p = f.layer.preview().unwrap();
+        cell("preview", &[&p.summary(), &f.layer.preview_status()]);
+        cell("receipt", &[&p.effect_json()]);
+        if matches!(case, "cut" | "way") {
+            assert_eq!(
+                p.effect_json().get("origin").unwrap().get("kind"),
+                Some(&text(if case == "cut" { "part" } else { "way" }))
+            );
+        }
+        f.frames.present(&mut f.shell, &mut f.layer, id as u64).unwrap();
+        let exec = f.press("operation.execute", json::object([("preview", Value::Int(id))]));
+        assert!(matches!(exec.status, Status::Committed(_)), "{case}: {:?}", exec.status);
+        let (entry, action, again) = f.history_preview();
+        let order = entry.get("entry").unwrap().as_i64().unwrap() as u64;
+        let note = f.layer.store_mut().notes().remove(&order).unwrap();
+        let line = note.line(&"0".repeat(64)).unwrap();
+        let noted = json::parse(line.as_bytes()).unwrap();
+        let hint = entry.get("actions").unwrap().get("preview").unwrap();
+        cell("history", &[&entry, hint, &action, &noted]);
+        cell("again", &[&again, &f.layer.preview().unwrap().summary()]);
+        if library == "fromhistory" {
+            let order = entry.get("entry").unwrap().clone();
+            let range = json::object([("first", order.clone()), ("last", order)]);
+            f.save_word(library, json::object([("history", range)]));
+        }
+        let reading = |f: &Fixture| {
+            let row = f.layer.macro_library().into_iter().find(|m| m.name == library).unwrap();
+            let expected = match expected {
+                Some("whole") => Some(Import::Whole),
+                Some(_) => Some(Import::Parts),
+                None => None,
+            };
+            assert_eq!(row.import, expected, "{case}");
+            row.origin
+        };
+        f.export(vec![f.macro_ref(library)], "set/out.c600macros");
+        let checked = f.check("set/out.c600macros");
+        assert_eq!(checked.get("passed"), Some(&Value::Bool(true)), "{case}: {checked:?}");
+        let row = &checked.get("macros").unwrap().as_array().unwrap()[0];
+        cell("library", &[&reading(&f), row]);
+        if case == "nested" {
+            assert_eq!(row.get("who"), Some(&text("own")));
+        }
+        let mut f = f.reopen(&files);
+        let (entry, action, again) = f.history_preview();
+        cell("reopen", &[&entry, &action, &again, &reading(&f)]);
+        let history = f.layer.store().history_reader().history().unwrap();
+        let log = session_log(&common::kernel(), &Table::h08().with_drafts(), &history).unwrap();
+        let mut commits = log.moves.iter().filter_map(|e| match &e.action {
+            c600_log::MoveAction::Commit(c) => Some(c),
+            _ => None,
+        });
+        let commit = commits.next().unwrap();
+        assert!(commits.next().is_none());
+        let says_import = commit.assistance.contains("import");
+        if says_import != expected.is_some() || (case == "direct" && commit.origin != "import") {
+            failures.push(format!("{case}/log"));
+        }
+    }
+    assert!(failures.is_empty(), "wrong import cells: {}", failures.join(", "));
+}
+
+#[test]
+fn repair_opening_check_cannot_be_reused() {
+    let files = one_file();
+    let mut f = Fixture::new("s-open", Box::new(files.clone()));
+    let old = f.check("set/in.c600macros");
+    f.save_own_macro("another", &[9], None, "");
+    let mut f = f.reopen(&files);
+    let new = f.check("set/in.c600macros");
+    let stale = f.import(&old);
+    assert_eq!(stale.code(), Some(code::RESULT_GONE), "old answer: {stale:?}");
+    let name = |v: &Value| v.get("check").unwrap().as_str().unwrap().to_string();
+    assert_ne!(name(&old), name(&new));
+    assert_eq!(name(&old).split_once(':').unwrap().1, name(&new).split_once(':').unwrap().1);
+    assert!(matches!(f.import(&new), Status::Completed(_)));
+}
+
+#[test]
+fn repair_four_finished_checks() {
+    let files = one_file();
+    let mut f = Fixture::new("s-four", Box::new(files));
+    let answers: Vec<_> = (0..5).map(|_| f.check("set/in.c600macros")).collect();
+    for (i, answer) in answers.iter().enumerate() {
+        assert_eq!(f.layer.document_result(&c600_command::digest(answer)).is_some(), i != 0);
+    }
+    let stale = f.import(&answers[0]);
+    assert_eq!(stale.code(), Some(code::RESULT_GONE), "oldest answer: {stale:?}");
+    assert!(matches!(f.import(&answers[1]), Status::Completed(_)));
+    for a in &answers[2..] {
+        assert_eq!(f.import(a).code(), Some(code::REVISION_CHANGED));
+    }
+}
+
+#[test]
+fn repair_escaped_entries_fails_before_parsing() {
+    let files = MemFiles::new();
+    // The malformed tail by itself gives the same code from the full parser. A second oversized
+    // array makes a scan which skipped the escaped key observable as a size error instead.
+    let escaped = many_entries().replace("entries", r"entr\u0069es");
+    let both = escaped.replacen("[{},", r#"[{}],"entries":[{},"#, 1);
+    for bytes in [escaped, both] {
+        files.put("many.c600macros", bytes.as_bytes());
+        let mut f = Fixture::new("s-many", Box::new(files.clone()));
+        let ans = f.check("many.c600macros");
+        let issue = &ans.get("problems").unwrap().as_array().unwrap()[0];
+        assert_eq!(issue.get("code"), Some(&text("PS1:input.noncanonical_value")));
+    }
+}
+
+/// Repair #2:
+/// `source.ways` and recording `start` digest survive export -> check -> import in library, notes, and log,
+/// while forbidden fields of `source` (`record`, `digest`, `history`, `import`) never leave the session.
+#[test]
+fn repair_2_setup_ways_and_start_digest_round_trip_without_leaking_source_fields() {
+    let files = MemFiles::new();
+    let mut src = Fixture::new("s-way-src", Box::new(files.clone()));
+    // Move once so the recording start digest is a distinct non-solved state.
+    src.preview_and_commit(json::object([("recipe", word(&[7]))]));
+    let expected_start = src.layer.snapshot().digest().to_owned();
+
+    let core = src.press(
+        "operation.phase.edit",
+        json::object([("phase", text("Core")), ("word", json::object([("text", text("word[+1, -2]"))]))]),
+    );
+    assert!(matches!(core.status, Status::Completed(_)), "core: {:?}", core.status);
+    add_way(&mut src);
 
     // Save the Prepare phase (which holds the `setup.row.use` way and source.record/digest/ways).
     let saved = src.press(
@@ -1126,7 +1303,7 @@ fn repair_3_check_bound_to_solve_and_check_id_not_silently_renewed() {
     let ans1 = dst.check("set/one.c600macros");
     assert_eq!(ans1.get("passed"), Some(&Value::Bool(true)));
     assert!(
-        ans1.get("check").and_then(Value::as_i64).is_some_and(|n| n > 0),
+        ans1.get("check").and_then(Value::as_str).is_some_and(|s| s.contains(':')),
         "check answer must name its check id: {ans1:?}"
     );
     let checked1 = checked_ref(&ans1);

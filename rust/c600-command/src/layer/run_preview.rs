@@ -126,8 +126,9 @@ impl<S: Store> CommandLayer<S> {
         // The note's origin is read from the block's own label, so the two name one program.
         let label = self.block_source(&word.block).map_or(Value::Null, |(label, _)| label);
         let origin = notes::Entered::Known(Some(script(&label, word.document.clone())));
+        let import = self.block_import(&word.block);
         let block = Some(word.block.clone());
-        let drafted = Drafted { digest: draft, resolved: None, origin, whole: None, prepared: true, block };
+        let drafted = Drafted { digest: draft, resolved: None, origin, import, whole: None, prepared: true, block };
         let caller = Caller::Runtime { run };
         let (command, scope) = (program.command.clone(), caller.scope());
         let kind = JobKind::Preview { recipe, drafted, caller };
@@ -162,10 +163,19 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn preview_block(&self, p: &Preview) -> Option<String> {
         // A block that names no program would say of a way of the table that the solver alone wrote it.
         let table = matches!(p.head.origin, Some(Origin::Way { .. }));
-        let word = || {
-            self.word_block(p.resolved.as_ref()?)
-                .filter(|b| !table || self.block_source(b).is_some() || self.import_flags(b) != (false, false))
-        };
-        p.block.clone().or_else(word)
+        if let Some(block) = &p.block {
+            return Some(block.clone());
+        }
+        let word = p.resolved.as_ref()?;
+        let blocks = self.kept_blocks(word.reads.iter().map(|r| r.record.as_str()));
+        // A cut or a mixed phase can read just one block. Saving this entry later must
+        // keep that block as a part, even when the other letters were typed.
+        let composed = word.source == solving::draft_ref() || word.source.get("part").is_some();
+        if composed && p.import == Some(Import::Parts) && blocks.len() == 1 {
+            if let Some(block) = self.provenance.as_ref().and_then(|r| r.assemble("draft", None, &blocks).ok()) {
+                return Some(block);
+            }
+        }
+        self.joined(&blocks).filter(|b| !table || p.import.is_some() || self.block_source(b).is_some())
     }
 }

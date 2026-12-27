@@ -15,7 +15,7 @@ use c600_kernel::{
 };
 use c600_run::provenance::{self, field, Json};
 
-use super::codes::{DIGEST, FORMAT, IDENTITY, PROVENANCE, SIZE, VERSION};
+use super::codes::{CANON, DIGEST, FORMAT, IDENTITY, PROVENANCE, SIZE, VERSION};
 use super::record::{read_record, write_record, Read};
 
 pub const FORMAT_SET: &str = "c600-macro-set";
@@ -60,6 +60,9 @@ fn check_top_counts(b: &[u8]) -> Result<(), Error> {
                     j += 1;
                 }
                 if b.get(j) == Some(&b':') {
+                    if d == 1 || (d == 2 && in_p) {
+                        req(!k.contains(&b'\\'), CANON, "escaped structural key")?;
+                    }
                     if d == 1 {
                         in_p = k == b"payload";
                     } else if d == 2 && in_p {
@@ -83,10 +86,9 @@ fn check_top_counts(b: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn collect_parts(root: &Json, parts: &BTreeMap<String, String>) -> Result<(Vec<String>, bool, bool), Error> {
+fn collect_parts(root: &Json, parts: &BTreeMap<String, String>) -> Result<(Vec<String>, bool), Error> {
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
     let mut prog = field::producer(root) == "program" || field::has_pick(root);
-    let mut imp_part = false;
     let mut todo: Vec<([u8; 32], usize)> = field::parts(root).into_iter().map(|d| (d, 1)).collect();
     while let Some((d, depth)) = todo.pop() {
         req(depth <= 64, PROVENANCE, "part depth > 64")?;
@@ -95,12 +97,11 @@ fn collect_parts(root: &Json, parts: &BTreeMap<String, String>) -> Result<(Vec<S
             let raw = parts.get(&hex).ok_or_else(|| Error::new(PROVENANCE, "missing part"))?;
             let b = provenance::read(raw.as_bytes()).map_err(|c| Error::new(c, "bad part"))?;
             prog |= field::producer(&b) == "program" || field::has_pick(&b);
-            imp_part |= field::producer(&b) == "import";
             out.push(hex);
             todo.extend(field::parts(&b).into_iter().map(|p| (p, depth + 1)));
         }
     }
-    Ok((out, prog, imp_part))
+    Ok((out, prog))
 }
 
 fn wrap_import(orig: &Json, orig_sha: &str, file_sha: &str) -> Result<String, Error> {
@@ -162,7 +163,7 @@ pub fn check(file: &str, bytes: &[u8], kernel: &Kernel, snap: &MacroSnap) -> (Va
     let (sha, full_id) = (sha256_hex(bytes), kernel.identity());
     let ans = |macros: Vec<Value>, probs: Vec<Value>| {
         let mut m = BTreeMap::from([
-            ("check".into(), Value::Int(snap.check as i64)),
+            ("check".into(), s(&snap.check)),
             ("file".into(), s(file)),
             ("format".into(), s(FORMAT_SET)),
             ("library".into(), s(&snap.library)),
@@ -226,7 +227,7 @@ pub fn check(file: &str, bytes: &[u8], kernel: &Kernel, snap: &MacroSnap) -> (Va
     }
     let checked = CheckedFile { file: file.to_owned(), sha256: sha.clone() };
     let menu_id = snap.menu.as_ref().map(MenuCheck::identity);
-    let ok = Ok((checked, snap.check, snap.solve, snap.library.clone(), full_id, menu_id, entries, plan_parts));
+    let ok = Ok((checked, snap.check.clone(), snap.solve, snap.library.clone(), full_id, menu_id, entries, plan_parts));
     (ans(rows, probs), first_err.map_or(ok, Err))
 }
 
@@ -323,16 +324,17 @@ fn check_entry(
         .ok_or_else(|| Error::new(PROVENANCE, "no provenance"))?;
     let orig_raw = utf8_block(jprov);
     let prov = provenance::read(orig_raw.as_bytes()).map_err(|c| Error::new(c, "bad block"))?;
-    let (mut needed, prog, imp_part) = collect_parts(&prov, parts)?;
+    let (mut needed, prog) = collect_parts(&prov, parts)?;
+    let import = assistance::Import::of(&[&orig_raw], true, parts);
     let orig_sha = sha256_hex(orig_raw.as_bytes());
     let import_block = wrap_import(&prov, &orig_sha, file_sha)?;
     needed.push(orig_sha.clone());
     let label = json::parse(assistance::label(orig_raw.as_bytes(), parts).as_bytes()).unwrap_or(Value::Null);
     let own = label.get("classes").and_then(Value::as_array) == Some(&[s("own")][..]);
-    let who = match (prog, field::producer(&prov), field::author(&prov)) {
-        (true, _, _) => "program",
-        (_, "import", _) => "imported",
-        (_, "manual", "own") if own => "own",
+    let who = match (prog, import, field::producer(&prov), field::author(&prov)) {
+        (true, _, _, _) => "program",
+        (_, Some(assistance::Import::Whole), _, _) => "imported",
+        (_, _, "manual", "own") if own => "own",
         _ => "unknown",
     };
     let action = match snap.existing.get(name) {
@@ -345,8 +347,6 @@ fn check_entry(
     row.extend([("note".into(), s(note)), ("problem".into(), Value::Null), ("provenance".into(), label)]);
     row.extend([("tile".into(), tile.map_or(Value::Null, Tile::to_json)), ("turns".into(), Value::Int(len as i64))]);
     row.insert("who".into(), s(who));
-    if field::producer(&prov) != "import" && imp_part {
-        row.insert("imported_parts".into(), Value::Bool(true));
-    }
-    Ok((Value::Object(row), (mac, MacroNote { tile, note: note.into() }, import_block), needed, orig_sha, orig_raw))
+    let row = assistance::Import::mark(Value::Object(row), import);
+    Ok((row, (mac, MacroNote { tile, note: note.into() }, import_block), needed, orig_sha, orig_raw))
 }

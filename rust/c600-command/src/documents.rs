@@ -162,11 +162,14 @@ impl CheckedFile {
         Some(CheckedFile { file: file.to_owned(), sha256: sha256.to_owned() })
     }
 
-    pub fn from_macro_json(value: &Value) -> Option<(CheckedFile, u64)> {
+    pub fn from_macro_json(value: &Value) -> Option<(CheckedFile, &str)> {
         let fields = value.as_object().filter(|fields| fields.len() == 3)?;
         let file = fields.get("file")?.as_str().filter(|file| !file.is_empty())?;
         let sha256 = fields.get("sha256")?.as_str().filter(|digest| hex64(digest))?;
-        let check = u64::try_from(fields.get("check")?.as_i64()?).ok().filter(|&n| n > 0)?;
+        let check = fields.get("check")?.as_str()?;
+        let (epoch, job) = check.split_once(':')?;
+        epoch.parse::<u64>().ok()?;
+        job.parse::<u64>().ok().filter(|&n| n > 0)?;
         Some((CheckedFile { file: file.to_owned(), sha256: sha256.to_owned() }, check))
     }
 
@@ -296,10 +299,13 @@ impl MenuCheck {
     }
 }
 
+/// Number of finished macro checks whose answers and plans stay available.
+pub const MACRO_CHECKS: usize = 4;
+
 /// Snapshot captured at `file.macro.check` admission.
 #[derive(Clone, Default)]
 pub struct MacroSnap {
-    pub check: u64,
+    pub check: String,
     pub solve: u64,
     pub menu: Option<MenuCheck>,
     pub library: String,
@@ -310,8 +316,9 @@ pub struct MacroSnap {
 pub type MacroEntry = (Macro, MacroNote, String);
 pub type MacroParts = BTreeMap<String, Arc<str>>;
 pub type MacroExport = (IdentityBlock, Vec<MacroEntry>, BTreeMap<String, String>);
+pub type MacroEntries = Vec<(MacroEntry, Vec<String>)>;
 pub type MacroImportPlan =
-    (CheckedFile, u64, u64, String, IdentityBlock, Option<IdentityBlock>, Vec<(MacroEntry, Vec<String>)>, MacroParts);
+    (CheckedFile, String, u64, String, IdentityBlock, Option<IdentityBlock>, MacroEntries, MacroParts);
 
 fn no_backup<T>() -> Result<T, Error> {
     Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
@@ -354,7 +361,7 @@ pub trait Documents: Send {
     fn check_macros(&mut self, _file: &str, _snap: &MacroSnap) -> Result<Value, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "no macro sets"))
     }
-    fn macro_import_plan(&mut self, _checked: &CheckedFile, _check: u64) -> Result<MacroImportPlan, Error> {
+    fn macro_import_plan(&mut self, _checked: &CheckedFile, _check: &str) -> Result<MacroImportPlan, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "no macro sets"))
     }
     /// Only the issuing service can redeem this admission.

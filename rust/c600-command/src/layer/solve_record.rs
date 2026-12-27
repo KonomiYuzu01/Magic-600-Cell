@@ -100,7 +100,7 @@ pub(super) fn read(name: &str, held: &RecordValue) -> Option<String> {
 /// The macro in a word from `origin`, and the outer `None` where that is not known.
 fn macro_in(origin: &Origin) -> Option<Option<&str>> {
     match origin {
-        Origin::Macro { record, .. } | Origin::ImportedMacro { record, .. } => Some(record.strip_prefix(MACRO_PREFIX)),
+        Origin::Macro { record, .. } => Some(record.strip_prefix(MACRO_PREFIX)),
         Origin::Part { from, .. } => macro_in(from),
         Origin::Way { from: Some(from), .. } => from.as_deref().and_then(macro_in),
         _ => Some(None),
