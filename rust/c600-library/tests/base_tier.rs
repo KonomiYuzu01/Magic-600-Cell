@@ -23,7 +23,7 @@ const BASE: [(&str, &str, &[&str]); 12] = [
     (ORBITS_MODULE, ORBITS_SOURCE, &ORBITS_EXPORTS),
 ];
 
-/// CT-BND-16 (part: policy table version 1's base tier, the solving profile's shipped list, admits no row marked research
+/// CT-BND-16 (part: policy table version 2's base tier, the solving profile's shipped list, admits no row marked research
 /// tier candidate; not run: the host's shipped-manifest scan in a solving session, which waits for the host switch)
 #[test]
 fn ct_bnd_16_no_base_tier_entry_is_a_research_tier_candidate() {
@@ -89,6 +89,14 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
             "check:retained_checkpoint",
             "check:label_checkpoint",
             "resolve",
+            // Version 2: what a solver's own script may read of a jumbled solve, for observation and drawing.
+            "heights",
+            "height_counts",
+            "nu",
+            "rim_summary",
+            "covers",
+            "straddlers",
+            "units",
         ])
     );
 }
@@ -117,6 +125,11 @@ fn b0_each_source_points_at_its_definition() {
                     .collect();
                 let operand = matches!(name, "snapshot" | "project" | "compare");
                 format!("    {variant}{}", if operand { "(" } else { "," })
+            }
+            // A row of the jumbled puzzle points at the arm that answers it.
+            TierItem::Row(row) if tier.classes.is_some() => {
+                assert_eq!(path, "rust/c600-jumble-tool/src/rows.rs");
+                format!("            (\"{row}\", ")
             }
             TierItem::Row(row) => {
                 assert_eq!(path, "rust/c600-tools/src/kernel_rows.rs");
