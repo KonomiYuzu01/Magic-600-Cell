@@ -1425,10 +1425,15 @@ SA2_API int32_t sa2_scene_look_set(sa2_context* ctx, const sa2_scene_look* look)
  * are another count and a cell id past 599. Chain, focus, slice and raw views never read it.
  */
 SA2_API int32_t sa2_charts_set(sa2_context* ctx, uint64_t revision, const uint32_t* charts, uint32_t count);
-/* ADR-D01.65 (ABI 10; K2 adds pattern 6 just moved and bits 6..7 role): one byte per piece on channel 3
- * (bits 24..31). Bits 0..2: 0..6 (7 refused); bits 3..5: 0..4 (5..7 refused); bits 6..7: 0..3 role.
- * Dropped on adoption; roles draw inside the outline before patterns/marks; conflict bypasses focus dim/hide;
- * ID pass and reference panes ignore channel 3. Both tables are device-free, survive recovery, clear on unload. */
+/* ADR-D01.65 (ABI 10; K2 adds pattern 6 and the roles): one byte per piece on channel 3, packed into bits 24..31 of
+ * the style word. Bits 0..2 select none, protected, conflict, unchecked prefix, preview, stale or just moved (0..6);
+ * bits 3..5 select none, orbit, position, identity or block (0..4); bits 6..7 select no role or one of three (0..3).
+ * Other values are refused. Like the other channels this byte is dropped on a new adoption. The table applies in all
+ * panes after tint, outline, ghost and dim, before the colour matrix; a role is drawn inside the outline, before the
+ * patterns and marks. Conflict bypasses focus dim and hide in the colour pass. The ID pass uses the original focus and
+ * ignores the status channel, as reference panes do. A NULL table clears it. Like sa2_view_style_set, both tables are
+ * device-free, survive recovery and are forgotten on scene unload. A missing table or zero status bytes leave drawing
+ * unchanged. */
 #define SA2_STYLE_CHANNEL_STATUS 3u
 #define SA2_STATUS_CONFLICT 2u
 #define SA2_STATUS_JUST_MOVED 6u
