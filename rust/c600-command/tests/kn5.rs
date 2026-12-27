@@ -815,6 +815,13 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P4: a test hook as `fault_replace_head` is, for a record that no journal gives; a product build has none.
     // A page of a macro's turns remembers a word that is not only the solver's own, as a page's action does.
     let library = [("macro_word", false), ("fault_replace_record", true)];
+    // K2 jumble.scramble: the host takes a jumbled scramble job to its worker and reports what came of it; the retry
+    // bound hook is test-only.
+    let scramble = [
+        ("fault_jumble_scramble_retry_bound", true),
+        ("take_jumble_scramble_job", false),
+        ("finish_jumble_scramble_job", false),
+    ];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("check.rs", &check),
@@ -841,7 +848,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("record_file.rs", &[]),
         ("roles.rs", &[]),
         ("run_preview.rs", &runs),
-        ("scramble.rs", &[]),
+        ("scramble.rs", &scramble),
         ("setups.rs", &[]),
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),

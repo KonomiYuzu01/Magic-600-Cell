@@ -32,17 +32,14 @@ use c600_kernel::json::Value;
 use c600_kernel::{Kernel, Recipe, Snapshot, PIECES};
 
 use super::marks::{Marks, RESTORE_ROW};
-use super::scramble::{self, Scramble, SCRAMBLE_ROW};
-use super::{solving, CommandLayer, Tree, PARTIAL_UNDO_ROW};
+use super::scramble::{self, Scramble, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
+use super::{solving, CommandLayer, Tree, JUMBLE_WORD_ROW, PARTIAL_UNDO_ROW};
 use crate::documents::LOG_IMPORT_ROW;
 use crate::jumble::JUMBLE_TWIST_ROW;
 use crate::macros::{literal_digest, Alphabet, MACRO_PREFIX};
 use crate::receipt::Revision;
 use crate::store::{Store, Transaction, TransactionKind};
 use crate::twist::TWIST_ROW;
-
-/// The row whose commit scrambles the jumbled puzzle. It is not built yet.
-const JUMBLE_SCRAMBLE: &str = "jumble.scramble";
 
 /// The moments of a solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,6 +598,17 @@ impl<S: Store> CommandLayer<S> {
         if let Some((made, literal)) = staged.and_then(scramble::staged) {
             self.completion.staged.insert(t.order, Staged { made, literal });
         }
+        if t.kind == TransactionKind::Workspace && t.row == JUMBLE_SCRAMBLE_ROW {
+            let staged = t
+                .records
+                .iter()
+                .find(|w| w.name == JUMBLE_SCRAMBLE_RECORD)
+                .and_then(|w| w.value.as_ref())
+                .and_then(scramble::jumble_staged);
+            if let Some((made, literal)) = staged {
+                self.completion.staged.insert(t.order, Staged { made, literal });
+            }
+        }
     }
 
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
@@ -626,7 +634,7 @@ impl<S: Store> CommandLayer<S> {
             "session.practice" => Some(StepKind::Practice),
             LOG_IMPORT_ROW => Some(StepKind::Import),
             PARTIAL_UNDO_ROW | RESTORE_ROW => None,
-            JUMBLE_SCRAMBLE if word => Some(StepKind::New),
+            JUMBLE_SCRAMBLE_ROW if word => Some(StepKind::New),
             _ if scramble => Some(StepKind::New),
             _ => word.then_some(StepKind::Committed),
         }
@@ -663,10 +671,24 @@ impl<S: Store> CommandLayer<S> {
         if t.row == "session.reset" {
             self.completion.resets.insert(t.order);
         }
-        let commit = t.kind == TransactionKind::Commit && t.row == "operation.execute";
-        let staging = if commit { self.staged_literal(&t.literal) } else { None };
+        let staging = match (t.kind, t.row.as_str()) {
+            (TransactionKind::Commit, "operation.execute") => self.staged_literal(&t.literal),
+            // A jumbled scramble stands in a record of its own, not in a phase of the draft.
+            (TransactionKind::JumbleWord, JUMBLE_WORD_ROW) => {
+                let order = self.origins.get(JUMBLE_SCRAMBLE_RECORD).map(|origin| origin.order);
+                order.filter(|order| self.completion.staged.get(order).is_some_and(|s| s.literal == t.literal))
+            }
+            _ => None,
+        };
         self.completion.scrambles.extend(staging.map(|staging| (t.order, staging)));
         staging.is_some()
+    }
+
+    /// Whether an action that stands before the head committed the scramble of the record `jumble/scramble`.
+    pub(super) fn used_jumble_scramble(&self) -> bool {
+        let Some(staging) = self.origins.get(JUMBLE_SCRAMBLE_RECORD).map(|origin| origin.order) else { return false };
+        let mut commits = self.completion.scrambles.iter().filter(|(_, of)| **of == staging);
+        commits.any(|(commit, _)| self.undo.contains(commit))
     }
 
     /// Every scramble that this session staged, committed or not.

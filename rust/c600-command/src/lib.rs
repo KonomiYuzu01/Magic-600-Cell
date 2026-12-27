@@ -752,7 +752,10 @@ pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
-pub use layer::scramble::{Scramble, SCRAMBLE_ROW};
+pub use layer::scramble::{
+    jumble_scramble_draft, jumble_scramble_letters, BuiltJumbleScramble, JumbleScrambleJob, Scramble, GENERATOR,
+    JUMBLE_GENERATOR, JUMBLE_LATTICE_TURNS, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW,
+};
 pub use layer::setups::TableWay;
 pub use layer::solving;
 pub use layer::{

@@ -19,7 +19,9 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use c600_command::{BuiltCheck, BuiltPreview, CheckJob, CommandLayer, PreviewJob, Store};
+use c600_command::{
+    BuiltCheck, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, JumbleScrambleJob, PreviewJob, Store,
+};
 use c600_jumble::Context as Exact;
 
 use crate::preview::effect::{Built, Whole};
@@ -227,5 +229,57 @@ impl Computing {
 
     pub(crate) fn watch(&mut self, watch: Watch) {
         self.watch = Some(watch);
+    }
+}
+
+/// Jumbled scrambles of one session computed off the frame thread. Dropped after the layer, whose end stops the worker.
+#[derive(Default)]
+pub(crate) struct Scrambling {
+    worker: Option<Worker<JumbleScrambleJob, BuiltJumbleScramble>>,
+    lost: Option<BuiltJumbleScramble>,
+}
+
+impl Scrambling {
+    pub(crate) fn turn<S: Store>(&mut self, layer: &mut CommandLayer<S>) {
+        while let Some(built) = self.next() {
+            if layer.finish_jumble_scramble_job(built).is_some() {
+                self.lost = None;
+            }
+        }
+        if let Some(job) = layer.take_jumble_scramble_job() {
+            if let Some(built) = self.submit(job) {
+                if layer.finish_jumble_scramble_job(built).is_some() {
+                    self.lost = None;
+                }
+            }
+        }
+    }
+
+    fn next(&mut self) -> Option<BuiltJumbleScramble> {
+        match self.worker.as_ref()?.done.try_recv() {
+            Ok(built) => Some(built),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.worker = None;
+                self.lost.take()
+            }
+        }
+    }
+
+    fn submit(&mut self, job: JumbleScrambleJob) -> Option<BuiltJumbleScramble> {
+        if self.worker.is_none() {
+            let work = |job: JumbleScrambleJob| {
+                let lost = job.lost("the scramble computation panicked");
+                catch_unwind(AssertUnwindSafe(move || job.run())).unwrap_or(lost)
+            };
+            self.worker = Worker::start("c600-shell-scramble", work);
+        }
+        self.lost = Some(job.lost("the thread that computed the scramble ended"));
+        let job = match &self.worker {
+            Some(worker) => worker.submit(job).err()?,
+            None => job,
+        };
+        let lost = job.lost("the scramble computation panicked");
+        Some(catch_unwind(AssertUnwindSafe(move || job.run())).unwrap_or(lost))
     }
 }

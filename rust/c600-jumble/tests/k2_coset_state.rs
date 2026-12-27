@@ -532,6 +532,10 @@ fn rule1_no_answer_differs_across_200_words() {
     ];
 
     let mut deep_obs_checked = 0usize;
+    let mut words_left_lattice = 0usize;
+    let mut words_returned_to_lattice = 0usize;
+    let mut admissible_steps = 0usize;
+    let mut blocked_steps = 0usize;
     for &(tag, lat_len, count, mixed, use_ib) in configs {
         let menu = if use_ib { &s.menu_ib } else { &s.menu_ia };
         let non_id = if use_ib { &s.non_id_ib } else { &s.non_id_ia };
@@ -558,6 +562,7 @@ fn rule1_no_answer_differs_across_200_words() {
 
             let steps = if lat_len == 10_000 { 2 } else if lat_len == 100 { 4 } else { 5 };
             let mut applied_history: Vec<(usize, usize)> = Vec::new();
+            let mut left_lattice = false;
             let mut tries = 0usize;
             while applied_history.len() < steps && tries < 80 {
                 tries += 1;
@@ -575,12 +580,20 @@ fn rule1_no_answer_differs_across_200_words() {
                 if out.status == Status::Admissible {
                     assert_eq!(out.inside, old_inside, "{tag} w={w} inside");
                     applied_history.push((cap, item));
+                    admissible_steps += 1;
+                    if st.off_lattice_count() > 0 {
+                        left_lattice = true;
+                    }
                 } else if out.status == Status::Blocked {
+                    blocked_steps += 1;
                     let cert = out.straddle.as_ref().expect("blocked straddle cert");
                     assert!(st.check_certificate(ctx, cap, cert.piece as usize, &cert.point_below, &cert.point_above));
                     let (_, _, all_old) = old.classify(ctx, cap, false);
                     assert!(all_old.iter().any(|c| c == cert), "{tag} w={w} cert in old straddlers");
                 }
+            }
+            if left_lattice {
+                words_left_lattice += 1;
             }
             assert_eq!(st.digest(ctx), old.digest(ctx), "{tag} w={w} end digest");
 
@@ -617,11 +630,18 @@ fn rule1_no_answer_differs_across_200_words() {
                 }
                 assert_eq!(st.off_lattice_count(), 0, "{tag} w={w} back on lattice");
                 assert_eq!(st.digest(ctx), old.digest(ctx), "{tag} w={w} undo digest");
+                if left_lattice {
+                    words_returned_to_lattice += 1;
+                }
             }
             words_checked += 1;
         }
     }
     assert!(words_checked >= 200, "checked {words_checked} words");
+    assert!(words_left_lattice >= 180, "words_left_lattice={words_left_lattice}");
+    assert!(words_returned_to_lattice >= 35, "words_returned_to_lattice={words_returned_to_lattice}");
+    assert!(admissible_steps >= 700, "admissible_steps={admissible_steps}");
+    assert!(blocked_steps >= 20, "blocked_steps={blocked_steps}");
     assert_eq!(deep_obs_checked, configs.len());
 }
 

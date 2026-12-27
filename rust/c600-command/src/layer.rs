@@ -211,6 +211,7 @@ pub use notes::Origin;
 use preview::{Drafted, Ends, Slot, WordDraft};
 pub use preview::{PreviewHead, WordPreview, PREVIEW};
 pub use run_preview::{run_is_stale, RunEnd, RunWord};
+use scramble::{jumble_scramble_letters, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW};
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
 pub const MODE: &str = "jumble_off";
@@ -525,6 +526,14 @@ enum JobKind {
     },
     /// A repair list that the host took to compute it on a worker ([`listing`]).
     Listing(Box<Listing>),
+    /// `jumble.scramble`'s job: the seed, jumble length and per-step retry bound.
+    JumbleScramble {
+        seed: u64,
+        length: u64,
+        retry_bound: u64,
+    },
+    /// A jumbled scramble that the host took to compute it on a worker ([`scramble`]).
+    Scrambling(Box<scramble::Scrambling>),
     /// `operation.check`'s job, which waits or which a worker computes ([`check`]).
     Check(Box<Check>),
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
@@ -781,6 +790,30 @@ pub(crate) struct Jumbled {
     pub(crate) digest: String,
 }
 
+/// The jumbling engine's value after `word` from `head`, under `policy` with the orbits `locked`
+/// ([`CommandLayer::pose_word`], which says what it refuses).
+fn derived_after(
+    twists: &Twists,
+    head: &Jumbled,
+    policy: ProtectionMode,
+    locked: &[usize],
+    word: &[Twist],
+) -> Result<Jumbled, Error> {
+    let ctx = &*twists.context;
+    let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
+    let protect = jumble::protected_pieces(twists, locked);
+    let derivation = levels::derive_flat(ctx, base, identity, word, policy, &protect);
+    let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
+    match derivation.map_err(engine)? {
+        Err(refusal) => Err(refusal.into()),
+        Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
+        Ok(levels::Derivation::Derived(derived)) => {
+            let digest = derived.digest(ctx);
+            Ok(Jumbled { derived, digest })
+        }
+    }
+}
+
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
 /// left, and the exit's record. The digest of the journal to the exit's poses is kept too, so that a later exit does
 /// not read the journal from solved again.
@@ -939,6 +972,13 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     let replaceable = row.id == SET_SAVE_ROW;
     if replaceable && args.get(REPLACE).is_some_and(|replace| !matches!(replace, Value::Bool(_))) {
         return Err(Error::new(code::ARGUMENT_FORM, "`replace` is a boolean"));
+    }
+    // `jumble.scramble` takes `{seed?, length?}` per K2 task contract (superseding frozen table's `policy`).
+    if row.id == JUMBLE_SCRAMBLE_ROW {
+        if !args.keys().all(|name| matches!(name.as_str(), "seed" | "length")) {
+            return Err(Error::new(code::ARGUMENT_FORM, format!("`{JUMBLE_SCRAMBLE_ROW}` takes `seed` and `length`")));
+        }
+        return Ok(args);
     }
     // `jumble.word.commit` names the preview it commits beside its row's arguments (K2 P4, rule 2; draft).
     let shown = row.id == JUMBLE_WORD_ROW;
@@ -1162,6 +1202,12 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The newest complete list of `jumble.repair.list`, by its job, and after it a newer job's answer without rows, of a
     /// blocked or a closed cap (draft). They are transient: a reopen keeps none.
     repairs: Vec<(u64, Value)>,
+    /// Engine-private witness of the staged jumbled scramble; transient, never exported or read out.
+    staged_jumble: Option<Arc<scramble::StagedJumble>>,
+    /// Metadata-only summaries of completed `jumble.scramble` jobs, by job ID; transient.
+    jumble_scramble_results: BTreeMap<u64, Value>,
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    scramble_retry_bound: Option<u64>,
     /// The newest check's job, its answer and what it was made from ([`check`]). It is transient: a reopen keeps none.
     checked: Option<(u64, Value, computing::Basis)>,
     /// The host's provenance reader (PS1.16, KN5.26). Without one, record writes are refused, and so are record
@@ -1279,6 +1325,10 @@ impl<S: Store> CommandLayer<S> {
             filter_state: filters::FilterState::default(),
             comparison: None,
             repairs: Vec::new(),
+            staged_jumble: None,
+            jumble_scramble_results: BTreeMap::new(),
+            #[cfg(any(debug_assertions, feature = "test-hooks"))]
+            scramble_retry_bound: None,
             checked: None,
             blocks: BTreeMap::new(),
             provenance: None,
@@ -1637,7 +1687,9 @@ impl<S: Store> CommandLayer<S> {
                 if stored.records.iter().any(|write| note(write).is_some()) {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
-                if setups::row(&stored.row) {
+                if stored.row == JUMBLE_SCRAMBLE_ROW {
+                    self.replay_jumble_scramble(stored)?;
+                } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
                 } else if !roles::switches(&stored.row)
                     && stored.records.iter().any(|write| reserved_by_row(&write.name))
@@ -2405,13 +2457,15 @@ impl<S: Store> CommandLayer<S> {
                 JobKind::Program(program) => program.row.as_str(),
                 JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
                 JobKind::Repair { .. } | JobKind::Listing(_) => REPAIR_LIST_ROW,
+                JobKind::JumbleScramble { .. } | JobKind::Scrambling(_) => JUMBLE_SCRAMBLE_ROW,
                 JobKind::Check(_) => CHECK_ROW,
                 JobKind::Document { row, .. } => row.as_str(),
             };
-            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_))
+            let running = matches!(job.kind, JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Scrambling(_))
                 || matches!(&job.kind, JobKind::Check(check) if check.job.is_none());
             let progress = match &job.kind {
                 JobKind::Listing(list) => list.progress(),
+                JobKind::Scrambling(scrambling) => scrambling.progress(),
                 JobKind::Check(check) => Some((check.turned.load(Ordering::Relaxed), check.letters as u64)),
                 _ => None,
             };
@@ -2779,6 +2833,8 @@ impl<S: Store> CommandLayer<S> {
         self.fenced.clear();
         self.comparison = None;
         self.repairs.clear();
+        self.staged_jumble = None;
+        self.jumble_scramble_results.clear();
         self.retire_filter_transients();
         self.commit_held = false;
         self.explore = None;
@@ -3099,6 +3155,7 @@ impl<S: Store> CommandLayer<S> {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
                 self.exclusive_free()
             }
+            JUMBLE_SCRAMBLE_ROW => self.jumble_scramble_gate(),
             SAVE_ROW | RESTORE_ROW if self.commit_held => {
                 Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"))
             }
@@ -3393,6 +3450,9 @@ impl<S: Store> CommandLayer<S> {
             if invocation.token.is_some() {
                 return refused(code::TOKEN_INVALID, "the runtime never holds a token (KN5.15)");
             }
+            if row.takes_token() {
+                return refused(code::TOKEN_INVALID, format!("`{}` needs a user-action token", row.id));
+            }
         }
         if self.recovery.is_some() && Self::mutates(&row) {
             return refused(code::READ_ONLY_RECOVERY, "the session is in read-only recovery");
@@ -3456,6 +3516,7 @@ impl<S: Store> CommandLayer<S> {
             JUMBLE_TWIST_ROW => self.twist_menu(caller, invocation, request, &row),
             JUMBLE_WORD_ROW => self.word_commit(caller, invocation, request, &row),
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
+            JUMBLE_SCRAMBLE_ROW => self.admit_jumble_scramble(caller, invocation),
             CHECK_ROW => self.admit_check(invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
@@ -3846,9 +3907,11 @@ impl<S: Store> CommandLayer<S> {
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
-                JobKind::Program(_) | JobKind::Computing(_) | JobKind::Listing(_) | JobKind::Check(_) => {
-                    keep.push_back(job)
-                }
+                JobKind::Program(_)
+                | JobKind::Computing(_)
+                | JobKind::Listing(_)
+                | JobKind::Scrambling(_)
+                | JobKind::Check(_) => keep.push_back(job),
                 JobKind::Preview { .. } | JobKind::Word(_) => {
                     self.build_preview(job);
                     ran += 1;
@@ -3859,6 +3922,10 @@ impl<S: Store> CommandLayer<S> {
                 }
                 JobKind::Repair { cap, chunk } => {
                     self.build_list(&job, cap, chunk);
+                    ran += 1;
+                }
+                JobKind::JumbleScramble { .. } => {
+                    self.build_jumble_scramble(job);
                     ran += 1;
                 }
                 JobKind::Document { row, args, reserved } => {
@@ -6404,13 +6471,19 @@ impl<S: Store> CommandLayer<S> {
         let Some(orbits) = orbits else {
             return refused(code::ARGUMENT_FORM, "`orbits` is a list of orbits");
         };
-        let Some(letters) = args.get("letters").and_then(Value::as_array).filter(|letters| !letters.is_empty()) else {
-            return refused(code::ARGUMENT_FORM, "`letters` is a non-empty list of menu letters with their caps");
-        };
         let Some(id) = nat(args.get(PREVIEW)) else {
             return refused(code::ARGUMENT_FORM, "`preview` is the number of the preview that shows the word");
         };
-        let (word, rotations) = self.menu_word(letters)?;
+        let hidden_scramble = args.get("letters") == Some(&jumble_scramble_letters());
+        let explicit = if hidden_scramble {
+            None
+        } else {
+            let Some(letters) = args.get("letters").and_then(Value::as_array).filter(|letters| !letters.is_empty())
+            else {
+                return refused(code::ARGUMENT_FORM, "`letters` is a non-empty list of menu letters with their caps");
+            };
+            Some(self.menu_word(letters)?)
+        };
         if self.jumbled.is_none() {
             return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
         }
@@ -6433,8 +6506,39 @@ impl<S: Store> CommandLayer<S> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return refused(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
         }
-        self.shown_word(id, token.preview.as_ref(), &word)?;
-        let mut adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
+        let (word, rotations) = match explicit {
+            Some((word, rotations)) => {
+                self.shown_word(id, token.preview.as_ref(), &word)?;
+                (word, rotations)
+            }
+            None => {
+                let Some(bound) = token.preview.as_ref() else {
+                    return refused(code::NO_FRESH_PREVIEW, format!("no frame shows preview {id}"));
+                };
+                let slot = self.shown_slot(id, bound)?;
+                let Slot::Word(p) = slot else {
+                    return refused(code::TOKEN_MISMATCH, format!("preview {id} shows another word"));
+                };
+                let matches_record = self.current_jumble_scramble_record().is_some_and(|r| r.literal == p.literal);
+                if !p.hidden || !matches_record {
+                    return refused(code::TOKEN_MISMATCH, format!("preview {id} does not show the staged scramble"));
+                }
+                if !self.slot_fresh(slot) || slot.deps != bound.deps {
+                    return refused(code::REVISION_CHANGED, "the preview's dependencies changed");
+                }
+                (p.word.clone(), p.rotations.clone())
+            }
+        };
+        // What the preview's computation derived for this head; another word is derived below.
+        let derived = self.derived_word(id);
+        if derived.as_ref().is_some_and(|value| value.digest != post) {
+            return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
+        }
+        // The scramble begins a solve: the time that runs stops first and stays with the solve that ends.
+        if hidden_scramble && self.timer_open() {
+            self.pause_timer()?;
+        }
+        let mut adoption = self.plan_poses(Meta::of(caller, invocation, request), word, None, rotations, derived)?;
         adoption.preview = Some(id);
         if adoption.transaction.post != post {
             return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
@@ -6445,14 +6549,14 @@ impl<S: Store> CommandLayer<S> {
     /// A pose move with Jumble on (FP.31's `jumble_move`, JI.27; draft): [`CommandLayer::plan_poses`] for `twist`, an
     /// item of the pinned menu, with `rotation`, the move's rotation record, which the journal keeps.
     fn plan_pose(&self, meta: Meta, twist: Twist, rotation: Value) -> Result<Adoption, Error> {
-        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new())
+        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new(), None)
     }
 
     /// A word commit with Jumble on (`jumble_word`; ADR-D01.12, revision 6; draft): [`CommandLayer::plan_poses`] for
     /// `word`, items of the pinned menu in the order they apply, with `rotations`, their rotation records in that
     /// order, which the journal keeps.
     fn plan_word(&self, meta: Meta, word: Vec<Twist>, rotations: Vec<Value>) -> Result<Adoption, Error> {
-        self.plan_poses(meta, word, None, rotations)
+        self.plan_poses(meta, word, None, rotations, None)
     }
 
     /// A pose action with Jumble on (JI.27; draft): the head hash, then `word` derived from the head's value in one
@@ -6467,11 +6571,12 @@ impl<S: Store> CommandLayer<S> {
         word: Vec<Twist>,
         rotation: Option<Value>,
         rotations: Vec<Value>,
+        derived: Option<Jumbled>,
     ) -> Result<Adoption, Error> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
-        let jumbled = self.pose_word(&word)?;
+        let jumbled = derived.map_or_else(|| self.pose_word(&word), Ok)?;
         let kind = match rotation {
             Some(_) => TransactionKind::JumbleMove,
             None => TransactionKind::JumbleWord,
@@ -6546,19 +6651,7 @@ impl<S: Store> CommandLayer<S> {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };
-        let ctx = &*twists.context;
-        let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
-        let protect = jumble::protected_pieces(twists, self.protected.orbits());
-        let derivation = levels::derive_flat(ctx, base, identity, word, self.policy, &protect);
-        let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-        match derivation.map_err(engine)? {
-            Err(refusal) => Err(refusal.into()),
-            Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
-            Ok(levels::Derivation::Derived(derived)) => {
-                let digest = derived.digest(ctx);
-                Ok(Jumbled { derived, digest })
-            }
-        }
+        derived_after(twists, head, self.policy, self.protected.orbits(), word)
     }
 
     /// The jumbling engine's value at node `to` for an undo whose exact inverse the menu does not hold (draft): the
@@ -6915,6 +7008,12 @@ const OWNERS: [(&str, &str); 8] = [
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
 /// customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if name == JUMBLE_SCRAMBLE_RECORD {
+        return Err(Error::new(
+            code::ARGUMENT_FORM,
+            format!("`{JUMBLE_SCRAMBLE_RECORD}` is reserved; only `{JUMBLE_SCRAMBLE_ROW}` writes it"),
+        ));
+    }
     if solving::reserved(name) {
         return Err(Error::new(code::ARGUMENT_FORM, "only the solving rows write the current target and draft"));
     }
@@ -6938,6 +7037,9 @@ fn reserved_name(name: &str) -> Result<(), Error> {
 
 /// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
 fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if name == JUMBLE_SCRAMBLE_RECORD {
+        return transaction.row == JUMBLE_SCRAMBLE_ROW;
+    }
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
@@ -6956,7 +7058,11 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
-    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name) || roles::reserved(name)
+    name == JUMBLE_SCRAMBLE_RECORD
+        || name.starts_with(GRIP_PREFIX)
+        || name.starts_with(MACRO_PREFIX)
+        || solving::reserved(name)
+        || roles::reserved(name)
 }
 
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of
