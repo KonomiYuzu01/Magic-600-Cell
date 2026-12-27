@@ -440,8 +440,8 @@ def build_host(executable, nupkgs, route="texture", stages_source=None, dxc=None
         # Godot reads res://override.cfg over the verbatim project.godot (C9 U4).
         shutil.copyfile(OVERRIDE, project / "override.cfg")
         # Embed W3's exact inputs in the guarded assembly. The run never opens a checkout or session.
-        for source in W3_INPUTS:
-            shutil.copyfile(ROOT / source, project / Path(source).name)
+        for name in W3_INPUTS:
+            shutil.copyfile(ROOT / name, project / Path(name).name)
     print(f"dotnet build: {project}", flush=True)
     command = ["dotnet", "build", "SA2Smoke.csproj", "-c", "Debug", "-nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false"]
     run_logged(command, project, env, 900, logs / "dotnet-build")
