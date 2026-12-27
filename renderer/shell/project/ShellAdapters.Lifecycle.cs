@@ -596,6 +596,12 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         // The host's answer would wait for a key that is on its way.
         public HostPreview? Preview() => !_seat.Waits() && _seat.Library is { } library && library.PreviewState(_seat.Host) == HostLibrary.Ok
             ? HostPreview.Read(library.Answer(_seat.Host)) : null;
+        public (ulong Done, ulong Total)? Progress(ulong job) => !_seat.Waits() && _seat.Library is { } library && library.Jobs(_seat.Host) == HostLibrary.Ok
+            ? SolveMix.ReadProgress(library.Answer(_seat.Host), job) : null;
+        public string? JobResult(string command, string request, string digest) => !_seat.Waits() && _seat.Library is { } library && library.JobResult(_seat.Host, command, request, digest) == HostLibrary.Ok
+            ? library.Answer(_seat.Host) : null;
+        public string? PreviewResult(ulong id) => !_seat.Waits() && _seat.Library is { } library && library.PreviewResult(_seat.Host, id) == HostLibrary.Ok
+            ? library.Answer(_seat.Host) : null;
         public string? Held() => _seat.Why(D02.ShellPreview.CommitRow, null);
         // The sheet may be closing right now, or another one opening.
         public void Tell() => Callable.From(_tells).CallDeferred();
@@ -791,9 +797,11 @@ internal sealed partial class SolveStartView : VBoxContainer
 {
     private readonly Button _solved = Choice("Solved"), _mixed = Choice("Mixed"), _more = Choice("More"), _confirm;
     private readonly LineEdit _turns = Field("Turns", MixWish.Usual.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)), _seed = Field("Seed", "random");
+    private readonly Label _turnsLabel = ChromeWidgets.Text(MixWay.Standard.Field);
     private readonly HBoxContainer _fields = new();
     private readonly Label _why = ChromeWidgets.Text("");
     private readonly Action<MixWish?> _chosen;
+    private MixWay? _way;
 
     /// <param name="confirm">The question's Confirm.</param>
     /// <param name="chosen">Takes the solver's choice: how the solve is mixed, or null for solved.</param>
@@ -808,11 +816,11 @@ internal sealed partial class SolveStartView : VBoxContainer
             button.Pressed += Take;
             row.AddChild(button);
         }
-        foreach (var field in new[] { _turns, _seed })
+        foreach (var (field, label) in new[] { (_turns, _turnsLabel), (_seed, ChromeWidgets.Text(_seed.Name)) })
         {
             field.TextChanged += _ => Take();
             field.TextSubmitted += _ => _confirm.GrabFocus();
-            _fields.AddChild(ChromeWidgets.Text(field.Name));
+            _fields.AddChild(label);
             _fields.AddChild(field);
         }
         _why.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -825,6 +833,8 @@ internal sealed partial class SolveStartView : VBoxContainer
     public void Of(string puzzle)
     {
         var missing = SessionLifecycle.NoMix(puzzle);
+        _way = SessionLifecycle.WayOf(puzzle);
+        _turnsLabel.Text = (_way ?? MixWay.Standard).Field;
         _mixed.Disabled = missing is not null;
         _mixed.TooltipText = missing ?? _mixed.Text;
         if (missing is not null)
@@ -838,7 +848,7 @@ internal sealed partial class SolveStartView : VBoxContainer
     {
         string? why = null;
         var mixed = _mixed.ButtonPressed;
-        var mix = mixed ? MixWish.Read(_turns.Text, _seed.Text, out why) : null;
+        var mix = mixed ? MixWish.Read(_turns.Text, _seed.Text, out why, _way) : null;
         _more.Visible = mixed;
         _fields.Visible = mixed && _more.ButtonPressed;
         _why.Text = why ?? (_mixed.Disabled ? $"{_mixed.Text}: {_mixed.TooltipText}" : "");

@@ -173,6 +173,7 @@
   "SolvePicture": "presses shows",
   "SolveQuestionSheet": "_question",
   "SolveRail": "asked finished present unfinished",
+  "SolveStartView": "_way",
   "SolveStrip": "Opened Pressed named placed present refused ways",
   "Sounds": "_of _softer _turned",
   "StripAdapter": "_drawn _sought",
@@ -507,7 +508,7 @@
   "SessionServices.Awaited": "End",
   "SolveEvents": "Facts Present asked due earned foreign jobs last left list missing moved of order over preview revision since stands told tries uncertain waiting window",
   "SolveFilter.Solve": "Around Asked AskedText Before Coming Command Current Depth Doing Done Drawn Everything Failed Job Layer Marks Missed Near Now Orbits Problem Replaces Rest Saving Serial Text Told Wait Wanted WasTold",
-  "SolveMix": "At Held Left Made Why asked began preview refused staged waits",
+  "SolveMix": "At Held Left Made Progress Why asked began draw drawCommand drawPolled drawReceipt drawRequest drawUndo preview previewing refused staged waits",
   "TintLegendRow": "Line groups shape",
   "TintSwatch": "colour",
   "TuningPreset": "Value"
