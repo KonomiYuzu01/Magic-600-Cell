@@ -424,14 +424,16 @@ fn key(s: &c600_display::pick::FrameStamp) -> [u64; 4] {
 impl Host {
     pub(crate) fn list(&self, row: &crate::results::ResultRow, answer: &Value) {
         let Some(r) = self.0.filter(|_| row.kind == "repair_list") else { return };
+        // A job can end without handing over a list. Its terminal fate is already recorded.
+        let (Some(base), Some(value)) = (&row.made,&row.value) else { return };
         let stale = answer.get("stale") == Some(&Value::Bool(true));
-        let (Some(base), Some(value)) = (&row.made,&row.value) else { return r.lose() };
-        let cap = value.get("parameters").and_then(|p| p.get("cap")).and_then(Value::as_i64);
+        let cap = value.get("parameters").and_then(|p| p.get("cap")).and_then(Value::as_i64)
+            .and_then(|n| u64::try_from(n).ok());
         let (Some(cap),Some(state)) = (cap,digest(&base.digest)) else { return r.lose() };
         let rows = value.get("rows").unwrap_or(&Value::Null);
         let end = if stale { 1 } else if value.get("status").and_then(Value::as_str) != Some("completed") { 2 } else { 0 };
         let hash = sha256(rows.canonical().as_bytes());
-        r.state().tell(Row::List { id: row.job, command: sha256(row.command.as_bytes()), cap: cap as u64, state,
+        r.state().tell(Row::List { id: row.job, command: sha256(row.command.as_bytes()), cap, state,
             revision: base.state, protection: base.protection, len: rows.as_array().map_or(0, |a| a.len() as u64), hash, end });
     }
 
@@ -762,6 +764,36 @@ mod os {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn j5_list_without_a_value_keeps_recording() {
+    refusal_bits(|solve| {
+        let record = solve.record.unwrap();
+        // The fixture owns the pipe and stops it after this call.
+        let host = std::mem::ManuallyDrop::new(Host(Some(record), None, 0));
+        let mut row = crate::results::ResultRow {
+            opening: String::new(), owner: crate::results::M6H_JOB_SESSION, job: 1, command: "c".into(),
+            request: String::new(), row: None, kind: "repair_list", digest: String::new(),
+            revision: None, state: String::new(), made: None, reads: None, effect: None, value: None,
+        };
+        let before = record.state().seq;
+        host.list(&row, &Value::Null);
+        row.made = Some(c600_command::Revision {
+            session: "s".into(), epoch: 1, identity: "i".into(), mode: "", head: "e1".into(),
+            state: 1, workspace: 0, protection: 0, digest: hex(&[1; 32]),
+        });
+        host.list(&row, &Value::Null);
+        let answer = |cap| json::object([("parameters", json::object([("cap", Value::Int(cap))])),
+            ("status", text("completed")), ("rows", Value::Array(vec![]))]);
+        row.value = Some(answer(57));
+        host.list(&row, &Value::Null);
+        assert_eq!(record.state().lost, 0);
+        assert_eq!(record.state().seq, before + 1);
+        row.value = Some(answer(-1));
+        host.list(&row, &Value::Null);
+        assert_eq!(record.state().lost, 1, "a malformed completed cap must not wrap");
+    });
+}
 
 #[cfg(test)]
 pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {

@@ -39,7 +39,7 @@ def build():
 
 def play(folder, twin, host, maker):
     world = folder / "world"
-    task = twin if twin in ("M7", "M8") else "M1"
+    task = twin.split("_")[0] if twin.startswith(("M7", "M8")) else "M1"
     tasks = ["--task", task] + (["--task", "M4"] if twin == "second" else [])
     subprocess.run([maker, "--assets", ROOT / "assets", "--menu", ROOT / "research/jumbling/fixtures/wj-I_a.json",
                     "--out", world, *tasks], check=True, stdout=subprocess.DEVNULL)
@@ -74,7 +74,7 @@ def play(folder, twin, host, maker):
                     outcome = "interrupted" if twin == "unknown" and len(pictures) == 7 else DONE
                     tell("became", events=[1], outcome=outcome)
                     pending = False
-                frame = len(pictures) + (message.strip() != ">> held")
+                frame = (pictures[-1][0] if pictures else 0) + (message.strip() != ">> held")
                 pictures.append([frame, solve(journal.read_bytes())["frames"]])
                 image = sha(str(frame).encode())
                 tell("seen", frame=image, previews=0)

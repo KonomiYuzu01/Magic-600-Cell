@@ -24,38 +24,69 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let prepared = if lines.len()==3 { 0 } else { 3 };
     let at = |r:&Value| host("action").rev().find(|a| seq(a)<seq(r)).and_then(|a| n(a,"order").ok()).unwrap_or(prepared);
     if lines.len() == 3 {
-        let Some(on) = moved.iter().position(|e| is(e,"jumble_on")) else { lines.fill(Failed); return Ok(()) };
-        let episode = &moved[on..];
-        let end = episode.iter().position(|e| is(e,"jumble_off"));
-        let middle = &episode[1..end.unwrap_or(episode.len())];
-        lines[0] = verdict(middle.iter().any(|e| n(e,"off_lattice")==Ok(1)));
-        // A successful exit already checked exact projection, centres and nu at the preceding head.
-        lines[2] = verdict(end.is_some_and(|i| episode[i].get("after")==episode[0].get("before"))
-            && middle.last().is_some_and(|e| matches!(s(e,"kind"),Ok("turn"|"undo"|"redo"|"word")) && n(e,"off_lattice")==Ok(0)));
-        for off in host("dispatch").filter(|r| route(r,"jumble.off")) {
-            let done = one(host("end").filter(|r| by(r,off)))?;
-            if s(done,"fate")? != "refused" { continue }
-            let why = one(host("refused").filter(|r| by(r,off)))?;
-            input(off)?;
-            let order = at(off);
-            let blocked = middle.iter().any(|e| n(e,"number")==Ok(order) && n(e,"off_lattice")==Ok(1));
-            let code = sha256_hex(b"KN5:input.jumble_off_pieces_off_lattice");
-            lines[1] = verdict(blocked && seq(off)<seq(why) && seq(why)<seq(done) && at(done)==order
-                && n(why,"actions")? == 0 && s(why,"command")? == code);
-            if lines[1] == Passed { break }
+        lines.fill(Failed);
+        let score = |trial:&[Outcome]| trial.iter().filter(|&&v| v == Passed).count();
+        for (i,on) in moved.iter().enumerate().filter(|(_,e)| is(e,"jumble_on")) {
+            let rest = &moved[i+1..];
+            let end = rest.iter().position(|e| is(e,"jumble_off"));
+            let middle = &rest[..end.unwrap_or(rest.len())];
+            let mut trial = [Failed;3];
+            trial[0] = verdict(middle.iter().any(|e| n(e,"off_lattice")==Ok(1)));
+            // A successful exit already checked exact projection, centres and nu at the preceding head.
+            trial[2] = verdict(end.is_some_and(|j| rest[j].get("after")==on.get("before"))
+                && middle.last().is_some_and(|e| matches!(s(e,"kind"),Ok("turn"|"undo"|"redo"|"word")) && n(e,"off_lattice")==Ok(0)));
+            let until = end.map(|j| n(rest[j],"number")).transpose()?.unwrap_or(u64::MAX);
+            let range = n(on,"number")?..until;
+            for off in host("dispatch").filter(|r| route(r,"jumble.off")) {
+                let order = at(off);
+                if !range.contains(&order) { continue }
+                let done = one(host("end").filter(|r| by(r,off)))?;
+                if s(done,"fate")? != "refused" { continue }
+                let why = one(host("refused").filter(|r| by(r,off)))?;
+                // A layout or draft can be the latest journal head without moving any piece.
+                let head = one(entries.iter().filter(|e| n(e,"number")==Ok(order)))?;
+                if n(head,"off_lattice")? != 1 || seq(off)>=seq(why) || seq(why)>=seq(done) || at(done)!=order
+                    || n(why,"actions")? != 0 || s(why,"command")? != sha256_hex(b"KN5:input.jumble_off_pieces_off_lattice") { continue }
+                match input(off) {
+                    Ok(_) => { trial[1]=Passed; break }
+                    Err(Unprovable) => trial[1]=Unprovable,
+                    Err(other) => return Err(other),
+                }
+            }
+            if score(&trial) > score(lines) { lines.copy_from_slice(&trial) }
+            if score(lines) == 3 { break }
         }
         return Ok(())
     }
 
     lines[4] = verdict(history(moved,initial)?);
-    let marked = host("events").any(|r| n(r,"actions")!=Ok(0));
-    if marked { lines[0] = Failed; lines[1] = Failed }
+    if let Some(first) = host("events").next() {
+        // Even a sample (job zero) is a display. An unexplained name cannot prove
+        // that the solver named a cap, and a contradictory input stays contradictory.
+        let mut prior = host("decision").take_while(|r| seq(r)<seq(first)).peekable();
+        if prior.peek().is_none() { lines[0]=Failed; return Ok(()) }
+        let mut named = false;
+        for decision in prior {
+            match input(decision) {
+                Ok(_) => { named=true; break }
+                Err(Unprovable) => continue,
+                Err(other) => return Err(other),
+            }
+        }
+        if !named { return Err(Unprovable) }
+    }
+    // Coverage can rebuild the same list with the solver's focus. Only the first
+    // mount of each job says whether the program marked anything on open.
+    let mut displays = BTreeMap::new();
+    for shown in host("events") {
+        displays.entry(n(shown,"id")?).or_insert(shown);
+    }
     let mut requests = BTreeMap::new();
     for d in host("dispatch").filter(|r| route(r,"jumble.repair.list")) {
         let admitted = one(host("end").filter(|r| by(r,d)))?;
         if s(admitted,"fate")? == "refused" { continue }
         let named = host("decision").rev().find(|r| seq(r)<seq(d)).ok_or(Unprovable)?;
-        if n(named,"press")? == 0 || n(d,"press")? == 0 || n(d,"decision")? != 1 || named.get("look") != d.get("look") {
+        if n(d,"decision")? != 1 || named.get("look") != d.get("look") {
             lines[0] = Failed;
             return Ok(())
         }
@@ -66,22 +97,44 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
         if seq(named)>=seq(begin) || seq(job)<=seq(d) { lines[0]=Failed; return Ok(()) }
         requests.insert(s(begin,"command")?,d);
     }
+    let mut lists = BTreeMap::new();
     for r in host("rows") {
         let d = requests.get(s(r,"command")?).ok_or(Unprovable)?;
         if seq(d)>=seq(r) || r.get("look")!=d.get("look") { lines[0]=Failed; return Ok(()) }
+        // Reading a result again does not replace the handoff that led to its display.
+        lists.entry(n(r,"id")?).or_insert((r,*d));
     }
-    if !requests.is_empty() { lines[0]=verdict(!marked) }
-    let list = host("rows").next_back().ok_or(Unprovable)?;
-    let job = n(list,"id")?;
-    let cap = n(list,"look")?;
-    let request = *requests.get(s(list,"command")?).ok_or(Unprovable)?;
-    let base = one(entries.iter().filter(|e| n(e,"number")==Ok(at(request))))?;
-    let displayed = host("events").find(|r| n(r,"id")==Ok(job)).ok_or(Unprovable)?;
-    let fresh = |r:&Value| entries.iter().find(|e| n(e,"number")==Ok(at(r))).is_some_and(|e|
+    if !requests.is_empty() { lines[0]=verdict(displays.values().all(|r| n(r,"actions")==Ok(0))) }
+    let fresh = |list:&Value,r:&Value| entries.iter().find(|e| n(e,"number")==Ok(at(r))).is_some_and(|e|
         e.get("revision")==list.get("order") && e.get("protection")==list.get("epoch") && e.get("after")==Some(initial));
-    let valid = cap == 57 && seq(list)<seq(displayed) && fresh(request) && fresh(list) && fresh(displayed)
-        && n(list,"actions")? == 0 && !marked && list.get("state")==base.get("after");
-    if !valid { lines[1] = Failed; return Ok(()) }
+    let live = |list:&Value,request:&Value,shown:&Value| n(list,"look")==Ok(57) && seq(list)<seq(shown)
+        && fresh(list,request) && fresh(list,list) && fresh(list,shown)
+        && n(list,"actions")==Ok(0) && list.get("state")==Some(initial);
+    let choice = if let Some(commit) = moved.first() {
+        let action = one(host("action").filter(|a| a.get("order")==commit.get("number")))?;
+        let execute = one(host("dispatch").filter(|d| by(action,d)))?;
+        if !is(commit,"word") || !route(execute,"jumble.word.commit") || !commit.get("origin").is_some_and(|o| is(o,"repair")) {
+            lines[2]=Failed; return Ok(())
+        }
+        let pick = host("actions").rev().find(|p| seq(p)<seq(execute)).ok_or(Unprovable)?;
+        Some((commit,execute,pick))
+    } else { None };
+    let job = if let Some((_,_,pick)) = choice {
+        let job = n(pick,"id")?;
+        if !lists.contains_key(&job) && !displays.contains_key(&job) && !displays.is_empty() {
+            lines[2]=Failed; return Ok(())
+        }
+        job
+    } else {
+        lines[2]=Failed;
+        // Without a commit, assess the newest C58 list actually displayed while live.
+        *displays.iter().filter(|(id,shown)| lists.get(id).is_some_and(|&(list,d)| live(list,d,shown)))
+            .max_by_key(|(_,shown)| seq(shown)).ok_or(Unprovable)?.0
+    };
+    let &(list,request) = lists.get(&job).ok_or(Unprovable)?;
+    let displayed = *displays.get(&job).ok_or(Unprovable)?;
+    let cap = n(list,"look")?;
+    if !live(list,request,displayed) || n(displayed,"actions")? != 0 { lines[1] = Failed; return Ok(()) }
     let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
     let ctx = &exact.ctx;
     // M8 starts at the prepared crossing and two pose moves. Rebuild only from checked matrices.
@@ -102,18 +155,12 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let tag = u64::from_str_radix(&hash[..15],16).unwrap();
     lines[1] = verdict(s(&kernel,"status")?=="completed" && n(list,"rows")? == pairs.len() as u64
         && s(list,"last")? == hash && n(displayed,"row")? == tag);
-    let Some(commit) = moved.first() else { lines[2]=Failed; return Ok(()) };
-    let action = one(host("action").filter(|a| a.get("order")==commit.get("number")))?;
-    let execute = one(host("dispatch").filter(|d| by(action,d)))?;
-    if !is(commit,"word") || !route(execute,"jumble.word.commit") || !commit.get("origin").is_some_and(|o| is(o,"repair")) {
-        lines[2]=Failed; return Ok(())
-    }
+    let Some((commit,execute,pick)) = choice else { return Ok(()) };
     let preview = one(host("previews").filter(|r| r.get("id")==execute.get("previews")))?;
     let build = host("dispatch").rev().find(|d| route(d,"operation.preview") && seq(d)<seq(preview)).ok_or(Unprovable)?;
     if n(build,"decision")? != 1 { lines[2]=Failed; return Ok(()) }
-    let pick = host("actions").rev().find(|p| seq(p)<seq(execute)).ok_or(Unprovable)?;
-    let chosen = seq(displayed)<input(pick)? && seq(pick)<seq(build) && n(pick,"id")? == job
-        && fresh(pick) && fresh(execute) && n(pick,"row")? > 0
+    let chosen = seq(displayed)<input(pick)? && seq(pick)<seq(build)
+        && fresh(list,pick) && fresh(list,execute) && n(pick,"row")? > 0
         && !host("events").any(|r| seq(r)>seq(displayed) && seq(r)<seq(execute) && n(r,"id")!=Ok(job))
         && !requests.values().any(|d| seq(d)>seq(request) && seq(d)<seq(execute));
     if !chosen { lines[2] = Failed; return Ok(()) }
