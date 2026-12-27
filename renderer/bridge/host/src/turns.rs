@@ -277,7 +277,7 @@ pub struct Turns {
     record: Value,
     folder: PathBuf,
     /// The solve in the record of the run.
-    solve: Solve,
+    pub(crate) solve: Solve,
     /// Boxed: a session is moved by value where it is opened, handed over and sent to the key worker, and the layer is most
     /// of it. Unboxed, an opening alone took more than the megabyte that a Windows main thread has.
     layer: Option<Box<CommandLayer<JournalStore>>>,
@@ -1159,6 +1159,8 @@ impl Turns {
         let mut steps = Vec::new();
         if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
+            work.route(input.as_ref(), &row, &args);
+            work.refusal(answer.as_ref(), &at, &after);
             let work = self.solve.answer(layer, work, answer.as_ref().ok(), after.order);
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
@@ -1210,10 +1212,12 @@ impl Turns {
                 self.open.push(open);
                 continue;
             }
-            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
+            open.work.refusal(Ok(&receipt), &at, &after);
+            self.solve.preview(layer, open.job);
+            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
             steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));
         }

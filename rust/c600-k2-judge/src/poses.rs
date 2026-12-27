@@ -29,6 +29,12 @@ pub(crate) struct Exact {
 }
 
 impl Exact {
+    pub(crate) fn single(&self, cap: usize, item: usize, steps: &Value) -> bool {
+        let turn = self.menu.item_at(&self.ctx, cap, item).ok();
+        let word = turn.and_then(|t| t.kidx).and_then(|k| self.ctx.kplus.a4_word(cap, k));
+        word.is_some_and(|w| !w.is_empty() && *steps == Value::Array(w.into_iter().map(Value::Int).collect()))
+    }
+
     pub fn load(root: &Path) -> Result<Self> {
         let ctx = Context::load(&root.join("assets")).map_err(engine)?;
         let data = fs::read(root.join("research/jumbling/fixtures/wj-I_a.json"))?;

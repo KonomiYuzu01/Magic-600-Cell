@@ -1,6 +1,8 @@
 //! J1: the private stream of a run against ends that were kept apart from it. The rows are written here as the program
 //! and the driver would write them, beside real solves; the counts of the ends come from the work itself.
 mod support;
+#[path = "evidence/m1.rs"]
+mod m1;
 use c600_digest::sha256_hex;
 use c600_k2_judge::{evidence, Failure};
 use c600_session::journal::scan;
