@@ -257,6 +257,7 @@ TIME_LIMIT_SECONDS = 1200
 LONG_CHECK_SECONDS = {
     "tests/test_language_rust.py": 3600,
     "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_render_ffi.py": 2100,  # each of its parts builds the bridge first
     "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
 }
 # Extra environment variables passed to a check only in the full tier.
