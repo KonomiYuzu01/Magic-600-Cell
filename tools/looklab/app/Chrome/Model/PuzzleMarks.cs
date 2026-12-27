@@ -42,6 +42,9 @@ public sealed class PuzzleMarks
     {
         seen.Add(name);
         seen.Add(view with { Q = Array.Empty<double>(), FocusPole = null, Chart = null });
+        // A record's own number is a sum: two signs that change together leave it as it was.
+        seen.Add(view.PanX);
+        seen.Add(view.PanY);
         foreach (var number in view.Q) seen.Add(number);
         foreach (var number in view.FocusPole ?? Array.Empty<double>()) seen.Add(number);
     }

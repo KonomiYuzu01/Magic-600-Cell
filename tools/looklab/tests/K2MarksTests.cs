@@ -320,9 +320,13 @@ internal static partial class Program
         Check(PuzzleMarks.Carries("Global", split: true) && PuzzleMarks.Carries("Global", split: false), "Global lost its marks");
         Check(PuzzleMarks.Carries("Local", split: false) && PuzzleMarks.Carries("Local antipode", split: false), "a whole Local lost its marks");
         Check(!PuzzleMarks.Carries("Local", split: true) && !PuzzleMarks.Carries("Local inside", split: true), "a half of Local carries marks");
-        Check(Repo(K2MarksAdapterPath).Contains("if (!Carries(pane)) return null;", StringComparison.Ordinal), "the marks do not ask");
-        Check(Repo("renderer/shell/project/ShellAdapters.Strip.cs").Contains("if (!PuzzleMarksOverlay.Carries(pane)) return null;", StringComparison.Ordinal), "the squares do not ask");
-        Check(Repo("renderer/shell/project/ShellAdapters.Find.cs").Contains("Panes.Where(PuzzleMarksOverlay.Carries)", StringComparison.Ordinal), "the ring does not ask");
+        // The window's one answer, which also waits for the split that is still on the screen; and each of the three takes it.
+        string body = K2P4Body(Repo("renderer/shell/project/Shell.Piece.cs"), "PiecePanes(CorePlaces places)");
+        Check(body.Contains("var split = (D02.ShellSlice.Split || _panedSplit) && !D02.ShellRaw.On;", StringComparison.Ordinal)
+            && body.Contains("PuzzleMarks.Carries(pane.Name, split)", StringComparison.Ordinal), "the window does not ask");
+        Check(Repo(K2MarksAdapterPath).Contains("(long views, _, _stepPanes) = seat.Panes(tables.Core);", StringComparison.Ordinal), "the marks take the halves");
+        Check(Repo("renderer/shell/project/ShellAdapters.Strip.cs").Contains("var (views, _, panes) = seat.Panes(tables.Core);", StringComparison.Ordinal), "the squares take the halves");
+        Check(Repo("renderer/shell/project/ShellAdapters.Find.cs").Contains("seat.Panes(tables.Core).Whole.SelectMany(", StringComparison.Ordinal), "the ring takes the halves");
     }
 
     // Repair 2: Local hidden, Global resized -> GripPanes hands out the drawn rectangle (_area), not the ahead opening.
@@ -363,6 +367,7 @@ internal static partial class Program
         Check(Key(("Global", global), ("Local antipode", raw)) != now, "the pane's name was forgotten");
         Check(Key(("Global", global), ("Local", raw with { RawSign = -1 })) != now, "the raw chart's side was forgotten");
         Check(Key(("Global", global with { Zoom = 2 }), ("Local", raw)) != now, "the zoom was forgotten");
+        Check(Key(("Global", global with { PanX = 5, PanY = 3 })) != Key(("Global", global with { PanX = -5, PanY = -3 })), "two pans that change their signs together were taken for one");
         Check(Key(("Global", global), ("Local", raw with { FocusPole = new double[] { 0, 1, 0, 0 } })) != now, "another pole was forgotten");
         string body = K2P4Body(Repo("renderer/shell/project/Shell.Piece.cs"), "PiecePanes(CorePlaces places)");
         Check(body.Contains("GripPanes(places)", StringComparison.Ordinal) && body.Contains("PuzzleMarks.Count(ref seen, name, view)", StringComparison.Ordinal)

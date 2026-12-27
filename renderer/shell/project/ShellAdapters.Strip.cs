@@ -130,7 +130,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
             return;
         }
         if (Tables() is not { } tables) return;
-        var (views, panes) = seat.Panes(tables.Core);
+        var (views, _, panes) = seat.Panes(tables.Core);
         var now = named.Aggregate(HashCode.Combine(views, linked, pressed), HashCode.Combine);
         if (now == _drawn && _sought == pressed) return;
         _drawn = now;
@@ -145,7 +145,6 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
 
     private static Vector2? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
     {
-        if (!PuzzleMarksOverlay.Carries(pane)) return null;
         foreach (var slot in tables.Slots(position))
         {
             if (tables.Core.Place(slot, pane.View) is { } at) return pane.Rect.Position + new Vector2((float)at.X, (float)at.Y) * pane.Rect.Size;

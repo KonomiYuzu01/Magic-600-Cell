@@ -30,9 +30,6 @@ internal sealed class PuzzleMarksOverlay
     public bool Hidden => _model.Hidden;
     public void ToggleHidden() => _model.ToggleHidden();
 
-    /// <summary>One question for the marks, the strip's squares and the ring: does this view carry them now?</summary>
-    internal static bool Carries(D02.ShellGrip.GripPane pane) => PuzzleMarks.Carries(pane.Name, D02.ShellSlice.Split && !D02.ShellRaw.On);
-
     public void Attach(AdapterSeat seat)
     {
         var layer = _layer = new PuzzleMarksLayer(() => seat.Frame.Tokens);
@@ -67,7 +64,7 @@ internal sealed class PuzzleMarksOverlay
         }
         if (layer.GetIndex() != 0) seat.Frame.Overlays.MoveChild(layer, 0);
         // The views are read in each step while marks stand, as for the strip's squares: what they are decides, no memory of it.
-        (long views, _stepPanes) = seat.Panes(tables.Core);
+        (long views, _, _stepPanes) = seat.Panes(tables.Core);
         _stepTables = tables;
         Vector2 mouse = layer.GetLocalMousePosition();
         if (_model.Step(views, view.Focus, mouse.X, mouse.Y, _colourVersion, _getPanes, CountPanes, _spotPane))
@@ -83,7 +80,6 @@ internal sealed class PuzzleMarksOverlay
 
     private (double X, double Y)? Spot(StripPlaces tables, D02.ShellGrip.GripPane pane, int position)
     {
-        if (!Carries(pane)) return null;
         if (_head is null)
         {
             (_head, _next) = (new int[CorePlaces.Pieces], new int[CorePlaces.Slots]); Array.Fill(_head, -1);
