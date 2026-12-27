@@ -130,7 +130,8 @@ until run 1 is done; what is built already stays. Before run 1 come:
 
 1. What the solver agent uses when it runs: the program's signals to the driver (ready, previews, a window of one size, a quiet end), its private record of
    previews, commits, refusals and frames, the judges of the tasks, `view.open` with the core's picture of an earlier state (M2, M11), the time of a solve,
-   macros in a file, the Jumble scramble, scripts on a live state and the drawn views for the Jumbling expert unit, and the list of open points.
+   macros in a file, the Jumble scramble, scripts on a live state, the drawn views for the Jumbling expert unit, a script's marks on the puzzle itself with
+   a click as its input ([the orbit tool](k2-expert-units.md)), and the list of open points.
 2. The hooks below, as far as they are missing: an icon and a short name for each command row, one value for solving, looking and display, the events
    that have no source yet, and the states of a sticker in the core.
 
