@@ -69,13 +69,13 @@ public sealed class SolveTime
             if (r.Outcome == CommandOutcome.Refused && r.Message is { Length: > 0 } why) ShowRefusal(RowWords.Plain(why) ?? why);
             due = true;
         }
-        bool switches = r.Source == "session" || r.Row is "session.reset" or "operation.execute" or "file.log.import" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial" || r.Way is HistoryWay.Undo or HistoryWay.Redo;
+        bool switches = r.Source == "session" || r.Row is "session.reset" or "operation.execute" or "jumble.word.commit" or "file.log.import" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial" || r.Way is HistoryWay.Undo or HistoryWay.Redo;
         if (r.Source != "session" && (r.Outcome != CommandOutcome.Committed || (!switches && r.Row is not (StartRow or StopRow)))) return;
         if (switches)
         {
             (hostSeconds, shown, lastShown, drift, hasReading, running) = (null, null, null, 0, false, false);
             if (r.Row == "session.reset") (older, countedSince, interruptionTold, hasWork) = (false, null, false, false);
-            mayMixed |= r.Row == "operation.execute";
+            mayMixed |= r.Row is "operation.execute" or "jumble.word.commit";
         }
         due = true;
         Safe.Raise(Changed);
@@ -102,9 +102,10 @@ public sealed class SolveTime
         SendPress(row, asked, at);
     }
 
-    public string Text(double now) => DisplaySeconds(now) is { } s ? SessionTimer.Text(s) : Dash;
+    public string Text(double now) => Seconds(now) is { } s ? SessionTimer.Text(s) : Dash;
 
-    private long? DisplaySeconds(double now)
+    /// <summary>The whole seconds that are shown, or null: not known.</summary>
+    public long? Seconds(double now)
     {
         double t = Clock(now);
         if (hostSeconds is not { } s) return null;

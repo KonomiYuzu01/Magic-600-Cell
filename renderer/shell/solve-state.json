@@ -394,7 +394,7 @@
   "StripPlaces": "orbits pieces slots",
   "Surfaces": "Second There Window bodies due moving",
   "TextChecks": "_ended _found _next _works",
-  "TimerCell": "shownText",
+  "TimerCell": "shownSecond",
   "TokenSet": "missing",
   "TokenSpecimen": "Type",
   "Tuning": "Advanced ExportLine Issues Other Preset Shown Simulating Simulation after before beforeOther beforePreset beforePresets beforeShown beforeStore held heldLive presets",

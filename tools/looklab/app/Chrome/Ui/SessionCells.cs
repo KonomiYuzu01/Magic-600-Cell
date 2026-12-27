@@ -24,7 +24,8 @@ public sealed partial class TimerCell : PanelContainer
     private readonly Label lamp = ChromeWidgets.Text("", "MicroLabel");
     private readonly Button key = ChromeWidgets.Tool("", SessionTimer.Certifies);
     private SolveTime? live;
-    private string shownText = "";
+    // The second that the label shows, or null: it is to be written anew. Unknown is a second of its own.
+    private long? shownSecond;
     public event Action<string>? Command;
 
     public TimerCell(SessionTimer timer, Func<TokenSet> tokens, Func<double> now)
@@ -53,7 +54,7 @@ public sealed partial class TimerCell : PanelContainer
         if (live != null && IsInsideTree()) live.Changed -= Refresh;
         live = host; timer.HostRunning = host == null ? null : () => host.Running;
         if (live != null && IsInsideTree()) live.Changed += Refresh;
-        shownText = ""; Refresh();
+        shownSecond = null; Refresh();
     }
 
     public override void _EnterTree() { timer.Changed += Refresh; if (live != null) live.Changed += Refresh; Refresh(); }
@@ -73,9 +74,11 @@ public sealed partial class TimerCell : PanelContainer
 
     private void RefreshTime()
     {
-        string text = live != null ? live.Text(now()) : SessionTimer.Text(timer.Elapsed(now()));
-        if (shownText == text) return;
-        shownText = text; time.Text = text;
+        // Each frame asks; a text is made only for another second.
+        double at = now();
+        long whole = live != null ? live.Seconds(at) ?? -1 : (long)Math.Floor(timer.Elapsed(at));
+        if (shownSecond == whole) return;
+        shownSecond = whole; time.Text = live != null ? live.Text(at) : SessionTimer.Text(whole);
     }
 }
 

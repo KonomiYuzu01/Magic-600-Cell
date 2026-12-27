@@ -183,6 +183,11 @@ internal static partial class Program
         Equal(host.Model.Text(19), SolveTime.Dash, "pre-mix time shown before post-mix read");
         host.Model.Step(19, false);
         Equal(host.Model.Text(19), "0:00", "mixed solve time");
+        // The commit of a jumbled scramble has a row of its own.
+        host.Solve.Turn(row: "jumble.word.commit", source: "invoke"); host.Take();
+        Equal(host.Model.Text(19), SolveTime.Dash, "the time before a jumbled scramble shown after it");
+        host.Model.Step(19, false);
+        Equal(host.Model.Text(19), "0:00", "mixed jumbled solve time");
         host.Seconds = 42; host.Running = false;
         host.Solve.Turn(how: "undo", row: "session.undo", source: "key"); host.Take();
         Equal(host.Model.Text(20), SolveTime.Dash, "mixed solve time lingered on undo over mixing");
