@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 use c600_run::value::{add, compare, mul, q5_of, q5_parts, to_approx, Value};
 
 use super::record::{
-    ExactNumber, RefusalKind, ResolvedColumns, ResolvedLink, RowStatus, SubjectBounds, ViewLayout, ViewRefusal,
-    MAX_CAPS,
+    ExactNumber, MarkKind, RefusalKind, ResolvedColumns, ResolvedLink, RowStatus, SubjectBounds, ViewLayout,
+    ViewRefusal, MAX_CAPS,
 };
 
 pub const CAP_ROWS: usize = 20;
@@ -290,6 +290,7 @@ pub struct PlacedMark {
     pub cap_cell: Option<(usize, usize)>,
     pub link: Option<ResolvedLink>,
     pub status: Option<RowStatus>,
+    pub mark: Option<MarkKind>,
     pub label: Option<String>,
     pub encoding: ScaleEncoding,
 }
@@ -575,7 +576,7 @@ pub fn fit_clipped(
     match resolved.layout {
         ViewLayout::Xy => fit_xy(resolved, viewport, clip_rect, encodings, legend),
         ViewLayout::Caps => fit_caps(resolved, viewport, clip_rect, encodings, legend),
-        ViewLayout::Table => fit_table(resolved, viewport, clip_rect, encodings, legend),
+        ViewLayout::Table | ViewLayout::Puzzle => fit_table(resolved, viewport, clip_rect, encodings, legend),
     }
 }
 
@@ -642,6 +643,7 @@ fn fit_xy(
                 cap_cell: None,
                 link: r.link,
                 status: r.status,
+                mark: r.mark,
                 label: r.label.clone(),
                 encoding,
             })
@@ -719,6 +721,7 @@ fn fit_xy(
             cap_cell: None,
             link: row.link,
             status: row.status,
+            mark: row.mark,
             label: row.label.clone(),
             encoding,
         });
@@ -831,6 +834,7 @@ fn fit_caps(
             cap_cell: Some((rr, rc)),
             link: row.link,
             status: row.status,
+            mark: row.mark,
             label: row.label.clone(),
             encoding,
         });
@@ -873,15 +877,16 @@ fn fit_table(
     let fx = exact_to_f32(&arith(exact_div(&center_x, &vp.w), "table")?, "x")?;
     let row_step = arith(exact_div(&vp.ih, &Value::int(n as i64)), "table")?;
     let top = arith(exact_sub(&vp.h, &vp.pad), "table")?;
-    let (mut marks, mut exact_marks, mut table_rows) =
-        (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut marks, mut exact_marks, mut exact_norm, mut table_rows) =
+        (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
 
     for (i, (row, encoding)) in resolved.rows.iter().zip(encodings).enumerate() {
         let py = arith(
             exact_sub(&top, &arith(mul(&arith(add(&Value::int(i as i64), &vp.half), "table")?, &row_step), "table")?),
             "table",
         )?;
-        let fy = exact_to_f32(&arith(exact_div(&py, &vp.h), "y")?, "y")?;
+        let ny = arith(exact_div(&py, &vp.h), "y")?;
+        let fy = exact_to_f32(&ny, "y")?;
         let cells = row.fields.iter().map(|(k, v)| (k.clone(), v.inspection_text())).collect();
         table_rows.push(TableRow {
             row: row.index,
@@ -890,6 +895,7 @@ fn fit_table(
             cells,
             encoding: encoding.clone(),
         });
+        exact_norm.push(Some([vp.half.clone(), ny]));
         exact_marks.push(Some([center_x.clone(), py]));
         marks.push(PlacedMark {
             row: row.index,
@@ -898,24 +904,30 @@ fn fit_table(
             cap_cell: None,
             link: row.link,
             status: row.status,
+            mark: row.mark,
             label: row.label.clone(),
             encoding,
         });
     }
+    let (edges, edges_unplaced, edges_outside) = if resolved.layout == ViewLayout::Puzzle {
+        clip_edges(&resolved.edges, &exact_norm, clip_rect)?
+    } else {
+        (Vec::new(), resolved.edges.clone(), 0)
+    };
     Ok(FittedView {
         record_digest: resolved.record_digest.clone(),
         token_table_digest: resolved.token_table_digest.clone(),
         subject_bounds: resolved.bounds,
         clip_rect: clip_rect.clone(),
-        layout: ViewLayout::Table,
+        layout: resolved.layout,
         viewport,
         empty: false,
         bounds: FitBounds::Table { row_count: n, columns: resolved.column_order.clone() },
         legend,
         marks,
-        edges: Vec::new(),
-        edges_unplaced: resolved.edges.clone(),
-        edges_outside: 0,
+        edges,
+        edges_unplaced,
+        edges_outside,
         table_rows,
         cap_cell_size: None,
         exact_marks,

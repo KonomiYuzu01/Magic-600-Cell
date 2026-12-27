@@ -2616,3 +2616,67 @@ fn every_row_and_every_edge_of_a_small_record_is_held_exactly_once() {
         }
     });
 }
+
+#[test]
+fn puzzle_layout_fits_publishes_reconstructs_and_picks_rows() {
+    let (ctx, base) = display_env();
+    let rec = record_value(
+        Value::int(1),
+        "puzzle",
+        "piece",
+        "",
+        "",
+        "",
+        "",
+        "label",
+        "piece",
+        "status",
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Value::record(vec![
+                ("label", Value::text("piece 42")),
+                ("mark", Value::text("piece")),
+                ("piece", Value::int(42)),
+                ("status", Value::text("admissible")),
+            ]),
+            Value::record(vec![
+                ("label", Value::text("stop A")),
+                ("mark", Value::text("stop")),
+                ("piece", Value::int(115)),
+                ("status", Value::text("admissible")),
+            ]),
+            Value::record(vec![
+                ("label", Value::text("goal")),
+                ("mark", Value::text("end")),
+                ("piece", Value::int(42)),
+                ("status", Value::text("admissible")),
+            ]),
+        ],
+        vec![Value::list(vec![Value::int(0), Value::int(1)]), Value::list(vec![Value::int(1), Value::int(2)])],
+    );
+    let resolved = resolve_ok(&rec);
+    let vp = Viewport::new(1200, 800, 24).unwrap();
+    let fitted = fit(&resolved, vp).expect("fit puzzle");
+    assert_eq!(fitted.marks().len(), 3);
+    assert_eq!(fitted.edges().len(), 2);
+    assert_eq!(fitted.table_rows().len(), 3);
+
+    let origin = SourceOrigin::missing(sha256_hex(b"puzzle-layout-test"), "synthetic").unwrap();
+    let pub_view = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default())
+        .expect("build puzzle publication");
+    let rebuilt = reconstruct_from_publication(pub_view.drawing().0, &ctx).expect("reconstruct puzzle");
+    assert_eq!(rebuilt.validated().digest, pub_view.validated().digest);
+
+    let stamp = stamp_for(&pub_view, (1200, 800));
+    let HitResult::Hits(hits) =
+        hit_test(&pub_view, &stamp, &stamp, &PixelPoint::from_px(600, 650), &ExactNumber::from_i64(0))
+    else {
+        panic!("expected table hit on puzzle layout");
+    };
+    let SelectionOutcome::Selected(sel) = resolve_selection(&pub_view, &hits[0], &stamp, None) else {
+        panic!("expected selection");
+    };
+    assert_eq!(sel.target, SelectionTarget::PuzzleObject(ObjectId::Piece(42)));
+}
