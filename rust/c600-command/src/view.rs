@@ -20,6 +20,34 @@ use c600_kernel::json::Value;
 
 use crate::receipt::Error;
 
+/// Read-only inputs for the host's film. A later solve ends this one *before* the
+/// mixing word, even if it has since been undone and left the current line.
+pub fn film_inputs<S: crate::Store>(
+    layer: &crate::CommandLayer<S>,
+    history: &crate::History,
+    solve: u64,
+) -> (Option<crate::replay::JumbleMenu>, u64) {
+    let menu =
+        layer.twists.as_ref().map(|t| crate::replay::JumbleMenu { context: t.context.clone(), menu: t.menu.clone() });
+    let staged = |t: &crate::Transaction| {
+        let part = t.record.as_ref()?.value.as_ref()?.payload.get("parts")?.as_array()?.first()?;
+        let letters = part.get("letters")?.as_array()?.iter().map(|n| i32::try_from(n.as_i64()?).ok());
+        Some(crate::jumble::word_digest(&letters.collect::<Option<Vec<_>>>()?))
+    };
+    let mut mixes = std::collections::BTreeSet::new();
+    let starts = ["session.new", "session.practice", "session.reset", "file.log.import", "jumble.scramble"];
+    for t in &history.transactions {
+        if t.row == crate::SCRAMBLE_ROW {
+            mixes.extend(staged(t));
+        }
+        let mixed = t.row == "operation.execute" && mixes.contains(&t.literal);
+        if t.order > solve && (mixed || starts.contains(&t.row.as_str()) || t.target == Some(solve)) {
+            return (menu, t.order - 1);
+        }
+    }
+    (menu, layer.position().order)
+}
+
 /// `view.open`.
 pub const VIEW_OPEN_ROW: &str = "view.open";
 /// `view.close`.

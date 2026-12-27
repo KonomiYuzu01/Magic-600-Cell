@@ -18,7 +18,7 @@ use c600_shell_host::results::*;
 use c600_shell_host::services::*;
 use c600_shell_host::turns::{Opening, Turns};
 use c600_shell_host::*;
-use c600_tools::tool::{named_word_block, MODULE};
+use c600_tools::tool::named_word_block;
 use common::support::SIZE;
 use common::{functions, Shim};
 
@@ -466,7 +466,7 @@ fn draft(record: &str) -> Value {
 }
 
 fn view(name: &str) -> Value {
-    json::object([("view", string(name)), ("source", args([("built_in", MODULE)]))])
+    json::object([("view", string(name)), ("source", args([("built_in", "orbits/0")]))])
 }
 
 /// A new session has every service, and a reopened one has them again: the recording, the record's value and the saved
