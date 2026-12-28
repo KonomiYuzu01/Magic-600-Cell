@@ -61,7 +61,7 @@
     "operation.preview": "Prepares a preview of a word: its full effect, checked step by step. Nothing is committed until you commit it.",
     "operation.execute": "Commits the preview on screen as one History entry, after checking it again against the current state.",
     "macro.add": "Adds the selected Library macro to the draft's active phase, Core unless you chose another. Nothing runs.",
-    "macro.save": "Saves the previewed word as a macro of the Library under a name. Saving does not select, insert or run it.",
+    "macro.save": "Saves a phase of the draft, a stretch of the History or a recording as a macro of the Library under a name. Saving does not select, insert or run it.",
     "twist.apply": "Turns one twist on the live puzzle at once, with no preview.",
     "grip.anchor.set": "Chooses the anchor the grip keys are read from. The puzzle does not move.",
     "grip.rebind": "Applies a grip map you reviewed, keeping each slot's order and frame.",

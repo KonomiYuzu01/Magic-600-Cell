@@ -78,7 +78,7 @@ public sealed partial class OrbitPageView : MarginContainer
             facts.AddChild(Wrapped(seed.Moves.Count == 0 ? "Moves no other orbit" : "Also moves " + string.Join(" ", System.Linq.Enumerable.Select(seed.Moves, OrbitAtlas.Name))));
             var head = new HBoxContainer(); facts.AddChild(head); head.AddChild(ChromeWidgets.Text("Reference", "MicroLabel", true));
             Button take = ChromeWidgets.Tool("Copy", "Copy this text"); take.Name = CopyName; take.Pressed += () => copy(seed.Text); head.AddChild(take);
-            var text = new TextEdit { Name = ReferenceName, Text = seed.Text, Editable = false, FocusMode = FocusModeEnum.Click }; facts.AddChild(text);
+            var text = new ReadText { Name = ReferenceName, Text = seed.Text, Editable = false, FocusMode = FocusModeEnum.Click }; facts.AddChild(text);
             text.CustomMinimumSize = new Vector2(1, ReferenceLines * text.GetLineHeight());
         }
     }

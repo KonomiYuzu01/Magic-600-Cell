@@ -218,6 +218,8 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
             foreach (var before in all[..i].Where(one => one.At != null && one.At == all[i].At)) found.Add(new([all[i].Slot, before.Slot], $"{all[i].Word} stands on {before.Word}"));
             if (all[i].At is { } at && now.Orbit is { } works && orbitOf(at) is { } orbit && orbit != works) found.Add(new([all[i].Slot], $"{all[i].Word} is in {OrbitAtlas.Name(orbit)}, and you work in {OrbitAtlas.Name(works)}"));
         }
+        // A piece has the number of its home, and never leaves its orbit. A Target outside the working orbit is named above already.
+        if (now.Target is { } goal && orbitOf(goal.Wanted) is { } from && orbitOf(goal.Place.Position) is { } to && from != to && (now.Orbit ?? to) == to) found.Add(new(["wanted"], $"Wanted is of {OrbitAtlas.Name(from)}, and the Target is in {OrbitAtlas.Name(to)}"));
         return found;
     }
 

@@ -865,6 +865,18 @@ public class ResearchModel
     protected void Hold(string? reference, string argument, string? text) { if (text == null) texts.Remove(reference + " " + argument); else texts[reference + " " + argument] = text; }
     public string Text(ResearchLine line, ResearchControl control) => Typed(line.Ref, control.Argument!) ?? control.Value ?? "";
 
+    // A box by its line and its control: the same box in every list, however far that is scrolled.
+    public static string BoxOf(ResearchLine line, ResearchControl control) => line.Ref + " " + control.Argument;
+
+    // The line of the box that is typed in, where the lines from first on have it no longer: the pane builds that one too, or the box
+    // would go and the next keys with it, to the puzzle. Null: the box is among them, its line is gone, or nobody types.
+    public int? Aside(IReadOnlyList<ResearchLine> all, string typing, int first, int count)
+    {
+        for (int i = 0; typing.Length > 0 && i < all.Count; i++)
+            if (typing.StartsWith(all[i].Ref + " ", StringComparison.Ordinal) && Controls(all[i]).Any(control => control.TakesText && BoxOf(all[i], control) == typing)) return i >= first && i < first + count ? null : i;
+        return null;
+    }
+
     public void Type(ResearchLine line, ResearchControl control, string text)
     {
         Hold(line.Ref, control.Argument!, text);

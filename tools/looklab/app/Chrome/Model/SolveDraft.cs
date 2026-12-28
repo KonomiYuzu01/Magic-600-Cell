@@ -222,15 +222,16 @@ public sealed class SolveDraft : IDraftSource
     }
 
     // Once a frame, after it was drawn. seen: the line is in sight; waits: a turn moves or a key is on its way. Where the next turn
-    // goes waits for no key and is asked each time; of the rest at most one reading, only after a change.
-    public void Step(bool seen, bool waits)
+    // goes waits for no key and is asked each time; of the rest at most one reading, only after a change. marked: the commit bar has
+    // room for the draft's mark, which needs the phases with the line out of sight too.
+    public void Step(bool seen, bool waits, bool marked = false)
     {
         if (present == null) return;
         bool changed = false;
         if (seen && host.Route() is var now && now != route) (route, changed) = (now, true);
         if (!told && Active is { } phase) { host.Library(phase, true); told = true; }
         // The commit bar shows what a check said, whether the line is in sight or not.
-        if (present is { } at && !waits && !Off) changed |= seen ? Look() | (Due && Read(at)) : look && tested != null && Checked(at);
+        if (present is { } at && !waits && !Off) changed |= seen ? Look() | (Due && Read(at)) : look && tested != null ? Checked(at) : marked && phases.Wants && Read(at);
         if (naming is var (wish, left))
         {
             string? why = host.Naming(wish);
@@ -396,6 +397,9 @@ public sealed class SolveDraft : IDraftSource
     // The phase that an argument names after one of these beginnings, or null.
     private static (string Prefix, string Phase)? Named(string? argument, params string[] prefixes) =>
         prefixes.FirstOrDefault(prefix => argument?.StartsWith(prefix, StringComparison.Ordinal) == true) is { } found && Names.Contains(argument![found.Length..]) ? (found, argument[found.Length..]) : null;
+
+    // The phase whose field takes the keys after this press: the one that it opened. None where it closed one, or was refused.
+    public string? Takes(string row, string? argument) => row == EditRow && argument == null || row == PhaseRow && Named(argument, Opens) is var (_, pressed) && pressed == opened ? opened : null;
 
     // Why a row cannot run now, in words, or null. What only the host can say is left to its answer.
     public string? Why(string row, string? argument) => present == null ? SessionRows.NoSession : Off ? JumbleOff : row switch
