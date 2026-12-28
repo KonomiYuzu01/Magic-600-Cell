@@ -641,7 +641,9 @@ class RehearseTest(unittest.TestCase):
         built, engine, out = self.root / "made", self.root / "godot", self.root / "laid"
         fakes.product(built)
         build = built / "build"
-        for place in ("product.json", "logs/core.log", "native/CMakeFiles/log.yaml", "shell/dotnet/packages/a.metadata",
+        parts = {"format": "f", "identity": "c9", "head": "0" * 40, "dirty": False, "parts": {"kernel:kernel.json": {"path": "kernel.json"}}}
+        (build / "product.json").write_text(json.dumps(parts | {"godot": "D:/people/grace-private/engine"}), encoding="utf-8")
+        for place in ("logs/core.log", "native/CMakeFiles/log.yaml", "shell/dotnet/packages/a.metadata",
                       "shell/project/.godot/mono/temp/obj/a.json"):
             (build / place).parent.mkdir(parents=True, exist_ok=True)
             (build / place).write_text("made in D:/people/grace-private/x", encoding="utf-8")
@@ -663,6 +665,7 @@ class RehearseTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["build", "engine", "overlay", "runtime"])
         self.assertEqual(sorted(p.name for p in (out / "runtime").iterdir()), ["host", "shared"])  # not the compiler
         self.assertEqual([p.name for p in (out / "engine").iterdir()], ["Engine.exe"])
+        self.assertEqual(json.loads((out / "build" / "product.json").read_text(encoding="utf-8")), parts)
         self.assertFalse([p for p in out.rglob("*") if p.is_file() and b"grace-private" in p.read_bytes()])
         with self.assertRaises(driver.Stop):  # never over another one
             program.make(build, engine, dotnet, out, private=listed)

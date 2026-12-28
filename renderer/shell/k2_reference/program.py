@@ -11,6 +11,7 @@ name. Standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -24,7 +25,8 @@ from driver import Stop  # noqa: E402
 
 BUILD, ENGINE, RUNTIME = "build", "engine", "runtime"
 CORE = "shared/Microsoft.NETCore.App"
-LEFT_OUT = frozenset({"logs", "product.json", "native/CMakeFiles", "native/CMakeCache.txt", "native/build.ninja", "native/cmake_install.cmake",
+RECORD = "product.json"
+LEFT_OUT = frozenset({"logs", RECORD, "native/CMakeFiles", "native/CMakeCache.txt", "native/build.ninja", "native/cmake_install.cmake",
                       "shell/build.json", "shell/dotnet", "shell/logs", "shell/project/.godot/mono/temp/obj"})
 
 
@@ -43,6 +45,12 @@ def make(build: Path, engine: Path, dotnet: Path, out: Path, overlay: Path | Non
 
     shutil.copytree(build, out / BUILD, ignore=built)
     shutil.copytree(engine, out / ENGINE, ignore=lambda _, names: [name for name in names if name.lower().endswith("_console.exe")])
+    try:  # the program opens no session without this record; where the machine keeps its engine is not a part of it
+        record = json.loads((build / RECORD).read_text(encoding="utf-8"))
+        kept = {name: record[name] for name in ("format", "identity", "head", "dirty", "parts")}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Stop("fixture", "the build has no record") from None
+    (out / BUILD / RECORD).write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     for part in ("host/fxr", CORE):
         shutil.copytree(dotnet / part, out / RUNTIME / part)
     if overlay is None:
