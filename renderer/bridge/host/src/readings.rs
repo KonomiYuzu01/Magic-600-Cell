@@ -9,6 +9,7 @@
 //! | Request | `value` of the answer |
 //! |---|---|
 //! | `{"read": "history.page", "history", "limit", "before", "at"}` | [`CommandLayer::history_page`]'s page |
+//! | `{"read": "layout.hand"}` | [`CommandLayer::hand_layouts`]'s window on the layout history |
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
@@ -141,6 +142,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     let asked = Value::Object(fields);
     let value = match read.as_str() {
         "history.page" => layer.history_page(&asked),
+        "layout.hand" if bare => Ok(layer.hand_layouts()),
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
