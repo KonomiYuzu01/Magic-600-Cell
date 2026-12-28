@@ -301,7 +301,10 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public void Name(string row, string args, Func<bool> stands)
     {
         if (Settled(row) == null) return;
-        if (stands()) Send(row, args); else host.Say(row, SolveRail.Moved);
+        if (!stands()) { host.Say(row, SolveRail.Moved); return; }
+        // A name that is still being read for the same role was asked for before this press.
+        if (typed is { } late && late.Row == row && (row == TargetRow || args.Contains($"\"{late.Role}\"", StringComparison.Ordinal))) typed = null;
+        Send(row, args);
     }
 
     // K2 task M3: the piece that the solver selected is wanted at its home, wherever it lies now. A position has the number of the

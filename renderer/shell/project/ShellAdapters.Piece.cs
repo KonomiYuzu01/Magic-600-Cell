@@ -131,13 +131,15 @@ internal sealed class PieceAdapter : IPieceAdapter
         {
             return;
         }
-        seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
+        // The button names its own piece, also while the opened orbit's page has a position chosen, which the bare row would take.
+        if (button == PieceButton.Target && ShellAdapters.Strip.Ordinary) ShellAdapters.Strip.NamePiece(piece, () => D02.ShellPick.NowAt(_adopted)?.Piece == piece);
+        else seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
     }
 
     // K2 task M3: the key of the Target takes the selected piece home. The page of an opened orbit has it while a position is chosen
-    // there, and with Jumble on it names a cap (ShellJumble).
+    // from its list, and with Jumble on it names a cap (ShellJumble).
     private static bool Homes(string command, string? argument) =>
-        command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && ShellAdapters.Rail.Chosen is null;
+        command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && !ShellAdapters.Rail.Listed;
 
     public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look));
 

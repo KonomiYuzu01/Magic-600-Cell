@@ -446,10 +446,17 @@ internal static partial class Program
     private static void K2StripThePickedPieceGoesHome()
     {
         K2StripHost host = K2StripOpen(); host.Strip.NamePiece(20616, () => true); Equal(host.Sent.Single(), """target.current.set {"piece":20616,"destination":20616}""");
+        // A press after a typed name that is still being read wins, and one for another role leaves the name alone.
+        K2StripHost late = K2StripOpen(one => one.NamesWait = 2); late.Strip.Type("target.current.set", "O33.C64.d"); late.Strip.NamePiece(364, () => true); late.Frames(); Equal(late.Sent.Single(), """target.current.set {"piece":364,"destination":364}""");
+        late = K2StripOpen(one => one.NamesWait = 2); late.Strip.Type("buffer.assign", "A:@O33.C7.d"); late.Strip.NamePiece(364, () => true); late.Frames(); Equal(late.Sent.Count, 2, "a press for the Target drops the name of a buffer");
         host.Strip.NamePiece(364, () => false); Equal((host.Sent.Count, host.Said.Single()), (1, "target.current.set: " + SolveRail.Moved), "another piece is selected by now");
         string piece = Repo(K2P4Shell + "ShellAdapters.Piece.cs"), strip = Repo(K2P4Shell + "ShellAdapters.Strip.cs"), chrome = Repo(K2P4Shell + "ShellChrome.cs");
-        // The page of the opened orbit comes first, then the ordinary solve, and what is left is the cap's.
-        Check(piece.Contains("command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && ShellAdapters.Rail.Chosen is null", StringComparison.Ordinal), "the key of the Target does not ask for the mode");
+        // A position chosen from the opened orbit's list comes first, then the ordinary solve, and what is left is the cap's.
+        Check(piece.Contains("command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && !ShellAdapters.Rail.Listed", StringComparison.Ordinal), "the key of the Target does not ask for the mode");
+        // The button never takes the page's position for its own piece, and a click in a view is no choice from the list.
+        Check(piece.Contains("button == PieceButton.Target && ShellAdapters.Strip.Ordinary) ShellAdapters.Strip.NamePiece(piece, ", StringComparison.Ordinal), "the button beside a piece names another one");
+        string rail = Repo(K2P4Shell + "ShellAdapters.Rail.cs");
+        Check(rail.Contains("argument == null && Listed);", StringComparison.Ordinal) && rail.Contains("_clicked = page.Chosen;", StringComparison.Ordinal), "a clicked piece's place takes the key from the piece");
         Check(piece.Contains("button == PieceButton.Target && !ShellAdapters.Strip.Ordinary ? D02.ShellJumble.WhyNoTarget(out _) : null", StringComparison.Ordinal), "the button speaks of a cap in the ordinary solve");
         Check(strip.Contains("public bool Ordinary => _seat != null && _model?.Ordinary == true;", StringComparison.Ordinal), "a window without the strip has roles");
         K2P4InOrder(chrome, "the cap's key", "_ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),", "\"target.current.set\" when pickedTarget != null && argument == null => null,");

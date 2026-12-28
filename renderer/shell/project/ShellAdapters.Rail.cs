@@ -17,6 +17,9 @@ internal interface IRailAdapter : IPartAdapter
 
     /// <summary>K2 gap package 6: the position that is chosen on the opened orbit's page, or null.</summary>
     OrbitPlace? Chosen { get; }
+
+    /// <summary>Whether that position was chosen from the page's list, and not by a click on a piece in a view.</summary>
+    bool Listed { get; }
     /// <summary>The orbits as the rail lays them out now, or null without a rail.</summary>
     IReadOnlyList<int>? Order { get; }
 }
@@ -44,6 +47,11 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
     public string? Missing => null;
 
     public OrbitPlace? Chosen => _rail?.IsVisibleInTree() == true ? _page?.Chosen : null;
+
+    // The position that the last click in a view chose on the page, while it is the chosen one.
+    private OrbitPlace? _clicked;
+
+    public bool Listed => Chosen is { } place && place != _clicked;
 
     public Control? Part(ChromeFrame frame, CommandRegistry registry)
     {
@@ -133,7 +141,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         }
         _model?.Close();
         _page?.Close();
-        (_seat, _model, _rail, _map, _page, _view, _picked) = (null, null, null, null, null, null, default);
+        (_seat, _model, _rail, _map, _page, _view, _picked, _clicked) = (null, null, null, null, null, null, default, null);
     }
 
     private void OnModeChanged(string? _, string? now)
@@ -156,6 +164,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         if (_rail?.Expanded is null) page.Open(null);
         if (page.Orbit is not { } orbit) return;
         var waits = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
+        if (page.Chosen != _clicked) _clicked = null;
         if (!waits) Follow(page, orbit);
         page.Step(_rail?.IsVisibleInTree() == true, waits || first);
     }
@@ -171,11 +180,12 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         _picked = heard;
         page.Pick(_picked.Pick is { Slot: { } slot } now && now.Revision == (ulong)D02.ShellJumble.Feed.State.Revision && places.Position((int)slot) is { } at && places.Orbit(at) == orbit
             ? new OrbitPlace(at, (int)now.Piece) : null);
+        _clicked = page.Chosen;
     }
 
     public bool Handles(string command, string? argument) => _seat != null && (command is SolveRail.SwitchRow or SolveRail.LockRow or SolveRail.UnlockRow
-        // The key of the Target is the page's while a position is chosen there.
-        || command == SolveStrip.TargetRow && argument == null && Chosen != null);
+        // The key of the Target is the page's while a position is chosen from its list. A piece clicked in a view goes home itself.
+        || command == SolveStrip.TargetRow && argument == null && Listed);
 
     public string? Unavailable(string command, string? argument) => command == SolveStrip.TargetRow ? null : _model is not { } model ? SessionRows.NoSession : !model.Locks ? SolveRail.JumbleOff
         : SolveRail.Named(argument) is null ? BlockKeys.BadOrbit : _rail?.IsVisibleInTree() == true ? null : OutOfSight;
