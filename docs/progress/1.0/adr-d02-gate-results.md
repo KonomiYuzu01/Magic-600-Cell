@@ -34,10 +34,12 @@ or rerun.
   pass) in three cases: its window's pane count is not the row's, a sweeping row committed no twist in the window, or
   the owner's window rule was broken.
 - Sweeps: each sweeping row (G1, G9, G4, G6, G8) selects its grip cap with `grip.select` before the repeat block, so the
-  router's twist keys turn that cap. The scripts name cap 2, which is admissible at `deep-2` and `wj-ia-end`. At another
-  state (a dry run) `gate_d02.py` moves the selection and the cap naming to an admissible cap of that state, read from
-  its sample `rim.json`: the lowest admissible cap with its own `cap-<n>.json`. At `wj-ia-300` that is cap 91.
-  `gate.json` records the cap as `grip_cap`.
+  router's twist keys turn that cap. Since 27 December 2026 the scripts name cap 91 (C92), which is admissible at their state
+  `wj-ia-300`; before that they named cap 2 for `deep-2`, as `RPI79`'s script still does. At another state (a dry run) `gate_d02.py`
+  moves the selection and the cap naming to an admissible cap of that state, read from its sample `rim.json`: the
+  lowest admissible cap with its own `cap-<n>.json`. At `deep-2` that is cap 2. `gate.json` records the cap as
+  `grip_cap`. `D11` and `D24` do not sweep, so their cap 150 is not moved: it is blocked at `deep-2`, and a run of
+  theirs with `--state deep-2` is invalid.
 - One pane: G1 runs `view.local`, the Local hide. Local's opening closes and Global draws alone. The row shows Local
   again on its cap, with the camera still shared. In a live session the key L stays the router's twist key, so the row
   runs from the palette or from a script.
@@ -57,7 +59,8 @@ or rerun.
 How to run a sitting:
 
 1. Write the fixtures first: `python -B renderer/shell/build_d02_fixtures.py --state deep-2`, then `--state wj-ia-end`
-   and `--state wj-ia-300` (sitting 1 needs all three; sitting 2 needs `deep-2`). The writer is Rust.
+   and `--state wj-ia-300` (G5, G7, G10, G11 and `RPI79` need
+   `deep-2`, G2 needs `wj-ia-end`, every other row `wj-ia-300`). The writer is Rust.
 2. Build the product once: `python -B renderer/shell/build_product.py`.
 3. Run each row from a PowerShell on the desktop:
    `python -B renderer/shell/gate_d02.py --row G1 --foreground` (drop `--foreground` if the owner chose the background
@@ -69,6 +72,9 @@ How to run a sitting:
 Dry runs (not gate evidence, never recorded as results), 27 November 2026, at `wj-ia-300`, 10 s window, background
 window at 2560x1600, cap 91: G1 drew one pane in all 435 window frames and committed 7 twists; G9 drew two panes in all
 428 and committed 7. Both runs were valid, and the System log showed no GPU event after either.
+
+The tables of sittings 1 and 2 are the record of 27 November 2026. G1, G9, G4, G6 and G8 ran at `deep-2` then; the same commands run at
+`wj-ia-300` now (owner, 27 December 2026).
 
 ## Sitting 1 (B19, about 35 minutes with the owner at the start)
 
