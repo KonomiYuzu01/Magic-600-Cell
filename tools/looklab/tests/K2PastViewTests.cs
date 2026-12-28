@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json.Nodes;
 using Magic600.Chrome;
 using Magic600.Shell;
 
@@ -11,6 +12,7 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2PastViewTests() => new (string, Action)[]
     {
+        (nameof(K2PastReadsTheHostsOwnAnswer), K2PastReadsTheHostsOwnAnswer),
         (nameof(K2PastNever1LineMatchesDrawn), K2PastNever1LineMatchesDrawn),
         (nameof(K2PastNever2OnlyCameraDragActs), K2PastNever2OnlyCameraDragActs),
         (nameof(K2PastNever3MainViewsNeverShowEarlier), K2PastNever3MainViewsNeverShowEarlier),
@@ -23,6 +25,22 @@ internal static partial class Program
         (nameof(K2PastRepair3LongSolveSampledPositions), K2PastRepair3LongSolveSampledPositions),
         (nameof(K2PastRepair4SmallFixes), K2PastRepair4SmallFixes),
     };
+
+    // The number of the solve comes from the host's own recorded answers: a form made up here once hid that none of them could be read.
+    private static void K2PastReadsTheHostsOwnAnswer()
+    {
+        int read = 0;
+        foreach (JsonNode? one in JsonNode.Parse(Repo("renderer/bridge/host/tests/data/solve-readings.json"))!["cases"]!.AsArray())
+        {
+            JsonNode answer = one!["answer"]!.DeepClone();
+            if ((string?)answer["read"] != "solve.completion" || answer["value"] is not JsonObject value) continue;
+            SolveMoment at = SolveMoment.Of((string)answer["opening"]!, answer["revision"]!.ToJsonString())!;
+            answer["request"] = JsonNode.Parse(PastView.SolveRequest.Json); read++;
+            if (PastView.SolveRequest.Read(answer.ToJsonString(), at) is not SolveTold<PastSolveId> told) throw new Exception("the host's own answer does not read: " + one["name"]);
+            Equal(told.Value.Solve, (long)value["solve"]!["entry"]!);
+        }
+        Check(read > 1, "no answer about a solve was read");
+    }
 
     private sealed class FakePastHost : IPastHost
     {

@@ -52,7 +52,7 @@ public sealed class PastView
         MissingEntryWords = "That entry is not in this record.", NoneDrawnWords = "No earlier state drawn yet",
         DroppedWords = "Open this record first.", SampledNote = " \u00b7 long solve keeps some steps";
     public static readonly SolveRequest<PastSolveId> SolveRequest = new("{\"read\":\"solve.completion\",\"limit\":0,\"after\":null,\"at\":null}",
-        root => new PastSolveId(root.GetProperty("value").GetProperty("solve").GetInt64()));
+        root => new PastSolveId(root.GetProperty("value").GetProperty("solve").GetProperty("entry").GetInt64()));
 
     private readonly Dictionary<long, long> _entries = new();
     private string? _opening;
