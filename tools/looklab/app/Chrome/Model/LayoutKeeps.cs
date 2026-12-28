@@ -50,6 +50,8 @@ public sealed class LayoutKeeps
 
     public string? Working(string id) => working.TryGetValue(id, out string? kept) ? kept : null;
 
+    public void LeaveSolve() { working.Clear(); opened.Clear(); }
+
     // Leaving a layout: the arrangement it had is kept when it is not the layout's own.
     public void Keep(string id, string arrangement, string own)
     {

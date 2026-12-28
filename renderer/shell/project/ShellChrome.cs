@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using Godot;
 using LookLab.App.Live;
 using Magic600.Chrome;
@@ -533,6 +534,7 @@ public sealed class ShellChrome
         }
         void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)
         {
+            if (asked != null) overlay.LayoutInput(asked);
             // K2 P4-02: a press is for what the solver saw, so that is taken before anything that waits goes to the session. A
             // key that waited itself has its turn now, and what waits behind it stays behind it.
             RowPress press = presses.Take(command, argument, asked?.Saw);
@@ -902,9 +904,20 @@ public sealed class ShellChrome
             var tracker = layoutTracker = FrameLayout.Tracker(frame, layouts);
             if (history != null) tracker.Restored += history.Refresh;
             // ADR-D03 A7: with D02 on, the layout history keeps the key set in force (ADR-D01.14: a keymap is a layout step).
-            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)).With(overlay),
+            Callable.From(() =>
+            {
+                tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)).With(overlay),
                 FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); },
-                    v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }).With(overlay))).CallDeferred();
+                    v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }).With(overlay));
+                if (turns == null) return;
+                tracker.Restored += ShellAdapters.History.Redraw;
+                var request = new SolveRequest<string>("{\"read\":\"layout.hand\"}", root => root.GetProperty("value").GetRawText());
+                JsonElement? Read() => Feed.Last?.Moment is { } at && ShellAdapters.History.Read(request, at) is SolveTold<string> page
+                    ? JsonSerializer.Deserialize<JsonElement>(page.Value) : null;
+                overlay.BindLayouts(() => turns.SessionOpen && !ShellAdapters.Lifecycle.Open.Copy, Read,
+                    () => turns.KeysWaiting || ShellTurn.Runs || ShellMotion.Posted + ShellMotion.Keys.Count > 0,
+                    () => Input.IsMouseButtonPressed(MouseButton.Left), id => frame.PaneIds.Contains(id));
+            }).CallDeferred();
             if (turns != null) ShellAdapters.Overlay.Bind(new OverlayChrome(appearance, TakeLaidKeys, tracker, ((ISessionHost)turns).SettleKeys, () => turns.TakeReceipts(),
                 () => keymap, () => keySets?.Name, UseKeySet, KeySets.Load(Path.Combine(folder, "keymaps"), registry, shippedKeys).Presets));
         }
@@ -1509,6 +1522,8 @@ public sealed class ShellChrome
     /// <summary>ADR-D03 A11 (ADR-D03.53): any input other than the stop key lets a standing stop arm go.</summary>
     internal void SawInput(InputEvent input)
     {
+        if (input is InputEventMouseButton { Pressed: true }) ShellAdapters.Overlay.Session.LayoutInput(UserEvent.Click("layout"));
+        if (input is InputEventKey { Pressed: true } pressed) ShellAdapters.Overlay.Session.LayoutInput(UserEvent.Key(pressed.Keycode.ToString()));
         ReadTyping(input);
         if (_stopArm is not { Armed: not null } jobs) return;
         if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }

@@ -6,7 +6,7 @@ namespace Magic600.Shell;
 
 /// <summary>K2's package P4: the history of the open solve. The host keeps it (HostLibrary.Readings.cs), and
 /// <see cref="SolveHistory"/> has the rules.</summary>
-internal interface IHistoryAdapter : IShellAdapter
+internal interface IHistoryAdapter : IShellAdapter, ISolveReader
 {
     /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
     Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window);

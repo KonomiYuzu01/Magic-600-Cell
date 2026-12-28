@@ -1336,6 +1336,37 @@ fn scripted(name: &str) -> (Run, Arc<AtomicU8>) {
     (run, fault)
 }
 
+#[test]
+fn hand_journal_is_small_and_reopens_in_safe_mode() {
+    let (run, _) = scripted("hand-journal");
+    let folder = run.folder.clone();
+    let old = run.journal("one");
+    let (row, args, mut job) = ("work.layout.set", r#"{"layout":{"hand1":"YWJj"}}"#, 0);
+    // SAFETY: a live handle, readable arguments and a writable job number.
+    run.ok(unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+    let written = run.journal("one");
+    let bytes = written.len() - old.len();
+    println!("hand journal frame: {bytes} bytes");
+    assert!((1..=640).contains(&bytes), "journal grew by {bytes}");
+    run.press(UNDO);
+    let undone = run.journal("one");
+    assert!(undone.len() > written.len() && undone.len() - written.len() <= 640);
+    drop(run);
+    let again = Run::again(&folder, 1);
+    again.enter("one");
+    assert!(again.journal("one").starts_with(&undone));
+    let read = || {
+        let request = r#"{"read":"layout.hand"}"#;
+        // SAFETY: a live handle and readable JSON.
+        again.ok(unsafe { readings::m6h_solve_read(again.host, request.as_ptr(), request.len()) });
+        field(&again.answer(), "value")
+    };
+    assert_eq!(read(), json::object([("at", Value::Int(0)), ("steps", Value::Array(vec![string("YWJj")]))]));
+    again.press(REDO);
+    assert_eq!(field(&read(), "at"), Value::Int(1));
+    assert_eq!(again.file(), None);
+}
+
 /// The whole way: a script's preview changes nothing, one Apply puts the layout, the density and the key in force and
 /// in the file, and the layout history takes the whole change back and makes it again.
 #[test]

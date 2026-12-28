@@ -218,7 +218,26 @@ pub(crate) fn block_reads(text: &str) -> bool {
     })
 }
 
+// Only a manual layout and its inverses use this frame. Leave records in their
+// usual place for the disk's object references. Store the unchanged state digest
+// once, and expand back through the same strict reader as every older frame.
+const HAND_FIELDS: [&str; 9] = ["kind", "order", "target", "command", "row", "request", "orbits", "job", "result"];
+const HAND_REV: [&str; 9] =
+    ["session", "epoch", "identity", "mode", "head", "state", "workspace", "protection", "digest"];
+
 impl Transaction {
+    fn manual(&self) -> bool {
+        matches!(self.records.as_slice(), [write] if write.name == crate::layer::HAND)
+            && matches!(self.row.as_str(), "work.layout.set" | "layout.undo" | "layout.redo")
+            && self.caller == Caller::Shell
+            && self.literal.is_empty()
+            && !self.confirm
+            && self.pre == self.post
+            && self.post == self.revision.digest
+            && self.recipe == Value::Null
+            && self.event == format!("e{}", self.order)
+    }
+
     /// Whether the action commits a word, whose origin its row in the assistance summary states
     /// ([`crate::assistance::journal_rows`]). Only such an action names a `block`.
     pub fn commits_word(&self) -> bool {
@@ -310,6 +329,12 @@ impl Transaction {
         if let (Value::Object(fields), Some(budget)) = (&mut value, &self.budget) {
             fields.insert("budget".to_owned(), budget.to_json());
         }
+        if self.manual() && value.as_object().unwrap().len() == 18 {
+            let rev = value.get("revision").unwrap();
+            let parts = HAND_FIELDS.map(|k| value.get(k).unwrap().clone());
+            let parts = parts.into_iter().chain(HAND_REV.map(|k| rev.get(k).unwrap().clone())).collect();
+            return json::object([("hand1", Value::Array(parts)), ("records", value.get("records").unwrap().clone())]);
+        }
         value
     }
 
@@ -335,6 +360,36 @@ impl Transaction {
     /// confirmation, does not read, so the history stops there (KN5.23).
     pub fn from_json(value: &Value) -> Option<Transaction> {
         let object = value.as_object()?;
+        if let Some(parts) = value.get("hand1") {
+            let parts = parts.as_array()?;
+            (object.len() == 2 && parts.len() == HAND_FIELDS.len() + HAND_REV.len()).then_some(())?;
+            let (head, rev) = parts.split_at(HAND_FIELDS.len());
+            let object = |fields: &[&str], values: &[Value]| {
+                fields
+                    .iter()
+                    .zip(values)
+                    .map(|(&k, v)| (k.to_owned(), v.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            let revision = Value::Object(object(&HAND_REV, rev));
+            let digest = revision.get("digest")?.clone();
+            let mut expanded = object(&HAND_FIELDS, head);
+            expanded.extend(
+                [
+                    ("event", Value::String(format!("e{}", head[1].as_i64()?))),
+                    ("revision", revision),
+                    ("caller", Caller::Shell.to_json()),
+                    ("pre", digest.clone()),
+                    ("post", digest),
+                    ("literal", Value::String(String::new())),
+                    ("confirm", Value::Bool(false)),
+                    ("recipe", Value::Null),
+                    ("records", value.get("records")?.clone()),
+                ]
+                .map(|(k, v)| (k.to_owned(), v)),
+            );
+            return Self::from_json(&Value::Object(expanded)).filter(Self::manual);
+        }
         let kind = TransactionKind::from_name(value.get("kind")?.as_str()?)?;
         let record = match value.get("record") {
             None => None,
