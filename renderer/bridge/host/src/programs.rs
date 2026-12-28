@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use c600_check::{Grant, Policy, Row};
 use c600_command::layer::roles::{ChoiceRevision, Choices};
-use c600_command::layer::{run_is_stale, MODE};
+use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE, MODE};
 use c600_command::macros::literal_digest;
 use c600_command::receipt::Revision;
 use c600_command::values::{BaseKey, Named, Stored};
@@ -59,12 +59,17 @@ use c600_command::{
 };
 use c600_digest::{hex, sha256_hex};
 use c600_ir::{Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_jumble::levels::Derived as JumbleDerived;
+use c600_jumble::Context as Exact;
+use c600_jumble_tool::rows::Rows as JumbleRows;
+use c600_jumble_tool::word::Alphabet as JumbleAlphabet;
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::{Kernel, ProtectedSet, ProtectionMode, Snapshot};
+use c600_kernel::{IdentityBlock, Kernel, ProtectedSet, ProtectionMode, Puzzle as KernelPuzzle, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
 use c600_module::fork::{Script, Stands};
 use c600_module::{
-    verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Modules, RunContext, FULL_MODEL_ID,
+    resolve, verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Manifest, Modules, RunContext,
+    FULL_MODEL_ID,
 };
 use c600_overlay::Came;
 use c600_run::boundary::{Answer, Store as RunStore};
@@ -107,8 +112,68 @@ pub const CANCEL_GRACE: Duration = Duration::from_millis(500);
 const CANCEL_STEP: Duration = Duration::from_millis(10);
 /// The row a program's proposal names (KN5.9).
 const PREVIEW_ROW: &str = "operation.preview";
+/// The rows served only for 600-cell-Full with Jumble off; reading one on a jumbled solve stops with
+/// `KN5:input.retained_tool_needs_jumble_off`.
+const FULL_ONLY_ROWS: [&str; 9] = [
+    kernel_rows::POSITIONS,
+    kernel_rows::LABELS,
+    kernel_rows::EFFECT,
+    kernel_rows::SETUPS,
+    kernel_rows::STRUCTURE_COMPARE,
+    kernel_rows::FILTER_PREVIEW,
+    kernel_rows::STRUCTURE_LAYER,
+    kernel_rows::ORBITS_ROW,
+    kernel_rows::CHOICES,
+];
+/// Plain-English refusal when a script on a jumbled solve attempts an action beyond observing or drawing.
+const JUMBLE_OBSERVE_ONLY: &str =
+    "a script on a jumbled solve can only observe or draw a view; it cannot prepare a preview, return a word, stage \
+     shell changes, or write a draft or record";
+
 /// The logical size of a Full state's handle, as the bridge declares it (DET.57).
 const STATE_SIZE: u128 = c600_kernel::SLOTS as u128 * 4;
+
+fn module_identity(block: &IdentityBlock) -> Result<Identity, LayerError> {
+    let opt = |v: &Option<String>| v.as_deref().map_or(provenance::Json::Null, provenance::Json::text);
+    let puzzle = match block.puzzle {
+        KernelPuzzle::Full => "full",
+        KernelPuzzle::Jumbling => "jumbling",
+    };
+    let json = provenance::Json::object([
+        ("contract_rev", opt(&block.contract_rev)),
+        ("menu_id", opt(&block.menu_id)),
+        ("menu_order", opt(&block.menu_order)),
+        ("model_id", provenance::Json::text(&block.model_id)),
+        ("puzzle", provenance::Json::text(puzzle)),
+    ]);
+    Identity::from_json(&json).map_err(|r| LayerError::new(r.code, r.detail))
+}
+
+fn identity_json(identity: &Identity) -> Json {
+    json::parse(&provenance::canonical(identity.json())).expect("canonical identity JSON")
+}
+
+fn puzzle_name(identity: &Identity) -> &'static str {
+    match identity.json().get("puzzle").and_then(|v| v.as_text()) {
+        Some("jumbling") => "jumbling",
+        _ => "full",
+    }
+}
+
+/// The open session's host-owned check identity and profile, without cloning poses.
+fn session_context(turns: &Turns) -> Result<(Identity, Profile), LayerError> {
+    let session = turns.session().ok_or_else(|| LayerError::new(RUNTIME_LOST, "the session is closed"))?;
+    let identity = match session.layer.jumbled() {
+        Some(jumbled) => module_identity(jumbled.identity())?,
+        None => Identity::full(),
+    };
+    let profile = match session.layer.profile() {
+        SessionProfile::Solving => Profile::Solving,
+        SessionProfile::ToolAuthoring => Profile::ToolAuthoring,
+        SessionProfile::Research => Profile::Research,
+    };
+    Ok((identity, profile))
+}
 
 /// What outlives a session: the editor's document, what the host knows of texts, and the threads of the programs' runs.
 /// The host holds one and gives it to each session's [`Programs`]; the last hold on it, or [`Bench::close`], ends what
@@ -268,6 +333,8 @@ struct Installed {
     unfilled: Option<String>,
     /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
     uses: Vec<(String, Option<String>)>,
+    /// The puzzle/menu identity this installed version was checked for.
+    identity: Identity,
 }
 
 impl Installed {
@@ -292,6 +359,8 @@ pub(crate) struct Basis {
     profile: SessionProfile,
     /// Where the move history stands. It voids nothing by itself.
     moves: HistoryPosition,
+    /// Whether the session stood at its solved state (Full or Jumble).
+    solved: bool,
 }
 
 impl Basis {
@@ -300,7 +369,11 @@ impl Basis {
         let layer = turns.layer()?;
         let Position { revision, moves, .. } = layer.position();
         let choices = Some(layer.choice_revision());
-        Ok(Basis { changes, choices, revision, profile: layer.profile(), moves })
+        let solved = match layer.jumbled() {
+            Some(jumbled) => jumbled.state().moved_count() == 0,
+            None => layer.snapshot().digest() == layer.kernel().solved().digest(),
+        };
+        Ok(Basis { changes, choices, revision, profile: layer.profile(), moves, solved })
     }
 
     /// What of `now` is not what the run started on, in words; the document's change counts when `document` says so.
@@ -327,6 +400,14 @@ impl Basis {
     /// The digest of the state.
     pub(crate) fn digest(&self) -> &str {
         &self.revision.digest
+    }
+
+    pub(crate) fn is_solved(&self) -> bool {
+        self.solved
+    }
+
+    pub(crate) fn mode(&self) -> &str {
+        &self.revision.mode
     }
 }
 
@@ -478,6 +559,8 @@ pub struct Programs {
     /// The session's token ([`Bench::begin`]).
     session: u64,
     policy: HostPolicy,
+    /// The puzzle identity that `modules` checks for.
+    identity: Identity,
     modules: Modules,
     installed: BTreeMap<String, Installed>,
     /// The program jobs that this host took and does not run yet: another program's wait for [`Turns::take_job`].
@@ -506,18 +589,20 @@ impl Drop for Programs {
     }
 }
 
-fn modules(policy: &HostPolicy) -> Modules {
-    Modules::new(Identity::full(), contract(), checker(), Grant::none()).with_policy(Some(policy.clone()))
+fn modules(identity: &Identity, policy: &HostPolicy) -> Modules {
+    Modules::new(identity.clone(), contract(), checker(), Grant::none()).with_policy(Some(policy.clone()))
 }
 
 impl Programs {
     /// The programs of a session whose layer has `reader` as its provenance reader.
     pub fn over(reader: Option<&Reader>) -> Programs {
         let policy = HostPolicy::v1();
+        let identity = Identity::full();
         Programs {
             bench: Bench::default(),
             session: 0,
-            modules: modules(&policy),
+            modules: modules(&identity, &policy),
+            identity,
             policy,
             installed: BTreeMap::new(),
             taken: VecDeque::new(),
@@ -562,17 +647,55 @@ impl Programs {
     }
 
     /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]), whose text the open script
-    /// `document` holds. Its answer, and the reference of its check.
-    fn install(&mut self, bundle: &Json, runtime: &str, document: Option<String>) -> Result<(Json, String), Failure> {
+    /// `document` holds, for the host-selected `session_identity` and `session_profile`. Its answer, and the reference
+    /// of its check.
+    fn install(
+        &mut self,
+        bundle: &Json,
+        runtime: &str,
+        document: Option<String>,
+        session_identity: &Identity,
+        session_profile: Profile,
+    ) -> Result<(Json, String), Failure> {
         let field = |key: &str| {
             let text = bundle.get(key).and_then(Json::as_str);
             text.ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("the program has no `{key}`")))
         };
         let differs = |detail: String| (M6H_E_HOST, format!("{MODULE_NOT_CHECKED}: {detail}"));
+        let mismatch = |detail: String| (M6H_E_HOST, format!("{IDENTITY_MISMATCH}: {detail}"));
         let refused = |refusal: c600_module::Refusal| (M6H_E_HOST, format!("{}: {}", refusal.code, refusal.detail));
         let (module, code) = (field("module")?, field("text")?.as_bytes());
         let (manifest, lock) = (field("manifest")?.as_bytes(), field("lock")?.as_bytes());
-        // The host's own knowledge of the document decides whose program this is.
+        // The host's own knowledge of the session and document decides profile, puzzle/identity, menu and author.
+        if let Some(named_profile) = bundle.get("profile") {
+            let Some(p) = named_profile.as_str().filter(|p| *p == session_profile.name()) else {
+                return Err(differs(format!(
+                    "the program names another profile than the session's `{}`",
+                    session_profile.name()
+                )));
+            };
+            let _ = p;
+        }
+        let open_puzzle = puzzle_name(session_identity);
+        if let Some(named_puzzle) = bundle.get("puzzle") {
+            let Some(p) = named_puzzle.as_str().filter(|p| *p == open_puzzle) else {
+                let got = named_puzzle.as_str().unwrap_or("unknown");
+                return Err(mismatch(format!(
+                    "the program was checked for `{got}`, not the open `{open_puzzle}` solve; check and activate it again"
+                )));
+            };
+            let _ = p;
+        }
+        if let Some(named_identity) = bundle.get("identity") {
+            let parsed = provenance::parse(named_identity.canonical().as_bytes())
+                .and_then(|j| Identity::from_json(&j).ok())
+                .ok_or_else(|| mismatch("the program names a malformed model identity".to_owned()))?;
+            if let Some(bad_field) = session_identity.differing(&parsed) {
+                return Err(mismatch(format!(
+                    "the program was checked for another puzzle or menu (`{bad_field}` differs); check and activate it again"
+                )));
+            }
+        }
         let (digest, came) = {
             let held = self.bench.lock();
             (held.document.digest.clone(), held.document.came.clone())
@@ -591,7 +714,13 @@ impl Programs {
         // The host resolves the imports of a script itself, from the copies that it has in use.
         let stands = self.bench.stands();
         let script = Script::read(code).map(|script| script.assemble(class, &stands, contract(), checker()));
-        let script = script.transpose().map_err(|why| (M6H_E_HOST, format!("{}: {}", why.code, why.words)))?;
+        let mut script = script.transpose().map_err(|why| (M6H_E_HOST, format!("{}: {}", why.code, why.words)))?;
+        if let Some(script) = script.as_mut().filter(|_| *session_identity != Identity::full()) {
+            let mut m = Manifest::read(&script.package.manifest).map_err(refused)?;
+            m.supports = vec![session_identity.clone()];
+            script.package.manifest = m.bytes();
+            script.package.lock = resolve(&script.package.manifest, &script.package.files).map_err(refused)?.bytes();
+        }
         let files = Files::new().with(field("file")?, code);
         let (manifest, lock, files) = script.as_ref().map_or((manifest, lock, &files), |script| {
             (&*script.package.manifest, &*script.package.lock, &script.package.files)
@@ -599,23 +728,27 @@ impl Programs {
         let used = script.iter().flat_map(|script| &script.used).filter(|used| !used.pinned);
         let uses: Vec<_> =
             used.map(|used| (used.module.clone(), used.copy.as_ref().map(|copy| copy.1.clone()))).collect();
-        let verified = verify(manifest, lock, files, &Identity::full()).map_err(refused)?;
+        let verified = verify(manifest, lock, files, session_identity).map_err(refused)?;
         let entries = entries(&verified.program, module);
         let told = bundle.get("entries").and_then(Json::as_array).unwrap_or_default();
         if !told.iter().map(Json::as_str).eq(entries.iter().map(|entry| Some(&**entry))) {
             return Err(differs(format!("the program's entries are not what `{module}` exports")));
         }
+        if self.identity != *session_identity {
+            self.identity = session_identity.clone();
+            self.modules = modules(&self.identity, &self.policy);
+        }
         if class == Author::ForkedBuiltIn {
             let lineage: Vec<&str> = texts::lineage(&came).iter().map(String::as_str).collect();
             self.policy = self.policy.clone().with_lineage(module, &lineage);
-            let held = std::mem::replace(&mut self.modules, modules(&self.policy));
+            let held = std::mem::replace(&mut self.modules, modules(&self.identity, &self.policy));
             self.modules = held.with_policy(Some(self.policy.clone()));
         }
         let entry = |function: &String| Entry {
             module: module.to_owned(),
             function: function.clone(),
             author: class,
-            profile: Profile::Solving,
+            profile: session_profile,
             grant: Grant::none(),
             policy: Policy::interim(),
         };
@@ -667,6 +800,7 @@ impl Programs {
                 wants,
                 unfilled,
                 uses: uses.clone(),
+                identity: session_identity.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
         }
@@ -683,6 +817,8 @@ impl Programs {
             ("rows", Json::Array(entries.iter().map(|entry| text(row_id(module, entry))).collect())),
             ("closure", text(closure)),
             ("previous", previous),
+            ("puzzle", text(open_puzzle)),
+            ("identity", identity_json(session_identity)),
         ]);
         Ok((answer, reference))
     }
@@ -828,18 +964,18 @@ fn words(error: Option<&LayerError>) -> (Json, Json) {
     error.map_or((Json::Null, Json::Null), |error| (text(error.code), text(error.detail.clone())))
 }
 
-/// The entries that a check of `module` covers, in the module's order: its exported commands, or its exported functions
-/// when it has none (the editor library's rule).
+/// The entries that a check of `module` covers, in the module's order: its exported commands and views, or its
+/// exported functions when it has neither (the editor library's rule).
 fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
-    let of = |kind: FnKind| -> Vec<String> {
-        let functions = program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
-        functions.filter(|f| f.exported && f.kind == kind).map(|f| f.name.clone()).collect()
-    };
-    let commands = of(FnKind::Command);
-    if commands.is_empty() {
-        of(FnKind::Helper)
+    let functions = || program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
+    let runnable: Vec<String> = functions()
+        .filter(|f| f.exported && matches!(f.kind, FnKind::Command | FnKind::View))
+        .map(|f| f.name.clone())
+        .collect();
+    if runnable.is_empty() {
+        functions().filter(|f| f.exported && f.kind == FnKind::Helper).map(|f| f.name.clone()).collect()
     } else {
-        commands
+        runnable
     }
 }
 
@@ -1187,20 +1323,31 @@ fn runtime_at(program: &Path) -> Runtime {
 
 /// The program of `job`, when it may run in this session.
 fn ready(turns: &Turns, job: &ProgramJob) -> Result<Installed, LayerError> {
-    // The modules are checked for 600-cell-Full with Jumble off; a run never takes that identity in another session
-    // (LG5.5, FREEZE-02).
-    if job.revision.identity != FULL_MODEL_ID || job.revision.mode != MODE {
+    let (session_identity, _) = session_context(turns)?;
+    let jumbled = job.revision.mode == JUMBLE_ON_MODE;
+    if !jumbled && (job.revision.identity != FULL_MODEL_ID || job.revision.mode != MODE) {
         let detail = format!(
-            "the session is model `{}` in mode `{}`, and a tool of the editor runs only for 600-cell-Full with Jumble \
-             off (LG5.5, KN1.4)",
+            "the session is model `{}` in mode `{}`, which matches neither 600-cell-Full nor Jumble on (LG5.5, KN1.4)",
             job.revision.identity, job.revision.mode
         );
         return Err(LayerError::new(IDENTITY_MISMATCH, detail));
     }
     let program = turns.programs.installed.get(&job.row).cloned();
     let program = program.ok_or_else(|| LayerError::new(MODULE_NOT_CHECKED, "the row's program is not installed"))?;
+    if let Some(field) = session_identity.differing(&program.identity) {
+        let detail = format!(
+            "the script `{}` was checked for `{}`, not the open `{}` solve (`{field}` differs); check and activate it again",
+            program.module,
+            puzzle_name(&program.identity),
+            puzzle_name(&session_identity),
+        );
+        return Err(LayerError::new(IDENTITY_MISMATCH, detail));
+    }
     if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
         return Err(why);
+    }
+    if jumbled && !program.wants.is_empty() {
+        return Err(LayerError::new(code::ARGUMENT_FORM, "a script that waits for a click runs with Jumble off"));
     }
     if let Some(name) = &program.unfilled {
         let detail = format!(
@@ -1222,13 +1369,36 @@ fn launch(
     script: Option<String>,
 ) -> Result<Flight, LayerError> {
     let closed = |detail: String| LayerError::new(RUNTIME_LOST, detail);
+    let (session_identity, _) = session_context(turns)?;
+    let jumbled_mode = job.revision.mode == JUMBLE_ON_MODE;
     let binding = bind_job(&turns.programs.modules, job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
     let mut basis = Basis::of(turns).map_err(closed)?;
+    let jumbled_copy = if jumbled_mode {
+        let (exact, derived) = turns
+            .jumbled_snapshot()
+            .ok_or_else(|| LayerError::new(IDENTITY_MISMATCH, "the jumbled solve has no pose snapshot"))?;
+        let menu = derived
+            .state()
+            .menu()
+            .ok_or_else(|| LayerError::new(IDENTITY_MISMATCH, "a jumbled script run requires a pinned menu"))?;
+        let alphabet = JumbleAlphabet::of(&exact, menu)
+            .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?
+            .pinned()
+            .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
+        let protect = turns.layer().map_err(closed)?.tower_protected_pieces();
+        Some((JumbledCopy { exact, derived, protect }, alphabet))
+    } else {
+        None
+    };
     let layer = turns.layer().map_err(closed)?;
-    let launch = Some(overlay::Launch::of(layer, &program.reference));
-    let copy = Copied::of(layer);
-    if program.reads_choices {
+    let launch = (!jumbled_mode).then(|| overlay::Launch::of(layer, &program.reference));
+    let (jumbled, menu) = match jumbled_copy {
+        Some((copy, alphabet)) => (Some(copy), Some(alphabet)),
+        None => (None, None),
+    };
+    let copy = Copied::of(layer, jumbled);
+    if !jumbled_mode && program.reads_choices {
         kernel_rows::check_picked(&copy.choices)?;
     }
     let args = match &program.takes {
@@ -1242,7 +1412,8 @@ fn launch(
     let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
     let given = Given { program: path.clone(), gate: turns.gate().clone() };
     let easel = turns.programs.views.easel();
-    let run = ModuleRun::of_job(job, args, Identity::full());
+    let mut run = ModuleRun::of_job(job, args, session_identity);
+    run.menu = menu;
     let (outbox, messages) = mpsc::channel();
     let stop = Arc::new(Stop::default());
     stop.lock().halter = Some(runtime.halter());
@@ -1298,9 +1469,8 @@ fn launch(
 /// How a run is stopped from outside its thread.
 #[derive(Default)]
 struct Stop {
-    /// Whether a stop was asked for. Not under the lock, which a stop holds until the run's process has exited: a frame
-    /// that asks again waits for nothing.
-    asked: AtomicBool,
+    /// Whether a stop was asked for. Shared with slow jumble observations so cancellation interrupts them off-thread.
+    asked: Arc<AtomicBool>,
     held: Mutex<Stopping>,
 }
 
@@ -1322,6 +1492,10 @@ impl Stop {
 
     fn asked(&self) -> bool {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.asked)
     }
 
     /// Whether no thread of a stop runs.
@@ -1372,6 +1546,13 @@ impl Stop {
     }
 }
 
+/// One immutable copy of a jumbled head for a single run, dropped as soon as the run's worker exits.
+struct JumbledCopy {
+    exact: Arc<Exact>,
+    derived: JumbleDerived,
+    protect: Vec<u32>,
+}
+
 /// What a run reads of the session, copied when it starts.
 struct Copied {
     kernel: Arc<Kernel>,
@@ -1381,10 +1562,11 @@ struct Copied {
     witnessed: bool,
     protected: ProtectedSet,
     policy: ProtectionMode,
+    jumbled: Option<JumbledCopy>,
 }
 
 impl Copied {
-    fn of<S: c600_command::Store>(layer: &CommandLayer<S>) -> Self {
+    fn of<S: c600_command::Store>(layer: &CommandLayer<S>, jumbled: Option<JumbledCopy>) -> Self {
         Self {
             kernel: layer.kernel().clone(),
             choices: layer.choices(),
@@ -1393,6 +1575,7 @@ impl Copied {
             witnessed: layer.full_head_witnessed(),
             protected: layer.protected().clone(),
             policy: layer.policy(),
+            jumbled,
         }
     }
 
@@ -1454,17 +1637,7 @@ impl Host for Desk<'_> {
                 Ok(Value::receipt(vec![("status", Value::tag("accepted"))]))
             }
             Request::SnapshotWith { query, arg, ty } if *query == JOURNAL_ROW => {
-                let (answer, answered) = mpsc::channel();
-                let read = Message::Journal { arg: arg.to_vec(), ty: (*ty).clone(), answer };
-                self.frame.send(read).map_err(|_| RUNTIME_LOST)?;
-                // The frame thread may never answer: a stop ends the wait.
-                loop {
-                    match answered.recv_timeout(CANCEL_STEP) {
-                        Ok(answer) => return answer,
-                        Err(RecvTimeoutError::Timeout) if !self.stop.asked() => {}
-                        Err(_) => return Err(RUNTIME_LOST),
-                    }
-                }
+                ask_journal(self.frame, self.stop, arg, ty)
             }
             // The session's own revision names the state, not the copy's.
             Request::Kernel { op: KernelOp::Snapshot(IrPuzzle::Full), args: [], .. } => {
@@ -1498,6 +1671,96 @@ impl Host for Desk<'_> {
     }
 }
 
+fn ask_journal(frame: &Sender<Message>, stop: &Stop, arg: &[u8], ty: &QTy) -> Result<Value, &'static str> {
+    let (answer, answered) = mpsc::channel();
+    let read = Message::Journal { arg: arg.to_vec(), ty: ty.clone(), answer };
+    frame.send(read).map_err(|_| RUNTIME_LOST)?;
+    loop {
+        match answered.recv_timeout(CANCEL_STEP) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) if !stop.asked() => {}
+            Err(_) => return Err(RUNTIME_LOST),
+        }
+    }
+}
+
+/// The engine side for a Jumble-on run: serves the rows of `c600_jumble_tool::rows::Rows` on one immutable copy and
+/// `journal` via the frame thread; refuses Full-only rows, proposals, workspace writes and non-drawing view records.
+struct JumbleDesk<'a> {
+    rows: JumbleRows<'a>,
+    pad: Pad,
+    frame: &'a Sender<Message>,
+    stop: &'a Stop,
+    refused_action: bool,
+}
+
+fn is_full_only(request: &Request) -> bool {
+    match request {
+        Request::SnapshotWith { query, .. } => FULL_ONLY_ROWS.contains(query),
+        Request::Kernel { op: KernelOp::Snapshot(IrPuzzle::Full), .. } => true,
+        _ => false,
+    }
+}
+
+impl Host for JumbleDesk<'_> {
+    fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str> {
+        match request {
+            Request::Propose { .. } | Request::ProposeMenu { .. } => Err(NOT_GRANTED),
+            Request::SnapshotWith { query, arg, ty } if *query == JOURNAL_ROW => {
+                kernel_rows::journal_read_tariff(arg, ty)
+            }
+            req if is_full_only(req) => Err(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF),
+            _ => self.rows.tariff(request),
+        }
+    }
+
+    fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
+        match request {
+            Request::Propose { .. } | Request::ProposeMenu { .. } => {
+                self.refused_action = true;
+                Err(NOT_GRANTED)
+            }
+            Request::SnapshotWith { query, arg, ty } if *query == JOURNAL_ROW => {
+                ask_journal(self.frame, self.stop, arg, ty)
+            }
+            req if is_full_only(req) => Err(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF),
+            _ => self.rows.perform(request),
+        }
+    }
+
+    fn sink(
+        &mut self,
+        sink: &Sink,
+        value: &Value,
+        bytes: &[u8],
+        site: Option<&c600_run::step::Operation>,
+    ) -> Result<(), &'static str> {
+        if matches!(sink, Sink::View) && Pad::takes(value) {
+            return self.pad.keep(value, bytes, site);
+        }
+        self.refused_action = true;
+        Err(NOT_GRANTED)
+    }
+
+    fn declared(&mut self, request: &Request) -> Option<QTy> {
+        self.rows.declared(request)
+    }
+}
+
+fn has_word(value: &Value) -> bool {
+    let mut pending = vec![value];
+    while let Some(v) = pending.pop() {
+        match v {
+            Value::Word(_) | Value::MenuWord(_) => return true,
+            Value::List(items) | Value::Set(items) | Value::Map(items) => pending.extend(items.items().iter()),
+            Value::Record(record) => pending.extend(record.fields().iter().map(|(_, v)| v)),
+            Value::Sum(sum) => pending.extend(sum.payload().iter()),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Runs the bound entry in the runtime's process, on the run's own thread.
 #[allow(clippy::too_many_arguments)]
 fn execute(
@@ -1512,6 +1775,9 @@ fn execute(
     easel: Option<&Easel>,
     pad: Pad,
 ) -> Result<Ran, LayerError> {
+    if let Some(jumbled) = &copied.jumbled {
+        return execute_jumbled(binding, run, copied, jumbled, runtime, given, stop, frame, easel, pad);
+    }
     let mut layer = copied.layer()?;
     let bridge = copied.bridge(&mut layer, &run.run).with_budget(budget);
     let mut desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
@@ -1604,6 +1870,86 @@ fn execute(
     Ok(Ran { output, left, word, offer, withheld, staged, handed, drawn, store })
 }
 
+/// Runs the bound entry on an immutable Jumble-on copy in the runtime's child process.
+#[allow(clippy::too_many_arguments)]
+fn execute_jumbled(
+    binding: &Binding,
+    run: &ModuleRun,
+    copied: &Copied,
+    jumbled: &JumbledCopy,
+    runtime: &mut Runtime,
+    given: &Given,
+    stop: &Stop,
+    frame: &Sender<Message>,
+    easel: Option<&Easel>,
+    pad: Pad,
+) -> Result<Ran, LayerError> {
+    if binding.approval().admitted.separation.prepares_previews {
+        return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
+    }
+    let rows =
+        JumbleRows::on_copy(&jumbled.exact, &jumbled.derived, &copied.revision, copied.policy, jumbled.protect.clone())
+            .with_cancel(stop.flag());
+    let mut desk = JumbleDesk { rows, pad, frame, stop, refused_action: false };
+    let mut store = RunStore::default();
+    let started = ensure_runtime(runtime, given);
+    if stop.asked() {
+        return Err(cancelled());
+    }
+    stop.lock().canceller = runtime.canceller();
+    started.map_err(|fault| stopped(Cause::Lost(fault)))?;
+    let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
+    let job = BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused)))?;
+    let context = RunContext {
+        session: &run.session,
+        menu: run.menu.as_ref(),
+        run: &run.run,
+        base: &run.base,
+        inputs: run.inputs.clone(),
+        pins: binding.pins(),
+    };
+    let ended = binding.run_with(context, &mut desk, &mut store, |host| {
+        match runtime.run_bound(&job, host, Some(RUN_DEADLINE)) {
+            Ok(Ended::Ran(run)) => Ok(run),
+            Ok(Ended::Refused(refused)) => Err(Cause::Refused(refused)),
+            Err(fault) => Err(Cause::Lost(fault)),
+        }
+    });
+    let bound = ended.map_err(|halt| match halt {
+        Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
+        Halt::Executor(halted) => stopped(halted.cause),
+    })?;
+    let (ran, shown) = (bound.outcome.run, bound.outcome.shell);
+    if desk.refused_action || !shown.is_empty() || !store.records.is_empty() {
+        return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
+    }
+    if let Some(refusal) = desk.pad.refusal() {
+        return Err(refusal);
+    }
+    let Some(output) = ran.output else {
+        let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
+        return Err(LayerError::new(code, format!("the run ended {:?} with no output", ran.summary.outcome)));
+    };
+    if ran.value.as_ref().is_some_and(has_word) {
+        return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
+    }
+    let approval = binding.approval();
+    let class = approval.entry.author;
+    if matches!(class, Author::Imported | Author::Unknown) && approval.admitted.separation.reads_state {
+        let detail = format!(
+            "a tool of class `{}` that read the state publishes nothing in a solving session (OV-5)",
+            class.name()
+        );
+        return Err(LayerError::new(NOT_GRANTED, detail));
+    }
+    let pad = std::mem::take(&mut desk.pad);
+    let drawn =
+        if pad.is_empty() { None } else { draw(binding, easel, pad, output.trim_ascii() == b"null", copied, stop)? };
+    let output = String::from_utf8_lossy(&output).into_owned();
+    let left = Left::of(&output);
+    Ok(Ran { output, left, word: None, offer: None, withheld: None, staged: None, handed: Vec::new(), drawn, store })
+}
+
 /// The view that a completed run of `binding` published, checked and built on the run's thread. `alone` says that the run
 /// did nothing else: it returned nothing, proposed nothing and changed nothing of the shell.
 fn draw(
@@ -1625,7 +1971,8 @@ fn draw(
     let sources = binding.sources();
     let source = sources.iter().find(|(module, ..)| *module == binding.module()).map_or(&[][..], |(.., text)| text);
     let maker = Maker { module: binding.module(), entry: binding.function(), author: author.name(), text: source };
-    let drawn = easel.draw(pad, &maker, (&copied.revision, &copied.state), || stop.asked());
+    let jumbled_id = copied.jumbled.as_ref().map(|j| j.derived.identity());
+    let drawn = easel.draw(pad, &maker, (&copied.revision, &copied.state), jumbled_id, || stop.asked());
     drawn.map_err(|refusal| LayerError::new(refusal.code, refusal.to_string()))
 }
 
@@ -1702,7 +2049,10 @@ pub unsafe extern "C" fn m6h_set_program(
                 turns.programs.views.set_easel(easel);
             }
             let document = turns.services().script_with(&sha256_hex(named("text").as_bytes()));
-            let (answer, reference) = turns.programs.install(&bundle, runtime, document)?;
+            let (session_identity, session_profile) =
+                session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
+            let (answer, reference) =
+                turns.programs.install(&bundle, runtime, document, &session_identity, session_profile)?;
             // The overlay takes a change of the shell only from a run of the version that is active here.
             overlay::activated(shell, named("module"), named("closure"), &reference);
             shell.turns()?.services().activated(named("module"), named("closure"));
@@ -1767,11 +2117,19 @@ pub unsafe extern "C" fn m6h_program_text(
             }
             let notice = digest.and_then(|_| texts.take_line()).map_or(Json::Null, Json::String);
             let lineage = texts::lineage(&document.came).iter().cloned().map(Json::String).collect();
+            let (identity, profile) = shell
+                .turns
+                .as_ref()
+                .and_then(|turns| session_context(turns).ok())
+                .unwrap_or((Identity::full(), Profile::Solving));
             shell.answer = json::object([
                 ("version", Json::Int(PROGRAMS_VERSION)),
                 ("author", self::text(texts::author(&document.came).name())),
                 ("lineage", Json::Array(lineage)),
                 ("notice", notice),
+                ("puzzle", self::text(puzzle_name(&identity))),
+                ("identity", identity_json(&identity)),
+                ("profile", self::text(profile.name())),
             ])
             .canonical();
             Ok(())

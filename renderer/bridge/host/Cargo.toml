@@ -23,6 +23,7 @@ c600-digest = { path = "../../../rust/c600-digest" }
 c600-display = { path = "../../../rust/c600-display" }
 c600-input = { path = "../../../rust/c600-input" }
 c600-jumble = { path = "../../../rust/c600-jumble" }
+c600-jumble-tool = { path = "../../../rust/c600-jumble-tool" }
 c600-ir = { path = "../../../rust/c600-ir" }
 c600-kernel = { path = "../../../rust/c600-kernel" }
 c600-module = { path = "../../../rust/c600-module" }

@@ -469,6 +469,17 @@ impl<'a> Boundary<'a> {
 
 impl Host for Boundary<'_> {
     fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str> {
+        match request {
+            Request::Snapshot { query, .. }
+                if !self.store.records.contains_key(&Place::Workspace((*query).to_owned())) =>
+            {
+                self.engine_read(query)?;
+            }
+            Request::SnapshotWith { query, .. } => {
+                self.engine_read(query)?;
+            }
+            _ => {}
+        }
         self.engine.tariff(request)
     }
 

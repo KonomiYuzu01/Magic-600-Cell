@@ -246,6 +246,12 @@ internal static partial class Program
             "; w is your own words_2 (aaaaaaaaaaaa) in the place of words, fixed is the built-in words by its digest, t is the built-in trees", "a copy, a pinned text and a built-in module");
         Check(ScriptImports.In("module m requires [];\nimport w \"words\";\n") && !ScriptImports.In("module m requires [];\n"), "the host is asked for a script that imports, and for no other");
         Equal(ScriptImports.Ask, """{"do":"stands"}""", "the host's question");
+        // The puzzle travels with the copies: a script is read for the one that the open solve is at.
+        const string identity = """{"puzzle":"jumbling","version":1}""", stands = """{"stands":[{"replaces":"words"}],"version":1}""";
+        Equal((ScriptImports.With("", ""), ScriptImports.With("", stands), ScriptImports.With(identity, "")), ("", stands, $$"""{"identity":{{identity}}}"""), "one of the two alone");
+        Equal(ScriptImports.With(identity, stands), $$"""{"identity":{{identity}},"stands":[{"replaces":"words"}]}""", "both");
+        static string For(string answer) { using var read = System.Text.Json.JsonDocument.Parse(answer); return ScriptImports.For(read.RootElement); }
+        Equal((For("""{"puzzle":"full"}"""), For("""{"puzzle":"jumbling"}"""), For("{}")), ("", " for the jumbled puzzle", ""), "the check says for which puzzle");
     }
 
     // K2 gap 26b, never 1: what was read with one text of a module is not taken for the same script with another.
@@ -277,6 +283,9 @@ internal static partial class Program
         // Never 2: the library read the bytes whose digest the host knows, or the read fails.
         InOrder(read, "the bytes that are read", "_library.SetText(_editor, ask.Text)", "!= ask.Digest", "throw", "_library.SetAuthor(_editor, ", "_library.Diagnose(_editor)", "_library.Check(_editor)");
         InOrder(Body(panel, "private void Activate()"), "an activation is of the shown text", "SyncNow();", "candidate.Document != _document", "return;", "_checks.Busy", "return;", "_library.Activate(");
+        // The puzzle of the open solve goes with each text, and a crossing has the text read again and drops the candidate for the other puzzle.
+        InOrder(Body(panel, "private void Sync("), "the puzzle of a text", "GetProperty(\"identity\").GetRawText()", "ScriptImports.With(puzzle, stands)", "ask.Same(_ask)");
+        InOrder(panel, "a crossing", "Lifecycle.ModeChanged += Crossed;", "private void Crossed(string? was, string? now) => (_dirty, _checked) = (true, null);", "Lifecycle.ModeChanged -= Crossed;");
         InOrder(Body(panel, "private void Pump()"), "a result of another text", "Shown(run, result);", "GetProperty(\"source\").GetString() != _document", "not the text that is shown");
         InOrder(Body(panel, "public void Dispose()"), "the library goes last", "_checks?.End();", "_library.Destroy(");
         // Never 3: a rebuild of the frame takes the field out and puts it back. Nobody hears of it, and the keys are the field's again before the next one comes.

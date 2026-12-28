@@ -115,6 +115,7 @@
 //! menu ([`repair_passes`]). The result bound is [`RESULT_BOUND`] for every row; an answer above it stops the run
 //! with the interpreter's `KN7:resource_limit.host_exhausted`, never a cut answer.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use c600_check::TYPE_MISMATCH;
@@ -125,17 +126,17 @@ use c600_jumble::corrections;
 use c600_jumble::levels::{self, Base, Derivation, Level, Partial, Verdict, Witness};
 use c600_jumble::model::{NP, POLES};
 use c600_jumble::nu::{self, NuVector};
-use c600_jumble::observe::cuts::{covers, repair_list, rim_summary};
+use c600_jumble::observe::cuts::{covers_until, repair_list_until, rim_summary_until};
 use c600_jumble::observe::{
     heights, prefix_observations, seam_facts, units, word_check, Batch, Fields, PrefixRequest, Rows as Cells, Scope,
 };
-use c600_jumble::state::{Certificate, State};
+use c600_jumble::state::{Cancel, Certificate, Halt, State};
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ProtectionMode, Refusal};
 use c600_run::interp::{Host, Request, RowTariff, Sink};
 use c600_run::menu::MenuIdentity;
-use c600_run::meter::code::NOT_GRANTED;
+use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::provenance::{self, Json};
 use c600_run::value::{parse_integer, Quad, Value as RunValue};
 
@@ -236,6 +237,8 @@ pub struct Rows<'a> {
     tower: tower::Tower<'a>,
     /// The record of each rotation request the run resolved (T3 draft; [`Rows::resolutions`]).
     resolutions: Vec<Value>,
+    /// Optional cooperative cancellation flag checked before and during slow reads (`rim_summary`, `covers`, `straddlers`).
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> Rows<'a> {
@@ -257,7 +260,25 @@ impl<'a> Rows<'a> {
     }
 
     fn new(ctx: &'a Context, at: At<'a>) -> Rows<'a> {
-        Rows { ctx, at, asked: Vec::new(), drafts: Vec::new(), tower: tower::Tower::default(), resolutions: Vec::new() }
+        Rows {
+            ctx,
+            at,
+            asked: Vec::new(),
+            drafts: Vec::new(),
+            tower: tower::Tower::default(),
+            resolutions: Vec::new(),
+            cancel: None,
+        }
+    }
+
+    /// Attaches a cooperative cancellation flag checked before and during slow exact observations.
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Rows<'a> {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
     /// The names of the rows the run read, in order, one for each read the bridge answered or refused after its charge.
@@ -317,7 +338,17 @@ impl<'a> Rows<'a> {
 
     /// The answer of row `query` with `arg`, before its conversion to the declared type.
     pub fn answer(&mut self, query: &str, arg: Option<&Json>) -> Result<Value, &'static str> {
+        if self.cancelled() {
+            return Err(CANCELLED_BY_USER);
+        }
         let ctx = self.ctx;
+        let stop = self.cancel.clone();
+        let check = || stop.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed));
+        let cancel = if stop.is_some() { Cancel(Some(&check)) } else { Cancel::NEVER };
+        let halted = |halt: Halt| match halt {
+            Halt::Cancelled => CANCELLED_BY_USER,
+            Halt::Failed(_) => code::STATE_HASH_MISMATCH,
+        };
         match (query, arg) {
             ("heights", None) => heights(ctx, self.state()?).map_err(engine),
             ("height_counts", None) => {
@@ -384,7 +415,7 @@ impl<'a> Rows<'a> {
             }
             ("rim_summary", None) => {
                 let mut state = self.state()?.clone();
-                let summary = rim_summary(ctx, &mut state, None, None).map_err(engine)?;
+                let summary = rim_summary_until(ctx, &mut state, None, None, cancel).map_err(halted)?;
                 match summary.get("status").and_then(Value::as_str) {
                     Some("ok") => Ok(summary),
                     _ => Err(code::STATE_HASH_MISMATCH),
@@ -393,7 +424,7 @@ impl<'a> Rows<'a> {
             ("covers", Some(cap)) => {
                 let cap = integer(cap).ok_or(code::ARGUMENT_FORM)?;
                 let mut state = self.state()?.clone();
-                served_covers(covers(ctx, &mut state, cap, None).map_err(engine)?)
+                served_covers(covers_until(ctx, &mut state, cap, None, cancel).map_err(halted)?)
             }
             ("correction_lookup", Some(id)) => {
                 let menu = self.state()?.menu();
@@ -446,7 +477,7 @@ impl<'a> Rows<'a> {
             }
             ("straddlers", Some(cap)) => {
                 let cap = named_cap(cap)?;
-                let set = self.state()?.clone().straddler_set(ctx, cap, None).map_err(engine)?;
+                let set = self.state()?.clone().straddler_set_until(ctx, cap, None, cancel).map_err(halted)?;
                 Ok(json::object([
                     ("cap", Value::Int(cap as i64)),
                     ("certificates", Value::Array(set.certificates.iter().map(Certificate::to_json).collect())),
@@ -471,7 +502,12 @@ impl<'a> Rows<'a> {
             }
             ("repair_list", Some(cap)) => {
                 let cap = named_cap(cap)?;
-                served_repair(repair_list(ctx, self.state()?, cap as i64, None, None, None).map_err(engine)?)
+                let answer = repair_list_until(ctx, self.state()?, cap as i64, None, None, cancel, &mut |_, _| {})
+                    .map_err(engine)?;
+                if answer.get("status").and_then(Value::as_str) == Some("cancelled") {
+                    return Err(CANCELLED_BY_USER);
+                }
+                served_repair(answer)
             }
             ("sticker_test", None) => {
                 let verdict = levels::sticker_test(ctx, self.state()?).map_err(engine)?;
@@ -568,7 +604,13 @@ impl Host for Rows<'_> {
         convert(&self.answer(query, arg.as_ref())?, ty)
     }
 
-    fn sink(&mut self, _: &Sink, _: &RunValue, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+    fn sink(
+        &mut self,
+        _: &Sink,
+        _: &RunValue,
+        _: &[u8],
+        _: Option<&c600_run::step::Operation>,
+    ) -> Result<(), &'static str> {
         Err(NOT_GRANTED)
     }
 }
