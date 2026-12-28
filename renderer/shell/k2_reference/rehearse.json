@@ -13,7 +13,7 @@
   "B2.2b": {"kind": "actions", "actions": [{"do": "scroll", "x": 320, "y": 360, "by": 2}], "reason": "no typed camera.zoom row; scroll in Global view"},
   "B4.3": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 88, "y": 200, "button": "left"}], "reason": "the Library's head holds the recording and its button"},
   "B3.2a": {"kind": "actions", "actions": [{"do": "click", "x": 516, "y": 139, "button": "left"}, {"do": "wait", "ms": 900}], "reason": "the orbit on the rail asks"},
-  "B3.2b": {"kind": "actions", "actions": [{"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "yes to the question"},
+  "B3.2b": {"kind": "actions", "actions": [{"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "wait", "ms": 150}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "yes to the question of the rail, which waits with No"},
   "B6.2b": {"kind": "editor_type", "reason": "multi-line module text typed line by line with Enter"},
   "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
   "B10.5": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.log.import"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 642, "y": 225, "button": "left"}], "reason": "the question stands on the pane of the log, with its own Confirm"},

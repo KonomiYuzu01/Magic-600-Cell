@@ -68,6 +68,19 @@ internal static class EditorWords
         : $"no mistakes; Check makes {names} a candidate" + (ran ? string.Empty : $". Once it is active, {RunKey}");
 }
 
+/// <summary>Whether Enter takes a word from the list that is open, or begins a line. The words come a frame or more after the letter, so
+/// that a list can open while Enter is on its way: it takes none before the list stood for a moment. Tab takes one at once.</summary>
+internal sealed class OfferedWords
+{
+    public const double Moment = 0.3;
+    private double? _since;
+
+    /// <summary>Once a frame, before that frame's words are laid in: a list counts from the first look at it, since it was drawn by then.</summary>
+    public void Look(bool open, double now) => _since = open ? _since ?? now : null;
+
+    public bool EnterTakes(double now) => _since is { } since && now - since >= Moment;
+}
+
 /// <summary>What the library found in one text: its diagnosis, the checked candidate or why there is none, the words at the caret,
 /// or why the library could not read it at all.</summary>
 internal sealed record TextFound(TextAsk Of, string Diagnosis, string? Checked = null, string? Refused = null, string? Completion = null, string? Failed = null);

@@ -620,6 +620,7 @@ public sealed partial class ChromeFrame : Control
             changes = value; dirty = true;
             if (changes == null) { changeMarks?.Show(Array.Empty<(string, Control)>()); return; }
             changes.Title = id => dockPanels.FirstOrDefault(panel => panel.Id == id) is { } panel ? panel.Title : PaneTitle(id);
+            changes.Itself = () => Model.ByItself;
             changes.See(LayoutFacts());
         }
     }
@@ -635,7 +636,7 @@ public sealed partial class ChromeFrame : Control
     public LayoutChangeLayer? ChangeMarks => changeMarks;
 
     private LayoutFacts LayoutFacts() =>
-        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
+        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels, Model.Arranged());
 
     // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
     private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }
