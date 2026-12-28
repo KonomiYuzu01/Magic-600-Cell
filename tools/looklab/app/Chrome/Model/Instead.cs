@@ -130,7 +130,6 @@ public static class Instead
         ["panel.unmount"] = Slot,
         ["jumble.covers"] = Try,
         ["jumble.nu"] = "\"Focus: one alignment domain\" shows the pieces of a domain",
-        ["jumble.repair.list"] = Try,
         ["jumble.correction.lookup"] = Try,
         ["jumble.corrections.check"] = Try,
     };
@@ -145,7 +144,7 @@ public static class Instead
         [ArmedJump.Row] = "use \"Switch working orbit\"", [GripFrame.TwistRadialRow] = "turn with the keys",
         [LocalPlans.DefaultRow] = Cell, [FreeViews.ReturnRow] = "use \"Close a view\"",
         [ResearchRows.RunView] = "\"Read research record\" shows what the run recorded", [ResearchRows.Trace] = "\"Run independent check\" checks the whole record",
-        ["jumble.focus.straddlers"] = Try, ["jumble.repair.focus"] = Try, ["jumble.repair.stage"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
+        ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",
     };
 
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", Lock = "\"Lock orbit\" protects the whole orbit", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
