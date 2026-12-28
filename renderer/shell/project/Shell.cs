@@ -820,9 +820,10 @@ public partial class Shell : Control
         // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
         var beforeTurns = _camera.Turns;
-        var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
         bool pastBlocked = contextMenuOpen || _contextMenuPress || !OfOpenSolve(@event) || let || _chrome?.Frame.OpenOverlay != null;
-        if (!turned && !carried) turned = TurnPast(@event, pastBlocked);
+        var pastTurned = !carried && TurnPast(@event, pastBlocked);
+        var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
+        turned |= pastTurned;
         if (_camera.Turns > beforeTurns)
         {
             _log?.Steps("camera_turn", qpc);
@@ -980,6 +981,7 @@ public partial class Shell : Control
         {
             return false;
         }
+        if (_pastDrag.Owned) return false;
         if (D02.ShellLocal.Linked)
         {
             return _camera.Follow(input, point => InOpening(point) || InLocal(point));
