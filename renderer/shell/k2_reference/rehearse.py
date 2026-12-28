@@ -35,6 +35,7 @@ TABLE_PATH = HERE / "rehearse.json"
 DRIVE_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>]*|/(?:Users|home)/[^\s\"'<>]*")
 MODS = {"Ctrl", "Alt", "Shift"}
 WORK = 120  # seconds that work beside the window may take
+MOVES = ("commit", "crossing", "jumble_move", "jumble_word", "exit")  # the journal's kinds that are moves
 VIEW_KEY = {"do": "press", "key": "F2", "with": []}  # chooses the Global view
 START_ACT = "start the program on the given session folder"
 RESTART_ACT = "start a new process on the same session folder"
@@ -92,7 +93,7 @@ def format_palette(step: dict, operands: dict) -> str:
                 parts.append(operands[spec["operand"]].get("name") or str(val))
         elif cmd == "view.open" and isinstance(val, str) and re.fullmatch(r"e\d+", val):
             parts.append(f"history:{val[1:]}")
-        elif cmd == "jumble.cap.name" and isinstance(val, int):
+        elif cmd in ("jumble.cap.name", "jumble.repair.list") and isinstance(val, int):
             parts.append(f"C{val + 1}")  # the window names a cap by its cell, C1 to C600
         elif cmd == "macro.save" and k == "name":
             parts.append(f"phase:Core:0:{val}")
@@ -146,8 +147,8 @@ def plan_batches(script_id: str, step: dict, operands: dict, table: dict) -> tup
 
 
 def told(text: str, operands: dict) -> str:
-    """A text of the table with the names of the start state's pieces and places in it (`{X}`)."""
-    return re.sub(r"\{([\w.]+)\}", lambda found: operands[found[1]]["name"], text)
+    """A text of the table with an operand in it (`{X}`): a piece or a place by its name, anything else as it is typed."""
+    return re.sub(r"\{([\w.]+)\}", lambda found: str(operands[found[1]].get("name") or operands[found[1]]["value"]), text)
 
 
 def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[list[list[dict]] | None, str | None]:
@@ -211,7 +212,17 @@ def journal_state(world: Path, practice: bool = False) -> dict:
               if p.name.rsplit("-", 1)[1].isdecimal() and (p / record.JOURNAL).is_file()] if practice else []
     folder = max(copies, key=lambda p: int(p.name.rsplit("-", 1)[1]), default=world / "session")
     path = folder / record.JOURNAL
-    return private_record.solve(path.read_bytes()) if path.is_file() else {"frames": 0, "last": "", "length": 0}
+    if not path.is_file():
+        return {"frames": 0, "last": "", "length": 0, "moves": 0}
+    journal = path.read_bytes()
+    told = [frame["transaction"] for _, frame in private_record.frames(journal) if frame.get("transaction")]
+    # A step of the layout, a lock or a macro stands in the journal too, and leaves the state as it was.
+    return private_record.solve(journal) | {"moves": sum(map(is_move, told))}
+
+
+def is_move(entry: dict) -> bool:
+    """Whether the journal's entry is a move of the solve, or takes one back or puts it back."""
+    return entry.get("kind") in MOVES or (entry.get("kind") in ("undo", "redo") and str(entry.get("row")).startswith("session."))
 
 
 def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict, after_j: dict,
@@ -274,7 +285,7 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
             return "failed", f"expected state {want_state} unchanged but journal moved"
         state_map.setdefault(want_state, after_j["last"])
     same = before_j.get("session") == after_j.get("session")  # a copy that was opened has a journal of its own
-    if same and prev_exp.get("moves") == exp.get("moves") and prev_state == want_state and after_j.get("length", 0) != before_j.get("length", 0):
+    if same and prev_exp.get("moves") == exp.get("moves") and prev_state == want_state and after_j.get("moves", 0) != before_j.get("moves", 0):
         return "failed", "unexpected move entry recorded in journal"
     return "ok", f"host dispatched {cmd} with fate {fate}"
 
@@ -397,7 +408,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             new_ev = ev_rows()
             aj = journal_state(parts.world, practice)
             if aj.get("last") != bj.get("last"):
-                made[st["id"]] = aj["frames"] - 1  # an entry's number is its place in the journal, and the start is 0
+                made[st["id"]] = aj["length"]  # an entry's number is its place among the entries; an opening is none
             status, why = ("failed", "driver refused action batch") if refused_call else verify_step(
                 script["id"], st, read_stream_rows(u.record)[bs:], bj, aj,
                 bo, sum(r["kind"] == "opened" for r in new_ev), state_map, prev_exp, tbl, new_ev[bev:])

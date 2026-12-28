@@ -18,11 +18,15 @@
   "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
   "B10.5": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.log.import"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 642, "y": 225, "button": "left"}], "reason": "the question stands on the pane of the log, with its own Confirm"},
   "B4.4a": {"kind": "actions", "actions": [{"do": "click", "x": 51, "y": 200, "button": "left"}], "reason": "the recording has its own Preview button"},
-  "B4.5": {"kind": "actions", "actions": [{"do": "click", "x": 127, "y": 200, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "type", "text": "mine"}, {"do": "press", "key": "Enter", "with": []}], "reason": "the recording has its own Save button, which asks for the name"},
+  "B4.5": {"kind": "actions", "actions": [{"do": "click", "x": 127, "y": 200, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "type", "text": "{macro.name}"}, {"do": "press", "key": "Enter", "with": []}], "reason": "the recording has its own Save button, which asks for the name"},
   "B4.6d": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 500}, {"do": "click", "x": 105, "y": 278, "button": "left"}], "reason": "a macro is chosen by its row in the Library"},
   "B4.6e": {"kind": "actions", "actions": [{"do": "click", "x": 61, "y": 620, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 105, "y": 278, "button": "right"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "2", "with": []}], "reason": "its menu adds it to the active phase"},
-  "B7.2": {"kind": "actions", "actions": [{"do": "press", "key": "F2", "with": []}, {"do": "wait", "ms": 200}, {"do": "hold", "key": "C"}, {"do": "press", "key": "Minus", "with": []}, {"do": "release", "key": "C"}], "reason": "the cap is gripped, then its turn: seat key C held with Minus is item 17 of the twist menu"},
-  "B2.3": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> filter.open"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 1162, "y": 331, "button": "left"}], "reason": "one orbit alone, on the display only"}
+  "B7.2": {"kind": "actions", "actions": [{"do": "press", "key": "F2", "with": []}, {"do": "wait", "ms": 200}, {"do": "hold", "key": "C"}, {"do": "press", "key": "Minus", "with": []}, {"do": "release", "key": "C"}], "reason": "the cap is gripped, then its turn: a seat key is held while a retained key is pressed"},
+  "B2.3": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> filter.open"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 1162, "y": 331, "button": "left"}], "reason": "one orbit alone, on the display only"},
+  "B9.1a": {"kind": "actions", "actions": [{"do": "click", "x": 167, "y": 18, "button": "left"}], "reason": "the Analyse layout by its button, since its key acts only once a view is chosen"},
+  "B8.3a": {"kind": "actions", "actions": [{"do": "click", "x": 739, "y": 638, "button": "left"}, {"do": "wait", "ms": 600}, {"do": "click", "x": 710, "y": 440, "button": "left"}, {"do": "wait", "ms": 700}, {"do": "click", "x": 820, "y": 399, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "Up", "with": []}, {"do": "wait", "ms": 600}], "reason": "Local alone, the list opens, and Up from its head goes to the last row"},
+  "B8.3b": {"kind": "actions", "actions": [{"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 1500}], "reason": "Enter in the list takes the row in focus"},
+  "B8.4a": {"kind": "actions", "actions": [{"do": "wait", "ms": 500}], "reason": "the row is shown as a preview at once"}
  },
  "before": {
   "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
@@ -39,11 +43,6 @@
   "B5.2a": "structure.layer rejects typed arguments; requires Focus layer panel",
   "B5.4a": "no typed twist.apply row for a non-grip cap or rotation",
   "B5.6": "no typed filter-off row in live Filters adapter",
-  "B8.1": "jumble.repair.list has no live shell handler",
-  "B8.2b": "jumble.repair.list has no live shell handler",
-  "B8.3a": "jumble.repair.focus is blocked in live solving mode by SampleRows",
-  "B8.3b": "jumble.repair.stage is blocked in live solving mode by SampleRows",
-  "B8.4a": "operation.preview is disabled while Jumble is on",
   "B9.1b": "opening a research session requires an OS folder dialog",
   "B9.2a": "research.archive.import requires an OS file dialog and open research session",
   "B9.2b": "research.claims requires an open research session",
@@ -54,11 +53,16 @@
   "B9.5": "switching back from a research session requires an open research session"
  },
  "told_as": {
+  "jumble.repair.stage": "operation.preview",
   "density.preset.set": "work.layout.set"
  },
  "uncompared": {
+  "jumble.cap.name": "the named cap is the window's own and writes no row; the picture shows it",
+  "jumble.repair.focus": "the row in focus is the window's own; the picture shows it",
+  "B8.4a": "the row taken from the list is shown as a preview at once, which is the step before",
   "object.locate": "a search is a reading of the solve and writes no row; the piece is in the picture",
   "view.committed": "the window drops the earlier state by itself and asks the host nothing",
+  "B2.3": "a filter that is only shown is the window's own and writes no row",
   "B6.2b": "typed text is not written to the private record; the next step compiles it",
   "cancelled": "nothing went on to the host and the solve stands as it stood; the question is in the pictures",
   "refused": "the window refused it before the host, and the solve stands as it stood; its words are in the picture",

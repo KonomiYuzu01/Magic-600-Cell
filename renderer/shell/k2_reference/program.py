@@ -59,6 +59,7 @@ def make(build: Path, engine: Path, dotnet: Path, out: Path, overlay: Path | Non
         shutil.copytree(overlay, out / facts.OVERLAY)
     found = facts.read(out)
     if places := surroundings.Search(surroundings.private(private), out, {}).first:
+        shutil.rmtree(out)
         raise Stop("private text in reach", "; ".join(places[:20]))
     return found
 

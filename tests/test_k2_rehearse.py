@@ -92,7 +92,9 @@ def make_start(root: Path, task_id: str, *, session: str = "session-5c1e") -> tu
             else:
                 operands[name] = "val"
     completed = fixtures.complete(script, operands)
-    named = fixtures.names(task, completed)
+    written = {name: ("@" if spec["type"] == "PositionId" else "") + "O33.C2.b" for name, spec in completed["operands"].items()
+               if spec["type"] in ("PieceId", "PositionId")}
+    named = fixtures.names(task, completed, written)
     state = {
         "format": fixtures.FORMAT,
         "task": task_id,
@@ -748,12 +750,27 @@ class RehearseTest(unittest.TestCase):
     def test_a_step_in_the_practice_copy_is_held_against_its_own_journal(self) -> None:
         import rehearse
         world = self.root / "copy_world"
-        for name, text in (("session", b"main"), ("session-practice-2", b"old"), ("session-practice-10", b"new"), ("session-practice-x", b"no")):
+        for name in ("session", "session-practice-2", "session-practice-10", "session-practice-x"):
             (world / name).mkdir(parents=True)
-            (world / name / "journal").write_bytes(text)
-        with mock.patch.object(private_record, "solve", lambda data: {"read": data}):
-            self.assertEqual(rehearse.journal_state(world), {"read": b"main"})
-            self.assertEqual(rehearse.journal_state(world, True), {"read": b"new"})
+            (world / name / "journal").write_bytes(fakes.frame(record="command_session", session=name, start="0"))
+        self.assertEqual(rehearse.journal_state(world)["session"], "session")
+        self.assertEqual(rehearse.journal_state(world, True)["session"], "session-practice-10")
+
+    def test_an_opening_is_no_entry_and_a_step_of_the_layout_no_move(self) -> None:
+        import rehearse
+        world, entries = self.root / "kinds_world", [
+            ("commit", "twist.apply", 1), ("workspace", "work.layout.set", 0), ("undo", "layout.undo", 0), ("redo", "layout.redo", 0),
+            ("protection", "protect.lock", 0), ("record", "macro.save", 0), ("undo", "session.undo", 1), ("redo", "session.redo", 1),
+            ("jumble_word", "jumble.word.commit", 1), ("crossing", "jumble.on", 1)]
+        (world / "session").mkdir(parents=True)
+        path = world / "session" / "journal"
+        path.write_bytes(fakes.frame(record="command_session", session="s", start="0") + fakes.frame(record="command_epoch", epoch=2))
+        moves = 0
+        for number, (kind, row, move) in enumerate(entries, 1):
+            path.write_bytes(path.read_bytes() + fakes.frame(record="command_action", transaction={"kind": kind, "row": row, "post": "p"}))
+            moves += move
+            found = rehearse.journal_state(world)
+            self.assertEqual((found["length"], found["moves"]), (number, moves), row)
 
     def test_going_back_to_the_solve_is_held_against_the_solve(self) -> None:
         import rehearse
@@ -821,8 +838,11 @@ class RehearseTest(unittest.TestCase):
 
     def test_rehearse_continues_after_independent_failure_and_handles_restart(self) -> None:
         """An independent missing step (B2.3) lets later steps run, and app.exit restarts via driver.come_back."""
-        out = self.root / "out_b2"
-        report = self._run_rehearse(["M2"], out, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        import rehearse
+        out, table = self.root / "out_b2", rehearse.load_table()
+        table["missing"]["B2.3"] = "nothing answers it here"
+        with mock.patch.object(rehearse, "load_table", lambda: table):
+            report = self._run_rehearse(["M2"], out, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
         t = report["tasks"][0]
         self.assertFalse(t["playable"])
         by_id = {s["id"]: s for s in t["steps"]}

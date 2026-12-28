@@ -301,7 +301,7 @@ class Fixtures(unittest.TestCase):
 
     def test_an_incomplete_answer_makes_no_record(self):
         made = {"task": "M1", "session": "M1/session", "puzzle": "jumble-off", "state_digest": "0" * 64, "history": 0,
-                "prepared": [], "locks": [], "library": [], "documents": [], "operands": {}}
+                "prepared": [], "locks": [], "library": [], "documents": [], "operands": {}, "names": {}}
         lacks = {"task": "M2", "missing": [{"needs": "view.open", "package": "P3", "code": "x"}]}
 
         def answer(*rows):

@@ -17,6 +17,7 @@ internal static partial class Program
         (nameof(HandMissingParts), HandMissingParts),
         (nameof(HandBothTargets), HandBothTargets),
         (nameof(HandMixedRoll), HandMixedRoll),
+        (nameof(HandRestartsAfterPrepared), HandRestartsAfterPrepared),
         (nameof(HandPersonalSettings), HandPersonalSettings),
         (nameof(HandUnavailableTheme), HandUnavailableTheme),
         (nameof(HandRefusedAndSwitched), HandRefusedAndSwitched),
@@ -118,6 +119,17 @@ internal static partial class Program
         w = HandWindow(host.Reopened());
         w.Press(K2C1Roll, "0"); Equal((host.At, w.Shows), (0, K2C1Shipped));
         w.Press(K2C1Roll, "3"); Equal((host.At, w.Shows, w.Model.PairRatio), (3, K2C1InStudio, .7));
+    }
+
+    // The step before the restart came out of the customisation file and holds no arrangement, so the hand's last one stands.
+    private static void HandRestartsAfterPrepared()
+    {
+        var host = new K2C1Host();
+        var w = HandWindow(host);
+        w.Arrange(.6); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame();
+        Equal((host.At, w.Model.PairRatio), (2, .6));
+        w = HandWindow(host.Reopened());
+        Equal((host.At, w.Model.PairRatio), (2, .6));
     }
 
     private static void HandPersonalSettings()

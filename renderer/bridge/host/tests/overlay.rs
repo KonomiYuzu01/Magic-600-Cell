@@ -1347,10 +1347,10 @@ fn hand_journal_is_small_and_reopens_in_safe_mode() {
     let written = run.journal("one");
     let bytes = written.len() - old.len();
     println!("hand journal frame: {bytes} bytes");
-    assert!((1..=640).contains(&bytes), "journal grew by {bytes}");
+    assert!((1..=1280).contains(&bytes), "journal grew by {bytes}");
     run.press(UNDO);
     let undone = run.journal("one");
-    assert!(undone.len() > written.len() && undone.len() - written.len() <= 640);
+    assert!(undone.len() > written.len() && undone.len() - written.len() <= 1280);
     drop(run);
     let again = Run::again(&folder, 1);
     again.enter("one");

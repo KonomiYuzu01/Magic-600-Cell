@@ -1266,6 +1266,23 @@ fn a_menu_word_is_drawn_and_commits_with_its_own_arguments() {
     assert_eq!(run.head(), post);
 }
 
+/// K2: a pane that the solver moves while a word is shown is a step of the layout. The word still commits with the arguments
+/// its answer gave, and a turn in between still refuses it.
+#[test]
+fn a_shown_word_commits_after_a_step_of_the_layout() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_ON);
+    let layout = json::parse(br#"{"layout":{"hand1":"YWJj"}}"#).unwrap();
+    let receipt = run.draft(menu_letters(&twists(8)));
+    run.pane(AFTER);
+    let first = member(&run.result(&receipt), &["value", "commit_args"]).clone();
+    run.shown();
+    assert_eq!(run.told("work.layout.set", &layout).map(|(status, _)| status).as_deref(), Ok("completed"));
+    committed(run.told("jumble.word.commit", &first));
+    run.install();
+    assert_eq!(Some(run.head().as_str()), member(&first, &["post"]).as_str());
+    refused(run.told("jumble.word.commit", &first), code::REVISION_CHANGED);
+}
+
 /// B7: a letter whose cap is blocked gives only its typed reason, with the pieces in the way; the pending preview and
 /// its picture stay.
 #[test]

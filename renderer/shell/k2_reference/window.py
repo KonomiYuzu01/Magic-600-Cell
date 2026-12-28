@@ -548,12 +548,13 @@ class Api:
 
     def keyboard(self, window: int) -> int:
         """US if each key of the window's keyboard gives what it gives on a US one, else the keyboard's language, or 0; 0 too if left
-        and right are swapped on the mouse. Keyboards of other languages have the same keys, as the Chinese ones do. What their input
+        and right are swapped on the mouse. Keyboards of other languages have the same keys, as the Chinese ones do; a key that waits for the next
+        one, as on US International, is another key. What their input
         method makes of typed letters does not matter here: the driver sends a text as characters."""
         layout = self.GetKeyboardLayout(self.GetWindowThreadProcessId(window, None)) or 0
         if self.GetSystemMetrics(23):
             return 0
-        same = all(self.MapVirtualKeyExW(self.MapVirtualKeyExW(SCAN[name], 3, layout), 2, layout) & 0xFFFF == ord(sign)
+        same = all(self.MapVirtualKeyExW(self.MapVirtualKeyExW(SCAN[name], 3, layout), 2, layout) == ord(sign)
                    for name, sign in SIGNS.items())
         return US if same else layout & 0xFFFF if layout & 0xFFFF != US else 0
 

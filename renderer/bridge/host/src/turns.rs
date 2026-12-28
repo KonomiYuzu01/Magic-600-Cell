@@ -707,6 +707,28 @@ fn protected_pieces(exact: &Exact, orbits: &[usize]) -> Vec<u32> {
         .collect()
 }
 
+/// `args` with each revision that they name brought up to the count of workspace records, where nothing else of it changed.
+/// A pane that the solver moves is such a record (K2), and a word that the window read or showed before it is still the
+/// word of this state: the layer compares every other field, and a commit's poses, orbits and shown preview besides.
+fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> Value {
+    let now = layer.revision().to_json();
+    let named = layer.table().row(row).map(|row| &row.arguments);
+    if let (Some(named), Value::Object(fields)) = (named, &mut args) {
+        for (name, value) in
+            fields.iter_mut().filter(|(name, _)| named.get(*name).is_some_and(|ty| ty == "RevisionRef"))
+        {
+            let mut then = value.clone();
+            if let (Value::Object(then), Some(count)) = (&mut then, now.get("workspace")) {
+                then.insert("workspace".to_owned(), count.clone());
+            }
+            if then == now {
+                *value = then;
+            }
+        }
+    }
+    args
+}
+
 /// The absolute menu arguments of item `item` at cap `cap` at `revision`: the one builder the fixture's letters, a
 /// read-only preview, its explicit commit and the twist rows (read on the frame thread or ahead) all use.
 fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {
@@ -1788,6 +1810,7 @@ impl Turns {
     /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
     pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
+        let args = standing(layer, row, args);
         let prepared = self.shell.prepare(layer, row, args.clone());
         let work = self.solve.dispatch(prepared.as_ref().ok().map(|invocation| &*invocation.command));
         let answer = prepared.map(|invocation| self.shell.send(layer, invocation));
