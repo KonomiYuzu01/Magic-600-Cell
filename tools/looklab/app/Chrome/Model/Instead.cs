@@ -112,8 +112,8 @@ public static class Instead
         ["grip.behavior.set"] = Grip,
         ["grip.frames"] = Grip,
         ["grip.rotations"] = Grip,
-        ["grip.members"] = Grip,
-        ["structure.compare"] = "keep a card of each with \"Pin card\"",
+        ["grip.members"] = "\"Preview\" shows what a turn moves",
+        ["structure.compare"] = "keep a card of each piece with \"Follow piece\"",
         ["structure.adjacency"] = Cell,
         ["structure.vertex"] = Cell,
         ["view.cell_views"] = Cell,
@@ -152,7 +152,7 @@ public static class Instead
     };
 
     private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", Lock = "\"Lock orbit\" protects the whole orbit", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
-        Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "use \"Grip (cap and frame)\"", Cell = "select a sticker: Local shows its cell",
+        Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";
 
     // The panels and panes of the window that nothing fills, by their ids there.

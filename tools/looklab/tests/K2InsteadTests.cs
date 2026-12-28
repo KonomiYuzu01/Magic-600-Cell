@@ -57,13 +57,20 @@ internal static partial class Program
     {
         CommandRegistry registry = K2InsteadLabels();
         var missing = new HashSet<string>(Instead.Rows, StringComparer.Ordinal);
+        // These rows are refused while Jumble is off, where the solve starts: only a row of Jumble may lead to one of them.
+        string[] jumbled = registry.Commands.Where(row => row.Key.StartsWith("jumble.", StringComparison.Ordinal) || row.Key is "grip.select" or "grip.frame.next" or "card.pin" or "card.reference.set")
+            .Where(row => row.Key != "jumble.on").Select(row => row.Value.Label).ToArray();
         string[] answered = registry.Commands.Where(row => !missing.Contains(row.Key) && !SampleRows.Has(row.Key)).Select(row => row.Value.Label).ToArray();
         foreach ((string of, string words) in Instead.Rows.Concat(Instead.OfSamples).Select(row => (row, Instead.Of(row))).Concat(Instead.Places.Select(place => (place, Instead.At(place)))))
         {
             Check(words != RowWords.NotBuilt && words.Length <= 120, of + ": " + words);
             Equal(RowWords.Plain(words), words, "a development name");
             Check(!Regex.IsMatch(words, @"\b[a-z_]+\.[a-z_]+\b") && !words.EndsWith('.'), of + " names a row by its id: " + words);
-            foreach (Match label in Regex.Matches(words, "\"([^\"]+)\"")) Check(answered.Contains(label.Groups[1].Value), of + " leads to a row that nothing answers: " + label.Value);
+            foreach (Match label in Regex.Matches(words, "\"([^\"]+)\"")) 
+            {
+                Check(answered.Contains(label.Groups[1].Value), of + " leads to a row that nothing answers: " + label.Value);
+                Check(of.StartsWith("jumble.", StringComparison.Ordinal) || !jumbled.Contains(label.Groups[1].Value), of + " leads to a row that is refused while Jumble is off: " + label.Value);
+            }
         }
         Equal(Instead.Of("target.next.set"), "not in this build yet; keep the piece on a card with \"Follow piece\""); Equal(Instead.Of("solve.open"), "use \"Resume\"");
     }

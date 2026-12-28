@@ -394,7 +394,7 @@ public partial class Shell : Control
         if (_frameSeen.TryGetValue(view, out var seen) && seen != frame)
         {
             _frameSeen[view] = frame;
-            return "the core draws no frame marks yet; the value is kept here";
+            return "no frame marks are drawn in this build; the value is kept";
         }
         return null;
     }
