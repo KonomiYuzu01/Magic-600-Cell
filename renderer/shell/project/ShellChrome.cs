@@ -323,6 +323,7 @@ public sealed class ShellChrome
         {
             // K2 P1: a package that is built answers for its rows first, then the session's receipts for its own.
             _ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),
+            _ when ShellAdapters.Repairs.Handles(command) => ShellAdapters.Repairs.Unavailable(command, argument),
             // K2: then a row that only a sample carries out is not in the solver's start, whatever would answer for it below.
             _ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,
             _ when SessionRow(command) => Feed.Why(command, argument, turns?.KeysWaiting == true),
@@ -568,6 +569,7 @@ public sealed class ShellChrome
             switch (command)
             {
                 case var built when ShellAdapters.Owner(built, argument) is { } package: package.Execute(command, argument, asked); break;
+                case var repairs when ShellAdapters.Repairs.Handles(repairs): ShellAdapters.Repairs.Execute(command, argument, asked); break;
                 case var ofSession when SessionRow(ofSession): SendRow(command, argument, asked); break;
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
@@ -1041,6 +1043,7 @@ public sealed class ShellChrome
                 // (AttachPreview gives none), and the flip row then has no stage: it is not handled here. A stage
                 // read from no preview threw in every dump, so a scripted run without a core never left its start.
                 if (preview is { } flips) RowsC.Compared = () => flips.Stage;
+                ShellAdapters.Repairs.Attach(owner, frame, Feed, host);
             }
             var (layout, meets) = (ShellJumble.Layout(), ShellJumble.Meeting());
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.
@@ -1228,7 +1231,11 @@ public sealed class ShellChrome
     private void AttachFeed(HistoryPanel? history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
     {
         ChromeFrame frame = Frame;
-        Feed.Said += (line, warns) => { if (GodotObject.IsInstanceValid(frame)) frame.Say(line, warns); };
+        Feed.Said += (line, warns) =>
+        {
+            if (GodotObject.IsInstanceValid(frame))
+                frame.Say(ShellAdapters.Repairs.BusyNotice(Feed.Last) ?? line, warns);
+        };
         // The marks follow at the end of the step (Shown), or with the history's own change, whichever is first.
         Feed.PictureChanged += () => _pictureStale = true;
         // K2 P2: what they say is of the open solve, so they follow its opening and its end too.

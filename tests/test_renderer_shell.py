@@ -4905,6 +4905,8 @@ class ControlRows(unittest.TestCase):
         ("ReducedMotion", "AppearancePanel.cs", 'Name = "ReducedMotion"', "motion.reduced.set", "ShellChrome.cs", 'case "motion.reduced.set":'),
         ("Rewards", "AppearancePanel.cs", "Name = SettingsList.RewardsControl", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
         ("Rewards of one moment", "AppearancePanel.cs", "Name = SettingsList.MarkControl(occasion)", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
+        ("List repairs", "JumbleLists.cs", '"RepairAsk"', "jumble.repair.list", "JumbleRepairs.cs", 'ListRow = "jumble.repair.list"'),
+        ("Stop repair list", "JumbleLists.cs", '"RepairStop"', "job.stop", "JumbleRepairs.cs", "CancelRow = SessionRows.Stop"),
         (None, "AppearancePanel.cs", "Sound", "sound.set", "RowsSettings.cs", "command is SettingRows.SoundRow"),
         ("Export macros", "SolveMacrosPanel.cs", 'exp.Name = "MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
         ("Import macros", "SolveMacrosPanel.cs", 'imp.Name = "MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),

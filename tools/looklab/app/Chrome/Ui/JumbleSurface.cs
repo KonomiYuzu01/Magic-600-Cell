@@ -33,13 +33,17 @@ public sealed partial class JumbleSurface : VBoxContainer
     private CoversInspect? inspect;
     private Func<CapMapModel> map = CapMapModel.Pending;
     private bool coversTable;
-    // The named cap's repair list (B12), its steps and the step focus, and the coverage line's fold.
+    // The named cap's repair list (B12), its steps and the step focus, the live state (K2) and the coverage line's fold.
     private RepairListModel? repair;
     private RepairSteps? repairSteps;
     private RepairScrub? scrub;
+    private JumbleRepairs? liveRepairs;
     private bool repairCoverage;
-    // The solver picked a repair row in the list, with the key that did it.
+    // The solver picked a repair row in the list, or pressed the live section / ask / stop controls.
     public event Action<RepairRow, UserEvent>? RepairPicked;
+    public event Action<UserEvent>? RepairSectionOpened;
+    public event Action<UserEvent>? RepairRequested;
+    public event Action<UserEvent>? RepairStopped;
 
     public JumbleSurface(LocalAccordion accordion, Func<TokenSet> tokens, IReadOnlyDictionary<string, string> names, string emptySentence, string emptyBody)
     {
@@ -89,9 +93,9 @@ public sealed partial class JumbleSurface : VBoxContainer
         RefreshOrHold();
     }
 
-    public void SetRepair(RepairListModel? value, RepairSteps steps, RepairScrub scrub)
+    public void SetRepair(RepairListModel? value, RepairSteps steps, RepairScrub scrub, JumbleRepairs? live = null)
     {
-        repair = value; repairSteps = steps; this.scrub = scrub;
+        repair = value; repairSteps = steps; this.scrub = scrub; liveRepairs = live;
         RefreshOrHold();
     }
 
@@ -141,7 +145,12 @@ public sealed partial class JumbleSurface : VBoxContainer
             bool open = Accordion.Open == section;
             Button header = ChromeWidgets.Tool((open ? "▾ " : "▸ ") + Accordion.Header(section, names), open ? "Close this section" : "Open this section; the open one closes", true);
             header.Name = "LocalSection_" + section; header.Alignment = HorizontalAlignment.Left; header.SetPressedNoSignal(open);
-            string id = section; header.Pressed += () => Accordion.Toggle(id);
+            string id = section; header.Pressed += () =>
+            {
+                bool opening = Accordion.Open != id;
+                Accordion.Toggle(id);
+                if (opening && id == "repair_list" && liveRepairs != null) RepairSectionOpened?.Invoke(RepairListControl.Click("repair section"));
+            };
             sections.AddChild(header);
             if (open && section == "named_cap" && facts != null)
             {
@@ -155,9 +164,13 @@ public sealed partial class JumbleSurface : VBoxContainer
             }
             else if (open && section == "twist_check" && checks != null && checks.Entries.Count > 0)
                 sections.AddChild(new TwistCheckList(checks, tokens) { Name = "LocalBody_" + section });
+            else if (open && section == "repair_list" && liveRepairs != null && liveRepairs.Phase is RepairPhase.Idle or RepairPhase.Running or RepairPhase.Stopping or RepairPhase.Parsing or RepairPhase.Cancelled or RepairPhase.Failed)
+                sections.AddChild(RepairListControl.LiveState(liveRepairs, emptyBody, t,
+                    asked => RepairRequested?.Invoke(asked), asked => RepairStopped?.Invoke(asked)));
             else if (open && section == "repair_list" && repair != null && repairSteps != null && scrub != null && repair.End != JobEnd.Cancelled)
             {
-                var control = new RepairListControl(repair, repairSteps, scrub, repairCoverage, wide => { repairCoverage = wide; Refresh(); }, tokens) { Name = "LocalBody_" + section };
+                var control = new RepairListControl(repair, repairSteps, scrub, repairCoverage, wide => { repairCoverage = wide; Refresh(); }, tokens,
+                    stale: liveRepairs?.IsStale == true, reload: liveRepairs != null ? asked => RepairRequested?.Invoke(asked) : null) { Name = "LocalBody_" + section };
                 control.Picked += (row, asked) => RepairPicked?.Invoke(row, asked);
                 sections.AddChild(control);
                 if (restoreRepairFocus && control.IsVisibleInTree()) control.GrabFocus();
