@@ -122,7 +122,7 @@ internal sealed class PieceAdapter : IPieceAdapter
 
     // The Target's row says only at the press why the selection names none, so its reason is asked where the row takes it from.
     private string? Why(PieceButton button, int piece) => _seat?.Why(PieceButtons.Row(button), PieceButtons.Argument(button, piece))
-        ?? (button == PieceButton.Target ? D02.ShellJumble.WhyNoTarget(out _) : null);
+        ?? (button == PieceButton.Target && !ShellAdapters.Strip.Ordinary ? D02.ShellJumble.WhyNoTarget(out _) : null);
 
     // One press, for the piece that the buttons stood for when it began and stand for still. The row itself refuses, and says so.
     private void Press(PieceButton button, int piece)
@@ -134,10 +134,19 @@ internal sealed class PieceAdapter : IPieceAdapter
         seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look);
+    // K2 task M3: the key of the Target takes the selected piece home. The page of an opened orbit has it while a position is chosen
+    // there, and with Jumble on it names a cap (ShellJumble).
+    private static bool Homes(string command, string? argument) =>
+        command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && ShellAdapters.Rail.Chosen is null;
+
+    public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look));
 
     public string? Unavailable(string command, string? argument) => argument is null or "on" or "off" ? null : "nothing to do for " + argument;
 
-    public void Execute(string command, string? argument, UserEvent? asked) =>
-        D03.RowsA.Look!.Edit(a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (command != SolveStrip.TargetRow) D03.RowsA.Look!.Edit(a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
+        else if (D02.ShellPick.Selection is not { Piece: var piece }) ShellAdapters.Strip.Say(SolveStrip.TargetRow, SolveStrip.PickOne);
+        else ShellAdapters.Strip.NamePiece((int)piece, () => D02.ShellPick.Selection?.Piece == piece);
+    }
 }

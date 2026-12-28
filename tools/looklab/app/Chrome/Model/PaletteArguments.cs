@@ -98,6 +98,9 @@ public static class LiveArguments
     public static ArgumentForm? Form(string command) => command switch
     {
         Found.Row => new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }),
+        // K2 task M3: the bare row takes the selected piece, so it asks for no name.
+        SolveStrip.TargetRow => new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
+        SolveStrip.BufferRow => new("the role A or B and a place @O##.C##.abc", "role:@O##.C##.abc", new[] { "A|B", ArgumentReader.ObjectName }) { Parts = new[] { "the role A or B", "a place @O##.C##.abc" } },
         "file.document.new" => new("log or script", "script", new[] { "log|script" }),
         _ => null,
     };
