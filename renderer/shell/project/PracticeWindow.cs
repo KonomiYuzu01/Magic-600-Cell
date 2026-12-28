@@ -1,13 +1,19 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Magic600.Chrome;
+using Microsoft.Win32.SafeHandles;
 
 namespace Magic600.Shell;
 
@@ -42,8 +48,11 @@ internal interface ICopyProcess
     void AskToClose();
 }
 
+/// <summary>The private-record pipe and launch ID for a practice copy started inside a unit.</summary>
+internal readonly record struct CopyEvidence(ulong Launch, IntPtr Pipe);
+
 /// <summary>What the copy's process is started with. A variable without a value is taken out.</summary>
-internal sealed record CopyStart(string Program, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string?> Variables);
+internal sealed record CopyStart(string Program, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string?> Variables, CopyEvidence? Evidence = null);
 
 /// <summary>A rectangle of the screen in pixels.</summary>
 internal readonly record struct CopyPlace(int X, int Y, int Width, int Height);
@@ -52,6 +61,7 @@ internal sealed class PracticeWindow
 {
     /// <summary>The variable that says to a window that it is a practice copy's.</summary>
     public const string Variable = "M600_PRACTICE";
+    public const string EvidenceVariable = "M600_EVIDENCE";
     public const string TryWords = "Try it on a practice copy", LeaveWords = "Leave the practice copy", MakingWords = "The practice copy is being made",
         OpenWords = "The practice copy is open: show its window", CopyWords = "This is a practice copy.", OwnWords = CopyWords + " Close this window to return to your solve.",
         NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
@@ -72,12 +82,76 @@ internal sealed class PracticeWindow
     private int steps;
     private bool asked;
 
+    private static readonly StrongBox<(ulong Launch, IntPtr Pipe, uint Sequence)> evidence = new();
+
+    static PracticeWindow()
+    {
+        Own = System.Environment.GetEnvironmentVariable(Variable) == "1";
+        if (Own || !OperatingSystem.IsWindows()) return;
+        uint need = GetEnvironmentVariableW(EvidenceVariable, null, 0);
+        if (need == 0) return;
+        char[] buffer = new char[need];
+        uint got = GetEnvironmentVariableW(EvidenceVariable, buffer, need);
+        if (got > 0 && got < need)
+        {
+            var (launch, pipe) = CaptureEvidence(new string(buffer, 0, (int)got));
+            evidence.Value = (launch, pipe, 0);
+        }
+    }
+
     /// <param name="prepares">What a copy in this folder is started with.</param>
     /// <param name="starts">Starts it.</param>
     public PracticeWindow(Func<string, CopyStart> prepares, Func<CopyStart, ICopyProcess> starts) => (this.prepares, this.starts) = (prepares, starts);
 
     /// <summary>Whether this process is a practice copy's window.</summary>
-    public static bool Own { get; } = System.Environment.GetEnvironmentVariable(Variable) == "1";
+    public static bool Own { get; }
+
+    /// <summary>Launch ID of practice copy <paramref name="copy"/> started by launch <paramref name="parent"/>.</summary>
+    public static ulong CopyLaunch(ulong parent, uint copy) => (parent << 32) | copy;
+
+    /// <summary>Duplicates the inherited evidence pipe handle as non-inheritable before the host consumes it.</summary>
+    internal static (ulong Launch, IntPtr Pipe) CaptureEvidence(string? raw)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(raw)) return (0, IntPtr.Zero);
+        int space = raw.IndexOf(' ');
+        if (space <= 0 || space + 1 >= raw.Length
+            || !ulong.TryParse(raw.AsSpan(0, space), NumberStyles.None, CultureInfo.InvariantCulture, out ulong launch)
+            || launch == 0 || launch >= (1UL << 21)
+            || !ulong.TryParse(raw.AsSpan(space + 1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong handle)
+            || handle == 0) return (0, IntPtr.Zero);
+        IntPtr self = GetCurrentProcess();
+        return DuplicateHandle(self, (IntPtr)(long)handle, self, out IntPtr dup, 0, false, DuplicateSameAccess) ? (launch, dup) : (0, IntPtr.Zero);
+    }
+
+    /// <summary>Next copy launch ID and non-inheritable pipe handle, or null when no private record is active.</summary>
+    internal static CopyEvidence? NextEvidence()
+    {
+        lock (evidence)
+        {
+            var (launch, pipe, seq) = evidence.Value;
+            if (pipe == IntPtr.Zero || launch == 0) return null;
+            evidence.Value = (launch, pipe, ++seq);
+            return new CopyEvidence(CopyLaunch(launch, seq), pipe);
+        }
+    }
+
+    /// <summary>Closes the parent's non-inheritable copy of the evidence pipe handle.</summary>
+    internal static void CloseEvidence()
+    {
+        IntPtr pipe;
+        lock (evidence)
+        {
+            pipe = evidence.Value.Pipe;
+            evidence.Value = (evidence.Value.Launch, IntPtr.Zero, evidence.Value.Sequence);
+        }
+        if (pipe != IntPtr.Zero && OperatingSystem.IsWindows()) CloseHandle(pipe);
+    }
+
+    private const uint DuplicateSameAccess = 2;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern uint GetEnvironmentVariableW(string name, char[]? buffer, uint size);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DuplicateHandle(IntPtr srcProcess, IntPtr srcHandle, IntPtr dstProcess, out IntPtr dstHandle, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
     /// <summary>The host that this window holds, or null.</summary>
     public ICopyHost? Host { get; set; }
     public CopyAt At { get; private set; }
@@ -212,10 +286,11 @@ internal sealed class PracticeWindow
 internal sealed class CopyProcess : ICopyProcess
 {
     private const int SwRestore = 9;
-    private readonly Task<Process> made;
+    private readonly Task<(Process Process, SafeProcessHandle? Handle)> made;
 
-    public CopyProcess(CopyStart start) => made = Task.Run(() =>
+    public CopyProcess(CopyStart start) => made = Task.Run<(Process, SafeProcessHandle?)>(() =>
     {
+        if (start.Evidence is { } evidence && OperatingSystem.IsWindows()) return StartWithEvidence(start, evidence);
         var info = new ProcessStartInfo(start.Program) { UseShellExecute = false };
         foreach (string argument in start.Arguments) info.ArgumentList.Add(argument);
         foreach (var (name, value) in start.Variables)
@@ -223,12 +298,116 @@ internal sealed class CopyProcess : ICopyProcess
             if (value == null) info.Environment.Remove(name);
             else info.Environment[name] = value;
         }
-        return Process.Start(info) ?? throw new InvalidOperationException("the system started no process");
+        return (Process.Start(info) ?? throw new InvalidOperationException("the system started no process"), null);
     });
 
-    private Process? Now => made.IsCompletedSuccessfully ? made.Result : null;
+    private static (Process, SafeProcessHandle) StartWithEvidence(CopyStart start, CopyEvidence evidence)
+    {
+        IntPtr self = GetCurrentProcess();
+        if (!DuplicateHandle(self, evidence.Pipe, self, out IntPtr childHandle, 0, true, DuplicateSameAccess))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "the evidence pipe could not be handed over");
+        IntPtr attrList = IntPtr.Zero, handleBuf = IntPtr.Zero, envBlock = IntPtr.Zero;
+        bool attrInit = false;
+        try
+        {
+            handleBuf = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(handleBuf, childHandle);
+            IntPtr size = IntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            attrList = Marshal.AllocHGlobal(size);
+            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            attrInit = true;
+            if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)0x00020002, handleBuf, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
+                if (entry.Key is string k && entry.Value is string v) env[k] = v;
+            foreach (var (name, value) in start.Variables)
+            {
+                if (value == null) env.Remove(name);
+                else env[name] = value;
+            }
+            env[PracticeWindow.EvidenceVariable] = FormattableString.Invariant($"{evidence.Launch} {(ulong)childHandle.ToInt64()}");
+            var block = new StringBuilder();
+            foreach (var (k, v) in env) block.Append(k).Append('=').Append(v).Append('\0');
+            block.Append('\0');
+            char[] chars = block.ToString().ToCharArray();
+            envBlock = Marshal.AllocHGlobal(chars.Length * 2);
+            Marshal.Copy(chars, 0, envBlock, chars.Length);
+            var cmd = new StringBuilder(Quote(start.Program));
+            foreach (string arg in start.Arguments) cmd.Append(' ').Append(Quote(arg));
+            var si = new StartupInfoEx { StartupInfo = new StartupInfo { Cb = Marshal.SizeOf<StartupInfoEx>() }, AttributeList = attrList };
+            if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x00080404u, envBlock, null, ref si, out ProcessInformation pi))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                Process proc = Process.GetProcessById((int)pi.ProcessId);
+                var handle = new SafeProcessHandle(pi.Process, ownsHandle: true);
+                pi.Process = IntPtr.Zero;
+                ResumeThread(pi.Thread);
+                return (proc, handle);
+            }
+            finally
+            {
+                CloseHandle(pi.Thread);
+                if (pi.Process != IntPtr.Zero) CloseHandle(pi.Process);
+            }
+        }
+        finally
+        {
+            if (attrInit) DeleteProcThreadAttributeList(attrList);
+            if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
+            if (handleBuf != IntPtr.Zero) Marshal.FreeHGlobal(handleBuf);
+            if (envBlock != IntPtr.Zero) Marshal.FreeHGlobal(envBlock);
+            CloseHandle(childHandle);
+        }
+    }
+
+    private static string Quote(string arg)
+    {
+        if (arg.Length > 0 && !arg.Any(c => c is ' ' or '\t' or '"')) return arg;
+        var sb = new StringBuilder("\"");
+        int slashes = 0;
+        foreach (char c in arg)
+        {
+            if (c == '\\') slashes++;
+            else if (c == '"') { sb.Append('\\', slashes * 2 + 1).Append('"'); slashes = 0; }
+            else { sb.Append('\\', slashes).Append(c); slashes = 0; }
+        }
+        return sb.Append('\\', slashes * 2).Append('"').ToString();
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo { public int Cb; public IntPtr Reserved, Desktop, Title; public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags; public short ShowWindow, Reserved2; public IntPtr Reserved3, StdInput, StdOutput, StdError; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx { public StartupInfo StartupInfo; public IntPtr AttributeList; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+
+    private const uint DuplicateSameAccess = 2;
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DuplicateHandle(IntPtr srcProcess, IntPtr srcHandle, IntPtr dstProcess, out IntPtr dstHandle, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returnSize);
+    [DllImport("kernel32.dll")] private static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreateProcessW(string? app, StringBuilder cmd, IntPtr procAttr, IntPtr threadAttr, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint flags, IntPtr env, string? cwd, ref StartupInfoEx si, out ProcessInformation pi);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+    private (Process Process, SafeProcessHandle? Handle)? Ready => made.IsCompletedSuccessfully ? made.Result : null;
+    private Process? Now => Ready?.Process;
     public string? Refused => made.IsFaulted ? made.Exception!.GetBaseException().Message : null;
-    public int? Ended => Now is { HasExited: true } ended ? ended.ExitCode : null;
+    public int? Ended
+    {
+        get
+        {
+            if (Ready is not { } ready) return null;
+            if (ready.Handle is { IsInvalid: false, IsClosed: false } h)
+                return GetExitCodeProcess(h.DangerousGetHandle(), out uint code) && code != 259u ? unchecked((int)code) : null;
+            return ready.Process.HasExited ? ready.Process.ExitCode : null;
+        }
+    }
 
     public bool Forward()
     {

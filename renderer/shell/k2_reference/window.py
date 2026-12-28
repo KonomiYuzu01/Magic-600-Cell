@@ -348,7 +348,7 @@ class Window:
         if self.process is None:
             return {"code": None, "ended": False}
         def there() -> bool:
-            return self.process.poll() is None or bool(self.api.windows())
+            return self.process.poll() is None or bool(self.api.windows()) or bool(getattr(self.api, "job", None) and self.api.job.processes())
         if self.home and self.process.poll() is None:
             self.api.ask_to_close(self.home)
             self.until(CLOSE, lambda: not there())

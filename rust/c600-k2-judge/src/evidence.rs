@@ -31,7 +31,7 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 24] = [
+const KINDS: [(&str, &str, &[&str]); 32] = [
     ("past", "host", &["epoch","id","row","frame","order","state"]),
     ("state", "host", &["opening","end","state"]),
     ("decision","host",&["press","look"]),
@@ -55,6 +55,14 @@ const KINDS: [(&str, &str, &[&str]); 24] = [
     ("begin", "host", &["command", "id", "opening", "work"]),
     ("action", "host", &["id", "order", "state", "work"]),
     ("end", "host", &["fate", "id", "work"]),
+    ("copy", "host", &["id"]),
+    ("ropen", "host", &["opening", "epoch"]),
+    ("rclose", "host", &["opening"]),
+    ("rbegin", "host", &["opening", "id", "row", "command"]),
+    ("rfile", "host", &["opening", "id", "order", "state", "actions"]),
+    ("rend", "host", &["opening", "id", "fate", "state", "last", "order", "actions"]),
+    ("rread", "host", &["opening", "id", "row", "state", "last", "look", "order", "actions"]),
+    ("rrefused", "host", &["opening", "row", "command"]),
     ("stop", "host", &["lost"]),
 ];
 
@@ -219,35 +227,90 @@ fn command(tx: &Value) -> Result<Value> {
     Ok(text(&sha256_hex(gesture.map_or(id, |(gesture, _)| gesture).as_bytes())))
 }
 
-/// Reads the rows of one launch against what the driver kept of it.
-fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums: &mut Sums) -> Result<()> {
-    let mut heads: [(u64, u64, String); PRODUCERS.len()] = Default::default();
-    let mut works: BTreeMap<(usize, u64), Work> = BTreeMap::new();
-    let mut open: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut presses = BTreeSet::new();
+#[derive(Default)]
+struct HostState {
+    head: (u64, u64, String),
+    works: BTreeMap<(usize, u64), Work>,
+    open: BTreeMap<u64, usize>,
+    presses: BTreeSet<u64>,
     // Two hosts can use the same revision or device numbers. Consume one earlier cause per answer.
-    let mut waiting = BTreeMap::new();
-    let mut frames = BTreeMap::new();
-    let mut delivered = BTreeMap::<_, Option<(usize,u64)>>::new();
-    let mut revisions = BTreeMap::new();
-    let (mut begun, mut openings, mut stopped) = ([0; WORKS.len()], 0, false);
+    waiting: BTreeMap<(bool, [u64; 4]), usize>,
+    frames: BTreeMap<(bool, [u64; 4]), Option<(usize, u64)>>,
+    delivered: BTreeMap<(bool, [u64; 4]), Option<(usize, u64)>>,
+    revisions: BTreeMap<u64, u64>,
+    begun: [u64; WORKS.len()],
+    openings: u64,
+    research_openings: u64,
+    research_open: BTreeSet<u64>,
+    research_begun: u64,
+    research_jobs: BTreeMap<u64, u64>,
+    stopped: bool,
+    opened_any: bool,
+}
+
+fn is_copy_of(row_launch: u64, parent: u64) -> bool {
+    (row_launch >> 32) == parent && (row_launch & 0xFFFF_FFFF) > 0
+}
+
+/// Reads the rows of one launch (and any practice-copy launches it opened) against what the driver kept of it.
+fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums: &mut Sums) -> Result<()> {
+    let mut driver: (u64, u64, String) = Default::default();
+    let mut main = HostState::default();
+    let mut copies: BTreeMap<u64, HostState> = BTreeMap::new();
+    let mut announced: BTreeSet<u64> = BTreeSet::new();
     loop {
         let row = rows.next()?.ok_or_else(|| unprovable(format!("launch {number} has no last row")))?;
         let kind = string(&row, "kind")?;
-        let first = heads.iter().all(|head| head.0 == 0);
-        ensure(nat(&row, "launch")? == number && first == (kind == "launch"), "a row outside its launch")?;
-        let head = &mut heads[one_of(&PRODUCERS, &row, "from")?];
+        let from = one_of(&PRODUCERS, &row, "from")?;
+        let row_launch = nat(&row, "launch")?;
+        let first = driver.0 == 0 && main.head.0 == 0 && copies.is_empty();
+        let is_main = row_launch == number;
+        ensure(first == (kind == "launch"), "a row outside its launch")?;
+        ensure(is_main || (from == 1 && is_copy_of(row_launch, number)), "a row outside its launch")?;
         let (seq, at) = (nat(&row, "seq")?, nat(&row, "at")?);
+        let head = if from == 0 {
+            &mut driver
+        } else if is_main {
+            ensure(!main.stopped, "a row of the program after its last")?;
+            &mut main.head
+        } else {
+            let copy = copies.entry(row_launch).or_default();
+            ensure(!copy.stopped, "a row of the program after its last")?;
+            &mut copy.head
+        };
         ensure(seq > head.0 && at >= head.1, "a row of the stream is doubled or out of order")?;
-        confirm(seq == head.0 + 1, format!("rows of launch {number} did not arrive"))?;
+        confirm(seq == head.0 + 1, format!("rows of launch {row_launch} did not arrive"))?;
         *head = (seq, at, sha256_hex(row.canonical().as_bytes()));
-        ensure(!stopped || kind == "exit", "a row of the program after its last")?;
+        if from == 0 {
+            match kind {
+                "launch" => confirm(hash(&row, "nonce")? == hash(end, "nonce")?, "a launch that the driver does not know")?,
+                "exit" => {
+                    confirm(main.stopped, format!("launch {number} has no last row of the program"))?;
+                    for (&cl, copy) in &copies {
+                        confirm(copy.opened_any, format!("copy {cl} of launch {number} has no opening"))?;
+                        confirm(copy.stopped, format!("copy {cl} of launch {number} has no last row"))?;
+                    }
+                    confirm(row.get("code") == Some(field(end, "exit")?), "the driver saw another exit")?;
+                    break;
+                }
+                _ => return Err(bad("a row of the driver")),
+            }
+            continue;
+        }
+        if kind == "copy" {
+            ensure(is_main, "a copy cannot open another copy")?;
+            let id = nat(&row, "id")?;
+            ensure(is_copy_of(id, number) && announced.insert(id), "invalid copy launch")?;
+            copies.entry(id).or_default();
+            continue;
+        }
+        let host = if is_main { &mut main } else { copies.get_mut(&row_launch).unwrap() };
         match kind {
-            "launch" => confirm(hash(&row, "nonce")? == hash(end, "nonce")?, "a launch that the driver does not know")?,
             "opening" => {
-                openings += 1;
+                host.openings += 1;
+                host.opened_any = true;
                 let (id, genesis) = (nat(&row, "opening")?, hash(&row, "genesis")?);
-                confirm(id == openings, format!("an opening of launch {number} has no row"))?;
+                confirm(id == host.openings, format!("an opening of launch {row_launch} has no row"))?;
                 // A solve and its restored backup have one start. Their later openings have epochs of their own.
                 let (mut known, mut found) = (false, None);
                 for (at, solve) in solves.iter_mut().enumerate().filter(|(_, solve)| solve.genesis == genesis) {
@@ -256,35 +319,35 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     found = found.or((fits && !solve.open).then_some(at));
                 }
                 confirm(known, "an opening of a solve that was not handed in")?;
-                let no = || unprovable(format!("no journal goes on with opening {id} of launch {number}"));
+                let no = || unprovable(format!("no journal goes on with opening {id} of launch {row_launch}"));
                 let at = found.ok_or_else(no)?;
                 solves[at].next()?;
                 solves[at].open = true;
                 solves[at].openings += 1;
-                open.insert(id, at);
+                host.open.insert(id, at);
             }
             "closing" => {
                 let id = nat(&row, "opening")?;
-                let at = open.remove(&id).ok_or_else(|| bad("a closing without its opening"))?;
+                let at = host.open.remove(&id).ok_or_else(|| bad("a closing without its opening"))?;
                 solves[at].open = false;
-                confirm(works.values().all(|work| work.opening != id), "work without an end when its solve closed")?;
+                confirm(host.works.values().all(|work| work.opening != id), "work without an end when its solve closed")?;
             }
             "begin" => {
                 let (work, id) = (one_of(&WORKS, &row, "work")?, nat(&row, "id")?);
-                begun[work] += 1;
-                ensure(id >= begun[work], "work that begins twice")?;
-                confirm(id == begun[work], format!("a {} of launch {number} has no row", WORKS[work]))?;
+                host.begun[work] += 1;
+                ensure(id >= host.begun[work], "work that begins twice")?;
+                confirm(id == host.begun[work], format!("a {} of launch {row_launch} has no row", WORKS[work]))?;
                 let opening = nat(&row, "opening")?;
-                ensure(opening == 0 || open.contains_key(&opening), "work outside an opening")?;
-                ensure(works.len() < AT_ONCE, "more work at once than the reader holds")?;
+                ensure(opening == 0 || host.open.contains_key(&opening), "work outside an opening")?;
+                ensure(host.works.len() < AT_ONCE, "more work at once than the reader holds")?;
                 let command = field(&row, "command")?.clone();
                 ensure(command == Value::Null || hash(&row, "command").is_ok(), "invalid command")?;
-                works.insert((work, id), Work { opening, command, landed: false });
+                host.works.insert((work, id), Work { opening, command, landed: false });
             }
             "action" => {
-                let work = works.get_mut(&(one_of(&WORKS, &row, "work")?, nat(&row, "id")?));
+                let work = host.works.get_mut(&(one_of(&WORKS, &row, "work")?, nat(&row, "id")?));
                 let work = work.ok_or_else(|| bad("an action of work that does not go on"))?;
-                let at = *open.get(&work.opening).ok_or_else(|| bad("an action outside an opening"))?;
+                let at = *host.open.get(&work.opening).ok_or_else(|| bad("an action outside an opening"))?;
                 let fits = match solves[at].next()?.as_ref().and_then(|frame| frame.get("transaction")) {
                     Some(tx) => {
                         nat(tx, "order")? == nat(&row, "order")?
@@ -298,7 +361,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             }
             "end" => {
                 let (kind, fate) = (one_of(&WORKS, &row, "work")?, one_of(&FATES, &row, "fate")?);
-                let work = works.remove(&(kind, nat(&row, "id")?));
+                let work = host.works.remove(&(kind, nat(&row, "id")?));
                 let work = work.ok_or_else(|| bad("an end of work that does not go on"))?;
                 let fits = match FATES[fate] {
                     "running" => WORKS[kind] == "dispatch",
@@ -307,17 +370,75 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     _ => true,
                 };
                 confirm(fits, "work whose end does not fit what it did")?;
-                sums.fates[kind][fate] += 1;
+                if is_main {
+                    sums.fates[kind][fate] += 1;
+                }
+            }
+            "ropen" => {
+                host.research_openings += 1;
+                let id = nat(&row, "opening")?;
+                ensure(nat(&row, "epoch")? <= 1, "invalid research open mode")?;
+                confirm(id == host.research_openings, format!("a research opening of launch {row_launch} has no row"))?;
+                host.research_open.insert(id);
+            }
+            "rclose" => {
+                let id = nat(&row, "opening")?;
+                ensure(host.research_open.remove(&id), "a research closing without its opening")?;
+                confirm(host.research_jobs.values().all(|&of| of != id), "research job without an end when its session closed")?;
+            }
+            "rbegin" => {
+                let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
+                host.research_begun += 1;
+                ensure(id >= host.research_begun, "research job that begins twice")?;
+                confirm(id == host.research_begun, format!("a research job of launch {row_launch} has no row"))?;
+                ensure(host.research_open.contains(&opening), "research job outside an opening")?;
+                ensure(host.research_jobs.len() < AT_ONCE, "more research jobs at once than the reader holds")?;
+                hash(&row, "row")?;
+                let cmd = field(&row, "command")?;
+                ensure(cmd == &Value::Null || hash(&row, "command").is_ok(), "invalid command")?;
+                host.research_jobs.insert(id, opening);
+            }
+            "rfile" => {
+                let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
+                ensure(host.research_jobs.get(&id) == Some(&opening), "research file outside a live job")?;
+                nat(&row, "order")?;
+                hash(&row, "state")?;
+                nat(&row, "actions")?;
+            }
+            "rend" => {
+                let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
+                ensure(host.research_jobs.remove(&id) == Some(opening), "an end of research work that does not go on")?;
+                one_of(&FATES, &row, "fate")?;
+                hash(&row, "state")?;
+                hash(&row, "last")?;
+                nat(&row, "order")?;
+                nat(&row, "actions")?;
+            }
+            "rread" => {
+                let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
+                ensure(host.research_open.contains(&opening), "research read outside an opening")?;
+                ensure(id <= host.research_begun, "research read of an unknown job")?;
+                hash(&row, "row")?;
+                hash(&row, "state")?;
+                hash(&row, "last")?;
+                ensure(nat(&row, "look")? <= 5, "invalid research read state")?;
+                nat(&row, "order")?;
+                nat(&row, "actions")?;
+            }
+            "rrefused" => {
+                let opening = nat(&row, "opening")?;
+                ensure(opening == 0 || host.research_open.contains(&opening), "research refusal outside an opening")?;
+                hash(&row, "row")?;
+                hash(&row, "command")?;
             }
             "stop" => {
-                confirm(nat(&row, "lost")? == 0, format!("the program lost rows of launch {number}"))?;
-                confirm(works.is_empty() && open.is_empty(), format!("work without an end in launch {number}"))?;
-                stopped = true;
-            }
-            "exit" => {
-                confirm(stopped, format!("launch {number} has no last row of the program"))?;
-                confirm(row.get("code") == Some(field(end, "exit")?), "the driver saw another exit")?;
-                break;
+                confirm(nat(&row, "lost")? == 0, format!("the program lost rows of launch {row_launch}"))?;
+                confirm(host.works.is_empty() && host.open.is_empty(), format!("work without an end in launch {row_launch}"))?;
+                confirm(
+                    host.research_open.is_empty() && host.research_jobs.is_empty(),
+                    format!("research session without an end in launch {row_launch}"),
+                )?;
+                host.stopped = true;
             }
             _ => {
                 for &name in KINDS[one_of(&KINDS.map(|k| k.0), &row, "kind")?].2 {
@@ -328,48 +449,48 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     }
                 }
                 let key = match kind {
-                    "press" => { presses.insert(nat(&row, "id")?); continue }
+                    "press" => { host.presses.insert(nat(&row, "id")?); continue }
                     "pressed" => {
-                        confirm(presses.contains(&nat(&row, "press")?), "a posted key without its press")?;
+                        confirm(host.presses.contains(&nat(&row, "press")?), "a posted key without its press")?;
                         continue
                     }
                     "handed" | "done" => (false, [nat(&row,"id")?, 0, 0, 0]),
                     "state" => {
-                        ensure(nat(&row,"end")? <= 1 && open.contains_key(&nat(&row,"opening")?), "drafts outside opening")?;
+                        ensure(nat(&row,"end")? <= 1 && host.open.contains_key(&nat(&row,"opening")?), "drafts outside opening")?;
                         continue
                     }
                     "frame" | "delivery" | "past" => (true, [nat(&row,"epoch")?, nat(&row,"id")?, nat(&row,"row")?, nat(&row,"frame")?]),
                     _ => continue,
                 };
                 if kind == "past" {
-                    let (at,limit) = delivered.remove(&key).flatten().ok_or_else(|| unprovable("past without unique delivery"))?;
+                    let (at,limit) = host.delivered.remove(&key).flatten().ok_or_else(|| unprovable("past without unique delivery"))?;
                     let order = nat(&row,"order")?;
                     let state = solves[at].states.get(&order).filter(|_|order<=limit);
                     confirm(state.map(String::as_str)==Some(hash(&row,"state")?), "past differs from journal")?;
                     continue
                 }
                 if kind == "handed" {
-                    revisions.insert(nat(&row,"id")?,nat(&row,"opening")?);
+                    host.revisions.insert(nat(&row,"id")?,nat(&row,"opening")?);
                 }
                 if kind == "frame" {
-                    let owner = if open.len()==1 { open.values().next() }
-                        else { revisions.get(&nat(&row,"order")?).and_then(|id| open.get(id)) };
+                    let owner = if host.open.len()==1 { host.open.values().next() }
+                        else { host.revisions.get(&nat(&row,"order")?).and_then(|id| host.open.get(id)) };
                     let position = owner.map(|&at| (at,solves[at].actions));
-                    frames.entry(key).and_modify(|v| *v=None).or_insert(position);
+                    host.frames.entry(key).and_modify(|v| *v=None).or_insert(position);
                 }
-                if kind == "delivery" { delivered.insert(key,frames.remove(&key).flatten()); }
+                if kind == "delivery" { host.delivered.insert(key,host.frames.remove(&key).flatten()); }
                 if matches!(kind, "handed" | "frame") {
-                    *waiting.entry(key).or_insert(0usize) += 1;
+                    *host.waiting.entry(key).or_insert(0usize) += 1;
                 } else {
-                    let count = waiting.get_mut(&key).ok_or_else(|| unprovable(format!("{kind} without its cause")))?;
+                    let count = host.waiting.get_mut(&key).ok_or_else(|| unprovable(format!("{kind} without its cause")))?;
                     *count -= 1;
-                    if *count == 0 { waiting.remove(&key); }
+                    if *count == 0 { host.waiting.remove(&key); }
                 }
             }
         }
     }
     let kept = required(end, "producers")?;
-    for (name, (count, _, last)) in PRODUCERS.iter().zip(&heads) {
+    for (name, (count, _, last)) in PRODUCERS.iter().zip([&driver, &main.head]) {
         let kept = field(kept, name)?;
         let same = nat(kept, "rows")? == *count && string(kept, "last")? == last;
         confirm(same, format!("the {name} of launch {number} ended at another row"))?;
@@ -382,9 +503,37 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             sums.begun[i] = None;
             continue;
         }
-        let (count, rows) = (nat(kept, name)?, begun[i]);
+        let (count, rows) = (nat(kept, name)?, main.begun[i]);
         confirm(count == rows, format!("launch {number} began {count} of the kind {name}, and {rows} have rows"))?;
         sums.begun[i] = sums.begun[i].map(|sum| sum + count);
+    }
+    if let Some(count) = match kept.get("research") {
+        Some(Value::Null) => None,
+        Some(_) => Some(nat(kept, "research")?),
+        None => Some(0),
+    } {
+        confirm(
+            count == main.research_begun,
+            format!("launch {number} began {count} of the kind research, and {} have rows", main.research_begun),
+        )?;
+    }
+    let kept_copies = match end.get("copies") {
+        Some(value) => value.as_array().ok_or_else(|| bad("invalid copies"))?,
+        None => &[],
+    };
+    confirm(kept_copies.len() == copies.len(), format!("copy count mismatch in launch {number}"))?;
+    let mut checked = BTreeSet::new();
+    for entry in kept_copies {
+        let cl = nat(entry, "launch")?;
+        let copy = copies.get(&cl).filter(|_| checked.insert(cl))
+            .ok_or_else(|| unprovable(format!("unknown copy {cl} in launch {number}")))?;
+        let same = nat(entry, "rows")? == copy.head.0 && string(entry, "last")? == copy.head.2;
+        confirm(same, format!("copy {cl} of launch {number} ended at another row"))?;
+        let cw = required(entry, "works")?;
+        for (i, name) in WORKS.iter().enumerate() {
+            let count = nat(cw, name).map_err(|_| unprovable(format!("copy {cl} of launch {number} has no {name} count")))?;
+            confirm(count == copy.begun[i], format!("copy {cl} began {count} of {name}, and {} have rows", copy.begun[i]))?;
+        }
     }
     Ok(())
 }

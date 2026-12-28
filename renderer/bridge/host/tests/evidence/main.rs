@@ -148,6 +148,14 @@ fn works(told: &Told) -> Vec<Work> {
             "delivery" => &["epoch", "id", "row", "frame"],
             "past" => &["epoch", "id", "row", "frame", "order", "state"],
             "state" => &["opening", "end", "state"],
+            "copy" => &["id"],
+            "ropen" => &["opening", "epoch"],
+            "rclose" => &["opening"],
+            "rbegin" => &["opening", "id", "row", "command"],
+            "rfile" => &["opening", "id", "order", "state", "actions"],
+            "rend" => &["opening", "id", "fate", "state", "last", "order", "actions"],
+            "rread" => &["opening", "id", "row", "state", "last", "look", "order", "actions"],
+            "rrefused" => &["opening", "row", "command"],
             other => panic!("a row of the kind {other}"),
         };
         let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
@@ -206,7 +214,12 @@ fn works(told: &Told) -> Vec<Work> {
         (number(last, "rows"), word(last, "last")),
         (rows.len() as i64, &*sha256_hex(end.canonical().as_bytes()))
     );
-    let counts = begun.into_iter().map(|(kind, count)| (kind, Value::Int(count))).collect();
+    let mut counts: BTreeMap<String, Value> =
+        begun.into_iter().map(|(kind, count)| (kind, Value::Int(count))).collect();
+    let r_begun = rows.iter().filter(|r| word(r, "kind") == "rbegin").count() as i64;
+    if r_begun > 0 {
+        counts.insert("research".to_owned(), Value::Int(r_begun));
+    }
     assert_eq!(at(last, "works"), &Value::Object(counts), "what the host counted itself");
     order.into_iter().map(|key| works.remove(&key).expect("a work")).collect()
 }
@@ -382,14 +395,75 @@ fn a_solve_that_a_row_makes_has_every_command_of_its_first_epoch() {
     ["a", "b", "c", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
 }
 
-/// Never 2: after a call that panicked, and in a launch that had a research session, whose commands have no rows, the
-/// record does not say that it is whole.
+/// Never 2: after a call that panicked, the record does not say that it is whole.
 #[test]
 fn what_has_no_row_loses_the_record() {
-    for scene in ["panics", "research"] {
-        let told = told(scene, &Place::new(scene));
-        assert_eq!(told.code, Some(0));
-        assert!(number(&told.lines[told.lines.len() - 2], "lost") > 0, "{scene}");
+    let told = told("panics", &Place::new("panics"));
+    assert_eq!(told.code, Some(0));
+    assert!(number(&told.lines[told.lines.len() - 2], "lost") > 0, "panics");
+}
+
+/// Part 2 (M9): a research session is told in rows of its own without losing the record, keeps the solve untouched,
+/// binds imported files only on a completed import, never tells an earlier verdict for a later failed/refused run,
+/// never tells a run finished before it is, and holds no paths or texts.
+#[test]
+fn a_research_session_is_recorded_whole_and_keeps_the_solve_apart() {
+    let place = Place::new("research");
+    let told = told("research", &place);
+    let works = whole(&told);
+    journal(&told, &place.0.join("a"));
+    // Solve has exactly 1 turn committed (in its live opening 2) and nothing from research.
+    assert_eq!(works.len(), 1);
+    assert_eq!(fates(&works, 2), ["dispatch committed 1"]);
+    let rows = &told.lines[..told.lines.len() - 1];
+    let of = |kind: &str| rows.iter().filter(|r| word(r, "kind") == kind).collect::<Vec<_>>();
+    assert_eq!((of("ropen").len(), of("rclose").len()), (1, 1), "research session must open and close");
+    assert!(!of("rrefused").is_empty(), "refused research call must be told as refused");
+    let import_h = sha256_hex(b"research.archive.import");
+    let check_h = sha256_hex(b"research.check.run");
+    let report_h = sha256_hex(b"research.check.report");
+    let repro_h = sha256_hex(b"research.run.reproduce");
+    let claims_h = sha256_hex(b"research.claims");
+    let begins = of("rbegin");
+    let ends = of("rend");
+    let files = of("rfile");
+    let reads = of("rread");
+    // Never 4: failed import (missing file) emits 0 rfile rows and ends non-completed; succeeded import emits 5 files.
+    let imports: Vec<i64> = begins.iter().filter(|r| word(r, "row") == import_h).map(|r| number(r, "id")).collect();
+    assert_eq!(imports.len(), 2, "expected one failed import and one valid import");
+    let end_of = |id: i64| *ends.iter().find(|r| number(r, "id") == id).expect("rend for rbegin");
+    assert_ne!(word(end_of(imports[0]), "fate"), "completed");
+    assert_eq!(files.iter().filter(|r| number(r, "id") == imports[0]).count(), 0, "refused import emitted rfile");
+    assert_eq!(word(end_of(imports[1]), "fate"), "completed");
+    let imported_digests: Vec<&str> = files.iter().filter(|r| number(r, "id") == imports[1]).map(|r| word(r, "state")).collect();
+    assert_eq!(imported_digests.len(), 5, "manifest + 4 members");
+    assert!(files.iter().filter(|r| number(r, "id") == imports[1]).all(|r| number(r, "actions") > 0));
+    // Check run: first passes (verdict=1), binds certificate in imported_digests; second fails/refused with verdict=0 (Never 3).
+    let checks: Vec<i64> = begins.iter().filter(|r| word(r, "row") == check_h).map(|r| number(r, "id")).collect();
+    assert_eq!(checks.len(), 2, "expected one passing check run and one refused/failed check run");
+    let first_check_end = end_of(checks[0]);
+    assert_eq!((word(first_check_end, "fate"), number(first_check_end, "order")), ("completed", 1));
+    let run_sha = word(first_check_end, "last");
+    let check_cert = files.iter().find(|r| number(r, "id") == checks[0] && number(r, "order") == 0).expect("check cert rfile");
+    assert!(imported_digests.contains(&word(check_cert, "state")), "check certificate digest must match an imported file");
+    let second_check_end = end_of(checks[1]);
+    assert_ne!(word(second_check_end, "fate"), "completed");
+    assert_eq!(number(second_check_end, "order"), 0, "earlier verdict must never be told for a later run");
+    // Report & claims read by window (rread), and reproduction returns same (order=1) for the same run_sha.
+    assert!(reads.iter().any(|r| word(r, "row") == claims_h && number(r, "look") == 0 && number(r, "order") > 0));
+    assert!(reads.iter().any(|r| word(r, "row") == report_h && number(r, "look") == 0 && number(r, "order") == 1 && word(r, "last") == run_sha));
+    let repro_id = begins.iter().find(|r| word(r, "row") == repro_h).map(|r| number(r, "id")).expect("reproduce");
+    assert_eq!((word(end_of(repro_id), "fate"), number(end_of(repro_id), "order"), word(end_of(repro_id), "last")), ("completed", 1, run_sha));
+    // Never 2: no rend appears before its rbegin.
+    for end in &ends {
+        let id = number(end, "id");
+        let begin = begins.iter().find(|r| number(r, "id") == id).expect("matching rbegin");
+        assert!(number(begin, "seq") < number(end, "seq"));
+    }
+    // No path or file name anywhere in stream lines.
+    let raw = told.lines.iter().map(Value::canonical).collect::<Vec<_>>().join("\n");
+    for forbidden in ["R01", "MANIFEST", "jams", "s15.macro", "pass", "same"] {
+        assert!(!raw.contains(forbidden), "{forbidden} leaked into research stream");
     }
 }
 
@@ -417,6 +491,7 @@ fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
         "superseded",
         "unknown_outcome",
         "press", "pressed", "previews", "look", "handed", "done", "frame", "delivery", "past", "state",
+        "copy", "ropen", "rclose", "rbegin", "rfile", "rend", "rread", "rrefused",
     ];
     let digest =
         |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -497,7 +572,7 @@ fn j4_only_the_drawn_head_has_a_frame() {
 /// is drawn at random, differs, and what comes from it.
 #[test]
 fn the_program_says_the_same_with_the_record_on() {
-    for scene in ["commands", "rollback", "playback", "openings", "panics"] {
+    for scene in ["commands", "rollback", "playback", "openings", "panics", "research"] {
         let (on, off) = (Place::new("same"), Place::new("same-off"));
         let with = told(scene, &on);
         let (child, none) = start(scene, &off, false);

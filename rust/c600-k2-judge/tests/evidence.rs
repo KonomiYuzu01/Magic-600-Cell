@@ -519,3 +519,281 @@ fn j1_a_bad_form_is_refused_first() {
     fs::File::create(&path).unwrap().set_len((256 << 20) + 1).unwrap();
     refused(evidence(&path, &run.copy.root.join("ends"), &run.folders), "the whole stream is too long");
 }
+
+/// Writes a stream and ends that may contain practice-copy rows (`launch = (parent << 32) | copy`).
+fn written_with_copies(rows: &[Value], seals: &[Value], works: &[[Value; 2]], copy_works: &[(u64, [Value; 2])]) -> (Vec<u8>, Value) {
+    use std::collections::BTreeMap;
+    let mut bytes = header().canonical() + "\n";
+    let mut prev = sha256_hex(header().canonical().as_bytes());
+    let (mut launches, mut driver, mut main) = (Vec::new(), (0usize, String::new()), (0usize, String::new()));
+    let mut copies: BTreeMap<u64, (usize, String)> = BTreeMap::new();
+    let mut expected: Vec<u64> = Vec::new();
+    for (n, body) in rows.iter().enumerate() {
+        let Value::Object(mut body) = body.clone() else { panic!() };
+        let launch = body["launch"].as_i64().unwrap() as u64;
+        let is_driver = body["from"] == text("driver");
+        let is_copy = (launch >> 32) != 0;
+        let head = if is_driver {
+            &mut driver
+        } else if is_copy {
+            copies.entry(launch).or_insert((0, String::new()))
+        } else {
+            &mut main
+        };
+        if body["kind"] == text("copy") {
+            let cid = body["id"].as_i64().unwrap() as u64;
+            if !expected.contains(&cid) {
+                expected.push(cid);
+            }
+        }
+        if is_copy && !expected.contains(&launch) {
+            expected.push(launch);
+        }
+        body.insert("seq".into(), int(head.0 + 1));
+        body.insert("at".into(), int(1000 + n));
+        let exit = body.get("code").cloned();
+        let body = Value::Object(body);
+        *head = (head.0 + 1, sha256_hex(body.canonical().as_bytes()));
+        let line = object([("body", body), ("n", int(n + 1)), ("prev", text(&prev))]).canonical();
+        prev = sha256_hex(line.as_bytes());
+        bytes += &(line + "\n");
+        if let Some(exit) = exit {
+            let [d_obj, h_obj] = [std::mem::take(&mut driver), std::mem::take(&mut main)]
+                .map(|(cnt, last)| object([("rows", int(cnt)), ("last", text(&last))]));
+            let [wd, wj] = &works[launches.len()];
+            let mut fields = vec![
+                ("nonce", text(&sha256_hex(&[launches.len() as u8 + 1]))),
+                ("exit", exit),
+                ("rows", int(n + 1)),
+                ("last", text(&prev)),
+                ("producers", object([("driver", d_obj), ("host", h_obj)])),
+                ("works", object([("dispatch", wd.clone()), ("job", wj.clone())])),
+            ];
+            let seen_copies = std::mem::take(&mut copies);
+            let mut exp = std::mem::take(&mut expected);
+            exp.sort_unstable();
+            if !exp.is_empty() {
+                let copy_arr: Vec<Value> = exp
+                    .into_iter()
+                    .map(|cl| {
+                        let (cnt, last) = seen_copies.get(&cl).cloned().unwrap_or((0, String::new()));
+                        let cw = copy_works.iter().find(|(id, _)| *id == cl).map(|(_, w)| w);
+                        let (cd, cj) = match cw {
+                            Some([d, j]) => (d.clone(), j.clone()),
+                            None => (Value::Null, Value::Null),
+                        };
+                        object([
+                            ("launch", Value::Int(cl as i64)),
+                            ("rows", int(cnt)),
+                            ("last", text(&last)),
+                            ("works", object([("dispatch", cd), ("job", cj)])),
+                        ])
+                    })
+                    .collect();
+                fields.push(("copies", Value::Array(copy_arr)));
+            }
+            launches.push(Value::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect()));
+        }
+    }
+    let ends = object([
+        ("format", text("c600-k2-ends-1")),
+        ("header", header()),
+        ("launches", Value::Array(launches)),
+        ("solves", Value::Array(seals.to_vec())),
+    ]);
+    (bytes.into_bytes(), ends)
+}
+
+fn copy_fixture(name: &str) -> (Copy, Vec<PathBuf>, Vec<Value>, Vec<Vec<Value>>) {
+    let copy = Copy::new(name);
+    fs::create_dir(&copy.folder).unwrap();
+    let folders = [copy.folder.join("solve"), copy.folder.join("copy")];
+    // Solve has 0 actions in the run; copy is made and then opened in the practice process with 1 commit.
+    let s0 = Solve::named(&folders[0], "main-solve");
+    let s1 = Solve::named(&folders[1], "copy-solve");
+    let mut s1_re = s1.reopen();
+    s1_re.word(&[1, 3]);
+    let mut seals = vec![s0.close(), s1_re.close()];
+    for seal in &mut seals {
+        let Value::Object(fields) = seal else { panic!() };
+        fields.insert("start".into(), int(0));
+    }
+    let frames: Vec<Vec<Value>> = folders
+        .iter()
+        .map(|folder| scan(&fs::read(folder.join("journal")).unwrap()).payloads)
+        .map(|payloads| payloads.iter().map(|payload| json::parse(payload).unwrap()).collect())
+        .collect();
+    (copy, folders.to_vec(), seals, frames)
+}
+
+/// Part 1 never 1 & 2: a commit of the copy is never counted as one of the solve, and interleaved copy rows never
+/// break or reorder the solve's own order.
+#[test]
+fn k2_copy_commit_and_order_stay_apart_from_solve() {
+    let (tmp, folders, seals, frames) = copy_fixture("k2-copy-apart");
+    let copy_launch: u64 = (1u64 << 32) | 1;
+    let g0 = text(&sha256_hex(frames[0][0].canonical().as_bytes()));
+    let g1 = text(&sha256_hex(frames[1][0].canonical().as_bytes()));
+    let tx = v(&frames[1][2], "transaction");
+    let cmd = text(&sha256_hex(v(tx, "command").as_str().unwrap().as_bytes()));
+    let rows = vec![
+        row(1, "launch", [("nonce", text(&sha256_hex(&[1])))]),
+        row(1, "opening", [("opening", int(1)), ("epoch", v(&frames[0][0], "epoch").clone()), ("genesis", g0)]),
+        // Main makes copy's first epoch and announces the copy launch.
+        row(1, "opening", [("opening", int(2)), ("epoch", v(&frames[1][0], "epoch").clone()), ("genesis", g1.clone())]),
+        row(1, "closing", [("opening", int(2))]),
+        row(1, "copy", [("id", Value::Int(copy_launch as i64))]),
+        // Copy opens epoch 2 of the copy solve, commits a word, and closes — interleaved with a main press/dispatch.
+        row(copy_launch as usize, "opening", [("opening", int(1)), ("epoch", v(&frames[1][1], "epoch").clone()), ("genesis", g1)]),
+        row(1, "press", [("id", int(50))]),
+        row(copy_launch as usize, "begin", [("id", int(1)), ("work", text("dispatch")), ("command", cmd), ("opening", int(1))]),
+        row(copy_launch as usize, "action", [("id", int(1)), ("work", text("dispatch")), ("order", v(tx, "order").clone()), ("state", v(tx, "post").clone())]),
+        row(1, "pressed", [("id", int(1)), ("press", int(50))]),
+        row(copy_launch as usize, "end", [("id", int(1)), ("work", text("dispatch")), ("fate", text("committed"))]),
+        row(copy_launch as usize, "closing", [("opening", int(1))]),
+        row(copy_launch as usize, "stop", [("lost", int(0))]),
+        row(1, "closing", [("opening", int(1))]),
+        row(1, "stop", [("lost", int(0))]),
+        row(1, "exit", [("code", int(0))]),
+    ];
+    let (bytes, ends) = written_with_copies(&rows, &seals, &[[int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
+    let paths = ["stream", "ends"].map(|name| tmp.root.join(name));
+    fs::write(&paths[0], &bytes).unwrap();
+    fs::write(&paths[1], ends.canonical()).unwrap();
+    let facts = evidence(&paths[0], &paths[1], &folders).expect("whole stream with practice copy");
+    let solves = v(&facts, "solves").as_array().unwrap();
+    assert_eq!(v(&solves[0], "actions"), &int(0), "copy commit must not count for the solve");
+    assert_eq!(v(&solves[1], "actions"), &int(1), "copy commit belongs to the copy");
+    assert_eq!(v(v(v(&facts, "works"), "dispatch"), "began"), &int(0), "copy dispatch must not count for the solve");
+    assert_eq!(v(v(v(v(&facts, "works"), "dispatch"), "said"), "committed"), &int(0));
+}
+
+/// Part 1 never 3: a copy that ended by a crash (no stop, no rows at all, or no opening) never looks whole.
+#[test]
+fn k2_crashed_copy_never_looks_whole() {
+    let (tmp, folders, seals, frames) = copy_fixture("k2-copy-crash");
+    let copy_launch: u64 = (1u64 << 32) | 1;
+    let g0 = text(&sha256_hex(frames[0][0].canonical().as_bytes()));
+    let g1 = text(&sha256_hex(frames[1][0].canonical().as_bytes()));
+    let tx = v(&frames[1][2], "transaction");
+    let cmd = text(&sha256_hex(v(tx, "command").as_str().unwrap().as_bytes()));
+    let check_unprovable = |tag: &str, rows: Vec<Value>, cw: &[(u64, [Value; 2])]| {
+        let (bytes, ends) = written_with_copies(&rows, &seals, &[[int(0), int(0)]], cw);
+        let paths = [format!("stream-{tag}"), format!("ends-{tag}")].map(|name| tmp.root.join(name));
+        fs::write(&paths[0], &bytes).unwrap();
+        fs::write(&paths[1], ends.canonical()).unwrap();
+        let err = evidence(&paths[0], &paths[1], &folders).expect_err(tag);
+        assert_eq!(err.exit, 4, "{tag}: {}", err.detail);
+    };
+    // Case A: copy opened and committed, then crashed without stop.
+    check_unprovable("no-stop", vec![
+        row(1, "launch", [("nonce", text(&sha256_hex(&[1])))]),
+        row(1, "opening", [("opening", int(1)), ("epoch", v(&frames[0][0], "epoch").clone()), ("genesis", g0.clone())]),
+        row(1, "opening", [("opening", int(2)), ("epoch", v(&frames[1][0], "epoch").clone()), ("genesis", g1.clone())]),
+        row(1, "closing", [("opening", int(2))]),
+        row(1, "copy", [("id", Value::Int(copy_launch as i64))]),
+        row(copy_launch as usize, "opening", [("opening", int(1)), ("epoch", v(&frames[1][1], "epoch").clone()), ("genesis", g1.clone())]),
+        row(copy_launch as usize, "begin", [("id", int(1)), ("work", text("dispatch")), ("command", cmd), ("opening", int(1))]),
+        row(copy_launch as usize, "action", [("id", int(1)), ("work", text("dispatch")), ("order", v(tx, "order").clone()), ("state", v(tx, "post").clone())]),
+        row(copy_launch as usize, "end", [("id", int(1)), ("work", text("dispatch")), ("fate", text("committed"))]),
+        row(copy_launch as usize, "closing", [("opening", int(1))]),
+        row(1, "closing", [("opening", int(1))]),
+        row(1, "stop", [("lost", int(0))]),
+        row(1, "exit", [("code", int(0))]),
+    ], &[]);
+    // Case B: copy announced, crashed before writing a single row (with single-epoch copy solve).
+    let copy2 = Copy::new("k2-copy-crash-silent");
+    fs::create_dir(&copy2.folder).unwrap();
+    let f2 = [copy2.folder.join("s0"), copy2.folder.join("s1")];
+    let mut seals2 = vec![Solve::named(&f2[0], "m").close(), Solve::named(&f2[1], "c").close()];
+    for seal in &mut seals2 {
+        let Value::Object(fields) = seal else { panic!() };
+        fields.insert("start".into(), int(0));
+    }
+    let fr2: Vec<Vec<Value>> = f2.iter()
+        .map(|f| scan(&fs::read(f.join("journal")).unwrap()).payloads.iter().map(|p| json::parse(p).unwrap()).collect())
+        .collect();
+    let (g0b, g1b) = (text(&sha256_hex(fr2[0][0].canonical().as_bytes())), text(&sha256_hex(fr2[1][0].canonical().as_bytes())));
+    for (tag, extra, cw) in [
+        ("silent", vec![], vec![]),
+        ("no-opening", vec![row(copy_launch as usize, "stop", [("lost", int(0))])], vec![(copy_launch, [int(0), int(0)])]),
+    ] {
+        let mut rows = vec![
+            row(1, "launch", [("nonce", text(&sha256_hex(&[1])))]),
+            row(1, "opening", [("opening", int(1)), ("epoch", v(&fr2[0][0], "epoch").clone()), ("genesis", g0b.clone())]),
+            row(1, "opening", [("opening", int(2)), ("epoch", v(&fr2[1][0], "epoch").clone()), ("genesis", g1b.clone())]),
+            row(1, "closing", [("opening", int(2))]),
+            row(1, "copy", [("id", Value::Int(copy_launch as i64))]),
+        ];
+        rows.extend(extra);
+        rows.extend([
+            row(1, "closing", [("opening", int(1))]),
+            row(1, "stop", [("lost", int(0))]),
+            row(1, "exit", [("code", int(0))]),
+        ]);
+        let (bytes, ends) = written_with_copies(&rows, &seals2, &[[int(0), int(0)]], &cw);
+        let paths = [format!("stream-{tag}"), format!("ends-{tag}")].map(|name| copy2.root.join(name));
+        fs::write(&paths[0], &bytes).unwrap();
+        fs::write(&paths[1], ends.canonical()).unwrap();
+        let err = evidence(&paths[0], &paths[1], &f2).expect_err(tag);
+        assert_eq!(err.exit, 4, "{tag}: {}", err.detail);
+    }
+}
+
+/// Part 2 never 1 & 5: a research session without its end never looks whole, an omitted research job fails the count
+/// check, and valid research rows leave the solve's own order and counts completely untouched.
+#[test]
+fn k2_research_session_order_counts_and_unclosed_fail() {
+    let copy = Copy::new("k2-research");
+    fs::create_dir(&copy.folder).unwrap();
+    let folder = copy.folder.join("solve");
+    let mut seal = Solve::named(&folder, "main-solve").close();
+    if let Value::Object(fields) = &mut seal {
+        fields.insert("start".into(), int(0));
+    }
+    let frames: Vec<Value> = scan(&fs::read(folder.join("journal")).unwrap())
+        .payloads
+        .iter()
+        .map(|p| json::parse(p).unwrap())
+        .collect();
+    let g0 = text(&sha256_hex(frames[0].canonical().as_bytes()));
+    let h = |s: &str| text(&sha256_hex(s.as_bytes()));
+    let base = vec![
+        row(1, "launch", [("nonce", text(&sha256_hex(&[1])))]),
+        row(1, "opening", [("opening", int(1)), ("epoch", v(&frames[0], "epoch").clone()), ("genesis", g0)]),
+        row(1, "ropen", [("opening", int(1)), ("epoch", int(0))]),
+        row(1, "rbegin", [("opening", int(1)), ("id", int(1)), ("row", h("research.archive.import")), ("command", h("c1"))]),
+        row(1, "rfile", [("opening", int(1)), ("id", int(1)), ("order", int(0)), ("state", h("manifest")), ("actions", int(128))]),
+        row(1, "rend", [("opening", int(1)), ("id", int(1)), ("fate", text("completed")), ("state", h("rd1")), ("last", h("manifest")), ("order", int(0)), ("actions", int(1))]),
+        row(1, "rread", [("opening", int(1)), ("id", int(1)), ("row", h("research.check.report")), ("state", h("rd1")), ("last", h("run1")), ("look", int(0)), ("order", int(1)), ("actions", int(0))]),
+        row(1, "rrefused", [("opening", int(1)), ("row", h("twist.apply")), ("command", h("LG3:capability.grant_mismatch"))]),
+        row(1, "rclose", [("opening", int(1))]),
+        row(1, "closing", [("opening", int(1))]),
+        row(1, "stop", [("lost", int(0))]),
+        row(1, "exit", [("code", int(0))]),
+    ];
+    let run_case = |tag: &str, rows: &[Value], research_count: Option<usize>| -> Result<Value, Failure> {
+        let (bytes, mut ends) = written_with_copies(rows, &[seal.clone()], &[[int(0), int(0)]], &[]);
+        if let Some(rc) = research_count {
+            let Value::Array(launches) = change(&mut ends, "launches") else { panic!() };
+            let Value::Object(works) = change(&mut launches[0], "works") else { panic!() };
+            works.insert("research".into(), int(rc));
+        }
+        let paths = [format!("stream-{tag}"), format!("ends-{tag}")].map(|n| copy.root.join(n));
+        fs::write(&paths[0], &bytes).unwrap();
+        fs::write(&paths[1], ends.canonical()).unwrap();
+        evidence(&paths[0], &paths[1], &[folder.clone()])
+    };
+    let facts = run_case("ok", &base, Some(1)).expect("whole research stream");
+    let solves = v(&facts, "solves").as_array().unwrap();
+    assert_eq!(v(&solves[0], "actions"), &int(0), "research rows must not shift solve actions");
+    assert_eq!(v(v(v(&facts, "works"), "dispatch"), "began"), &int(0));
+    // Never 1: research session without its close never looks whole.
+    let no_close: Vec<Value> = base.iter().filter(|r| !is(r, "rclose")).cloned().collect();
+    unprovable(run_case("no-close", &no_close, Some(1)), "research");
+    // Unfinished research job at rclose never looks whole.
+    let no_end: Vec<Value> = base.iter().filter(|r| !is(r, "rend")).cloned().collect();
+    unprovable(run_case("no-end", &no_end, Some(1)), "research");
+    // Omitted research job caught by whole count.
+    unprovable(run_case("count-mismatch", &base, Some(2)), "research");
+}

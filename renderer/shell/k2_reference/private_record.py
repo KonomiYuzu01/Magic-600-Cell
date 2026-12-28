@@ -78,7 +78,8 @@ WORKS = ("dispatch", "job")
 # All names and words that a row may hold beside numbers and digests: those of the two formats, and nobody's own.
 WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit code opening epoch genesis closing begin command id work action order
     state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
-    decision handed press pressed events outcome done undone unknown dropped actions last rows past""".split()))
+    decision handed press pressed events outcome done undone unknown dropped actions last rows past copy
+    research ropen rclose rbegin rfile rend rread rrefused""".split()))
 DIGEST = re.compile("[0-9a-f]{64}")
 # The copies of a solve that the program keeps in a solve's folder (`renderer/bridge/host/src/lifecycle.rs`).
 COPY = re.compile("start|previous|recovery-[0-9a-f]{64}")
@@ -130,6 +131,11 @@ def fit(fields: dict) -> dict:
                for name, value in fields.items()):
         raise Damaged("a row of the private record holds more than numbers, digests and its own words")
     return fields
+
+
+def copy_of(launch: object, parent: int) -> bool:
+    """Whether `launch` is a practice copy's launch number made from `parent`: `(parent << 32) | copy_index`."""
+    return type(launch) is int and (launch >> 32) == parent and (launch & 0xFFFFFFFF) > 0
 
 
 def frames(journal: bytes) -> list[tuple[bytes, dict]]:
@@ -229,6 +235,8 @@ class Record:
         self.root, self.name, self.evidence, self.header, self.pins, self.world, self.ticks = root, name, evidence, header, pins, world, ticks
         self.segment, self.lock, self.lost, self.said, self.begun, self.over = 0, threading.RLock(), None, False, False, False
         self.stream = self.choices = self.line = self.word = None
+        self.copies: dict[int, dict] = {}
+        self.copy_seen: set[int] = set()
         self.launches, self.given, self.starts, self.numbers = [], {}, {}, {}
         self.looked, self.frame, self.carried, self.answering, self.received = 0, None, False, False, 0
 
@@ -381,7 +389,7 @@ class Record:
         return self.safe(self.launched)
 
     def launched(self) -> Line:
-        self.given, self.word = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None
+        self.given, self.word, self.copies, self.copy_seen = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None, {}, set()
         self.launches.append({"nonce": secrets.token_hex(32)} | self.ended(None))
         self.put("stream", "launch", nonce=self.launches[-1]["nonce"])
         self.write()  # so a driver that dies has said that this launch was
@@ -389,23 +397,56 @@ class Record:
         return self.line
 
     def handed(self, line: bytes) -> None:
-        """A line of the program: a row, or last of all what it counted itself, which goes into the ends and not into the stream."""
+        """A line of the program or its practice copy: a row, or last of all what it counted itself, which goes into the ends."""
         body = json.loads(line)
-        if self.word or canonical(body) + b"\n" != line:
+        if canonical(body) + b"\n" != line:
             raise Damaged("the program handed over something else than a row")
-        if set(body) == {"last", "rows", "works"}:
+        parent = len(self.launches)
+        if set(body) in ({"last", "rows", "works"}, {"last", "launch", "rows", "works"}):
+            if type(body.get("works")) is not dict:
+                raise Damaged("the program handed over something else than a row")
             fit({name: value for name, value in body.items() if name != "works"} | body["works"])
-            self.word = body
-        elif (body.get("from"), body.get("launch")) != ("host", len(self.launches)):
+            owner = body.get("launch", parent)
+            if owner == parent:
+                if self.word:
+                    raise Damaged("the program handed over something else than a row")
+                self.word = body
+            elif copy_of(owner, parent):
+                if owner in self.copies:
+                    raise Damaged("the program handed over something else than a row")
+                self.copy_seen.add(owner)
+                self.copies[owner] = body
+            else:
+                raise Damaged("the program handed over a row that is not its own")
+            return
+        owner = body.get("launch")
+        if body.get("from") != "host":
             raise Damaged("the program handed over a row that is not its own")
+        if owner == parent:
+            if self.word:
+                raise Damaged("the program handed over something else than a row")
+            if body.get("kind") == "copy":
+                if not copy_of(body.get("id"), parent):
+                    raise Damaged("the program handed over a row that is not its own")
+                self.copy_seen.add(body["id"])
+        elif copy_of(owner, parent):
+            if owner in self.copies:
+                raise Damaged("the program handed over something else than a row")
+            self.copy_seen.add(owner)
         else:
-            self.stream.put(fit(body))
+            raise Damaged("the program handed over a row that is not its own")
+        self.stream.put(fit(body))
 
     def ended(self, code: int | None) -> dict:
         """The end of a launch, as far as anybody counted it. A program that was killed has said nothing of itself."""
-        word = self.word or {"rows": 0, "last": "", "works": dict.fromkeys(WORKS)}
-        return {"exit": code, "rows": self.stream.n, "last": self.stream.last, "works": word["works"],
-                "producers": {"driver": dict(self.given["stream"]), "host": {name: word[name] for name in ("rows", "last")}}}
+        empty = {"rows": 0, "last": "", "works": dict.fromkeys(WORKS)}
+        word = self.word or empty
+        out = {"exit": code, "rows": self.stream.n, "last": self.stream.last, "works": word["works"],
+               "producers": {"driver": dict(self.given["stream"]), "host": {name: word[name] for name in ("rows", "last")}}}
+        if self.copy_seen:
+            out["copies"] = [{"launch": cl, "rows": (w := self.copies.get(cl) or empty)["rows"], "last": w["last"], "works": w["works"]}
+                             for cl in sorted(self.copy_seen)]
+        return out
 
     def exit(self, code: int | None) -> None:
         """The program has ended with this code."""

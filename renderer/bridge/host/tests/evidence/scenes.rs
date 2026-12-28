@@ -8,7 +8,10 @@ use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
 use c600_shell_host::preload::load_exact;
-use c600_shell_host::research::{m6h_research_open, m6h_research_palette};
+use c600_shell_host::research::{
+    m6h_research_close, m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_palette,
+    m6h_research_read, m6h_research_status,
+};
 use c600_shell_host::results::*;
 use c600_shell_host::services::m6h_open_folder;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
@@ -1107,17 +1110,172 @@ fn views() {
     runs("forever");
 }
 
-/// A research session is no solve, and what is sent to it has no row.
+/// A full M9 research flow beside a live solve: refused import, valid import, claims, R01 check + report + read +
+/// reproduce, second failed check, synchronously refused call, close, and solve untouched.
 fn research(root: &Path) {
     let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    run.key("KeyJ");
     let folder = path(&root.join("research"));
-    // SAFETY: a live handle and readable bytes.
+    // SAFETY: live handle and readable UTF-8 path.
     run.ok(unsafe { m6h_research_open(run.host, folder.as_ptr(), folder.len(), 0) });
-    // SAFETY: a live handle.
+    // SAFETY: live handle.
     while unsafe { m6h_research_palette(run.host) } != M6H_OK {
         run.pump();
         std::thread::sleep(Duration::from_millis(2));
     }
+    let grant = |name: &str, file: &Path, expect_ready: bool| {
+        let p = path(file);
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe { m6h_research_grant_read(run.host, name.as_ptr(), name.len(), p.as_ptr(), p.len()) });
+        loop {
+            run.pump();
+            // SAFETY: live handle.
+            run.ok(unsafe { m6h_research_status(run.host) });
+            let ans = run.answer();
+            let st = word(at(&ans, "grants").get(name).unwrap(), "state");
+            if st != "loading" {
+                assert_eq!(st == "ready", expect_ready, "{name}: {st}");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    const MANIFEST: &str = "work/experiments/language-lx/envelope-facts/MANIFEST.json";
+    const R01: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json";
+    const R01_CHECK: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json";
+    const STOP: &str = "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json";
+    const JAMS: &str = "research/jumbling/restoration/16-six-jams/jams.json";
+    const TABLE: &str = "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json";
+    const MENU: &str = "fixtures/wj-I_a.menu.json";
+    const R01_GROUP: &str = "15/macro:research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json#";
+    const R01_DIGEST: &str = "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472";
+    // Build a valid ps1.38-git-manifest/1 for the 4 real corpus members plus the menu file in root.
+    let members = [R01, R01_CHECK, STOP, JAMS];
+    let mut records = Vec::new();
+    let mut entries_for_hash: Vec<(String, String)> = Vec::new();
+    for m in members {
+        let bytes = std::fs::read(checkout().join(m)).expect(m);
+        let sha = sha256_hex(&bytes);
+        let canon = json::parse(&bytes).expect("json").canonical();
+        let csha = sha256_hex(canon.as_bytes());
+        let blob = "0".repeat(40);
+        entries_for_hash.push((m.to_owned(), blob.clone()));
+        records.push(json::object([
+            ("path", text(m)),
+            ("git_blob", text(&blob)),
+            ("stored_sha256", text(&sha)),
+            ("stored_bytes", Value::Int(bytes.len() as i64)),
+            ("decoded_sha256", text(&sha)),
+            ("decoded_bytes", Value::Int(bytes.len() as i64)),
+            ("canonical_sha256", text(&csha)),
+            ("canonical_bytes", Value::Int(canon.len() as i64)),
+        ]));
+    }
+    entries_for_hash.sort();
+    let full: String = entries_for_hash.iter().map(|(p, b)| format!("{p}\0{b}\n")).collect();
+    let rec_sha = sha256_hex(Value::Array(records.clone()).canonical().as_bytes());
+    let full_sha = sha256_hex(full.as_bytes());
+    let manifest_val = json::object([
+        ("format", text("ps1.38-git-manifest/1")),
+        ("records", Value::Array(records)),
+        ("auxiliary_corpus", Value::Array(vec![])),
+        ("record_manifest_sha256", text(&rec_sha)),
+        ("full_corpus_manifest_sha256", text(&full_sha)),
+        ("full_corpus_entries", Value::Int(members.len() as i64)),
+    ]);
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(&manifest_path, manifest_val.canonical()).unwrap();
+    let fixture = std::fs::read(checkout().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let menu_bytes = at(&json::parse(&fixture).unwrap(), "menu").canonical();
+    let menu_path = root.join("menu.json");
+    std::fs::write(&menu_path, menu_bytes).unwrap();
+
+    grant(MANIFEST, &manifest_path, true);
+    grant(R01, &checkout().join(R01), true);
+    grant(R01_CHECK, &checkout().join(R01_CHECK), true);
+    grant(STOP, &checkout().join(STOP), true);
+    grant(TABLE, &checkout().join(TABLE), true);
+    grant(MENU, &menu_path, true);
+    // Refused grant (missing file).
+    grant("missing.json", &root.join("does-not-exist.json"), false);
+
+    let r_invoke = |row: &str, args: Value| -> (String, String, u64) {
+        let s = args.canonical();
+        let mut job = 0;
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe { m6h_research_invoke(run.host, row.as_ptr(), row.len(), s.as_ptr(), s.len(), &mut job) });
+        let ans = run.answer();
+        (word(&ans, "command").to_owned(), word(&ans, "request").to_owned(), job)
+    };
+    let r_wait_read = |cmd: &str, req: &str| -> Value {
+        loop {
+            run.pump();
+            // SAFETY: live handle and readable bytes.
+            run.ok(unsafe { m6h_research_read(run.host, cmd.as_ptr(), cmd.len(), req.as_ptr(), req.len()) });
+            let ans = run.answer();
+            if word(&ans, "state") != "loading" {
+                return ans;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // Refused import (jams.json not yet granted).
+    let import_args = json::object([
+        ("manifest", text(MANIFEST)),
+        ("members", Value::Array(members.iter().map(|m| text(m)).collect())),
+    ]);
+    let (c, q, _) = r_invoke("research.archive.import", import_args.clone());
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "error");
+    // Grant jams.json and import cleanly.
+    grant(JAMS, &checkout().join(JAMS), true);
+    let (c, q, _) = r_invoke("research.archive.import", import_args);
+    let imp = r_wait_read(&c, &q);
+    assert_eq!(word(&imp, "state"), "current", "{}", imp.canonical());
+    // Claims read.
+    let (c, q, _) = r_invoke("research.claims", args([("group", R01_GROUP)]));
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "current");
+    // Passing check run of R01.
+    let check_args = json::object([
+        ("checker", text("s15.macro")),
+        ("certificate", text(R01)),
+        ("inputs", args([("table", TABLE), ("menu", MENU), ("jams", JAMS)])),
+        ("level", text("poses")),
+        ("digest", text(R01_DIGEST)),
+        ("puzzle", text("jumbling")),
+    ]);
+    let (c, q, _) = r_invoke("research.check.run", check_args.clone());
+    let run_ans = r_wait_read(&c, &q);
+    assert_eq!(word(&run_ans, "state"), "current", "{}", run_ans.canonical());
+    let run_sha = word(&run_ans, "answer/answer/run").to_owned();
+    // Report read.
+    let (c, q, _) = r_invoke("research.check.report", json::object([("run", text(&run_sha)), ("check", Value::Int(0))]));
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "current");
+    // Reproduce.
+    let (c, q, _) = r_invoke("research.run.reproduce", args([("run", &run_sha)]));
+    let repro_ans = r_wait_read(&c, &q);
+    assert_eq!(word(&repro_ans, "answer/answer/answer/kind"), "same");
+    // Second check run that fails (unknown checker) — must never report the earlier run's verdict.
+    let bad_check = json::object([
+        ("checker", text("no.such.checker")),
+        ("certificate", text(R01)),
+        ("inputs", args([("table", TABLE), ("menu", MENU), ("jams", JAMS)])),
+        ("level", text("poses")),
+        ("digest", text(R01_DIGEST)),
+        ("puzzle", text("jumbling")),
+    ]);
+    let (c, q, _) = r_invoke("research.check.run", bad_check);
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "error");
+    // Synchronously refused solving row in research session.
+    let bad_row = "twist.apply";
+    let mut job = 0;
+    // SAFETY: live handle and readable bytes.
+    let code = unsafe { m6h_research_invoke(run.host, bad_row.as_ptr(), bad_row.len(), ptr::null(), 0, &mut job) };
+    assert_ne!(code, M6H_OK);
+    // Close research session cleanly.
+    // SAFETY: live handle.
+    run.ok(unsafe { m6h_research_close(run.host) });
+    say(&json::object([("run", text(&run_sha))]));
 }
 
 /// Two solves by the row that makes one, the second beside the first, and a practice copy after one that fails.

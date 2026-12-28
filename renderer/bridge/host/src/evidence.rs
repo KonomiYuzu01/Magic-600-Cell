@@ -41,8 +41,8 @@ const VARIABLE: &str = "M600_EVIDENCE";
 const WAITING: usize = 1 << 14;
 /// How long the writer rests when no row waits. It never sleeps on a lock that a host's thread takes.
 const REST: Duration = Duration::from_millis(4);
-/// The bytes that the writer gathers before it writes.
-const PART: usize = 1 << 15;
+/// The bytes that the writer gathers before it writes. At most one pipe buffer so two processes never tear a row.
+const PART: usize = 4096;
 /// What the end of the last host gives the reader, and then the writer that is told to stop.
 const PATIENCE: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(300)];
 
@@ -112,7 +112,15 @@ enum Row {
     Begin { work: Kind, id: u64, opening: u64, command: Option<Digest> },
     Action { work: Kind, id: u64, order: u64, state: Digest },
     End { work: Kind, id: u64, fate: Fate },
-    Stop { lost: u64, works: [u64; 2] },
+    Copy(u64),
+    ROpen { opening: u64, epoch: u64 },
+    RClose { opening: u64 },
+    RBegin { opening: u64, id: u64, row: Digest, command: Option<Digest> },
+    RFile { opening: u64, id: u64, order: u64, state: Digest, actions: u64 },
+    REnd { opening: u64, id: u64, fate: Fate, state: Digest, last: Digest, order: u64, actions: u64 },
+    RRead { opening: u64, id: u64, row: Digest, state: Digest, last: Digest, look: u64, order: u64, actions: u64 },
+    RRefused { opening: u64, row: Digest, command: Digest },
+    Stop { lost: u64, works: [u64; 2], research: u64 },
 }
 
 struct Line {
@@ -193,6 +201,27 @@ impl Line {
             Row::End { work, id, fate } => {
                 ("end", vec![("work", named(*work)), ("id", int(*id)), ("fate", text(FATES[*fate as usize]))])
             }
+            Row::Copy(id) => ("copy", vec![("id", int(*id))]),
+            Row::ROpen { opening, epoch } => ("ropen", vec![("opening", int(*opening)), ("epoch", int(*epoch))]),
+            Row::RClose { opening } => ("rclose", vec![("opening", int(*opening))]),
+            Row::RBegin { opening, id, row, command } => {
+                let command = command.as_ref().map_or(Value::Null, digest);
+                ("rbegin", vec![("opening", int(*opening)), ("id", int(*id)), ("row", digest(row)), ("command", command)])
+            }
+            Row::RFile { opening, id, order, state, actions } => ("rfile", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("order", int(*order)), ("state", digest(state)), ("actions", int(*actions)),
+            ]),
+            Row::REnd { opening, id, fate, state, last, order, actions } => ("rend", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("fate", text(FATES[*fate as usize])),
+                ("state", digest(state)), ("last", digest(last)), ("order", int(*order)), ("actions", int(*actions)),
+            ]),
+            Row::RRead { opening, id, row, state, last, look, order, actions } => ("rread", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("row", digest(row)), ("state", digest(state)),
+                ("last", digest(last)), ("look", int(*look)), ("order", int(*order)), ("actions", int(*actions)),
+            ]),
+            Row::RRefused { opening, row, command } => {
+                ("rrefused", vec![("opening", int(*opening)), ("row", digest(row)), ("command", digest(command))])
+            }
             Row::Stop { lost, .. } => ("stop", vec![("lost", int(*lost))]),
         };
         let place = [("at", int(self.at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(launch))];
@@ -203,6 +232,7 @@ impl Line {
 
 /// The record of this launch, which all its hosts share.
 pub(crate) struct Record {
+    launch: u64,
     hosts: AtomicUsize,
     state: Mutex<State>,
 }
@@ -337,6 +367,10 @@ struct State {
     /// The work that goes on, and the opening it belongs to.
     works: BTreeMap<(Kind, u64), u64>,
     open: Vec<u64>,
+    research_openings: u64,
+    research_open: Vec<u64>,
+    research_begun: u64,
+    research_jobs: BTreeMap<u64, u64>,
     press: u64,
     shown: Shown,
 }
@@ -387,9 +421,86 @@ fn record() -> Option<&'static Record> {
     RECORD.get()?.as_ref()
 }
 
+/// Whether a private record is active in this process. Without `M600_EVIDENCE` this is false.
+pub(crate) fn active() -> bool {
+    record().is_some()
+}
+
 /// The record can not be whole any more: something happened that no row tells.
 pub(crate) fn lose() {
     record().inspect(|record| record.lose());
+}
+
+fn maybe_digest(record: &Record, text: &str) -> Option<Digest> {
+    if text.is_empty() { Some([0; 32]) } else { digest(text).or_else(|| { record.lose(); None }) }
+}
+
+pub(crate) fn research_open(reopen: bool) -> u64 {
+    let Some(r) = record() else { return 0 };
+    let mut state = r.state();
+    if state.out.is_none() { return 0 }
+    state.research_openings += 1;
+    let opening = state.research_openings;
+    state.research_open.push(opening);
+    state.tell(Row::ROpen { opening, epoch: u64::from(reopen) });
+    opening
+}
+
+pub(crate) fn research_close(opening: u64) {
+    let Some(r) = record().filter(|_| opening != 0) else { return };
+    let mut state = r.state();
+    let left: Vec<u64> = state.research_jobs.iter().filter(|(_, &of)| of == opening).map(|(&id, _)| id).collect();
+    if !left.is_empty() {
+        state.seq += 1;
+        state.lost += 1;
+        for id in left { state.research_jobs.remove(&id); }
+    }
+    if let Some(at) = state.research_open.iter().position(|&o| o == opening) {
+        state.research_open.remove(at);
+        state.tell(Row::RClose { opening });
+    }
+}
+
+pub(crate) fn research_begin(opening: u64, row: &str, command: Option<&str>) -> u64 {
+    let Some(r) = record().filter(|_| opening != 0) else { return 0 };
+    let (row, command) = (sha256(row.as_bytes()), command.map(|c| sha256(c.as_bytes())));
+    let mut state = r.state();
+    if state.out.is_none() { return 0 }
+    state.research_begun += 1;
+    let id = state.research_begun;
+    state.research_jobs.insert(id, opening);
+    state.tell(Row::RBegin { opening, id, row, command });
+    id
+}
+
+pub(crate) fn research_file(opening: u64, id: u64, order: u64, sha: &str, len: u64) {
+    let Some(r) = record().filter(|_| opening != 0 && id != 0) else { return };
+    let Some(state) = digest(sha) else { return r.lose() };
+    r.state().tell(Row::RFile { opening, id, order, state, actions: len });
+}
+
+pub(crate) fn research_end(
+    opening: u64, id: u64, fate: Fate, research_digest: &str, primary_digest: &str, order: u64, actions: u64,
+) {
+    let Some(r) = record().filter(|_| opening != 0 && id != 0) else { return };
+    let (Some(sd), Some(pd)) = (maybe_digest(r, research_digest), maybe_digest(r, primary_digest)) else { return };
+    let mut state = r.state();
+    if state.research_jobs.remove(&id).is_some() {
+        state.tell(Row::REnd { opening, id, fate, state: sd, last: pd, order, actions });
+    }
+}
+
+pub(crate) fn research_read(
+    opening: u64, id: u64, row: &str, research_digest: &str, primary_digest: &str, look: u64, order: u64, actions: u64,
+) {
+    let Some(r) = record().filter(|_| opening != 0) else { return };
+    let (Some(sd), Some(pd)) = (maybe_digest(r, research_digest), maybe_digest(r, primary_digest)) else { return };
+    r.state().tell(Row::RRead { opening, id, row: sha256(row.as_bytes()), state: sd, last: pd, look, order, actions });
+}
+
+pub(crate) fn research_refused(opening: u64, row: &str, code: &str) {
+    let Some(r) = record() else { return };
+    r.state().tell(Row::RRefused { opening, row: sha256(row.as_bytes()), command: sha256(code.as_bytes()) });
 }
 
 impl Record {
@@ -398,8 +509,12 @@ impl Record {
         let writer = std::thread::Builder::new().name("c600-shell-evidence".to_owned());
         let writer = writer.spawn(move || drop(write(&waiting, pipe, launch))).ok()?;
         let (out, works, open) = (Some((rows, writer)), BTreeMap::new(), Vec::new());
-        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open, press: 0, shown: Shown::default() };
-        Some(Record { hosts: AtomicUsize::new(0), state: Mutex::new(state) })
+        let state = State {
+            out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open,
+            research_openings: 0, research_open: Vec::new(), research_begun: 0, research_jobs: BTreeMap::new(),
+            press: 0, shown: Shown::default(),
+        };
+        Some(Record { launch, hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
 
     /// The producers' own lock: held for a few assignments, and never taken by the writer.
@@ -419,8 +534,12 @@ impl Record {
         for opening in state.open.clone().into_iter().chain([0]) {
             state.close(opening);
         }
+        if !state.research_open.is_empty() || !state.research_jobs.is_empty() {
+            state.seq += 1;
+            state.lost += 1;
+        }
         let Some((rows, writer)) = state.out.take() else { return };
-        let row = Row::Stop { lost: state.lost, works: state.begun };
+        let row = Row::Stop { lost: state.lost, works: state.begun, research: state.research_begun };
         let mut last = Line { seq: state.seq + 1, at: state.at.max(os::now()), row };
         drop(state);
         let asked = Instant::now();
@@ -444,6 +563,27 @@ impl Record {
     }
 }
 
+/// Writes a whole batch in one pipe call so concurrent processes never interleave inside a row.
+fn write_whole(pipe: &mut File, bytes: &[u8]) -> io::Result<()> {
+    if pipe.write(bytes)? != bytes.len() {
+        return Err(io::Error::new(io::ErrorKind::WriteZero, "short pipe write"));
+    }
+    Ok(())
+}
+
+fn push_line(pipe: &mut File, part: &mut String, line: &str) -> io::Result<()> {
+    if line.len() + 1 > PART {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "evidence row exceeds pipe buffer"));
+    }
+    if !part.is_empty() && part.len() + line.len() + 1 > PART {
+        write_whole(pipe, part.as_bytes())?;
+        part.clear();
+    }
+    *part += line;
+    part.push('\n');
+    Ok(())
+}
+
 /// The writer's thread: one body a line, and after the last row what the host counted. An error ends it, and with it
 /// every later row is lost.
 fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
@@ -460,16 +600,24 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
         };
         if let Some(line) = &line {
             let body = line.body(launch);
-            part += &body;
-            part.push('\n');
-            if let Row::Stop { works, .. } = line.row {
-                let works = json::object([0, 1].map(|kind| (KINDS[kind], int(works[kind]))));
-                let ends = [("last", text(&hex(&sha256(body.as_bytes())))), ("rows", int(line.seq)), ("works", works)];
-                part += &(json::object(ends).canonical() + "\n");
+            push_line(&mut pipe, &mut part, &body)?;
+            if let Row::Stop { works, research, .. } = line.row {
+                let works = if research == 0 {
+                    json::object([0, 1].map(|kind| (KINDS[kind], int(works[kind]))))
+                } else {
+                    json::object([(KINDS[0], int(works[0])), (KINDS[1], int(works[1])), ("research", int(research))])
+                };
+                let last = text(&hex(&sha256(body.as_bytes())));
+                let ends = if (launch >> 32) == 0 {
+                    json::object([("last", last), ("rows", int(line.seq)), ("works", works)])
+                } else {
+                    json::object([("last", last), ("launch", int(launch)), ("rows", int(line.seq)), ("works", works)])
+                };
+                push_line(&mut pipe, &mut part, &ends.canonical())?;
             }
         }
-        if line.is_none() || part.len() >= PART {
-            pipe.write_all(part.as_bytes())?;
+        if line.is_none() && !part.is_empty() {
+            write_whole(&mut pipe, part.as_bytes())?;
             part.clear();
         }
     }
@@ -544,6 +692,7 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         9 => Row::Named(state.press, value),
         10 => Row::Displayed(value, other),
         11 => Row::Staged(state.press, value, other),
+        12 if (record.launch >> 32) == 0 && (value >> 32) == record.launch && (value & 0xFFFF_FFFF) > 0 => Row::Copy(value),
         4..=7 => Row::Refusal { work: Kind::Dispatch, id: 0, press, reason: sha256(&kind.to_le_bytes()), changed: false },
         _ => { state.lost += 1; return }
     };
