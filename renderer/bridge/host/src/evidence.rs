@@ -104,6 +104,7 @@ enum Row {
     Drawn { key: [u64; 4], revision: u64, preview: u64, camera: Digest, panes: u64 },
     Confirmed([u64; 4]),
     Past { key: [u64; 4], entry: u64, state: Digest },
+    Drafts(u64, bool, Digest),
     Opening { opening: u64, genesis: Digest, epoch: u64 },
     Closing { opening: u64 },
     Begin { work: Kind, id: u64, opening: u64, command: Option<Digest> },
@@ -167,6 +168,8 @@ impl Line {
                 ("frame", own)
             }
             Row::Confirmed(key) => ("delivery", frame(*key)),
+            Row::Drafts(opening,end,state) => ("state",vec![
+                ("opening",int(*opening)),("end",int(*end as u64)),("state",digest(state))]),
             Row::Past { key, entry, state } => {
                 let mut own = frame(*key);
                 own.extend([("order", int(*entry)), ("state", digest(state))]);
@@ -563,6 +566,14 @@ impl Default for Solve {
 }
 
 impl Solve {
+    pub(crate) fn drafts(&self, services: &crate::services::Services, end: bool) {
+        let Some(record) = self.record.filter(|_| self.opening != 0) else { return };
+        let mut texts: Vec<_> = services.scripts().into_iter().filter(|s| s.unsaved).map(|s| s.digest).collect();
+        texts.sort_unstable();
+        let state = sha256(texts.concat().as_bytes());
+        record.state().tell(Row::Drafts(self.opening,end,state));
+    }
+
     pub(crate) fn handed(&self, host: &mut Host, order: Option<u64>, revision: u64) {
         let Some(r) = self.record else { return };
         // A retry depicts the last assignment even if the draft or layout advanced.

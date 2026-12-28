@@ -22,7 +22,7 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     let info = output.as_array().unwrap();
     let dir = &copy.root;
     let task = if twin.starts_with('M') { twin.split('_').next().unwrap() } else { "M1" };
-    copy.folder = copy.root.join("world").join(task).join("session");
+    copy.folder = copy.root.join("world").join(if task=="M2" {"M1"} else {task}).join("session");
     let ends = copy.root.join("ends-1.json");
     let mut folders = vec![copy.folder.clone()];
     if twin == "second" { folders.push(copy.root.join("world/M4/session")); }
@@ -62,7 +62,28 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     }
     let first = rows.iter().find(|r| is(r,"handed")).unwrap();
     assert_eq!(num(v(first, "order")), prepared as u64);
-    if matches!(twin,"M4_unbroken"|"M4_twice"|"M4_reopen") {
+    if task=="M2" {
+        assert!(rows.iter().any(|r|is(r,"past")));
+        assert!(rows.iter().any(|r|is(r,"state")));
+        return m2::trials(twin,&report,&rows,&choices,&pictures,initial);
+    }
+    if matches!(twin,"M4_rollback"|"M4_turns") {
+        let check = |stream:&[Value]| c600_k2_judge::m1::m4(&report,stream,&choices,&pictures,Ok(initial));
+        assert_eq!(actions(&report).iter().filter(|r| is(r,"rollback_step")).count(),2);
+        assert_eq!(check(&rows),(Passed,[Passed;5]),"{twin}");
+        let mut duplicate = rows.clone();
+        let mut commands = duplicate.iter_mut().filter(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"twist.apply")));
+        let press = v(commands.next().unwrap(),"press").clone();
+        *change(commands.next().unwrap(),"press") = press;
+        assert_eq!(check(&duplicate).0,Failed);
+        return
+    }
+    if matches!(twin,"M4_unbroken"|"M4_twice"|"M4_reopen"|"M4_again") {
+        if twin=="M4_again" {
+            let uses:Vec<_> = actions(&report).into_iter().filter(|e|is(e,"word")).collect();
+            assert_eq!(uses.len(),2);
+            assert_eq!(v(uses[0],"recording"),v(uses[1],"recording"));
+        }
         let (all,lines) = c600_k2_judge::m1::m4(&report,&rows,&choices,&pictures,Ok(initial));
         assert_eq!((all,lines),(Failed,[Passed,Passed,Passed,Failed,Passed]),"{twin}");
         return
@@ -142,10 +163,16 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
 }
 
 #[test] fn joint_m1() { play("plain", Passed); }
+mod m2;
+#[test] fn j5c_m2() { play("M2",Passed); }
+#[test] fn j5c_m2_again() { play("M2_again",Passed); }
 #[test] fn joint_library_m3() { play("M3", Passed); }
 #[test] fn joint_library_m4() { play("M4", Passed); }
 #[test] fn joint_library_same_epoch() { play("M4_unbroken", Failed); }
 #[test] fn joint_library_two_uses() { play("M4_twice", Failed); }
+#[test] fn j5c_record_rollback() { play("M4_rollback", Passed); }
+#[test] fn j5c_turn_rollback() { play("M4_turns", Passed); }
+#[test] fn j5c_restored_save() { play("M4_again", Failed); }
 #[test] fn joint_m4_reopen_same_launch() { play("M4_reopen", Failed); }
 #[test] fn joint_m3_undo_mistake() { play("M3_undo", Passed); }
 #[test] fn joint_m4_undo_mistake() { play("M4_undo", Passed); }

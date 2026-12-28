@@ -31,7 +31,9 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 22] = [
+const KINDS: [(&str, &str, &[&str]); 24] = [
+    ("past", "host", &["epoch","id","row","frame","order","state"]),
+    ("state", "host", &["opening","end","state"]),
     ("decision","host",&["press","look"]),
     ("rows","host",&["id","command","look","state","order","epoch","rows","last","actions"]),
     ("events","host",&["id","row","actions"]),
@@ -144,11 +146,13 @@ struct Solve {
     openings: u64,
     last: String,
     open: bool,
+    states: BTreeMap<u64,String>,
+    wanted: std::sync::Arc<BTreeSet<u64>>,
 }
 
 impl Solve {
     /// `seal` is what was kept of the solve. The frames that it had before the run are none of the run's.
-    fn open(folder: &Path, seal: &Value, number: usize) -> Result<Self> {
+    fn open(folder: &Path, seal: &Value, number: usize, wanted: std::sync::Arc<BTreeSet<u64>>) -> Result<Self> {
         let mut journal = BufReader::new(File::open(folder.join("journal"))?);
         let first = input::frame(&mut journal)?.ok_or_else(|| bad("empty journal"))?;
         confirm(first.hash == hash(seal, "genesis")?, format!("solve {number} is another one than the run had"))?;
@@ -157,7 +161,8 @@ impl Solve {
         let ahead = (skip == 0).then_some(first.value);
         let (genesis, mut whole, open) = (first.hash, Sha256::new(), false);
         whole.update(&first.bytes);
-        let mut solve = Self { journal, genesis, ahead, whole, frames: 1, actions: 0, had: 0, openings: 0, last, open };
+        let states = BTreeMap::from([(0, String::clone(&last))]);
+        let mut solve = Self { journal, genesis, ahead, whole, frames: 1, actions: 0, had: 0, openings: 0, last, open, states, wanted };
         while solve.frames < skip {
             confirm(solve.frame()?.is_some(), format!("the journal of solve {number} is short"))?;
         }
@@ -172,6 +177,7 @@ impl Solve {
         if let Some(tx) = frame.value.get("transaction") {
             self.actions += 1;
             self.last = string(tx, "post")?.into();
+            if self.wanted.contains(&self.actions) { self.states.insert(self.actions,self.last.clone()); }
         }
         Ok(Some(frame.value))
     }
@@ -221,6 +227,9 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
     let mut presses = BTreeSet::new();
     // Two hosts can use the same revision or device numbers. Consume one earlier cause per answer.
     let mut waiting = BTreeMap::new();
+    let mut frames = BTreeMap::new();
+    let mut delivered = BTreeMap::<_, Option<(usize,u64)>>::new();
+    let mut revisions = BTreeMap::new();
     let (mut begun, mut openings, mut stopped) = ([0; WORKS.len()], 0, false);
     loop {
         let row = rows.next()?.ok_or_else(|| unprovable(format!("launch {number} has no last row")))?;
@@ -325,9 +334,30 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                         continue
                     }
                     "handed" | "done" => (false, [nat(&row,"id")?, 0, 0, 0]),
-                    "frame" | "delivery" => (true, [nat(&row,"epoch")?, nat(&row,"id")?, nat(&row,"row")?, nat(&row,"frame")?]),
+                    "state" => {
+                        ensure(nat(&row,"end")? <= 1 && open.contains_key(&nat(&row,"opening")?), "drafts outside opening")?;
+                        continue
+                    }
+                    "frame" | "delivery" | "past" => (true, [nat(&row,"epoch")?, nat(&row,"id")?, nat(&row,"row")?, nat(&row,"frame")?]),
                     _ => continue,
                 };
+                if kind == "past" {
+                    let (at,limit) = delivered.remove(&key).flatten().ok_or_else(|| unprovable("past without unique delivery"))?;
+                    let order = nat(&row,"order")?;
+                    let state = solves[at].states.get(&order).filter(|_|order<=limit);
+                    confirm(state.map(String::as_str)==Some(hash(&row,"state")?), "past differs from journal")?;
+                    continue
+                }
+                if kind == "handed" {
+                    revisions.insert(nat(&row,"id")?,nat(&row,"opening")?);
+                }
+                if kind == "frame" {
+                    let owner = if open.len()==1 { open.values().next() }
+                        else { revisions.get(&nat(&row,"order")?).and_then(|id| open.get(id)) };
+                    let position = owner.map(|&at| (at,solves[at].actions));
+                    frames.entry(key).and_modify(|v| *v=None).or_insert(position);
+                }
+                if kind == "delivery" { delivered.insert(key,frames.remove(&key).flatten()); }
                 if matches!(kind, "handed" | "frame") {
                     *waiting.entry(key).or_insert(0usize) += 1;
                 } else {
@@ -364,7 +394,11 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
 /// program's own word. A number that no source has is null. `unprovable` names what is not confirmed.
 pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value> {
     let mut rows = Rows::open(stream)?;
-    while rows.next()?.is_some() {}
+    let mut wanted = BTreeSet::new();
+    while let Some(r) = rows.next()? {
+        if string(&r,"kind")?=="past" { wanted.insert(nat(&r,"order")?); }
+    }
+    let wanted = std::sync::Arc::new(wanted);
     let ends = document(ends, ENDS_BYTES)?;
     ensure(ends.get("format") == Some(&text(ENDS)), "ends of an unknown format")?;
     let mut rows = Rows::open(stream)?;
@@ -375,7 +409,7 @@ pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value
     confirm(count == given, format!("the run had {count} solves, and {given} were handed in"))?;
     let mut solves: Vec<Solve> = Vec::new();
     for (i, (folder, seal)) in folders.iter().zip(seals).enumerate() {
-        solves.push(Solve::open(folder, seal, i + 1)?);
+        solves.push(Solve::open(folder, seal, i + 1,wanted.clone())?);
     }
     let mut sums = Sums { begun: [Some(0); WORKS.len()], fates: Default::default() };
     for (i, end) in launches.iter().enumerate() {

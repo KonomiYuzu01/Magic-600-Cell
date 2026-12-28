@@ -8,6 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(ROOT / "renderer/shell/k2_reference"))
 from private_record import CHOICES, STREAM, Chain, DONE, Record, sha, solve
+import private_record
 
 
 class FixtureRecord(Record):
@@ -40,11 +41,17 @@ def build():
 def play(folder, twin, host, maker):
     world = folder / "world"
     task = twin.split("_")[0] if twin.startswith("M") else "M1"
-    tasks = ["--task", task] + (["--task", "M4"] if twin == "second" else [])
+    base = "M1" if task == "M2" else task
+    tasks = ["--task", base] + (["--task", "M4"] if twin == "second" else [])
     made = subprocess.run([maker, "--assets", ROOT / "assets", "--menu", ROOT / "research/jumbling/fixtures/wj-I_a.json",
                           "--out", world, *tasks], check=True, stdout=subprocess.PIPE)
     operands = json.loads(made.stdout.splitlines()[0])["operands"] if task == "M3" else {}
-    journal = world / task / "session/journal"
+    journal = world / base / "session/journal"
+    if task == "M2":
+        # The driver update admitting this existing host kind is a separate packet.
+        private_record.WORDS |= {"past"}
+        env = os.environ | dict(M600_SCENE="m2-start", M600_SCENE_ROOT=str(world))
+        subprocess.run([host, "--exact", "scene", "--nocapture"], env=env, check=True, stdout=subprocess.PIPE)
     data = journal.read_bytes()
     genesis = json.loads(data[8:8 + int.from_bytes(data[:4], "little")])
     record = FixtureRecord(folder, "joint", folder, dict(unit=task, build=sha(b"build"), fixture=sha(data)),
@@ -59,6 +66,8 @@ def play(folder, twin, host, maker):
         record.saw(kind, n, fields)
 
     phases = ["save", "use"] if task == "M4" else ["play"]
+    if task == "M2":
+        phases = ["undo", "redo"] if twin != "M2_again" else ["undo", "look", "redo"]
     if twin in ("M4_unbroken", "M4_reopen"):
         phases = ["save"]
     for phase in phases:

@@ -5,7 +5,7 @@ use Outcome::*;
 
 mod jumble;
 mod library;
-pub use library::{m3,m4};
+pub use library::{m2,m3,m4};
 pub use jumble::{m7, m8};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +201,18 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         }
         let mut turn = None;
         if let Some(u) = unit.as_mut() {
+            if u.histories {
+                for pane in rows.iter().filter(|r|is(r,"past")) {
+                    let Some(&(frame,ack)) = confirmed.get(&key(pane)?) else { continue };
+                    if n(ack,"seq")? >= n(pane,"seq")? { return Err(Unprovable) }
+                    let revision = n(frame,"order")?;
+                    let head = one(host("handed").filter(|r| n(r,"id")==Ok(revision)))?;
+                    let done = one(host("done").filter(|r| n(r,"id")==Ok(revision)))?;
+                    if n(done,"seq")? >= n(frame,"seq")? { return Err(Unprovable) }
+                    let latest = host("action").rev().find(|r|n(r,"seq").ok()<n(ack,"seq").ok()).unwrap_or(head);
+                    u.views.push((pane.clone(),n(head,"order")?,n(latest,"order")?,n(frame,"actions")? & 1 != 0));
+                }
+            }
             for r in host("dispatch").filter(|d| s(d,"row").ok()==Some(&sha256_hex(b"macro.select"))) {
                 let end = one(host("end").filter(|e| s(e,"work")==Ok("dispatch") && e.get("id")==r.get("id")))?;
                 if s(end,"fate")? != "completed" { continue }
@@ -208,6 +220,7 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                 else { input(r,None)?; }
             }
         }
+        let mut rollback = None;
         for e in actions {
             let order = n(e,"number")?;
             let action = one(host("action").filter(|a| n(a,"order") == Ok(order)))?;
@@ -215,11 +228,24 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                 || action.get("state") != e.get("after") { return Err(Contradiction) }
             let append = s(e,"row")? == "operation.phase.append_twist";
             let target = s(e,"row")? == "target.current.set";
-            let choice = library && library::choice(e)?;
-            if !append && !target && !choice && !(library && is(e,"word")) && e.get("before") == e.get("after") { continue }
+            let choice = library && (library::choice(e)? || unit.as_ref().is_some_and(|u|u.histories)
+                && s(e,"history")?=="layout");
+            let gesture = e.get("rollback").and_then(|r|r.get("gesture"));
+            if !append && !target && !choice && gesture.is_none() && !(library && is(e,"word")) && e.get("before") == e.get("after") { continue }
             let route = one(host("dispatch").filter(|d| d.get("id") == action.get("id")))?;
             if s(action,"work")? != "dispatch" || s(route,"row")? != sha256_hex(s(e,"row")?.as_bytes()) {
                 return Err(Contradiction)
+            }
+            // Replay binds the contiguous steps to the gesture. Only the first consumes its dispatch's press.
+            if let Some(name) = gesture {
+                let key = (name,n(route,"id")?);
+                if rollback == Some(key) {
+                    if let Some(u) = unit.as_mut() {
+                        u.checks.insert(order,*u.checks.get(&(order-1)).ok_or(Unprovable)?);
+                    }
+                    continue
+                }
+                rollback = Some(key);
             }
             if let Some(u) = unit.as_mut() {
                 if n(route,"press")? == 0 && n(route,"events")? == 0 {
@@ -290,6 +316,11 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         }
         let live = |f: &Value| n(f,"actions").is_ok_and(|mask| mask & 1 != 0);
         for e in moved {
+            // The host hands out just the final head of a rollback, even if the gesture stopped early.
+            if let Some(name) = e.get("rollback").and_then(|r|r.get("gesture")) {
+                if entries.iter().any(|r| n(r,"number").ok()>n(e,"number").ok()
+                    && r.get("rollback").and_then(|v|v.get("gesture"))==Some(name)) { continue }
+            }
             // A failed build can be handed out again for the same journal action.
             let head = host("handed").rev().find(|r| r.get("order") == e.get("number")).ok_or(Unprovable)?;
             let rev = n(head,"id")?;
