@@ -32,6 +32,7 @@ pub fn play(name: &str, root: &Path) {
     match name {
         "commands" => commands(root),
         "pictures" => pictures(root),
+        "still" => still(root),
         "preview" => preview(root),
         "m1" => m1(root),
         "m2-start" => m2::start(root),
@@ -862,6 +863,19 @@ fn pictures(root: &Path) {
     }
     run.settle();
     run.show();
+}
+
+/// A window that stands draws on, and only what changes is told.
+fn still(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    (0..40).for_each(|_| run.show());
+    m6h_evidence(1, 101, 0);
+    (0..40).for_each(|_| run.show());
+    let other = [1., 0., 0., 0., 0., 0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1.];
+    // SAFETY: the handle is live and the matrix holds 16 floats.
+    unsafe { run.ok(m6h_set_camera(run.host, other.as_ptr())) };
+    (0..40).for_each(|_| run.show());
 }
 
 fn commands(root: &Path) {

@@ -13,12 +13,14 @@
 //! - **Nobody waits.** A row goes into a queue of [`WAITING`] places without a wait, and a thread writes it to the
 //!   pipe. Once a row found no place, or nobody reads, the record is lost: its last row says so, if it still can. Only
 //!   the end of the last host waits, for at most the sum of [`PATIENCE`].
+//! - **A picture once.** The window draws the same picture hundreds of times a second. [`Shown`] tells its frames until
+//!   one of them is confirmed, and again after any other row or once the picture is another one.
 //! - **Whole or lost.** What has no row loses the record ([`lose`]): a call that panicked, and a research session.
 //!
 //! Headless tests show the rows and their order, and nothing of a window.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -205,6 +207,74 @@ pub(crate) struct Record {
     state: Mutex<State>,
 }
 
+/// What a frame shows, as far as the record tells of it: its device, surface and generation, the numbers and the digest of
+/// its row, and the digest of the earlier state in a pane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Picture {
+    surface: [u64; 3],
+    counts: [u64; 3],
+    camera: Digest,
+    past: Option<Digest>,
+}
+
+/// The frames that a confirmation or an earlier state can still belong to, at most.
+const FRAMES: usize = 256;
+
+/// Which frames the record tells of. A frame is left out only while the same picture is confirmed already, its earlier
+/// state is told, and nothing else was told since; so each picture has a frame and a delivery, and so has each press.
+#[derive(Default)]
+struct Shown {
+    /// The picture of the newest frame that was told, and whether such a frame is confirmed. `None` after any other row.
+    now: Option<(Picture, bool)>,
+    /// The earlier state in a pane, and whether a row told of it since it came up.
+    past: (Option<Digest>, bool),
+    /// The frames that were told and wait for their confirmation, and those that have it.
+    told: VecDeque<([u64; 4], Picture)>,
+    confirmed: VecDeque<[u64; 4]>,
+}
+
+impl Shown {
+    /// Whether the record tells of the frame `key`, which shows `picture`.
+    fn frame(&mut self, key: [u64; 4], picture: Picture) -> bool {
+        if self.past.0 != picture.past {
+            self.past = (picture.past, false);
+        }
+        if self.now == Some((picture, true)) && (picture.past.is_none() || self.past.1) {
+            return false;
+        }
+        if self.now.is_none_or(|(before, _)| before != picture) {
+            self.now = Some((picture, false));
+        }
+        self.told.push_back((key, picture));
+        if self.told.len() > FRAMES {
+            self.told.pop_front();
+        }
+        true
+    }
+
+    /// Whether the record tells that the frame `key` is confirmed: when it told of the frame.
+    fn delivery(&mut self, key: [u64; 4]) -> bool {
+        let Some(at) = self.told.iter().position(|(told, _)| *told == key) else { return false };
+        let picture = self.told.remove(at).map(|(_, picture)| picture);
+        if let Some((now, confirmed)) = &mut self.now {
+            *confirmed |= Some(*now) == picture;
+        }
+        self.confirmed.push_back(key);
+        if self.confirmed.len() > FRAMES {
+            self.confirmed.pop_front();
+        }
+        true
+    }
+
+    /// Whether the record tells of the earlier state `state` in the frame `key`: when it told of the frame's delivery.
+    fn earlier(&mut self, key: [u64; 4], state: Digest) -> bool {
+        let Some(at) = self.confirmed.iter().position(|told| *told == key) else { return false };
+        self.confirmed.remove(at);
+        self.past.1 |= self.past.0 == Some(state);
+        true
+    }
+}
+
 struct State {
     /// `None` after the last row.
     out: Option<(SyncSender<Line>, JoinHandle<()>)>,
@@ -218,12 +288,16 @@ struct State {
     works: BTreeMap<(Kind, u64), u64>,
     open: Vec<u64>,
     press: u64,
+    shown: Shown,
 }
 
 impl State {
     /// The one way of a row to the writer. After the first that is lost none is handed over.
     fn tell(&mut self, row: Row) {
         let Some((rows, _)) = &self.out else { return };
+        if !matches!(row, Row::Drawn { .. } | Row::Confirmed(_) | Row::Past { .. }) {
+            self.shown.now = None;
+        }
         self.seq += 1;
         self.at = self.at.max(os::now());
         if self.lost > 0 || rows.try_send(Line { seq: self.seq, at: self.at, row }).is_err() {
@@ -274,7 +348,7 @@ impl Record {
         let writer = std::thread::Builder::new().name("c600-shell-evidence".to_owned());
         let writer = writer.spawn(move || drop(write(&waiting, pipe, launch))).ok()?;
         let (out, works, open) = (Some((rows, writer)), BTreeMap::new(), Vec::new());
-        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open, press: 0 };
+        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open, press: 0, shown: Shown::default() };
         Some(Record { hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
 
@@ -452,22 +526,42 @@ impl Host {
         r.state().tell(Row::Adopted(revision, hash));
     }
 
-    pub(crate) fn drawn(&self, s: &c600_display::pick::FrameStamp, preview: &crate::preview::PreviewDrawing, panes: &[crate::Pane]) {
+    /// `past` is the digest of the earlier state that a pane of the frame shows.
+    pub(crate) fn drawn(
+        &self,
+        s: &c600_display::pick::FrameStamp,
+        preview: &crate::preview::PreviewDrawing,
+        panes: &[crate::Pane],
+        past: Option<Digest>,
+    ) {
         let Some((r, view)) = self.0.zip(self.1.as_ref()) else { return };
         let live = |p: &crate::Pane| p.flags & c600_render::abi::PANE_PREVIEW == 0;
         let camera = sha256(view.map(u32::to_le_bytes).as_flattened());
         let global = panes.is_empty() || panes.iter().any(|p| live(p) && p.view == crate::VIEW);
         let panes = if s.publication_generation == 0 { 0 } else { (global || panes.iter().any(live)) as u64 + 2 * global as u64 };
         let preview = preview.whole(s.sequence).unwrap_or(0);
-        r.state().tell(Row::Drawn { key: key(s), revision: s.engine_revision, preview, camera, panes });
+        let (key, revision) = (key(s), s.engine_revision);
+        let picture = Picture { surface: [key[0], key[1], key[2]], counts: [revision, preview, panes], camera, past };
+        let mut state = r.state();
+        if state.shown.frame(key, picture) {
+            state.tell(Row::Drawn { key, revision, preview, camera, panes });
+        }
     }
 
     pub(crate) fn confirmed(&self, s: &c600_display::pick::FrameStamp) {
-        if let Some(r) = self.0 { r.state().tell(Row::Confirmed(key(s))); }
+        let Some(r) = self.0 else { return };
+        let mut state = r.state();
+        if state.shown.delivery(key(s)) {
+            state.tell(Row::Confirmed(key(s)));
+        }
     }
 
     pub(crate) fn past(&self, s: &c600_display::pick::FrameStamp, entry: u64, state: &[u8; 32]) {
-        if let Some(r) = self.0 { r.state().tell(Row::Past { key: key(s), entry, state: *state }); }
+        let Some(r) = self.0 else { return };
+        let mut record = r.state();
+        if record.shown.earlier(key(s), *state) {
+            record.tell(Row::Past { key: key(s), entry, state: *state });
+        }
     }
 }
 
@@ -837,4 +931,49 @@ pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
     rows.lines().map(|line| json::parse(line.as_bytes()).unwrap())
         .filter(|r| r.get("kind") == Some(&text("refused")) && r.get("work") == Some(&text("job")))
         .map(|r| r.get("actions").unwrap().as_i64().unwrap()).collect()
+}
+
+#[cfg(test)]
+mod shown {
+    use super::{Picture, Shown};
+
+    fn picture(revision: u64, past: Option<u8>) -> Picture {
+        Picture { surface: [1, 1, 1], counts: [revision, 0, 3], camera: [0; 32], past: past.map(|one| [one; 32]) }
+    }
+
+    fn key(frame: u64) -> [u64; 4] {
+        [1, 1, 1, frame]
+    }
+
+    #[test]
+    fn frames_are_told_until_one_is_confirmed() {
+        let mut shown = Shown::default();
+        assert!((1..=3).all(|n| shown.frame(key(n), picture(7, None))));
+        assert!(shown.delivery(key(1)) && !shown.frame(key(4), picture(7, None)));
+        // The other two are confirmed too, and the one that was left out has no delivery.
+        assert!(shown.delivery(key(2)) && shown.delivery(key(3)) && !shown.delivery(key(4)) && !shown.delivery(key(3)));
+        // Another picture, and the first one again.
+        assert!(shown.frame(key(5), picture(8, None)) && shown.frame(key(6), picture(7, None)));
+        // The delivery of another picture does not end the frames of this one.
+        assert!(shown.delivery(key(5)) && shown.frame(key(7), picture(7, None)));
+        assert!(shown.delivery(key(6)) && !shown.frame(key(8), picture(7, None)));
+        // Another row was told: the picture is told again.
+        shown.now = None;
+        assert!(shown.frame(key(9), picture(7, None)));
+    }
+
+    #[test]
+    fn an_earlier_state_is_told_before_the_frames_end() {
+        let mut shown = Shown::default();
+        assert!(shown.frame(key(1), picture(7, Some(4))) && shown.delivery(key(1)));
+        assert!(shown.frame(key(2), picture(7, Some(4))) && shown.delivery(key(2)));
+        // Its frame has to be confirmed, and one row of it is enough, whatever the camera does then.
+        assert!(!shown.earlier(key(3), [4; 32]) && shown.earlier(key(2), [4; 32]) && !shown.earlier(key(2), [4; 32]));
+        assert!(!shown.frame(key(3), picture(7, Some(4))));
+        assert!(shown.frame(key(4), picture(8, Some(4))) && shown.delivery(key(4)) && !shown.frame(key(5), picture(8, Some(4))));
+        // Another one, and the same one after the pane was away.
+        assert!(shown.frame(key(6), picture(8, Some(5))) && shown.delivery(key(6)) && shown.frame(key(7), picture(8, Some(5))));
+        assert!(shown.frame(key(8), picture(8, None)) && shown.frame(key(9), picture(8, Some(5))) && shown.delivery(key(9)));
+        assert!(shown.frame(key(10), picture(8, Some(5))));
+    }
 }

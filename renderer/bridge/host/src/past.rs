@@ -258,6 +258,10 @@ impl Past {
         self.submitted.push_back(FramePast { sequence, frame_id, drawn: active, ref_rects: references.iter().map(Pane::rect).collect() });
         while self.submitted.len() > SUBMITTED_LIMIT { self.submitted.pop_front(); }
     }
+    /// The digest of the earlier state in the newest submitted frame.
+    pub(crate) fn submitted_state(&self) -> Option<[u8; 32]> {
+        self.submitted.back()?.drawn.as_ref().map(|(_, _, stamp)| stamp.raw)
+    }
     pub(crate) fn flush_drawn(&mut self, open: &mut Open, recorded: &mut evidence::Host) {
         while let Some(item) = self.pending_drawn.pop_front() {
             let Some(film) = open.film.as_mut() else { continue };
