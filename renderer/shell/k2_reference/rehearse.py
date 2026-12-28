@@ -93,7 +93,7 @@ def format_palette(step: dict, operands: dict) -> str:
         elif cmd == "view.open" and isinstance(val, str) and re.fullmatch(r"e\d+", val):
             parts.append(f"history:{val[1:]}")
         elif cmd == "jumble.cap.name" and isinstance(val, int):
-            parts.append(f"C{val}")
+            parts.append(f"C{val + 1}")  # the window names a cap by its cell, C1 to C600
         elif cmd == "macro.save" and k == "name":
             parts.append(f"phase:Core:0:{val}")
         else:
@@ -103,6 +103,14 @@ def format_palette(step: dict, operands: dict) -> str:
     if cmd == "macro.add" and len(parts) == 2:
         return f"> {cmd} {parts[0]}:{parts[1]}"
     return f"> {cmd}" + ((" " + " ".join(parts)) if parts else "")
+
+
+def with_entries(step: dict, made: dict[str, int]) -> dict:
+    """The step with the History entry that an earlier step made in place of its name (`{"from": "1.entry"}`)."""
+    args = step.get("arguments") or {}
+    named = {k: made[s["from"].split(".", 1)[0]] for k, s in args.items() if isinstance(s, dict) and isinstance(s.get("from"), str)
+             and s["from"].endswith(".entry") and s["from"].split(".", 1)[0] in made}
+    return step | {"arguments": args | {k: {"value": f"e{n}"} for k, n in named.items()}} if named else step
 
 
 def classify_step(script_id: str, step: dict, operands: dict, table: dict) -> str:
@@ -341,7 +349,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
 
     def talk() -> None:
         nonlocal started, failed_critical, stopped_at
-        state_map, prev_exp = {}, {}
+        state_map, prev_exp, made = {}, {}, {}
         bs, bj, bo = len(read_stream_rows(u.record)), journal_state(parts.world), sum(r["kind"] == "opened" for r in ev_rows())
         u.begin()
         started = True
@@ -355,7 +363,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             deps = {s["from"].split(".", 1)[0] for s in (st.get("arguments") or {}).values() if isinstance(s, dict) and isinstance(s.get("from"), str)}
             if failed_ids and (failed_critical or deps & failed_ids):
                 break
-            batches, missing_why = plan_batches(script["id"], st, operands, tbl)
+            batches, missing_why = plan_batches(script["id"], with_entries(st, made), operands, tbl)
             before_frame = u.frame
             if missing_why is not None:
                 failed_ids.add(st["id"])
@@ -381,8 +389,11 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             if waited:  # one more look: the picture shows its end
                 send_call("act", {"actions": [{"do": "wait", "ms": 300}]})
             new_ev = ev_rows()
+            aj = journal_state(parts.world, practice)
+            if aj.get("last") != bj.get("last"):
+                made[st["id"]] = aj["frames"] - 1  # an entry's number is its place in the journal, and the start is 0
             status, why = ("failed", "driver refused action batch") if refused_call else verify_step(
-                script["id"], st, read_stream_rows(u.record)[bs:], bj, journal_state(parts.world, practice),
+                script["id"], st, read_stream_rows(u.record)[bs:], bj, aj,
                 bo, sum(r["kind"] == "opened" for r in new_ev), state_map, prev_exp, tbl, new_ev[bev:])
             entry = {"id": st["id"], "status": status, "why": why, "after_picture": pic(u.frame), "pictures": list(dict.fromkeys(seen))}
             if status == "failed":
