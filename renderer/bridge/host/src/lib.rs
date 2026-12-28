@@ -1800,8 +1800,8 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
         }
         result
     }));
-    // No row tells what a call that panicked had begun, or what a research session was sent.
-    if done.is_err() || research::revision(&shell.research).is_some() {
+    // No row tells what a call that panicked had begun.
+    if done.is_err() {
         evidence::lose();
     }
     match done {

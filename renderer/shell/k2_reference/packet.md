@@ -91,6 +91,8 @@ No model awards a pass.
   log that is taken up as a whole (M10), taken back and put back is no macro.
 - The practice copy is a second process of the program with a window of its own. The picture is always that of the program's window in front,
   input goes to that one, and its previews are counted with the others. When it has closed, the unit's own window comes to the front again.
+  In a unit with a private record, the copy inherits only the pipe handle under a launch number derived from its parent's (`(launch << 32) | k`),
+  writes whole rows into the same stream apart from the solve, and must record both its opening and its stop.
 - One driver at a time plays on a machine, whatever the unit.
 - A program that is not the unit's (another build or session), shows sample data or lacks a service gets no input, and nobody gets
   a picture of it.

@@ -3120,6 +3120,106 @@ for row in json.loads(sys.argv[1]):
             if many == 1:
                 self.assertEqual(self.read(), 0)
 
+    def test_copy_launch_in_private_record_and_no_text(self):
+        """Part 1 never 1, 2, 3, 7: a copy launch stays apart from the solve, a crashed copy never looks whole, and no text/path enters."""
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept = private_record.Record(self.root, "run1.M6.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M6/1"},
+                                     {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        self.assertEqual(kept.begin([])["state"], "began")
+        self.straight()
+        line = kept.launch()
+        copy_launch = (1 << 32) | 1
+        main_copy = {"at": 1, "from": "host", "id": copy_launch, "kind": "copy", "launch": 1, "seq": 1}
+        copy_open = {"at": 2, "epoch": 2, "from": "host", "genesis": "a" * 64, "kind": "opening", "launch": copy_launch, "opening": 1, "seq": 1}
+        copy_close = {"at": 3, "from": "host", "kind": "closing", "launch": copy_launch, "opening": 1, "seq": 2}
+        copy_stop = {"at": 4, "from": "host", "kind": "stop", "launch": copy_launch, "lost": 0, "seq": 3}
+        copy_word = {"last": record.sha(canon(copy_stop)), "launch": copy_launch, "rows": 3, "works": {"dispatch": 0, "job": 0}}
+        main_stop = {"at": 5, "from": "host", "kind": "stop", "launch": 1, "lost": 0, "seq": 2}
+        main_word = {"last": record.sha(canon(main_stop)), "rows": 2, "works": {"dispatch": 0, "job": 0}}
+        for item in (main_copy, copy_open, copy_close, copy_stop, copy_word, main_stop, main_word):
+            line.write(canon(item) + b"\n")
+        kept.exit(0)
+        state = kept.close({"decisions": 0, "actions": 0})
+        self.assertEqual(state["state"], "kept", kept.lost)
+        ends = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+        self.assertEqual(ends["launches"][0]["copies"], [{"launch": copy_launch, "rows": 3, "last": copy_word["last"], "works": {"dispatch": 0, "job": 0}}])
+        # Never 7: a text or path in a copy row or copy summary loses the record before writing.
+        for bad in ({"at": 2, "from": "host", "kind": "closing", "launch": copy_launch, "opening": "C:\\Users\\Ada", "seq": 1},
+                    {"last": "C:\\Users\\Ada", "launch": copy_launch, "rows": 1, "works": {"dispatch": 0, "job": 0}}):
+            self.setUp()
+            (self.folder / "evidence").mkdir()
+            kept2 = private_record.Record(self.root, "run1.M6.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M6/1"},
+                                          {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+            self.world.mkdir()
+            kept2.begin([])
+            line2 = kept2.launch()
+            line2.write(canon(bad) + b"\n")
+            self.assertTrue(kept2.lost)
+            self.assertNotIn(b"Ada", (kept2.paths["stream"]).read_bytes())
+
+    def test_pipe_held_by_stray_child_never_hangs_driver(self):
+        """Part 1 never 4: a child that holds the pipe open cannot make the driver wait forever."""
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept = private_record.Record(self.root, "run1.M6.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M6/1"},
+                                     {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        kept.begin([])
+        line = kept.launch()
+        # Simulate a stray holder that refuses to close the write end, with a short timeout so the test is fast.
+        dup = os.dup(line.end)
+        try:
+            with mock.patch.object(private_record, "WAIT", 0.1):
+                t0 = time.monotonic()
+                kept.exit(0)
+                self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertIn("its line has not", kept.lost or "")
+        finally:
+            os.close(dup)
+
+    def test_research_rows_in_private_record_and_no_text(self):
+        """Part 2: private_record accepts research rows and research work count, and rejects text/path in them."""
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept = private_record.Record(self.root, "run1.M9.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M9/1"},
+                                     {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        self.assertEqual(kept.begin([])["state"], "began")
+        self.straight()
+        line = kept.launch()
+        h = "a" * 64
+        rows = [
+            {"at": 1, "epoch": 0, "from": "host", "kind": "ropen", "launch": 1, "opening": 1, "seq": 1},
+            {"at": 2, "command": h, "from": "host", "id": 1, "kind": "rbegin", "launch": 1, "opening": 1, "row": h, "seq": 2},
+            {"at": 3, "actions": 42, "from": "host", "id": 1, "kind": "rfile", "launch": 1, "opening": 1, "order": 0, "seq": 3, "state": h},
+            {"at": 4, "actions": 1, "fate": "completed", "from": "host", "id": 1, "kind": "rend", "last": h, "launch": 1, "opening": 1, "order": 1, "seq": 4, "state": h},
+            {"at": 5, "actions": 0, "from": "host", "id": 1, "kind": "rread", "last": h, "launch": 1, "look": 0, "opening": 1, "order": 1, "row": h, "seq": 5, "state": h},
+            {"at": 6, "command": h, "from": "host", "kind": "rrefused", "launch": 1, "opening": 1, "row": h, "seq": 6},
+            {"at": 7, "from": "host", "kind": "rclose", "launch": 1, "opening": 1, "seq": 7},
+            {"at": 8, "from": "host", "kind": "stop", "launch": 1, "lost": 0, "seq": 8},
+        ]
+        word = {"last": record.sha(canon(rows[-1])), "rows": 8, "works": {"dispatch": 0, "job": 0, "research": 1}}
+        for item in (*rows, word):
+            line.write(canon(item) + b"\n")
+        kept.exit(0)
+        state = kept.close({"decisions": 0, "actions": 0})
+        self.assertEqual(state["state"], "kept", kept.lost)
+        ends = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+        self.assertEqual(ends["launches"][0]["works"]["research"], 1)
+        # Text or path in a research row loses the record before writing.
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept2 = private_record.Record(self.root, "run1.M9.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M9/1"},
+                                      {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        kept2.begin([])
+        line2 = kept2.launch()
+        line2.write(canon({"at": 1, "command": "R01.json", "from": "host", "kind": "rrefused", "launch": 1, "opening": 1, "row": h, "seq": 1}) + b"\n")
+        self.assertTrue(kept2.lost)
+        self.assertNotIn(b"R01.json", kept2.paths["stream"].read_bytes())
+
     def test_a_window_with_a_record_starts_and_ends_each_launch_with_it(self):
         calls, api, ready = [], fakes.Windows(), self.folder / "ready.json"
         ready.write_text(json.dumps(fakes.READY), encoding="utf-8")

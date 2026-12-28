@@ -296,8 +296,83 @@ struct Opened {
 }
 enum Snapshot {
     Open(Result<Opened, Failure>),
-    Grant { job: u64, name: String, digest: String, answer: Value },
-    Row { job: u64, receipt: Receipt, revision: Revision, digest: String, answer: Option<Fp5>, value: Option<Value> },
+    Grant { job: u64, name: String, digest: String, answer: Value, len: u64 },
+    Row { job: u64, receipt: Receipt, revision: Revision, digest: String, answer: Option<Fp5>, value: Option<Value>, files: Vec<(String, u64)> },
+}
+
+fn grant_names(row: &str, args: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    match row {
+        "research.archive.import" => {
+            if let Some(m) = args.get("manifest").and_then(Value::as_str) { names.push(m.to_owned()); }
+            if let Some(ms) = args.get("members").and_then(Value::as_array) {
+                names.extend(ms.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        "research.check.run" => {
+            if let Some(c) = args.get("certificate").and_then(Value::as_str) { names.push(c.to_owned()); }
+            if let Some(ins) = args.get("inputs").and_then(Value::as_object) {
+                names.extend(ins.values().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        _ => {}
+    }
+    names
+}
+
+fn evidence_summary<'a>(row: &str, answer: Option<&'a Fp5>) -> (&'a str, u64, u64) {
+    let Some(inner) = answer.and_then(|a| a.get("answer")) else { return ("", 0, 0) };
+    let verdict = |v: Option<&Fp5>| match v.and_then(|v| v.get("kind")).and_then(Fp5::as_text) {
+        Some("pass") => 1,
+        Some("fail") => 2,
+        Some("not_applicable") => 3,
+        _ => 0,
+    };
+    let repro = |v: Option<&Fp5>| match v.and_then(|v| v.get("kind")).and_then(Fp5::as_text) {
+        Some("same") => 1,
+        Some("not_run") => 2,
+        Some("refused") => 3,
+        _ => 0,
+    };
+    fn list(v: Option<&Fp5>) -> &[Fp5] {
+        match v { Some(Fp5::List(items)) => items.as_slice(), _ => &[] }
+    }
+    let nat = |v: Option<&Fp5>| match v { Some(Fp5::Int(n)) => (*n).max(0) as u64, _ => 0 };
+    match row {
+        "research.archive.import" => (
+            inner.get("manifest").and_then(|m| m.get("sha256")).and_then(Fp5::as_text).unwrap_or(""),
+            0,
+            nat(inner.get("totals").and_then(|t| t.get("records"))),
+        ),
+        "research.claims" => {
+            let rows = list(inner.get("rows"));
+            let ready = rows.iter().filter(|r| {
+                r.get("preflight").and_then(|p| p.get("kind")).and_then(Fp5::as_text) == Some("ready")
+            }).count() as u64;
+            ("", rows.len() as u64, ready)
+        }
+        "research.check.run" => {
+            let checks = list(inner.get("checks"));
+            (inner.get("run").and_then(Fp5::as_text).unwrap_or(""), verdict(checks.first().and_then(|c| c.get("verdict"))), checks.len() as u64)
+        }
+        "research.check.report" => (
+            inner.get("run").and_then(Fp5::as_text).unwrap_or(""),
+            verdict(inner.get("report").and_then(|r| r.get("verdict"))),
+            nat(inner.get("check")),
+        ),
+        "research.run.reproduce" => (inner.get("run").and_then(Fp5::as_text).unwrap_or(""), repro(inner.get("answer")), 0),
+        "research.bundle.export" | "research.obligation.export" => (inner.get("sha256").and_then(Fp5::as_text).unwrap_or(""), 0, 0),
+        _ => ("", list(inner.get("rows")).len() as u64, 0),
+    }
+}
+
+fn report_refused<T>(shell: &ShellHost, op: &str, res: Result<T, Failure>) -> Result<T, Failure> {
+    if let Err((_, ref msg)) = res {
+        let opening = shell.research.session.as_ref().map_or(0, |s| s.ev_opening);
+        let code = msg.split_once(": ").map_or(msg.as_str(), |(c, _)| c);
+        crate::evidence::research_refused(opening, op, code);
+    }
+    res
 }
 
 type Ready = (Opened, Host<'static>, Shell);
@@ -506,6 +581,7 @@ fn process(host: &mut Host<'static>, layer: &Shared, control: &mut Shell, ticket
         Work::Row(program) => {
             let local = program.job;
             let command = program.command.clone();
+            let tracked = crate::evidence::active().then(|| grant_names(&program.row, &program.args)).unwrap_or_default();
             let computed = started.then(|| host.compute(program)).and_then(Result::ok);
             let mut layer = layer.lock().expect("research layer");
             let live = layer.live_jobs().into_iter().find(|j| j.id == local).expect("an admitted research job");
@@ -528,8 +604,25 @@ fn process(host: &mut Host<'static>, layer: &Shared, control: &mut Shell, ticket
             let revision = layer.revision().clone();
             let answer = host.read(&layer, &receipt).answer;
             drop(layer);
+            let files = if crate::evidence::active() && matches!(receipt.status, Status::Completed(_)) {
+                let mut out = Vec::with_capacity(tracked.len());
+                for (i, n) in tracked.iter().enumerate() {
+                    if let Some(sha) = host.grant().digest(n) {
+                        out.push((sha.to_owned(), host.grant().bytes(n).map_or(0, |b| b.len() as u64)));
+                    } else if i == 0 {
+                        if let Some(sha) = answer.as_ref().and_then(|a| a.get("answer"))
+                            .and_then(|a| a.get("checks")).and_then(|c| match c { Fp5::List(v) => v.first(), _ => None })
+                            .and_then(|c| c.get("certificate")).and_then(Fp5::as_text) {
+                            out.push((sha.to_owned(), 0));
+                        }
+                    }
+                }
+                out
+            } else {
+                Vec::new()
+            };
             let value = answer.as_ref().map(fp5_to_value);
-            return Snapshot::Row { job, receipt, revision, digest: host.research(), answer, value };
+            return Snapshot::Row { job, receipt, revision, digest: host.research(), answer, value, files };
         }
         Work::Read(name, path) => {
             let result = if started {
@@ -572,7 +665,12 @@ fn process(host: &mut Host<'static>, layer: &Shared, control: &mut Shell, ticket
     if let (Value::Object(fields), Some(lists)) = (&mut answer, lists) {
         fields.insert("lists".into(), Value::Array(lists.into_iter().map(Value::String).collect()));
     }
-    Snapshot::Grant { job, name, digest, answer }
+    let len = if crate::evidence::active() && reading && state == "ready" {
+        host.grant().bytes(&name).map_or(0, |b| b.len() as u64)
+    } else {
+        0
+    };
+    Snapshot::Grant { job, name, digest, answer, len }
 }
 struct Session {
     base: u64,
@@ -592,6 +690,10 @@ struct Session {
     results: VecDeque<ResultRow>,
     last_valid: BTreeMap<String, u64>,
     research_digest: String,
+    ev_opening: u64,
+    ev_jobs: BTreeMap<u64, u64>,
+    ev_by_cmd: BTreeMap<(String, String), (u64, String)>,
+    ev_loading_read: BTreeSet<u64>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -601,6 +703,15 @@ impl Drop for Session {
         drop(self.to.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+        let _ = self.pump();
+        if self.ev_opening != 0 {
+            for (_, ev_id) in std::mem::take(&mut self.ev_jobs) {
+                crate::evidence::research_end(
+                    self.ev_opening, ev_id, crate::evidence::Fate::Cancelled, &self.research_digest, "", 0, 0,
+                );
+            }
+            crate::evidence::research_close(self.ev_opening);
         }
     }
 }
@@ -662,6 +773,11 @@ impl Session {
             progress: None,
         };
         let live = BTreeMap::from([(base, Job { ticket: opening.clone(), row })]);
+        let ev_opening = crate::evidence::research_open(reopen);
+        let mut ev_jobs = BTreeMap::new();
+        if ev_opening != 0 {
+            ev_jobs.insert(base, crate::evidence::research_begin(ev_opening, "research.open", None));
+        }
         Ok(Session {
             base,
             next: base + 1,
@@ -679,6 +795,10 @@ impl Session {
             results: VecDeque::new(),
             last_valid: BTreeMap::new(),
             research_digest: String::new(),
+            ev_opening,
+            ev_jobs,
+            ev_by_cmd: BTreeMap::new(),
+            ev_loading_read: BTreeSet::new(),
         })
     }
 
@@ -686,11 +806,26 @@ impl Session {
         let job = self.next;
         self.next += 1;
         let ticket = Ticket::new(job);
+        let ev_op = (self.ev_opening != 0).then(|| {
+            row.clone().unwrap_or_else(|| match &work {
+                Work::Read(..) => "research.grant.read".to_owned(),
+                Work::Write(..) => "research.grant.write".to_owned(),
+                Work::Row(_) => "research.row".to_owned(),
+            })
+        });
         self.to
             .as_ref()
             .ok_or_else(unavailable)?
             .send((ticket.clone(), work))
             .map_err(|_| (M6H_E_HOST, stopped().message))?;
+        if let Some(op) = ev_op {
+            let cmd_ref = (!request.is_empty()).then_some(command.as_str());
+            let ev_id = crate::evidence::research_begin(self.ev_opening, &op, cmd_ref);
+            self.ev_jobs.insert(job, ev_id);
+            if !request.is_empty() {
+                self.ev_by_cmd.insert((command.clone(), request.clone()), (ev_id, op));
+            }
+        }
         self.live.insert(
             job,
             Job {
@@ -732,22 +867,47 @@ impl Session {
             match self.from.try_recv() {
                 Ok(Snapshot::Open(result)) => {
                     self.live.remove(&self.base);
+                    let ev_id = self.ev_jobs.remove(&self.base).unwrap_or(0);
                     match result {
                         Ok(opened) => {
+                            crate::evidence::research_end(
+                                self.ev_opening, ev_id, crate::evidence::Fate::Completed, &opened.digest, "", 0, 0,
+                            );
                             self.published.insert(self.base);
                             self.opened = Some(opened);
                         }
                         Err(error) => {
+                            let phase = self.opening.phase();
+                            if phase == UNCERTAIN {
+                                crate::evidence::lose();
+                            }
+                            let fate = if phase == CANCELLED {
+                                crate::evidence::Fate::Cancelled
+                            } else {
+                                crate::evidence::Fate::Failed
+                            };
+                            crate::evidence::research_end(self.ev_opening, ev_id, fate, "", "", 0, 0);
                             // A session that was published stands, although it is not open.
-                            if self.opening.phase() == PUBLISHING {
+                            if phase == PUBLISHING {
                                 self.published.insert(self.base);
                             }
                             self.failure = Some(error);
                         }
                     }
                 }
-                Ok(Snapshot::Grant { job, name, digest, answer }) => {
+                Ok(Snapshot::Grant { job, name, digest, answer, len }) => {
                     self.live.remove(&job);
+                    if let Some(ev_id) = self.ev_jobs.remove(&job) {
+                        let (fate, sha) = match answer.get("state").and_then(Value::as_str) {
+                            Some("ready") => (
+                                crate::evidence::Fate::Completed,
+                                answer.get("sha256").and_then(Value::as_str).unwrap_or(""),
+                            ),
+                            Some("cancelled") => (crate::evidence::Fate::Cancelled, ""),
+                            _ => (crate::evidence::Fate::Refused, ""),
+                        };
+                        crate::evidence::research_end(self.ev_opening, ev_id, fate, &digest, sha, len, 0);
+                    }
                     if answer.get("state").and_then(Value::as_str) == Some("ready") {
                         self.published.insert(job);
                     }
@@ -756,11 +916,38 @@ impl Session {
                         self.grants.insert(name, answer);
                     }
                 }
-                Ok(Snapshot::Row { job, mut receipt, revision, digest, answer, value }) => {
+                Ok(Snapshot::Row { job, mut receipt, revision, digest, answer, value, files }) => {
                     let open = self.opened.as_mut().unwrap();
                     open.revision = revision;
-                    open.digest = digest;
+                    open.digest = digest.clone();
                     let row = self.live.remove(&job).unwrap().row;
+                    if matches!(receipt.status, Status::UnknownOutcome) {
+                        crate::evidence::lose();
+                    }
+                    if let Some(ev_id) = self.ev_jobs.remove(&job) {
+                        let row_name = row.row.as_deref().unwrap_or("");
+                        let completed = matches!(receipt.status, Status::Completed(_));
+                        if completed {
+                            for (i, (sha, len)) in files.iter().enumerate() {
+                                crate::evidence::research_file(self.ev_opening, ev_id, i as u64, sha, *len);
+                            }
+                        }
+                        let fate = match &receipt.status {
+                            Status::Completed(_) => crate::evidence::Fate::Completed,
+                            Status::Refused(_) => crate::evidence::Fate::Refused,
+                            Status::Failed(_) => crate::evidence::Fate::Failed,
+                            Status::Cancelled(CancelReason::Superseded(_)) => crate::evidence::Fate::Superseded,
+                            Status::Cancelled(_) => crate::evidence::Fate::Cancelled,
+                            _ => crate::evidence::Fate::Unknown,
+                        };
+                        let (primary, order, actions) = if completed {
+                            let (p, o, a) = evidence_summary(row_name, answer.as_ref());
+                            (p, o, if row_name == "research.archive.import" { files.len() as u64 } else { a })
+                        } else {
+                            ("", 0, 0)
+                        };
+                        crate::evidence::research_end(self.ev_opening, ev_id, fate, &digest, primary, order, actions);
+                    }
                     receipt.job = Some(job);
                     if matches!(receipt.status, Status::Completed(_)) {
                         self.published.insert(job);
@@ -794,8 +981,15 @@ impl Session {
                     self.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt);
                 }
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) if self.failure.is_some() || self.opening.phase() == CANCELLED => break,
-                Err(TryRecvError::Disconnected) => return Err(stopped()),
+                Err(TryRecvError::Disconnected)
+                    if self.to.is_none() || self.failure.is_some() || self.opening.phase() == CANCELLED =>
+                {
+                    break
+                }
+                Err(TryRecvError::Disconnected) => {
+                    crate::evidence::lose();
+                    return Err(stopped());
+                }
             }
             self.refresh();
         }
@@ -1089,31 +1283,34 @@ pub unsafe extern "C" fn m6h_research_open(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let folder = Path::new(utf8(folder, folder_len, "research folder")?);
-            let reopen = match reopen {
-                0 => false,
-                1 => true,
-                other => {
-                    return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a reopen flag of this interface")))
+            let res = (|| {
+                let folder = Path::new(utf8(folder, folder_len, "research folder")?);
+                let reopen = match reopen {
+                    0 => false,
+                    1 => true,
+                    other => {
+                        return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a reopen flag of this interface")))
+                    }
+                };
+                if shell.research.session.as_mut().is_some_and(|session| !session.ended()) {
+                    return Err((M6H_E_SESSION, "a research session is already open or loading".into()));
                 }
-            };
-            if shell.research.session.as_mut().is_some_and(|session| !session.ended()) {
-                return Err((M6H_E_SESSION, "a research session is already open or loading".into()));
-            }
-            let folder = std::path::absolute(folder).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
-            // Every session needs the program's files to be the ones that were built.
-            let gate = shell.gate()?;
-            let previous = shell.research.session.take();
-            let (assets, cache) = (shell.assets.clone(), shell.research.cache.clone());
-            let session = Session::start(gate, assets, cache, folder, reopen, previous)?;
-            shell.answer = json::object([
-                ("version", Value::Int(RESULTS_VERSION)),
-                ("job", Value::Int(session.base as i64)),
-                ("state", Value::String("loading".into())),
-            ])
-            .canonical();
-            shell.research.session = Some(session);
-            Ok(())
+                let folder = std::path::absolute(folder).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
+                // Every session needs the program's files to be the ones that were built.
+                let gate = shell.gate()?;
+                let previous = shell.research.session.take();
+                let (assets, cache) = (shell.assets.clone(), shell.research.cache.clone());
+                let session = Session::start(gate, assets, cache, folder, reopen, previous)?;
+                shell.answer = json::object([
+                    ("version", Value::Int(RESULTS_VERSION)),
+                    ("job", Value::Int(session.base as i64)),
+                    ("state", Value::String("loading".into())),
+                ])
+                .canonical();
+                shell.research.session = Some(session);
+                Ok(())
+            })();
+            report_refused(shell, "research.open", res)
         })
     }
 }
@@ -1129,11 +1326,14 @@ pub unsafe extern "C" fn m6h_research_close(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let session = shell.research.session.take().ok_or_else(unavailable)?;
-            drop(session);
-            shell.answer =
-                json::object([("version", Value::Int(RESULTS_VERSION)), ("open", Value::Bool(false))]).canonical();
-            Ok(())
+            let res = (|| {
+                let session = shell.research.session.take().ok_or_else(unavailable)?;
+                drop(session);
+                shell.answer =
+                    json::object([("version", Value::Int(RESULTS_VERSION)), ("open", Value::Bool(false))]).canonical();
+                Ok(())
+            })();
+            report_refused(shell, "research.close", res)
         })
     }
 }
@@ -1159,12 +1359,15 @@ pub unsafe extern "C" fn m6h_research_grant_read(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let name = utf8(name, name_len, "grant name")?;
-            let path = Path::new(utf8(path, path_len, "grant path")?);
-            let session = shell.research.session_mut()?;
-            let path = std::path::absolute(path).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
-            shell.answer = session.grant(name, Work::Read(name.to_owned(), path))?.canonical();
-            Ok(())
+            let res = (|| {
+                let name = utf8(name, name_len, "grant name")?;
+                let path = Path::new(utf8(path, path_len, "grant path")?);
+                let session = shell.research.session_mut()?;
+                let path = std::path::absolute(path).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
+                shell.answer = session.grant(name, Work::Read(name.to_owned(), path))?.canonical();
+                Ok(())
+            })();
+            report_refused(shell, "research.grant.read", res)
         })
     }
 }
@@ -1187,14 +1390,17 @@ pub unsafe extern "C" fn m6h_research_grant_write(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let name = utf8(name, name_len, "grant name")?;
-            let path = Path::new(utf8(path, path_len, "grant path")?);
-            let session = shell.research.session_mut()?;
-            let grant = Grant::new()
-                .write_checked(name, path, native::check, native::guard)
-                .map_err(|e| (M6H_E_HOST, format!("{}: {e}", cmd_code::NOT_GRANTED)))?;
-            shell.answer = session.grant(name, Work::Write(name.to_owned(), grant))?.canonical();
-            Ok(())
+            let res = (|| {
+                let name = utf8(name, name_len, "grant name")?;
+                let path = Path::new(utf8(path, path_len, "grant path")?);
+                let session = shell.research.session_mut()?;
+                let grant = Grant::new()
+                    .write_checked(name, path, native::check, native::guard)
+                    .map_err(|e| (M6H_E_HOST, format!("{}: {e}", cmd_code::NOT_GRANTED)))?;
+                shell.answer = session.grant(name, Work::Write(name.to_owned(), grant))?.canonical();
+                Ok(())
+            })();
+            report_refused(shell, "research.grant.write", res)
         })
     }
 }
@@ -1281,36 +1487,45 @@ pub unsafe extern "C" fn m6h_research_invoke(
     unsafe {
         with_host(handle, |shell| {
             out_job.write(0);
-            let row = utf8(row, row_len, "research row")?;
-            let args = match (args.is_null(), args_len) {
-                (true, 0) => json::object([]),
-                _ => json::parse(utf8(args, args_len, "research arguments")?.as_bytes())
-                    .ok()
-                    .filter(|value| value.as_object().is_some())
-                    .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the research arguments are no JSON object".to_owned()))?,
-            };
-            let session = shell.research.session_mut()?;
-            let open = session.opened.as_mut().unwrap();
-            let mut layer = open.layer.try_lock().map_err(|_| (M6H_E_HOST, cmd_code::LANE_FULL.to_owned()))?;
-            classify_row(&layer, row)?;
-            let mut receipt = panel::invoke(&mut open.shell, &mut layer, row, &value_to_fp5(&args)?)
-                .map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
-            let program = receipt.job.and_then(|_| layer.take_program_job());
-            drop(layer);
-            if let Some(program) = program {
-                let id = session.enqueue(
-                    Work::Row(program),
-                    receipt.command.clone(),
-                    receipt.request.clone(),
-                    Some(row.to_owned()),
-                )?;
-                receipt.job = Some(id);
-                receipt.status = Status::Running(id);
-                out_job.write(id);
-            }
-            session.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt.clone());
-            shell.answer = receipt.to_json().canonical();
-            Ok(())
+            let mut op = "research.invoke";
+            let res = (|| {
+                let row = utf8(row, row_len, "research row")?;
+                op = row;
+                let args = match (args.is_null(), args_len) {
+                    (true, 0) => json::object([]),
+                    _ => json::parse(utf8(args, args_len, "research arguments")?.as_bytes())
+                        .ok()
+                        .filter(|value| value.as_object().is_some())
+                        .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the research arguments are no JSON object".to_owned()))?,
+                };
+                let session = shell.research.session_mut()?;
+                let open = session.opened.as_mut().unwrap();
+                let mut layer = open.layer.try_lock().map_err(|_| (M6H_E_HOST, cmd_code::LANE_FULL.to_owned()))?;
+                classify_row(&layer, row)?;
+                let mut receipt = panel::invoke(&mut open.shell, &mut layer, row, &value_to_fp5(&args)?)
+                    .map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
+                let program = receipt.job.and_then(|_| layer.take_program_job());
+                drop(layer);
+                if let Some(program) = program {
+                    let id = session.enqueue(
+                        Work::Row(program),
+                        receipt.command.clone(),
+                        receipt.request.clone(),
+                        Some(row.to_owned()),
+                    )?;
+                    receipt.job = Some(id);
+                    receipt.status = Status::Running(id);
+                    out_job.write(id);
+                } else if session.ev_opening != 0 {
+                    if let Status::Refused(ref e) | Status::Failed(ref e) = receipt.status {
+                        crate::evidence::research_refused(session.ev_opening, row, e.code);
+                    }
+                }
+                session.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt.clone());
+                shell.answer = receipt.to_json().canonical();
+                Ok(())
+            })();
+            report_refused(shell, op, res)
         })
     }
 }
@@ -1335,18 +1550,41 @@ pub unsafe extern "C" fn m6h_research_read(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let command = utf8(command, command_len, "command ID")?;
-            let request = utf8(request, request_len, "request digest")?;
-            let session = shell.research.session_mut()?;
-            let Some(receipt) = session.receipts.get(&(command.to_owned(), request.to_owned())).cloned() else {
-                return Err((
-                    M6H_E_HOST,
-                    format!("{}: the research session holds no receipt for `{command}`", cmd_code::RESULT_GONE),
-                ));
-            };
-            let read = session.read(&receipt);
-            shell.answer = read_json(&read, &receipt, session).canonical();
-            Ok(())
+            let res = (|| {
+                let command = utf8(command, command_len, "command ID")?;
+                let request = utf8(request, request_len, "request digest")?;
+                let session = shell.research.session_mut()?;
+                let Some(receipt) = session.receipts.get(&(command.to_owned(), request.to_owned())).cloned() else {
+                    return Err((
+                        M6H_E_HOST,
+                        format!("{}: the research session holds no receipt for `{command}`", cmd_code::RESULT_GONE),
+                    ));
+                };
+                let read = session.read(&receipt);
+                if session.ev_opening != 0 {
+                    let (ev_id, row_name) = session
+                        .ev_by_cmd
+                        .get(&(command.to_owned(), request.to_owned()))
+                        .map_or((0, ""), |(id, name)| (*id, name.as_str()));
+                    let look = match &read.state {
+                        D2::Current => 0,
+                        D2::Empty => 1,
+                        D2::Loading { .. } => 2,
+                        D2::Busy { .. } => 3,
+                        D2::Stale { .. } => 4,
+                        D2::Error { .. } => 5,
+                    };
+                    let (primary, order, actions) = evidence_summary(row_name, read.answer.as_ref());
+                    if look != 2 || session.ev_loading_read.insert(ev_id) {
+                        crate::evidence::research_read(
+                            session.ev_opening, ev_id, row_name, &session.research_digest, primary, look, order, actions,
+                        );
+                    }
+                }
+                shell.answer = read_json(&read, &receipt, session).canonical();
+                Ok(())
+            })();
+            report_refused(shell, "research.read", res)
         })
     }
 }
