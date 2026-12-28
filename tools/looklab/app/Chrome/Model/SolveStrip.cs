@@ -127,7 +127,14 @@ public sealed class StripPlaces
 public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource
 {
     public const string TargetRow = "target.current.set", BufferRow = "buffer.assign", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
+    /// <summary>Where a typed search goes: to the Target without a word or with its own, to the wanted piece's place with
+    /// "wanted", and nowhere with any other word.</summary>
+    public static string? Way(string? argument) => argument is null or ToTarget ? ToTarget : argument == ToWanted ? ToWanted : null;
     public const string NotNamed = "not named", Before = "Target: named in an earlier state", PressAgain = "Press again for the ways.", Turned = "The puzzle changed. " + PressAgain;
+    // K2 task M3: what a typed role takes, and what the keys say that would step to the next place of a list: the window has no
+    // such step, because it names no place for the solver.
+    public const string OneName = "it takes one name, " + Found.Form, RoleAndPlace = "it takes A or B and a place @O##.C##.abc", PickOne = "pick a piece, or type a name",
+        ChooseOne = "open the orbit on the rail and choose a position there, or type A or B and the place's name", StillReads = "the name before it is still being read; press again";
     // The host's own sentence (setups.rs), said before the press where the draft shows it.
     public const string EmptyCore = "put your macro into Core first";
 
@@ -141,7 +148,14 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // Whether the shown roles are still the named ones: a turn moves pieces, and no position.
     private bool placed;
 
+    // The role whose name the host still reads (its row, A or B for a buffer, the name), and the tries so far.
+    private (string Row, string Role, string Name)? typed;
+    private int waited;
+
     private bool Off => present is { Mode: not "jumble_off" };
+    // Whether the rows of the roles are this solve's: with Jumble on the key of the Target names a cap (ShellJumble).
+    public bool Ordinary => !Off;
+    public bool Reads => typed != null;
     public event Action? Changed;
     public bool Opened { get; private set; }
     public string? Pressed { get; private set; }
@@ -172,13 +186,16 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The table of the orbits is there, which says whether a role stands in another one.
     public void Placed() => Safe.Raise(Changed);
 
-    private void Forget() { (present, ways, refused, Pressed, placed, Opened) = (null, null, null, null, false, false); roles.Forget(); draft.Forget(); }
+    private void Forget() { (present, ways, refused, typed, Pressed, placed, Opened) = (null, null, null, null, null, false, false); roles.Forget(); draft.Forget(); }
 
     // Once a frame, after it was drawn: at most one reading, only after a change or a search, and none while the strip is out
     // of sight (seen), a turn moves or a key is on its way (waits). The draft matters only beside a list.
     public void Step(bool seen, bool waits)
     {
-        if (!seen || waits || Off || present is not { } at) return;
+        if (waits || Off || present is not { } at) return;
+        // A typed name is the solver's own call, so it is read wherever the strip is.
+        if (typed != null) { TryName(); return; }
+        if (!seen) return;
         if (roles.Wants) { roles.Step(host, at); placed = roles is { Wants: false, Shown: not null }; }
         else if (ways is { Wants: true }) ways.Step(host, at);
         else if (Ways != null && draft.Wants) draft.Step(host, at);
@@ -284,7 +301,51 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public void Name(string row, string args, Func<bool> stands)
     {
         if (Settled(row) == null) return;
-        if (stands()) Send(row, args); else host.Say(row, SolveRail.Moved);
+        if (!stands()) { host.Say(row, SolveRail.Moved); return; }
+        // A name that is still being read for the same role was asked for before this press.
+        if (typed is { } late && late.Row == row && (row == TargetRow || args.Contains($"\"{late.Role}\"", StringComparison.Ordinal))) typed = null;
+        Send(row, args);
+    }
+
+    // K2 task M3: the piece that the solver selected is wanted at its home, wherever it lies now. A position has the number of the
+    // piece whose home it is (roles.rs).
+    public void NamePiece(int piece, Func<bool> stands) => Name(TargetRow, TargetArgs(piece, piece), stands);
+
+    // A role by a typed name: "O33.C64.d" or "@O33.C64.d" for the Target, "A:@O33.C7.d" for a buffer. The host reads the name, and
+    // nothing is sent before it has: a wrong one is refused in its words. Which orbit a buffer may be in is the host's to say too.
+    public void Type(string row, string? argument)
+    {
+        string[] parts = (argument ?? "").Split(CallLine.Join); string role = row == BufferRow ? parts[0].Trim().ToUpperInvariant() : "", name = parts[^1].Trim();
+        bool form = row == BufferRow ? parts.Length == 2 && role is "A" or "B" && name.Length > 0 : parts.Length == 1 && name.Length > 0;
+        if ((Steps(argument) ? row == BufferRow ? ChooseOne : PickOne : !form ? row == BufferRow ? RoleAndPlace : OneName : typed != null ? StillReads : null) is { } why) { host.Say(row, why); return; }
+        if (Settled(row) == null) return;
+        (typed, waited) = ((row, role, name), 0);
+        TryName();
+    }
+
+    // The argument of a key that steps to the next place of a list in the sample.
+    public static bool Steps(string? argument) => argument != null && argument.Split(CallLine.Join)[^1] == SolvingDemo.NextWord;
+
+    // One try to read the name. The first in a solve waits until the host has made its names (Found.Asked).
+    private void TryName()
+    {
+        if (typed is not { } asked || present is not { } at) return;
+        SolveAnswer<Tuple<Found?>> answer = host.Read(Found.Asked(asked.Name), at);
+        // The answer may have come with another solve, which has none of this one's names.
+        if (typed == null) return;
+        string? why = null;
+        switch (answer)
+        {
+            case SolveTold<Tuple<Found?>> { Value.Item1: { } found }:
+                typed = null;
+                if (found.Kind is not ("piece" or "position")) why = $"{found.Name} is neither a piece nor a place";
+                else if (asked.Row == BufferRow && found.Kind == "piece") why = $"{found.Name} is a piece, and a buffer is a place: @{found.Name}";
+                else if (Settled(asked.Row) != null) Send(asked.Row, asked.Row == BufferRow ? BufferArgs(asked.Role, found.Id) : TargetArgs(found.Id, found.Id));
+                break;
+            case SolveUntold<Tuple<Found?>> { Reason: { Code: not SolveRequests.Stale } reason }: (typed, why) = (null, reason.Why); break;
+            default: if (++waited >= SolveFind.Patience) (typed, why) = (null, SolveFind.NoAnswer); break;
+        }
+        if (why != null) host.Say(asked.Row, why);
     }
 
     // Whether the way is in the list of the solve as it stands now: one of a list that was overtaken does nothing.

@@ -33,7 +33,13 @@
   "B5.5a": {"kind": "actions", "actions": [{"do": "click", "x": 1166, "y": 557, "button": "left"}, {"do": "wait", "ms": 1000}], "reason": "Load"},
   "B5.5c": {"kind": "actions", "actions": [{"do": "click", "x": 1165, "y": 605, "button": "left"}, {"do": "wait", "ms": 1000}], "reason": "Apply"},
   "B5.6": {"kind": "actions", "actions": [{"do": "click", "x": 1170, "y": 370, "button": "left"}, {"do": "wait", "ms": 900}], "reason": "Show everything"},
-  "B3.1b": {"kind": "actions", "actions": [{"do": "type", "text": "{X}"}, {"do": "wait", "ms": 200}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}, {"do": "press", "key": "F2", "with": []}, {"do": "press", "key": "E", "with": []}, {"do": "wait", "ms": 900}], "reason": "the piece found by its name is the target"}
+  "B3.1b": {"kind": "actions", "actions": [{"do": "type", "text": "{X}"}, {"do": "wait", "ms": 200}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}, {"do": "press", "key": "F2", "with": []}, {"do": "press", "key": "E", "with": []}, {"do": "wait", "ms": 900}], "reason": "the piece found by its name is the target"},
+  "B3.3a": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> buffer.assign A {A}"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "a place by its name is Buffer A"},
+  "B3.3b": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> buffer.assign B {B}"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "a place by its name is Buffer B"},
+  "B3.3d": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> target.current.set {X}"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "a piece by its name: its home is the Target"},
+  "B3.5a": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 700}, {"do": "click", "x": 105, "y": 278, "button": "left"}, {"do": "wait", "ms": 700}], "reason": "the macro is chosen by its row in the Library"},
+  "B3.5b": {"kind": "actions", "actions": [{"do": "click", "x": 61, "y": 620, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 105, "y": 278, "button": "right"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "2", "with": []}, {"do": "wait", "ms": 900}], "reason": "Core is chosen, and the row's menu adds the macro to it"},
+  "B3.5c": {"kind": "actions", "actions": [{"do": "click", "x": 1203, "y": 277, "button": "left"}, {"do": "wait", "ms": 1200}], "reason": "Use on the one row of the list"}
  },
  "before": {
   "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
@@ -50,10 +56,6 @@
   "B3.2b": [{"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 400}, {"do": "click", "x": 516, "y": 139, "button": "left"}, {"do": "wait", "ms": 700}]
  },
  "missing": {
-  "B3.3a": "buffer.assign has no typed role/position argument in live mode",
-  "B3.3b": "buffer.assign has no typed role/position argument in live mode",
-  "B3.3d": "target.current.set has no typed piece/destination argument in live mode",
-  "B3.5c": "setup.row.use cannot be typed; requires Use button on a setup row",
   "B9.1b": "opening a research session requires an OS folder dialog",
   "B9.2a": "research.archive.import requires an OS file dialog and open research session",
   "B9.2b": "research.claims requires an open research session",

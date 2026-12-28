@@ -38,7 +38,6 @@ public static class Instead
         ["view.entry_slots"] = "open the orbit on the rail: it lists what is left",
         ["view.residuals"] = "open the orbit on the rail: it lists what is left",
         ["buffer.analyse"] = "open the orbit on the rail: Buffer A and Buffer B stand there",
-        ["buffer.assign"] = "open the orbit on the rail, choose a position, then Buffer A or Buffer B",
         ["target.next.activate"] = "use \"Set Target\"",
         ["object.actions"] = "use \"Open context menu\"",
         ["object.copy"] = "\"Follow piece\" names the piece, its cell and its slot",

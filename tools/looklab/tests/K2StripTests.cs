@@ -29,6 +29,11 @@ internal static partial class Program
         (nameof(K2StripTheSampleIsAsItWas), K2StripTheSampleIsAsItWas),
         (nameof(K2StripTheWindowKeepsToTheRules), K2StripTheWindowKeepsToTheRules),
         (nameof(K2StripTheRealHostInO33), K2StripTheRealHostInO33),
+        (nameof(K2StripATypedNameIsOneRole), K2StripATypedNameIsOneRole),
+        (nameof(K2StripAWrongNameSendsNothing), K2StripAWrongNameSendsNothing),
+        (nameof(K2StripANameThatIsStillReadEndsWithItsSolve), K2StripANameThatIsStillReadEndsWithItsSolve),
+        (nameof(K2StripThePickedPieceGoesHome), K2StripThePickedPieceGoesHome),
+        (nameof(K2StripATypedSearchNamesWhereItGoes), K2StripATypedSearchNamesWhereItGoes),
     };
 
     // The host and the layer behind it, as far as the strip sees them.
@@ -41,6 +46,9 @@ internal static partial class Program
         // The ways to a position, in the table's own order.
         public Func<int, int[][]> Table = at => new[] { new[] { 9, -2, 7, 1 }, new[] { at }, new[] { 5, -8 } };
         public string? Fails, Busy;
+        // What a name names (find.rs), and for how many readings the host still makes its names.
+        public readonly Dictionary<string, (string Kind, int Id)> Names = new() { ["O33.C64.d"] = ("piece", 20616), ["@O33.C64.d"] = ("position", 20616), ["@O33.C7.d"] = ("position", 2712), ["@O12.C1.a"] = ("position", 9000), ["C3"] = ("cell", 2) };
+        public int NamesWait;
         public Action? OnPrepare, Meanwhile;
         public SolveStrip Strip = null!;
         public readonly List<string> Sent = new(), Said = new(), Asked = new();
@@ -81,13 +89,15 @@ internal static partial class Program
             Action? now = Meanwhile; Meanwhile = null; now?.Invoke();
             if (Fails != null) return request.Failed(Fails);
             static JsonNode? Role(int? at, int? holds) => at is { } place ? new JsonObject { ["position"] = place, ["occupant"] = holds } : null;
-            JsonNode value = read switch
+            string? name = (string?)asked["text"]; JsonNode? refused = name != null && NamesWait <= 0 && !Names.ContainsKey(name) ? new JsonObject { ["code"] = "KN5:argument.form", ["message"] = "no name has this form" } : null;
+            JsonNode? value = refused != null ? null : read switch
             {
+                "object.find" => NamesWait-- > 0 ? new JsonObject { ["pending"] = true } : new JsonObject { ["object"] = new JsonObject { ["kind"] = Names[name!].Kind, ["id"] = Names[name!].Id, ["name"] = name }, ["places"] = null },
                 "setup.rows" => Ways((string)asked["for"]!), "draft.phases" => new JsonObject { ["phases"] = new JsonArray(Phase("Prepare", []), Phase("Core", Core), Phase("Cleanup", [])) },
                 _ => new JsonObject { ["orbit"] = Orbit, ["target"] = Target is { } target ? new JsonObject { ["position"] = target, ["occupant"] = Holds, ["wanted"] = Wanted, ["wanted_at"] = WantedAt, ["current"] = NamedAt == State } : null,
                     ["buffers"] = new JsonObject { ["a"] = Role(A, AHolds), ["b"] = Role(B, B) }, ["certified"] = new JsonArray(2712, 175618, 35778), ["locked"] = new JsonArray(), ["policy"] = "net" },
             };
-            return request.Read(new JsonObject { ["version"] = 1, ["read"] = read, ["request"] = asked.DeepClone(), ["opening"] = Opening, ["revision"] = Revision, ["reading"] = new JsonObject(), ["refused"] = null, ["value"] = value }.ToJsonString(), present);
+            return request.Read(new JsonObject { ["version"] = 1, ["read"] = read, ["request"] = asked.DeepClone(), ["opening"] = Opening, ["revision"] = Revision, ["reading"] = new JsonObject(), ["refused"] = refused, ["value"] = value }.ToJsonString(), present);
         }
 
         public SentCall Send(string row, string args, bool confirms)
@@ -96,6 +106,13 @@ internal static partial class Program
             if (row == "setup.search") { string named = (string)given["for"]!; refused = No(named, out int position); outcome = CommandOutcome.NoEffect; if (refused == null) search = (named, position, A!.Value, B!.Value); }
             else if (row == "setup.row.use") { if (Core.Length == 0) refused = "put your macro into Core first"; else Workspace++; }
             else if (row == "target.current.set") { (Wanted, Target, NamedAt) = ((int)given["piece"]!, (int)given["destination"]!, State); Workspace++; }
+            // roles.rs, assigned: the orbit and the other roles are the layer's to judge.
+            else if (row == "buffer.assign")
+            {
+                int at = (int)given["position"]!; bool a = (string)given["role"]! == "A";
+                if (K2StripOrbit(at) != Orbit) refused = $"position {at} is outside the working orbit O{Orbit:00}"; else if (at == (a ? B : A) || at == Target) refused = "the Target and the buffers are three different positions";
+                else { if (a) A = at; else B = at; Workspace++; }
+            }
             else { Equal(row, "operation.preview"); outcome = CommandOutcome.NoEffect; }
             CommandReceipt receipt = Receipt(refused == null ? outcome : CommandOutcome.Refused, refused); Strip.Take(receipt);
             return new SentCall(SentState.Ended) { Receipt = receipt };
@@ -364,5 +381,94 @@ internal static partial class Program
         // One undo for the commit, and one for what the use wrote.
         for (int undo = 0; undo < 2; undo++) { tape.Others(); Equal((strip.Note, strip.Again, Says("wanted")), ((string?)null, false, $"{place} in the Target")); }
         Check(tape.Ended, "the strip did not come to the end"); Equal(tape.Said.Count, 0, string.Join("; ", tape.Said));
+    }
+
+    // K2 task M3. Never: a role that the solver did not name, a name that is sent before the host has read it, or one press that sends
+    // two rows. A piece's Target is its home, and a place is the Target of its own piece.
+    private static void K2StripATypedNameIsOneRole()
+    {
+        foreach ((string row, string typed, string args) in new[]
+        {
+            ("target.current.set", "O33.C64.d", """{"piece":20616,"destination":20616}"""), ("target.current.set", "@O33.C7.d", """{"piece":2712,"destination":2712}"""),
+            ("buffer.assign", "A:@O33.C7.d", """{"role":"A","position":2712}"""), ("buffer.assign", "b:@O33.C7.d", """{"role":"B","position":2712}"""),
+        })
+        {
+            // The first reading of a solve waits for the names.
+            K2StripHost host = K2StripOpen(one => one.NamesWait = 3); host.Strip.Type(row, typed); Equal((host.Sent.Count, host.Said.Count, host.Strip.Reads), (0, 0, true), "a role is sent before its name is read");
+            int reads = host.Reads; host.Strip.Step(seen: true, waits: true); Equal(host.Reads, reads, "it reads while a turn moves"); host.Strip.Step(true, false); Equal(host.Reads, reads + 1, "more than one reading a frame");
+            // The strip may be out of sight: the row is the solver's all the same.
+            for (int i = 0; i < 700; i++) host.Strip.Step(seen: false, waits: false); Sequence(host.Sent, new[] { row + " " + args }, typed); Equal((host.Said.Count, host.Strip.Reads), (0, false));
+        }
+        // With the names there a press is answered at once, and the call form reads as the bare one.
+        K2StripHost now = K2StripOpen(); now.Strip.Type("target.current.set", "O33.C64.d"); Equal(now.Sent.Count, 1); now.Frames(); Equal(K2StripSays(now, "target"), "Target 20616 holds 77");
+        foreach (string line in new[] { "> buffer.assign B @O33.C7.d", "buffer.assign(\"B\", \"@O33.C7.d\");" }) { TypedCall call = CallLine.Read(line, LabRegistry())!; Equal((call.Command, call.Argument), ("buffer.assign", "B:@O33.C7.d")); }
+    }
+
+    // Never: a wrong or unknown name, a piece as a buffer, a role alone, or the next one of a list that is sent; and another orbit's
+    // place as a buffer, which the host refuses in its own words.
+    private static void K2StripAWrongNameSendsNothing()
+    {
+        foreach ((string row, string? typed, string why) in new (string, string?, string)[]
+        {
+            ("target.current.set", "O99.C1.a", "no name has this form"), ("target.current.set", "20616", "no name has this form"), ("target.current.set", "C3", "C3 is neither a piece nor a place"),
+            ("target.current.set", "O33.C64.d:@O33.C7.d", SolveStrip.OneName), ("target.current.set", null, SolveStrip.OneName), ("target.current.set", "next", SolveStrip.PickOne),
+            ("buffer.assign", "A:O33.C64.d", "O33.C64.d is a piece, and a buffer is a place: @O33.C64.d"), ("buffer.assign", "A:C3", "C3 is neither a piece nor a place"), ("buffer.assign", "A:@O99.C1.a", "no name has this form"),
+            ("buffer.assign", null, SolveStrip.RoleAndPlace), ("buffer.assign", "A", SolveStrip.RoleAndPlace), ("buffer.assign", "C:@O33.C7.d", SolveStrip.RoleAndPlace), ("buffer.assign", "@O33.C7.d", SolveStrip.RoleAndPlace),
+            ("buffer.assign", "A:next", SolveStrip.ChooseOne), ("buffer.assign", "A:", SolveStrip.RoleAndPlace),
+        }) { K2StripHost host = K2StripOpen(); host.Strip.Type(row, typed); host.Frames(50); Equal((host.Sent.Count, host.Strip.Reads), (0, false), row + " " + typed); Equal(host.Said.Single(), row + ": " + why); }
+        K2StripHost other = K2StripOpen(); other.Strip.Type("buffer.assign", "A:@O12.C1.a"); other.Frames(); Equal((other.Sent.Count, other.A), (1, (int?)115), "another orbit's place is a buffer"); Equal(other.Said.Count, 0, "a refusal that the receipt says is said twice");
+        Check(Repo("rust/c600-command/src/layer/roles.rs").Contains("is outside the working orbit", StringComparison.Ordinal), "not the layer's sentence");
+        // The host says nothing for ten seconds: that is said, and nothing is sent later.
+        other = K2StripOpen(one => one.NamesWait = int.MaxValue); other.Strip.Type("target.current.set", "O33.C64.d"); other.Frames(SolveFind.Patience + 5); Equal((other.Sent.Count, other.Said.Single(), other.Strip.Reads), (0, "target.current.set: the session gives no answer", false));
+        // The forms that the palette shows name no object.
+        ArgumentForm target = LiveArguments.Form("target.current.set")!, buffer = LiveArguments.Form("buffer.assign")!; Check(!target.Needed && buffer.Needed, "the key's row asks for a name, or a buffer is assigned without one");
+        Check(!Regex.IsMatch(target.Words + target.Example + buffer.Words + buffer.Example, "[0-9]"), "a form names an object"); Equal(buffer.Begun("b")!.Single(), "B"); Equal(buffer.Begun("A:@O33.C7.d"), null);
+    }
+
+    // Never: a name of one solve, or of the ordinary puzzle, that names a role in another one or with Jumble on.
+    private static void K2StripANameThatIsStillReadEndsWithItsSolve()
+    {
+        foreach (Action<K2StripHost> change in new Action<K2StripHost>[] { host => host.Opening = "o2", host => host.Mode = "jumble_on" })
+        {
+            K2StripHost host = K2StripOpen(one => one.NamesWait = 5); host.Strip.Type("target.current.set", "O33.C64.d"); change(host); host.Strip.Take(host.Receipt()); host.Frames(50); Equal((host.Sent.Count, host.Strip.Reads), (0, false), "a name outlives its solve");
+            // The change comes with the keys that the press itself ends.
+            host = K2StripOpen(); host.OnPrepare = () => { change(host); host.Strip.Take(host.Receipt()); }; host.Strip.Type("target.current.set", "O33.C64.d"); host.Frames(50); Equal((host.Sent.Count, host.Said.Count), (0, 1));
+        }
+        K2StripHost on = K2StripOpen(one => one.Mode = "jumble_on"); Check(!on.Strip.Ordinary, "a role of the ordinary solve with Jumble on"); on.Strip.Type("buffer.assign", "A:@O33.C7.d"); on.Strip.NamePiece(5, () => true); Equal((on.Sent.Count, on.Reads), (0, 0));
+        Sequence(on.Said, new[] { "buffer.assign: " + SolveRail.JumbleOff, "target.current.set: " + SolveRail.JumbleOff }); Check(K2StripOpen().Strip.Ordinary, "the ordinary solve names no role");
+        // One name at a time: the second is refused in words, and the first stands.
+        on = K2StripOpen(one => one.NamesWait = 2); on.Strip.Type("target.current.set", "O33.C64.d"); on.Strip.Type("buffer.assign", "A:@O33.C7.d"); on.Frames(); Sequence(on.Sent, new[] { """target.current.set {"piece":20616,"destination":20616}""" }); Equal(on.Said.Single(), "buffer.assign: " + SolveStrip.StillReads);
+        // A name of a state that is overtaken is read again, for the solve as it stands.
+        on = K2StripOpen(one => one.NamesWait = 2); on.Strip.Type("target.current.set", "O33.C64.d"); on.Turn(); on.Frames(); Equal(on.Sent.Count, 1); Equal(on.NamedAt, on.State);
+    }
+
+    // The key of the Target on a selected piece: its home is the Target, wherever it lies. With Jumble on the key names a cap, as before.
+    private static void K2StripThePickedPieceGoesHome()
+    {
+        K2StripHost host = K2StripOpen(); host.Strip.NamePiece(20616, () => true); Equal(host.Sent.Single(), """target.current.set {"piece":20616,"destination":20616}""");
+        // A press after a typed name that is still being read wins, and one for another role leaves the name alone.
+        K2StripHost late = K2StripOpen(one => one.NamesWait = 2); late.Strip.Type("target.current.set", "O33.C64.d"); late.Strip.NamePiece(364, () => true); late.Frames(); Equal(late.Sent.Single(), """target.current.set {"piece":364,"destination":364}""");
+        late = K2StripOpen(one => one.NamesWait = 2); late.Strip.Type("buffer.assign", "A:@O33.C7.d"); late.Strip.NamePiece(364, () => true); late.Frames(); Equal(late.Sent.Count, 2, "a press for the Target drops the name of a buffer");
+        host.Strip.NamePiece(364, () => false); Equal((host.Sent.Count, host.Said.Single()), (1, "target.current.set: " + SolveRail.Moved), "another piece is selected by now");
+        string piece = Repo(K2P4Shell + "ShellAdapters.Piece.cs"), strip = Repo(K2P4Shell + "ShellAdapters.Strip.cs"), chrome = Repo(K2P4Shell + "ShellChrome.cs");
+        // A position chosen from the opened orbit's list comes first, then the ordinary solve, and what is left is the cap's.
+        Check(piece.Contains("command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && !ShellAdapters.Rail.Listed", StringComparison.Ordinal), "the key of the Target does not ask for the mode");
+        // The button never takes the page's position for its own piece, and a click in a view is no choice from the list.
+        Check(piece.Contains("button == PieceButton.Target && ShellAdapters.Strip.Ordinary) ShellAdapters.Strip.NamePiece(piece, ", StringComparison.Ordinal), "the button beside a piece names another one");
+        string rail = Repo(K2P4Shell + "ShellAdapters.Rail.cs");
+        Check(rail.Contains("argument == null && Listed);", StringComparison.Ordinal) && rail.Contains("_clicked = page.Chosen;", StringComparison.Ordinal), "a clicked piece's place takes the key from the piece");
+        Check(piece.Contains("button == PieceButton.Target && !ShellAdapters.Strip.Ordinary ? D02.ShellJumble.WhyNoTarget(out _) : null", StringComparison.Ordinal), "the button speaks of a cap in the ordinary solve");
+        Check(strip.Contains("public bool Ordinary => _seat != null && _model?.Ordinary == true;", StringComparison.Ordinal), "a window without the strip has roles");
+        K2P4InOrder(chrome, "the cap's key", "_ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),", "\"target.current.set\" when pickedTarget != null && argument == null => null,");
+        Check(!PieceButtons.All.First(one => one.Id == PieceButton.Target).Words.Contains("piece's cell as", StringComparison.Ordinal), "the button speaks of a cell in the ordinary solve");
+    }
+
+    // A typed search goes to the Target, named or not, or to the wanted piece's place, and any other word is refused.
+    private static void K2StripATypedSearchNamesWhereItGoes()
+    {
+        Equal((SolveStrip.Way(null), SolveStrip.Way("target"), SolveStrip.Way("wanted")), ("target", "target", "wanted")); foreach (string other in new[] { "", "512", "wanted target" }) Equal(SolveStrip.Way(other), null, other);
+        K2StripHost host = K2StripOpen(); host.Strip.Search(SolveStrip.Way("target")!); Equal(host.Sent.Single(), """setup.search {"for":"target"}""");
+        string strip = Repo(K2P4Shell + "ShellAdapters.Strip.cs");
+        Check(strip.Contains(": SolveStrip.Way(argument) == null ? \"nothing to do for \" + argument", StringComparison.Ordinal) && strip.Contains("_model?.Search(SolveStrip.Way(argument)!)", StringComparison.Ordinal), "the window reads the word in another way");
     }
 }

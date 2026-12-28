@@ -694,7 +694,7 @@ public sealed class ShellChrome
             sentBefore += besides;
             if (sample == null && Sent() != sentBefore) return;
             // K2 P2: a switch of the solve is echoed from its opening receipt, and a question that it asks first is no run.
-            if (ShellAdapters.Owner(command, argument) is ILifecycleAdapter) return;
+            if (ShellAdapters.Owner(command, argument) is ILifecycleAdapter or IStripAdapter { Reads: true }) return;
             if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) Echo(command, argument);
         }
         // The console's echo of a call the window carried out itself: the sample's console, or the session's.
