@@ -36,9 +36,12 @@ public sealed class SolveFind
     public const int Patience = 600;
     private SolveMoment? present;
     private (string Name, string? View)? asked;
+    private (int Orbit, int? After)? next;
     private int waited;
 
     public bool Open => present != null;
+    public bool Seeks => asked != null || next != null;
+    public bool Jumble => present is { Mode: not "jumble_off" };
     public Found? Place { get; private set; }
 
     // A name, and after a space or a colon the view that the solver wants to turn to it.
@@ -54,10 +57,13 @@ public sealed class SolveFind
         present = receipt.Moment;
     }
 
-    public void Close() => (present, asked, Place) = (null, null, null);
+    public void Close() => (present, asked, next, Place) = (null, null, null, null);
     // The solver clicked: the click is what they want now, not a name from before it.
-    public void Drop() => (asked, Place) = (null, null);
-    public void Ask(string? argument) => (asked, waited) = (Read(argument), 0);
+    public void Drop() => (asked, next, Place) = (null, null, null);
+    public void Ask(string? argument) => (asked, next, waited) = (Read(argument), null, 0);
+    // The unfinished piece of an orbit that has the next number after the given piece, and after the last one the first again. It
+    // is an order and no advice: the solver names the orbit, and the piece is selected as by a click, no more.
+    public void AskNext(int orbit, int? after) => (asked, next, waited) = (null, (orbit, after), 0);
 
     // One try: null while the solver has to wait, else what to say and whether it is a refusal. show puts up what was found, and
     // is false while the picture is of another state. Then the host is asked again, for the piece may be elsewhere by now.
@@ -73,10 +79,33 @@ public sealed class SolveFind
                 return (found.Line, false);
             case SolveUntold<Tuple<Found?>> { Reason: { Code: not SolveRequests.Stale } reason }: return Refuse(reason.Why);
         }
-        return asked == null || ++waited < Patience ? null : Refuse("the session gives no answer");
+        return Wait();
     }
 
-    private (string, bool)? Refuse(string why) { asked = null; return (why, true); }
+    // As Step, for AskNext. A piece has the number of its home, and is unfinished when that place is. The second page is of the
+    // same state as the first, or the host refuses it and both are read again.
+    public (string Text, bool Refused)? StepNext(Func<SolveRequest<OrbitPart>, SolveMoment, SolveAnswer<OrbitPart>> read, Func<int, bool> show)
+    {
+        if (next is not { } wanted || present is not { } at) return null;
+        SolveAnswer<OrbitPart> answer = read(SolveOrbitRequests.Unfinished(wanted.Orbit, 1, null), at);
+        OrbitPart? first = (answer as SolveTold<OrbitPart>)?.Value; OrbitLine? line = first?.Lines.FirstOrDefault();
+        if (first != null && line != null && wanted.After is { } after && after >= line.Position)
+        {
+            answer = read(SolveOrbitRequests.Unfinished(wanted.Orbit, 1, first with { Next = after }), at);
+            if (answer is SolveTold<OrbitPart> { Value: var later }) line = later.Lines.FirstOrDefault() ?? line;
+        }
+        string orbit = OrbitAtlas.Name(wanted.Orbit);
+        switch (answer)
+        {
+            case SolveTold<OrbitPart> when line == null: next = null; return first!.Left == 0 ? (orbit + ": nothing is unfinished", false) : ($"{orbit}: {SolveRail.NotKnown}", true);
+            case SolveTold<OrbitPart> when next == wanted && show(line!.Position): next = null; return ($"{orbit}: piece {line.Position}, {first!.Left?.ToString() ?? SolveRail.NotKnown} unfinished", false);
+            case SolveUntold<OrbitPart> { Reason: { Code: not SolveRequests.Stale } reason }: return Refuse(reason.Why);
+        }
+        return Wait();
+    }
+
+    private (string, bool)? Wait() => (asked == null && next == null) || ++waited < Patience ? null : Refuse("the session gives no answer");
+    private (string, bool)? Refuse(string why) { (asked, next) = (null, null); return (why, true); }
 
     // The camera q turned the shortest way that brings the direction pole to the front of Global.
     public static double[] Toward(IReadOnlyList<double> q, IReadOnlyList<double> pole)

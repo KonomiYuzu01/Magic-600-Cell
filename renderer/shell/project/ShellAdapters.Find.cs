@@ -12,9 +12,11 @@ internal static partial class ShellAdapters
 
 /// <summary>K2 gap package 12: a piece or a place by its name (<see cref="SolveFind"/>), from the palette or the inspector's field.
 /// A found piece is selected as by a click, where the picture has it. A found place has a ring in both views until the next
-/// click. No row goes to the session, and a view turns only when it was named.</summary>
+/// click. No row goes to the session, and a view turns only when it was named. The row orbit.unfinished.next selects the next
+/// unfinished piece of an orbit in the same way.</summary>
 internal sealed class FindAdapter : IShellAdapter
 {
+    private const string NextRow = "orbit.unfinished.next";
     private readonly SolveFind _find = new();
     private AdapterSeat? _seat;
     private StripMarks? _ring;
@@ -23,6 +25,9 @@ internal sealed class FindAdapter : IShellAdapter
     private ulong _adopted;
 
     public string? Missing => null;
+
+    /// <summary>Whether what the solver asked for is not selected yet.</summary>
+    public bool Seeks => _find.Seeks;
 
     /// <summary>The cell of the found place, which Local frames as the cell of a picked sticker, or null.</summary>
     public int? Cell => _find.Place?.Cell;
@@ -69,13 +74,29 @@ internal sealed class FindAdapter : IShellAdapter
         strip.Tools.AddChild(field);
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && command == Found.Row;
+    public bool Handles(string command, string? argument) => _seat != null && command is Found.Row or NextRow;
 
-    public string? Unavailable(string command, string? argument) => _find.Open ? null : SessionRows.NoSession;
+    public string? Unavailable(string command, string? argument) => !_find.Open ? SessionRows.NoSession : command == Found.Row ? null
+        : _find.Jumble ? SolveRail.JumbleOff : Orbit(argument, out _);
+
+    // The orbit of the argument, or the working orbit: why there is none, or null with the orbit.
+    private static string? Orbit(string? argument, out int? orbit)
+    {
+        orbit = ShellAdapters.Filters.Orbit;
+        return argument != null ? SolveFilter.WorkingOrbit(argument, out orbit) : orbit == null ? "there is no working orbit" : null;
+    }
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (_seat is not { } seat) return;
+        if (command == NextRow)
+        {
+            if ((seat.Prepare() ?? Orbit(argument, out _)) is { } no) { Say(seat, no, true, NextRow); return; }
+            Clicked();
+            if (Orbit(argument, out var orbit) is null) _find.AskNext(orbit!.Value, (int?)D02.ShellPick.Selection?.Piece);
+            Try(seat);
+            return;
+        }
         if ((SolveFind.Read(argument).Name.Length == 0 ? "it takes " + Found.Form : seat.Prepare()) is { } why) { Say(seat, why, true); return; }
         Clicked();
         _find.Ask(argument);
@@ -100,16 +121,17 @@ internal sealed class FindAdapter : IShellAdapter
     private void Try(AdapterSeat seat)
     {
         if (seat.Library is not { } library) return;
+        SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment at) where T : class => library.SolveRead(seat.Host, request, at) is var answer && seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;
+        if (_find.StepNext(Read, piece => Show(seat, library, new Found("piece", piece, "", [], null, null, null), null)) is { } next) Say(seat, next.Text, next.Refused, NextRow);
         string? turn = null;
-        var said = _find.Step((request, at) => library.SolveRead(seat.Host, request, at) is var answer && seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer,
-            (found, view) => Show(seat, library, found, turn = view));
+        var said = _find.Step(Read, (found, view) => Show(seat, library, found, turn = view));
         if (said is not { } end) return;
         Say(seat, end.Refused || !Turn(turn) ? end.Text : end.Text + ". Global does not turn in this chart", end.Refused);
         if (!end.Refused && _field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
     }
 
-    private static void Say(AdapterSeat seat, string text, bool warning) =>
-        seat.Frame.Say(warning ? $"{seat.Registry.Commands[Found.Row].Label}: {RowWords.Plain(text)}" : text, warning);
+    private static void Say(AdapterSeat seat, string text, bool warning, string row = Found.Row) =>
+        seat.Frame.Say(warning ? $"{seat.Registry.Commands[row].Label}: {RowWords.Plain(text)}" : text, warning);
 
     // The host gives the slots of a piece for the picture's own revision only, so none is shown where it was before.
     private bool Show(AdapterSeat seat, HostLibrary library, Found found, string? view)

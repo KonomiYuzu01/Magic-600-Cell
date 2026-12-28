@@ -107,7 +107,7 @@
   "OverlayAdapter.NativeHost": "_answer _error",
   "OverlaySession": "_file _followed _laid _late _told _word _wrong",
   "OwnChangesSheet": "Changes state",
-  "OwnView": "Band Drawing Focus Outside Row Run Stale Takes change marked now seen",
+  "OwnView": "Asks Band Drawing Focus Gift Last Outside Row Run Stale Takes asked change marked now seen",
   "PanelStates": "armedJob busy",
   "PastAdapter": "_openingPane _seat",
   "PastView": "Drawn Error FilmOpen Fits HasSlot IsOpen MissingEntry SeekedEntry SeekedPos Wanted _calculated _dirtyFilm _entries _generation _moment _opening _reopenedFor _solve _status",
@@ -169,7 +169,7 @@
   "SolveDraft": "asked behind check checking held look naming opened ours present refused route tested told undo verdict works",
   "SolveCrossing": "Present job sending",
   "SolveHistory": "Asked Marked Marks Naming Opened Present Refused Unmarked unread way",
-  "SolveFind": "Place asked present waited",
+  "SolveFind": "Place asked next present waited",
   "SolveHistoryPanel": "built from into settling stale tools top",
   "SolveList": "Place Shown Untold changes due last making more tries",
   "SolveMacroList": "Shown Untold changes due last making older tries",
@@ -188,7 +188,7 @@
   "StripMarks": "_marks",
   "UnitSignals": "_recorded",
   "TimerCell": "live",
-  "ViewsAdapter": "_picked"
+  "ViewsAdapter": "_line _picked _wish"
  },
  "window": {
   "Appearance": "Density DisplayScale FaceStep HighContrast OtherCharacter PieceButtons ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides unmarked",
@@ -306,7 +306,7 @@
   "OverlaySession": "Off Order SafeMode Settings _appearance _aside _asked _backs _known _mark _notice _open _own _registry _session _shippedKeys _shippedLayouts _shippedLook _taken _window _within _writes",
   "OwnChangesSheet": "Chosen",
   "OwnSettings": "Fields Sound Why _kept _said _start",
-  "OwnView": "RowHeight",
+  "OwnView": "RowHeight clicks",
   "PaletteModel": "From Selection ShowAll aliases clock keymap pins uses",
   "PaneDragLayer": "Pane Reason Target Zone area own",
   "PaneNode": "A Active B Horizontal Ratio Tabs",

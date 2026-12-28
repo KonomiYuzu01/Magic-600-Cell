@@ -551,6 +551,8 @@ internal static partial class Program
         tests.AddRange(K2TimeTests());
         // K2: a solver's own tool draws on the puzzle itself.
         tests.AddRange(K2MarksTests());
+        // K2: a script gets the piece that the solver clicks, one key runs it again, and one press goes to the next unfinished piece.
+        tests.AddRange(K2ClickTests());
         // K2: into Jumble and out again, in the window.
         tests.AddRange(K2CrossingTests());
         // K2: look at an earlier state of the solve in the window.

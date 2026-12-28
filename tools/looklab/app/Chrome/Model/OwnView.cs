@@ -129,6 +129,19 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
 /// null when it is another program's and the panel says and does nothing about it.</summary>
 public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail);
 
+/// <summary>The script that waits for the solver's click: the number of this wait, its row, the name of the parameter that the
+/// click fills, what that is (piece, place or orbit), and the inputs that it has.</summary>
+public sealed record OwnAsk(ulong Number, string Row, string Name, string Kind, IReadOnlyList<(string Name, int Value)> Given)
+{
+    public string Text => $"{OwnView.Name(Row)} wants {(Kind == "orbit" ? "an" : "a")} {Kind}{(Name == Kind ? "" : $" ({Name})")}: click one";
+    /// <summary>What it has so far, and the way out.</summary>
+    public string More => string.Concat(Given.Select(one => $"{one.Name} is {one.Value.ToString(CultureInfo.InvariantCulture)}. ")) + "A row or a mark in Script panel 1 is one too. Esc: none.";
+}
+
+/// <summary>What the solver gave it: a row of the drawing <paramref name="Drawing"/>, or with 0 the piece whose sticker they
+/// clicked in the puzzle's picture of <paramref name="Revision"/>.</summary>
+public readonly record struct OwnGift(ulong Drawing, uint Id, ulong Revision);
+
 /// <summary>What the panel asks of the host each frame. No call waits.</summary>
 public interface IOwnViewHost
 {
@@ -157,6 +170,11 @@ public sealed class OwnView
     public string? Row { get; private set; }
     public string? Stale { get; private set; }
     public string? Takes { get; private set; }
+    /// <summary>The script that waits for a click, or null; and the script that one key runs again, or null before the first.</summary>
+    public OwnAsk? Asks { get; private set; }
+    public string? Last { get; private set; }
+    /// <summary>What the solver gave the script that waits, until the host has it (<see cref="Took"/>).</summary>
+    public OwnGift? Gift { get; private set; }
     /// <summary>The mark in focus, as an index of the drawing's marks, or -1.</summary>
     public int Focus { get; private set; } = -1;
     /// <summary>The marked rows, in the order in which they were marked.</summary>
@@ -174,6 +192,9 @@ public sealed class OwnView
     private Place now = new(1, 0, 0, 0, 0);
     // What the last picture was made of: the presses are of this one.
     private (ulong Generation, Place Place) seen;
+    // The wait that the solver sees, and the clicks in the views up to now.
+    private ulong? asked;
+    private int clicks;
 
     /// <summary>Follows the host, once a frame: one number is asked, and only another number is read further. True when there is
     /// something new to show.</summary>
@@ -193,7 +214,7 @@ public sealed class OwnView
     // A host that does not answer: nothing of it is shown as the present.
     private bool Lose()
     {
-        bool had = Drawing != null || Run != null;
+        bool had = Drawing != null || Run != null || Asks != null;
         Forget();
         return had;
     }
@@ -207,6 +228,10 @@ public sealed class OwnView
         static string? Text(JsonElement of, string name) => of.GetProperty(name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
         Run = run.ValueKind == JsonValueKind.Null ? null : new OwnRun(run.GetProperty("job").GetUInt64(), Text(run, "row")!, Text(run, "status")!,
             Text(run, "view"), Text(run, "code"), Text(run, "detail"));
+        JsonElement asks = document.RootElement.GetProperty("asks"), again = document.RootElement.GetProperty("again");
+        Asks = asks.ValueKind == JsonValueKind.Null ? null : new OwnAsk(asks.GetProperty("number").GetUInt64(), Text(asks, "row")!, Text(asks, "name")!, Text(asks, "kind")!,
+            asks.GetProperty("given").EnumerateArray().Select(one => (one[0].GetString()!, one[1].GetInt32())).ToArray());
+        Last = again.ValueKind == JsonValueKind.Null ? null : Text(again, "row");
         if (shown.ValueKind == JsonValueKind.Null) { Clear(); return; }
         ulong generation = shown.GetProperty("generation").GetUInt64(); string row = Text(shown, "row")!;
         if (Drawing?.Generation != generation)
@@ -227,7 +252,31 @@ public sealed class OwnView
     }
 
     /// <summary>The session or the host is gone: nothing of it stays, and its next answer is read whatever its number.</summary>
-    public void Forget() { Clear(); Run = null; seen = default; change = 0; Fit(); }
+    public void Forget() { Clear(); (Run, Asks, Last, Gift) = (null, null, null, null); seen = default; change = 0; Fit(); }
+
+    // ---- what a script waits for
+
+    /// <summary>Once a frame, after <see cref="Follow"/>: how many clicks the views had so far, and the piece that the last one
+    /// chose with the revision of its picture, or null. Only a click after the wait was shown is for the script that waits.</summary>
+    public void Clicked(int count, (uint Piece, ulong Revision)? chosen)
+    {
+        if (Asks?.Number != asked) (asked, Gift) = (Asks?.Number, null);
+        else if (count != clicks && Asks != null) Gift = chosen is { } one ? new OwnGift(0, one.Piece, one.Revision) : null;
+        clicks = count;
+    }
+
+    /// <summary>The answer of m6h_own_view_give and m6h_own_view_again: the row to send directly after it, or null while the script
+    /// wants more.</summary>
+    public static string? Ready(string answer)
+    {
+        using JsonDocument document = J.Parse(answer);
+        return document.RootElement.GetProperty("ready").GetBoolean() ? document.RootElement.GetProperty("row").GetString() : null;
+    }
+
+    /// <summary>The host was told of the gift: it is given once.</summary>
+    public void Took() => Gift = null;
+
+    private void Offer() { if (Asks != null && Focus >= 0) Gift = new OwnGift(Drawing!.Generation, (uint)Drawing.Marks[Focus].Row, 0); }
 
     // ---- where things stand
 
@@ -350,14 +399,15 @@ public sealed class OwnView
     }
 
     /// <summary>A press: the topmost mark under it gets the focus, a second press there the one behind it. With
-    /// <paramref name="mark"/> the mark in focus there is marked, or no longer. False where there is none.</summary>
+    /// <paramref name="mark"/> the mark in focus there is marked, or no longer. While a script waits, a press gives it the mark in
+    /// focus there, or else the topmost. False where there is none.</summary>
     public bool Press(double x, double y, bool mark)
     {
         IReadOnlyList<int> under = Under(x, y);
         if (under.Count == 0) { if (!mark) Focus = -1; return false; }
         int at = under.ToList().IndexOf(Focus);
-        if (at < 0 || !mark) Focus = under[(at + 1) % under.Count];
-        if (mark) Toggle(Focus);
+        if (at < 0 || !mark && Asks == null) Focus = under[(at + 1) % under.Count];
+        if (mark) Toggle(Focus); else Offer();
         return true;
     }
 
@@ -393,7 +443,8 @@ public sealed class OwnView
 
     /// <summary>A key of the panel, by its name. False: the panel does nothing with it, and it goes on. Left and Up, Right and
     /// Down, Home and End go through the marks in the record's order, with Shift they mark what they pass; with Ctrl they move the
-    /// picture. Space marks the mark in focus. Plus, Minus and 0 zoom around it and fit. Escape ends one thing at a time.</summary>
+    /// picture. Space marks the mark in focus, Enter gives it to the script that waits. Plus, Minus and 0 zoom around it and fit.
+    /// Escape ends one thing at a time.</summary>
     public bool Key(string key, bool shift, bool ctrl)
     {
         if (ctrl && key is not ("Left" or "Up" or "Right" or "Down")) return false;
@@ -421,6 +472,7 @@ public sealed class OwnView
                 Focus = to; Show(drawing);
                 return true;
             case "Space" when Focus >= 0: Toggle(Focus); return true;
+            case "Enter" or "KpEnter" when Focus >= 0 && Asks != null: Offer(); return true;
             case "Plus" or "Minus" when !drawing.Table:
                 (double x, double y) = Focus >= 0 ? Middle(drawing, Focus, now) : (now.Width / 2, now.Height / 2);
                 Zoom(key == "Plus" ? 1 : -1, x, y); return true;
@@ -447,8 +499,8 @@ public sealed class OwnView
 
     /// <summary>The row that "Run again" runs, the one place that decides it, or null: the program whose drawing is shown, or
     /// with none the newest run's when that was to draw and gave nothing else. Never another program's, and none while one
-    /// that draws is at work.</summary>
-    public string? Again => Busy ? null : Row ?? (Run is { View: "drawn" } or { View: "none", Status: not "completed" } ? Run.Row : null);
+    /// that draws is at work or a script waits.</summary>
+    public string? Again => Busy || Asks != null ? null : Row ?? (Run is { View: "drawn" } or { View: "none", Status: not "completed" } ? Run.Row : null);
 
     /// <summary>A row's program in words.</summary>
     public static string Name(string row) => row.StartsWith("tool.", StringComparison.Ordinal) ? row[5..] : row;
@@ -457,6 +509,7 @@ public sealed class OwnView
     public IReadOnlyList<Said> Says()
     {
         var said = new List<Said>();
+        if (Asks is { } asks) said.Add(new("asks", asks.Text + ".", asks.More));
         static string S(int n, string one, string many) => OwnDrawing.Count(n) + " " + (n == 1 ? one : many);
         if (Run is { View: not null } run)
         {

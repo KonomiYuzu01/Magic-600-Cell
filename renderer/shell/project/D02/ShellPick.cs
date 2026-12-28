@@ -38,6 +38,9 @@ public static class ShellPick
     /// <summary>How many clicks have selected something or nothing: a click on what is selected already is one more.</summary>
     public static int Clicks { get; private set; }
 
+    /// <summary>K2: whether a click has not come back yet, so that the selection is not the one that the solver means.</summary>
+    public static bool Picking => _click is not null || Pending.Exists(p => p.HoverAt is null && !p.Retired);
+
     /// <summary>K2: where the host says that the selected piece and the followed ones are in the picture that is shown.</summary>
     public static Magic600.Chrome.PiecePlaces Places { get; } = new();
 
