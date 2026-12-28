@@ -90,12 +90,16 @@ def format_palette(step: dict, operands: dict) -> str:
         elif cmd == "object.locate" and isinstance(val, int):
             if k == "object":
                 parts.append(f"pc{val:04d}")
+        elif cmd == "view.open" and isinstance(val, str) and re.fullmatch(r"e\d+", val):
+            parts.append(f"history:{val[1:]}")
         elif cmd == "jumble.cap.name" and isinstance(val, int):
             parts.append(f"C{val}")
         elif cmd == "macro.save" and k == "name":
             parts.append(f"phase:Core:0:{val}")
         else:
             parts.append(str(val))
+    if cmd == "file.log.import":  # the window imports the log that it shows
+        parts = []
     if cmd == "macro.add" and len(parts) == 2:
         return f"> {cmd} {parts[0]}:{parts[1]}"
     return f"> {cmd}" + ((" " + " ".join(parts)) if parts else "")
@@ -164,7 +168,7 @@ def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[li
             return [actions[i:i + driver.ACTIONS] for i in range(0, len(actions), driver.ACTIONS)], None
     if cmd == "twist.apply":
         tk = twist_key(step, operands, table)
-        return ([[tk]], None) if tk else (None, "no typed twist.apply row for this cap and rotation")
+        return ([[VIEW_KEY, tk]], None) if tk else (None, "no typed twist.apply row for this cap and rotation")
     return ([palette_call(format_palette(step, operands))], None) if cmd else (None, "step has no command or key")
 
 
@@ -225,8 +229,8 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
     if not wids:
         if reason := table["uncompared"].get(cmd) or table["uncompared"].get(sid):
             return "not compared", reason
-        if want_out == "refused" and after_j.get("last") == before_j.get("last") and after_j.get("length") == before_j.get("length"):
-            return "not compared", table["uncompared"]["refused"]
+        if want_out in ("refused", "cancelled") and after_j.get("last") == before_j.get("last") and after_j.get("length") == before_j.get("length"):
+            return "not compared", table["uncompared"][want_out]
         where = " (the record has no row of a practice copy)" if step.get("in") == "practice" else ""
         return "failed", f"host record showed no dispatch for {cmd}{where}"
     ends = [b for b in bodies if b.get("kind") == "end" and b.get("id") in wids]
@@ -364,7 +368,12 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             cur_ev = ev_rows()
             practice = st.get("in") == "practice"
             bs, bj, bo, bev = len(read_stream_rows(u.record)), journal_state(parts.world, practice), sum(r["kind"] == "opened" for r in cur_ev), len(cur_ev)
-            refused_call = any(send_call("act", {"actions": b})[1] for b in batches if b)
+            refused_call, seen = False, []
+            for batch in filter(None, batches):
+                refused_call = send_call("act", {"actions": batch})[1]
+                seen.append(pic(u.frame))
+                if refused_call:
+                    break
             until, waited = clock.monotonic() + WORK, False
             while not refused_call and clock.monotonic() < until and at_work(read_stream_rows(u.record)[bs:]):
                 clock.sleep(0.2)
@@ -375,7 +384,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             status, why = ("failed", "driver refused action batch") if refused_call else verify_step(
                 script["id"], st, read_stream_rows(u.record)[bs:], bj, journal_state(parts.world, practice),
                 bo, sum(r["kind"] == "opened" for r in new_ev), state_map, prev_exp, tbl, new_ev[bev:])
-            entry = {"id": st["id"], "status": status, "why": why, "after_picture": pic(u.frame)}
+            entry = {"id": st["id"], "status": status, "why": why, "after_picture": pic(u.frame), "pictures": list(dict.fromkeys(seen))}
             if status == "failed":
                 entry["before_picture"] = pic(before_frame)
                 failed_ids.add(st["id"])

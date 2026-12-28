@@ -706,6 +706,7 @@ class RehearseTest(unittest.TestCase):
         self.assertEqual((verify(driver.DONE), verify(driver.NOTHING), verify(driver.PART)), ("not compared", "failed", "failed"))
 
     def test_work_beside_the_window_is_judged_by_its_own_end(self) -> None:
+        import rehearse
         table = rehearse.load_table()
         name = rehearse.sha("operation.preview")
         step = {"id": "4", "command": "operation.preview", "expect": {"outcome": "done", "state": "d0"}}
@@ -728,12 +729,14 @@ class RehearseTest(unittest.TestCase):
             self.assertEqual(judged(end), status)
 
     def test_a_refusal_before_the_host_is_shown_and_not_counted_as_proven(self) -> None:
+        import rehearse
         table, still = rehearse.load_table(), {"last": "a", "length": 1, "session": "s"}
         step = {"id": "1", "command": "session.undo", "expect": {"outcome": "refused", "state": "d0"}}
         self.assertEqual(rehearse.verify_step("B1", step, [], still, still, 1, 1, {}, {"state": "d0"}, table, [])[0], "not compared")
         self.assertEqual(rehearse.verify_step("B1", step, [], still, still | {"last": "b", "length": 2}, 1, 1, {}, {"state": "d0"}, table, [])[0], "failed")
 
     def test_what_leads_to_a_step_is_done_first(self) -> None:
+        import rehearse
         table = rehearse.load_table()
         script = next(one for one in rehearse.check.load_all()[1] if one["id"] == "B1")
         batches, _ = rehearse.plan_batches("B1", next(s for s in script["steps"] if s["id"] == "7b"), script["operands"], table)

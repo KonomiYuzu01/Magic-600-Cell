@@ -11,14 +11,20 @@
   "B1.7a": {"kind": "actions", "actions": [{"do": "drag", "x": 320, "y": 360, "to_x": 420, "to_y": 310}], "reason": "no typed camera.rotate row; drag in Global view"},
   "B2.2a": {"kind": "actions", "actions": [{"do": "drag", "x": 320, "y": 360, "to_x": 420, "to_y": 310}], "reason": "no typed camera.rotate row; drag in Global view"},
   "B2.2b": {"kind": "actions", "actions": [{"do": "scroll", "x": 320, "y": 360, "by": 2}], "reason": "no typed camera.zoom row; scroll in Global view"},
+  "B4.3": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 88, "y": 200, "button": "left"}], "reason": "the Library's head holds the recording and its button"},
   "B3.2a": {"kind": "confirm", "confirm": false, "reason": "orbit.switch asks on the rail; press Escape to cancel"},
   "B3.2b": {"kind": "confirm", "confirm": true, "reason": "orbit.switch asks on the rail; press Enter to confirm"},
   "B6.2b": {"kind": "editor_type", "reason": "multi-line module text typed line by line with Enter"},
   "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
-  "B10.5": {"kind": "confirm", "confirm": true, "reason": "file.log.import asks to confirm; press Enter to confirm"}
+  "B10.5": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.log.import"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 642, "y": 225, "button": "left"}], "reason": "the question stands on the pane of the log, with its own Confirm"},
+  "B4.4a": {"kind": "actions", "actions": [{"do": "click", "x": 51, "y": 200, "button": "left"}], "reason": "the recording has its own Preview button"},
+  "B4.5": {"kind": "actions", "actions": [{"do": "click", "x": 127, "y": 200, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "type", "text": "mine"}, {"do": "press", "key": "Enter", "with": []}], "reason": "the recording has its own Save button, which asks for the name"},
+  "B4.6d": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 500}, {"do": "click", "x": 105, "y": 278, "button": "left"}], "reason": "a macro is chosen by its row in the Library"},
+  "B4.6e": {"kind": "actions", "actions": [{"do": "click", "x": 61, "y": 620, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 105, "y": 278, "button": "right"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "2", "with": []}], "reason": "its menu adds it to the active phase"}
  },
  "before": {
   "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
+  "B10.4a": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.document.open files/log-2.c600log"}, {"do": "press", "key": "Enter", "with": []}],
   "B1.7b": [{"do": "press", "key": "F2", "with": []}]
  },
  "missing": {
@@ -48,6 +54,7 @@
  },
  "uncompared": {
   "B6.2b": "typed text is not written to the private record; the next step compiles it",
+  "cancelled": "nothing went on to the host and the solve stands as it stood; the question is in the pictures",
   "refused": "the window refused it before the host, and the solve stands as it stood; its words are in the picture",
   "help.open": "help overlay visibility is not written to the private record",
   "transient.close": "overlay close and focus return are not written to the private record",
