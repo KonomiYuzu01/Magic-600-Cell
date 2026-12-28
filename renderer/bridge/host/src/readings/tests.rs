@@ -921,6 +921,15 @@ fn the_tracked_answers_are_this_modules() {
 
     let mut solve = told().reopened();
     openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));
+    let mut rec_solve = Solve::new();
+    rec_solve.layer.set_recorder(Box::new(c600_command::MemoryRecorder::new())).unwrap();
+    rec_solve.run("recording.start", json::object([("name", text("r1"))]));
+    rec_solve.turn("twist.apply", "rotation", 2);
+    rec_solve.turn("twist.apply", "rotation", 3);
+    rec_solve.turn("twist.apply", "rotation", 5);
+    rec_solve.run("recording.stop", json::object([("recording", text("r1"))]));
+    rec_solve.run("recording.convert", json::object([("recording", text("r1")), ("target", text("draft"))]));
+    openings(&mut rec_solve, ("o1", 7), "phases recording", &bare("draft.phases"));
     let cases = cases.join(",\n");
     let made = format!("{{\"format\":\"magic600-solve-readings/1\",\"cases\":[\n{cases}\n]}}\n");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/solve-readings.json");
@@ -930,6 +939,65 @@ fn the_tracked_answers_are_this_modules() {
     let kept = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     let differs = kept.lines().zip(made.lines()).find(|(kept, made)| kept != made);
     assert!(kept == made, "{} is not what the host answers now: {differs:?}", path.display());
+}
+
+/// `draft.phases` carries the running capture, stopped recordings and converted recording drafts across restarts,
+/// hides a stale draft after re-recording under the same name, and lets `macro.save` keep the recording's origin.
+#[test]
+fn a_recording_and_its_draft_are_read_with_the_phases() {
+    let mut solve = Solve::new();
+    let recorder = c600_command::MemoryRecorder::new();
+    solve.layer.set_recorder(Box::new(recorder.clone())).unwrap();
+    solve.run("recording.start", json::object([("name", text("r1"))]));
+    solve.turn("twist.apply", "rotation", 2);
+    solve.turn("twist.apply", "rotation", 3);
+    let running = solve.value(&bare("draft.phases"));
+    assert_eq!(get(&running, "value.recordings.capturing.name"), &text("r1"));
+    assert_eq!(get(&running, "value.recordings.capturing.steps"), &number(2));
+    solve.turn("twist.apply", "rotation", 5);
+    solve.run("recording.stop", json::object([("recording", text("r1"))]));
+    let stopped = solve.value(&bare("draft.phases"));
+    assert_eq!(get(&stopped, "value.recordings.capturing"), &Value::Null);
+    let [item] = rows(&stopped, "value.recordings.items") else { panic!("one stopped recording") };
+    assert_eq!((get(item, "name"), get(item, "steps"), get(item, "draft")), (&text("r1"), &number(3), &Value::Null));
+
+    // Stopped but not converted survives a restart.
+    let mut restarted = solve.reopened();
+    restarted.layer.set_recorder(Box::new(recorder.clone())).unwrap();
+    let again = restarted.value(&bare("draft.phases"));
+    let [item] = rows(&again, "value.recordings.items") else { panic!("recording lost after restart") };
+    assert_eq!((get(item, "name"), get(item, "steps"), get(item, "draft")), (&text("r1"), &number(3), &Value::Null));
+
+    // Convert writes draft/recording/r1; reading exposes its record, digest, turns and letters across a restart.
+    restarted.run("recording.convert", json::object([("recording", text("r1")), ("target", text("draft"))]));
+    let converted = restarted.value(&bare("draft.phases"));
+    let [item] = rows(&converted, "value.recordings.items") else { panic!("one converted recording") };
+    assert_eq!(get(item, "draft.record"), &text("draft/recording/r1"));
+    let recorded_letters = rows(item, "draft.letters").to_vec();
+    assert!(!recorded_letters.is_empty());
+    assert_eq!(get(item, "draft.turns"), &number(recorded_letters.len() as u64));
+    let digest = get(item, "draft.digest").clone();
+
+    let mut third = restarted.reopened();
+    third.layer.set_recorder(Box::new(recorder.clone())).unwrap();
+    let after_restart = third.value(&bare("draft.phases"));
+    let [item] = rows(&after_restart, "value.recordings.items") else { panic!("draft lost after restart") };
+    assert_eq!((get(item, "draft.record"), get(item, "draft.digest")), (&text("draft/recording/r1"), &digest));
+
+    // Saving from draft/recording/r1 keeps origin.kind == "recorded" and the exact recorded letters.
+    third.save("mine", json::object([("record", text("draft/recording/r1"))]));
+    let lib = third.settled(&library(9, None));
+    let [saved] = rows(&lib, "value.macros") else { panic!("one saved macro") };
+    assert_eq!(get(saved, "origin.kind"), &text("recorded"));
+    assert_eq!(get(saved, "word.length"), &number(recorded_letters.len() as u64));
+
+    // Re-recording r1 with different turns hides the stale draft until converted again.
+    third.run("recording.start", json::object([("name", text("r1"))]));
+    third.turn("twist.apply", "rotation", 1);
+    third.run("recording.stop", json::object([("recording", text("r1"))]));
+    let rerecorded = third.value(&bare("draft.phases"));
+    let [item] = rows(&rerecorded, "value.recordings.items") else { panic!("one re-recorded item") };
+    assert_eq!((get(item, "steps"), get(item, "draft")), (&number(1), &Value::Null));
 }
 
 /// One page of a history of 10,000 actions, and the library of 1,000 macros, as the frame thread reads them.
