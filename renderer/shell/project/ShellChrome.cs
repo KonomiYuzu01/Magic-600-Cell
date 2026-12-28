@@ -1106,9 +1106,16 @@ public sealed class ShellChrome
                 Feed.Closed += () => _liveSeats.Cancel();
                 Feed.Received += receipt => { if (receipt.Opens) _liveSeats.Cancel(); };
                 ShellSlice.CanEnter = () => Routes.Place() is InputPlace.View or InputPlace.Nowhere
-                    && !ShellAdapters.Record.InView && ShellLocal.Plan.Jumble && _sessionOpen();
+                    && !ShellAdapters.Record.InView && ShellLocal.Plan.Jumble && _sessionOpen() && _sliceShown is { Action: not null };
                 ShellSlice.LayerRevision = () => ShellAdapters.CrossingTurn.LayerRevision;
-                ShellSlice.Commit = (cap, item, rev, asked) => ShellAdapters.CrossingTurn.CommitMenuTurn(cap, item, rev, asked);
+                // The keys that wait behind a running turn were pressed before this one and go first, as for every row (ExecuteAt).
+                _commitTurn = (cap, item, rev, asked) =>
+                {
+                    (parent as Shell)?.FlushMotion();
+                    ShellGrip.CancelGesture();
+                    ShellAdapters.CrossingTurn.CommitMenuTurn(cap, item, rev, asked);
+                };
+                ShellSlice.Commit = _commitTurn;
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             // A held seat's twelve checks are a sample's, so the solver's key map names no seat.
@@ -1204,7 +1211,8 @@ public sealed class ShellChrome
             ChromeIcons.Apply(find, "command.find", frame.Tokens, frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.open", frame.Tokens, frame.Tokens.Px("icon.small"));
             ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
-        frame.Rebuilt += () => { _liveSeats.Cancel(); Icons(); Dress(); };
+        // The views are new ones then, without the lines that stood below the old.
+        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); Icons(); Dress(); };
         frame.Recoloured += Dress;
         ShellExplore.Changed += Describe;
         frame.TreeExiting += () => ShellExplore.Changed -= Describe;
@@ -1499,13 +1507,15 @@ public sealed class ShellChrome
     private readonly HashSet<Key> _stray = new();
     private readonly LiveSeatHold _liveSeats = new();
     private SeatKeys? _seatKeys;
+    private Action<int, int, string?, UserEvent>? _commitTurn;
     private string? _seatWorkspace;
     // When the last frame's process step began: a key is timed when it is handled, so a long frame hides when it was pressed.
     private double _steppedAt;
     internal void FrameBegan()
     {
         _steppedAt = Time.GetTicksMsec() / 1000.0;
-        if (_seatWorkspace != Frame.Workspace) { _seatWorkspace = Frame.Workspace; _liveSeats.Cancel(); }
+        // A release that a field or the editor took leaves no seat held.
+        if (_seatWorkspace != Frame.Workspace || _liveSeats.Active && Routes.Place() != InputPlace.View) { _seatWorkspace = Frame.Workspace; _liveSeats.Cancel(); }
         Routes.Follow();
     }
 
@@ -1578,10 +1588,11 @@ public sealed class ShellChrome
             case SeatAct.Consume: return true;
             case SeatAct.Commit:
                 if (Jumble?.Naming.Named is int cap)
-                    ShellAdapters.CrossingTurn.CommitMenuTurn(cap, result.Item, null, UserEvent.Key(result.Chord!));
+                    _commitTurn?.Invoke(cap, result.Item, null, UserEvent.Key(result.Chord!));
                 return true;
             case SeatAct.PlainRelease:
-                if (result.PlainKey is { } plain && CanUseSeat()) Frame.Press(plain);
+                // Its row is the one that the solver's own keyboard names, as for a key that is no seat.
+                if (result.PlainKey != null && CanUseSeat()) Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode)));
                 return true;
             default: return false;
         }
