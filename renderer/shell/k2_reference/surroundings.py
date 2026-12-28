@@ -124,7 +124,10 @@ def private(listed: Path | None, machine: dict[str, str] | None = None) -> list[
 
 class Search:
     """Looks for private texts in all that a unit is given. A finding names the place and the number of the text, and never the text.
-    `given` holds what goes into a prompt; `folder` is the program's own and is read once."""
+    `given` holds what goes into a prompt; `folder` is the program's own and is read once. A short name counts only where it stands
+    by itself: a computer's name of four letters is a part of many ordinary words."""
+
+    SHORT = 8
 
     def __init__(self, texts: list[str], folder: Path, given: dict[str, str]) -> None:
         self.forms = []
@@ -142,7 +145,18 @@ class Search:
 
     def within(self, place: str, data: bytes) -> list[str]:
         data = data.lower()
-        return [f"{place} holds private text {number}" for number in sorted({one for one, form in self.forms if form in data})]
+        return [f"{place} holds private text {number}" for number in sorted({one for one, form in self.forms if self.stands(form, data)})]
+
+    @classmethod
+    def stands(cls, form: bytes, data: bytes) -> bool:
+        step = 2 if b"\0" in form else 1  # bytes of a letter
+        at = data.find(form)
+        while at >= 0 and len(form) < cls.SHORT * step:
+            before, after = data[max(at - step, 0):at], data[at + len(form):at + len(form) + step]
+            if not any(one[:1].isalnum() and one[1:] in (b"", b"\0") for one in (before, after)):
+                break
+            at = data.find(form, at + 1)
+        return at >= 0
 
     def texts(self, given: dict[str, str]) -> list[str]:
         return [found for place, text in given.items() for found in self.within(place, text.encode())]

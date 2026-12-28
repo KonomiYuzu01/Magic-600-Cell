@@ -262,15 +262,18 @@ class Openings(Case):
             self.assertFalse([script["id"] for script in SCRIPTS if check.leaks(script, text, public)], name)
             self.assertEqual("What you know: No prior lessons. Use only" in text, name in ("M1", "M11"), name)
 
-    def test_r3_14_the_names_are_bare_and_as_many_as_the_task_says(self):
+    def test_r3_14_the_names_stay_in_the_folder_and_are_as_many_as_the_task_says(self):
         def names(task, **more):
             return driver.opening(check.solver_view(TASK[task]), "", start(task, named=NAMES[task] | more))
         for task, field, bad in (
                 ("M10", "the two logs", ("one.c600log", "one.c600log and one.c600log", "one and two and three", " and two", "one and  two",
-                                         "logs/one and two", "C:one and two", "", None, "one\nand two")),
+                                         "../one and two", "logs//one and two", "/one and two", "logs/./one and two",
+                                         "C:one and two", "", None, "one\nand two")),
                 ("M9", "the archive manifest", ("a.json and b.json", "folder\\a.json", " a.json", "")),
                 ("M9", "the claim files", ("one.json", "one.json and one.json"))):
             names(task)
+            for text in (["files/one.c600log and files/two.c600log"] if task == "M10" else []):  # as the start state names them
+                self.assertIn(text, names(task, **{field: text}))
             for text in bad:
                 with self.subTest(field, text=text), self.assertRaisesRegex(Stop, "fixture"):
                     names(task, **{field: text})
@@ -1135,6 +1138,15 @@ class Surroundings(Case):
             (login / name).write_text("{}")
             self.assertRaisesRegex(Stop, re.escape(name), surroundings.signed, login)
             (login / name).unlink()
+
+    def test_a_short_name_counts_where_it_stands_by_itself(self):
+        program = self.folder / "short"
+        program.mkdir()
+        for data, found in ((b"canvasitemmaterial", 0), (b"on TEMM: ok", 1), (b"c:/temm", 1), (b"systemmax temm_1", 1), (b"temmx xtemm", 0),
+                            ("itemmax".encode("utf-16-le"), 0), ("at temm.".encode("utf-16-le"), 1), (b"temm", 1)):
+            (program / "a.dll").write_bytes(data)
+            with self.subTest(data):
+                self.assertEqual(len(surroundings.Search(["TEMM"], program, {}).first), found)
 
     def test_the_search_finds_a_private_text_wherever_it_stands(self):
         listed, program = self.folder / "private.txt", self.folder / "program"

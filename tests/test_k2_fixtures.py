@@ -236,7 +236,7 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(self.records["M11"]["named"], {"this control": "Unlock orbit"})
         given = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items() if spec["given_by"] == "fixture"}
         self.assertEqual(self.records["M9"]["named"], {
-            "the archive manifest": given["manifest"], "the claim files": ", ".join(given["members"])})
+            "the archive manifest": given["manifest"], "the claim files": " and ".join(given["members"])})
 
     def test_the_locked_orbit_comes_first_in_the_certified_order(self):
         atlas = json.loads((ROOT / "assets" / "seed_atlas.json").read_text(encoding="utf-8"))

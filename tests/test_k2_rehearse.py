@@ -631,6 +631,33 @@ class RehearseTest(unittest.TestCase):
 
     # ---- Core functional tests ----
 
+    def test_a_programs_folder_holds_the_build_and_no_trace_of_its_making(self) -> None:
+        import program
+        built, engine, out = self.root / "made", self.root / "godot", self.root / "laid"
+        fakes.product(built)
+        build = built / "build"
+        for place in ("product.json", "logs/core.log", "native/CMakeFiles/log.yaml", "shell/dotnet/packages/a.metadata",
+                      "shell/project/.godot/mono/temp/obj/a.json"):
+            (build / place).parent.mkdir(parents=True, exist_ok=True)
+            (build / place).write_text("made in D:/people/grace-private/x", encoding="utf-8")
+        engine.mkdir()
+        listed = self.root / "listed.txt"
+        listed.write_text("grace-private\n", encoding="utf-8")
+        with self.assertRaises(driver.Stop):  # no engine
+            program.make(build, engine, out, private=listed)
+        for name in ("Engine.exe", "Engine_console.exe"):
+            (engine / name).write_bytes(b"engine")
+        found = program.make(build, engine, out, private=listed)
+        self.assertEqual(found, facts.read(out))
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["build", "engine", "overlay"])
+        self.assertEqual([p.name for p in (out / "engine").iterdir()], ["Engine.exe"])
+        self.assertFalse([p for p in out.rglob("*") if p.is_file() and b"grace-private" in p.read_bytes()])
+        with self.assertRaises(driver.Stop):  # never over another one
+            program.make(build, engine, out, private=listed)
+        (build / "shell" / "note.txt").write_text("grace-private", encoding="utf-8")
+        with self.assertRaisesRegex(driver.Stop, "private text in reach"):
+            program.make(build, engine, self.root / "laid2", private=listed)
+
     def test_never_beside_another_driver(self) -> None:
         """While a scored unit holds the driver's lock, nothing is sent and the task is not started."""
         ledger = self.root / "ledger_zone" / "ledger.jsonl"

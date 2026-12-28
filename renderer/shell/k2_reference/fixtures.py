@@ -86,7 +86,7 @@ def on_screen(ty: str, value: object) -> str:
     if ty == "TermOrCommandId":
         rows = {row["id"]: row["label"] for row in check.load(check.TABLE)["commands"]}
         return check.load(check.DESIGN / "command-labels.json")["labels"].get(value, rows[value])
-    return ", ".join(value) if ty == "List<Text>" else str(value)
+    return " and ".join(value) if ty == "List<Text>" else str(value)
 
 
 def complete(script: dict, operands: dict) -> dict:

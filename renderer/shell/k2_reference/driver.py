@@ -226,10 +226,10 @@ def opening(task: dict, cards: str, start: dict) -> str:
         text = named[name]
         if not isinstance(text, str) or not text.isprintable() or not 0 < len(text) <= TEXT:
             raise Stop("fixture", f"{name} has no name that a person can read")
-        if LISTED in what:  # bare names of files, each once, and as many as the task says
+        if LISTED in what:  # names of files inside the unit's folder, as they are typed, each once, and as many as the task says
             files = text.split(" and ")
             if len(files) != {"a": 1, "two": 2}.get(what.split()[0], max(2, len(files))) or len(set(files)) != len(files) \
-                    or any(not file or file != file.strip() or re.search(r'[\\/:*?"<>|]', file) for file in files):
+                    or any(file != file.strip() or re.search(r'[\\:*?"<>|]', file) or {"", ".", ".."} & {*file.split("/")} for file in files):
                 raise Stop("fixture", f"{name} is not {what}")
         brief += f"{name}: {text}\n"
     places = {"{brief}": brief, "{cards of your level}": cards or "No prior lessons", "{n}": str(start["history"])}
