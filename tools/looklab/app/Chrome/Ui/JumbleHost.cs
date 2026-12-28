@@ -332,11 +332,16 @@ public sealed partial class JumbleHost
     private void SyncLiveRepairs()
     {
         if (Samples) return;
+        var (count, status) = LiveRepairs?.SectionHeader(Source.State.Mode, Naming.Named) ?? (0, null);
+        if (LiveRepairs is { Phase: RepairPhase.Running, Progress: not null } running && Repair == null && Local.Count("repair_list") == count && status != null)
+        {
+            Local.SetCount("repair_list", count, status, quiet: true);
+            if (Surface.ShowsProgress(running)) return;
+        }
         Scrub.ClearFocus(Repair);
         Repair = LiveRepairs?.List;
         if (Repair != null) { Repair.Ledger = Ledger; Repair.Evidence = Evidence; }
         RepairSteps = new RepairSteps();
-        var (count, status) = LiveRepairs?.SectionHeader(Source.State.Mode, Naming.Named) ?? (0, null);
         Local.SetCount("repair_list", count, status);
         Surface.SetRepair(Repair, RepairSteps, Scrub, LiveRepairs);
     }

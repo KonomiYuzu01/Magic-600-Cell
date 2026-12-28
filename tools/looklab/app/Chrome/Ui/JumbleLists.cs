@@ -219,13 +219,16 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
 
     internal static UserEvent Click(string target) => UserEvent.Click(target);
 
+    internal static string RunningWords(JumbleRepairs live) =>
+        live.Progress is { Total: > 0 } p ? $"{p.Done} / {p.Total} pairs" : "Computing repairs…";
+
     internal static Control LiveState(JumbleRepairs live, string idleText, TokenSet t, Action<UserEvent> onAsk, Action<UserEvent> onStop)
     {
         var box = new HBoxContainer { Name = "LocalBody_repair_list" };
         box.AddThemeConstantOverride("separation", t.Px("space.1"));
         (string text, string colour, DiagnosticState state, bool canStop) = live.Phase switch
         {
-            RepairPhase.Running => (live.Progress is { Total: > 0 } p ? $"{p.Done} / {p.Total} pairs" : "Computing repairs…", "text.dim", DiagnosticState.Pending, true),
+            RepairPhase.Running => (RunningWords(live), "text.dim", DiagnosticState.Pending, true),
             RepairPhase.Stopping => ("Stopping…", "text.dim", DiagnosticState.Pending, false),
             RepairPhase.Parsing => ("Reading rows…", "text.dim", DiagnosticState.Pending, false),
             RepairPhase.Cancelled => (live.CancelReason ?? "Stopped.", "text.dim", DiagnosticState.Pending, false),

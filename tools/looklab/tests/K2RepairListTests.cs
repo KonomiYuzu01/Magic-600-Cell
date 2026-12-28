@@ -21,6 +21,7 @@ internal static partial class Program
         (nameof(K2RepairOnePressNeverSendsTwoRequests), K2RepairOnePressNeverSendsTwoRequests),
         (nameof(K2RepairPreviousSolveNeverStays), K2RepairPreviousSolveNeverStays),
         (nameof(K2RepairLiveFlowProgressOffThreadAndEvidence), K2RepairLiveFlowProgressOffThreadAndEvidence),
+        (nameof(K2RepairProgressBuildsNothing), K2RepairProgressBuildsNothing),
     };
 
     private static readonly string K2RepDigestA = new('a', 64);
@@ -326,5 +327,18 @@ internal static partial class Program
         // SampleRows no longer blocks jumble.repair.focus / jumble.repair.stage, and LocalAccordion.Live includes repair_list.
         Check(!SampleRows.Has("jumble.repair.focus") && !SampleRows.Has("jumble.repair.stage"), "repair rows still in SampleRows");
         Check(LocalAccordion.Live.Contains("repair_list"), "LocalAccordion.Live lacks repair_list");
+    }
+
+    // Never: a step of the running list rebuilds the sections, so that a press on Stop or on a head is lost between down and up.
+    private static void K2RepairProgressBuildsNothing()
+    {
+        var local = new LocalAccordion(LocalAccordion.Live); int told = 0; local.Changed += () => told++;
+        local.SetCount("repair_list", 0, "1/90"); Equal(told, 1); local.SetCount("repair_list", 0, "2/90", quiet: true); Equal(told, 1);
+        var names = new Dictionary<string, string>(); Check(local.Header("repair_list", names).EndsWith("2/90", StringComparison.Ordinal), "the head keeps the old words");
+        local.SetCount("repair_list", 0, "2/90"); Equal(told, 1); local.SetCount("repair_list", 3); Equal(told, 2);
+        string host = Read("app/Chrome/Ui/JumbleHost.cs"), surface = Read("app/Chrome/Ui/JumbleSurface.cs");
+        K2P4InOrder(host[host.IndexOf("private void SyncLiveRepairs()", StringComparison.Ordinal)..], "a step", "Phase: RepairPhase.Running, Progress: not null", "quiet: true", "if (Surface.ShowsProgress(running)) return;", "Surface.SetRepair(");
+        string step = surface[surface.IndexOf("public bool ShowsProgress(", StringComparison.Ordinal)..]; step = step[..step.IndexOf("private string Head(", StringComparison.Ordinal)];
+        Check(!step.Contains("AddChild", StringComparison.Ordinal) && !step.Contains("Refresh", StringComparison.Ordinal) && step.Contains("shownRun != live.Job", StringComparison.Ordinal), "a step builds");
     }
 }

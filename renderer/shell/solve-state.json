@@ -89,7 +89,7 @@
   "InspectorModel": "Piece Scope Scopes SelectionCount SelectionKind fields rungs",
   "JumbleFeed": "State",
   "JumbleHost": "Checks Classes Contact Covers Nu Overlay OverlayLine PoseOf Repair RepairSteps RepairVariant Style TintLine cap capMarked certificate checkedCorrections coversError domainShown drawnOverlay drawnTint errorPoseDigest errors heightShown map meeting nuRevision nuState pieceMasks poseDigest refused results sliceNote totals totalsMarked",
-  "JumbleSurface": "checks covers drawn facts inspect liveRepairs repair repairSteps scrub",
+  "JumbleSurface": "checks covers drawn facts inspect liveRepairs repair repairSteps scrub shownRun",
   "KeptChecks": "entries pending released",
   "LifecycleAdapter": "_heard _lifecycle _practises _seat _texts _time",
   "LifecycleAdapter.SolveHost": "_unread",

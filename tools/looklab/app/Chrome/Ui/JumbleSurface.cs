@@ -38,6 +38,7 @@ public sealed partial class JumbleSurface : VBoxContainer
     private RepairSteps? repairSteps;
     private RepairScrub? scrub;
     private JumbleRepairs? liveRepairs;
+    private ulong? shownRun; // the running list that the sections were built for
     private bool repairCoverage;
     // The solver picked a repair row in the list, or pressed the live section / ask / stop controls.
     public event Action<RepairRow, UserEvent>? RepairPicked;
@@ -128,9 +129,23 @@ public sealed partial class JumbleSurface : VBoxContainer
         RefreshOrHold();
     }
 
+    // A step of the running list changes two texts in their place, five times a second: a rebuild would take the Stop button
+    // and the sections' heads from under the pointer, and a press on them would be lost. False: the sections must be built.
+    public bool ShowsProgress(JumbleRepairs live)
+    {
+        if (live.Phase != RepairPhase.Running || live.Job is null || shownRun != live.Job || !ReferenceEquals(live, liveRepairs)
+            || sections.GetNodeOrNull<Button>("LocalSection_repair_list") is not { } head) return false;
+        head.Text = Head("repair_list");
+        if (sections.GetNodeOrNull<Label>("LocalBody_repair_list/RepairStateText") is { } line) line.Text = RepairListControl.RunningWords(live);
+        return true;
+    }
+
+    private string Head(string section) => (Accordion.Open == section ? "▾ " : "▸ ") + Accordion.Header(section, names);
+
     public void Refresh()
     {
         TokenSet t = tokens();
+        shownRun = liveRepairs is { Phase: RepairPhase.Running } running ? running.Job : null;
         sentence.Visible = facts == null && !drawn;
         sections.Visible = jumbleSections && Accordion.Shown.Any();
         // The marks row sits space.3 below the top edge and is at most a control high (owner, 26 November 2026: the
@@ -143,7 +158,7 @@ public sealed partial class JumbleSurface : VBoxContainer
         foreach (string section in Accordion.Shown)
         {
             bool open = Accordion.Open == section;
-            Button header = ChromeWidgets.Tool((open ? "▾ " : "▸ ") + Accordion.Header(section, names), open ? "Close this section" : "Open this section; the open one closes", true);
+            Button header = ChromeWidgets.Tool(Head(section), open ? "Close this section" : "Open this section; the open one closes", true);
             header.Name = "LocalSection_" + section; header.Alignment = HorizontalAlignment.Left; header.SetPressedNoSignal(open);
             string id = section; header.Pressed += () =>
             {

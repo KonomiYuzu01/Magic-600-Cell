@@ -243,11 +243,12 @@ public sealed class LocalAccordion
 
     public int Count(string section) => counts[section].Count;
 
-    public void SetCount(string section, int count, string? status = null)
+    public void SetCount(string section, int count, string? status = null, bool quiet = false)
     {
         if (!counts.ContainsKey(section)) throw new ArgumentException("not a Local section: " + section);
         if (counts[section] == (count, status)) return;
-        counts[section] = (count, status); Safe.Raise(Changed);
+        counts[section] = (count, status);
+        if (!quiet) Safe.Raise(Changed); // Quiet: the caller changes the words that stand there itself.
     }
 
     // Opens a section and closes the open one; the open section again closes it.
