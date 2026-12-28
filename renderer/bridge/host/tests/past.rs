@@ -755,10 +755,13 @@ fn the_windows_way_through_a_record() {
     let session = at(&receipts, &["receipts"]).as_array().and_then(|all| all.last()).expect("a receipt");
     let epoch = at(session, &["after", "epoch"]).canonical();
     let request = at(session, &["request"]).as_str().unwrap().to_owned();
+    // The process counts its openings, and the other tests of this file have some too.
+    let opening = at(session, &["opening"]).canonical();
     let session = at(session, &["after", "session"]).as_str().unwrap().to_owned();
     let after = Value::Array(after);
     let told = json::object([("after", after), ("at", Value::Array(steps)), ("ready", ready), ("receipts", receipts)]);
     let told = told.canonical().replace(&session, "one session").replace(&epoch, "1").replace(&request, &"0".repeat(64));
+    let told = told.replace(&opening, "\"o2\"");
     let told = told.replace("{\"answer\"", "\n{\"answer\"") + "\n";
     let file = checkout().join("tools/looklab/tests/host_past_answers.json");
     if std::env::var_os("C600_WRITE_ANSWERS").is_some() {
