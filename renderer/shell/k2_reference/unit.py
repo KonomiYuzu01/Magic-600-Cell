@@ -22,6 +22,7 @@ import fixtures  # noqa: E402
 import play  # noqa: E402
 import private_record  # noqa: E402
 from driver import Stop  # noqa: E402
+from program import RUNTIME  # noqa: E402
 from record import JOURNAL  # noqa: E402
 
 SAFE = frozenset({"M4", "M6", "M8", "M10"})
@@ -84,6 +85,8 @@ def make(task_id: str, program: Path, out: Path, *, channel: str = "script", nam
         private_path = private.resolve()
     state = check.load(start_dir / f"{task_id}.json")
     env = {k: f"{{program}}/{build_rel}/{v}" for k, v in FIXED_ENV.items()} | {"M600_CHROME": "1", "M600_RUN_ID": unit_name}
+    if (program / RUNTIME).is_dir():  # program.py lays it there; a unit's environment finds no other
+        env["DOTNET_ROOT"] = f"{{program}}/{RUNTIME}"
     if set(env) & (set(play.OURS) | {private_record.VARIABLE}):
         raise Stop("fixture", "duplicate M600_* environment variable")
     config = {
