@@ -1073,7 +1073,7 @@ public sealed class ShellChrome
                 host.OwnLayers(pickKeys);
                 // ADR-D01.74: the key map names the shell's own keys, as the sample's names its own.
                 if (keyMap != null && frame.HostKeys.ContainsKey("E") && registry.Commands.TryGetValue("target.current.set", out var targetRow)) keyMap.Host["E"] = targetRow.Label;
-                if (keyMap != null && frame.HostKeys.ContainsKey("F10") && (host.Samples || !pickKeys)) keyMap.Host["F10"] = "Inactive cells";
+                if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = host.Samples || !pickKeys ? "Inactive cells" : FilterRest.KeyWord;
                 if (keyMap != null && pickKeys && host.Samples)
                     foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
                 // K2 P2: the head shows the other puzzle now. The pick keys, their names in the key map and Local's sections

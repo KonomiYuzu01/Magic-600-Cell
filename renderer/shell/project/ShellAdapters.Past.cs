@@ -36,7 +36,7 @@ internal sealed class PastAdapter : IPastHost
         if (_seat is not { } seat) return;
         if (command == HistoryViews.OpenRow) { if (seat.Prepare() is { } busy) { seat.Frame.Say(busy, true); return; } EnsurePane(seat); _view.Open(PastView.ParseEntry(arg) ?? _selected?.Invoke(), this, asked); }
         else if (command == HistoryViews.CloseRow) { _view.Close(this, asked); DropPane(); }
-        else if (command == FreeViews.ReturnRow) _view.Committed(_present?.Invoke(), this, asked);
+        else if (command == FreeViews.ReturnRow) { if (seat.Prepare() is { } busy) { seat.Frame.Say(busy, true); return; } _view.Committed(_present?.Invoke(), this, asked); }
     }
 
     private void EnsurePane(AdapterSeat seat)
