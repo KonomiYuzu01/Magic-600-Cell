@@ -1511,6 +1511,30 @@ class Windows(Case):
         self.window.see()
         self.assertRaisesRegex(Stop, "lost focus", self.do, press("U"))
 
+    def test_a_copy_that_is_closing_is_no_fault(self):
+        """It answers no more, draws nothing or has lost its size while it still stands; then it is gone. One that stays so is a fault."""
+        unwilling = {"answers": lambda *at: False, "draw": lambda *at: None, "size": lambda *at: (0, 0)}
+        for name, broken in unwilling.items():
+            for stays in (False, True):
+                with self.subTest(name, stays=stays):
+                    self.setUp()
+                    self.opened()
+                    self.copy()
+                    self.window.see()
+                    began, real, sleep = self.clock.now, getattr(self.api, name), self.clock.sleep
+                    setattr(self.api, name, lambda handle, *at, real=real, broken=broken: broken() if handle == self.api.COPY else real(handle, *at))
+
+                    def gone(seconds):
+                        sleep(seconds)
+                        if self.clock.now > began + 4 and not stays:
+                            self.api.found, self.api.focus = [self.api.OURS], self.api.OTHER
+                    self.clock.sleep = gone
+                    if stays:
+                        self.assertRaisesRegex(Stop, "no answer from the program|wrong size", self.window.see)
+                    else:
+                        self.assertEqual((self.window.see()[1].get("copy"), self.api.drawn, self.api.focus), (None, self.api.OURS, self.api.OURS))
+                        self.assertLess(self.clock.now, began + 20)
+
     def test_the_copys_previews_count_too(self):
         self.opened()
         self.count.write_bytes(b"1\n")

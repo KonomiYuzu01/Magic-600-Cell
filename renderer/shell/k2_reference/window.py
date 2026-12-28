@@ -219,12 +219,25 @@ class Window:
             raise Stop("incomplete evidence", "the practice copy does not say when it puts up a preview")
 
     def shot(self) -> bytes:
+        """The picture of the window in front. A practice copy that is closing answers no more and still stands for a moment: that is no fault,
+        and the picture is then that of the unit's own window. A copy that stays and does not answer is one."""
         self.alive()
         self.follow()
+        if self.handle != self.home:
+            copy = self.handle
+            try:
+                return self.taken()
+            except Stop:
+                if not self.until(CLOSE, lambda: self.alive() or not self.api.exists(copy)):
+                    raise
+            self.follow()
         if not self.api.exists(self.handle):  # it closed its window, and has to end by itself now
             self.until(CLOSE, lambda: self.process.poll() is not None)
             self.alive()
             raise Stop("no answer from the program", "it closed its window and still runs")
+        return self.taken()
+
+    def taken(self) -> bytes:
         if not self.api.answers(self.handle):
             raise Stop("no answer from the program", "its window does not answer")
         if self.api.size(self.handle) != SIZE:
