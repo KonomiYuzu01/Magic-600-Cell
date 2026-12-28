@@ -34,6 +34,8 @@ import unit as unit_mod  # noqa: E402
 TABLE_PATH = HERE / "rehearse.json"
 DRIVE_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>]*|/(?:Users|home)/[^\s\"'<>]*")
 MODS = {"Ctrl", "Alt", "Shift"}
+WORK = 120  # seconds that work beside the window may take
+VIEW_KEY = {"do": "press", "key": "F2", "with": []}  # chooses the Global view
 START_ACT = "start the program on the given session folder"
 RESTART_ACT = "start a new process on the same session folder"
 CRITICAL_CMDS = frozenset({
@@ -124,6 +126,14 @@ def classify_all_steps(table: dict | None = None) -> dict[str, int]:
 
 
 def plan_batches(script_id: str, step: dict, operands: dict, table: dict) -> tuple[list[list[dict]] | None, str | None]:
+    """What a person does for a step, one list for each decision, or why nobody can do it. `before` holds what leads to a step's key or
+    typed row: the view that it needs, or the control that it is about."""
+    batches, missing = planned(script_id, step, operands, table)
+    first = table["before"].get(f"{script_id}.{step['id']}")
+    return ([list(first), *batches] if first and batches is not None else batches), missing
+
+
+def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[list[list[dict]] | None, str | None]:
     sid, act, cmd = f"{script_id}.{step['id']}", step.get("act"), step.get("command")
     if act in (START_ACT, RESTART_ACT) or cmd == "session.resume":
         return [], None
@@ -141,7 +151,10 @@ def plan_batches(script_id: str, step: dict, operands: dict, table: dict) -> tup
             return [list(spec["actions"])], None
         if spec["kind"] == "draft_twist":
             tk = twist_key(step, operands, table)
-            return ([palette_call("> input.destination.set draft"), [tk]], None) if tk else (None, "no grip twist key")
+            phase = (step.get("arguments") or {}).get("phase", {}).get("value")
+            chosen = [palette_call(f"> operation.phase.select {phase}")] if phase else []
+            # A page's keys act once a view is chosen, and the search leaves none chosen.
+            return ([palette_call("> input.destination.set draft"), *chosen, [VIEW_KEY, tk]], None) if tk else (None, "no grip twist key")
         if spec["kind"] == "confirm":
             follow = {"do": "press", "key": "Enter" if spec["confirm"] else "Escape", "with": []}
             return [palette_call(format_palette(step, operands)), [follow]], None
@@ -167,6 +180,12 @@ def read_stream_rows(rec: private_record.Record | None) -> list[dict]:
         except ValueError:
             break
     return rows
+
+
+def at_work(rows: list[dict]) -> bool:
+    """Whether the host began work beside the window in these rows and has not told its end."""
+    told = [(r["body"]["kind"], r["body"].get("id")) for r in rows if r["body"].get("from") == "host" and r["body"].get("work") == "job"]
+    return any(kind == "begin" and ("end", number) not in told for kind, number in told)
 
 
 def journal_state(world: Path, practice: bool = False) -> dict:
@@ -206,12 +225,18 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
     if not wids:
         if reason := table["uncompared"].get(cmd) or table["uncompared"].get(sid):
             return "not compared", reason
+        if want_out == "refused" and after_j.get("last") == before_j.get("last") and after_j.get("length") == before_j.get("length"):
+            return "not compared", table["uncompared"]["refused"]
         where = " (the record has no row of a practice copy)" if step.get("in") == "practice" else ""
         return "failed", f"host record showed no dispatch for {cmd}{where}"
     ends = [b for b in bodies if b.get("kind") == "end" and b.get("id") in wids]
     if not ends:
         return "failed", f"host record showed no end fate for {cmd}"
     fate = ends[-1].get("fate")
+    if fate == "running":  # the work goes on beside the window under a number of its own, and its end tells
+        work = {b["id"] for b in bodies if b.get("kind") == "begin" and b.get("work") == "job" and b.get("command") in
+                {d.get("command") for d in bodies if d.get("kind") == "begin" and d.get("work") == "dispatch" and d.get("id") in wids}}
+        fate = next((b.get("fate") for b in reversed(bodies) if b.get("kind") == "end" and b.get("work") == "job" and b.get("id") in work), fate)
     if want_out == "done" and fate not in ("committed", "completed"):
         return "failed", f"expected done but host recorded fate {fate}"
     if want_out == "refused":
@@ -340,13 +365,19 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             practice = st.get("in") == "practice"
             bs, bj, bo, bev = len(read_stream_rows(u.record)), journal_state(parts.world, practice), sum(r["kind"] == "opened" for r in cur_ev), len(cur_ev)
             refused_call = any(send_call("act", {"actions": b})[1] for b in batches if b)
+            until, waited = clock.monotonic() + WORK, False
+            while not refused_call and clock.monotonic() < until and at_work(read_stream_rows(u.record)[bs:]):
+                clock.sleep(0.2)
+                waited = True
+            if waited:  # one more look: the picture shows its end
+                send_call("act", {"actions": [{"do": "wait", "ms": 300}]})
             new_ev = ev_rows()
             status, why = ("failed", "driver refused action batch") if refused_call else verify_step(
                 script["id"], st, read_stream_rows(u.record)[bs:], bj, journal_state(parts.world, practice),
                 bo, sum(r["kind"] == "opened" for r in new_ev), state_map, prev_exp, tbl, new_ev[bev:])
-            entry = {"id": st["id"], "status": status, "why": why}
+            entry = {"id": st["id"], "status": status, "why": why, "after_picture": pic(u.frame)}
             if status == "failed":
-                entry |= {"before_picture": pic(before_frame), "after_picture": pic(u.frame)}
+                entry["before_picture"] = pic(before_frame)
                 failed_ids.add(st["id"])
                 stopped_at = stopped_at or st["id"]
                 if st.get("command") in CRITICAL_CMDS or (st.get("expect") or {}).get("state") != prev_exp.get("state"):

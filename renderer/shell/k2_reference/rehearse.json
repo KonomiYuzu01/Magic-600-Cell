@@ -17,6 +17,10 @@
   "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
   "B10.5": {"kind": "confirm", "confirm": true, "reason": "file.log.import asks to confirm; press Enter to confirm"}
  },
+ "before": {
+  "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
+  "B1.7b": [{"do": "press", "key": "F2", "with": []}]
+ },
  "missing": {
   "B2.3": "no typed display-filter toggle row in live Filters adapter",
   "B3.1b": "target.current.set has no typed piece/destination argument in live mode",
@@ -44,6 +48,7 @@
  },
  "uncompared": {
   "B6.2b": "typed text is not written to the private record; the next step compiles it",
+  "refused": "the window refused it before the host, and the solve stands as it stood; its words are in the picture",
   "help.open": "help overlay visibility is not written to the private record",
   "transient.close": "overlay close and focus return are not written to the private record",
   "camera.rotate": "camera pose is not written to the private record or journal",

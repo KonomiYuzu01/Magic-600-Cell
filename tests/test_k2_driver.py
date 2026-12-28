@@ -1247,6 +1247,22 @@ class Windows(Case):
         self.assertEqual((drag[:3], drag[-2:], len(drag)), (
             [("move", 0, 100), ("button", "left", True), ("move", 10, 90)], [("move", 100, 0), ("button", "left", False)], 13))
 
+    def test_a_keyboard_is_a_us_one_by_its_keys_and_not_by_its_language(self):
+        codes = {window.SCAN[name]: sign for name, sign in window.SIGNS.items()}
+        self.assertEqual(len(codes), 47)
+
+        class Machine:
+            GetWindowThreadProcessId = staticmethod(lambda handle, out: 1)
+
+            def __init__(self, layout, swapped=False, **other):
+                self.signs = codes | {window.SCAN[name]: sign for name, sign in other.items()}
+                self.GetKeyboardLayout, self.GetSystemMetrics = lambda thread: layout, lambda which: int(swapped)
+                self.MapVirtualKeyExW = lambda key, kind, held: (key if kind == 3 else ord(self.signs[key])) if held == layout else 0
+        for machine, wanted in ((Machine(0x04090409), window.US), (Machine(0x08040804), window.US), (Machine(0x08040804, True), 0),
+                                (Machine(0x04070407, Y="Z", Z="Y"), 0x0407), (Machine(0x08090809, Apostrophe="#"), 0x0809),
+                                (Machine(0x04090409, A="Q"), 0)):
+            self.assertEqual(window.Api.keyboard(machine, 7), wanted)
+
     def test_an_event_as_windows_takes_it(self):
         desktop = (-1920, 0, 4480, 1440)
 

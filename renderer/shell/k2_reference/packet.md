@@ -337,7 +337,7 @@ units of section 11.
 
 Run 2's pass rule is the owner's to decide and still open. Take it from the owner's record, never from this packet.
 
-The machine, before the first unit: a US keyboard layout, the mouse buttons not swapped, the shortcut for sticky keys off, no program
+The machine, before the first unit: a keyboard with the keys of a US one, whatever its language, the mouse buttons not swapped, the shortcut for sticky keys off, no program
 that comes to the front by itself, a sign-in of Claude Code made for these runs in a folder of its own, the list of private texts, and
 a .NET runtime outside of the user's home folder. The folder of that sign-in lies outside of the home folder too: its path stands in the
 client's environment, and a path through the home folder names the person, so that no unit would begin. Nobody uses the machine while a

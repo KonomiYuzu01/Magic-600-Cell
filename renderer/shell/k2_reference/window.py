@@ -42,6 +42,10 @@ RUNS = ((0x01, "Escape 1 2 3 4 5 6 7 8 9 0 Minus Equal Backspace Tab Q W E R T Y
         (0x38, "Alt Space"), (0x3B, "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10"), (0x57, "F11 F12"), (0xE047, "Home Up PageUp"),
         (0xE04B, "Left"), (0xE04D, "Right"), (0xE04F, "End Down PageDown Insert Delete"))
 SCAN = {name: first + number for first, names in RUNS for number, name in enumerate(names.split())}
+# What each key with a character gives by itself on a US keyboard.
+SIGNS = {name: name for name in SCAN if len(name) == 1} | {
+    "Minus": "-", "Equal": "=", "BracketLeft": "[", "BracketRight": "]", "Semicolon": ";", "Apostrophe": "'", "QuoteLeft": "`",
+    "Backslash": "\\", "Comma": ",", "Period": ".", "Slash": "/"}
 BUTTONS = {"left": (0x0002, 0x0004, 1), "right": (0x0008, 0x0010, 2)}  # the flags for down and up, and the virtual key
 POINTER = ("move", "button", "wheel")
 CLASS = "Engine"  # of every window that Godot opens: a tooltip of Windows on the title bar is none
@@ -433,7 +437,7 @@ class Api:
                 "SetForegroundWindow": (number, handle), "WindowFromPoint": (handle, ctypes.c_longlong),
                 "GetAncestor": (handle, handle, number), "SendInput": (number, number, out, number), "GetCursorPos": (number, out),
                 "GetSystemMetrics": (number, number), "GetAsyncKeyState": (ctypes.c_short, number),
-                "MapVirtualKeyW": (number, number, number), "GetKeyboardLayout": (handle, number),
+                "MapVirtualKeyW": (number, number, number), "MapVirtualKeyExW": (number, number, number, handle), "GetKeyboardLayout": (handle, number),
                 "PostMessageW": (number, handle, number, long, long),
                 "SendMessageTimeoutW": (long, handle, number, long, long, number, number, out),
                 "PrintWindow": (number, handle, handle, number), "GetDC": (handle, handle), "ReleaseDC": (number, handle, handle),
@@ -543,9 +547,15 @@ class Api:
         return self.GetAsyncKeyState(key) < 0
 
     def keyboard(self, window: int) -> int:
-        """The language of the window's keyboard, or 0 if left and right are swapped on the mouse."""
+        """US if each key of the window's keyboard gives what it gives on a US one, else the keyboard's language, or 0; 0 too if left
+        and right are swapped on the mouse. Keyboards of other languages have the same keys, as the Chinese ones do. What their input
+        method makes of typed letters does not matter here: the driver sends a text as characters."""
         layout = self.GetKeyboardLayout(self.GetWindowThreadProcessId(window, None)) or 0
-        return 0 if self.GetSystemMetrics(23) else layout & 0xFFFF
+        if self.GetSystemMetrics(23):
+            return 0
+        same = all(self.MapVirtualKeyExW(self.MapVirtualKeyExW(SCAN[name], 3, layout), 2, layout) & 0xFFFF == ord(sign)
+                   for name, sign in SIGNS.items())
+        return US if same else layout & 0xFFFF if layout & 0xFFFF != US else 0
 
     def draw(self, window: int, width: int, height: int) -> bytes | None:
         """What the window draws inside its frame, whatever lies over it, as rows of BGRX."""

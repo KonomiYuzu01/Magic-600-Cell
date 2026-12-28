@@ -17,6 +17,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -38,6 +39,7 @@ KEPT = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMB
 NAMING = ("USERNAME", "USERDOMAIN", "COMPUTERNAME", "USERPROFILE", "ONEDRIVE")
 FOLDERS = ("events", "files", "home/roaming", "home/local", "temp")
 TIME = 1_767_225_600  # of every file at the start: 1 January 2026, in seconds since 1970
+HELD = re.compile(r"/(DXCache|D3DSCache)/", re.I)  # the graphics driver's own caches, which it keeps to itself while the program runs
 SETTINGS = ("settings.json", "settings.local.json", "CLAUDE.md")  # with one of these a sign-in changes what the client does
 # What a client looks for in its working folder and in all folders above it, and tells the solver of by itself.
 BESIDE = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude", ".mcp.json", ".git")
@@ -179,5 +181,7 @@ class Search:
             except FileNotFoundError:  # it is gone again
                 continue
             except OSError:
+                if HELD.search(name) and not self.within("", name.encode()):
+                    continue  # looked at again next time
                 found.append(f"{'a file' if self.within('', name.encode()) else name} cannot be read")
         return found
