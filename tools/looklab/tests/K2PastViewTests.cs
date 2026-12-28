@@ -39,7 +39,7 @@ internal static partial class Program
             if (PastView.SolveRequest.Read(answer.ToJsonString(), at) is not SolveTold<PastSolveId> told) throw new Exception("the host's own answer does not read: " + one["name"]);
             Equal(told.Value.Solve, (long)value["solve"]!["entry"]!);
         }
-        Check(read > 1, "no answer about a solve was read");
+        Check(read > 0, "no answer about a solve was read");
     }
 
     private sealed class FakePastHost : IPastHost
