@@ -295,7 +295,13 @@ internal static partial class Program
         // Convert, preview and save the recording: none of them sends operation.phase.edit or macro.replace!
         MacroPress convert = macros.Press(RecordingCall.Convert, "rec:r1");
         K2MacArgs(convert, RecordingCall.Convert, """{"recording":"r1","target":"draft"}""");
-        macros.Take(host.Convert("r1")); K2MacFrames(macros, host);
+        CommandReceipt converted = host.Convert("r1");
+        foreach (CommandOutcome ran in new[] { CommandOutcome.Committed, CommandOutcome.NoEffect })
+        {
+            Equal(macros.Sent(convert, new SentCall(SentState.Ended) { Receipt = converted with { Outcome = ran, Message = "" } }), null, "a recording that became a draft");
+            Equal(macros.Refused, null, "a press that ran stands as refused");
+        }
+        macros.Take(converted); K2MacFrames(macros, host);
         MacroPress preview = macros.Press(PreviewWords.BuildRow, "rec:r1");
         K2MacArgs(preview, PreviewWords.BuildRow, """{"draft":{"record":"draft/recording/r1"}}""");
         K2MacNotSent(macros.Press(LibraryModel.SaveRow, "rec:r1"), null, "ask name");

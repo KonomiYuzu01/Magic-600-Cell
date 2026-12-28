@@ -150,6 +150,8 @@ public sealed class SolveRecordings
     public static string? PlainRefusal(CommandReceipt? receipt, string? fallback)
     {
         if (receipt == null) return RowWords.Plain(fallback);
+        // A call that ran has no words of refusal, and its receipt an empty message.
+        if (receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) return null;
         if (receipt.Outcome == CommandOutcome.Unknown) return SessionFeed.OutcomeUnknown;
         string msg = receipt.Message ?? "";
         return receipt.Code switch

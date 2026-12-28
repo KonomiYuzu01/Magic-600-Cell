@@ -15,7 +15,7 @@ internal sealed class PastAdapter : IPastHost
     private PastViewPanel? _panel;
     private bool _openingPane;
     private Func<long, (int? Step, int Total)>? _describe;
-    private Func<long?>? _selected, _newest;
+    private Func<long?>? _selected, _present;
 
     public bool Handles(string command, string? arg) => PastView.Handles(command, arg);
     public string? Unavailable(string command, string? arg) => _view.Unavailable(command, arg, _seat?.Feed.Last != null);
@@ -26,17 +26,17 @@ internal sealed class PastAdapter : IPastHost
     public PaneRect? StageRect() => _panel?.StageRect();
     public void Room(bool hasSlot, bool fits) => _view.SetRoom(hasSlot, fits);
     public void BindFailed(string why) => _view.BindFailed(why);
-    public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> newest)
-    { (_seat, _describe, _selected, _newest) = (seat, describe, selected, newest); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
+    public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> present)
+    { (_seat, _describe, _selected, _present) = (seat, describe, selected, present); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
     public void Detach()
-    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); (_seat, _describe, _selected, _newest) = (null, null, null, null); }
+    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); (_seat, _describe, _selected, _present) = (null, null, null, null); }
 
     public void Execute(string command, string? arg, UserEvent? asked)
     {
         if (_seat is not { } seat) return;
         if (command == HistoryViews.OpenRow) { if (seat.Prepare() is { } busy) { seat.Frame.Say(busy, true); return; } EnsurePane(seat); _view.Open(PastView.ParseEntry(arg) ?? _selected?.Invoke(), this, asked); }
         else if (command == HistoryViews.CloseRow) { _view.Close(this, asked); DropPane(); }
-        else if (command == FreeViews.ReturnRow) _view.Committed(_newest?.Invoke(), this, asked);
+        else if (command == FreeViews.ReturnRow) _view.Committed(_present?.Invoke(), this, asked);
     }
 
     private void EnsurePane(AdapterSeat seat)
