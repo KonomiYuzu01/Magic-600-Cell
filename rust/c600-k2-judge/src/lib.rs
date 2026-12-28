@@ -178,7 +178,7 @@ impl Report {
                 "command_epoch" => {
                     input.inspect(&frame)?;
                     fold.reopen(nat(&frame.value, "epoch")?)?;
-                    fold.boundary("epoch", self.frame)
+                    fold.resumed(&index,self.frame)
                 }
                 "command_action" => {
                     let tx = field(&frame.value, "transaction")?;

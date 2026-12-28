@@ -1282,6 +1282,7 @@ impl Turns {
             services::accept(&mut self.services, layer);
         }
         self.solve.open(self.at.revision.epoch);
+        self.solve.drafts(&self.services, false);
         self.steps.get_or_insert_default();
     }
 
@@ -1319,6 +1320,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             layer.end_document_jobs();
         }
+        self.solve.drafts(&self.services, true);
         self.services.end();
         self.reconcile(None);
         for mut step in self.take_steps() {

@@ -146,6 +146,8 @@ fn works(told: &Told) -> Vec<Work> {
             "done" => &["id", "state"],
             "frame" => &["epoch", "id", "row", "frame", "order", "previews", "state", "actions"],
             "delivery" => &["epoch", "id", "row", "frame"],
+            "past" => &["epoch", "id", "row", "frame", "order", "state"],
+            "state" => &["opening", "end", "state"],
             other => panic!("a row of the kind {other}"),
         };
         let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
@@ -414,7 +416,7 @@ fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
         "stop",
         "superseded",
         "unknown_outcome",
-        "press", "pressed", "previews", "look", "handed", "done", "frame", "delivery",
+        "press", "pressed", "previews", "look", "handed", "done", "frame", "delivery", "past", "state",
     ];
     let digest =
         |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));

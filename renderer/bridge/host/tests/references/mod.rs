@@ -1,4 +1,4 @@
-//! ABI 12 extension of the shared fake table. The fixture uploads a lattice snapshot.
+// ABI 12 extension of the shared fake table. The fixture uploads a lattice snapshot.
 use crate::common::{support, Shim};
 use c600_display::produce;
 use c600_render::abi::*;
@@ -87,14 +87,18 @@ unsafe extern "C" fn reference_stop(ctx: *mut c_void, ticket: u64) -> i32 {
     unsafe { fake(ctx) }.reference_stop(ticket).map_or_else(|s| s.0, |_| 0)
 }
 
-pub fn install(host: &mut ShellHost) -> u64 {
-    let table = ReferenceFunctions {
+pub fn table() -> ReferenceFunctions {
+    ReferenceFunctions {
         reference_create, reference_prepare, reference_retire, frame_submit_references, frame_reference,
         pick_poll_reference, reference_render, reference_read, reference_stop,
-    };
+    }
+}
+
+pub fn install(host: &mut ShellHost) -> u64 {
+    let table = table();
     // SAFETY: these are the callbacks of this host's still-live shim.
     unsafe { host.bind_references(table) };
-    let assets = crate::checkout().join("assets");
+    let assets = super::checkout().join("assets");
     let state = c600_kernel::Kernel::load(&assets).unwrap().solved();
     let geometry = produce::GeometryInput::load(&assets).unwrap();
     let revision = produce::revision(&geometry.identity, 1, &state);
