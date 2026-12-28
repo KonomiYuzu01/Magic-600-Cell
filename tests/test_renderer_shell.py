@@ -4906,6 +4906,9 @@ class ControlRows(unittest.TestCase):
         ("Rewards", "AppearancePanel.cs", "Name = SettingsList.RewardsControl", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
         ("Rewards of one moment", "AppearancePanel.cs", "Name = SettingsList.MarkControl(occasion)", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
         (None, "AppearancePanel.cs", "Sound", "sound.set", "RowsSettings.cs", "command is SettingRows.SoundRow"),
+        ("Export macros", "SolveMacrosPanel.cs", 'exp.Name = "MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
+        ("Import macros", "SolveMacrosPanel.cs", 'imp.Name = "MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),
+        ("Confirm macro import", "MacroFilesSheet.cs", "importBtn.Name = ImportName", "file.macro.import", "SessionServices.cs", "case MacroImport:"),
     )
 
     @classmethod

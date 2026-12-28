@@ -159,6 +159,7 @@ public sealed class SolveMacros
     // Whether another panel shows the name of a macro: the library is then read for its tile, also with the dock out of sight.
     // asked: when a macro whose effect is still worked out was last looked for.
     private bool names; private long asked;
+    private readonly HashSet<string> marked = new(StringComparer.Ordinal);
     private (SolveLibraryPage? Page, string Filter, IReadOnlyList<SolveMacro> Rows) matched = (null, "", Array.Empty<SolveMacro>());
     public event Action? Changed;
     // The whole library is read, and another panel had asked for a macro of it.
@@ -218,7 +219,27 @@ public sealed class SolveMacros
     private void Forget()
     {
         (Present, Asked, Refused, Active, names) = (null, null, null, "Core", false);
-        List.Forget(); Chosen.Forget(); Draft.Forget(); Blocks.Close();
+        marked.Clear(); List.Forget(); Chosen.Forget(); Draft.Forget(); Blocks.Close();
+    }
+
+    public bool IsMarked(string record) => marked.Contains(record);
+    public int MarkedCount => marked.Count;
+    public void ToggleMark(string record) { if (!marked.Add(record)) marked.Remove(record); Safe.Raise(Changed); }
+    public string JumbleWhy() => Draft.Shown?.Prepare.Refusal?.Code == SolveCrossing.NeedsOffCode ? Draft.Shown.Prepare.Refusal.Why : MacroFiles.JumbleOn;
+
+    public (IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets()
+    {
+        if (Present == null) return (Array.Empty<SolveMacro>(), SessionRows.NoSession);
+        if (Present.Mode != "jumble_off") return (Array.Empty<SolveMacro>(), JumbleWhy());
+        if (marked.Count > 0)
+        {
+            if (!List.Stands) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NotRead());
+            SolveMacro[] found = List.Shown!.Macros.Where(m => marked.Contains(m.Record)).ToArray();
+            if (found.Length < marked.Count && !List.Whole) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NamesUnread);
+            if (found.Length > 0) return (found, null);
+        }
+        return !Chosen.Stands ? (Array.Empty<SolveMacro>(), Chosen.Untold?.Why ?? NotRead())
+            : Chosen.Shown?.Macro is { } chosen ? (new[] { chosen }, null) : (Array.Empty<SolveMacro>(), Chosen.Shown?.Gone?.Why ?? NeedsMacro);
     }
 
     // Once a frame, after it was drawn: at most one reading, and none while the dock is out of sight (seen), a turn moves or a
@@ -472,16 +493,19 @@ public static class SolveMacroWords
     public static string Effect(SolveMacro macro) => Moved(macro) is not { } moved ? macro.Pending ? "What it moves is still worked out" : "What it moves is not known"
         : $"Moves pieces of {Number(moved.Count(one => one is { Key: >= 0, Value: > 0 }))} of the {Number(OrbitAtlas.Count)} orbits{(moved[-1] > 0 ? " and " + SolveHistory.Counted(moved[-1], "centre") : "")}; no certificate";
 
-    // How it was saved, as the host tells it, and whether a program had a part in it.
-    private static string? Origin(SolveMacroOrigin? of) => of == null ? null : string.Join(" \u00b7 ", new[]
+    private static string? Origin(SolveMacroOrigin? of)
     {
-        of.Kind switch
+        if (of == null) return null;
+        string? imp = MacroFiles.ImportLabel(of.Import);
+        string? kind = of.Kind switch
         {
-            "program" => "made by a program", "phase" => "from " + of.Phase, "kept" => "from a kept word",
-            "history" => of.First == of.Last ? $"from entry {Number(of.First ?? 0)} of the history" : $"from entries {Number(of.First ?? 0)} to {Number(of.Last ?? 0)} of the history", _ => of.Kind,
-        },
-        of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null,
-    }.Where(part => part != null));
+            "" => null, "program" => "made by a program", "phase" => "from " + of.Phase, "kept" => "from a kept word",
+            "history" => of.First == of.Last ? $"from entry {Number(of.First ?? 0)} of the history" : $"from entries {Number(of.First ?? 0)} to {Number(of.Last ?? 0)} of the history",
+            "typed" or "recorded" or "imported" => of.Kind, _ => MacroFiles.UnknownSource,
+        };
+        return string.Join(" \u00b7 ", new[] { kind, imp == null || (of.Kind == "imported" && imp == "imported") ? null : imp,
+            of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null }.Where(part => part != null));
+    }
 
     // A macro as the host gives it: where it is from, its length, when it was saved, its version, why the draft does not take it,
     // and the phases that hold it.

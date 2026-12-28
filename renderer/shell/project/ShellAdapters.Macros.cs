@@ -17,6 +17,8 @@ internal interface IMacrosAdapter : IShellAdapter
     void Redraw();
     /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
     void Name(string args, long letters);
+    (System.Collections.Generic.IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets();
+    System.Collections.Generic.IEnumerable<string> KnownNames();
 }
 
 internal static partial class ShellAdapters
@@ -48,6 +50,8 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
     }
 
     public SolveMacro? Macro(string record) => _macros.Macro(record);
+    public (System.Collections.Generic.IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets() => _macros.ExportTargets();
+    public System.Collections.Generic.IEnumerable<string> KnownNames() => _macros.List.Shown?.Macros.Select(m => m.Name) ?? Array.Empty<string>();
     public void Redraw() => _panel?.Refresh();
     public void Name(string args, long letters)
     {

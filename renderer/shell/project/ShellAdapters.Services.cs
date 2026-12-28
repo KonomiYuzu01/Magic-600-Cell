@@ -96,6 +96,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     private SessionServices? _services;
     private CodeText? _code;
     private QuestionSheet? _sheet;
+    private MacroFilesSheet? _macroSheet;
     // The question that the solver just decided on, until the close that follows from it.
     private Parting? _decided;
 
@@ -130,6 +131,9 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
         var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question);
         services.Gather = ShellAdapters.Surfaces.Settle;
+        services.ExportTargets = ShellAdapters.Macros.ExportTargets;
+        services.KnownMacros = ShellAdapters.Macros.KnownNames;
+        services.Macros.Changed += () => ShowMacroSheet(services, seat);
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -141,6 +145,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         (_seat, _gate, _losses, _services, Solve) = (null, null, null, null, null);
         (_sheet, _decided) = (null, null);
+        _macroSheet = null;
         ShellAdapters.Lifecycle.Texts(null);
     }
 
@@ -258,6 +263,18 @@ internal sealed class ServicesAdapter : IServicesAdapter
             seat.Frame.Overlays.AddChild(_sheet = new QuestionSheet(() => seat.Frame.Tokens));
         }
         return _sheet;
+    }
+
+    private void ShowMacroSheet(SessionServices services, AdapterSeat seat)
+    {
+        if (!ReferenceEquals(_services, services)) return;
+        if (_macroSheet == null && services.Macros.Shown != null)
+        {
+            _macroSheet = new MacroFilesSheet(services.Macros, () => seat.Frame.Tokens);
+            _macroSheet.Confirmed += () => Execute(MacroFiles.ImportRow, MacroFiles.ConfirmWord, UserEvent.Click(MacroFiles.SheetInput));
+            seat.Frame.Overlays.AddChild(_macroSheet);
+        }
+        _macroSheet?.Sync();
     }
 
     public string? Held() => _services?.Field.Held();

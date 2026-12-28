@@ -238,6 +238,10 @@
     "setup.search": { "short": "Run" },
     "work.changes.keep": { "short": "Keep" },
     "work.changes.keep@all": { "short": "Keep all" },
-    "work.changes.restore": { "short": "Put back" }
+    "work.changes.restore": { "short": "Put back" },
+    "file.macro.export": { "icon": "keymap.export", "short": "Export" },
+    "file.macro.check": { "icon": "package.install", "short": "Check file" },
+    "file.macro.import": { "icon": "package.install", "short": "Import" },
+    "file.macro.import@confirm": { "short": "Import" }
   }
 }
