@@ -10,8 +10,9 @@
 //! is. The solver names every role and the program none: the certified buffers are told beside them as a fact of the
 //! model, and the unfinished positions come in the order of their numbers, which says nothing else.
 //!
-//! A role belongs to the solve in which it was named ([`CommandLayer::completion`]): a scramble, a reset, an import and a
-//! practice copy begin without one, and an undo past such a beginning gives the roles of the solve before again.
+//! A role belongs to the solve in which it was named ([`CommandLayer::completion`]): a scramble, a reset and an import begin
+//! without one, and an undo past such a beginning gives the roles of the solve before again. A practice copy begins with
+//! those of its solve, which the host names there again by these rows.
 //! `solving/orbit` is the one source of the working orbit, for the filters and the short names too
 //! ([`CommandLayer::working_orbit`]).
 

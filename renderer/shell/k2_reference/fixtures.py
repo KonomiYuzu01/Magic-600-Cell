@@ -11,6 +11,7 @@ For a task that was made it holds then:
 - `M3/session/`: the solve that the program resumes. A unit gets a copy of its own; a resume writes into the folder.
 - `M6/practice/fixture.json`, for M6 alone: the start of the practice copy, as `session.practice` takes it; the record names
   it `practice_fixture`. The opening is an entry of the copy, so its prepared entries are read from it once it is open.
+- `M2/session/` holds a script that was never saved, where the program keeps one; the window's first layout has the history.
 - `M9/files/`, for M9 alone: every file that the research session is granted, at the path that is its name in the program's list.
   The session itself is not there: the program makes a new, empty one beside `M9/session`, and the files are granted to it then.
 - `M10/files/`, for M10 alone: the two logs. The folder is granted to the solve, and in the program's list each name begins with
