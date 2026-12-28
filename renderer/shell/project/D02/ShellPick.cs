@@ -38,6 +38,10 @@ public static class ShellPick
     /// <summary>How many clicks have selected something or nothing: a click on what is selected already is one more.</summary>
     public static int Clicks { get; private set; }
 
+    /// <summary>The clicks on the puzzle itself, and what the last one hit. A piece that was named, or that a row went on to
+    /// (<see cref="Choose"/>), is none: a script that waits for a click takes nothing else.</summary>
+    public static (int Count, Picked? Found) Pressed { get; private set; }
+
     /// <summary>K2: whether a click has not come back yet, so that the selection is not the one that the solver means.</summary>
     public static bool Picking => _click is not null || Pending.Exists(p => p.HoverAt is null && !p.Retired);
 
@@ -235,6 +239,7 @@ public static class ShellPick
                 if (take?.Invoke(picked) != true)
                 {
                     Clicks++;
+                    Pressed = (Pressed.Count + 1, picked);
                     if (Selection != picked)
                     {
                         Selection = picked;

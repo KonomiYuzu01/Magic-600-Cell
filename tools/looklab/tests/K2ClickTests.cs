@@ -86,9 +86,12 @@ internal static partial class Program
         string own = Repo(K2ClickViews).Replace("\r\n", "\n"), give = K2P4Body(own, "private void Give(HostLibrary library, AdapterSeat seat)");
         K2P4InOrder(give, "a gift", "return;", "ShellAdapters.Services.Held()", "library.OwnViewGive(seat.Host, asks.Number, gift)", "_view.Took();", "OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row,", "library.OwnViewLeave(seat.Host, asks.Number, true);");
         K2P4InOrder(K2P4Body(own, "private void Again(HostLibrary library, AdapterSeat seat)"), "the key", "_wish = null;", "seat.Prepare()", "library.OwnViewAgain(seat.Host, of)", "OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row, asked)", "library.OwnViewLeave(seat.Host, 0, false);");
-        K2P4InOrder(K2P4Body(own, "public void Step(ulong adopted)"), "a frame", "_view.Follow(host)", "_view.Clicked(D02.ShellPick.Clicks,", "Dress(seat);",
+        K2P4InOrder(K2P4Body(own, "public void Step(ulong adopted)"), "a frame", "_view.Follow(host)", "_view.Clicked(D02.ShellPick.Pressed.Count,", "Dress(seat);",
             "if (seat.Waits() || D02.ShellPick.Picking || ShellAdapters.Find.Seeks || !ShellAdapters.Filters.Told)", "return;", "Give(library, seat);", "Again(library, seat);");
         Equal(Regex.Matches(own, @"\b(Give|Again)\(library, seat\);").Count, 2, "a run begins elsewhere too");
+        // Only a click on the puzzle is for the script that waits: the next unfinished piece and a name typed into the field select, and no more.
+        string pick = Repo("renderer/shell/project/D02/ShellPick.cs"); Equal(Regex.Matches(pick, @"\bPressed = \(").Count, 1, "something else counts as a click on the puzzle");
+        K2P4InOrder(pick, "a click on the puzzle", "if (take?.Invoke(picked) != true)", "Pressed = (Pressed.Count + 1, picked);"); Check(!K2P4Body(pick.Replace("\r\n", "\n"), "public static void Choose(Picked? found)").Contains("Pressed", StringComparison.Ordinal), "a name counts as a click");
         // The host has the word on the selection, also on none, when it was told or its answer says so.
         var asked = new K2P5Host(); var filter = new SolveFilter(); Check(filter.Told(null) && !filter.Told(5), "nothing is told"); asked.Goes("saved"); filter.Follow(asked, 2);
         int? had = filter.Now!.SelectedPiece; Check(filter.Told(had) && !filter.Told(5), "the answer says it"); filter.Select(asked, 5); Check(filter.Told(5) && !filter.Told(had), "it is told"); filter.Select(asked, null); Check(filter.Told(null) && !filter.Told(5), "none is told");

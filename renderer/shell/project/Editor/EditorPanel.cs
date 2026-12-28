@@ -858,7 +858,7 @@ public sealed class EditorPanel : IShellModule
         }
         if (status == "asks")
         {
-            Say("the macro waits for your click: the views say for what");
+            Say("the script waits for your click: the views say for what");
             return;
         }
         if (status != "completed")

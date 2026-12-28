@@ -88,7 +88,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
         Pick(library, seat, panel);
         _marks.Step(seat, _view, adopted);
-        _view.Clicked(D02.ShellPick.Clicks, D02.ShellPick.Selection is { } chosen ? (chosen.Piece, chosen.Revision) : null);
+        _view.Clicked(D02.ShellPick.Pressed.Count, D02.ShellPick.Pressed.Found is { } chosen ? (chosen.Piece, chosen.Revision) : null);
         Dress(seat);
         // What the solver chose before a run is the run's: a click that has not come back, a piece that is being found, and the
         // host's word of either, which would void a run that reads the solver's choices.

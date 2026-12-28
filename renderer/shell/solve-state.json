@@ -373,7 +373,7 @@
   "ShellLocal": "Plan _linked",
   "ShellMotion": "_clip",
   "ShellPan": "Dragging Steps _from _offsets _pending _view",
-  "ShellPick": "Clicks _dropped _hits _misses _stale",
+  "ShellPick": "Clicks Pressed _dropped _hits _misses _stale",
   "ShellPreview": "active",
   "ShellRows": "DraftIds",
   "ShellScene": "chosenPalette colourTable followingExplore handedScene palette paletteNotice paletteStatus sceneLook sceneNotice sceneStatus tableDigest",
