@@ -49,7 +49,8 @@ import check  # noqa: E402
 
 FORMAT = "m600-k2-fixture/1"
 # What a line of the generator says of a start state that it made.
-MADE = {"task", "session", "puzzle", "state_digest", "history", "prepared", "locks", "library", "documents", "operands"}
+MADE = {"task", "session", "puzzle", "state_digest", "history", "prepared", "locks", "library", "documents", "operands",
+        "names"}
 ES_TASK = "ES"
 EJ_WORDS = HERE / "ej_words.json"
 EJ_TASKS = (
@@ -80,10 +81,13 @@ def digest(folder: Path) -> str:
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def on_screen(ty: str, value: object) -> str:
-    """The text under which the program shows an operand (`OrbitAtlas` in tools/looklab/app/Chrome/Model/Solving.cs)."""
+def on_screen(ty: str, value: object, written: str | None = None) -> str:
+    """The text under which the program shows an operand and reads it back. `written` is the generator's name of a piece or a place
+    (`O30.C3.bad`, `@O30.C3.bad`): its number is no name in the program."""
     if ty in ("PieceId", "PositionId"):
-        return f"{'pc' if ty == 'PieceId' else 'p'}{value:04}"
+        if not written or not re.fullmatch(rf"{'' if ty == 'PieceId' else '@'}O\d\d\.C\d+(\.[a-d]+)?", written):
+            raise ValueError(f"the generator gives no name of a {ty}: {written!r}")
+        return written
     if ty == "TermOrCommandId":
         rows = {row["id"]: row["label"] for row in check.load(check.TABLE)["commands"]}
         return check.load(check.DESIGN / "command-labels.json")["labels"].get(value, rows[value])
@@ -102,14 +106,14 @@ def complete(script: dict, operands: dict) -> dict:
                                   for name, spec in script["operands"].items()}}
 
 
-def names(task: dict, script: dict) -> dict[str, str]:
+def names(task: dict, script: dict, written: dict[str, str]) -> dict[str, str]:
     """The text for each name that the task gives to its solver. Several files under one name stand sorted: the script's own
     order would say which is which (M10's damaged log)."""
     several: dict[str, list[str]] = {}
     for name, spec in script["operands"].items():
         key = check.called(name, spec)
         if key in task.get("named", {}) and not name.endswith(".home"):  # a piece is named by its home
-            several.setdefault(key, []).append(on_screen(spec["type"], spec["value"]))
+            several.setdefault(key, []).append(on_screen(spec["type"], spec["value"], written.get(name)))
             if spec["type"] == "FileRef":
                 several[key].sort()
     named = {key: " and ".join(shown) for key, shown in several.items()}
@@ -158,7 +162,7 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
             os.utime(path, (FILE_TIME, FILE_TIME))
     if task["id"] == "M11":
         operands = {"control": CONTROL, "earlier": made["prepared"][0]["event"]}
-    record = {"format": FORMAT, **made, "operands": operands, "named": names(task, complete(script, operands)),
+    record = {"format": FORMAT, **made, "operands": operands, "named": names(task, complete(script, operands), made["names"]),
               "files_digest": digest(out / task["id"])}
     practice = f"{task['id']}/practice/fixture.json"
     if (out / practice).is_file():

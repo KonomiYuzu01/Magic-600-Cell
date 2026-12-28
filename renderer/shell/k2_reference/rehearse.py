@@ -88,8 +88,8 @@ def format_palette(step: dict, operands: dict) -> str:
         elif cmd == "orbit.switch" and isinstance(val, int):
             parts.append(f"O{val:02d}")
         elif cmd == "object.locate" and isinstance(val, int):
-            if k == "object":
-                parts.append(f"pc{val:04d}")
+            if k == "object":  # by the name that the solver is told, since the program reads no number
+                parts.append(operands[spec["operand"]].get("name") or str(val))
         elif cmd == "view.open" and isinstance(val, str) and re.fullmatch(r"e\d+", val):
             parts.append(f"history:{val[1:]}")
         elif cmd == "jumble.cap.name" and isinstance(val, int):
@@ -145,6 +145,11 @@ def plan_batches(script_id: str, step: dict, operands: dict, table: dict) -> tup
     return ([list(first), *batches] if first and batches is not None else batches), missing
 
 
+def told(text: str, operands: dict) -> str:
+    """A text of the table with the names of the start state's pieces and places in it (`{X}`)."""
+    return re.sub(r"\{([\w.]+)\}", lambda found: operands[found[1]]["name"], text)
+
+
 def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[list[list[dict]] | None, str | None]:
     sid, act, cmd = f"{script_id}.{step['id']}", step.get("act"), step.get("command")
     if act in (START_ACT, RESTART_ACT) or cmd == "session.resume":
@@ -160,7 +165,7 @@ def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[li
     if sid in table["steps"]:
         spec = table["steps"][sid]
         if spec["kind"] == "actions":
-            return [list(spec["actions"])], None
+            return [[a | ({"text": told(a["text"], operands)} if a["do"] == "type" else {}) for a in spec["actions"]]], None
         if spec["kind"] == "draft_twist":
             tk = twist_key(step, operands, table)
             phase = (step.get("arguments") or {}).get("phase", {}).get("value")
@@ -230,10 +235,10 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
         return ("ok", "program exited cleanly with code 0") if any(r["kind"] == "exit" and r.get("code") == 0 for r in ev_new) else ("failed", "no clean exit was recorded")
     if not cmd:
         return "not compared", table["uncompared"].get(sid, "step has no host command to compare")
-    want_hash = sha(cmd)
+    wanted = {sha(cmd), *([sha(table["told_as"][cmd])] if cmd in table["told_as"] else [])}
     bodies = [r["body"] for r in new_rows if r["body"].get("from") == "host"]
-    wids = {b["id"] for b in bodies if (b.get("kind") == "dispatch" and b.get("row") == want_hash)
-            or (b.get("kind") == "begin" and b.get("command") == want_hash)}
+    wids = {b["id"] for b in bodies if (b.get("kind") == "dispatch" and b.get("row") in wanted)
+            or (b.get("kind") == "begin" and b.get("command") in wanted)}
     if not wids:
         if reason := table["uncompared"].get(cmd) or table["uncompared"].get(sid):
             return "not compared", reason
@@ -323,6 +328,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
     task_id = task["id"]
     script = check.load(HERE / "scripts" / f"B{task_id[1:]}.json")
     operands = fixtures.complete(script, state.get("operands", {}))["operands"]
+    operands = {name: spec | ({"name": state["names"][name]} if name in state.get("names", {}) else {}) for name, spec in operands.items()}
     parts = play.Parts(unit_path, config, task, state, api, clock)
     surroundings.prepare(parts.world, parts.start / task_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
     u = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world))

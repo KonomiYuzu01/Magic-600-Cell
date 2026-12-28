@@ -53,7 +53,12 @@
   "B9.4b": "research.run.reproduce requires an open research session",
   "B9.5": "switching back from a research session requires an open research session"
  },
+ "told_as": {
+  "density.preset.set": "work.layout.set"
+ },
  "uncompared": {
+  "object.locate": "a search is a reading of the solve and writes no row; the piece is in the picture",
+  "view.committed": "the window drops the earlier state by itself and asks the host nothing",
   "B6.2b": "typed text is not written to the private record; the next step compiles it",
   "cancelled": "nothing went on to the host and the solve stands as it stood; the question is in the pictures",
   "refused": "the window refused it before the host, and the solve stands as it stood; its words are in the picture",

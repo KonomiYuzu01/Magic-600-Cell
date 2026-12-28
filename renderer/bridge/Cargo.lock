@@ -302,6 +302,7 @@ dependencies = [
  "c600-jumble-tool",
  "c600-kernel",
  "c600-module",
+ "c600-names",
  "c600-overlay",
  "c600-platform",
  "c600-render",

@@ -33,6 +33,7 @@ use std::sync::Arc;
 use c600_jumble::model::NP;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
+use c600_names::{Names, Object};
 use c600_session::disk::LOCK;
 use c600_shell_host::fixture::SESSION;
 use c600_shell_host::overlay;
@@ -188,6 +189,30 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
     std::fs::remove_dir_all(scratch).map_err(|error| format!("the session's copy: {error}"))
 }
 
+/// The names of the pieces and places among a start state's operands, in the form that the program shows and reads
+/// (`O30.C3.bad`, a place with `@`). The names' tables are made when the first one is asked for.
+fn written(
+    maker: &Maker,
+    names: &mut Option<Names>,
+    operands: &[(&'static str, Value)],
+) -> Result<Vec<(&'static str, Value)>, String> {
+    let mut told = Vec::new();
+    for (operand, value) in operands {
+        let Some(id) = value.as_i64().and_then(|id| usize::try_from(id).ok()) else { continue };
+        let object = match *operand {
+            "Q" | "X" | "Z" => Object::Piece(id),
+            "A" | "B" | "X.home" => Object::Position(id),
+            _ => continue,
+        };
+        if names.is_none() {
+            *names = Some(Names::new(maker.kernel.clone(), maker.exact.clone()).map_err(|error| error.0)?);
+        }
+        let name = names.as_ref().and_then(|names| names.typed(object)).ok_or("an operand is no piece and no place")?;
+        told.push((*operand, Value::String(name)));
+    }
+    Ok(told)
+}
+
 fn run_fixtures(
     assets: &Path,
     menu: &Path,
@@ -210,6 +235,7 @@ fn run_fixtures(
     let maker = Maker { kernel, exact, menu, words, root: assets.parent().unwrap_or(assets) };
     let host = Host::new(assets)?;
     let scratch = out.join("scratch");
+    let mut names = None;
     for &task in tasks {
         let label = if task.contains("-h") { "hidden EJ task" } else { task };
         let named = |error: String| format!("{label}: {error}");
@@ -231,6 +257,7 @@ fn run_fixtures(
                 ("locks", Value::Array(start.locks.into_iter().map(Value::Int).collect())),
                 ("library", Value::Array(start.library)),
                 ("documents", Value::Array(start.documents)),
+                ("names", object(written(&maker, &mut names, &start.operands).map_err(named)?)),
                 ("operands", object(start.operands)),
             ]);
             if let (Some(off), Some(heights)) = (start.off, start.heights) {

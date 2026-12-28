@@ -229,10 +229,14 @@ class Fixtures(unittest.TestCase):
                 record = self.records[task["id"]]
                 self.assertEqual(set(record["named"]), set(check.solver_view(task).get("named", {})))
                 self.assertTrue(all(isinstance(text, str) and text for text in record["named"].values()))
-        operands = self.records["M3"]["operands"]
+        # The names that the program shows and reads back, never a number: a solver types what it is told.
+        written = self.records["M3"]["names"]
         self.assertEqual(self.records["M3"]["named"], {
-            "X": f"pc{operands['X']:04}", "Z": f"pc{operands['Z']:04}",
-            "the two buffer places": f"p{operands['A']:04} and p{operands['B']:04}"})
+            "X": written["X"], "Z": written["Z"], "the two buffer places": f"{written['A']} and {written['B']}"})
+        for operand, name in [*written.items(), *self.records["M5"]["names"].items()]:
+            self.assertRegex(name, r"\A@?O\d\d\.C\d+(\.[a-d]+)?\Z")
+            self.assertEqual(name.startswith("@"), operand in ("A", "B", "X.home"))
+        self.assertEqual(written["X.home"], "@" + written["X"])
         self.assertEqual(self.records["M11"]["named"], {"this control": "Unlock orbit"})
         given = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items() if spec["given_by"] == "fixture"}
         self.assertEqual(self.records["M9"]["named"], {
