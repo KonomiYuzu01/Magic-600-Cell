@@ -10,6 +10,7 @@ namespace Magic600.Chrome;
 // placeholder icon font and to a short text that stands in when the font is not installed.
 public static class ChromeIcons
 {
+    public const string RowMeta = "row";
     // The size of the glyph of a drawn empty state; the frame sets it from the token set.
     public static int EmptySize { get; set; } = 48;
     public static IconSet? Set { get; private set; }
@@ -64,6 +65,6 @@ public static class ChromeIcons
             button.RemoveMeta("icon");
         }
         if (face.Text != null) { button.Text = face.Text; if (face.Icon != null) button.RemoveThemeFontOverride("font"); }
-        button.SetMeta("row", row);
+        button.SetMeta(RowMeta, row);
     }
 }

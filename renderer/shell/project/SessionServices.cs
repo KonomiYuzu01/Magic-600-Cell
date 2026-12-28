@@ -1262,10 +1262,16 @@ internal sealed class SessionServices
         return (Ends(".c600.json") || Ends(".c600.json.gz") ? "c600" : Ends(".log") ? "mpult" : "c600log", file);
     }
 
-    // The host's name of a file, or null and why there is none. A full path opens its folder to the session first; any other goes
-    // as it was typed, and the host says what it means.
+    // The host's name of a file, or null and why there is none. In a unit (`StartFolder` set), every path stays strictly
+    // inside the unit's `files` folder. Outside a unit, a full path opens its folder to the session first.
     private (string? File, string? Why) FileOf(string typed)
     {
+        if (StartFolder is { Length: > 0 } start)
+        {
+            var prefix = Path.GetFileName(Path.TrimEndingDirectorySeparator(start));
+            var (_, rel, bad) = FileChoice.ResolveIn(start, typed, prefix);
+            return rel == null ? (null, bad) : _off.Contains(prefix) ? (null, $"the folder of `{prefix}/{rel}` is not open") : (prefix + "/" + rel, null);
+        }
         var path = typed.Trim().Trim('"');
         if (!Path.IsPathFullyQualified(path))
         {

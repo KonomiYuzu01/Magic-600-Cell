@@ -562,6 +562,8 @@ internal static partial class Program
         tests.AddRange(K2MacroFilesTests());
         // K2: the live list of repairs in the window (Jumble).
         tests.AddRange(K2RepairListTests());
+        // K2 M9 and M11: research typed paths, folder file list, and F1 button help.
+        tests.AddRange(K2M9M11Tests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
