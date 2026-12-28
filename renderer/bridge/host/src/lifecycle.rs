@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use c600_command::layer::roles::Roles;
+use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
     CommandLayer, Error, Fate, FrameChain, FrameStamp, History, PresentedFrame, Profile, Receipt, Revision, Secret,
     Shell, ShownPreview, Status, Table,
@@ -738,6 +740,9 @@ struct Present {
     digest: String,
     orbits: Vec<usize>,
     policy: ProtectionMode,
+    /// The working orbit, the Target with its wanted piece and the buffers.
+    roles: Roles,
+    draft: CarriedDraft,
 }
 
 /// What `session.practice` by `args` copies when they name no fixture: the open solve as it is now.
@@ -756,51 +761,124 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     let layer = shell.turns()?.layer().map_err(fail)?;
     let way = layer.way_here().map_err(store_error)?;
     let (digest, orbits) = (head_digest(layer), layer.protected().orbits().to_vec());
-    Ok(Some(Present { way, digest, orbits, policy: layer.policy() }))
+    let mut roles = layer.roles().map_err(store_error)?;
+    // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
+    roles.target = roles.target.filter(|target| target.current || !way.is_empty());
+    Ok(Some(Present { way, digest, orbits, policy: layer.policy(), roles, draft: layer.carried_draft() }))
 }
 
-/// Makes the copy of the present state: the way there as one commit, letter for letter, then the policy and the locks,
-/// each by its own row.
+/// One step of the making of a copy.
+enum Making {
+    /// The way there, as one commit.
+    Way,
+    Row(&'static str, Value),
+    Draft,
+}
+
+/// `letters` as a recipe. One step of it holds as many letters as the kernel takes in one word.
+fn steps_of(letters: &[i64]) -> Value {
+    let word = |letters: &[i64]| {
+        let moves = letters.iter().copied().map(Value::Int).collect();
+        json::object([("kind", text("word")), ("moves", Value::Array(moves))])
+    };
+    Value::Array(letters.chunks(100_000).map(word).collect())
+}
+
+/// The rows that name `roles` again. The orbit comes first, since its row lets go of the others.
+fn naming(roles: &Roles) -> Vec<Making> {
+    let mut rows = Vec::new();
+    if let Some(orbit) = roles.orbit {
+        rows.push(Making::Row("orbit.switch", json::object([("orbit", Value::Int(orbit))])));
+    }
+    for (role, buffer) in ["A", "B"].into_iter().zip(&roles.buffers) {
+        let args = buffer.as_ref().map(|at| [("role", text(role)), ("position", Value::Int(at.position))]);
+        rows.extend(args.map(|args| Making::Row("buffer.assign", json::object(args))));
+    }
+    if let Some(target) = &roles.target {
+        let args = [("piece", Value::Int(target.wanted)), ("destination", Value::Int(target.place.position))];
+        rows.push(Making::Row(solving::TARGET_ROW, json::object(args)));
+    }
+    rows
+}
+
+/// Writes the draft of the solve in its copy: a scramble by the row that drew it, and any other draft by its letters, with
+/// the way of the table around Core by the row that put it there.
+fn redraft(
+    held: &Held,
+    shell: &mut Shell,
+    layer: &mut CommandLayer<JournalStore>,
+    draft: &CarriedDraft,
+) -> Result<(), Failure> {
+    if let Some(args) = &draft.scramble {
+        return press(held, shell, layer, "session.scramble", args.clone()).map(drop);
+    }
+    for (n, phase) in [(1, "Core"), (0, "Prepare"), (2, "Cleanup")] {
+        if n == 0 {
+            if let Some(way) = &draft.way {
+                // A refusal writes nothing, and the letters come below.
+                held.invoke(shell, layer, "setup.row.use", way.clone()).map_err(store_error)?;
+            }
+        }
+        if layer.current_draft().map_err(store_error)?[n] != draft.words[n] {
+            let word = json::object([("recipe", steps_of(&draft.words[n]))]);
+            press(held, shell, layer, solving::EDIT_ROW, json::object([("phase", text(phase)), ("word", word)]))?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes the copy of the present state: the way there as one commit, letter for letter, then the policy, the locks, what the
+/// solver named and the draft, each by its own row. A Target that the puzzle has turned away from is named before the way,
+/// so it is an old one in the copy too, and with it a way of the table that leads to it.
 fn repeat(
     ground: &mut Ground,
     shell: &mut Shell,
     layer: &mut CommandLayer<JournalStore>,
     present: &Present,
 ) -> Result<(), Failure> {
-    const WAY: &str = "operation.execute";
-    let mut presses = Vec::new();
-    if !present.way.is_empty() {
-        let word = |letters: &[i64]| {
-            let moves = letters.iter().copied().map(Value::Int).collect();
-            json::object([("kind", text("word")), ("moves", Value::Array(moves))])
-        };
-        // One step holds as many letters as the kernel takes in one word.
-        let steps = present.way.chunks(100_000).map(word).collect();
-        presses.push((WAY, c600_command::draft_args(&Value::Array(steps))));
-    }
+    let old = present.roles.target.as_ref().is_some_and(|target| !target.current);
+    let drafted = present.draft.words.iter().any(|word| !word.is_empty());
+    let draft = |now: bool| (drafted && now).then_some(Making::Draft);
+    // A scramble that stands in the draft would make the way a scramble's commit, and so another solve.
+    let early = old && present.draft.scramble.is_none();
+    let mut presses = if old { naming(&present.roles) } else { Vec::new() };
+    presses.extend(draft(early));
+    presses.extend((!present.way.is_empty()).then_some(Making::Way));
     if present.policy != ProtectionMode::Net {
         let args = [("policy", text(c600_command::store::policy_name(present.policy))), ("confirm", Value::Bool(true))];
-        presses.push(("protection.policy.set", json::object(args)));
+        presses.push(Making::Row("protection.policy.set", json::object(args)));
     }
     if !present.orbits.is_empty() {
         let orbits = present.orbits.iter().map(|orbit| Value::Int(*orbit as i64)).collect();
-        presses.push(("protection.orbit.set", json::object([("orbits", Value::Array(orbits))])));
+        presses.push(Making::Row("protection.orbit.set", json::object([("orbits", Value::Array(orbits))])));
     }
+    if !old {
+        presses.extend(naming(&present.roles));
+    }
+    presses.extend(draft(!early));
     // The copy is made and then replayed, with its start.
     let steps = presses.len();
     ground.part(0, 2 * steps + 1);
-    for (done, (row, mut args)) in presses.into_iter().enumerate() {
+    for (done, step) in presses.into_iter().enumerate() {
         if !ground.goes_on(done, steps) {
             return Err(fail("the opening was stopped"));
         }
-        if row == WAY {
-            args = json::object([("preview", Value::Int(rebuild_word(&ground.held, shell, layer, args)? as i64))]);
+        let held = &ground.held;
+        match step {
+            Making::Way => {
+                let preview = rebuild_word(held, shell, layer, c600_command::draft_args(&steps_of(&present.way)))?;
+                let args = json::object([("preview", Value::Int(preview as i64))]);
+                press(held, shell, layer, "operation.execute", args)?;
+            }
+            Making::Row(row, args) => drop(press(held, shell, layer, row, args)?),
+            Making::Draft => redraft(held, shell, layer, &present.draft)?,
         }
-        press(&ground.held, shell, layer, row, args)?;
     }
     ground.part(steps, 2 * steps + 1);
     let protection = (layer.protected().orbits(), layer.policy());
-    if head_digest(layer) != present.digest || protection != (&present.orbits, present.policy) {
+    let named = layer.roles().map_err(store_error)? == present.roles;
+    let drafted = layer.current_draft().map_err(store_error)? == present.draft.words;
+    if head_digest(layer) != present.digest || protection != (&present.orbits, present.policy) || !named || !drafted {
         return Err(fail("the practice copy differs from the solve"));
     }
     Ok(())
@@ -1099,6 +1177,10 @@ fn fill(
     // What makes a practice copy is no action of the solver in it, so it begins without notes.
     if row == "session.new" {
         fresh.file(NOTES, &layer.store().held_notes()).map_err(fail)?;
+    }
+    // But whose the words of its draft are goes with them, or a commit there would call them the solver's.
+    if let Some(present) = present.as_ref().filter(|present| !present.draft.handed.is_empty()) {
+        fresh.file(HANDED, &present.draft.handed).map_err(fail)?;
     }
     let digest = head_digest(&layer);
     drop(layer);

@@ -43,6 +43,7 @@
   "B9.5": "switching back from a research session requires an open research session"
  },
  "uncompared": {
+  "B6.2b": "typed text is not written to the private record; the next step compiles it",
   "help.open": "help overlay visibility is not written to the private record",
   "transient.close": "overlay close and focus return are not written to the private record",
   "camera.rotate": "camera pose is not written to the private record or journal",

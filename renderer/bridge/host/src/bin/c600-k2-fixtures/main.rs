@@ -149,6 +149,15 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
     {
         return Err("the resumed histories or locks are others than the made ones".to_owned());
     }
+    // No record says that a start state holds a draft or a name, so none may.
+    let (roles, draft) = (host.reading("solve.roles")?, host.reading("draft.phases")?);
+    let none = |value: &Value, key: &str| value.get(key) == Some(&Value::Null);
+    let buffers = roles.get("buffers").is_some_and(|held| none(held, "a") && none(held, "b"));
+    let phases = draft.get("phases").and_then(Value::as_array).unwrap_or_default();
+    let empty = |phase: &Value| phase.get("parts") == Some(&Value::Array(vec![]));
+    if !none(&roles, "orbit") || !none(&roles, "target") || !buffers || phases.len() != 3 || !phases.iter().all(empty) {
+        return Err("the start state holds a draft or a name that its record does not say".to_owned());
+    }
     host.close()?;
 
     if let (Some(want_off), Some(want_heights)) = (start.off, start.heights.as_ref()) {

@@ -1044,6 +1044,9 @@ fn never_2_repair_list_or_any_row_beyond_the_seven_is_refused() {
 #[test]
 fn never_3_reading_any_of_the_seven_rows_forbids_preview() {
     let table = PolicyTable::v2().unwrap();
+    let rec_ty = || Ty::Record(vec![("n".into(), exact(Ty::Nat)), ("w".into(), exact(Ty::Word))]);
+    let list_ty = || Ty::List(Box::new(exact(Ty::Word)));
+
     for name in V2_ADDED_ROWS {
         for author in [AuthorClass::Own, AuthorClass::ForkedBuiltIn] {
             for (kind, read_expr) in [("keyed", row(name)), ("keyless", read_snapshot(name, exact(Ty::Nat)))] {
@@ -1058,7 +1061,7 @@ fn never_3_reading_any_of_the_seven_rows_forbids_preview() {
                 let mut via_import = command_tool(preview_after(call_in("observer", "read_it", vec![])));
                 via_import
                     .modules
-                    .push(module("observer", vec![helper("read_it", vec![], exact(Ty::Nat), read_expr).exported()]));
+                    .push(module("observer", vec![helper("read_it", vec![], exact(Ty::Nat), read_expr.clone()).exported()]));
 
                 for (route, program) in [("direct", direct), ("helper", via_helper), ("import", via_import)] {
                     let run = admit_tool(&table, &program, author, &[]);
@@ -1073,7 +1076,96 @@ fn never_3_reading_any_of_the_seven_rows_forbids_preview() {
                         "{name} ({kind}, {route}, {author:?}): {run:#?}"
                     );
                 }
+
+                // Returning a word directly, through a helper, inside a record, inside a list, through an imported
+                // module, or writing a macro or draft row must also be refused.
+                let ret_direct = tool(vec![command(
+                    "go",
+                    vec![],
+                    exact(Ty::Word),
+                    let_("fact", read_expr.clone(), word(&[4])),
+                )]);
+
+                let mut ret_helper = tool(vec![command("go", vec![], exact(Ty::Word), call("make_word", vec![]))]);
+                ret_helper.modules[0].functions.push(helper(
+                    "make_word",
+                    vec![],
+                    exact(Ty::Word),
+                    let_("fact", read_expr.clone(), word(&[4])),
+                ));
+
+                let ret_record = tool(vec![command(
+                    "go",
+                    vec![],
+                    exact(rec_ty()),
+                    let_("fact", read_expr.clone(), record(vec![("n", var("fact")), ("w", word(&[4]))])),
+                )]);
+
+                let ret_list = tool(vec![command(
+                    "go",
+                    vec![],
+                    exact(list_ty()),
+                    let_("fact", read_expr.clone(), list(exact(Ty::Word), vec![word(&[4])])),
+                )]);
+
+                let mut ret_import =
+                    tool(vec![command("go", vec![], exact(Ty::Word), call_in("observer", "make_word", vec![]))]);
+                ret_import.modules.push(module(
+                    "observer",
+                    vec![helper("make_word", vec![], exact(Ty::Word), let_("fact", read_expr.clone(), word(&[4]))).exported()],
+                ));
+
+                let write_macro = command_tool(let_(
+                    "fact",
+                    read_expr.clone(),
+                    write_workspace("macro/step", exact(Ty::Word), word(&[4])),
+                ));
+
+                let write_draft = command_tool(let_(
+                    "fact",
+                    read_expr.clone(),
+                    write_workspace("solving/draft/core", exact(Ty::Word), word(&[4])),
+                ));
+
+                let write_draft_text = command_tool(let_(
+                    "fact",
+                    read_expr,
+                    write_workspace("solving/draft/core", exact(Ty::Text), Expr::Lit(Lit::Text("step".into()))),
+                ));
+
+                for (route, program) in [
+                    ("return-word", ret_direct),
+                    ("return-helper", ret_helper),
+                    ("return-record", ret_record),
+                    ("return-list", ret_list),
+                    ("return-import", ret_import),
+                    ("write-macro", write_macro),
+                    ("write-draft", write_draft),
+                    ("write-draft-text", write_draft_text),
+                ] {
+                    let run = admit_tool(&table, &program, author, &[]);
+                    assert_eq!(run.codes(), [NOT_GRANTED], "{name} ({kind}, {route}, {author:?}): {run:#?}");
+                    assert!(run.separation.reads_state, "{name} ({kind}, {route}, {author:?})");
+                    assert!(
+                        run.diagnostics[0].note.contains("LG3.13"),
+                        "{name} ({kind}, {route}, {author:?}): {run:#?}"
+                    );
+                }
             }
+        }
+    }
+
+    // Older rows keep the ruling of 26 November 2026: returning a word stays allowed there.
+    for older in ["positions", "choices"] {
+        for author in [AuthorClass::Own, AuthorClass::ForkedBuiltIn] {
+            let ret_word = tool(vec![command(
+                "go",
+                vec![],
+                exact(Ty::Word),
+                let_("fact", row(older), word(&[4])),
+            )]);
+            let run = admit_tool(&table, &ret_word, author, &[]);
+            assert!(run.is_admitted(), "older row {older}, {author:?} must allow returning a word: {run:#?}");
         }
     }
 }

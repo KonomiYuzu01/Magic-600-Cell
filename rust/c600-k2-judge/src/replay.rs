@@ -20,6 +20,7 @@ pub(crate) struct Fold<'a> {
     workspace: u64,
     protection: u64,
     locks: Vec<usize>,
+    layout: std::collections::BTreeMap<String, Value>,
     strict: bool,
     /// The policy that each action set which set one.
     policies: Vec<(u64, String)>,
@@ -73,6 +74,7 @@ impl<'a> Fold<'a> {
             workspace: 0,
             protection: 0,
             locks: orbits(genesis)?,
+            layout: Default::default(),
             strict: false,
             policies: Vec::new(),
         };
@@ -102,6 +104,18 @@ impl<'a> Fold<'a> {
             ("before", text(&self.hash)),
             ("after", text(&self.hash)),
             ("first_difference", Value::Null),
+        ])
+    }
+
+    fn layout_digest(&self) -> Value {
+        text(&sha256_hex(Value::Object(self.layout.clone()).canonical().as_bytes()))
+    }
+
+    pub fn resumed(&self, index: &Index, frame: u64) -> Value {
+        extend(self.boundary("epoch",frame), [
+            ("head",int(index.head)), ("moves",index.tops(0)), ("layout",index.tops(1)),
+            ("layout_digest",self.layout_digest()), ("protection",int(self.protection)),
+            ("orbits",Value::Array(self.locks.iter().map(|&o|int(o as u64)).collect())),
         ])
     }
 
@@ -394,6 +408,15 @@ impl<'a> Fold<'a> {
             Value::Null
         };
         let head = index.get(index.head)?;
+        for write in writes(tx) {
+            let name = string(write,"name")?;
+            if history=="layout" || self.layout.contains_key(name) {
+                match field(write,"value")? {
+                    Value::Null => { self.layout.remove(name); }
+                    value => { self.layout.insert(name.to_owned(),value.clone()); }
+                }
+            }
+        }
         let mut home = std::collections::BTreeMap::new();
         if let Some(watch) = self.expect.get("pieces") {
             for p in watch.as_array().ok_or_else(|| bad("pieces"))? {
@@ -426,6 +449,7 @@ impl<'a> Fold<'a> {
             ("applied", int(head.applied)),
             ("moves", index.tops(0)),
             ("layout", index.tops(1)),
+            ("layout_digest", self.layout_digest()),
             ("steps", Value::Array(effect.steps)),
             ("effect_size", int(effect.size as u64)),
             ("effect_unit", text(if matches!(original, "jumble_move" | "jumble_word") { "pieces" } else { "slots" })),

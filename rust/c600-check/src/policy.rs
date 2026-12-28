@@ -580,6 +580,21 @@ pub fn admit_under(
             );
         }
     }
+    let reads_restricted_row = reached
+        .rows
+        .iter()
+        .any(|row| table.tier_row(row).is_some_and(|e| e.ruling == Ruling::In && e.classes.is_some()));
+    if reads_restricted_row
+        && !separation.prepares_previews
+        && (super::carries_word(&entry.result.ty) || reached.writes_word)
+    {
+        refuse(
+            NOT_GRANTED,
+            "a program that reads a jumbled-solve observation row prepares no preview and returns or writes no word \
+             (LG3.13, BND.39, OV-5)"
+                .into(),
+        );
+    }
     if capability.display == DisplayRule::NothingAfterStateRead
         && separation.reads_state
         && summary.effects.contains(&Effect::ChangeView)
@@ -648,6 +663,7 @@ struct Reachable<'a> {
     rows: BTreeSet<String>,
     workspace_reads: BTreeSet<&'a str>,
     choice_readers: BTreeSet<&'a str>,
+    writes_word: bool,
 }
 
 impl<'a> Reachable<'a> {
@@ -690,6 +706,17 @@ impl<'a> Reachable<'a> {
                             reached.rows.insert(query.clone());
                         }
                         reached.workspace_reads.insert(query);
+                    }
+                    Expr::WriteWorkspace { record, ty, .. } => {
+                        if super::carries_word(&ty.ty)
+                            || record == "draft"
+                            || record.starts_with("draft/")
+                            || record.starts_with("solving/draft")
+                            || record == "macro"
+                            || record.starts_with("macro/")
+                        {
+                            reached.writes_word = true;
+                        }
                     }
                     _ => {}
                 }

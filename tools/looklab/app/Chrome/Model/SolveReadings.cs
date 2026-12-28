@@ -114,7 +114,7 @@ public sealed record SolveWitness(string? Literal, string Before, string After);
 // One entry of a history. Entry is its stable number, by which alone something is asked of it (SolveRequests.Action); its
 // place in the list says nothing. State: applied, undone, not_undoable, or how it ended, with the entry EndedBy.
 public sealed record SolveEntry(long Entry, string Class, string? Row, string State, long? EndedBy, long Letters, string? Utc, SolveOrigin? Origin,
-    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice);
+    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice, string? Import = null);
 
 // A rollback that the last step belongs to: Landed of Of steps to the entry Target are done, and Resume goes on with it.
 public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, long? Target, SolveAction? Resume);
@@ -138,7 +138,7 @@ public sealed record SolveWord(string Alphabet, long Length, string Literal);
 public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal,
     SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false);
 // How it was saved, from which phase or entries, whether a program had a part in it, and how many ways of the program's table it has.
-public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways);
+public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null);
 public sealed record SolveMacroTile(int Lit, int Colour);
 // One turn of a macro's word: its letter, the cell that it turns, and how.
 public sealed record SolveTurn(int Letter, int Cell, string Turn);
@@ -296,7 +296,7 @@ public static class SolveRequests
         return new(e.GetProperty("entry").GetInt64(), e.GetProperty("class").GetString()!, Words(e, "row"), e.GetProperty("state").GetString()!, Number(e, "ended_by"), e.GetProperty("letters").GetInt64(),
             Words(e, "utc"), Origin(e.GetProperty("origin")),
             witness.ValueKind == JsonValueKind.Null ? null : new(Words(witness, "literal"), witness.GetProperty("pre").GetString()!, witness.GetProperty("post").GetString()!),
-            Place(e.GetProperty("partial")), actions, Notice(e));
+            Place(e.GetProperty("partial")), actions, Notice(e), MacroFiles.ReadImport(e));
     }
 
     private static SolveRollback? Rollback(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null
@@ -310,15 +310,15 @@ public static class SolveRequests
         if (word.ValueKind == JsonValueKind.Null && refusal == null) throw J.Error("macros", "a macro without a word says why");
         return new(reference.GetProperty("record").GetString()!, reference.GetProperty("version").GetInt64(), m.GetProperty("name").GetString()!, reference.GetRawText(),
             word.ValueKind == JsonValueKind.Null ? null : new(word.GetProperty("alphabet").GetString()!, word.GetProperty("length").GetInt64(), word.GetProperty("literal").GetString()!), refusal,
-            MacroOrigin(m.GetProperty("origin"), m.GetProperty("ways").GetArrayLength()), Words(m, "saved"), m.GetProperty("tile") is { ValueKind: JsonValueKind.Object } tile ? new(tile.GetProperty("lit").GetInt32(), tile.GetProperty("colour").GetInt32()) : null,
+            MacroOrigin(m.GetProperty("origin"), m.GetProperty("ways").GetArrayLength(), MacroFiles.ReadImport(m)), Words(m, "saved"), m.GetProperty("tile") is { ValueKind: JsonValueKind.Object } tile ? new(tile.GetProperty("lit").GetInt32(), tile.GetProperty("colour").GetInt32()) : null,
             m.GetProperty("note").GetString()!, m.GetProperty("effect") is { ValueKind: JsonValueKind.Array } effect ? effect.GetRawText() : null, m.GetProperty("pending").GetBoolean());
     }
 
-    private static SolveMacroOrigin? MacroOrigin(JsonElement of, int ways)
+    private static SolveMacroOrigin? MacroOrigin(JsonElement of, int ways, string? rowImport = null)
     {
-        if (of.ValueKind == JsonValueKind.Null) return null;
+        if (of.ValueKind == JsonValueKind.Null) return rowImport == null ? null : new("", null, null, null, false, ways, rowImport);
         JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
-        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways);
+        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of));
     }
 
     private static SolvePhase Phase(JsonElement p)

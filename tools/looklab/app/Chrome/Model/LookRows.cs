@@ -18,7 +18,7 @@ public static class CameraRows
     public const string ZoomRow = "camera.zoom", CenterRow = "camera.center";
     public const string ResetRow = "view.reset";
     public const string ZoomForm = "it takes in, out or a factor of the opening zoom such as 2, after global or local where a view is named";
-    public const string CenterForm = "it takes global or local, or nothing for the view the keys go to; a cell to centre on is not in this build yet";
+    public const string CenterForm = "it takes global or local, or nothing for the view the keys go to; to see a cell, select a sticker of it: Local shows it";
 
     private static string[] Words(string? argument) => (argument ?? "").Split(new[] { ' ', ':' }, StringSplitOptions.RemoveEmptyEntries);
     private static string? ViewOf(string word) => word.ToLowerInvariant() switch { ViewPresets.Global => ViewPresets.Global, ViewPresets.Local => ViewPresets.Local, _ => null };

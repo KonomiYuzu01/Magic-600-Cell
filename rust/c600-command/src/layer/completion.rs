@@ -13,6 +13,10 @@
 //!   of a reset; a redo comes forward again. Only a turn or a word the solver committed earns a moment: not an undo, a
 //!   redo, a partial undo or a rollback, and not Jumble on or off. A practice copy earns none, for as long as the
 //!   session lasts.
+//! - **What came home in each solve** (K2 hook 4), by the labels: a turn that brings home a piece that no turn of the
+//!   solve had found or left there earns [`MomentKind::PiecePlaced`], and one that so finishes an orbit
+//!   [`MomentKind::OrbitFinished`]. Both keep the rules of the moments above, so what was home when the solve began earns
+//!   nothing, and neither does a piece that was taken away and brought back.
 //!
 //! The journal has no field for any of this. A scramble is told from a turn by what the journal says already: the
 //! commit's literal word is that of a scramble which [`SCRAMBLE_ROW`] staged and which still stands in the draft. Each
@@ -29,7 +33,7 @@ use c600_jumble::{levels, Context};
 use c600_kernel::completion::moments::{MomentMachine, MomentOutput, MomentStep, SolveStart, StateFacts, StepKind};
 use c600_kernel::completion::{self as retained, CompletionTracker};
 use c600_kernel::json::Value;
-use c600_kernel::{Kernel, Recipe, Snapshot, PIECES};
+use c600_kernel::{Kernel, Recipe, Snapshot, ORBITS, PIECES};
 
 use super::marks::{Marks, RESTORE_ROW};
 use super::scramble::{self, Scramble, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
@@ -44,6 +48,10 @@ use crate::twist::TWIST_ROW;
 /// The moments of a solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MomentKind {
+    /// A piece is home by its labels for the first time in the solve, or several are.
+    PiecePlaced,
+    /// Every piece of a moving orbit is home by its labels, for the first time in the solve.
+    OrbitFinished { orbit: i32 },
     /// Every colour is home and some pieces are not.
     ColoursRestored,
     /// Every labelled sticker is home.
@@ -53,8 +61,18 @@ pub enum MomentKind {
 impl MomentKind {
     pub fn name(self) -> &'static str {
         match self {
+            MomentKind::PiecePlaced => "piece_placed",
+            MomentKind::OrbitFinished { .. } => "orbit_finished",
             MomentKind::ColoursRestored => "colours_restored",
             MomentKind::Complete => "complete",
+        }
+    }
+
+    /// The orbit that the moment is of, or `None` for one of the whole puzzle.
+    pub fn orbit(self) -> Option<i32> {
+        match self {
+            MomentKind::OrbitFinished { orbit } => Some(orbit),
+            _ => None,
         }
     }
 }
@@ -84,8 +102,37 @@ pub struct CompletionReading {
     pub start: SolveStart,
     /// Whether the session is a practice copy, which earns none.
     pub practice: bool,
-    /// The moments of the solve in the order they were earned, at most one of each kind.
+    /// The moments of the solve in the order they were earned: at most one for each orbit and one of each other kind. Of
+    /// [`MomentKind::PiecePlaced`] it is the newest.
     pub moments: Vec<Moment>,
+}
+
+/// The pieces that are home, one bit each by their numbers, and the finished ones of the orbits 0 to 34, one bit each.
+#[derive(Clone, Default)]
+struct Home {
+    pieces: Vec<u64>,
+    orbits: u64,
+}
+
+impl Home {
+    /// Adds what is home `now`. Says whether that is a piece more, and which orbits more are finished, one bit each.
+    fn add(&mut self, now: &Home) -> (bool, u64) {
+        self.pieces.resize(now.pieces.len(), 0);
+        let mut placed = false;
+        for (been, now) in self.pieces.iter_mut().zip(&now.pieces) {
+            placed |= now & !*been != 0;
+            *been |= now;
+        }
+        let finished = now.orbits & !self.orbits;
+        self.orbits |= now.orbits;
+        (placed, finished)
+    }
+}
+
+/// What a solve has earned: the kernel's machine for the finished puzzle, and what its turns have found or left at home.
+struct Earning {
+    machine: MomentMachine,
+    been: Home,
 }
 
 /// The action since which an orbit has stayed finished, or `None` while it is not.
@@ -115,14 +162,16 @@ pub(super) struct Completion {
     jumbled: bool,
     /// The digest of the state that the facts are of.
     at: String,
+    /// What is home in that state, or `None` when the facts are not known.
+    home: Option<Home>,
     /// The solves that the present line or a redo can reach, by the action order that began each.
-    solves: BTreeMap<u64, MomentMachine>,
+    solves: BTreeMap<u64, Earning>,
     /// The actions that changed the present solve, by their order: every beginning, and some partial undos.
     turnovers: BTreeMap<u64, Turnover>,
     pub(super) solve: u64,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
     pub(super) practice: bool,
-    /// Every moment the session earned, oldest first.
+    /// Every moment the session earned, oldest first; of [`MomentKind::PiecePlaced`] only the newest of each solve.
     earned: Vec<Moment>,
     /// The scrambles by the action that staged each.
     staged: BTreeMap<u64, Staged>,
@@ -151,6 +200,7 @@ impl Completion {
             poses: None,
             jumbled: false,
             at: String::new(),
+            home: None,
             solves: BTreeMap::new(),
             turnovers: BTreeMap::new(),
             solve: 0,
@@ -178,6 +228,7 @@ impl Completion {
             None => CompletionTracker::shared(kernel.clone(), state).ok(),
         };
         self.at = state.digest().to_owned();
+        self.home = self.stands_home();
     }
 
     fn follow_poses(&mut self, ctx: Option<&Context>, state: &State, digest: &str) {
@@ -185,6 +236,7 @@ impl Completion {
         self.poses = ctx.and_then(|ctx| kept.follow(ctx, state).ok()).map(|()| kept);
         self.jumbled = true;
         self.at = digest.to_owned();
+        self.home = self.stands_home();
     }
 
     fn facts(&self) -> Option<CompletionFacts> {
@@ -198,6 +250,20 @@ impl Completion {
         self.facts().as_ref().map(StateFacts::from)
     }
 
+    /// What is home in the state that the facts are of.
+    fn stands_home(&self) -> Option<Home> {
+        let mut home = Home { pieces: vec![0; PIECES.div_ceil(64)], orbits: 0 };
+        for row in self.facts()?.orbits.iter().filter(|row| row.orbit >= 0 && row.home == row.pieces) {
+            home.orbits |= 1 << row.orbit;
+        }
+        let mut put = |(piece, stands): (usize, bool)| home.pieces[piece / 64] |= u64::from(stands) << (piece % 64);
+        match self.jumbled {
+            true => self.poses.as_ref()?.flags.iter().map(|flags| flags & HOME != 0).enumerate().for_each(&mut put),
+            false => self.labels.as_ref()?.homes().enumerate().for_each(&mut put),
+        }
+        Some(home)
+    }
+
     /// Begins a solve at the action `order` in a state with these facts. In a practice copy its machine is told of no
     /// start.
     fn begin(&mut self, order: u64, kind: StepKind, after: Option<StateFacts>) {
@@ -206,7 +272,7 @@ impl Completion {
         if !self.practice {
             machine.step(MomentStep { kind, before: None, after });
         }
-        self.solves.insert(order, machine);
+        self.solves.insert(order, Earning { machine, been: self.home.clone().unwrap_or_default() });
         if kind == StepKind::Import {
             self.imports.insert(order);
         }
@@ -228,7 +294,7 @@ impl Completion {
     }
 
     pub(super) fn start_of(&self, solve: u64) -> SolveStart {
-        self.solves.get(&solve).map_or(SolveStart::Unknown, MomentMachine::start)
+        self.solves.get(&solve).map_or(SolveStart::Unknown, |earning| earning.machine.start())
     }
 
     /// The orbits before the action `order`, which has left them as `finished`.
@@ -261,15 +327,34 @@ impl Completion {
         self.finished = Some(finished);
     }
 
-    /// Takes the solver's committed action `order` to the present solve's machine. A practice copy earns nothing.
-    fn turn(&mut self, order: u64, before: Option<StateFacts>, after: Option<StateFacts>) {
-        let Some(machine) = self.solves.get_mut(&self.solve).filter(|_| !self.practice) else { return };
-        let (kind, left) = match machine.step(MomentStep { kind: StepKind::Committed, before, after }) {
-            MomentOutput::None(_) => return,
-            MomentOutput::ColoursRestored { left } => (MomentKind::ColoursRestored, left),
-            MomentOutput::Complete => (MomentKind::Complete, 0),
-        };
-        self.earned.push(Moment { kind, entry: order, solve: self.solve, left });
+    /// Takes the solver's committed action `order` to what the present solve has earned: the facts before and after it, and
+    /// `was`, what was home before it, or `None` when that is not known or nothing moved. A practice copy earns nothing.
+    fn turn(&mut self, order: u64, before: Option<StateFacts>, after: Option<StateFacts>, was: Option<Home>) {
+        let solve = self.solve;
+        let Some(earning) = self.solves.get_mut(&solve).filter(|_| !self.practice) else { return };
+        let whole = earning.machine.step(MomentStep { kind: StepKind::Committed, before, after });
+        let mut kinds = Vec::new();
+        if let Some(was) = &was {
+            earning.been.add(was);
+        }
+        if let Some(home) = &self.home {
+            let (placed, finished) = earning.been.add(home);
+            if was.is_some() && earning.machine.start() == SolveStart::Mixed {
+                kinds.extend(placed.then_some(MomentKind::PiecePlaced));
+                let orbits = (0..ORBITS as i32).filter(|orbit| finished & 1 << orbit != 0);
+                kinds.extend(orbits.map(|orbit| MomentKind::OrbitFinished { orbit }));
+            }
+        }
+        match whole {
+            MomentOutput::None(_) => {}
+            MomentOutput::ColoursRestored { .. } => kinds.push(MomentKind::ColoursRestored),
+            MomentOutput::Complete => kinds.push(MomentKind::Complete),
+        }
+        if kinds.contains(&MomentKind::PiecePlaced) {
+            self.earned.retain(|moment| (moment.kind, moment.solve) != (MomentKind::PiecePlaced, solve));
+        }
+        let left = after.map_or(0, |facts| facts.left);
+        self.earned.extend(kinds.into_iter().map(|kind| Moment { kind, entry: order, solve, left }));
     }
 }
 
@@ -480,7 +565,7 @@ impl<S: Store> CommandLayer<S> {
         Some((page, more))
     }
 
-    /// Every moment the session has earned, oldest first, whichever solve is the present one ([`super::Position`]).
+    /// The moments that the session keeps, oldest first, whichever solve is the present one ([`super::Position`]).
     pub(super) fn earned(&self) -> Vec<Moment> {
         self.completion.earned.clone()
     }
@@ -533,8 +618,10 @@ impl<S: Store> CommandLayer<S> {
     /// Step 10 for the facts and the moments: the new head stands already, and the stacks are still those the action
     /// found.
     pub(super) fn follow_completion(&mut self, t: &Transaction, tree: &Tree) {
-        let before = self.completion.state_facts().filter(|_| self.completion.at == t.pre);
+        let known = self.completion.at == t.pre;
+        let (before, mut was) = (self.completion.state_facts().filter(|_| known), None);
         if self.completion.at != self.state_digest() {
+            was = self.completion.home.take().filter(|_| known);
             match &self.jumbled {
                 Some(jumbled) => {
                     let ctx = self.twists.as_ref().map(|twists| &*twists.context);
@@ -556,7 +643,7 @@ impl<S: Store> CommandLayer<S> {
                 let scramble = self.keep_whole(t);
                 match self.solve_step(t, scramble) {
                     Some(StepKind::Committed) => {
-                        self.completion.turn(t.order, before, after);
+                        self.completion.turn(t.order, before, after, was);
                         let turns =
                             node.as_ref().and_then(|(_, node)| node.recipe.as_ref()).map(Recipe::primitive_count);
                         let named = turns.and_then(|turns| self.named_macros(t, turns));

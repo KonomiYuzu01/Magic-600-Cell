@@ -58,7 +58,8 @@ class LanguageDocsTests(unittest.TestCase):
         self.assertIn(docs.hashlib.sha256(docs.POLICY_TABLE.read_bytes()).hexdigest(), page)
         for e in docs.json.loads(docs.BASE_TIER.read_text(encoding="utf-8"))["entries"]:
             name = f"{e['module']}.{e['entry']}" if e["kind"] == "function" else e["row"]
-            self.assertIn(f"| `{name}` | {e['kind']} | {e['ruling']} |", page)
+            classes = f" ({', '.join(f'`{name}`' for name in e['classes'])})" if e.get("classes") else ""
+            self.assertIn(f"| `{name}` | {e['kind']} | {e['ruling']}{classes} |", page)
 
     def test_a_policy_table_naming_another_tier_fails(self):
         table = docs.json.loads(docs.POLICY_TABLE.read_text(encoding="utf-8"))

@@ -148,6 +148,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_driver.py"],
     # Reference script rehearsal through the real driver (channel 'script'), on fakes.
     ["tests/test_k2_rehearse.py"],
+    ["tests/test_k2_pictures.py"],
     # The solver's start beside the watched one: a verdict on every place that asks which start this is.
     ["tests/test_k2_start.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).

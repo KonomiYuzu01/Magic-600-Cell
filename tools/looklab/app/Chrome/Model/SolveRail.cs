@@ -136,6 +136,9 @@ public sealed class SolveRail : IRailSource
     private (int Orbit, string Row, string Words)? asked;
     // The working orbit that the last exact answers showed unfinished, and the one that became finished since.
     private int? unfinished, finished;
+    // The orbits that a commit finished, as the host told of them, the newest last, each with the opening that it is of. They stand
+    // until they are locked or the solver works on another orbit.
+    private readonly List<(string? Opening, int Orbit)> told = new();
 
     public SolveRail(OrbitAtlas atlas, IRailHost host) => (Atlas, this.host) = (atlas, host);
 
@@ -160,6 +163,7 @@ public sealed class SolveRail : IRailSource
     public void Take(CommandReceipt receipt)
     {
         SolveMoment? was = present, now = receipt.Moment;
+        if (receipt is { Row: SwitchRow, Outcome: CommandOutcome.Committed }) told.Clear();
         if (now != null && now == was) return;
         if (now == null || now.Opening != was?.Opening || now.Mode != was.Mode) Forget();
         else
@@ -172,7 +176,17 @@ public sealed class SolveRail : IRailSource
         Safe.Raise(Changed);
     }
 
-    public void Close() { Forget(); Safe.Raise(Changed); }
+    // The host told of an orbit that a commit finished (SolveEvents). at is where the solve stood then, or null where only a later
+    // reading said it. It may come before the receipt's own Take, or after the numbers were read.
+    public void Done(SolveMoment? at, int orbit)
+    {
+        told.Add(((at ?? present)?.Opening, orbit));
+        if (Off || Due || present == null) return;
+        Finish();
+        Safe.Raise(Changed);
+    }
+
+    public void Close() { Forget(); told.Clear(); Safe.Raise(Changed); }
 
     private void Forget() { (present, asked, unfinished, finished) = (null, null, null, null); counts.Forget(); roles.Forget(); }
 
@@ -186,12 +200,15 @@ public sealed class SolveRail : IRailSource
         if (changed) Safe.Raise(Changed);
     }
 
-    // The working orbit becomes finished between two exact answers. One that was finished when the solver came to it does not.
+    // The working orbit becomes finished between two exact answers. One that was finished when the solver came to it does not. After
+    // it comes the newest orbit that the host told of and that the counts still have as finished.
     private void Finish()
     {
-        if (roles.Shown is not { Orbit: { } orbit } now || Known?[orbit] is not { } count) { finished = null; return; }
-        if (count.Solved && !now.Locked.Contains(orbit)) finished = unfinished == orbit || finished == orbit ? orbit : null; else finished = null;
-        unfinished = count.Solved ? null : orbit;
+        if (roles.Shown is not { } now || Known is not { } known) { finished = null; return; }
+        told.RemoveAll(one => one.Opening != present?.Opening || now.Locked.Contains(one.Orbit));
+        int? own = now.Orbit is { } orbit && known[orbit].Solved && !now.Locked.Contains(orbit) && (unfinished == orbit || finished == orbit) ? orbit : null;
+        unfinished = now.Orbit is { } works && !known[works].Solved ? works : null;
+        finished = own ?? told.Where(one => known[one.Orbit].Solved).Select(one => (int?)one.Orbit).LastOrDefault();
     }
 
     public IReadOnlyList<RailCell> Cells(bool byId)

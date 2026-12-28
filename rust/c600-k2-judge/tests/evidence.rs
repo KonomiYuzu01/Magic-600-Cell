@@ -230,6 +230,38 @@ fn refused(read: Result<Value, Failure>, what: &str) {
 }
 
 #[test]
+fn j5c_past() {
+    let run = Run::new("j5c-past");
+    let id = [("epoch",int(2)), ("id",int(3)), ("row",int(4)), ("frame",int(5))];
+    let ack = row(1,"delivery",id.clone());
+    let [a,b,c,d] = id;
+    let frame = row(1,"frame",[a.clone(),b.clone(),c.clone(),d.clone(),("order",int(7)),
+        ("previews",int(0)),("state",text(&sha256_hex(b"view"))),("actions",int(1))]);
+    let past = |order, state| row(1,"past",[a.clone(),b.clone(),c.clone(),d.clone(),("order",int(order)),("state",state)]);
+    let first = run.rows.iter().find(|r|is(r,"action")).unwrap();
+    let here = past(1,v(first,"state").clone());
+    let start = past(0,v(&run.seals[1],"last").clone());
+    let read = |extra: Vec<Value>| {
+        let mut rows = run.rows.clone();
+        let at = rows.iter().position(|r|is(r,"closing")).unwrap();
+        rows.splice(at..at,extra);
+        run.told(&rows)
+    };
+    read(vec![frame.clone(),ack.clone(),start.clone()]).unwrap();
+    read(vec![frame.clone(),ack.clone(),here.clone()]).unwrap();
+    let mut future = run.rows.clone();
+    future.insert(2,frame.clone());
+    let at = future.iter().position(|r|is(r,"closing")).unwrap();
+    future.splice(at..at,[ack.clone(),here.clone()]);
+    unprovable(run.told(&future),"past");
+    for bad in [vec![frame.clone(),here.clone(),ack.clone()],vec![frame.clone(),ack.clone(),here.clone(),here],
+                vec![frame.clone(),ack.clone(),past(1,v(&start,"state").clone())],
+                vec![frame,ack,past(4,v(first,"state").clone())]] {
+        unprovable(read(bad),"past");
+    }
+}
+
+#[test]
 fn j4_reader_needs_causes() {
     let run = Run::new("j4-causes");
     let twins = [

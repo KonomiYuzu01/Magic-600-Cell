@@ -146,6 +146,8 @@ fn works(told: &Told) -> Vec<Work> {
             "done" => &["id", "state"],
             "frame" => &["epoch", "id", "row", "frame", "order", "previews", "state", "actions"],
             "delivery" => &["epoch", "id", "row", "frame"],
+            "past" => &["epoch", "id", "row", "frame", "order", "state"],
+            "state" => &["opening", "end", "state"],
             other => panic!("a row of the kind {other}"),
         };
         let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
@@ -414,7 +416,7 @@ fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
         "stop",
         "superseded",
         "unknown_outcome",
-        "press", "pressed", "previews", "look", "handed", "done", "frame", "delivery",
+        "press", "pressed", "previews", "look", "handed", "done", "frame", "delivery", "past", "state",
     ];
     let digest =
         |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -452,6 +454,22 @@ fn j4_the_same_preview_drawn_whole_and_scrubbed() {
     assert_eq!(shown, [number(p,"id"), 0]);
     let turn = rows.iter().find(|r| word(r,"kind") == "dispatch" && number(r,"press") == 101).unwrap();
     assert!(number(turn,"decision") > 0);
+}
+
+#[test]
+fn a_picture_that_stands_is_told_once() {
+    let told = told("still", &Place::new("still"));
+    whole(&told);
+    let of = |kind: &str| told.lines.iter().filter(|r| r.get("kind").and_then(Value::as_str) == Some(kind)).collect::<Vec<_>>();
+    let (frames, acks, press) = (of("frame"), of("delivery"), of("press"));
+    // Of 120 frames: the first picture, the same one after the press, and the other camera's.
+    assert_eq!((frames.len(), acks.len(), press.len()), (3, 3, 1));
+    for (frame, ack) in frames.iter().zip(&acks) {
+        for k in ["epoch", "id", "row", "frame"] { assert_eq!(at(frame, k), at(ack, k)); }
+    }
+    assert!(number(acks[0], "seq") < number(press[0], "seq") && number(press[0], "seq") < number(frames[1], "seq"));
+    assert_eq!(at(frames[0], "state"), at(frames[1], "state"));
+    assert_ne!(at(frames[1], "state"), at(frames[2], "state"));
 }
 
 #[test]

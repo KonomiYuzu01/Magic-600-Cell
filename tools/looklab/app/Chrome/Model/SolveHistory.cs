@@ -403,7 +403,7 @@ public static class SolveHistoryWords
     // Its number, where its word came from, what became of it, and when it was made, where a note of the host says so.
     public static string Detail(SolveEntry entry, TimeZoneInfo zone) => string.Join(" \u00b7 ", new[]
     {
-        entry.Entry.ToString(CultureInfo.InvariantCulture), Origin(entry.Origin), State(entry), Time(entry.Utc, zone),
+        entry.Entry.ToString(CultureInfo.InvariantCulture), Origin(entry.Origin), MacroFiles.ImportLabel(entry.Import), State(entry), Time(entry.Utc, zone),
     }.Where(part => part != null));
 
     public static string? Origin(SolveOrigin? origin) => origin?.Kind switch

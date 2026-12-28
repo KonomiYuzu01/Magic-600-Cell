@@ -62,8 +62,8 @@
 //!   how many of its pieces are home, stand elsewhere, are turned in place or are off the lattice (Jumble only), and how
 //!   many show every colour at home. `solve` is `{"entry", "start", "practice"}`: the action that began it (0 for the
 //!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, and a practice copy
-//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left"}` as in a receipt, which tells each
-//!   when it comes ([`crate::results`]). `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
+//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left", "orbit"}` as in a receipt, which
+//!   tells each when it comes ([`crate::results`]); of the turns that placed a piece only the newest is among them. `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
 //!   the order of their numbers, which says nothing else: `{"piece", "orbit", "stands", "issue"}`, where a piece's home
 //!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
 //!   `next` is the last piece of the page when more follow, for `after`.

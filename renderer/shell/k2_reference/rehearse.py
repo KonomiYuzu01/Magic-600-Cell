@@ -8,6 +8,7 @@ with no local paths; the last line of stdout is 'playable: X of N'. Standard lib
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import itertools
 import json
@@ -26,6 +27,7 @@ import fixtures  # noqa: E402
 import play  # noqa: E402
 import private_record  # noqa: E402
 import record  # noqa: E402
+import spend  # noqa: E402
 import surroundings  # noqa: E402
 import unit as unit_mod  # noqa: E402
 
@@ -167,17 +169,25 @@ def read_stream_rows(rec: private_record.Record | None) -> list[dict]:
     return rows
 
 
-def journal_state(world: Path) -> dict:
-    path = world / "session" / record.JOURNAL
+def journal_state(world: Path, practice: bool = False) -> dict:
+    """What the solve's journal comes to, or that of its newest practice copy, which is a solve of its own beside it."""
+    copies = [p for form in ("session-practice-*", "practice-*") for p in world.glob(form)
+              if p.name.rsplit("-", 1)[1].isdecimal() and (p / record.JOURNAL).is_file()] if practice else []
+    folder = max(copies, key=lambda p: int(p.name.rsplit("-", 1)[1]), default=world / "session")
+    path = folder / record.JOURNAL
     return private_record.solve(path.read_bytes()) if path.is_file() else {"frames": 0, "last": "", "length": 0}
 
 
 def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict, after_j: dict,
                 before_o: int, after_o: int, state_map: dict[str, str], prev_exp: dict,
                 table: dict, ev_new: list[dict]) -> tuple[str, str]:
+    if step.get("command") != "app.exit" and (undone := [r["outcome"] for r in ev_new if r["kind"] == "became" and r.get("outcome") != driver.DONE]):
+        return "failed", f"an action was {undone[0]}"
     sid, act, cmd, exp = f"{script_id}.{step['id']}", step.get("act"), step.get("command"), step.get("expect") or {}
     want_out, want_state = exp.get("outcome", "done"), exp.get("state")
     if act in (START_ACT, RESTART_ACT) or cmd == "session.resume":
+        if want_state in state_map and after_j.get("last") != state_map[want_state]:
+            return "failed", f"the solve did not come back in state {want_state}"
         if after_o > before_o or any(r["body"].get("kind") == "opening" for r in new_rows):
             if want_state and after_j.get("last"):
                 state_map.setdefault(want_state, after_j["last"])
@@ -219,7 +229,8 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
         if prev_state and want_state == prev_state and after_j["last"] != before_j.get("last"):
             return "failed", f"expected state {want_state} unchanged but journal moved"
         state_map.setdefault(want_state, after_j["last"])
-    if prev_exp.get("moves") == exp.get("moves") and prev_state == want_state and after_j.get("length", 0) != before_j.get("length", 0):
+    same = before_j.get("session") == after_j.get("session")  # a copy that was opened has a journal of its own
+    if same and prev_exp.get("moves") == exp.get("moves") and prev_state == want_state and after_j.get("length", 0) != before_j.get("length", 0):
         return "failed", "unexpected move entry recorded in journal"
     return "ok", f"host dispatched {cmd} with fate {fate}"
 
@@ -258,7 +269,14 @@ def clean_obj(value: object, forbidden: list[str]) -> object:
     return {k: clean_obj(v, forbidden) for k, v in value.items()} if isinstance(value, dict) else value
 
 
-def play_unit(unit_path: Path, *, api=None, clock=time, window_factory=None, table: dict | None = None) -> dict:
+def play_unit(unit_path: Path, **given) -> dict:
+    """One driver at a time plays on a machine: the lock is that of play.py. Where there is no ledger no scored unit can play."""
+    alone = spend.LEDGER.with_name("driver")
+    with spend.locked(alone, 0) if alone.parent.is_dir() else contextlib.nullcontext():
+        return play_alone(unit_path, **given)
+
+
+def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, table: dict | None = None) -> dict:
     tbl = load_table() if table is None else table
     config, task, state = play.read(unit_path)
     if config["channel"] != "script":
@@ -317,11 +335,12 @@ def play_unit(unit_path: Path, *, api=None, clock=time, window_factory=None, tab
                                      "before_picture": pic(before_frame), "after_picture": pic(u.frame)})
                 continue
             cur_ev = ev_rows()
-            bs, bj, bo, bev = len(read_stream_rows(u.record)), journal_state(parts.world), sum(r["kind"] == "opened" for r in cur_ev), len(cur_ev)
+            practice = st.get("in") == "practice"
+            bs, bj, bo, bev = len(read_stream_rows(u.record)), journal_state(parts.world, practice), sum(r["kind"] == "opened" for r in cur_ev), len(cur_ev)
             refused_call = any(send_call("act", {"actions": b})[1] for b in batches if b)
             new_ev = ev_rows()
             status, why = ("failed", "driver refused action batch") if refused_call else verify_step(
-                script["id"], st, read_stream_rows(u.record)[bs:], bj, journal_state(parts.world),
+                script["id"], st, read_stream_rows(u.record)[bs:], bj, journal_state(parts.world, practice),
                 bo, sum(r["kind"] == "opened" for r in new_ev), state_map, prev_exp, tbl, new_ev[bev:])
             entry = {"id": st["id"], "status": status, "why": why}
             if status == "failed":

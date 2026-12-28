@@ -31,7 +31,7 @@ BUILD = "c9-product-1a6a967326354a35"
 MARKS_HEAD = [" | committed: This view shows the committed state.",
               " | rotation: Rotation linked: one camera turns Global and Local together.",
               " | jumble: Jumble is on: this view shows the jumbled puzzle"]
-EXPOSED = (" | exposed faces unavailable: Nothing is drawn in a hole: the exposed-face geometry does not exist yet "
+EXPOSED = (" | exposed faces unavailable: A hole stays empty: its inner faces are not known. Turn the view to see past it "
            "(input.exposed_geometry_unavailable)")
 CHART_MARKS = {
     "ring_sheet": MARKS_HEAD + [

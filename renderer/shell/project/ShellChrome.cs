@@ -41,6 +41,8 @@ public sealed class ShellChrome
         ("orbits", "Orbits"), ("record", "Record"),
     };
     public const string NotHere = "not in this build yet";
+    // K2: what an empty place says in the solver's start.
+    private static string Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;
 
     public ChromeFrame Frame { get; }
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
@@ -202,7 +204,7 @@ public sealed class ShellChrome
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
-                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + NotHere));
+                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands(panel.Id)));
         }
         var appearance = new AppearancePanel(look);
         frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
@@ -233,7 +235,7 @@ public sealed class ShellChrome
             // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
             // The live editor stands in its own pane; sample mode puts the sample's there.
             frame.AddPane(pane.Id, pane.Title, pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)
-                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + NotHere),
+                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands(pane.Id)),
                 pane.Id == "preview" ? ViewBinding.Preview : null);
         }
         // The core draws one view, beneath the window: the Global view is an opening. The Local view is not drawn yet.
@@ -321,6 +323,7 @@ public sealed class ShellChrome
         {
             // K2 P1: a package that is built answers for its rows first, then the session's receipts for its own.
             _ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),
+            _ when ShellAdapters.Repairs.Handles(command) => ShellAdapters.Repairs.Unavailable(command, argument),
             // K2: then a row that only a sample carries out is not in the solver's start, whatever would answer for it below.
             _ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,
             _ when SessionRow(command) => Feed.Why(command, argument, turns?.KeysWaiting == true),
@@ -335,7 +338,7 @@ public sealed class ShellChrome
             _ when ShellStatus.Handles(command) => null,
             // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
             // the "Show all" switch is a row of a palette that is open over a selection.
-            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,
+            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : "it takes no argument here; type what you look for",
             PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" or "workspace.reset" => null,
             "menu.context.open" when contextMenus != null => null,
@@ -374,7 +377,9 @@ public sealed class ShellChrome
         // K2 P1: whoever wrote a reason, it reaches the solver in plain words (RowWords).
         _carries = Unavailable;
         var explored = ShellExplore.State.Compose(Unavailable, registry);
-        string? gated(string command, string? argument) => RowWords.Plain(explored(command, argument));
+        // K2: and in the solver's start a row that this build has not says what to do instead (Instead).
+        string? gated(string command, string? argument) =>
+            ShellJumble.Solving ? Instead.Told(command, RowWords.Plain(explored(command, argument))) : RowWords.Plain(explored(command, argument));
         _unavailable = gated;
         // K2 P4-02: what the preview asks besides, such as a repair's list, is no call of the row that staged it.
         long besides = 0;
@@ -564,6 +569,7 @@ public sealed class ShellChrome
             switch (command)
             {
                 case var built when ShellAdapters.Owner(built, argument) is { } package: package.Execute(command, argument, asked); break;
+                case var repairs when ShellAdapters.Repairs.Handles(repairs): ShellAdapters.Repairs.Execute(command, argument, asked); break;
                 case var ofSession when SessionRow(ofSession): SendRow(command, argument, asked); break;
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
@@ -638,6 +644,8 @@ public sealed class ShellChrome
                     else if (ShellSlice.Escape()) { }
                     // K2 P2 (the owner's pick B1.3): then the preview goes, before any job's stop is made ready (EscOrder).
                     else if (_preview is { Pending: true }) ExecuteAt(ShellPreview.CancelRow, null, null, asked);
+                    // Then the script that waits for a click waits no more.
+                    else if (ShellAdapters.Views.Escape()) { }
                     // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.
                     // K2 P1: outside sample mode the jobs are the session's.
                     else if (sample != null ? (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest()) : (Feed.Jobs.Feedback.ArmsFirst ? EscStops(Feed.Jobs.Feedback) : Feed.Jobs.Feedback.CancelLatest())) { }
@@ -1035,6 +1043,7 @@ public sealed class ShellChrome
                 // (AttachPreview gives none), and the flip row then has no stage: it is not handled here. A stage
                 // read from no preview threw in every dump, so a scripted run without a core never left its start.
                 if (preview is { } flips) RowsC.Compared = () => flips.Stage;
+                ShellAdapters.Repairs.Attach(owner, frame, Feed, host);
             }
             var (layout, meets) = (ShellJumble.Layout(), ShellJumble.Meeting());
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.
@@ -1222,7 +1231,11 @@ public sealed class ShellChrome
     private void AttachFeed(HistoryPanel? history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
     {
         ChromeFrame frame = Frame;
-        Feed.Said += (line, warns) => { if (GodotObject.IsInstanceValid(frame)) frame.Say(line, warns); };
+        Feed.Said += (line, warns) =>
+        {
+            if (GodotObject.IsInstanceValid(frame))
+                frame.Say(ShellAdapters.Repairs.BusyNotice(Feed.Last) ?? line, warns);
+        };
         // The marks follow at the end of the step (Shown), or with the history's own change, whichever is first.
         Feed.PictureChanged += () => _pictureStale = true;
         // K2 P2: what they say is of the open solve, so they follow its opening and its end too.

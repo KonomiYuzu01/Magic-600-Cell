@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use c600_command::Error as LayerError;
 use c600_kernel::json::{self, Value as Json};
 
+use super::inputs::{filled_json, Filled};
 use super::{text, words, Installed};
 
 /// How many ends are kept, and how many bytes of what their runs left.
@@ -57,6 +58,8 @@ pub(super) struct End {
     pub program: Installed,
     /// The name that the program's script had when the run started; `None` while it was untitled or open nowhere.
     pub script: Option<String>,
+    /// The inputs that the solver gave it.
+    pub filled: Filled,
     pub status: &'static str,
     pub left: Left,
     /// Why the run failed or is void, or why what it left is no preview.
@@ -75,6 +78,7 @@ impl End {
             ("entry", text(self.program.entry.clone())),
             ("document", named(&self.program.document)),
             ("script", named(&self.script)),
+            ("inputs", filled_json(&self.filled)),
             ("status", text(self.status)),
             ("output", text(if left.text { text(left.kept.clone()).canonical() } else { left.kept.clone() })),
             ("cut", Json::Int(left.cut as i64)),

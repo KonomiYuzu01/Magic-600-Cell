@@ -114,6 +114,7 @@ public static class ShellJumble
         {
             return;
         }
+        ShellAdapters.Repairs.Step();
         var before = Live;
         // That an answer is on its way is nothing new for a reader that has no facts.
         if (!Reading.Follow(host) || (Live.Facts, Live.Early, Live.Why) == (before.Facts, before.Early, before.Why))
@@ -144,6 +145,7 @@ public static class ShellJumble
     /// <summary>K2 P7: the host's handle ends with the window, or before a frame stands: nobody is told.</summary>
     internal static void ForgetHost()
     {
+        ShellAdapters.Repairs.Detach();
         Exit.Drop();
         Reading.Forget();
     }
@@ -505,6 +507,7 @@ public static class ShellJumble
             var fed = EventLog.Now();
             JumbleState next = JumbleFeed.Read(digests, revision);
             Shows(next.Mode ? StateDigest : null, revision);
+            ShellAdapters.Repairs.FollowContext(next.Mode, _host?.Naming.Named, StateDigest, (ulong)Math.Max(0, revision));
             Feed.Adopt(next);
             Part("feed", fed);
             Rebind(bound);
@@ -541,6 +544,7 @@ public static class ShellJumble
     internal static void Unbind()
     {
         (StateDigest, StateRevision) = ("", -1);
+        ShellAdapters.Repairs.ForgetSolve();
         Exit.Drop();
         _host?.Hold();
         try

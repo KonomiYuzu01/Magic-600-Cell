@@ -40,15 +40,19 @@ def build():
 def play(folder, twin, host, maker):
     world = folder / "world"
     task = twin.split("_")[0] if twin.startswith("M") else "M1"
-    tasks = ["--task", task] + (["--task", "M4"] if twin == "second" else [])
+    base = "M1" if task == "M2" else task
+    tasks = ["--task", base] + (["--task", "M4"] if twin == "second" else [])
     made = subprocess.run([maker, "--assets", ROOT / "assets", "--menu", ROOT / "research/jumbling/fixtures/wj-I_a.json",
                           "--out", world, *tasks], check=True, stdout=subprocess.PIPE)
     operands = json.loads(made.stdout.splitlines()[0])["operands"] if task == "M3" else {}
-    journal = world / task / "session/journal"
+    journal = world / base / "session/journal"
+    if task == "M2":
+        env = os.environ | dict(M600_SCENE="m2-start", M600_SCENE_ROOT=str(world))
+        subprocess.run([host, "--exact", "scene", "--nocapture"], env=env, check=True, stdout=subprocess.PIPE)
     data = journal.read_bytes()
     genesis = json.loads(data[8:8 + int.from_bytes(data[:4], "little")])
     record = FixtureRecord(folder, "joint", folder, dict(unit=task, build=sha(b"build"), fixture=sha(data)),
-                    dict(identity=genesis["identity"], kernel=sys.argv[3]), world)
+                    dict(identity=genesis["identity"], jumble=json.loads(sys.argv[5]), kernel=sys.argv[3]), world)
     record.begin([])
     assert not record.lost, record.lost
     pictures, n, pending, presses = [], 0, False, 0
@@ -59,10 +63,12 @@ def play(folder, twin, host, maker):
         record.saw(kind, n, fields)
 
     phases = ["save", "use"] if task == "M4" else ["play"]
+    if task == "M2":
+        phases = ["undo", "redo"] if twin != "M2_again" else ["undo", "look", "redo"]
     if twin in ("M4_unbroken", "M4_reopen"):
         phases = ["save"]
-    for phase in phases:
-        line = record.launched()
+    for launch, phase in enumerate(phases, 1):
+        line, before = record.launched(), pictures[-1][0] if pictures else 0
         env = os.environ | line.environment | dict(M600_SCENE="m1", M600_SCENE_ROOT=str(world), J4_CASE=twin,
                                                     J5_PHASE=phase, J5_OPERANDS=json.dumps(operands))
         with subprocess.Popen([host, "--exact", "scene", "--nocapture", "--test-threads=1"], env=env, **line.given,
@@ -82,7 +88,8 @@ def play(folder, twin, host, maker):
                         tell("became", events=[1], outcome=outcome)
                         pending = False
                     frame = (pictures[-1][0] if pictures else 0) + (message.strip() != ">> held")
-                    pictures.append([frame, solve(journal.read_bytes())["frames"]])
+                    # The picture's number, the journal's length, and which frame of which launch it is.
+                    pictures.append([frame, solve(journal.read_bytes())["frames"], launch, frame - before])
                     image = sha(str(frame).encode())
                     tell("seen", frame=image, previews=0)
                     tell("told", frame=image, seen=n)

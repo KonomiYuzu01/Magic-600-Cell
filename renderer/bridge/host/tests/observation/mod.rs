@@ -382,7 +382,8 @@ fn only_a_question_starts_a_read_and_holds_a_state() {
     // A state is held with its exact model, so the holders of a model of this test's own count the states.
     let exact = load_exact(&checkout().join("assets")).expect("the exact model");
     let session = opened(&run, &exact, Path::new(&run.folder), |opening| Turns::create(opening, Puzzle::JumbleOn));
-    let holders = Arc::strong_count(&exact);
+    // The pane of an earlier state keeps the model once the session is there, and no state with it.
+    let holders = Arc::strong_count(&exact) + 1;
     let assert_held = |threads: usize| {
         assert_eq!(Arc::strong_count(&probe), 2 + threads, "this test's, the host's and the threads'");
         // The rows of the next turns are read ahead on a thread of their own, which ends.

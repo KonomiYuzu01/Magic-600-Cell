@@ -124,7 +124,7 @@ class Fixtures(unittest.TestCase):
 
     def test_every_task_is_made_or_names_its_missing_packages(self):
         self.assertEqual(sorted([*self.records, *self.missing]), sorted(TASKS["order"]))
-        self.assertLessEqual({"M1", "M3", "M4", "M6", "M7", "M8", "M9", "M10", "M11"}, set(self.records))
+        self.assertEqual((sorted(self.records), self.missing), (sorted(TASKS["order"]), {}), "every task has its recipe")
         for name, needs in self.missing.items():
             self.assertTrue(needs, name)
             self.assertLessEqual({row["package"] for row in needs}, set(check.PACKAGES), name)
@@ -171,6 +171,18 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["files", "session"], "the script opens the research")
         operands = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items()}
         self.assertLessEqual({operands["manifest"], *operands["members"], *operands["inputs"].values()}, set(files))
+
+    def test_the_window_opens_the_second_day_with_the_history_in_its_layout(self):
+        # B2 counts one layout step, and opening the history would be one. A solve keeps a layout only as steps of its layout
+        # history, which is empty, so the window opens with the first shipped one (`ShellChrome.cs`).
+        self.assertEqual(BY_TASK["M2"]["start"]["sessions"]["solve"]["layout"], [])
+        shipped = json.loads((ROOT / "tools/looklab/data/design/workspaces.json").read_text(encoding="utf-8"))["workspaces"]
+        self.assertIn("history", shipped[0]["arrangement"]["docks"].values())
+        window = (ROOT / "renderer/shell/project/ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertIn("frame.SelectWorkspace(frame.Workspaces.Order[0]);", window)
+        folder = self.folder / "one" / "M2"
+        self.assertEqual([path.name for path in folder.iterdir()], ["session"], "no solve that made the script is left")
+        self.assertTrue((folder / "session" / "saves" / "session.c600log").is_file(), "the unsaved script")
 
     def test_the_two_logs_lie_beside_the_solve_and_differ_in_one_digit(self):
         folder = self.folder / "one" / "M10"

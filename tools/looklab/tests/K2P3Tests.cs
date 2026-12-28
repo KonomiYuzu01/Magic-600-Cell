@@ -227,9 +227,9 @@ internal static partial class Program
     // The renderer has no surface for a further view, so none is opened; one that a program opened can be closed.
     private static void K2P3AFurtherViewCanBeClosed()
     {
-        var host = new K2P3Host(); Equal(host.Run("view.open", "chart:state"), RowWords.NotBuilt); Equal(host.Run("view.close", "main.global"), RowWords.NotBuilt);
+        var host = new K2P3Host(); Equal(host.Run("view.open", "chart:state"), "it opens an entry of History, such as history:12"); Equal(host.Run("view.close", "main.global"), "no such view is open");
         host.Further.Add("chart"); host.Services.ViewsChanged(); host.Services.Settle(); Equal(host.Run("view.close", "chart"), null); Equal(host.Sent.Single(), """view.close {"view":"chart"}""");
-        Equal(host.Run("view.close", "chart"), RowWords.NotBuilt, "a view that is closed");
+        Equal(host.Run("view.close", "chart"), "no such view is open", "a view that is closed");
     }
 
     // Items 1 and 4, P3-25: the field is open for typing only with a session and one of its scripts, and each change is the session's

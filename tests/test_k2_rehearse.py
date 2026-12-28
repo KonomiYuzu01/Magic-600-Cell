@@ -631,6 +631,57 @@ class RehearseTest(unittest.TestCase):
 
     # ---- Core functional tests ----
 
+    def test_never_beside_another_driver(self) -> None:
+        """While a scored unit holds the driver's lock, nothing is sent and the task is not started."""
+        ledger = self.root / "ledger_zone" / "ledger.jsonl"
+        ledger.parent.mkdir()
+        with mock.patch.object(spend, "LEDGER", ledger), spend.locked(ledger.with_name("driver"), 0):
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import spend; from pathlib import Path\n"
+                    "with spend.locked(Path(sys.argv[2]), 0): pass")
+            other = subprocess.run([sys.executable, "-B", "-c", code, str(K2), str(ledger.with_name("driver"))], capture_output=True)
+            self.assertNotEqual(other.returncode, 0)  # the lock holds against another process
+            boxes: list = []
+            report = self._run_rehearse(["M1"], self.root / "out_beside", ledger_path=ledger,
+                                        win_factory=lambda w, c: boxes.append(1) or ScriptHostWindow(w, c, build=self.build_id))
+        self.assertEqual((report["tasks"][0]["status"], report["playable"], boxes), ("not started", 0, []))
+
+    def test_never_a_solve_that_came_back_in_another_state(self) -> None:
+        import rehearse
+        table, step = rehearse.load_table(), {"id": "8c", "command": "session.resume", "expect": {"state": "solved"}}
+
+        def verify(last: str) -> str:
+            after = {"frames": 3, "last": last, "length": 2, "session": "s"}
+            return rehearse.verify_step("B3", step, [{"body": {"kind": "opening"}}], after, after, 1, 2, {"solved": "b" * 64}, {}, table, [])[0]
+        self.assertEqual((verify("b" * 64), verify("a" * 64)), ("ok", "failed"))
+
+    def test_never_an_action_that_was_not_done(self) -> None:
+        import rehearse
+        table, still = rehearse.load_table(), {"frames": 1, "last": "a", "length": 0, "session": "s"}
+        step = {"id": "2a", "command": "camera.rotate", "expect": {"state": "a"}}
+
+        def verify(outcome: str) -> str:
+            return rehearse.verify_step("B2", step, [], still, still, 1, 1, {}, {}, table, [{"kind": "became", "outcome": outcome}])[0]
+        self.assertEqual((verify(driver.DONE), verify(driver.NOTHING), verify(driver.PART)), ("not compared", "failed", "failed"))
+
+    def test_a_step_in_the_practice_copy_is_held_against_its_own_journal(self) -> None:
+        import rehearse
+        world = self.root / "copy_world"
+        for name, text in (("session", b"main"), ("session-practice-2", b"old"), ("session-practice-10", b"new"), ("session-practice-x", b"no")):
+            (world / name).mkdir(parents=True)
+            (world / name / "journal").write_bytes(text)
+        with mock.patch.object(private_record, "solve", lambda data: {"read": data}):
+            self.assertEqual(rehearse.journal_state(world), {"read": b"main"})
+            self.assertEqual(rehearse.journal_state(world, True), {"read": b"new"})
+
+    def test_every_step_without_a_command_says_why_nothing_is_compared(self) -> None:
+        import rehearse
+        table = rehearse.load_table()
+        for script in check.load_all()[1]:
+            for step in script["steps"]:
+                sid = f"{script['id']}.{step['id']}"
+                if not step.get("command") and step.get("act") not in (rehearse.START_ACT, rehearse.RESTART_ACT) and sid not in table["missing"]:
+                    self.assertIn(sid, table["uncompared"])
+
     def test_rehearse_plays_m1_and_reports_playable(self) -> None:
         """Full M1 rehearsal on fake window finishes cleanly, keeps private record, and counts playable: 1 of 1."""
         out = self.root / "out_ok"

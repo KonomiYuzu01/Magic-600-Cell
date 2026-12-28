@@ -626,6 +626,10 @@ public sealed class SolveFilter
         Tell(host, "selected_piece", piece);
     }
 
+    /// <summary>Whether the host was told that this piece, or none, is the selected one. A run that reads the solver's choices holds only
+    /// when they stay as they were at its start.</summary>
+    public bool Told(int? piece) => (s.WasTold ? s.Told : s.Now?.SelectedPiece) == piece;
+
     /// <summary>The argument of orbit.switch: an orbit as in O05. Why it is none, or null with the orbit.</summary>
     public static string? WorkingOrbit(string? argument, out int? orbit)
     {

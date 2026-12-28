@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::{io, ptr};
 
 const VARIABLE: &str = "M600_EVIDENCE";
+mod m2;
 
 pub fn play(name: &str, root: &Path) {
     let input = io::stdin().as_raw_handle() as usize;
@@ -31,8 +32,10 @@ pub fn play(name: &str, root: &Path) {
     match name {
         "commands" => commands(root),
         "pictures" => pictures(root),
+        "still" => still(root),
         "preview" => preview(root),
         "m1" => m1(root),
+        "m2-start" => m2::start(root),
         "rollback" => rollback(root),
         "playback" => playback(root),
         "openings" => openings(root),
@@ -361,7 +364,8 @@ fn m1(root: &Path) {
     let run = preview_host();
     let shim = run.shim;
     let task = if twin.starts_with('M') { twin.split('_').next().unwrap() } else { "M1" };
-    run.resume(&root.join(task).join("session"));
+    if task=="M2" { m2::resume(&run,root); }
+    else { run.resume(&root.join(task).join("session")); }
     let mut event = 100;
     let mut press = || {
         signal("press");
@@ -387,6 +391,7 @@ fn m1(root: &Path) {
         show();
     };
     show();
+    if task == "M2" { return m2::play(&run,&twin,press,show); }
     if matches!(task, "M3" | "M4") {
         return library(&run, root, task, press, show);
     }
@@ -628,8 +633,20 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
         }
     }
     let name = m3_macro.as_deref().unwrap_or(if task == "M3" { word(&fixture,"S") } else { "macro/mine" });
-    let reference = json::object([("record",text(name)), ("version",Value::Int(1))]);
+    let mut reference = json::object([("record",text(name)), ("version",Value::Int(1))]);
     send(&mut press, "macro.select", json::object([("macro",reference.clone())]));
+    let rollback = |press: &mut dyn FnMut(), target| {
+        let order = number(&run.receipts().pop().unwrap(),"history/mechanical/undo/order");
+        send(press,"session.rollback",hint(order,target));
+    };
+    if matches!(case.as_str(),"M4_rollback"|"M4_turns") {
+        let target = number(&run.receipts().pop().unwrap(),"history/mechanical/undo/target");
+        for _ in 0..2 {
+            if case=="M4_turns" { send(&mut press,"KeyK",Value::Null); }
+            else { send(&mut press,"macro.add",json::object([("macro",reference.clone()),("phase",text("Prepare"))])); }
+        }
+        rollback(&mut press,target);
+    }
     if matches!(case.as_str(), "M4_undo" | "M4_undo_auto") {
         send(&mut press, "macro.add", json::object([("macro", reference.clone()), ("phase", text("Prepare"))]));
         undo_last(run, case == "M4_undo_auto", &mut press);
@@ -655,6 +672,15 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
     }
     play_draft(run, &mut press, &show);
     if case == "M4_twice" {
+        play_draft(run, &mut press, &show);
+    }
+    if case == "M4_again" {
+        for _ in 0..3 { undo_last(run,false,&mut press); }
+        let redo = at(&run.receipts().pop().unwrap(),"history/mechanical/redo").clone();
+        send(&mut press,"session.redo",json::object([("hint",redo)]));
+        reference = json::object([("record",text(name)), ("version",Value::Int(3))]);
+        send(&mut press,"macro.select",json::object([("macro",reference.clone())]));
+        send(&mut press,"macro.add",json::object([("macro",reference),("phase",text("Core"))]));
         play_draft(run, &mut press, &show);
     }
     if task == "M3" {
@@ -837,6 +863,19 @@ fn pictures(root: &Path) {
     }
     run.settle();
     run.show();
+}
+
+/// A window that stands draws on, and only what changes is told.
+fn still(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    (0..40).for_each(|_| run.show());
+    m6h_evidence(1, 101, 0);
+    (0..40).for_each(|_| run.show());
+    let other = [1., 0., 0., 0., 0., 0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1.];
+    // SAFETY: the handle is live and the matrix holds 16 floats.
+    unsafe { run.ok(m6h_set_camera(run.host, other.as_ptr())) };
+    (0..40).for_each(|_| run.show());
 }
 
 fn commands(root: &Path) {

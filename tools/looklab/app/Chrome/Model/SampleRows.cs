@@ -12,8 +12,8 @@ public static class SampleRows
     {
         // The pieces that cross a named cap's cut: the host names them for a turn that the solver tried, and for no named cap.
         "jumble.focus.straddlers",
-        // The recorded repair lists, corrections and twist checks of a cap.
-        "jumble.repair.focus", "jumble.repair.stage", "jumble.corrections.mark", "jumble.corrections.check", "jumble.seat.hold",
+        // The recorded corrections and twist checks of a cap.
+        "jumble.corrections.mark", "jumble.corrections.check", "jumble.seat.hold",
         "status.sample.show",
         // The core loop on the sample's blocks and its rail, and the Draft's radial.
         "script.bar", "target.block.next", "block.add_current", "block.remove", "protection.position.protect", "protection.position.release",

@@ -106,6 +106,12 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         seat.Frame.Rebuilt += rail.Refresh;
         seat.Frame.Recoloured += rail.Refresh;
         ShellAdapters.Lifecycle.ModeChanged += OnModeChanged;
+        ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += happened =>
+        {
+            foreach (var one in happened)
+                if (one is { Kind: SolveKind.OrbitFinished, Orbit: { } orbit })
+                    _model?.Done(one.Of, orbit);
+        });
         if (seat.Feed.Last is { } last)
         {
             model.Take(last);

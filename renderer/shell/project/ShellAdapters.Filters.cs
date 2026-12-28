@@ -17,6 +17,12 @@ internal interface IFiltersAdapter : IShellAdapter
     /// <summary>The solver sets the working orbit, or none: the panel's choice and the row orbit.switch call this, and so does any
     /// other control that sets it. The filter's own orbits stay as they are.</summary>
     void WorkingOrbit(int? orbit);
+
+    /// <summary>The working orbit that the host has, or null.</summary>
+    int? Orbit { get; }
+
+    /// <summary>Whether the host was told what is selected now: a run that begins before that reads another choice.</summary>
+    bool Told { get; }
 }
 
 internal static partial class ShellAdapters
@@ -113,7 +119,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         // The selection is told only while no key is on its way: the call would wait for it.
         if (!seat.Waits())
         {
-            _filter.Select(host, D02.ShellPick.Selection is { } picked && picked.Piece < SolveFilter.PieceCount ? (int)picked.Piece : null);
+            _filter.Select(host, Selected);
         }
     }
 
@@ -123,6 +129,12 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         // What the host has now is what the panel says, in this frame already.
         _filter.Follow(host, _adopted);
     }, UserEvent.Click("working orbit"));
+
+    public int? Orbit => _filter.Now?.WorkingOrbit;
+
+    public bool Told => _filter.Told(Selected);
+
+    private static int? Selected => D02.ShellPick.Selection is { } picked && picked.Piece < SolveFilter.PieceCount ? (int)picked.Piece : null;
 
     // The solver pressed something. It meets the state after the keys on their way, and a count that this state retired is not
     // the one that was pressed any more.

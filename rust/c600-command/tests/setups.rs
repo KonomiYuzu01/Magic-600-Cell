@@ -960,6 +960,69 @@ fn an_operation_around_a_way_is_not_noted_as_typed() {
     assert_eq!(s.commit(), kind("typed"), "a draft without the way is the solver's");
 }
 
+/// A practice copy with the draft of `s`, written as the host writes it (`lifecycle::redraft`), at a state where the way's
+/// row is taken or, without `named`, where the solver would have to name the place anew; opened with the list of the words.
+fn copied(s: &Solve, named: bool) -> Solve {
+    let (carried, mut copy) = (s.layer.carried_draft(), solve());
+    let [prepare, core, cleanup] = &carried.words;
+    if named {
+        copy.stand(33, 100);
+    }
+    for (phase, word) in [("Core", core), ("Prepare", prepare), ("Cleanup", cleanup)] {
+        if let Some(way) = carried.way.clone().filter(|_| phase == "Prepare") {
+            let taken = matches!(copy.call(USE, way).status, Status::Completed(_));
+            assert_eq!(taken, named);
+        }
+        if copy.layer.draft_phases().iter().find(|held| held.phase == phase).unwrap().word.as_ref() != Ok(word) {
+            copy.done(EDIT, edit(phase, word));
+        }
+    }
+    let store = MemoryStore { handed: carried.handed, ..copy.layer.store().clone() };
+    copy.layer = reopen(store);
+    assert!(copy.layer.recovery().is_none());
+    copy.layer.set_provenance(Box::new(Reader));
+    assert_eq!(copy.layer.current_draft().unwrap(), carried.words);
+    copy
+}
+
+/// Never: a practice copy calls typed what a program or the table gave. It has no macro and no kept word, so it holds the
+/// letters of the draft, and the list beside them says whose they are ([`CommandLayer::carried_draft`]).
+#[test]
+fn the_draft_of_a_practice_copy_is_no_more_typed_than_its_solve_s() {
+    let (mut s, way) = around_a_macro();
+    assert_eq!(copied(&s, true).commit(), around(&[way.clone()], Some(kind("typed"))), "the solver's own macro");
+    assert_eq!(copied(&s, false).commit(), Value::Null, "a way without its mark is nobody's known word");
+    s.save("there", PREPARE);
+    let clear = |s: &mut Solve| ["Prepare", "Cleanup", "Core"].map(|phase| s.done(EDIT, edit(phase, &[]))).len();
+    clear(&mut s);
+    assert_eq!(s.layer.carried_draft(), Default::default());
+    s.add("macro/there", "Core");
+    assert_eq!(copied(&s, false).commit(), Value::Null, "a macro of a way");
+    // A run's word: entered again, and as a macro that keeps its block, beside a turn of the solver's.
+    let own = Reader.assemble("draft", None, &[]).unwrap();
+    let block = own.replace("\"kind\":\"manual\"", "\"kind\":\"program\"");
+    let word = c600_command::macros::literal_digest(c600_command::macros::Alphabet::Full, &[9, 11]);
+    s.layer.run_handed_out(vec![word], &block, Some("a.6cs".into()));
+    let script =
+        |document: Value| json::object([("document", document), ("kind", text("script")), ("source", Value::Null)]);
+    s.done(EDIT, edit("Core", &[9, 11]));
+    assert_eq!(copied(&s, false).commit(), script(text("a.6cs")));
+    s.save("p", CORE);
+    s.done(EDIT, edit("Core", &[]));
+    s.add("macro/p", "Core");
+    s.done(EDIT, edit("Prepare", &[5]));
+    let mut copy = copied(&s, false);
+    assert_eq!(copy.commit(), script(Value::Null));
+    assert_eq!(copy.layer.store().log.last().unwrap().block.as_ref(), Some(&block), "the journal names the program");
+    // The solver's own words stay theirs.
+    clear(&mut s);
+    s.done(EDIT, edit("Core", &[3, -4]));
+    s.done(EDIT, edit("Cleanup", &[5, 7]));
+    let copy = &mut copied(&s, false);
+    assert!(copy.layer.store().handed.is_empty());
+    assert_eq!(copy.commit(), kind("typed"));
+}
+
 /// Never: a macro makes the table's way the solver's own word. The macro of the phase names the way, and a draft with it
 /// says so; the macro of such a macro too.
 #[test]
