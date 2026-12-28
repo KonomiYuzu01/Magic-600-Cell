@@ -13,6 +13,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2PastViewTests() => new (string, Action)[]
     {
         (nameof(K2PastReadsTheHostsOwnAnswer), K2PastReadsTheHostsOwnAnswer),
+        (nameof(K2PastWalksTheHostsOwnAnswers), K2PastWalksTheHostsOwnAnswers),
         (nameof(K2PastNever1LineMatchesDrawn), K2PastNever1LineMatchesDrawn),
         (nameof(K2PastNever2OnlyCameraDragActs), K2PastNever2OnlyCameraDragActs),
         (nameof(K2PastNever3MainViewsNeverShowEarlier), K2PastNever3MainViewsNeverShowEarlier),
@@ -40,6 +41,40 @@ internal static partial class Program
             Equal(told.Value.Solve, (long)value["solve"]!["entry"]!);
         }
         Check(read > 0, "no answer about a solve was read");
+    }
+
+    // The whole way on what the real host answered (renderer/bridge/host/tests/past.rs, the_windows_way_through_a_record):
+    // the receipt of the row, then the record's states. Twice a form made up here had hidden that the pane stayed empty.
+    private static void K2PastWalksTheHostsOwnAnswers()
+    {
+        var host = new RecordedPastHost(JsonNode.Parse(Repo("tools/looklab/tests/host_past_answers.json"))!);
+        var view = new PastView(); view.Take(host.Opened, host);
+        foreach (long entry in new long[] { 3, 0, 6, 1 })
+        {
+            if (view.IsOpen) view.Select(entry, host, null); else view.Open(entry, host, null);
+            for (int frame = 0; frame < 12; frame++) view.Step(host, false);
+            Check(view.Error == null && view.CanBindPane && view.ShowsPicture, $"entry {entry}: {view.Error ?? view.StatusSentence}");
+            Equal((view.Drawn!.Entry, view.SeekedEntry, view.Drawn.Digest), (entry, (long?)entry, host.After(entry)));
+        }
+        Equal(host.Opens, 1);
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Past.cs");
+        Check(adapter.Contains("PastView.NotOpened(seat.Send(HistoryViews.OpenRow", StringComparison.Ordinal), "the window judges the receipt by a rule of its own");
+    }
+
+    private sealed class RecordedPastHost : IPastHost
+    {
+        private readonly JsonNode _told; private int _at = -1;
+        public int Opens;
+        public CommandReceipt Opened { get; }
+        public string After(long entry) => (string)_told["after"]![(int)entry]!; // the solve's own state after that entry
+        public RecordedPastHost(JsonNode told) { _told = told; Opened = CommandReceipt.Read(told["receipts"]!.ToJsonString()).Last(r => r.Row == HistoryViews.OpenRow); }
+        private static (PastFilmState?, string?) State(JsonNode? told) => PastView.ParseState(told!.ToJsonString()) is { } state ? (state, null) : (null, "the host's own answer does not read");
+        public string? OpenView(string view, string source, UserEvent? asked) { Opens++; return PastView.NotOpened(new SentCall(SentState.Ended) { Receipt = Opened }); }
+        public (PastFilmState? State, string? Error) FilmOpen(string view) => State(_told["ready"]);
+        public (PastFilmState? State, string? Error) FilmAt(string view, uint position) { _at = (int)position; return State(_told["at"]![_at]!["answer"]); }
+        public (PastFilmState? State, string? Error) FilmState(string view) => State(_at < 0 ? _told["ready"] : _told["at"]![_at]!["drawn"]);
+        public void FilmClose(string view, UserEvent? asked) => _at = -1;
+        public long? ReadSolve(SolveMoment present) => 0;
     }
 
     private sealed class FakePastHost : IPastHost

@@ -13,11 +13,13 @@ fn targeted(e:&Value, row:&str, target:&Value) -> bool {
 }
 
 fn looks(proof:&Proof,a:&Value,b:&Value,actions:&[&Value]) -> Check<Option<u64>> {
+    let numbered = |number:u64| actions.iter().copied().find(|e| n(e,"number")==Ok(number));
     for (pane,at,last,live) in &proof.views {
-        if !live || *at!=n(b,"number")? || n(pane,"order")?!=n(a,"number")?
-            || get(pane,"state")?!=get(a,"after")? { continue }
-        let now = actions.iter().find(|e| n(e,"number")==Ok(*last)).ok_or(Unprovable)?;
-        if same(now,b,&["head","after","revision"])? { return Ok(Some(*last)) }
+        if !live || n(pane,"order")?!=n(a,"number")? || get(pane,"state")?!=get(a,"after")? { continue }
+        // The live puzzle can come back to b by an undo and its redo, or by an opening, and has the number of that action then.
+        let Some(handed) = numbered(*at) else { continue };
+        let now = numbered(*last).ok_or(Unprovable)?;
+        if same(handed,b,&["head","after"])? && same(now,handed,&["head","after","revision"])? { return Ok(Some(*last)) }
     }
     Ok(None)
 }

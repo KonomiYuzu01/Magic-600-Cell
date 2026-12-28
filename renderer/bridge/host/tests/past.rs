@@ -25,6 +25,7 @@ use c600_shell_host::past::{
 };
 use c600_shell_host::preview::m6h_preview_bind;
 use c600_shell_host::readings::m6h_solve_read;
+use c600_shell_host::results::m6h_receipts;
 use c600_shell_host::services::m6h_views;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
@@ -715,6 +716,56 @@ fn never_1_drawn_always_matches_screen() {
     let st2 = run.wait_drawn(ID, 2);
     assert_eq!(at(&st2, &["drawn", "entry"]), &Value::Int(2));
     assert_eq!(at(&st2, &["drawn", "digest"]), &text_val(&digests[2]));
+}
+
+/// The answers that the window gets on its way through a record, for its own test (`K2PastWalksTheHostsOwnAnswers`): the
+/// state after each entry, the receipt of `view.open`, the record once it is read, and for each position (the turn of
+/// `KeyL` has two) what the seek and the drawn frame say.
+/// `C600_WRITE_ANSWERS=1` writes the file anew.
+#[test]
+fn the_windows_way_through_a_record() {
+    let run = Run::open("window", M6H_PUZZLE_JUMBLE_OFF, true);
+    let mut after = vec![text_val(&run.live_digest())];
+    for chord in ["KeyJ", "KeyK", "KeyL", "Shift+KeyJ", "KeyJ", "KeyK"] {
+        run.press(chord);
+        after.push(text_val(&run.live_digest()));
+    }
+    let mut latest = 0;
+    run.ok(unsafe { m6h_receipts(run.host, 0, &mut latest) });
+    run.set_two_panes();
+    run.open_record("history", "record/0");
+    run.ok(unsafe { m6h_receipts(run.host, latest, &mut latest) });
+    let receipts = run.answer();
+    run.bind_pane(1, "history");
+    let until = Instant::now() + Duration::from_secs(30);
+    let ready = loop {
+        let state = run.film_state("history");
+        if at(&state, &["calculated"]) == &Value::Int(8) && at(&state, &["status"]) == &text_val("ready") {
+            break state;
+        }
+        assert!(Instant::now() < until, "{}", state.canonical());
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let steps = (0..8)
+        .map(|position| {
+            let answer = run.film_at("history", position);
+            json::object([("answer", answer), ("drawn", run.wait_drawn("history", position.into()))])
+        })
+        .collect::<Vec<_>>();
+    let session = at(&receipts, &["receipts"]).as_array().and_then(|all| all.last()).expect("a receipt");
+    let epoch = at(session, &["after", "epoch"]).canonical();
+    let request = at(session, &["request"]).as_str().unwrap().to_owned();
+    let session = at(session, &["after", "session"]).as_str().unwrap().to_owned();
+    let after = Value::Array(after);
+    let told = json::object([("after", after), ("at", Value::Array(steps)), ("ready", ready), ("receipts", receipts)]);
+    let told = told.canonical().replace(&session, "one session").replace(&epoch, "1").replace(&request, &"0".repeat(64));
+    let told = told.replace("{\"answer\"", "\n{\"answer\"") + "\n";
+    let file = checkout().join("tools/looklab/tests/host_past_answers.json");
+    if std::env::var_os("C600_WRITE_ANSWERS").is_some() {
+        std::fs::write(&file, &told).unwrap();
+    }
+    let was = std::fs::read_to_string(&file).unwrap_or_default().replace('\r', "");
+    assert!(was == told, "the host answers otherwise than the file: write it anew and run the window's tests\n{told}");
 }
 
 // ================================================================================================

@@ -18,7 +18,7 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     static PROGRAMS: OnceLock<String> = OnceLock::new();
     let programs = PROGRAMS.get_or_init(|| driver(&[]).canonical());
     let mut copy = Copy::new(&format!("joint-{twin}"));
-    let output = driver(&[copy.root.to_str().unwrap(), twin, &c600_kernel::build(), programs]);
+    let output = driver(&[copy.root.to_str().unwrap(), twin, &c600_kernel::build(), programs, &jumble_pin().canonical()]);
     let info = output.as_array().unwrap();
     let dir = &copy.root;
     let task = if twin.starts_with('M') { twin.split('_').next().unwrap() } else { "M1" };
@@ -166,6 +166,7 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
 mod m2;
 #[test] fn j5c_m2() { play("M2",Passed); }
 #[test] fn j5c_m2_again() { play("M2_again",Passed); }
+#[test] fn j5c_m2_redo() { play("M2_redo",Passed); }
 #[test] fn joint_library_m3() { play("M3", Passed); }
 #[test] fn joint_library_m4() { play("M4", Passed); }
 #[test] fn joint_library_same_epoch() { play("M4_unbroken", Failed); }
