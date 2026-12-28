@@ -50,6 +50,7 @@ import check  # noqa: E402
 FORMAT = "m600-k2-fixture/1"
 # What a line of the generator says of a start state that it made.
 MADE = {"task", "session", "puzzle", "state_digest", "history", "prepared", "locks", "library", "documents", "operands"}
+ES_TASK = "ES"
 EJ_WORDS = HERE / "ej_words.json"
 EJ_TASKS = (
     "EJ4", "EJ4-h1", "EJ4-h2", "EJ4-h3",
@@ -168,6 +169,14 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
     return record
 
 
+def es_record_of(made: dict, out: Path) -> dict:
+    if made["puzzle"] != "jumble-off" or made["locks"] or made["library"] or made["documents"] or made["operands"]:
+        raise ValueError("ES: unexpected start state fields")
+    if not made["prepared"] or made["history"] != len(made["prepared"]) or made["prepared"][-1]["post"] != made["state_digest"]:
+        raise ValueError("ES: prepared history disagrees with state_digest")
+    return {"format": FORMAT, **made, "named": {}, "files_digest": digest(out / ES_TASK)}
+
+
 def ej_record_of(made: dict, out: Path) -> dict:
     name = made["task"]
     if not isinstance(made["off"], int) or isinstance(made["off"], bool) or made["off"] < 0:
@@ -209,6 +218,8 @@ def make(binary: Path, out: Path, wanted: tuple[str, ...] = ()) -> tuple[dict[st
         row["task"]: (
             ej_record_of(row, out)
             if row["task"] in EJ_TASKS
+            else es_record_of(row, out)
+            if row["task"] == ES_TASK
             else record_of(row, by_id[row["task"]], by_task[row["task"]], out)
         )
         for row in rows

@@ -42,7 +42,7 @@ use c600_shell_host::turns::{Head, Opening, Turns};
 use ej::EJ_TASKS;
 use heights::{heights_json, LeftHeights, TempDir};
 use host::Host;
-use start::{is_ej_task, object, Maker, Start, TASKS};
+use start::{is_ej_task, object, Maker, Start, ES_TASK, TASKS};
 
 const USAGE: &str = "\
 usage: c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--words FILE] [--task NAME]...
@@ -79,7 +79,7 @@ fn parse() -> Option<Command> {
             (Some("words"), "--log") => &mut log,
             (Some("heights"), "--session") => &mut session,
             (None, "--task") => {
-                let task = TASKS.into_iter().chain(EJ_TASKS).find(|task| value == *task)?;
+                let task = TASKS.into_iter().chain(EJ_TASKS).chain([ES_TASK]).find(|task| value == *task)?;
                 if tasks.contains(&task) {
                     return None;
                 }

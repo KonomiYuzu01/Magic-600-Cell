@@ -25,6 +25,10 @@ use crate::heights::{max_height, LeftHeights};
 use crate::host::Host;
 
 pub const TASKS: [&str; 11] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
+pub const ES_TASK: &str = "ES";
+/// The fixed scramble seed and turn count for ES's start state.
+const ES_SEED: i64 = 847_291;
+const ES_SCRAMBLE_LENGTH: i64 = 1_000;
 
 pub fn is_ej_task(task: &str) -> bool {
     EJ_TASKS.contains(&task)
@@ -256,9 +260,9 @@ impl<'a> Solve<'a> {
         self.note("jumble.twist.menu", vec![("cap", Value::Int(i64::from(cap))), ("item", Value::Int(i64::from(item)))])
     }
 
-    /// One word as the solver commits it: its preview is built, a frame shows it, and the commit binds that frame.
-    fn word(&mut self, letters: &[i32]) -> Result<(), String> {
-        let receipt = self.turns.invoke("operation.preview", json::object([("draft", recipe(letters))]))?;
+    /// Previews `draft`, presents one frame showing it, and commits `operation.execute`.
+    fn preview_and_execute(&mut self, draft: Value, what: Vec<(&str, Value)>) -> Result<(), String> {
+        let receipt = self.turns.invoke("operation.preview", json::object([("draft", draft)]))?;
         if let Status::Refused(error) | Status::Failed(error) = receipt.status {
             return Err(format!("the preview: {}: {}", error.code, error.detail));
         }
@@ -269,7 +273,12 @@ impl<'a> Solve<'a> {
         let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
         self.turns.present(&frame).map_err(|error| format!("the preview's frame: {}: {}", error.code, error.detail))?;
         let args = json::object([("preview", Value::Int(pending.id as i64))]);
-        self.commit("operation.execute", args, vec![("letters", ints(letters))])
+        self.commit("operation.execute", args, what)
+    }
+
+    /// One word as the solver commits it: its preview is built, a frame shows it, and the commit binds that frame.
+    fn word(&mut self, letters: &[i32]) -> Result<(), String> {
+        self.preview_and_execute(recipe(letters), vec![("letters", ints(letters))])
     }
 
     /// The end of the session: its folder is complete, and its lock is free.
@@ -350,6 +359,7 @@ pub fn make(maker: &Maker, host: &Host, task: &str, folder: &Path) -> Result<Sta
         }
         "M10" => two_logs(host, folder, start(Puzzle::JumbleOff)?),
         "M11" => three_turns(start(Puzzle::JumbleOff)?),
+        ES_TASK => es_scramble(start(Puzzle::JumbleOff)?),
         task if is_ej_task(task) => {
             let (menu, _) = load_menu_file(&maker.exact, maker.menu)?;
             let entry = load_ej_entry(&maker.words, &menu, task)?;
@@ -515,6 +525,21 @@ fn damaged(log: &[u8]) -> Result<Vec<u8>, String> {
     let mut damaged = log.to_vec();
     damaged[place] = if log[place] == b'0' { b'1' } else { b'0' };
     Ok(damaged)
+}
+
+/// ES: the full standard puzzle, mixed by `session.scramble` (1,000 turns, fixed seed), committed as the program
+/// does it, draft cleared, no lock, no macro, first shipped layout.
+fn es_scramble(mut solve: Solve) -> Result<Start, String> {
+    let args = json::object([
+        ("seed", Value::Int(ES_SEED)),
+        ("length", Value::Int(ES_SCRAMBLE_LENGTH)),
+        ("phase", text("Core")),
+    ]);
+    solve.commit("session.scramble", args, vec![])?;
+    solve.preview_and_execute(json::object([("record", text("solving/draft"))]), vec![])?;
+    let clear = json::object([("phase", text("Core")), ("word", json::object([("recipe", Value::Array(vec![]))]))]);
+    solve.commit("operation.phase.edit", clear, vec![])?;
+    solve.end(vec![], vec![], vec![])
 }
 
 /// The word [1, 2, 5] as three live turns. A practice copy replays live turns and no word (P2, `lifecycle::practice`).

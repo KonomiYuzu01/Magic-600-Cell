@@ -94,19 +94,38 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     """The unit's file, its task and the record of its start state, if they hold what they have to."""
     config = check.load(path)
     kept = config.get("record")
-    if {name: type(value) for name, value in config.items()} != FIELDS | ({"record": dict} if "record" in config else {}) \
+    allowed = FIELDS | ({"record": dict} if "record" in config else {}) | ({"limits": dict} if "limits" in config else {})
+    if {name: type(value) for name, value in config.items()} != allowed \
             or kept is not None and {name: type(value) for name, value in kept.items()} != private_record.OPTION \
             or config["channel"] not in ("paid", "subscription", "script") or not (named := spend.UNIT.fullmatch(config["unit"])):
         raise Stop("fixture", "the unit's file does not hold what it has to")
     is_rehearse = config["unit"].startswith("rehearse/")
     if (config["channel"] == "script") != is_rehearse or config["channel"] == "script" and config["long"]:
         raise Stop("fixture", "channel script is only for short rehearse/<task>/<n> units")
-    named_run(config["unit"])
+    run = named_run(config["unit"])
+    is_long = named[1] in check.LONG_IDS
+    if is_long and config["channel"] != "subscription":
+        raise Stop("fixture", f"{named[1]} uses the subscription channel only; paid is refused")
+    if config["long"] != is_long:
+        raise Stop("fixture", f"`long` must be {'true' if is_long else 'false'} for {named[1]}")
     if {name: type(value) for name, value in config["ready"].items()} != {"session": str, "services": list}:
         raise Stop("fixture", "`ready` holds the session and the services, and the build is the seal's")
-    task = next((task for task in check.load(HERE / "tasks.json")["tasks"] if task["id"] == named[1]), None)
+    pool = check.load_long()["tasks"] if is_long else check.load(HERE / "tasks.json")["tasks"]
+    task = next((task for task in pool if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
+    if "limits" in config:
+        if run in spend.FORMAL:
+            raise Stop("fixture", "only a trial unit may give limits of its own")
+        given_limits = config["limits"]
+        if list(given_limits) != ["decisions", "actions", "minutes"] or not all(type(n) is int and n > 0 for n in given_limits.values()):
+            raise Stop("fixture", "trial limits must give positive whole decisions, actions and minutes")
+        task = task | {"limits": given_limits}
+    open_fields = [name for name, value in task["limits"].items() if value is None]
+    if run == "run1" and "orbits" in task and task["orbits"] is None:
+        open_fields.append("orbits")
+    if open_fields:
+        raise Stop("fixture", f"{task['id']} cannot start: open {', '.join(open_fields)} must be decided by the owner")
     if not config["command"] or not str(config["command"][0]).startswith("{program}/") or ".." in Path(config["command"][0]).parts:
         raise Stop("fixture", "the command does not start a file of the program's folder")
     given = {name.upper(): str(value) for name, value in config["environment"].items()}
@@ -120,9 +139,10 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     if kept:
         reached = [path.parent, Path(config["world"]).parent, check.ROOT, *(Path(config[name]) for name in ("program", "start", "login") if config[name])]
         kept["folder"] = str(private_record.apart(Path(kept["folder"]), reached))
-    state = check.load(Path(config["start"]) / f"{task['id']}.json")
+    start_id = task.get("start", task["id"])
+    state = check.load(Path(config["start"]) / f"{start_id}.json")
     practice = state.get("practice_fixture")  # the program opens it inside the unit's own copy, and it has to be part of that
-    if practice and not (practice.startswith(f"{task['id']}/") and ".." not in Path(practice).parts
+    if practice and not (practice.startswith(f"{start_id}/") and ".." not in Path(practice).parts
                          and (Path(config["start"]) / practice).is_file()):
         raise Stop("fixture", "the practice copy does not lie in the start state")
     return config, task, state
@@ -203,8 +223,9 @@ class Parts:
         self.start, self.world, self.program = (Path(config[name]) for name in ("start", "world", "program"))
         texts = [*surroundings.private(Path(config["private"])), str(self.start)]  # nothing of the start state but the unit's copy
         texts += [config["record"]["folder"]] if "record" in config else []
+        self.start_id = task.get("start", task["id"])
         self.search = surroundings.Search(texts, self.program, {
-            "the start state's record": (self.start / f"{task['id']}.json").read_text(encoding="utf-8")})
+            "the start state's record": (self.start / f"{self.start_id}.json").read_text(encoding="utf-8")})
         self.run = config["unit"].partition("/")[0]
         if config["channel"] == "script":
             self.ledger, self.is_ = None, facts.read(self.program)
@@ -217,7 +238,7 @@ class Parts:
             self.is_ = listed["facts"]
         if not config["safe"] and self.is_["overlay"] is None:
             raise Stop("fixture", "the program's folder has no overlay, and the unit is not in safe mode")
-        if other := private_record.foreign(self.start / task["id"], (self.is_["identity"], self.is_["jumble"])):
+        if other := private_record.foreign(self.start / self.start_id, (self.is_["identity"], self.is_["jumble"])):
             raise Stop("fixture", f"the start state is of another model than the program: {other[0]}")
         self.known = {name: state.get(name) for name in ("named", "history", "practice_fixture", "state_digest", "files_digest")} | {
             "ready": config["ready"] | {"build": self.is_["build"]}, "program": digest, "formal": listed["formal"],
@@ -339,7 +360,7 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         shutil.copytree(parts.world, place)
     else:  # an entry that was there before had its own world, and nobody has played in the unit's
         for world in (parts.world, place)[number > 1:]:
-            surroundings.prepare(world, parts.start / task["id"], state, None if config["safe"] else parts.program / facts.OVERLAY)
+            surroundings.prepare(world, parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
     first = plays(parts.unit(ENTRY, place, parts.evidence(part, place), whole.back))
     lost = first.get("record") == "lost"
     if first["stops_run"]:
