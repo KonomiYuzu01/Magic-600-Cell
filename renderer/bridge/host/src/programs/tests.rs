@@ -167,7 +167,8 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
         grant: Grant::none(),
         policy: Policy::interim(),
     };
-    let checked = modules(&Identity::full(), &HostPolicy::v1())
+    let checked = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()))
+        .of(&Identity::full())
         .check(&manifest, &lock, &files, &[entry])
         .expect("the program checks");
     let utf8 = |bytes: Vec<u8>| text(String::from_utf8(bytes).unwrap());
@@ -605,7 +606,8 @@ fn jumbled_copy_is_not_retained_after_run() {
         grant: Grant::none(),
         policy: Policy::interim(),
     };
-    let checked = modules(&session_id, &HostPolicy::v1())
+    let checked = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()))
+        .of(&session_id)
         .check(&manifest, &lock, &files, &[entry])
         .expect("jumbled program checks");
     let utf8 = |bytes: Vec<u8>| text(String::from_utf8(bytes).unwrap());
