@@ -39,12 +39,48 @@ internal sealed class ViewsAdapter : IViewsAdapter
 
     public string? Missing => null;
 
-    public bool Handles(string command, string? argument) => _seat != null && command == AgainRow;
+    public bool Handles(string command, string? argument) => _seat != null && (command == AgainRow || command == OwnView.PoseTreeRow);
 
-    public string? Unavailable(string command, string? argument) =>
-        _view.Asks is { } asks ? asks.Text : _view.Last == null ? "no script has run in this solve" : null;
+    public string? Unavailable(string command, string? argument)
+    {
+        if (command == OwnView.PoseTreeRow)
+        {
+            if (_seat?.Feed.Last?.Moment is not { } moment) return SessionRows.NoSession;
+            if (moment.Mode == "jumble_off") return "Jumble is off";
+            return OwnView.ParsePoseTreeArgument(argument, D02.ShellPick.Selection?.Piece).Error;
+        }
+        return _view.Asks is { } asks ? asks.Text : _view.Last == null ? "no script has run in this solve" : null;
+    }
 
-    public void Execute(string command, string? argument, UserEvent? asked) => _wish = ("", asked);
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (command == OwnView.PoseTreeRow)
+        {
+            PoseTree(argument);
+            return;
+        }
+        _wish = ("", asked);
+    }
+
+    private void PoseTree(string? argument)
+    {
+        if (_seat is not { Library: { } library } seat) return;
+        if ((seat.Prepare() ?? ShellAdapters.Services.Held()) is { } no)
+        {
+            seat.Frame.Say(RowWords.Plain(no), true);
+            return;
+        }
+        (string? piece, bool right, string? error) = OwnView.ParsePoseTreeArgument(argument, D02.ShellPick.Selection?.Piece);
+        if (error != null || piece == null)
+        {
+            seat.Frame.Say(RowWords.Plain(error ?? "select a piece or name one"), true);
+            return;
+        }
+        if (library.OwnViewPoseTree(seat.Host, piece, right, out _) != HostLibrary.Ok)
+        {
+            seat.Frame.Say(RowWords.Plain(library.LastError(seat.Host)), true);
+        }
+    }
 
     public void Attach(AdapterSeat seat)
     {
@@ -274,7 +310,8 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             Escape();
         }
-        else if (_seat is { } seat && seat.Feed.Jobs.Named(_view.Run!.Job.ToString(CultureInfo.InvariantCulture)) is { } job)
+        else if (_seat is { } seat && _view.Run!.Job.ToString(CultureInfo.InvariantCulture) is { } id
+            && (seat.Feed.Jobs.Named(id) ?? seat.Feed.Jobs.Named("view:" + id)) is { } job)
         {
             seat.Feed.Jobs.Stop(job);
         }

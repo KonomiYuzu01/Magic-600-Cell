@@ -20,6 +20,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_own_view_give",
         "m6h_own_view_again",
         "m6h_own_view_leave",
+        "m6h_own_view_pose_tree",
     };
 
     /// <summary>The number of the last change of what the solver's programs drew, 0 without a session. While a batch of keys
@@ -72,4 +73,19 @@ public sealed unsafe partial class HostLibrary
     /// not start.</summary>
     public int OwnViewLeave(IntPtr host, ulong number, bool last) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, uint, int>)_exports["m6h_own_view_leave"])(host, number, last ? 1u : 0u);
+
+    /// <summary>Starts a pose-tree job for <paramref name="piece"/> (written name or piece id) and side (<paramref name="right"/>
+    /// false for left, true for right). Returns immediately with its job number in <paramref name="job"/>.</summary>
+    public int OwnViewPoseTree(IntPtr host, string piece, bool right, out ulong job)
+    {
+        ulong id = 0;
+        var bytes = System.Text.Encoding.UTF8.GetBytes(piece);
+        fixed (byte* first = bytes)
+        {
+            int code = ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, uint, ulong*, int>)_exports["m6h_own_view_pose_tree"])(
+                host, first, (nuint)bytes.Length, right ? 1u : 0u, &id);
+            job = id;
+            return code;
+        }
+    }
 }

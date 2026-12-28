@@ -98,6 +98,7 @@ public static class LiveArguments
     public static ArgumentForm? Form(string command) => command switch
     {
         Found.Row => new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }),
+        OwnView.PoseTreeRow => new("a piece O##.C##.abc and optionally left or right", "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
         "file.document.new" => new("log or script", "script", new[] { "log|script" }),
         _ => null,
     };

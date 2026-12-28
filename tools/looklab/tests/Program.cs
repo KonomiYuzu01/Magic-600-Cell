@@ -567,6 +567,8 @@ internal static partial class Program
         tests.AddRange(K2M9M11Tests());
         // K2 M4: a recording becomes a macro in the window.
         tests.AddRange(K2RecordingTests());
+        // K2 pose tree in the window.
+        tests.AddRange(K2PoseTreeTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
