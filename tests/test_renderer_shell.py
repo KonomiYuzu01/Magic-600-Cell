@@ -5329,6 +5329,18 @@ class K2UnitSignals(unittest.TestCase):
         self.assertNotIn("Flush(true)", model)
         self.assertNotIn("WriteThrough", model)
 
+    def test_m4_recorder_controls_and_jumble_stop_are_wired(self):
+        panel = text(FRAME / "SolveMacrosPanel.cs")
+        adapter = text(PROJECT / "ShellAdapters.Macros.cs")
+        model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "SolveRecordings.cs")
+        for control in ('Name = "RecorderToggle"', 'Name = "RecordingName"', 'Name = "RecordingConvert"',
+                        'Name = "RecordingPreview"', 'Name = "RecordingSave"', 'Name = "RecordingDiscard"'):
+            self.assertIn(control, panel)
+        self.assertIn("SolveCrossing.OnRow", adapter)
+        self.assertIn("RecordingCall.Stop", adapter)
+        self.assertIn("draft/recording/", text(ROOT / "renderer" / "bridge" / "host" / "src" / "readings.rs").replace("DRAFT_PREFIX", "draft/recording/"))
+        self.assertIn("Use as a macro", model)
+
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")

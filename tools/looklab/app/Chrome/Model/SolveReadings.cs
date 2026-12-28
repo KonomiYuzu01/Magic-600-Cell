@@ -159,7 +159,10 @@ public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long
 // One phase of the draft. Refusal says why it gives no word; else Turns counts it. Parts or Letters are null, and Notice says
 // so, where they are too long to list.
 public sealed record SolvePhase(string Phase, string Record, IReadOnlyList<SolvePart>? Parts, long? Turns, IReadOnlyList<int>? Letters, SolveRefusal? Refusal, string? Notice);
-public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup);
+public sealed record SolveRecordingDraft(string Record, string Digest, long Turns, IReadOnlyList<int>? Letters);
+public sealed record SolveRecording(string Name, long? Steps, SolveRecordingDraft? Draft);
+public sealed record SolveRecordingState(string? Capturing, long CapturedSteps, IReadOnlyList<SolveRecording> Items);
+public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup, SolveRecordingState? Recordings = null);
 
 public sealed record SolveTimeReading(long? Seconds, bool Running, string? Since, bool Interrupted, string? Notice = null);
 
@@ -227,9 +230,11 @@ public static class SolveRequests
 
     public static readonly SolveRequest<SolvePhases> Phases = new("{\"read\":\"draft.phases\"}", root =>
     {
-        SolvePhase[] phases = root.GetProperty("value").GetProperty("phases").EnumerateArray().Select(Phase).ToArray();
+        JsonElement value = root.GetProperty("value");
+        SolvePhase[] phases = value.GetProperty("phases").EnumerateArray().Select(Phase).ToArray();
         if (!phases.Select(phase => phase.Phase).SequenceEqual(new[] { "Prepare", "Core", "Cleanup" })) throw J.Error("phases", "the draft has three phases");
-        return new SolvePhases(phases[0], phases[1], phases[2]);
+        SolveRecordingState? recordings = value.TryGetProperty("recordings", out JsonElement rec) ? Recordings(rec) : null;
+        return new SolvePhases(phases[0], phases[1], phases[2], recordings);
     });
 
     // The marked places, the newest first, as many as a page has.
@@ -332,5 +337,18 @@ public static class SolveRequests
             Refusal(p.GetProperty("refusal")), Words(p, "notice"));
         bool whole = phase.Refusal != null || phase.Turns is { } turns && (phase.Letters?.Count ?? turns) == turns && (phase.Letters != null || phase.Notice != null);
         return whole && (listed != null || phase.Notice != null) ? phase : throw J.Error("phases", "a phase is not whole and does not say so");
+    }
+
+    private static SolveRecordingState Recordings(JsonElement r)
+    {
+        JsonElement cap = r.GetProperty("capturing");
+        (string? name, long steps) = cap.ValueKind == JsonValueKind.Null ? (null, 0L) : (cap.GetProperty("name").GetString()!, cap.GetProperty("steps").GetInt64());
+        SolveRecording[] items = r.GetProperty("items").EnumerateArray().Select(item =>
+        {
+            JsonElement d = item.GetProperty("draft");
+            SolveRecordingDraft? draft = d.ValueKind == JsonValueKind.Null ? null : new(d.GetProperty("record").GetString()!, d.GetProperty("digest").GetString()!, d.GetProperty("turns").GetInt64(), Letters(d.GetProperty("letters")));
+            return new SolveRecording(item.GetProperty("name").GetString()!, Number(item, "steps"), draft);
+        }).ToArray();
+        return new(name, steps, items);
     }
 }

@@ -580,6 +580,10 @@ public partial class Shell
         }
         lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));
         lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));
+        if (ShellAdapters.Macros.Recording is { } recording)
+        {
+            lost.Add(new Loss(recording));
+        }
         if (_chrome is { } chrome)
         {
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>

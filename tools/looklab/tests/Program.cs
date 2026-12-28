@@ -557,6 +557,8 @@ internal static partial class Program
         tests.AddRange(K2PastViewTests());
         // K2: macros go into a file and come back, the window's half.
         tests.AddRange(K2MacroFilesTests());
+        // K2 M4: a recording becomes a macro in the window.
+        tests.AddRange(K2RecordingTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

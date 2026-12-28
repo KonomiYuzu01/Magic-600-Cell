@@ -15,6 +15,8 @@ internal interface IMacrosAdapter : IShellAdapter
     /// <summary>The macro of a record, for its tile beside its name in another panel, or null while it is not read.</summary>
     SolveMacro? Macro(string record);
     void Redraw();
+    /// <summary>What a recording that still runs is called in the question before a close or another solve, or null.</summary>
+    string? Recording { get; }
     /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
     void Name(string args, long letters);
     (System.Collections.Generic.IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets();
@@ -95,9 +97,14 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         (_seat, _panel) = (null, null);
     }
 
-    public bool Handles(string command, string? argument) => SolveMacros.Handles(command, argument);
+    public string? Recording => _macros.Recordings.Running;
 
-    public string? Unavailable(string command, string? argument) => _seat is null ? SessionRows.NoSession : _macros.Why(command, argument);
+    public bool Handles(string command, string? argument) =>
+        SolveMacros.Handles(command, argument) || (command == SolveCrossing.OnRow && _macros.Recordings.Capturing != null);
+
+    public string? Unavailable(string command, string? argument) => _seat is null ? SessionRows.NoSession
+        : command == SolveCrossing.OnRow && _macros.Recordings.Capturing != null ? ShellAdapters.Crossing.Unavailable(command, argument)
+        : _macros.Why(command, argument);
 
     /// <summary>At most one reading, after the frame is submitted, and none while the dock is out of sight, a turn moves or a
     /// key is on its way or waits for its turn.</summary>
@@ -138,6 +145,9 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             Say(seat, command, busy);
             return;
         }
+        bool crossing = command == SolveCrossing.OnRow && _macros.Recordings.Capturing != null;
+        string? crossingArg = argument;
+        if (crossing) (command, argument) = (RecordingCall.Stop, SolveRecordings.RecPrefix + _macros.Recordings.Capturing);
         SentCall Send(string row, string args, bool confirms) => seat.Send(row, args, asked is null ? null : asked with { Confirms = confirms });
         HostPreview? Preview() => seat.Library is { } library && library.PreviewState(seat.Host) == HostLibrary.Ok ? HostPreview.Read(library.Answer(seat.Host)) : null;
         if (SolveMacros.OfBlock(argument))
@@ -165,6 +175,10 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             else if (sent.Receipt is null && _macros.Refused is { } not)
             {
                 Say(seat, row, not);
+            }
+            if (crossing && _macros.Recordings.Capturing == null)
+            {
+                ShellAdapters.Crossing.Execute(SolveCrossing.OnRow, crossingArg, asked);
             }
         }
     }

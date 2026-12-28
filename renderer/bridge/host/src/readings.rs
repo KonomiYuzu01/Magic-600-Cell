@@ -71,8 +71,9 @@
 use c600_command::keys::Route;
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
+use c600_command::recording::{historical, Historical, DRAFT_PREFIX};
 use c600_command::solving::DraftPhase;
-use c600_command::{code, CommandLayer, Error, LibraryMacro, Store, TableWay, Tile};
+use c600_command::{code, CommandLayer, Error, LibraryMacro, Recording, Store, TableWay, Tile};
 use c600_jumble::completion::{CompletionFacts, LeftPiece, OrbitCompletion, PieceIssue};
 use c600_kernel::completion::moments::SolveStart;
 use c600_kernel::json::{self, Value};
@@ -265,7 +266,69 @@ fn selected<S: Store>(layer: &CommandLayer<S>, effects: &Effects) -> Value {
 }
 
 fn phases<S: Store>(layer: &CommandLayer<S>) -> Value {
-    json::object([("phases", Value::Array(layer.draft_phases().into_iter().map(phase_json).collect()))])
+    json::object([
+        ("phases", Value::Array(layer.draft_phases().into_iter().map(phase_json).collect())),
+        ("recordings", recordings_json(layer)),
+    ])
+}
+
+fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
+    let mut words: Vec<(usize, Vec<i64>, bool)> = Vec::new();
+    for (index, step) in rec.steps.iter().enumerate() {
+        match historical(step) {
+            Historical::PassedOver => continue,
+            Historical::Unknown => return None,
+            Historical::Completed | Historical::Committed => {}
+        }
+        if step.is_word_step() {
+            words.push((index, step.letters()?, false));
+        } else if matches!(step.row.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+            let target = step.hint_target()?;
+            if let Some(at) = rec.steps[..index].iter().position(|s| s.action == Some(target)) {
+                if rec.steps[at].is_word_step() {
+                    let pos = words.iter().position(|(i, ..)| *i == at)?;
+                    words[pos].2 = step.row.ends_with(".undo");
+                }
+            }
+        }
+    }
+    Some(words.into_iter().filter(|(_, _, removed)| !removed).flat_map(|(_, w, _)| w).collect())
+}
+
+fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
+    let capturing = layer.capturing().map(|name| {
+        json::object([("name", text(name)), ("steps", number(layer.captured().len() as u64))])
+    });
+    let mut names: std::collections::BTreeSet<String> = layer.recordings().keys().cloned().collect();
+    for (record, held) in layer.records() {
+        if held.value.is_some() {
+            if let Some(name) = record.strip_prefix(DRAFT_PREFIX) {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    let items = names.into_iter().map(|name| {
+        let record = format!("{DRAFT_PREFIX}{name}");
+        let rec = layer.recording(&name);
+        let steps = rec.map(|r| number(r.steps.len() as u64)).unwrap_or(Value::Null);
+        let draft = layer.record(&record).and_then(|val| {
+            let letters = val.operation()?;
+            if rec.is_some_and(|r| recording_letters(r).as_deref() != Some(letters.as_slice())) {
+                return None;
+            }
+            let list = (letters.len() <= PHASE_BYTES / 2)
+                .then(|| Value::Array(letters.iter().copied().map(Value::Int).collect()))
+                .filter(|v| v.canonical().len() <= PHASE_BYTES);
+            Some(json::object([
+                ("record", text(&record)),
+                ("digest", text(&val.digest())),
+                ("turns", number(letters.len() as u64)),
+                ("letters", list.unwrap_or(Value::Null)),
+            ]))
+        });
+        json::object([("name", text(&name)), ("steps", steps), ("draft", draft.unwrap_or(Value::Null))])
+    });
+    json::object([("capturing", capturing.unwrap_or(Value::Null)), ("items", Value::Array(items.collect()))])
 }
 
 fn phase_json(phase: DraftPhase) -> Value {
