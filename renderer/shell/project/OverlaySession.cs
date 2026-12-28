@@ -118,7 +118,7 @@ public sealed partial class OverlaySession
     /// <see cref="Unknown"/>, never a success.</summary>
     public const string InUse = "In use", Unconfirmed = "Delivery not confirmed", NotYet = "Not in use yet", Partly = "Partly in use", Other = "Other settings in use", Unknown = "Unknown";
     public const string UnreadableLine = "Your customisations cannot be read now; what is in use stays", UnknownLine = "It is not known whether your last change is in use";
-    public const string TakenLine = "Your customisations changed and are in use now", NoRun = "This version does not run your programs yet";
+    public const string TakenLine = "Your customisations changed and are in use now", NoRun = "This change comes from no run of your programs; run the program again";
     /// <summary>The layout step of customisations that came into force by no step that this window saw.</summary>
     public const string FollowStep = "Customisations";
     // The one failed commit that leaves its preview for another press: the session's journal did not take the change.

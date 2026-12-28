@@ -472,8 +472,11 @@ fn a_return_earns_nothing_and_changes_no_record() {
     f.save("mixed");
     let done = f.turn(&back(&letters));
     f.save("solved");
-    let moments = |f: &Solve| f.layer.completion().moments.iter().map(|m| (m.kind.name(), m.entry)).collect::<Vec<_>>();
+    let told = |f: &Solve| f.layer.completion().moments.iter().map(|m| (m.kind.name(), m.entry)).collect::<Vec<_>>();
+    let moments = |f: &Solve| told(f).into_iter().filter(|(name, _)| *name == "complete").collect::<Vec<_>>();
     assert_eq!(moments(&f), [("complete", done)]);
+    let earned = told(&f);
+    assert!(earned.iter().all(|(_, entry)| *entry == done));
     // Turns after the end change what the record says of the start, whatever is taken back afterwards.
     f.turn(&[7, 9]);
     f.undo();
@@ -494,7 +497,7 @@ fn a_return_earns_nothing_and_changes_no_record() {
     // Back in the mixed puzzle and to the solved mark: neither is a step that finishes.
     f.back_to("mixed");
     f.back_to("solved");
-    assert_eq!((moments(&f), f.layer.completion().moments.len()), (vec![("complete", done)], 1));
+    assert_eq!(told(&f), earned);
     assert_eq!(f.layer.solve_record(begun).unwrap(), solved);
     // The solver's own turns after a return count on from the mark.
     let last = f.turn(&[1]);
@@ -515,7 +518,8 @@ fn a_return_earns_nothing_and_changes_no_record() {
     f.undo();
     f.back_to("solved");
     assert_eq!((f.digest(), moments(&f)), (kernel().solved().digest().to_owned(), vec![]));
-    assert_eq!(moments(&f.reopened()), vec![]);
+    assert!(told(&f).iter().all(|(_, of)| *of == entry), "only the turn that brought pieces home");
+    assert_eq!(told(&f.reopened()), told(&f));
 }
 
 /// Never: a script saves a place, replaces one or returns, or a recording has it.

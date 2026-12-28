@@ -472,6 +472,11 @@ impl<'k> CompletionTracker<'k> {
         }
     }
 
+    /// Whether each piece has every sticker home, in ascending piece order.
+    pub fn homes(&self) -> impl Iterator<Item = bool> + '_ {
+        self.piece_flags.iter().map(|flags| flags & FLAG_HOME != 0)
+    }
+
     /// Lists the pieces currently left away from home in ascending piece order. Built only when asked.
     pub fn left_pieces(&self) -> Vec<LeftPiece> {
         let model = &self.kernel.model;

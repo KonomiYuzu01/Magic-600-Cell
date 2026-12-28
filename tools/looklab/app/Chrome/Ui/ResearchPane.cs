@@ -17,8 +17,8 @@ namespace Magic600.Chrome;
 public sealed partial class ResearchPane : VBoxContainer
 {
     public const string PaneId = "research", Title = "Research";
-    // Without a research source the pane says what it waits for (six words at most, ADR-D01.6).
-    public const string Waiting = "Research rows wait for K2";
+    // Without a research source the pane says what opens it (six words at most, ADR-D01.6).
+    public const string Waiting = "Research opens with a solve";
     public ResearchModel? Model { get; private set; }
     public event Action<string, string?>? Command;
     // A control of the live session itself, by its action (ResearchDesk): the window's dialogs answer it, no row does.

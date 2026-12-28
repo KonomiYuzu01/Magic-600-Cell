@@ -168,6 +168,8 @@
    {"at": "keymap = keymap.Without(SampleRows.Has)", "verdict": "left out", "what": "keys and radial entries of a sample's rows"},
    {"at": "var contextMenus = ShellJumble.On", "verdict": "live", "what": "the context menus, without a sample's rows"},
    {"at": "findLadder: ShellJumble.On", "verdict": "live", "what": "the Learn ladder"},
+   {"at": "ShellJumble.Solving ? Instead.At(place)", "verdict": "live", "what": "an empty panel or pane says what to do instead"},
+   {"at": "ShellJumble.Solving ? Instead.Told(", "verdict": "live", "what": "a row that this build has not says what to do instead"},
    {"at": "SampleRows.Has(command) => NotHere", "verdict": "left out", "what": "the rows that only a sample carries out"},
    {"at": "command == RadialEdits.Row) => null", "verdict": "live", "what": "a radial menu's own row"},
    {"at": "ThemeRows.Row when ShellJumble.On", "verdict": "live", "what": "themes by name"},

@@ -1014,8 +1014,8 @@ internal static partial class Program
     {
         using var temp = new TestFolder();
         LearnLadder ladder = LearnLadder.Load(D03ELearnFolder); LearnLevel level = ladder.Levels.First(l => l.Fixture != null);
-        Equal(SessionLifecycle.LevelFixture(temp.Path, level), ((string?)null, level.Id + ": not in this build yet (practice fixture " + level.Fixture + ")"));
-        Equal(SessionLifecycle.LevelFixture(null, level).Missing, level.Id + ": not in this build yet (practice fixture " + level.Fixture + ")");
+        Equal(SessionLifecycle.LevelFixture(temp.Path, level), ((string?)null, level.Id + SessionLifecycle.NoStart));
+        Equal(SessionLifecycle.LevelFixture(null, level).Missing, level.Id + ": its start is not in this build yet; practise on a copy of your solve with \"Open full-model practice copy\"");
         string file = Path.Combine(Directory.CreateDirectory(Path.Combine(temp.Path, "practice", level.Fixture!)).FullName, "fixture.json"); File.WriteAllText(file, "{}");
         Equal(SessionLifecycle.LevelFixture(temp.Path, level), (file, (string?)null));
         Equal(SessionLifecycle.LevelFixture(temp.Path, level with { Fixture = null }), ((string?)null, level.Id + ": " + SessionLifecycle.NeedsFixture));

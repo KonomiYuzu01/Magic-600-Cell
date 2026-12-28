@@ -719,8 +719,9 @@ pub struct Position {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
-    /// Every moment the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
-    /// are the ones the command earned.
+    /// The moments the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
+    /// are the ones the command earned. Of the turns that placed a piece only the newest of each solve is here, so the
+    /// list stays short in a long solve.
     pub moments: Vec<completion::Moment>,
 }
 
@@ -954,7 +955,7 @@ fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>
 
 /// The refusal of a row that nothing here carries out.
 fn not_built(id: &str) -> Error {
-    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not built in the headless layer"))
+    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not in this build yet"))
 }
 
 /// The argument checks an invocation makes before its row's own: the arguments are an object, a confirmable row's

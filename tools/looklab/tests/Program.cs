@@ -512,6 +512,7 @@ internal static partial class Program
         tests.AddRange(K2MacroWindowTests());
         // K2: the solver's start shows the surfaces on the live solve, and nothing of a sample.
         tests.AddRange(K2StartTests());
+        tests.AddRange(K2InsteadTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
         tests.AddRange(K2PieceTests());
         // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
