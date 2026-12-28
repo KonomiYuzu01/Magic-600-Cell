@@ -145,6 +145,9 @@
   "renderer/shell/project/ShellAdapters.Rail.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}
   ],
+  "renderer/shell/project/ShellAdapters.Repairs.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return;", "verdict": "live", "what": "the live repair list of the open jumbled solve at the cap the solver names"}
+  ],
   "renderer/shell/project/ShellAdapters.Strip.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the relation strip of the open solve in the steps, and its marks in the views"}
   ],

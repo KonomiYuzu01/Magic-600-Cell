@@ -294,7 +294,7 @@ internal static partial class Program
         foreach (string said in new[] { words, CapNaming.Refusal(57, true, 57)! }) Check(!said.Contains("jumble.", StringComparison.Ordinal), "a row's code is on the screen: " + said);
         var names = new Dictionary<string, string> { ["twist_check"] = "Twist check", ["named_cap"] = "Named cap" }; var live = new LocalAccordion(LocalAccordion.Live);
         live.SetCount("twist_check", 2); Equal(live.Header("twist_check", names), "Twist check · 2");
-        Equal(new LocalAccordion().Header("twist_check", names), "Twist check · 0", "a watched start's words"); live.SetCount("named_cap", 1, "C58"); Equal(live.Header("named_cap", names), "Named cap · C58"); Sequence(live.Shown, LocalAccordion.Live);
+        Equal(new LocalAccordion().Header("twist_check", names), "Twist check · 0", "a watched start's words"); live.SetCount("named_cap", 1, "C58"); Equal(live.Header("named_cap", names), "Named cap · C58"); live.SetCount("repair_list", 0, "ask"); Sequence(live.Shown, LocalAccordion.Live);
     }
 
     // The repairs of 25 December. With Jumble off, what a solver left on says that and no "not known yet": nothing is on its way.
