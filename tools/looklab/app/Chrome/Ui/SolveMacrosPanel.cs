@@ -14,6 +14,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     private readonly SolveMacros macros;
     private readonly Func<TokenSet> tokens;
     private readonly Label count = ChromeWidgets.Text("", "MicroLabel");
+    private readonly HBoxContainer head = new() { Name = "MacrosHead" }, fileTools = new() { Name = "MacroFileTools" };
     private readonly VBoxContainer said = new() { Name = "MacrosSaid" }, naming = new() { Name = "MacroNaming", Visible = false }, below = new() { Name = "MacrosDraft" }, copy = new() { Name = "MacroCopy" };
     private readonly MacroBlocksView blocks;
     private readonly Label question = Line("", "AccentLabel");
@@ -43,7 +44,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     public SolveMacrosPanel(SolveMacros macros, Func<TokenSet> tokens)
     {
         (this.macros, this.tokens, Name) = (macros, tokens, "SolveMacrosPanel");
-        AddChild(Filter); AddChild(count); AddChild(said);
+        head.AddChild(Filter); head.AddChild(fileTools); AddChild(head); AddChild(count); AddChild(said);
         naming.AddChild(question); naming.AddChild(NameField); naming.AddChild(answers); AddChild(naming);
         scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
@@ -82,8 +83,12 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         stale = !IsVisibleInTree();
         if (stale) return;
         TokenSet t = tokens(); order = RailOrder?.Invoke() ?? Enumerable.Range(0, OrbitAtlas.Count).ToArray();
-        SessionWidgets.Clear(said); SessionWidgets.Clear(List); SessionWidgets.Clear(below);
+        SessionWidgets.Clear(fileTools); SessionWidgets.Clear(said); SessionWidgets.Clear(List); SessionWidgets.Clear(below);
         if (!ReferenceEquals(t, measured)) Measure(t);
+        Button exp = Press(t, MacroFiles.ExportRow, macros.MarkedCount > 0 ? $"Export {SolveHistory.Counted(macros.MarkedCount, "marked macro")} (.c600macros)" : "Export selected macro (.c600macros)");
+        exp.Name = "MacrosExport"; fileTools.AddChild(exp);
+        Button imp = Press(t, MacroFiles.ImportRow, "Check and import macros from a file (.c600macros)");
+        imp.Name = "MacrosImport"; fileTools.AddChild(imp);
         if (macros.Refused is { } refused) said.AddChild(Line(refused, "AccentLabel"));
         Naming();
         Rows(t);
@@ -230,6 +235,12 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         string name = macro?.Name ?? "0", detail = macro == null ? "0" : SolveMacroWords.Detail(macro, macros.Draft.Shown);
         var holder = new PanelContainer { ThemeTypeVariation = chosen ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tall), MouseFilter = MouseFilterEnum.Stop, TooltipText = name + "\n" + detail };
         var line = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; holder.AddChild(line);
+        bool isMarked = macro != null && macros.IsMarked(macro.Record);
+        Button mark = ChromeWidgets.Tool("", isMarked ? "Unmark for export" : "Mark for export", true, "TabButton");
+        ChromeIcons.Apply(mark, isMarked ? "task.ok" : "mark.committed", t.Px("icon.small"));
+        mark.SetPressedNoSignal(isMarked);
+        if (macro != null) { string rec = macro.Record; mark.Pressed += () => macros.ToggleMark(rec); }
+        line.AddChild(mark);
         line.AddChild(new MacroTile(macro?.Tile, t, name));
         var words = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore }; words.AddThemeConstantOverride("separation", 0);
         foreach ((string text, string style) in new[] { (name, ""), (detail, "MicroLabel") })
