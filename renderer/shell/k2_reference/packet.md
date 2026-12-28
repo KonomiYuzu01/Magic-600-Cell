@@ -19,14 +19,14 @@ the solver. Never give a solver this packet or any file beside it.
 | `window.py`, `surroundings.py`, `record.py` | The program's window on Windows, the place in which the program runs, the evidence | driver |
 | `paid.py`, `spend.py` | The paid channel, and the spending guard that every request goes through | driver |
 | `serve.py`, `relay.py` | The subscription's channel: a local MCP server for Claude Code | driver |
-| `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one | whoever drives the runs |
+| `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one; finds imported macros in the judge's reports | whoever drives the runs |
+| `facts.py` | What a program is by its own files: its build, kernel, tables, overlay and models | `play.py` |
+| `calls.py` | How many calls of Codex a formal run may still make; starts each of them | whoever drives the runs |
 | `private_record.py` | The private record of an attempt, if the unit's file asks for one | driver, checker |
 
-State of these files on 25 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
-All of it was tested without the program's window, a model or money, on stand-ins for them. Ten of the eleven tasks have a start state;
-M2's is still to be written. The three visible and nine hidden start states of EJ are made too. Nothing here was played yet, and nothing
-can be before the program does what section 2 asks of it: today it opens the solve that `M600_SESSION_DIR` names, but it writes neither
-`ready.json` nor `previews`. Missing besides: what section 2 wants shown before a scored unit, the measured unit (section 8), and what
+State of these files on 28 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
+All of it was tested without the program's window, a model or money, on stand-ins for them, and nothing was played yet. Missing: what makes
+the folder that `play.py seal` wants (section 2), what section 2 wants shown before a scored unit, the measured unit (section 8), and what
 section 11 lists for the long units. The list of wiring packages that `check.py` prints for each script is the plan's: which of them have
 been merged since, it does not know.
 
@@ -63,7 +63,7 @@ No model awards a pass.
   script and every commit is an input that the solver itself sends. Only the owner can change that, and is asked only if measured
   numbers make it necessary.
 - What the program has to do for this. Each start gets a new folder; there the program writes `ready.json` once it takes input, with
-  its `build`, the `session`, the device `epoch`, whether it shows a `sample`, and its `services`. Beside it, and before it, it makes an
+  its `build` (which it only repeats from its environment), the `session`, the device `epoch`, whether it shows a `sample`, and its `services`. Beside it, and before it, it makes an
   empty file `previews`, and adds one line for every preview that can be committed, no later than it shows it, whoever asked for it and
   also when it takes the place of another one. The driver counts the lines and reads nothing in them; without the file no unit is played.
   The program opens the session that lies in its folder, in an opaque window whose inside is 1280 x 720 pixels and stays so, and it ends by itself when its window is asked
@@ -73,6 +73,23 @@ No model awards a pass.
   the ledger, which holds the digest of this list from then on. The program's folder is compared with the list before the first start
   of a unit, and after the entry and the task have closed the program, so that a change in a run's last unit is seen too. A file that
   is changed, new or gone, a link and an empty folder stop the run. The command starts a file of this folder.
+- **The seal says what the program is**, by its own files (`facts.py`): its build, the kernel and the tables that its library holds, which
+  have to be this checkout's, its two models, and the run's customisations; and it names the graphics card and the screen of the machine.
+  A person reads all of it in the answer of `seal`. Each start is held against it before the first picture, and so before the first paid
+  request: the files, the build and the models of the start state, the card that the program's own log names, the screen that its window is
+  on, and whether it laid the overlay aside. What differs is a "wrong identity" and stops the run; what a start does not show is
+  "incomplete evidence". The program does not say its kernel, tables and overlay itself yet: one export of the host that `ready.json`
+  repeats would be a better witness than its files.
+- That folder holds one product build of `build_product.py`, the engine, and, in `overlay`, the run's customisations. It holds nothing else:
+  the build's own logs and caches (`product.json`'s path of Godot, CMake's log, `.godot/mono/temp`) name the person, and the search finds them.
+  Each unit gets a copy of `overlay` in its world, or starts in safe mode, as its file says.
+- **A formal run is `run1` or `run2`**, and the seal says whether a run is one. No other name begins with "run", here and in the ledger. The
+  sealed folder has the run's name in `run.json`, so no unit plays another run's program or draws on its share.
+- **No imported macro counts in a formal run** (owner, 26 December 2026). The prompt of its tasks says so in its last line. After the unit
+  `play.py imported REPORT...` reads the judge's reports of its solves; one use, or a report that does not say, and the unit is not passed. A
+  log that is taken up as a whole (M10), taken back and put back is no macro.
+- The practice copy is a second process of the program with a window of its own. The picture is always that of the program's window in front,
+  input goes to that one, and its previews are counted with the others. When it has closed, the unit's own window comes to the front again.
 - One driver at a time plays on a machine, whatever the unit.
 - A program that is not the unit's (another build or session), shows sample data or lacks a service gets no input, and nobody gets
   a picture of it.
@@ -108,7 +125,8 @@ on the sealed program and written down with the run:
 | To be shown | How it is now |
 |---|---|
 | The program opens a given session, says in `ready.json` that it takes input and in `previews` when it puts one up, keeps an opaque window of one size, and ends quietly within a minute | asked for above; the driver ends the unit if one of them fails |
-| The start state's folder `files` is opened through the program when step 0 is over | the program has no way for it yet, so a start state with something in that folder is refused |
+| The start state's folder `files` is opened through the program when step 0 is over | the program opens it by itself, because it lies beside the folder of the session; a name in it is typed as `files/<name>` |
+| The practice copy opens, is driven and closes, and the unit's window comes back | tested with the fake only |
 | The window's own picture (`PrintWindow`) holds the puzzle and the chrome, with the overlay and in safe mode | only an empty picture is noticed |
 | No list and no dialog of files leads out of the unit's world | the program's own doing |
 | A preview is on the next picture whenever `previews` has counted it, also after a long computation and with a script's preview | the picture is taken at rest, at least a tenth of a second after the count |
@@ -210,9 +228,9 @@ before the action is sent, and the row of its outcome before the next one.
 
 | Row | What it says |
 |---|---|
-| `began` | the unit, its limits, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
+| `began` | the unit, its limits, whether its run is formal, what each start has to show of itself, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
 | `trial` | what the subscription's client reported in the trial before the unit |
-| `opened`, `exit`, `closed` | what the program said of itself; its exit code, and whether it had to be ended |
+| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed; its exit code, and whether it had to be ended |
 | `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest |
 | `told` | what the solver was told, with the limits, and the row of the look (`seen`) whose picture went with it |
 | `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, and `on` which picture it followed: the row that told it, its look, its digest and its previews; why a call was refused; the solver's notes |
@@ -343,6 +361,10 @@ key is in the client's environment, and its sign-in folder holds no setting. Eve
 the client has reported to its end, so a reply without a call, a cut-off one, a refusal, a second call and a foreign tool all count as
 they do in the paid channel. The client's summary of a long conversation is its own work; the reports show when it happened.
 
+- **Codex**: the owner's share is 1,400 credits for run 1 and 5,600 for run 2 (27 December 2026). No record of a call says what it cost, so
+  `calls.py` counts calls. Before a run the owner reads the balance and writes down once how many calls it may make (`calls.py begin`), and
+  reads the balance again after it. Each call goes through `calls.py call UNIT ...`, which counts it on the disk before it starts, and never
+  takes it back. The last one that fits is the last one; a file that was changed allows none.
 - The paid channel for M3 and M6 waits for the owner's yes, asked once with the estimate from the measured unit.
 - The driver reaches the API only through `spend.send`, with the unit's name (`<run>/<task>/<index>`, matching `spend.UNIT`,
   for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body and a `transport`. It refuses a body

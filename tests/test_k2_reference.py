@@ -941,6 +941,13 @@ class Spending(unittest.TestCase):
                     found = spend.estimate(prefix, decisions, observation, reply, cached)
                     self.assertEqual((found["write"], found["read"]), counts, (prefix, decisions, cached))
 
+    def test_a_name_that_only_looks_like_a_formal_run_draws_on_no_share(self):
+        """Its rows would look like that run's, and the money would come out of another one's."""
+        for run in ("run", "run3", "run-1", "run01", "run1b"):
+            with self.subTest(run):
+                self.refuses("no name of a run", f"{run}/M3/1", body(100, unit=f"{run}/M3/1"))
+        self.assertEqual([spend.run_of(name) for name in ("run1", "run2/M3/1", "trial/M3/1")], ["run1", "run2", "trial"])
+
     def test_the_caps_are_the_texts(self):
         self.assertEqual((spend.CAP, spend.UNIT_CAPS, spend.OUTPUT_LIMIT),
                          (100 * spend.USD, {"M3": 8 * spend.USD, "M6": 4 * spend.USD}, 16_000))

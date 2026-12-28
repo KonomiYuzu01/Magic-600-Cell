@@ -62,7 +62,7 @@ internal sealed class PracticeWindow
     // What makes the copy's window the same program with the same settings (launch.py). Every other M600_ variable is this window's own.
     private static readonly HashSet<string> Shared = new(StringComparer.OrdinalIgnoreCase)
     {
-        "M600_CORE_DLL", "M600_HOST_DLL", "M600_EDITOR_DLL", "M600_RUNTIME", "M600_ASSETS", "M600_TWIST_MENU", "M600_BUILD_IDENTITY", "M600_RUN_ID", "M600_CHROME", OverlaySession.FolderVariable,
+        "M600_CORE_DLL", "M600_HOST_DLL", "M600_EDITOR_DLL", "M600_RUNTIME", "M600_ASSETS", "M600_TWIST_MENU", "M600_BUILD_IDENTITY", "M600_RUN_ID", "M600_CHROME", UnitSignals.Variable, OverlaySession.FolderVariable,
     };
 
     private readonly Func<string, CopyStart> prepares;
@@ -198,10 +198,11 @@ internal sealed class PracticeWindow
         .Concat(new[] { "--resolution", FormattableString.Invariant($"{at.Width}x{at.Height}"), "--position", FormattableString.Invariant($"{at.X},{at.Y}") }).ToArray();
 
     /// <summary>Where the copy's window stands on <paramref name="screen"/>: right of <paramref name="window"/>, else left of it, else in
-    /// the lower right corner, where the solve's title stays free. A title bar of height <paramref name="title"/> stands over it.</summary>
-    public static CopyPlace Beside(CopyPlace window, CopyPlace screen, int title)
+    /// the lower right corner, where the solve's title stays free. A title bar of height <paramref name="title"/> stands over it. In a
+    /// <paramref name="unit"/> it has the size of every unit's window.</summary>
+    public static CopyPlace Beside(CopyPlace window, CopyPlace screen, int title, bool unit = false)
     {
-        int width = Math.Min(Width, screen.Width), height = Math.Min(Height, screen.Height - title), end = screen.X + screen.Width, foot = screen.Y + screen.Height - height;
+        int width = Math.Min(unit ? UnitSignals.Width : Width, screen.Width), height = Math.Min(unit ? UnitSignals.Height : Height, screen.Height - title), end = screen.X + screen.Width, foot = screen.Y + screen.Height - height;
         int right = window.X + window.Width, left = window.X - width, level = Math.Clamp(window.Y, screen.Y + title, foot);
         return right + width <= end ? new(right, level, width, height) : left >= screen.X ? new(left, level, width, height) : new(end - width, foot, width, height);
     }

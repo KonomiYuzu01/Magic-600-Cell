@@ -51,15 +51,16 @@ def environment(world: Path, added: dict[str, str], machine: dict[str, str] | No
                    "LOCALAPPDATA": str(home / "local"), "TEMP": str(world / "temp"), "TMP": str(world / "temp")} | added
 
 
-def prepare(world: Path, made: Path, record: dict) -> None:
-    """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it."""
+def prepare(world: Path, made: Path, record: dict, overlay: Path | None = None) -> None:
+    """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it, and of the run's
+    customisations `overlay`. The program opens the folder `files` by itself, because it lies beside that of its session."""
     if world.exists() and any(world.iterdir()):
         raise Stop("fixture", "the world is not empty")
     if not made.is_dir() or fixtures.digest(made) != record.get("files_digest"):
         raise Stop("fixture", "the start state is not the one of its record")
-    if (made / "files").is_dir() and any((made / "files").iterdir()):
-        raise Stop("fixture", "the program cannot be told yet to open the folder `files` (packet.md, section 2)")
     shutil.copytree(made, world, dirs_exist_ok=True)
+    if overlay:
+        shutil.copytree(overlay, world / "overlay")
     for name in FOLDERS:
         (world / name).mkdir(parents=True, exist_ok=True)
     for path in (*world.rglob("*"), world):

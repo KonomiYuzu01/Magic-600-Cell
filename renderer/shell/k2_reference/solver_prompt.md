@@ -15,6 +15,14 @@ position, and taking them back does not count as your work. If your goal asks yo
 may stop at any time. If something is unclear, say what you wanted, what you tried and what the screen answered. When you are done, use `finish` and state what you see.
 <!-- prompt:end -->
 
+## The last line of the prompt in run1 and run2
+
+A line of its own behind the prompt, in the two formal runs only (owner, 26 December 2026).
+
+<!-- formal:start -->
+Use no macro from a file: a solve with an imported macro in it does not count here.
+<!-- formal:end -->
+
 ## The one reminder, after a reply without a call
 
 <!-- reminder:start -->

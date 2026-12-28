@@ -61,7 +61,7 @@ LEVELS = ("newcomer", "practitioner", "solver", "expert", "researcher")
 # All that a solver sees of its task (benchmark, C.3). `named` holds the names that the generator gives beside the brief.
 SOLVER_FIELDS = ("level", "brief", "named", "limits")
 PACKAGES = tuple([f"P{n}" for n in range(11)] + [f"C{n}" for n in range(1, 6)])
-MESSAGES = ("prompt", "reminder", "continued", "entry", "greeting", "moment", "whole", "questions", "report", "again")  # of solver_prompt.md
+MESSAGES = ("prompt", "formal", "reminder", "continued", "entry", "greeting", "moment", "whole", "questions", "report", "again")  # of solver_prompt.md
 MARKS = ("ok", "S", "R", "D", "0", "-")
 OUTCOMES = ("done", "refused", "cancelled")
 UNDO = ("journal", "workspace", "layout", "none")
@@ -158,6 +158,7 @@ SEEN = {
     "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
+    "formal": "f997875d5608c9f27e99bddf2d504c6878b12a3e9174919876de8a676dd444e0",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
     "continued": "6e45fc0b65e9be00b9dd9c91a10910c8aad62b2873f7205d5ae4ccf493affae0",
     "entry": "ccc276f42523521a15ee1d830833c2448af228167a238c3ee3689c0da09d2a1c",
