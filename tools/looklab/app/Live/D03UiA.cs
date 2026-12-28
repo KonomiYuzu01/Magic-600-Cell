@@ -708,6 +708,8 @@ internal static class D03UiA
         var palette = new CommandPalette(model, () => frame.Tokens);
         var asked = new List<(PaletteRow Row, string Radial)>();
         palette.Radial += (row, radial) => asked.Add((row, radial));
+        // The item that binds a key is there only for a host that hears it.
+        palette.Bind += _ => { };
         host.AddChild(palette);
         try
         {
